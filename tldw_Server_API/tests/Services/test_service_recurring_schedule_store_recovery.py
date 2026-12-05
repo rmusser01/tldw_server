@@ -1,6 +1,8 @@
 """Reconcile paused native APS timers against owner-scoped durable schedule stores."""
 
+import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +11,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.services import _scheduler_common
 from tldw_Server_API.app.services.reminders_scheduler import _RemindersScheduler
 from tldw_Server_API.app.services.workflows_scheduler import _WFRecurringScheduler
 
@@ -17,6 +20,13 @@ pytestmark = pytest.mark.asyncio
 
 def outage(*args, **kwargs):
     raise DatabaseError("owner store unavailable")
+
+
+@pytest.fixture(autouse=True)
+def clear_user_enumeration_cache():
+    _scheduler_common.reset_enumeration_cache()
+    yield
+    _scheduler_common.reset_enumeration_cache()
 
 
 @pytest.fixture
@@ -111,7 +121,9 @@ async def test_store_outage_retains_only_unknown_timers_and_recovery_applies_edi
             if path == private_stores:
                 raise OSError("inventory temporarily unreadable")
             return iterdir(path)
+
         with monkeypatch.context() as failing:
+            _scheduler_common.reset_enumeration_cache()
             failing.setattr(type(private_stores), "iterdir", directory_unavailable)
             await scheduler._rescan_once()
             assert {job.id for job in scheduler._aps.get_jobs()} == {keep[22]}  # nosec B101
@@ -184,3 +196,81 @@ async def test_legacy_workflow_execution_owner_is_not_the_physical_store(private
             assert scheduler._aps.get_job(sid) is job  # nosec B101
         await scheduler._rescan_once()
         assert scheduler._aps.get_job(sid) is None  # nosec B101
+
+
+async def test_reminder_rescan_and_loop_survive_database_error_on_update(private_stores, monkeypatch):
+    scheduler = _RemindersScheduler()
+    stores = {owner: scheduler._get_db(owner) for owner in (11, 22)}
+    recurring_id = stores[11].create_reminder_task(
+        title="recurring", body="fixture", schedule_kind="recurring",
+        run_at=None, cron="5 * * * *", timezone="UTC", enabled=True,
+    )
+    one_time_id = stores[22].create_reminder_task(
+        title="one-time", body="fixture", schedule_kind="one_time",
+        run_at="2099-01-01T00:00:00+00:00", cron=None, timezone="UTC", enabled=True,
+    )
+
+    with monkeypatch.context() as failing:
+        failing.setattr(stores[11], "update_reminder_task", outage)
+        failing.setattr(stores[22], "update_reminder_task", outage)
+        async with paused_timers(scheduler):
+            await scheduler._rescan_once()
+            assert {job.id for job in scheduler._aps.get_jobs()} == {recurring_id, one_time_id}  # nosec B101
+            assert scheduler._aps.get_job(recurring_id).args == (recurring_id, 11)  # nosec B101
+            assert scheduler._aps.get_job(one_time_id).args == (one_time_id, 22)  # nosec B101
+
+    loop_scheduler = _RemindersScheduler()
+    real_sleep = asyncio.sleep
+    survived = asyncio.Event()
+    stop_gate = asyncio.Event()
+    rescan_calls = 0
+
+    async def fast_rescan_sleep(delay, *args, **kwargs):
+        if delay >= 30:
+            if rescan_calls >= 2:
+                await stop_gate.wait()
+            await real_sleep(0)
+            return None
+        return await real_sleep(delay, *args, **kwargs)
+
+    async def flaky_rescan_once():
+        nonlocal rescan_calls
+        rescan_calls += 1
+        if rescan_calls == 1:
+            raise DatabaseError("transient rescan failure")
+        survived.set()
+
+    monkeypatch.setattr(asyncio, "sleep", fast_rescan_sleep)
+    monkeypatch.setattr(loop_scheduler, "_rescan_once", flaky_rescan_once)
+    await loop_scheduler.start()
+    try:
+        await asyncio.wait_for(survived.wait(), timeout=5.0)
+        assert rescan_calls == 2  # nosec B101
+        assert loop_scheduler._rescan_task is not None and not loop_scheduler._rescan_task.done()  # nosec B101
+    finally:
+        stop_gate.set()
+        await loop_scheduler.stop()
+
+
+async def test_user_enumeration_with_status_detects_partial_stat_error_without_caching(private_stores, monkeypatch):
+    (private_stores / "11").mkdir()
+    blocked_dir = private_stores / "22"
+    blocked_dir.mkdir()
+    real_stat = Path.stat
+
+    def failing_stat(self, *args, **kwargs):
+        if self == blocked_dir:
+            raise PermissionError("directory stat unavailable")
+        return real_stat(self, *args, **kwargs)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(Path, "stat", failing_stat)
+        owners, complete = _scheduler_common.enumerate_user_ids_with_status_cached(private_stores)
+        assert owners == [11]  # nosec B101
+        assert complete is False  # nosec B101
+        assert str(private_stores.resolve()) not in _scheduler_common._enumeration_cache  # nosec B101
+
+    owners, complete = _scheduler_common.enumerate_user_ids_with_status_cached(private_stores)
+    assert owners == [11, 22]  # nosec B101
+    assert complete is True  # nosec B101
+    assert str(private_stores.resolve()) in _scheduler_common._enumeration_cache  # nosec B101

@@ -36,6 +36,7 @@ REMINDER_JOB_TYPE = "reminder_due"
 _MIN_RESCAN_SECONDS = 30
 _NONCRITICAL_EXCEPTIONS = (
     AttributeError,
+    DatabaseError,
     LookupError,
     OSError,
     RuntimeError,
@@ -43,7 +44,6 @@ _NONCRITICAL_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
-_STORE_READ_ERRORS = (*_NONCRITICAL_EXCEPTIONS, DatabaseError)
 
 
 def reminders_jobs_queue() -> str:
@@ -152,7 +152,7 @@ class _RemindersScheduler:
         for uid in sorted(inventory.owners):
             try:
                 rows = self._get_db(uid).list_reminder_tasks(include_disabled=False)
-            except _STORE_READ_ERRORS as exc:
+            except _NONCRITICAL_EXCEPTIONS as exc:
                 logger.bind(error_type=type(exc).__name__).warning("Reminder store read failed for owner {}", uid)
                 continue
             for task in rows:
@@ -170,7 +170,7 @@ class _RemindersScheduler:
         for uid in sorted(inventory.owners):
             try:
                 rows = self._get_db(uid).list_reminder_tasks(include_disabled=True)
-            except _STORE_READ_ERRORS as exc:
+            except _NONCRITICAL_EXCEPTIONS as exc:
                 logger.bind(error_type=type(exc).__name__).warning("Reminder store read failed for owner {}", uid)
                 inventory.failed_reads.add(uid)
                 continue
