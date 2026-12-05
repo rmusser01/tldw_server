@@ -266,6 +266,13 @@ class GenericPageSearchResponse(BaseModel):
     pagination: PagePaginationMeta
 
 
+class FigsharePageSearchResponse(GenericPageSearchResponse):
+    """Uncounted Figshare pages expose navigation even when totals are unknown."""
+
+    total_results: int | None
+    total_pages: int | None
+
+
 class IEEESearchRequestForm:
     def __init__(
         self,
