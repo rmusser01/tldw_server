@@ -25,6 +25,21 @@ from typing import Any, Optional
 FULL_ACCOUNT_EXPORT_MODE = "full_account"
 
 
+def evaluation_continuation_cursors(continuations: list[dict[str, Any]]) -> dict[str, str]:
+    """Index opaque cursors in request order, rejecting ambiguous evaluation pages."""
+    pages: dict[str, str] = {}
+    for page in continuations:
+        eval_id = page.get("evaluation_id")
+        cursor = page.get("continuation_token")
+        if not isinstance(eval_id, str) or not eval_id.strip():
+            raise ValueError("Each continuation requires a nonempty evaluation_id")
+        if not isinstance(cursor, str) or not cursor.strip():
+            raise ValueError("Each continuation requires a nonempty continuation_token")
+        if pages.setdefault(eval_id, cursor) != cursor:
+            raise ValueError("Only one continuation cursor may be supplied per evaluation")
+    return pages
+
+
 def _utc_now() -> datetime:
     """Return current UTC time as a timezone-aware datetime."""
     return datetime.now(timezone.utc)
