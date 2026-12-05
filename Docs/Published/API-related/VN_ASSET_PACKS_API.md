@@ -200,11 +200,14 @@ the original source batch for a slot Retry. Until the request is resolved, the
 WebUI holds Start, Retry and Cancel for that pack.
 
 Active generation progress refreshes automatically. Use **Refresh generation
-status** to recheck status and preflight. The monitor displays preflight
-warnings under **Generation configuration** and gives recovery guidance beside
-each failed slot. If the browser session or its storage is lost, check the
-pack's generation status before submitting a new request. For storage errors
-and recovery details, see the [pending command recovery design](https://github.com/rmusser01/tldw_server/blob/dev/Docs/Design/VN_PENDING_COMMAND_RECOVERY.md).
+status** to recheck status and preflight. Older key-only receipts can still
+replay when pack details load or when you use Refresh. The explicit recovery
+button applies to commands saved with their full request. The monitor displays
+preflight warnings under **Generation configuration** and gives recovery
+guidance beside each failed slot. If the browser session or its storage is
+lost, check the pack's generation status before submitting a new request. See
+the [pending command recovery design](https://github.com/rmusser01/tldw_server/blob/dev/Docs/Design/VN_PENDING_COMMAND_RECOVERY.md)
+for storage errors and recovery details.
 
 Start generation:
 
@@ -243,13 +246,14 @@ If fanout confirms that every selected slot has zero variants, the accepted
 batch completes without child jobs. Empty batches do not block later lazy-depth
 generation, and replay does not reopen them.
 
-When Jobs redelivers a variant after a worker interruption, the worker reuses a
-durable completed or failed outcome without counting it twice. A valid deletion
-receipt preserves a deliberate removal. If the output file was registered before
-the interruption, the worker can attach the matching file and finish without
+For batches with a stored V1 recipe, the worker reuses a durable completed or
+failed outcome when Jobs redelivers a variant, without counting it twice. A
+valid deletion receipt preserves a deliberate removal. If the file was
+registered before the interruption, the worker can attach it and finish without
 calling the provider again. An interruption before any recoverable output was
-recorded can require another provider call. Cancellation uses the current job
-lease and stored batch state to prevent late publication.
+recorded can require another provider call. This path uses the current job lease
+and stored batch state to prevent late publication after cancellation. Historical
+batches without a recipe lack the V1 outcome ledger and registered-file recovery.
 
 Status response:
 
@@ -477,14 +481,16 @@ qualify a deployment with its real workers, databases and image provider.
    database, and can read the owner's VN database and generated-file storage.
 2. Start the small batch using the deployed provider and model. Confirm that one
    accepted batch reaches completion and its output can be opened. Exercise a
-   lost acknowledgement by dropping the response after acceptance in a test
-   environment. Reload the same tab, recover the saved request and check that
-   the batch ID stays the same. For a failed slot with a stored recipe, confirm
-   Retry returns a new batch with the expected source batch ID.
-3. In a test batch, stop a worker during generation and resume with the configured
-   lease settings. Verify redelivery after lease expiry, stable variant counts and
-   one published item per completed variant. Check a cancellation separately and
-   verify that cancelled variants produce no late items.
+   lost acknowledgement in a test environment by dropping the response after
+   the API has recorded the response. Reload the same tab, recover the saved
+   request and check that the batch ID stays the same. For a failed slot with a
+   stored recipe, confirm Retry returns a new batch with the expected source
+   batch ID.
+3. For a disposable V1 batch, interrupt the worker after the generated file is
+   registered and before the variant is published. Let a replacement worker
+   receive the job after lease expiry. Verify that it reuses the same file without
+   another provider call, counts the variant once, and publishes one item. Check
+   cancellation separately and verify that cancelled variants produce no late items.
 4. For a GPU-backed model, run these checks on the worker host with the deployed
    GPU runtime and model, including the expected number of concurrent workers.
    Check Redis connectivity and service recovery where the deployment uses Redis.

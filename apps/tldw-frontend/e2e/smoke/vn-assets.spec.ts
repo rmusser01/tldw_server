@@ -331,6 +331,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await seedAuth(page);
     const requests: Array<VNPendingCommand['request']> = [];
     let retried = false;
+    let failedSourceBatchId = 1;
     const slot = {
       id: 12, pack_id: 7, slot_key: 'sprite_neutral', asset_type: 'sprite',
       variant_count: 1, status: 'failed', last_error: 'image_backend_unavailable',
@@ -360,16 +361,16 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       });
       if (path === '/packs/7/generation') return fulfillJson(route, 200, {
         status: retried ? 'completed' : 'failed',
-        batch_id: retried ? 2 : 1,
-        failed_count: retried ? 0 : 1, completed_count: retried ? 1 : 0,
-        failed_slot_batch_ids: retried ? {} : { 12: 1 },
+        batch_id: retried ? 3 : failedSourceBatchId,
+        failed_count: retried ? 0 : failedSourceBatchId, completed_count: retried ? 1 : 0,
+        failed_slot_batch_ids: retried ? {} : { 12: failedSourceBatchId },
         failed_slot_recipe_available: retried ? {} : { 12: true },
       });
       if (path === '/packs/7/slots/12/retry') {
         requests.push(route.request().postDataJSON());
         if (requests.length === 1) return route.abort('failed');
         retried = true;
-        return fulfillJson(route, 202, { status: 'queued', batch_id: 2 });
+        return fulfillJson(route, 202, { status: 'queued', batch_id: 3 });
       }
       return fulfillJson(route, 404, { detail: 'Unexpected VN test request' });
     });
@@ -385,8 +386,11 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await expect(retry).toBeDisabled();
     const recover = page.getByRole('button', { name: 'Recover pending request' });
     await expect(recover).toBeEnabled();
+    // Another batch for this slot can fail while the original request is unresolved.
+    failedSourceBatchId = 2;
     await page.reload();
     await expect(recover).toBeEnabled();
+    await expect(page.locator('dt').filter({ hasText: /^Failed$/ }).locator('..').locator('dd')).toHaveText('2');
     expect(requests).toHaveLength(1);
     await recover.click();
     await expect.poll(() => requests.length).toBe(2);
