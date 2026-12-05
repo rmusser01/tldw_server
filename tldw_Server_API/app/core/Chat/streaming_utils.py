@@ -935,6 +935,10 @@ async def _close_unstarted_sync_stream_bounded(stream: Any) -> None:
             return
 
 
+# The provider gateway uses the same reserved cleanup path when its sync bridge has not started.
+close_unstarted_sync_stream_bounded = _close_unstarted_sync_stream_bounded
+
+
 # Settlement writes that may outlive the stream which started them. The set holds
 # strong references so the event loop cannot garbage-collect a pending write.
 _DETACHED_SETTLEMENTS: set[asyncio.Future[Any]] = set()
