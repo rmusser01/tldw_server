@@ -44,6 +44,9 @@ class Provider:
         self.serving_delta = False
         self.graph_terminal = GRAPH_END
         self.created_during_listing = False
+        self.other_parent_status = None
+        self.root_real_id = None
+        self.start_page_token = None
 
     def page_two(self):
         self.revision = 2
@@ -72,8 +75,9 @@ class Provider:
         request = httpx.Request(method, url)
         params = params or {}
         if url.endswith("/startPageToken"):
+            token = self.start_page_token or str(self.revision)
             self.positions.append(self.revision)
-            data = {"startPageToken": str(self.revision)}
+            data = {"startPageToken": token}
         elif url.endswith("/changes/watch") or url.endswith("/subscriptions"):
             body = kwargs["json"]
             self.signature = body.get("token") or body.get("clientState")
@@ -93,6 +97,15 @@ class Provider:
                     data = {"files": [self.google_item("b")]}
                 elif parent == "nested":
                     data = {"files": [self.google_item("c")]}
+                elif parent == "root" and self.root_real_id:
+                    if not page:
+                        data = {
+                            "files": [{**self.google_item("a"), "parents": [self.root_real_id]}],
+                            "nextPageToken": "2",
+                        }
+                    else:
+                        self.page_two()
+                        data = {"files": [{**self.google_item("b"), "parents": [self.root_real_id]}]}
                 else:
                     pytest.fail(f"Drive listed an unrelated folder {parent}")
         elif url.endswith("/files/a") and not params.get("alt"):
@@ -101,16 +114,17 @@ class Provider:
             self.serving_delta = True
             data = {"changes": [], "newStartPageToken": "live"}
             if params["pageToken"] == "1" and self.revision == 2:
+                parent_id = self.root_real_id or "selected"
                 data["changes"] = [
                     {
                         "fileId": "a",
                         "file": {
                             **self.google_item("a"),
                             "version": "2",
-                            "parents": ["selected"],
+                            "parents": [parent_id],
                         },
                     },
-                    {"fileId": "b", "file": {**self.google_item("b"), "parents": ["selected"]}},
+                    {"fileId": "b", "file": {**self.google_item("b"), "parents": [parent_id]}},
                 ]
             if self.created_during_listing and self.revision == 2:
                 for ident, parent in (("direct", "selected"), ("deep", "nested"), ("foreign", "other")):
@@ -155,6 +169,8 @@ class Provider:
                 )
         elif url.rsplit("/", 1)[-1] in {"nested", "other"}:
             ident = url.rsplit("/", 1)[-1]
+            if ident == "other" and self.other_parent_status is not None:
+                return httpx.Response(self.other_parent_status, request=request)
             parent = "selected" if ident == "nested" else None
             data = (
                 {**self.google_item(ident, True), "parents": [parent] if parent else []}
@@ -424,3 +440,72 @@ async def test_unbound_changes_during_listing_respect_selected_folder(catalog, r
     actual = [row[0] for row in await c.inventory(source)]
     assert actual == (["a", "b", "c", "deep", "direct"] if recursive else ["a", "b", "direct"])
     assert "foreign" not in c.remote.transfers
+
+
+@pytest.mark.parametrize("catalog", ["drive", "onedrive"], indirect=True)
+@pytest.mark.parametrize("status_code", [403, 404])
+async def test_unbound_change_inaccessible_ancestor_skipped_without_stalling_sync(catalog, status_code):
+    c = catalog
+    c.remote.created_during_listing = True
+    c.remote.other_parent_status = status_code
+    source = await c.create(recursive=True)
+    assert (await c.run(source))["status"] == "completed"
+    assert (await c.run(source))["status"] == "completed"
+    actual = [row[0] for row in await c.inventory(source)]
+    assert actual == ["a", "b", "c", "deep", "direct"]
+    assert "foreign" not in c.remote.transfers
+    assert (await c.state(source))["cursor"] == ("live" if c.provider == "drive" else GRAPH_LIVE)
+
+
+@pytest.mark.parametrize("catalog", ["drive", "onedrive"], indirect=True)
+async def test_unbound_change_server_error_fails_job_without_crashing_worker(catalog):
+    c = catalog
+    c.remote.created_during_listing = True
+    c.remote.other_parent_status = 500
+    source = await c.create(recursive=True)
+    assert (await c.run(source))["status"] == "completed"
+    job = await c.run(source)
+    assert job["status"] == "failed"
+    state = await c.state(source)
+    assert state["cursor"] == ("1" if c.provider == "drive" else GRAPH_END)
+    assert state["last_error"]
+
+
+@pytest.mark.parametrize("catalog", ["drive", "onedrive"], indirect=True)
+async def test_needs_full_rescan_replaces_stale_cursor(catalog):
+    c = catalog
+    source = await c.create()
+    c.remote.start_page_token = "fresh-drive-token"
+    async with c.transaction() as db:
+        await svc.upsert_source_sync_state(
+            db,
+            source_id=source,
+            cursor="stale-cursor",
+            bootstrap_cursor=None,
+            last_bootstrap_at="2025-01-01 00:00:00",
+            needs_full_rescan=True,
+        )
+    assert (await c.run(source))["status"] == "completed"
+    assert c.remote.listings
+    assert await c.inventory(source) == [("a", "1", 1), ("b", "1", 1), ("c", "1", 1)]
+    state = await c.state(source)
+    assert not state["needs_full_rescan"]
+    assert state["bootstrap_cursor"] is None
+    assert state["cursor"] == ("fresh-drive-token" if c.provider == "drive" else GRAPH_END)
+
+
+@pytest.mark.parametrize("catalog", ["drive"], indirect=True)
+async def test_drive_root_source_deduplicates_overlapping_catchup_change(catalog):
+    c = catalog
+    c.remote.root_real_id = "0AArealdriveroot"
+    source = await c.create(remote_id="root")
+    assert (await c.run(source))["status"] == "completed"
+    assert await c.inventory(source) == [("a", "1", 1), ("b", "1", 1)]
+    assert (await c.run(source))["status"] == "completed"
+    assert await c.inventory(source) == [("a", "2", 2), ("b", "1", 1)]
+    assert c.remote.transfers.count("b") == 1
+    assert c.content() == [
+        ("a.txt", "a revision 1"),
+        ("a.txt", "a revision 2"),
+        ("b.txt", "b revision 1"),
+    ]

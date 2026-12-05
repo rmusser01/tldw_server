@@ -37,6 +37,7 @@ _CONNECTOR_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
     AttributeError,
     ConnectionError,
+    httpx.HTTPError,
     ImportError,
     LookupError,
     OSError,
@@ -694,6 +695,64 @@ async def start_connectors_worker(stop_event: asyncio.Event | None = None) -> as
     return task
 
 
+def _is_unauthorized(err: Exception) -> bool:
+    """Detect 401-like unauthorized errors from provider responses."""
+    status = None
+    try:
+        resp = getattr(err, "response", None)
+        if resp is not None:
+            status = getattr(resp, "status_code", None)
+            if status is None:
+                status = getattr(resp, "status", None)
+        if status is None:
+            status = getattr(err, "status_code", None)
+        if status is None:
+            status = getattr(err, "status", None)
+        if status is not None and int(status) == 401:
+            return True
+    except (AttributeError, TypeError, ValueError):
+        pass
+    msg = str(err).lower()
+    return "401" in msg or "unauthorized" in msg
+
+
+async def _unbound_change_in_source(
+    change: FileSyncChange,
+    *,
+    source_type: str | None,
+    remote_id: str,
+    recursive: bool,
+    fetch_metadata,
+) -> bool:
+    """Account-wide feeds can introduce files in an unrelated folder during the scan."""
+    if source_type == "file":
+        return change.remote_id == remote_id
+    if remote_id == "root" and recursive:
+        return True
+    parent = change.remote_parent_id
+    if not parent:
+        return False
+    folder = remote_id
+    if folder == "root":
+        root = await fetch_metadata("root")
+        folder = (root or {}).get("remote_id")
+    visited: set[str] = set()
+    while parent and parent not in visited:
+        if parent == folder:
+            return True
+        if not recursive:
+            return False
+        visited.add(parent)
+        try:
+            ancestor = await fetch_metadata(parent) or {}
+        except httpx.HTTPStatusError as exc:
+            if getattr(exc.response, "status_code", None) in {403, 404}:
+                return False
+            raise
+        parent = ancestor.get("remote_parent_id") or (ancestor.get("parents") or [None])[0]
+    return False
+
+
 async def _process_import_job(
     jm,
     jid: int,
@@ -760,26 +819,6 @@ async def _process_import_job(
 
     # Prepare connector
     conn = get_connector_by_name(provider)
-    # Helper to detect 401-like unauthorized errors from provider responses
-    def _is_unauthorized(err: Exception) -> bool:
-        status = None
-        try:
-            resp = getattr(err, "response", None)
-            if resp is not None:
-                status = getattr(resp, "status_code", None)
-                if status is None:
-                    status = getattr(resp, "status", None)
-            if status is None:
-                status = getattr(err, "status_code", None)
-            if status is None:
-                status = getattr(err, "status", None)
-            if status is not None and int(status) == 401:
-                return True
-        except (AttributeError, TypeError, ValueError):
-            pass
-        # Fallback: inspect message
-        msg = str(err).lower()
-        return '401' in msg or 'unauthorized' in msg
 
     async def _attempt_with_refresh(call_coro, *args, **kwargs):
         nonlocal acct
@@ -991,7 +1030,7 @@ async def _process_import_job(
                 while True:
                     batch, cursor = await _attempt_with_refresh(conn.list_files, acct, parent, page_size=page_size, cursor=cursor)
                     for f in (batch or []):
-                        items.append({**f, "remote_parent_id": parent})
+                        items.append({**f, "remote_parent_id": f.get("remote_parent_id") or parent})
                         if recursive and f.get("is_folder"):
                             fid2 = str(f.get("id")) if f.get("id") else None
                             if fid2:
@@ -1200,31 +1239,6 @@ async def _process_import_job(
         )
         return True
 
-    async def _unbound_change_in_source(change: FileSyncChange) -> bool:
-        """Account-wide feeds can introduce files in an unrelated folder during the scan."""
-        if src.get("type") == "file":
-            return change.remote_id == remote_id
-        recursive = bool(options.get("recursive", True))
-        if remote_id == "root" and recursive:
-            return True
-        parent = change.remote_parent_id
-        if not parent:
-            return False
-        folder = remote_id
-        if folder == "root":
-            root = await _attempt_with_refresh(conn.get_item_metadata, acct, "root")
-            folder = (root or {}).get("remote_id")
-        visited = set()
-        while parent and parent not in visited:
-            if parent == folder:
-                return True
-            if not recursive:
-                return False
-            visited.add(parent)
-            ancestor = await _attempt_with_refresh(conn.get_item_metadata, acct, parent) or {}
-            parent = ancestor.get("remote_parent_id") or (ancestor.get("parents") or [None])[0]
-        return False
-
     async def _process_file_sync_changes() -> bool:
         nonlocal processed
         nonlocal total
@@ -1302,7 +1316,13 @@ async def _process_import_job(
                     and binding.get("remote_path") == change.remote_path
                 ):
                     continue
-                if not binding and change.event_type == "created" and not await _unbound_change_in_source(change):
+                if not binding and change.event_type == "created" and not await _unbound_change_in_source(
+                    change,
+                    source_type=src.get("type"),
+                    remote_id=remote_id,
+                    recursive=bool(options.get("recursive", True)),
+                    fetch_metadata=lambda item_id: _attempt_with_refresh(conn.get_item_metadata, acct, item_id),
+                ):
                     continue
                 if not binding and change.event_type != "created":
                     logger.warning(
@@ -1563,7 +1583,14 @@ async def _process_import_job(
                 async with pool.transaction() as db:
                     bootstrap_sync_storage_enabled = _supports_connector_sync_storage(db)
             if bootstrap_file_sync_scan and bootstrap_sync_storage_enabled:
-                bootstrap_cursor = file_sync_state.get("bootstrap_cursor") or file_sync_state.get("cursor")
+                bootstrap_cursor = file_sync_state.get("bootstrap_cursor")
+                if (
+                    not bootstrap_cursor
+                    and provider == "drive"
+                    and not file_sync_state.get("last_bootstrap_at")
+                    and not bool(file_sync_state.get("needs_full_rescan"))
+                ):
+                    bootstrap_cursor = file_sync_state.get("cursor")
                 try:
                     if provider == "drive":
                         if not bootstrap_cursor:
@@ -1583,7 +1610,7 @@ async def _process_import_job(
                         )
                     if provider == "drive":
                         items = await _enumerate_items()
-                except (*_CONNECTOR_NONCRITICAL_EXCEPTIONS, httpx.HTTPError) as exc:
+                except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
                     raise _FileBootstrapIncomplete("Connector catalog enumeration failed") from exc
             else:
                 items = await _enumerate_items()
@@ -1864,7 +1891,7 @@ async def _process_import_job(
                         raw = await _attempt_with_refresh(conn.download_file, acct, fid, mime_type=mime, export_mime=export_mime)
                     else:
                         raw = await _attempt_with_refresh(conn.download_file, acct, fid) if provider == "notion" else await _attempt_with_refresh(conn.download_file, acct, fid, mime_type=mime)
-                except (*_CONNECTOR_NONCRITICAL_EXCEPTIONS, httpx.HTTPError) as e:
+                except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
                     logger.warning(f"download failed for {provider}:{fid}: {e}")
                     if provider in FILE_SYNC_PROVIDERS and bootstrap_sync_storage_enabled:
                         failed += 1
