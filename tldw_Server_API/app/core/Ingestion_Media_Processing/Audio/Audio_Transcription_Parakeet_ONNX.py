@@ -1457,7 +1457,10 @@ def transcribe_chunked_onnx(
 
 def merge_with_overlap_removal(transcripts: list[str]) -> str:
     """
-    Merge transcripts by removing duplicate words at boundaries.
+    Merge the longest case-sensitive boundary overlap of up to five words.
+
+    Each match normalizes accumulated whitespace. Later disjoint fragments
+    retain their original spacing and are separated by a single space.
 
     Args:
         transcripts: List of transcript segments
@@ -1471,34 +1474,29 @@ def merge_with_overlap_removal(transcripts: list[str]) -> str:
     if len(transcripts) == 1:
         return transcripts[0]
 
-    result = transcripts[0]
-
-    for i in range(1, len(transcripts)):
-        current = transcripts[i]
+    words = transcripts[0].split()
+    raw_tail = [transcripts[0]]
+    normalized_until = 0
+    for current in transcripts[1:]:
         if not current:
             continue
-
-        # Find overlapping words
-        prev_words = result.split()
         curr_words = current.split()
+        overlap = min(5, len(words), len(curr_words))
+        while overlap and words[-overlap:] != curr_words[:overlap]:
+            overlap -= 1
+        words.extend(curr_words[overlap:])
+        if overlap:
+            # A match normalizes all text so far; later disjoint fragments keep their spacing.
+            normalized_until = len(words)
+            raw_tail.clear()
+        else:
+            raw_tail.append(current)
 
-        if not prev_words or not curr_words:
-            result = result + " " + current
-            continue
-
-        # Look for overlap (simplified - check last few words)
-        overlap_found = False
-        for overlap_size in range(min(5, len(prev_words), len(curr_words)), 0, -1):
-            if prev_words[-overlap_size:] == curr_words[:overlap_size]:
-                # Found overlap, merge without duplicates
-                result = ' '.join(prev_words + curr_words[overlap_size:])
-                overlap_found = True
-                break
-
-        if not overlap_found:
-            result = result + " " + current
-
-    return result
+    if normalized_until:
+        del words[normalized_until:]
+        words.extend(raw_tail)
+        return " ".join(words)
+    return " ".join(raw_tail)
 
 
 def unload_onnx_models():
