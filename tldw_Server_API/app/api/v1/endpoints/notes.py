@@ -2256,7 +2256,9 @@ async def _moodboard_payloads(db: CharactersRAGDB, rows: list[dict[str, Any]]) -
     sync_ids = {
         sync_id for row in rows for sync_id in ((row.get("smart_rule") or {}).get("collection_sync_ids") or [])
     }
-    local_ids = await _run_db_call(db.moodboard_local_collection_ids, sync_ids) if sync_ids else {}
+    local_ids = (
+        await _run_db_call(db.moodboard_sync_store.moodboard_local_collection_ids, sync_ids) if sync_ids else {}
+    )
     responses = []
     for row in rows:
         rule = row.get("smart_rule")

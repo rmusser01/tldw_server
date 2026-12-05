@@ -14,6 +14,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoints
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
@@ -24,6 +25,24 @@ pytestmark = pytest.mark.integration
 class _AllowRateLimiter:
     async def check_user_rate_limit(self, *_args, **_kwargs):  # noqa: ANN002, ANN003
         return True, {}
+
+
+def _set_raw_moodboard_smart_rule(
+    db: CharactersRAGDB,
+    moodboard_id: int,
+    payload: dict[str, object],
+) -> None:
+    stored = db.get_moodboard_by_id(moodboard_id)
+    assert stored is not None
+    dataset_id = stored.get("dataset_id")
+    with db.transaction() as conn:
+        if db.backend_type == BackendType.POSTGRESQL and dataset_id is not None:
+            db._set_notes_moodboard_studio_v61_dataset_scope(conn, str(dataset_id))
+        cursor = conn.execute(
+            "UPDATE moodboards SET smart_rule_json=? WHERE id=?",
+            (json.dumps(payload), moodboard_id),
+        )
+        assert cursor.rowcount == 1
 
 
 @pytest.fixture()
@@ -262,23 +281,14 @@ def test_smart_collection_membership_and_persisted_rules(moodboard_client):
 
     assert paged_members() == expected
     # Inject an earlier persisted integer-ID encoding, bypassing current write normalization.
-    with db.transaction() as conn:
-        conn.execute("UPDATE moodboards SET smart_rule_json=? WHERE id=?", (
-            json.dumps({"collection_ids": [research], "query": "matching text"}), board["id"],
-        ))
+    _set_raw_moodboard_smart_rule(db, board["id"], {"collection_ids": [research], "query": "matching text"})
     assert paged_members() == expected
-    with db.transaction() as conn:
-        conn.execute("UPDATE moodboards SET smart_rule_json=? WHERE id=?", (
-            json.dumps({"collection_ids": [research, travel]}), board["id"],
-        ))
+    _set_raw_moodboard_smart_rule(db, board["id"], {"collection_ids": [research, travel]})
     union = client.get(f"{path}/notes").json()
     assert union["total"] == 5
     assert {row["id"] for row in union["notes"]} == {smart, both, manual, excluded, different_text}
     # The two restrictions may be satisfied by different keywords on the same note.
-    with db.transaction() as conn:
-        conn.execute("UPDATE moodboards SET smart_rule_json=? WHERE id=?", (
-            json.dumps({"notebook_collection_ids": [research], "keyword_tokens": ["red"]}), board["id"],
-        ))
+    _set_raw_moodboard_smart_rule(db, board["id"], {"notebook_collection_ids": [research], "keyword_tokens": ["red"]})
     rows = client.get(f"{path}/notes").json()["notes"]
     assert {row["id"]: row["membership_source"] for row in rows} == {both: "both", manual: "manual"}
     # Removing the matching collection disqualifies its smart results and preserves both pins.
@@ -302,7 +312,10 @@ def test_smart_dates_are_inclusive_utc_instants(moodboard_client):
         note_id = f"00000000-0000-4000-8000-{index:012d}"
         notes[title] = db.add_note(title, "content", note_id=note_id)
         with db.transaction() as conn:
-            conn.execute("UPDATE notes SET last_modified=? WHERE id=?", (instant, notes[title]))
+            if db.backend_type == BackendType.POSTGRESQL:
+                conn.execute("SET LOCAL TIME ZONE 'UTC'")
+            cursor = conn.execute("UPDATE notes SET last_modified=? WHERE id=?", (instant, notes[title]))
+            assert cursor.rowcount == 1
 
     naive = "2025-01-01T23:59:59.123456"
     offset = "2025-01-02T01:59:59.123456+02:00"
@@ -327,10 +340,7 @@ def test_smart_dates_are_inclusive_utc_instants(moodboard_client):
     })
     assert patched.status_code == 200, patched.text
     assert_members()
-    with db.transaction() as conn:
-        conn.execute("UPDATE moodboards SET smart_rule_json=? WHERE id=?", (
-            json.dumps({"updated_after": offset, "updated_before": naive}), board["id"],
-        ))
+    _set_raw_moodboard_smart_rule(db, board["id"], {"updated_after": offset, "updated_before": naive})
     assert_members()
     assert client.get(path).json()["smart_rule"]["updated"] == board["smart_rule"]["updated"]
     reversed_range = {"after": "2025-01-02T00:00:00", "before": offset}

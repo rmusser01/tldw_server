@@ -862,6 +862,11 @@ class BackendManagedTransaction:
         return False
 
 
+def _moodboard_modified_expr(backend_type: BackendType, column: str) -> str:
+    """Normalize SQLite's stored offsets; PostgreSQL uses native TIMESTAMPTZ."""
+    return f"tldw_utc_timestamp({column})" if backend_type == BackendType.SQLITE else column
+
+
 # --- Database Class ---
 class CharactersRAGDB:
     """
@@ -6014,25 +6019,6 @@ class CharactersRAGDB:
             f"END"
         )
 
-    def moodboard_local_collection_ids(self, sync_ids: Iterable[str]) -> dict[str, int]:
-        """Resolve this owner's portable rule references for the integer-ID product API."""
-        requested = sorted(set(sync_ids))
-        local_ids: dict[str, int] = {}
-        for offset in range(0, len(requested), 400):
-            batch = requested[offset : offset + 400]
-            placeholders = ",".join("?" for _ in batch)
-            rows = self.execute_query(
-                "SELECT sync_id, id FROM keyword_collections WHERE client_id = ? "
-                f"AND sync_id IN ({placeholders})",  # nosec B608 - bound values
-                (self.client_id, *batch),
-            ).fetchall()
-            local_ids.update((str(row["sync_id"]), int(row["id"])) for row in rows)
-        return local_ids
-
-    def _moodboard_modified_expr(self, column: str) -> str:
-        """Normalize SQLite's stored offsets; PostgreSQL uses native TIMESTAMPTZ."""
-        return f"tldw_utc_timestamp({column})" if self.backend_type == BackendType.SQLITE else column
-
     def _build_moodboard_smart_rule_sql_parts(
         self,
         smart_rule: dict[str, Any],
@@ -6129,7 +6115,7 @@ class CharactersRAGDB:
                 f"AND ({' OR '.join(selectors)}))"
             )
 
-        modified = self._moodboard_modified_expr(f"{note_alias}.last_modified")
+        modified = _moodboard_modified_expr(self.backend_type, f"{note_alias}.last_modified")
         for operator, bound in ((">=", updated_after), ("<=", updated_before)):
             if bound:
                 where_clauses.append(f"{modified} {operator} ?")
@@ -6202,7 +6188,7 @@ class CharactersRAGDB:
         query = (
             f"SELECT DISTINCT n.* FROM notes n {' '.join(joins)} "  # nosec B608
             f"WHERE {' AND '.join(where_clauses)} "
-            f"ORDER BY {self._moodboard_modified_expr('n.last_modified')} DESC, n.id DESC"
+            f"ORDER BY {_moodboard_modified_expr(self.backend_type, 'n.last_modified')} DESC, n.id DESC"
         )
         cursor = self.execute_query(query, tuple(params))
         return [dict(row) for row in cursor.fetchall()]
@@ -6283,7 +6269,7 @@ class CharactersRAGDB:
             "    ELSE 'manual' "
             "  END AS membership_source "
             "FROM collapsed "
-            f"ORDER BY {self._moodboard_modified_expr('last_modified')} DESC, id DESC "
+            f"ORDER BY {_moodboard_modified_expr(self.backend_type, 'last_modified')} DESC, id DESC "
             "LIMIT ? OFFSET ?"
         )
         page_params = (*union_params, limit, offset)
