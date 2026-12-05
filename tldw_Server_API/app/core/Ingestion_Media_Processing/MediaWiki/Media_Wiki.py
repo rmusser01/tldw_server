@@ -626,6 +626,14 @@ def _store_mediawiki_chunks_in_vector_db(
     vector_user_id: Optional[str] = None,
     chroma_manager: Any | None = None,
 ) -> tuple[bool, str]:
+    indexed_chunks = [
+        (idx, ch)
+        for idx, ch in enumerate(chunks)
+        if isinstance(ch, dict) and str(ch.get("text") or "").strip()
+    ]
+    if not indexed_chunks:
+        return True, "No chunk text available for embeddings; skipped vector storage."
+
     if ChromaDBManager is None or create_embeddings_batch is None:
         return False, "Embeddings dependencies unavailable."
 
@@ -657,14 +665,6 @@ def _store_mediawiki_chunks_in_vector_db(
         except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
             return False, f"Vector store init failed: {exc}"
     try:
-        indexed_chunks = [
-            (idx, ch)
-            for idx, ch in enumerate(chunks)
-            if isinstance(ch, dict) and str(ch.get("text") or "").strip()
-        ]
-        if not indexed_chunks:
-            return False, "No chunk text available for embeddings."
-
         texts = [str(ch.get("text")) for _, ch in indexed_chunks]
         model_id = embedding_config.get("default_model_id")
         try:
@@ -827,28 +827,35 @@ def process_single_item(
 
         vector_store_error = None
         if store_to_vector_db and media_id:
-            success, message = _store_mediawiki_chunks_in_vector_db(
-                chunks=chunks,
-                media_id=media_id,
-                title=title,
-                wiki_name=wiki_name,
-                page_id=item.get("page_id"),
-                revision_id=item.get("revision_id"),
-                api_name_vector_db=api_name_vector_db,
-                api_key_vector_db=api_key_vector_db,
-                vector_user_id=vector_user_id,
-                chroma_manager=chroma_manager,
+            has_vector_text = any(
+                isinstance(ch, dict) and str(ch.get("text") or "").strip()
+                for ch in chunks
             )
-            if success:
-                processed_data["message"] += f" {message}"
+            if not has_vector_text:
+                processed_data["message"] += " No chunk text available for embeddings; skipped vector storage."
             else:
-                vector_store_error = message
-                logging.warning(
-                    "Vector storage skipped for '%s': %s",
-                    title,
-                    message,
+                success, message = _store_mediawiki_chunks_in_vector_db(
+                    chunks=chunks,
+                    media_id=media_id,
+                    title=title,
+                    wiki_name=wiki_name,
+                    page_id=item.get("page_id"),
+                    revision_id=item.get("revision_id"),
+                    api_name_vector_db=api_name_vector_db,
+                    api_key_vector_db=api_key_vector_db,
+                    vector_user_id=vector_user_id,
+                    chroma_manager=chroma_manager,
                 )
-                processed_data["message"] += f" Skipped vector storage ({message})."
+                if success:
+                    processed_data["message"] += f" {message}"
+                else:
+                    vector_store_error = message
+                    logging.warning(
+                        "Vector storage skipped for '%s': %s",
+                        title,
+                        message,
+                    )
+                    processed_data["message"] += f" Skipped vector storage ({message})."
         elif store_to_vector_db and not media_id:
             logging.warning(
                 f"Cannot store to vector DB for '{title}': media_id is missing (store_to_db may be False or failed).")

@@ -159,7 +159,6 @@ def test_import_mediawiki_dump_reuses_single_managed_media_database(
 
     monkeypatch.setattr(Media_Wiki, "sanitize_wiki_name", lambda name: name)
     monkeypatch.setattr(Media_Wiki, "validate_file_path", lambda *args, **kwargs: dump_path)
-    monkeypatch.setattr(Media_Wiki, "count_pages", lambda *args, **kwargs: len(items))
     monkeypatch.setattr(Media_Wiki, "parse_mediawiki_dump", lambda *args, **kwargs: iter(items))
     monkeypatch.setattr(Media_Wiki, "optimized_chunking", lambda content, options: [{"text": content, "metadata": {}}])
     monkeypatch.setattr(Media_Wiki, "load_checkpoint", lambda path, **kwargs: 0)
@@ -184,7 +183,10 @@ def test_import_mediawiki_dump_reuses_single_managed_media_database(
         )
     )
 
+    assert results[0]["type"] == "progress_total"
+    assert results[0]["total_pages"] is None
     assert results[-1]["type"] == "summary"
+    assert results[-1]["total_pages"] == 2
     assert len(managed_calls) == 1
     assert managed_calls[0] == {
         "client_id": "mediawiki_import",
@@ -240,7 +242,6 @@ def test_import_mediawiki_dump_uses_injected_writer_without_managed_database(
 
     monkeypatch.setattr(Media_Wiki, "sanitize_wiki_name", lambda name: name)
     monkeypatch.setattr(Media_Wiki, "validate_file_path", lambda *args, **kwargs: dump_path)
-    monkeypatch.setattr(Media_Wiki, "count_pages", lambda *args, **kwargs: len(items))
     monkeypatch.setattr(
         Media_Wiki,
         "parse_mediawiki_dump",
@@ -290,7 +291,10 @@ def test_import_mediawiki_dump_uses_injected_writer_without_managed_database(
         )
     )
 
+    assert results[0]["type"] == "progress_total"
+    assert results[0]["total_pages"] is None
     assert results[-1]["type"] == "summary"
+    assert results[-1]["total_pages"] == 1
     assert fake_repo.calls[0]["title"] == "Request Page"
     expected_scopes = [("ExampleWiki", expected_checkpoint_scope)] if expected_checkpoint_scope else []
     assert checkpoint_saves == ([0, 1] if expected_checkpoint_scope else [])  # nosec B101
@@ -339,7 +343,7 @@ def test_import_mediawiki_dump_sanitizes_unexpected_import_error(monkeypatch, tm
     monkeypatch.setattr(Media_Wiki, "get_mediawiki_import_config", lambda: {"chunking": {}})
     monkeypatch.setattr(
         Media_Wiki,
-        "count_pages",
+        "parse_mediawiki_dump",
         lambda *args, **kwargs: (_ for _ in ()).throw(
             RuntimeError("mediawiki parser failed at /private/wiki/dump.xml")
         ),

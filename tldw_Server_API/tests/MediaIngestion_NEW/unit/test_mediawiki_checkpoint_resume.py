@@ -31,14 +31,19 @@ def _dump(path, pages):
         page = ET.SubElement(root, "page")
         for key, value in (("title", title), ("ns", "0"), ("id", str(page_id))):
             ET.SubElement(page, key).text = value
-        for revision_id in revisions:
+        for revision_entry in revisions:
+            if isinstance(revision_entry, tuple):
+                revision_id, revision_text = revision_entry
+            else:
+                revision_id = revision_entry
+                revision_text = f"{title} recorded fictional entry {revision_id}."
             revision = ET.SubElement(page, "revision")
             for key, value in (
                 ("id", str(revision_id)),
                 ("timestamp", "2025-01-02T01:02:03Z"),
                 ("model", "wikitext"),
                 ("format", "text/x-wiki"),
-                ("text", f"{title} recorded fictional entry {revision_id}."),
+                ("text", revision_text),
             ):
                 ET.SubElement(revision, key).text = value
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
@@ -309,3 +314,113 @@ def test_resume_identity_differentiates_effective_vector_settings(tmp_path, writ
     else:
         options["vector_user_id"] = "alternate-owner"
     assert _processed(list(_import(dump, writer, **options))) == [11, 21]  # nosec B101
+
+
+def test_native_media_database_works_directly_as_media_writer(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    dump = _dump(tmp_path / "native.xml", [(70, "Harbor", [701, 702]), (5, "Marsh", [51])])
+    db_path = tmp_path / "direct_native.db"
+    with managed_media_database(client_id="71", db_path=str(db_path)) as db:
+        with closing(_import(dump, db, checkpoint_identity_scope=None)) as interrupted:
+            assert _first_result(interrupted) == 701  # nosec B101
+        resumed = list(_import(dump, db, checkpoint_identity_scope=None))
+        assert _processed(resumed) == [702, 51]  # nosec B101
+        assert all(
+            event["data"]["status"] == "Success"
+            for event in resumed
+            if event["type"] == "item_result"
+        )  # nosec B101
+        assert resumed[-1]["type"] == "summary"  # nosec B101
+        assert resumed[-1]["total_pages"] == 3  # nosec B101
+
+        with closing(sqlite3.connect(db_path)) as connection:
+            rows = connection.execute("SELECT id, title, content, version FROM Media ORDER BY id").fetchall()
+            sync_events = connection.execute("SELECT COUNT(*) FROM sync_log").fetchone()
+            assert [row[1] for row in rows] == ["Harbor", "Marsh"]  # nosec B101
+            replayed = list(_import(dump, db, checkpoint_identity_scope=None))
+            assert _processed(replayed) == [701, 702, 51]  # nosec B101
+            assert connection.execute("SELECT id, title, content, version FROM Media ORDER BY id").fetchall() == rows  # nosec B101
+            assert connection.execute("SELECT COUNT(*) FROM sync_log").fetchone() == sync_events  # nosec B101
+    assert not list((tmp_path / "checkpoints").glob("*.json"))  # nosec B101
+
+
+def test_blank_and_template_only_revisions_advance_checkpoint_with_vector_store(tmp_path, writer, monkeypatch):
+    dump = _dump(
+        tmp_path / "sparse.xml",
+        [
+            (1, "EmptyPage", [(11, "   \n\t  ")]),
+            (2, "TemplateOnlyPage", [(21, "{{Stub|date=2025}}{{Infobox}}")]),
+            (3, "ArticlePage", [(31, "Harbor lighthouse beacon operates nightly.")]),
+        ],
+    )
+    embedded_batches: list[list[str]] = []
+    stored_writes: list[dict[str, object]] = []
+    fail_embeddings = True
+
+    class _FakeChromaManager:
+        def __init__(self, user_id, user_embedding_config):
+            self.user_id = user_id
+            self.user_embedding_config = user_embedding_config
+            self.closed = False
+
+        def store_in_chroma(self, **kwargs):
+            stored_writes.append(kwargs)
+
+        def close(self):
+            self.closed = True
+
+    def _fake_create_embeddings_batch(*, texts, user_app_config, model_id_override=None):
+        embedded_batches.append(list(texts))
+        if fail_embeddings:
+            raise RuntimeError("transient embeddings backend error")
+        return [[0.25, 0.75] for _ in texts]
+
+    monkeypatch.setattr(Media_Wiki, "ChromaDBManager", _FakeChromaManager)
+    monkeypatch.setattr(Media_Wiki, "create_embeddings_batch", _fake_create_embeddings_batch)
+    monkeypatch.setattr(
+        Media_Wiki,
+        "_build_mediawiki_embedding_config",
+        lambda **kwargs: {"default_model_id": "openai:test-model", "models": {"openai:test-model": {"provider": "openai"}}},
+    )
+    monkeypatch.setattr(Media_Wiki, "settings", {"USER_DB_BASE_DIR": str(tmp_path), "SINGLE_USER_FIXED_ID": 1})
+
+    # Direct helper call with no non-whitespace chunks is also a non-error no-op.
+    noop_ok, noop_msg = Media_Wiki._store_mediawiki_chunks_in_vector_db(
+        chunks=[{"text": "   "}],
+        media_id=1,
+        title="EmptyPage",
+        wiki_name="Harbor",
+        page_id=1,
+        revision_id=11,
+        api_name_vector_db=None,
+        api_key_vector_db=None,
+    )
+    assert noop_ok is True  # nosec B101
+    assert "no chunk text" in noop_msg.lower()  # nosec B101
+
+    first_run = list(_import(dump, writer, store_to_vector_db=True))
+    first_items = [event["data"] for event in first_run if event["type"] == "item_result"]
+    assert [(item["revision_id"], item["status"]) for item in first_items] == [
+        (11, "Success"),
+        (21, "Success"),
+        (31, "Warning"),
+    ]  # nosec B101
+    assert first_run[-1]["type"] == "summary"  # nosec B101
+    assert first_run[-1]["status"] == "partial"  # nosec B101
+    assert first_run[-1]["total_pages"] == 3  # nosec B101
+    assert first_run[-1]["failed_revisions"] == 1  # nosec B101
+    assert embedded_batches == [["Harbor lighthouse beacon operates nightly."]]  # nosec B101
+    (saved_checkpoint,) = (tmp_path / "checkpoints").glob("*.json")
+    assert json.loads(saved_checkpoint.read_text()) == {"completed_revisions": 2}  # nosec B101
+
+    fail_embeddings = False
+    retry_run = list(_import(dump, writer, store_to_vector_db=True))
+    assert _processed(retry_run) == [31]  # nosec B101
+    assert [
+        event["page_id"] for event in retry_run if event["type"] == "progress_item"
+    ] == [1, 2]  # nosec B101
+    assert retry_run[-1]["type"] == "summary"  # nosec B101
+    assert retry_run[-1]["total_pages"] == 3  # nosec B101
+    assert len(stored_writes) == 1  # nosec B101
+    assert stored_writes[0]["texts"] == ["Harbor lighthouse beacon operates nightly."]  # nosec B101
+    assert not list((tmp_path / "checkpoints").glob("*.json"))  # nosec B101
