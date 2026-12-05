@@ -29,14 +29,16 @@ const makeMetadata = (
 })
 
 describe("DocumentProcessingTurn", () => {
-  it("shows the current document processing status and file count", () => {
+  it("shows document processing status and file count at the shared caption size", () => {
     render(<DocumentProcessingTurn metadata={makeMetadata()} />)
 
     expect(screen.getByText("Processing documents")).toBeInTheDocument()
     expect(screen.getByText("1 file")).toBeInTheDocument()
     expect(screen.getByText("scan.pdf")).toBeInTheDocument()
     expect(screen.getByText("OCR pages")).toBeInTheDocument()
-    expect(screen.getByRole("status")).toHaveAttribute("aria-live", "polite")
+    const status = screen.getByRole("status")
+    expect(status).toHaveClass("text-caption")
+    expect(status).toHaveAttribute("aria-live", "polite")
   })
 
   it("uses specific labels for preflight and pending states", () => {
