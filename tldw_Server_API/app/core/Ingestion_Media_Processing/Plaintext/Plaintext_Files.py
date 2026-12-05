@@ -518,6 +518,7 @@ def process_document_content( # Renamed from _process_single_document for clarit
                         analysis_text_for_chunk = analyze(
                             api_name=api_name,
                             input_data=chunk_text_to_analyze,
+                            input_is_literal_text=True,
                             custom_prompt_arg=custom_prompt,
                             api_key=None,
                             system_message=system_prompt,
@@ -552,6 +553,7 @@ def process_document_content( # Renamed from _process_single_document for clarit
                          final_analysis_text = analyze(
                              api_name=api_name,
                              input_data="\n\n---\n\n".join(chunk_summaries),
+                             input_is_literal_text=True,
                              custom_prompt_arg=custom_prompt or "Provide a concise overall summary of the following text sections.",
                              api_key=None,
                              system_message=system_prompt,

@@ -1005,6 +1005,7 @@ async def summarize_reading_item(
             lambda: _Summarization_General_Lib.analyze(
                 api_name=provider,
                 input_data=text,
+                input_is_literal_text=True,
                 custom_prompt_arg=payload.prompt,
                 api_key=None,
                 system_message=payload.system_prompt,
