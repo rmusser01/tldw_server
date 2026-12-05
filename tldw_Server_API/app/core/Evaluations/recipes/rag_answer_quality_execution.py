@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_dataset as dataset_fields
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
@@ -912,42 +913,11 @@ def _resolve_candidate_id(
 
 
 def _extract_query(sample: Mapping[str, Any]) -> str:
-    for field_name in ("query", "input", "question", "prompt"):
-        value = sample.get(field_name)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return ""
+    return dataset_fields.sample_prompt(sample)
 
 
-def _extract_contexts(sample: Mapping[str, Any]) -> list[dict[str, Any]]:
-    raw_contexts = None
-    for field_name in ("retrieved_contexts", "inline_contexts", "contexts", "source_contexts"):
-        value = sample.get(field_name)
-        if value:
-            raw_contexts = value
-            break
-    if raw_contexts is None and isinstance(sample.get("context"), Mapping):
-        raw_contexts = [sample.get("context")]
-    if raw_contexts is None:
-        return []
-    if isinstance(raw_contexts, Mapping):
-        raw_contexts = [raw_contexts]
-    elif isinstance(raw_contexts, str):
-        raw_contexts = [raw_contexts]
-    elif not isinstance(raw_contexts, list):
-        return []
-    contexts: list[dict[str, Any]] = []
-    for item in raw_contexts:
-        if isinstance(item, Mapping):
-            contexts.append(
-                {
-                    "source": str(item.get("source") or item.get("origin") or "").strip(),
-                    "text": str(item.get("text") or item.get("content") or item.get("body") or "").strip(),
-                }
-            )
-        elif isinstance(item, str) and item.strip():
-            contexts.append({"source": "inline", "text": item.strip()})
-    return [context for context in contexts if context["text"]]
+def _extract_contexts(sample: Mapping[str, Any]) -> list[dict[str, str]]:
+    return dataset_fields.sample_contexts(sample)
 
 
 def _resolve_fixed_contexts(
