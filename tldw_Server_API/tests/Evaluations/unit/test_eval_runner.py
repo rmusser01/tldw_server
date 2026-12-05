@@ -715,8 +715,6 @@ def test_an_all_unscored_run_reports_every_sample_failed(tmp_path):
     ids=["all-unavailable", "default-unavailable", "partial", "measured-minimum"],
 )
 async def test_dataset_geval_terminal_status_requires_a_measurement(tmp_path, monkeypatch, sub_type, replies, status):
-    from unittest.mock import AsyncMock, Mock
-
     from tldw_Server_API.app.core.Evaluations import ms_g_eval
 
     runner = EvaluationRunner(str(tmp_path / "dataset-geval.db"))
@@ -729,10 +727,21 @@ async def test_dataset_geval_terminal_status_requires_a_measurement(tmp_path, mo
         name="Summary quality", eval_type="model_graded", dataset_id=dataset_id, created_by="owner", eval_spec=spec
     )
     run_id = runner.db.create_run(evaluation_id, target_model="judge")
-    provider = Mock(side_effect=replies)
-    monkeypatch.setattr(ms_g_eval, "perform_chat_api_call", provider)
-    webhook = AsyncMock()
-    monkeypatch.setattr(runner, "_send_webhook", webhook)
+    pending_replies = iter(replies)
+    provider_calls = 0
+
+    def record_provider(**_kwargs):
+        nonlocal provider_calls
+        provider_calls += 1
+        return next(pending_replies)
+
+    monkeypatch.setattr(ms_g_eval, "perform_chat_api_call", record_provider)
+    webhook_calls = []
+
+    async def record_webhook(*args):
+        webhook_calls.append(args)
+
+    monkeypatch.setattr(runner, "_send_webhook", record_webhook)
     url = "https://receiver.invalid/eval"
     execution = runner.run_evaluation(
         run_id, evaluation_id, {"created_by": "owner", "config": {"batch_size": 1}, "webhook_url": url},
@@ -748,7 +757,7 @@ async def test_dataset_geval_terminal_status_requires_a_measurement(tmp_path, mo
     saved = runner.db.get_run(run_id, created_by="owner")
     results = saved["results"]
     assert saved["status"] == status
-    assert provider.call_count == len(samples)
+    assert provider_calls == len(samples)
     assert results["aggregate"]["failed_samples"] == replies.count("unreadable")
     assert results["aggregate"]["mean_score"] == (None if status == "failed" else 0.0)
     assert results["failed_samples"] == [row for row in results["sample_results"] if row.get("error")]
@@ -758,7 +767,7 @@ async def test_dataset_geval_terminal_status_requires_a_measurement(tmp_path, mo
         else:
             assert row["scores"] == {"coherence": 0.0} and row["passed"] is False
     event_data = {"error": saved["error_message"]} if status == "failed" else results
-    webhook.assert_awaited_once_with(url, run_id, evaluation_id, status, event_data)
+    assert webhook_calls == [(url, run_id, evaluation_id, status, event_data)]
 
 
 @pytest.mark.parametrize("spec,want", [

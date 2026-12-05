@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified
 from tldw_Server_API.app.core.Evaluations import ms_g_eval
 from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
 from tldw_Server_API.app.core.Evaluations.eval_runner import EvaluationRunner
 from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import build_recipe_run_job_payload
 from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution as rag_execution
+from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookManager
 from tldw_Server_API.app.core.exceptions import ChatAPIError
 from tldw_Server_API.tests.Evaluations.test_recipe_runs_jobs_worker import (
     _rag_answer_quality_run_config,
@@ -116,8 +116,9 @@ def test_exhausted_deadline_prevents_a_second_provider_dispatch(monkeypatch):
 
     monkeypatch.setattr(ms_g_eval, "monotonic", lambda: now[0])
     monkeypatch.setattr(ms_g_eval, "perform_chat_api_call", slow_provider)
-    with pytest.raises(ChatAPIError):
+    with pytest.raises(ChatAPIError) as raised:
         ms_g_eval.geval_summarization("Score the answer.", 5, "openai", "fixture", model="judge")
+    assert raised.value.status_code == 504
     assert timeouts == [30.0]
 
 
@@ -148,8 +149,12 @@ async def test_mounted_unreadable_score_leaves_only_the_started_event(
 ):
     monkeypatch.setenv("OPENAI_API_KEY", "test_recording_judge")
     calls = record_provider(monkeypatch, "private unscored response")
-    webhook = AsyncMock()
-    monkeypatch.setattr(evaluations_unified, "_get_webhook_manager_for_user", lambda user_id: webhook)
+    events: list[str] = []
+
+    async def record_webhook(self, *, event, **_kwargs):
+        events.append(event.value)
+
+    monkeypatch.setattr(WebhookManager, "send_webhook", record_webhook)
     response = await async_api_client.post(
         "/api/v1/evaluations/geval",
         json={"source_text": SOURCE, "summary": CANDIDATE, "metrics": ["coherence"], "model": "judge"},
@@ -159,7 +164,7 @@ async def test_mounted_unreadable_score_leaves_only_the_started_event(
     assert "private unscored response" not in response.text
     assert len(calls) == 1
     assert override_unified_service.db.list_runs(status="completed") == []
-    assert [c.kwargs["event"].value for c in webhook.send_webhook.await_args_list] == ["evaluation.started"]
+    assert events == ["evaluation.started"]
 
 
 @pytest.mark.asyncio

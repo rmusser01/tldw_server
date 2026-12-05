@@ -344,6 +344,8 @@ def run_geval(
     reference_material = None
     if reference_summary is not None:
         if not reference_summary.strip():
+            if strict:
+                raise ValueError("Reference summary cannot be empty")
             return unavailable_judgment("Validation error: the reference cannot be empty.")
         reference_material = json.dumps(
             {"source": transcript, "candidate": summary, "reference": reference_summary}, ensure_ascii=False,
@@ -366,10 +368,10 @@ def run_geval(
                 + f"\n\nReturn only the {metric} score."
             )
         try:
-            max_score = 3 if metric == "fluency" else 5
+            max_score = geval_scale_max(metric)
             score = geval_summarization(
                 full_prompt,
-                geval_scale_max(metric),
+                max_score,
                 api_name,
                 api_key,
                 user_identifier=user_identifier,
@@ -430,7 +432,10 @@ def _is_transient_judge_error(error: BaseException) -> bool:
 
 def parse_output(output: str, max: float) -> float:
     """Accept one numeric rubric score, optionally prefixed by its label."""
-    matched = re.fullmatch(r"(?:[A-Za-z][A-Za-z -]*:\s*)?([+-]?\d+(?:\.\d+)?)\.?", output.strip())
+    matched = re.fullmatch(
+        r"(?:(?:-\s*)?[A-Za-z][A-Za-z -]*(?:\s*\(1-[35]\))?:\s*)?([+-]?\d+(?:\.\d+)?)\.?",
+        output.strip(),
+    )
     if matched is None:
         raise ValueError("Expected a single numeric rubric score")
     score = float(matched[1])
