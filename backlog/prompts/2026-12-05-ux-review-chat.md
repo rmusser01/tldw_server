@@ -54,7 +54,7 @@ Inspect the repository's actual current implementation and governing docs rather
   - `Docs/Design/2026-10-04-chat-conversation-ux-remediation-design.md`
 - Governing ADRs:
   - `Docs/ADR/049-chat-history-selection-ownership.md` (owner-bound history selection, independent local copies)
-  - `Docs/ADR/096-webui-home-control-center-and-multi-persona-hub.md` (Home Control Center, Quick-Ask handoff into `/chat`, single floating Buddy, WebUI vs. sidepanel layout divergence)
+  - `Docs/ADR/137-webui-home-control-center-and-multi-persona-hub.md` (Home Control Center, Quick-Ask handoff into `/chat`, single floating Buddy, WebUI vs. sidepanel layout divergence)
 
 ### 3. Chatbook Console Parity Baseline
 - `Docs/Design/2026-09-16-chatbook-console-parity-matrix.md` (90 behavioral rows across 9 groups: **F** Modes/local/handoffs, **C** Sessions/composition, **B** Branches/forks/rewind, **X** Context/retrieval/knowledge, **A** Agent runs/decisions/fleets, **W** Workspaces/files/terminals/change review, **M** Attachments/media/voice, **R** Roleplay/selections/Canvas, **D** Inspection/usage/traces/recovery)
@@ -149,6 +149,6 @@ Organize your report cleanly so an engineering & design lead can act on it immed
      - **Horizon 1 (Core Everyday Console Ergonomics):** e.g., non-destructive edit/branch/rewind/fork UX, temporary promotion, multi-session attention/unread, selection side-chat, 3-view Conversation Inspector.
      - **Horizon 2 (Knowledge, Personal Context & Canvas):** Personal Context snapshot/review, compaction boundaries, Canvas revision workspace, trace capture UX.
      - **Horizon 3 (Agentic Workbench, Workspaces & Fleets):** approvals/ask-user/steer-vs-redirect, workspace bindings, per-turn diff review, persistent terminals, subagent fleet supervision.
-   - Note dependencies and what existing shared UI contracts (`ADR-049`, `ADR-096`, extension full-page parity) each horizon must respect.
+   - Note dependencies and what existing shared UI contracts (`ADR-049`, `ADR-137`, extension full-page parity) each horizon must respect.
 8. **Open Product Decisions for the Owner**
    - 3–6 crisp, high-leverage design/product trade-offs that require an owner decision before design specs begin (with recommended default + brief rationale for each).
