@@ -302,12 +302,15 @@ describe("ResultsTab drill-down details", () => {
     const dialog = screen.getByRole("dialog")
     expect(within(dialog).getByText("8:00")).toBeInTheDocument()
 
-    for (const [label, variant] of [
-      ["Correct", "success"],
-      ["Incorrect", "danger"],
-      ["Unanswered", "secondary"]
+    for (const [number, question, label, variant] of [
+      ["Question 1", "Powerhouse of the cell?", "Correct", "success"],
+      ["Question 2", "Cells are not alive.", "Incorrect", "danger"],
+      ["Question 3", "Cells have membranes.", "Unanswered", "secondary"]
     ]) {
-      const badge = within(dialog).getByText(label).closest('[data-ds-component="Badge"]')
+      const row = within(dialog).getByText(number).closest("li")
+      if (!row) throw new Error(`Missing result row for ${number}`)
+      expect(row).toHaveTextContent(question)
+      const badge = within(row).getByText(label).closest('[data-ds-component="Badge"]')
       expect(badge).toHaveAttribute("data-ds-variant", variant)
     }
   }, 15000)

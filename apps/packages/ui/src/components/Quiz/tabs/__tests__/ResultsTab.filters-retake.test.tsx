@@ -209,10 +209,12 @@ describe("ResultsTab filters and retake workflow", () => {
     const passed = screen.getByText("2/3 (67%)").closest('[data-ds-component="Badge"]')
     expect(passed).toHaveAttribute("data-ds-variant", "success")
     expect(passed).toHaveTextContent("Passed")
+    expect(passed?.querySelector('svg.lucide-circle-check-big[aria-hidden="true"]')).toBeInTheDocument()
 
     const failed = screen.getByText("1/3 (33%)").closest('[data-ds-component="Badge"]')
     expect(failed).toHaveAttribute("data-ds-variant", "danger")
     expect(failed).toHaveTextContent("Failed")
+    expect(failed?.querySelector('svg.lucide-circle-x[aria-hidden="true"]')).toBeInTheDocument()
 
     const incomplete = screen.getByText("Incomplete").closest('[data-ds-component="Badge"]')
     expect(incomplete).toHaveAttribute("data-ds-variant", "info")
