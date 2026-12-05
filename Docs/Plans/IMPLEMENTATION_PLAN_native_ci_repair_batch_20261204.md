@@ -1,5 +1,7 @@
 # Native CI reviewed repair batch — 2026-12-04
 
+> **Paused by requester on 2026-12-05.** Current work is saved in this checkpoint commit on PR #4264. See "Paused by requester" below for verified evidence and exact resume steps.
+
 Backlog: TASK-13260.278.18.83; existing per-unit tasks and frozen review manifests remain authoritative. PR: https://github.com/rmusser01/tldw_server/pull/4264 .
 
 ADR assessment: no new durable architecture decision. This batch preserves per-unit ADRs and accepted rationale; ADR-059 and ADR-084 govern canonical tracking and unique IDs. Task155's native backend remains held; the separate managed prerequisite is diagnostic tooling, not an approved production backend.
@@ -248,3 +250,27 @@ The unsafe-name fixture exposed a diagnostic validation gap: CPython normalizes 
 The two-code-file successor d029110903216d6786ea5d48a2132d280a2d69ee599e73e02a01db048b848148 is ACTUAL/security CLEAR at Root and the independent reviewer. The parent refuses changed original ZIP spelling before selection. Test data preserves malicious raw names, and wrapper fixtures use the same binary bytes as the real preparation path. Five narrow Windows-postcondition controls produced four assertion REDs, then passed; the complete actual local suite passes61 methods in0.328s with zero forbidden attempts and restored hooks. Three isolated inverses fail2/2/1 assertions without errors. All110 original assertion ASTs remain exact; scoped style/syntax/security and actual61-method quality checks pass without detector/baseline growth. The existing unsuppressed B102 disposition remains; workflow/protected sources are exact.
 
 This repairs the existing strict archive contract; it introduces no new durable architecture or native policy. Final index, normal configured checks and source publication are pending. Hosted signature/compiler compatibility and all native, cold, full-owner and release gates remain open. The in-progress Task127 source is excluded and preserved during this publication.
+
+
+## Paused by requester — 2026-12-05
+
+All current work is saved in this checkpoint commit on PR #4264. The preceding published head is45744929eb445551bc31af9a54e73aaf35d77a14; it contains the reviewed Windows raw-ZIP-name and byte-fixture repair. This checkpoint adds the current four Task127 source/control/workflow files and the pause records. The PR stays open and unarmed; its authored description is unchanged. Publishing this snapshot does not claim CI completion or native acceptance.
+
+Verified local evidence: the Windows header helper's61 pure controls pass, and the Task127 sidepanel helper's74 pure controls pass (63 original plus11 added). These results do not establish real Windows compilation or native sidepanel feasibility. Task127's full independent source/inverse review and hosted qualification remain open.
+
+The next isolated hosted run was deliberately left unstarted. TEMP remains eb49c52f82f4559ddeb2130f3c8b1cfa4627a4a1. Its run47522026029 failed control tests before signature verification or compilation; no capsule was produced. The accepted causal repair is on the Native branch but has not yet been published to TEMP. The temporary window returned Native with all144 owned bytes/modes exact, an empty index and zero stash operations before this checkpoint was prepared.
+
+Resume from here:
+
+1. Finish Task127 source-preservation/inverse and independent review before releasing any hosted public-CDP/onConnect diagnostic. Preserve all original assertions, window/document/owner identities and limits; worker continuity remains unknown.
+2. Normally publish the reviewed Windows repair subset to TEMP, run one first attempt at the new source, bind actual run/job/steps and audit the new closed capsule once. Do not rerun unchanged eb49 or refetch consumed evidence.
+3. Continue the remaining full Native/native-owner qualification only after its prerequisites pass. Ordinary-token/P1/P03/ctypes/G1-G6, cold/provider/full-owner/product/release criteria remain open. Unavailable original provider/card/scene inputs are still unavailable. Task13938 remains a bounded verified Done; five inherited Jobs skips remain unverified.
+
+No merge, summary waiver, new isolated hosted run, settings/protection change or new durable ADR decision follows from this paused snapshot. Existing task statuses and acceptance/DoD text are preserved.
+
+
+### Paused snapshot check limits
+
+Node syntax, cached actionlint, Ruff and Python3.12 compilation pass. Both Python files have only Black wrapping changes after the74-pass source, with whole-file AST equality; CJS/workflow are unchanged. All63 original test-method ASTs are preserved. The raw Bandit total is9 to10 LOW, with no MED/HIGH/errors. The added B603 is independently assessed as a non-vulnerability in the fixed trusted Node test harness and remains unsuppressed; this does not rely on VM sandboxing.
+
+The quality detector actually traverses0 of74 unittest methods because their existing class names are outside its collector. Quality qualification is OPEN, not passed; the detector and baseline were not changed. The pre-format hold0fbb3e... is preserved, with the wrapping successor bound in this checkpoint's publication manifest. Full independent Task127 source/inverse review and hosted feasibility remain open.

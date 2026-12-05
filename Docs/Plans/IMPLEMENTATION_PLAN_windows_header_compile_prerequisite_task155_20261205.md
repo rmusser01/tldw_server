@@ -1,5 +1,7 @@
 # Task155 Hosted Header Compilation Prerequisite Implementation Plan
 
+> **Paused before new-source hosted qualification.** The reviewed fix is in Native45744929; TEMP is unchanged at eb49 and no new isolated run has started. See the pause checkpoint below.
+
 > Root released implementation after the reviewed two-document packet and Native
 > d3b8 publication, with official Task155/parent association before source edits.
 > The candidate is exactly three new sources plus these two existing documents.
@@ -449,3 +451,10 @@ The unsafe-name fixture exposed a diagnostic validation gap: CPython normalizes 
 The two-code-file successor d029110903216d6786ea5d48a2132d280a2d69ee599e73e02a01db048b848148 is ACTUAL/security CLEAR at Root and the independent reviewer. The parent refuses changed original ZIP spelling before selection. Test data preserves malicious raw names, and wrapper fixtures use the same binary bytes as the real preparation path. Five narrow Windows-postcondition controls produced four assertion REDs, then passed; the complete actual local suite passes61 methods in0.328s with zero forbidden attempts and restored hooks. Three isolated inverses fail2/2/1 assertions without errors. All110 original assertion ASTs remain exact; scoped style/syntax/security and actual61-method quality checks pass without detector/baseline growth. The existing unsuppressed B102 disposition remains; workflow/protected sources are exact.
 
 This repairs the existing strict archive contract; it introduces no new durable architecture or native policy. Final index, normal configured checks and source publication are pending. Hosted signature/compiler compatibility and all native, cold, full-owner and release gates remain open. The in-progress Task127 source is excluded and preserved during this publication.
+
+
+## Paused before new-source hosted qualification — 2026-12-05
+
+The reviewed raw-name/byte-fixture fix is published in Native45744929eb445551bc31af9a54e73aaf35d77a14 and its61 pure controls pass. The requester then asked to push the current work to PR #4264 and pause. The TEMP publication window was returned before commit/push; TEMP therefore remains eb49c52f82f4559ddeb2130f3c8b1cfa4627a4a1. That first attempt failed controls before actual signature verification or compilation and produced no capsule. No compiler/ABI or native gate is qualified.
+
+Resume by normally publishing the accepted P03 subset on TEMP and running its first attempt at the new source. Bind provenance/actual steps, complete annotations before any genuinely needed failed log, and fetch a new closed capsule only once. Retain consumed evidence hashes and never refetch the old log. All original Windows native, P1/ordinary, ctypes, G1-G6, full-owner/product/release gates stay open. No new isolated hosted run is started by this pause checkpoint.

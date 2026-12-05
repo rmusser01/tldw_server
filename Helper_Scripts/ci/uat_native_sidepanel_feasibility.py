@@ -40,6 +40,22 @@ MANIFEST_OBSERVATION_FIELDS = {
     "runtimeLocaleValid",
     "remainderEqual",
 }
+DRIVER_PROFILE = "public-cdp-onconnect-instrumented"
+DRIVER_BOOLEAN_FIELDS = {
+    "runtimeBound",
+    "ownerEndpointMatched",
+    "targetContextMatched",
+    "senderDocumentMatched",
+    "documentStable",
+    "listenerRetired",
+    "receiverPortsRetired",
+    "initiatorRetired",
+    "proofHandlesRetired",
+    "proofRetired",
+    "secondaryRetired",
+    "withinAllowance",
+    "noDefaults",
+}
 
 
 def public_launch_observation(data: object) -> dict:
@@ -296,6 +312,68 @@ def public_native_capability_observation(data: object) -> dict:
     }
 
 
+def public_instrumented_driver_observation(data: object) -> dict:
+    """Expose exact closed protocol facts; identifiers and errors stay private."""
+    if not isinstance(data, dict):
+        return {"availability": "invalid"}
+    if "instrumentedDriverObservation" not in data:
+        return {"availability": "missing"}
+    value = data["instrumentedDriverObservation"]
+    if (
+        not isinstance(value, dict)
+        or set(value)
+        != DRIVER_BOOLEAN_FIELDS
+        | {
+            "profile",
+            "status",
+            "checkpoint",
+            "reason",
+            "workerContinuity",
+            "workerLifecycleEffects",
+            "connectAttempts",
+            "originalOwnerPageCount",
+        }
+        or value["profile"] != DRIVER_PROFILE
+        or value["workerContinuity"] != "unknown"
+        or value["workerLifecycleEffects"] != "unverified"
+        or type(value["status"]) is not str
+        or value["status"] not in {"pending", "ready", "failed"}
+        or type(value["checkpoint"]) is not str
+        or value["checkpoint"] not in {"owner", "native-target", "document", "proof-retirement", "actions"}
+        or type(value["reason"]) is not str
+        or value["reason"] not in {"none", "operation-failed", "cleanup-failed"}
+        or any(value[key] is not None and type(value[key]) is not bool for key in DRIVER_BOOLEAN_FIELDS)
+        or type(value["connectAttempts"]) is not int
+        or not 0 <= value["connectAttempts"] <= 1
+        or value["originalOwnerPageCount"] is not None
+        and (type(value["originalOwnerPageCount"]) is not int or not 0 <= value["originalOwnerPageCount"] <= 16)
+    ):
+        return {"availability": "invalid"}
+    if value["connectAttempts"] == 0:
+        if value["noDefaults"] is not None or value["secondaryRetired"] is not None:
+            return {"availability": "invalid"}
+    elif value["noDefaults"] is not True:
+        return {"availability": "invalid"}
+    for consequence, prerequisites in (
+        ("ownerEndpointMatched", ("runtimeBound",)),
+        ("targetContextMatched", ("ownerEndpointMatched",)),
+        ("senderDocumentMatched", ("targetContextMatched",)),
+        ("documentStable", ("senderDocumentMatched",)),
+        ("withinAllowance", ("documentStable", "proofRetired", "proofHandlesRetired")),
+    ):
+        if value[consequence] is True and any(value[key] is not True for key in prerequisites):
+            return {"availability": "invalid"}
+    if value["status"] == "ready" and (
+        value["checkpoint"] != "actions"
+        or value["reason"] != "none"
+        or value["connectAttempts"] != 1
+        or type(value["originalOwnerPageCount"]) is not int
+        or any(value[key] is not True for key in DRIVER_BOOLEAN_FIELDS)
+    ):
+        return {"availability": "invalid"}
+    return {"availability": "present", **value}
+
+
 def validate_admission(event: str, ref: str, attempt: str, head: str, dirty: str) -> None:
     """Admit only the declared first-attempt push and immutable application."""
     if (event, ref, attempt, head, dirty) != ("push", DIAGNOSTIC_REF, "1", SOURCE_SHA, ""):
@@ -336,6 +414,11 @@ def validate_report(report: dict) -> None:
 
 def validate_native(data: dict) -> None:
     """Reject tab lookalikes, foreign targets and unsupported completion claims."""
+    if "instrumentedDriverObservation" in data:
+        driver = public_instrumented_driver_observation(data)
+        if driver.get("availability") != "present" or driver.get("status") != "ready":
+            raise ValueError("Instrumented driver identity or retirement was not proved")
+        data = {key: value for key, value in data.items() if key != "instrumentedDriverObservation"}
     if "publicPageObservation" in data:
         pages = public_page_observation(data)
         if pages.get("availability") != "present" or pages.get("status") != "observed":
@@ -465,6 +548,8 @@ def main() -> None:
         "manifestObservation": {"availability": "missing"},
         "nativeCapabilityObservation": {"availability": "missing"},
         "publicPageObservation": {"availability": "missing"},
+        "instrumentedDriverObservation": {"availability": "missing"},
+        "driverProfile": DRIVER_PROFILE,
     }
     output = Path(os.environ["UAT_CAPSULE_DIR"]).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -489,6 +574,7 @@ def main() -> None:
             or not node
             or not git
             or not os.environ.get("DISPLAY")
+            or os.environ.get("UAT_NATIVE_DRIVER_PROFILE") != DRIVER_PROFILE
         ):
             raise ValueError("Declared hosted Linux Python and Xvfb prerequisites are required")
         source_state()
@@ -499,6 +585,8 @@ def main() -> None:
             raise ValueError("Diagnostic revision differs from the admitted event")
         capsule["diagnosticSha"] = diagnostic_head
         runtime = Path(tempfile.mkdtemp(prefix="native-sidepanel-", dir=os.environ["RUNNER_TEMP"]))
+        profile = runtime / "profile"
+        profile.mkdir(mode=0o700)
         frontend = source / "apps/tldw-frontend"
         report = runtime / "playwright.json"
         receipt = runtime / "native.json"
@@ -528,7 +616,8 @@ def main() -> None:
             CI="true",
             UAT_SOURCE_ROOT=str(source),
             UAT_NATIVE_RECEIPT=str(receipt),
-            UAT_NATIVE_PROFILE=str(runtime / "profile"),
+            UAT_NATIVE_PROFILE=str(profile),
+            UAT_NATIVE_DRIVER_PROFILE=DRIVER_PROFILE,
         )
         phase = "browser"
         with (runtime / "browser.private.log").open("wb") as stream:
@@ -539,6 +628,7 @@ def main() -> None:
                 stdout=stream,
                 stderr=stream,
                 start_new_session=True,
+                umask=0o077,
             )
             exitcode = process.wait(timeout=240)
             capsule["browserExit"] = exitcode
@@ -547,11 +637,13 @@ def main() -> None:
                 capsule["manifestObservation"] = {"availability": "invalid"}
                 capsule["nativeCapabilityObservation"] = {"availability": "invalid"}
                 capsule["publicPageObservation"] = {"availability": "invalid"}
+                capsule["instrumentedDriverObservation"] = {"availability": "invalid"}
                 raw = json.loads(receipt.read_text(encoding="utf-8"))
                 capsule["launchObservation"] = public_launch_observation(raw)
                 capsule["manifestObservation"] = public_manifest_observation(raw)
                 capsule["nativeCapabilityObservation"] = public_native_capability_observation(raw)
                 capsule["publicPageObservation"] = public_page_observation(raw)
+                capsule["instrumentedDriverObservation"] = public_instrumented_driver_observation(raw)
                 if not isinstance(raw, dict):
                     raise ValueError("Invalid native receipt")
                 stages = {
@@ -575,6 +667,8 @@ def main() -> None:
         phase = "report"
         validate_report(json.loads(report.read_text(encoding="utf-8")))
         native = json.loads(receipt.read_text(encoding="utf-8"))
+        if "instrumentedDriverObservation" not in native:
+            raise ValueError("The declared instrumented driver receipt is required")
         validate_native(native)
         capsule.update(native=native, browserReportSha256=hashlib.sha256(report.read_bytes()).hexdigest())
         phase = "complete"

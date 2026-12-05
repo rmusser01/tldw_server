@@ -75,6 +75,7 @@ jobs:
         env:
           UAT_SOURCE_ROOT: ${{ github.workspace }}/application
           UAT_CAPSULE_DIR: ${{ runner.temp }}/native-sidepanel-capsule
+          UAT_NATIVE_DRIVER_PROFILE: public-cdp-onconnect-instrumented
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/native-sidepanel-browsers
         run: xvfb-run -a python diagnostic/Helper_Scripts/ci/uat_native_sidepanel_feasibility.py
       - name: Publish content-free diagnostic capsule only

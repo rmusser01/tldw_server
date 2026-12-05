@@ -570,9 +570,7 @@ def run_actual_native_page_failure(scenario="owned"):
     source = DRIVER.with_suffix(".spec.cjs").read_text(encoding="utf-8")
     start = source.find("const NATIVE_CAPABILITY_TYPES")
     helpers = source[start : source.index("\ntest(title,", start)] if start >= 0 else ""
-    boundary = source[
-        source.index("    // A real panel must be exposed") : source.index("    const panel = context.pages().find")
-    ]
+    boundary = source[source.index("    // A real panel must be exposed") : source.index("    const panel = ")]
     node = shutil.which("node")
     if node is None:
         raise RuntimeError("The existing Node executable is required for pure capability controls")
@@ -687,7 +685,7 @@ if (mode === 'large-native-window') receipt.nativeContexts[0].windowId = 2147483
 if (mode === 'missing-native-context') delete receipt.nativeContexts
 if (mode === 'receipt-fault') Object.defineProperty(receipt, 'nativeCapabilityObservation', { set() { throw new Error(privateValue) } })
 const sandbox = {
-  URL, chrome, context, options, receipt, extensionId, originalError,
+  URL, chrome, context, nativeDriverContext: context, options, receipt, extensionId, originalError,
   nativeCapabilityDeadline: mode === 'expired' ? -1 : mode === 'short-window' ? 25 : 180000,
   performance: { now: () => now },
   setTimeout(fn, delay) { timers.push({ fn, delay, cleared: false }); return timers.length },
@@ -1435,6 +1433,358 @@ class NativeTargetAndPublicPageCountsTests(unittest.TestCase):
         data["publicPageObservation"] = result["observation"]
         with self.assertRaises(ValueError):
             gate.validate_native(data)
+
+
+def run_actual_instrumented_boundary(scenario="valid"):
+    """Run actual Settings/identity/finally source with owned inert receivers.
+
+    Launch/artifact acquisition/resource I/O are excluded. No installed module
+    or real browser/worker/native availability is modeled as qualified.
+    """
+    source = DRIVER.with_suffix(".spec.cjs").read_text(encoding="utf-8")
+    start = source.index("function prepareManifestComparison")
+    helpers = source[start : source.index("\ntest(title,", start)]
+    start = source.index("    receipt.phase = 'settings-ui'")
+    boundary = source[start : source.index("    receipt.phase = 'resource-readback'", start)]
+    cleanup = source[source.rindex("  } catch (error) {") : source.rindex("\n})")]
+    node = shutil.which("node")
+    if node is None:
+        raise RuntimeError("Existing Node is required; unavailable setup is not RED")
+    script = r"""
+const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const { EventEmitter } = require('node:events')
+const path = require('node:path'), vm = require('node:vm')
+const input = JSON.parse(readFileSync(0, 'utf8')), mode = input.scenario
+const events = [], timers = [], handles = [], sessions = [], ports = []
+const extensionId = 'a'.repeat(32), origin = 'chrome-extension://' + extensionId
+const documentId = '00000000-0000-4000-8000-000000000001'
+const originalError = Object.freeze(Object.defineProperty({}, 'message', { get() { throw new Error('Private error read') } }))
+let now = 0, nativeCreated = false, physicalClosed = false, connected = true, written, lateConnect
+const listenerSet = new Set()
+const nativeRows = [{ contextType:'SIDE_PANEL',contextId:'native-context',documentId,
+  documentUrl:origin+'/sidepanel.html#/',windowId:7 }]
+const documentObject = { visibilityState:'visible',hasFocus:()=>true }
+function port(kind) {
+  const value = { closed:false,disconnect() { events.push(kind+'-disconnect');value.closed=true } }
+  ports.push(value);return value
+}
+const chrome = {
+  runtime:{
+    onConnect:{ addListener(fn) { events.push('listener-add');listenerSet.add(fn) },
+      removeListener(fn) { events.push('listener-remove');if(mode!=='listener-noop') listenerSet.delete(fn) },
+      hasListener(fn) { return listenerSet.has(fn) } },
+    connect(settings) {
+      events.push('native-connect')
+      const sender = { id:extensionId,url:nativeRows[0].documentUrl,documentId }
+      if(mode==='missing-sender-document') delete sender.documentId
+      if(mode==='foreign-sender-document') sender.documentId='00000000-0000-4000-8000-000000000002'
+      const receiver=Object.assign(port('receiver'),{name:settings.name,sender}),initiator=port('initiator')
+      Promise.resolve().then(()=>{
+        events.push('production-callbacks-observed')
+        for(const fn of listenerSet) fn(receiver)
+        if(mode==='duplicate-port') for(const fn of listenerSet) fn(Object.assign(port('receiver'),{name:settings.name,sender}))
+      })
+      return initiator
+    },
+    getContexts() { return Promise.resolve(nativeCreated?nativeRows:[]) },
+  },
+  windows:{ getCurrent:()=>Promise.resolve({id:7}) },
+  tabs:{ getCurrent:()=>Promise.resolve(undefined) },
+  extension:{ getViews:()=>[{location:{href:nativeRows[0].documentUrl},document:documentObject}] },
+}
+function unwrap(value) {
+  if(value&&value.__handle) return value.value
+  if(value&&Object.getPrototypeOf(value)===Object.prototype) return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,unwrap(item)]))
+  return value
+}
+function evaluate(fn,arg,page) {
+  const doc=mode==='changed-document'&&events.includes('native-connect')?{}:documentObject
+  return vm.runInNewContext('('+fn.toString()+')(argument)',{
+    chrome,document:doc,location:{href:page.url()},URL,argument:unwrap(arg),
+  },{timeout:1000})
+}
+function handle(value,page) {
+  const result={__handle:true,value,disposed:false,
+    evaluate(fn,arg) { return Promise.resolve(vm.runInNewContext('('+fn.toString()+')(value,argument)',{
+      value,argument:unwrap(arg),document:mode==='changed-document'&&events.includes('native-connect')?{}:documentObject,
+      chrome,location:{href:page.url()},URL,
+    },{timeout:1000})) },
+    dispose() { events.push('handle-dispose');result.disposed=true;return Promise.resolve() },
+  }
+  handles.push(result);return result
+}
+function page(kind) {
+  const result={url:()=>origin+'/'+kind+'.html'+(kind==='options'?'#/settings':'#/'),
+    on() {},off() {},mainFrame() { return result },
+    goto(url,settings) { assert.equal(settings.timeout,15000);events.push('options-goto');return Promise.resolve() },
+    getByRole(role,settings) {
+      assert.equal(role,'button');assert.equal(settings.name,'Switch to Sidebar');assert.equal(settings.exact,true)
+      return {click(settings) { assert.equal(settings.timeout,15000);events.push('settings-click');nativeCreated=true;if(mode==='expired-after-click') now=1001;return Promise.resolve() }}
+    },
+    locator(selector) { assert.equal(selector,'body');return {click(settings) {assert.equal(settings.timeout,15000);events.push('panel-body-click');return Promise.resolve()}} },
+    evaluate(fn,arg) {return Promise.resolve(evaluate(fn,arg,result))},
+    evaluateHandle(fn,arg) {events.push(kind+'-handle');return Promise.resolve(handle(evaluate(fn,arg,result),result))},
+  }
+  return result
+}
+const options=page('options'),panel=page('sidepanel')
+function session(pageValue) {
+  const result={detached:false,
+    send(method) {
+      if(method==='Browser.getVersion') return Promise.resolve({product:'Chrome/159.0.8154.6'})
+      if(method==='Target.getTargets') return Promise.resolve({targetInfos:[
+        {type:'page',targetId:'options-target',browserContextId:'physical-context',url:options.url()},
+        ...(nativeCreated?[{type:'page',targetId:'native-target',browserContextId:'physical-context',url:panel.url()}]:[]),
+      ]})
+      assert.equal(method,'Target.getTargetInfo')
+      const native=pageValue===panel;events.push(native?'native-target-query':'owner-target-query')
+      return Promise.resolve({targetInfo:{type:'page',targetId:native?'native-target':'options-target',
+        browserContextId:native&&mode==='foreign-target-context'?'foreign-context':'physical-context',
+        url:native?panel.url():options.url()}})
+    },
+    detach() {events.push('session-detach');result.detached=true;return Promise.resolve()},
+  }
+  sessions.push(result);return result
+}
+const originalBrowser={version:()=>'159.0.8154.6',newBrowserCDPSession:()=>Promise.resolve(session())}
+const context={pages:()=>[options,panel],browser:()=>originalBrowser,on() {},off() {},
+  newCDPSession:pageValue=>Promise.resolve(session(pageValue)),
+  close() {events.push('physical-close');physicalClosed=true;return Promise.resolve()}}
+const driverContext={pages:()=>mode.startsWith('page-error')?[options]:[options,panel],on() {},off() {},newCDPSession:pageValue=>Promise.resolve(session(pageValue))}
+const secondary={contexts:()=>[driverContext],isConnected:()=>connected,
+  close() {events.push('secondary-close');if(!mode.includes('secondary-noop')) connected=false;return Promise.resolve()}}
+const connectCalls=[]
+const chromium={connectOverCDP(endpoint,settings) {
+  events.push('public-reconnect');connectCalls.push({noDefaults:settings.noDefaults,timeout:settings.timeout})
+  if(mode==='late-connect') return new Promise(resolve=>{lateConnect=()=>resolve(secondary)})
+  return Promise.resolve(secondary)
+}}
+const stats={dev:1,ino:2,uid:1000,mode:0o40700,size:0,nlink:1,isDirectory:()=>true,isFile:()=>false,isSymbolicLink:()=>false}
+const portFile=mode==='invalid-endpoint'?'32100\nws://foreign.invalid/devtools/browser/private':
+  mode==='endpoint-overflow'?'x'.repeat(4097):'32100\n/devtools/browser/00000000-0000-4000-8000-000000000003'
+const fileStats={...stats,ino:3,mode:0o100600,size:Buffer.byteLength(portFile),isDirectory:()=>false,isFile:()=>true}
+const http={get(settings,callback) {
+  events.push('endpoint-descriptors');assert.equal(settings.hostname,'127.0.0.1');assert.equal(settings.path,'/json/list');assert.equal(settings.port,32100)
+  const request=new EventEmitter();request.destroy=()=>events.push('request-destroy')
+  const response=new EventEmitter();response.statusCode=200;response.headers={};response.destroy=()=>events.push('response-destroy')
+  Promise.resolve().then(()=>{callback(response);response.emit('data',Buffer.from(JSON.stringify([
+    {id:mode==='foreign-descriptor'?'foreign-target':'options-target',type:'page',url:options.url(),webSocketDebuggerUrl:'ws://127.0.0.1:32100/devtools/page/options-target'},
+  ])));response.emit('end')})
+  return request
+}}
+function expect(value) {
+  return {toBe(expected) {assert.equal(value,expected)},async toBeVisible(settings) {assert.equal(settings.timeout,15000)},async toBeEnabled() {}}
+}
+expect.poll=(callback,settings)=>({async toBe(expected) {assert.equal(settings.timeout,15000);if(await callback()!==expected) throw originalError}})
+const receipt={phase:'settings-ui',nativeContexts:[],sameUrlTabContexts:0,nativePageCount:0,pageErrors:0,
+  launchObservation:{outcome:'passed'},contextClosed:false,artifactVerifiedAfter:false}
+const sandbox={URL,Buffer,path,http,chromium,context,options,panel,receipt,extensionId,origin,expect,chrome,
+  worker:{evaluate:fn=>Promise.resolve(evaluate(fn,undefined,options))},
+  before:{},extensionDir:'/owned/artifact',publicPageObserver:null,nativeDriver:null,primaryError:null,
+  nativeLaunchBinding:{profile:'/owned/profile',profileIdentity:{dev:1,ino:2,uid:1000},check:()=>true},
+  nativeCapabilityDeadline:mode==='expired-owner'?-1:180000,observeErrors() {},
+  process:{env:{UAT_NATIVE_PROFILE:'/owned/profile',UAT_NATIVE_DRIVER_PROFILE:'public-cdp-onconnect-instrumented',HOME:'/owned'},platform:'linux',geteuid:()=>1000},
+  performance:{now:()=>now},
+  setTimeout(fn,delay) {timers.push({fn,delay,cleared:false});return timers.length},
+  clearTimeout(id) {timers[id-1].cleared=true},
+  randomBytes:()=>Buffer.alloc(16,1),fsConstants:{O_RDONLY:0,O_NOFOLLOW:1},
+  lstatSync:p=>p.endsWith('DevToolsActivePort')?
+    mode==='endpoint-replaced-after-connect'&&events.includes('public-reconnect')?{...fileStats,ino:4}:fileStats:stats,
+  realpathSync:p=>p,readdirSync:()=>[],
+  openSync:()=>4,fstatSync:()=>fileStats,closeSync() {},readFileSync:()=>portFile,
+  readSync(fd,buffer) {return buffer.write(portFile)},
+  verifyArtifactSeal() {events.push('artifact-verify')},
+  writeFileSync(file,value) {written=JSON.parse(value)},
+}
+sandbox.process.env.UAT_NATIVE_RECEIPT='/owned/receipt'
+let caught=false,sameOriginalError=false,exceptionClass=null
+const work=vm.runInNewContext(input.helpers+'\n(async()=>{try {\n'+input.boundary+'\n'+input.cleanup+'\n})()',sandbox,{timeout:1000})
+const finish=Promise.resolve(work).then(()=>{},error=>{caught=true;sameOriginalError=error===originalError;exceptionClass=error?.name??'unclassified'})
+;(async()=>{
+  if(mode==='late-connect') {
+    for(let i=0;i<80;i+=1) await Promise.resolve()
+    now=1001;for(const timer of timers) if(!timer.cleared) timer.fn()
+    for(let i=0;i<80;i+=1) await Promise.resolve()
+    if(lateConnect) lateConnect()
+  }
+  await finish;for(let i=0;i<80;i+=1) await Promise.resolve()
+  process.stdout.write(JSON.stringify({caught,sameOriginalError,exceptionClass,connectCalls,events,
+    bodyClicks:events.filter(value=>value==='panel-body-click').length,physicalClosed,secondaryRetired:!connected,
+    listenerCount:listenerSet.size,portCount:ports.length,openPorts:ports.filter(value=>!value.closed).length,
+    undisposedHandles:handles.filter(value=>!value.disposed).length,attachedSessions:sessions.filter(value=>!value.detached).length,
+    observation:written?.instrumentedDriverObservation??null}))
+})().catch(()=>{process.exitCode=1})
+"""
+    result = subprocess.run(
+        [node, "--input-type=commonjs", "--eval", script],
+        input=json.dumps({"scenario": scenario, "helpers": helpers, "boundary": boundary, "cleanup": cleanup}),
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=5,
+        env={key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "WINDIR") if key in os.environ},
+    )
+    return json.loads(result.stdout)
+
+
+def instrumented_driver_observation():
+    """Literal completed protocol facts, never a hosted/native result."""
+    return {
+        "profile": "public-cdp-onconnect-instrumented",
+        "status": "ready",
+        "checkpoint": "actions",
+        "reason": "none",
+        "workerContinuity": "unknown",
+        "workerLifecycleEffects": "unverified",
+        "runtimeBound": True,
+        "ownerEndpointMatched": True,
+        "targetContextMatched": True,
+        "senderDocumentMatched": True,
+        "documentStable": True,
+        "listenerRetired": True,
+        "receiverPortsRetired": True,
+        "initiatorRetired": True,
+        "proofHandlesRetired": True,
+        "proofRetired": True,
+        "secondaryRetired": True,
+        "withinAllowance": True,
+        "connectAttempts": 1,
+        "noDefaults": True,
+        "originalOwnerPageCount": 0,
+    }
+
+
+class InstrumentedNativeDriverTests(unittest.TestCase):
+    def test_valid_instrumented_receipt_preserves_every_original_native_guard(self):
+        data = native_receipt()
+        data["instrumentedDriverObservation"] = instrumented_driver_observation()
+        gate.validate_native(data)
+
+    def test_actual_case_orders_owner_before_click_and_one_public_reconnect(self):
+        result = run_actual_instrumented_boundary()
+        self.assertIs(result["caught"], False)
+        self.assertEqual(len(result["connectCalls"]), 1)
+        self.assertIs(result["connectCalls"][0]["noDefaults"], True)
+        self.assertGreater(result["connectCalls"][0]["timeout"], 0)
+        self.assertLessEqual(result["connectCalls"][0]["timeout"], 1000)
+        self.assertLess(result["events"].index("owner-target-query"), result["events"].index("settings-click"))
+        self.assertLess(result["events"].index("settings-click"), result["events"].index("public-reconnect"))
+        self.assertEqual(result["bodyClicks"], 1)
+        click = result["events"].index("panel-body-click")
+        for event in ("listener-remove", "receiver-disconnect", "initiator-disconnect", "handle-dispose"):
+            self.assertLess(max(index for index, value in enumerate(result["events"]) if value == event), click)
+        self.assertEqual(
+            (result["listenerCount"], result["openPorts"], result["undisposedHandles"], result["attachedSessions"]),
+            (0, 0, 0, 0),
+        )
+        self.assertIs(result["physicalClosed"], True)
+        self.assertIs(result["secondaryRetired"], True)
+        self.assertLess(result["events"].index("secondary-close"), result["events"].index("physical-close"))
+
+    def test_actual_case_refuses_missing_sender_document_before_panel_action(self):
+        result = run_actual_instrumented_boundary("missing-sender-document")
+        self.assertIs(result["caught"], True)
+        self.assertEqual(result["bodyClicks"], 0)
+        self.assertIs(result["physicalClosed"], True)
+
+    def test_actual_case_refuses_document_or_context_substitution(self):
+        for scenario in ("changed-document", "foreign-target-context"):
+            with self.subTest(scenario=scenario):
+                result = run_actual_instrumented_boundary(scenario)
+                self.assertIs(result["caught"], True)
+                self.assertEqual(result["bodyClicks"], 0)
+
+    def test_actual_case_rejects_duplicate_ports_and_keeps_unknown_cleanup_failed(self):
+        for scenario in ("duplicate-port", "foreign-sender-document", "listener-noop"):
+            with self.subTest(scenario=scenario):
+                result = run_actual_instrumented_boundary(scenario)
+                self.assertIs(result["caught"], True)
+                self.assertEqual(result["bodyClicks"], 0)
+                self.assertIs(result["physicalClosed"], True)
+                self.assertIs(result["secondaryRetired"], True)
+        result = run_actual_instrumented_boundary("listener-noop")
+        self.assertEqual(result["listenerCount"], 1)
+        self.assertIs(result["observation"]["listenerRetired"], False)
+
+    def test_actual_case_retires_late_secondary_without_reconnect_or_new_allowance(self):
+        result = run_actual_instrumented_boundary("late-connect")
+        self.assertIs(result["caught"], True)
+        self.assertEqual(len(result["connectCalls"]), 1)
+        self.assertEqual(result["bodyClicks"], 0)
+        self.assertIs(result["secondaryRetired"], True)
+        self.assertIs(result["physicalClosed"], True)
+        self.assertEqual(result["events"].count("secondary-close"), 1)
+
+    def test_actual_case_cleanup_failure_cannot_replace_the_original_page_error(self):
+        result = run_actual_instrumented_boundary("page-error-and-secondary-noop")
+        self.assertIs(result["caught"], True)
+        self.assertIs(result["sameOriginalError"], True)
+        self.assertIs(result["physicalClosed"], True)
+        self.assertIs(result["secondaryRetired"], False)
+        self.assertIs(result["observation"]["secondaryRetired"], False)
+
+    def test_actual_case_expires_before_added_dispatch_and_never_restarts_budget(self):
+        for scenario in ("expired-owner", "expired-after-click"):
+            with self.subTest(scenario=scenario):
+                result = run_actual_instrumented_boundary(scenario)
+                self.assertIs(result["caught"], True)
+                self.assertEqual(result["connectCalls"], [])
+                self.assertEqual(result["bodyClicks"], 0)
+                self.assertIs(result["physicalClosed"], True)
+        self.assertNotIn("owner-target-query", run_actual_instrumented_boundary("expired-owner")["events"])
+
+    def test_actual_case_refuses_foreign_or_changed_endpoint_without_panel_action(self):
+        for scenario in (
+            "invalid-endpoint",
+            "endpoint-overflow",
+            "foreign-descriptor",
+            "endpoint-replaced-after-connect",
+        ):
+            with self.subTest(scenario=scenario):
+                result = run_actual_instrumented_boundary(scenario)
+                self.assertIs(result["caught"], True)
+                self.assertEqual(result["bodyClicks"], 0)
+                self.assertIs(result["physicalClosed"], True)
+                if scenario != "endpoint-replaced-after-connect":
+                    self.assertNotIn("settings-click", result["events"])
+
+    def test_projection_is_exact_private_and_cannot_credit_unknown_retirement(self):
+        self.assertEqual(gate.public_instrumented_driver_observation({}), {"availability": "missing"})
+        valid = instrumented_driver_observation()
+        self.assertEqual(
+            gate.public_instrumented_driver_observation({"instrumentedDriverObservation": valid}),
+            {"availability": "present", **valid},
+        )
+        for key in valid:
+            for replacement in (None, "PRIVATE-path-id-content-error", [], {}, 17):
+                with self.subTest(key=key, replacement=replacement):
+                    value = {**valid, key: replacement}
+                    projected = gate.public_instrumented_driver_observation({"instrumentedDriverObservation": value})
+                    self.assertEqual(projected, {"availability": "invalid"})
+                    self.assertNotIn("PRIVATE", json.dumps(projected))
+        for key in gate.DRIVER_BOOLEAN_FIELDS:
+            value = {**valid, key: False}
+            data = native_receipt()
+            data["instrumentedDriverObservation"] = value
+            with self.assertRaises(ValueError):
+                gate.validate_native(data)
+        value = {**valid, "private": "PRIVATE"}
+        self.assertEqual(
+            gate.public_instrumented_driver_observation({"instrumentedDriverObservation": value}),
+            {"availability": "invalid"},
+        )
+
+    def test_profile_observation_never_replaces_any_original_native_oracle(self):
+        for key, value in (("nativePageCount", 0), ("resourceReadbacks", []), ("contextClosed", False)):
+            with self.subTest(key=key):
+                data = native_receipt()
+                data["instrumentedDriverObservation"] = instrumented_driver_observation()
+                data[key] = value
+                with self.assertRaises(ValueError):
+                    gate.validate_native(data)
+        result = run_actual_instrumented_boundary()
+        self.assertEqual(result["observation"], {**instrumented_driver_observation(), "originalOwnerPageCount": 1})
 
 
 if __name__ == "__main__":

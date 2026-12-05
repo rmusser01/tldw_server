@@ -1,5 +1,7 @@
 # Task127 instrumented public-CDP/onConnect capability diagnostic plan
 
+> **Paused implementation snapshot.** The current four source files are included in this checkpoint;74 pure controls passed. Independent source/inverse review and hosted qualification remain open. See the pause checkpoint below.
+
 > Future inline execution uses `executing-plans` only after Root releases an
 > exact source/API manifest. This two-document packet authorizes no implementation,
 > delegation, runtime, publication or hosted run.
@@ -217,3 +219,17 @@ Root owns the task/PR assessment; no accepted rationale or ADR status is edited.
 ## Source implementation release after protected restoration
 
 Corrected design821af5186dff357698402fca9aac910fb9c47bb33c17151dfb5efac20ab952e1 is committed in Native edac1b2001d122a7b4ab9fe919584da810d5ceee. Root released the four existing source/control/workflow paths after the P03 window restored all144 owned bytes/modes and an empty index. Source-backed profile review is recorded; actual host eligibility remains unobserved. The two retained actual-path assertion REDs are not hosted evidence. Remaining identity, lifetime, source/privacy and original-oracle controls must exercise the actual boundary before independent review and a separately released hosted case. Instrumentation effects and worker continuity stay unverified; original native/cold/full-workload acceptance stays open.
+
+
+## Paused implementation checkpoint — 2026-12-05
+
+The requester asked to push current work to PR #4264 and pause here. This checkpoint includes all four current Task127 source/control/workflow files from frozen hold0fbb3e15d0294b3ee2d8657e66f4c97c5bf918c26c19186f91906e87f709bfa0. The74 pure controls passed, including63 prior cases and11 new integrated driver controls. No installed SDK/browser/network runtime or new hosted diagnostic ran. Full independent actual-source/inverse review and hosted feasibility remain open; this is a paused implementation snapshot.
+
+Resume with preservation/inverse and independent review, then normal exact-source publication before any separately released hosted diagnostic. Preserve the original15 expects/two polls, exact document/context/native window checks, original action and cleanup limits. The public connection/onConnect bridge is instrumented and may affect worker lifecycle; worker continuity/effects stay unknown. NativeUatQualified and certifiesRelease remain false. Stage statuses remain In Progress/Not Started as evidence requires; no task acceptance or native/release gate has closed.
+
+
+### Paused snapshot check limits
+
+Node syntax, cached actionlint, Ruff and Python3.12 compilation pass. Both Python files have only Black wrapping changes after the74-pass source, with whole-file AST equality; CJS/workflow are unchanged. All63 original test-method ASTs are preserved. The raw Bandit total is9 to10 LOW, with no MED/HIGH/errors. The added B603 is independently assessed as a non-vulnerability in the fixed trusted Node test harness and remains unsuppressed; this does not rely on VM sandboxing.
+
+The quality detector actually traverses0 of74 unittest methods because their existing class names are outside its collector. Quality qualification is OPEN, not passed; the detector and baseline were not changed. The pre-format hold0fbb3e... is preserved, with the wrapping successor bound in this checkpoint's publication manifest. Full independent Task127 source/inverse review and hosted feasibility remain open.
