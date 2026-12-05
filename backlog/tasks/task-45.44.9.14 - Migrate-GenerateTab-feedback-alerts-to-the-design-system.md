@@ -37,12 +37,13 @@ Stage 1 (audit): Done. At dev 6a5472bbe4, the full guard reports eight live unba
 Stage 2: Done. Fifteen new or strengthened regression cases reproduced the missing shared Alert marker before the migration. All nine Alert branches now use the shared primitive. Preserved translated text, test IDs where present, error details, retry requests and the Media Library link. Informational and success notices use the shared polite status role; warnings and errors use the shared alert role.
 Stage 3 local verification: Done. 128 focused tests in seven files passed. GenerateTab guard: 8 unbaselined / 0 active / 5 stale to 0 / 0 / 0. Flashcards, Quiz, and StudySuggestions: 25 / 1 / 11 to 17 / 1 / 6. Full guard: 76 / 22 / 27 to 68 / 22 / 22, still exits 1 on pre-existing out-of-slice findings; verified that every other finding is unchanged. ESLint has 0 errors and no new warnings; UI typecheck output exactly matches the 12 unrelated dev diagnostics. Bandit is inapplicable to this TypeScript, JSON, and Markdown scope. No full browser run. No new ADR required. Public issue #1666 stays open for remaining tabs.
 Stage 3 publication: draft PR #4394 opened against dev. GitHub #1666 and epic #1655 track the slice separately from merged burn-down counts.
+PR #4394 review follow-up: restored the legacy AntD alert role on the source-review summary, no-media guidance, and generated study-materials summary. This supersedes the earlier default-status choice: these notices mount with their message, so a new polite live region may not announce it. Visual variants, labels, actions, and shared Alert defaults are unchanged. Three red role checks reproduced the difference; all 128 tests passed after the fix. Full guard and package TypeScript outputs match their previous baselines; no new ESLint diagnostics. No Python scope for Bandit and no manual screen-reader run. No new ADR.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Migrated all nine GenerateTab callouts to design-system Alert and removed only five verified stale rows. GenerateTab has no remaining guard findings or exceptions; unrelated findings and typecheck debt are unchanged. The verified migration preserves source selection, translated feedback, retries, links, and destinations. The 128 focused tests passed. Public delivery is tracked in the migration PR and #1666.
+Migrated all nine GenerateTab callouts to design-system Alert, preserving the original alert announcement role, copy, links, and retry behavior. Removed only five verified stale rows and cleared all eight live GenerateTab findings. All 128 focused tests passed. Unrelated guard, lint, and TypeScript debt is unchanged. Public delivery is tracked in PR #4394 and issue #1666.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

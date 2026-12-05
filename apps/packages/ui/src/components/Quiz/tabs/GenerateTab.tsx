@@ -1599,6 +1599,7 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
         <Alert
           className="mb-4"
           variant="info"
+          role="alert"
           data-testid="generate-source-review-handoff-summary"
           title={t("option:quiz.sourceReviewHandoffLoaded", {
             defaultValue: "Scheduled review sources loaded",
@@ -1623,6 +1624,7 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
               {!isLoadingList && loadedMediaItems.length === 0 && (
                 <Alert
                   variant="info"
+                  role="alert"
                   data-testid="quiz-generate-no-media"
                   title={t("option:quiz.generate.noMedia", {
                     defaultValue: "No media content found",
@@ -2434,6 +2436,7 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
                 {generatedPreview.flashcardsSummary ? (
                   <Alert
                     data-testid="generate-study-materials-summary"
+                    role="alert"
                     variant={
                       generatedPreview.flashcardsSummary.status === "success"
                         ? "success"

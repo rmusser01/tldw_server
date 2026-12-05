@@ -155,7 +155,7 @@ describe("GenerateTab source-review handoff", () => {
     })
 
     const summary = expectInsideDesignSystemAlert("Scheduled review sources loaded")
-    expect(summary).toHaveAttribute("role", "status")
+    expect(summary).toHaveAttribute("role", "alert")
     expect(summary).toHaveTextContent("Neuro review")
     await waitFor(() => {
       expect(screen.getAllByText("2 sources selected").length).toBeGreaterThan(
