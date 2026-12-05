@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.Audiobooks.tag_parser import (
 )
 from tldw_Server_API.app.core.Chunking.strategies.ebook_chapters import EbookChapterChunkingStrategy
 from tldw_Server_API.app.core.config import get_config_value
+from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
@@ -375,7 +376,54 @@ def _build_filename(prefix: str, suffix: str, ext: str) -> str:
     base = _sanitize_filename(prefix)
     tag = _sanitize_filename(suffix)
     ext_clean = _sanitize_filename(ext)
-    return f"{base}_{tag}.{ext_clean}"
+    tail = f"_{tag}.{ext_clean}"
+    # Keep the role and extension when a Unicode display title fills a basename.
+    remaining = 255 - len(tail.encode("utf-8"))
+    return base.encode("utf-8")[:remaining].decode("utf-8", errors="ignore") + tail
+
+
+def _create_named_audiobook_output(
+    collections_db: CollectionsDatabase,
+    *,
+    download_filename: str | None,
+    project_db_id: int | None,
+    type_: str,
+    title: str,
+    format_: str,
+    storage_path: str,
+    metadata_json: str | None,
+    job_id: int | None,
+) -> CollectionsDatabase.OutputArtifactRow:
+    """Keep download labels independent from the unique active catalog title."""
+    metadata = json.loads(metadata_json or "{}") if download_filename is not None else {}
+    if download_filename is not None:
+        metadata["download_filename"] = download_filename
+    candidate = title
+    occurrence = 1
+    while True:
+        if download_filename is not None:
+            metadata["original_title"] = candidate
+            metadata_json = json.dumps(metadata)
+        try:
+            return collections_db.create_output_artifact(
+                type_=type_,
+                title=candidate,
+                format_=format_,
+                storage_path=storage_path,
+                metadata_json=metadata_json,
+                job_id=job_id,
+            )
+        except UniqueConstraintError as exc:
+            if download_filename is None or project_db_id is None:
+                raise
+            # Retry only the per-user active title/format constraint.
+            try:
+                collections_db.get_output_artifact_by_title(candidate, format_)
+            except KeyError:
+                raise exc from None
+            project_label = str(project_db_id) if occurrence == 1 else f"{project_db_id}, {occurrence}"
+            candidate = f"{title} (project {project_label})"
+            occurrence += 1
 
 
 def _resolve_item_title(item_metadata: dict[str, Any], source_metadata: dict[str, Any]) -> str | None:
@@ -926,6 +974,7 @@ def _load_voice_profile(
 def _create_output_and_link(
     collections_db: CollectionsDatabase,
     *,
+    download_filename: str | None = None,
     output_type: str,
     title: str,
     format_: str,
@@ -961,7 +1010,10 @@ def _create_output_and_link(
 
     metadata_json = _merge_metadata_with_bytes(metadata_json, size_bytes)
 
-    row = collections_db.create_output_artifact(
+    row = _create_named_audiobook_output(
+        collections_db,
+        download_filename=download_filename,
+        project_db_id=project_db_id,
         type_=output_type,
         title=title,
         format_=format_,
@@ -985,7 +1037,7 @@ def _create_output_and_link(
             artifact_type=artifact_type,
             format_=format_,
             output_id=row.id,
-            metadata_json=metadata_json,
+            metadata_json=row.metadata_json,
         )
     return row
 
@@ -1379,7 +1431,10 @@ async def process_audiobook_job(
 
             item_title = _resolve_item_title(item_metadata, source_metadata)
             item_tag = _build_item_tag(item_index, item_title)
-            item_prefix = f"{project_title}_{item_tag}"
+            # Database-allocated IDs isolate submissions and retries. Ordinals
+            # keep paths distinct even when user-supplied labels normalize alike.
+            item_prefix = f"abk_j{job_id}_p{project_db_id}_i{item_pos}"
+            download_prefix = f"{project_title}_{item_tag}"
             item_display_title = f"{project_title} {item_tag}"
 
             per_chapter = bool(item_output_cfg.get("per_chapter", True))
@@ -1413,6 +1468,7 @@ async def process_audiobook_job(
             total_chapters = len(chapter_plan)
             for chapter in chapter_plan:
                 chapter_global_index = global_chapter_index
+                chapter_prefix = f"{item_prefix}_c{chapter.index}"
                 global_chapter_index += 1
                 chapter_backend = chapter.tts_backend or item_tts_backend
                 chapter_allow_fallback = chapter.tts_allow_fallback
@@ -1457,12 +1513,8 @@ async def process_audiobook_job(
                 chapter_title = chapter.title or f"Chapter {chapter.index + 1}"
                 chapter_titles.append(chapter_title)
 
-                if effective_per_chapter:
-                    base_filename = _build_filename(item_prefix, f"{chapter.chapter_id}_audio", base_format)
-                    base_path = outputs_dir / base_filename
-                else:
-                    base_filename = _build_filename(item_prefix, f"{chapter.chapter_id}_audio_tmp", base_format)
-                    base_path = temp_outputs_dir / base_filename
+                base_filename = f"{chapter_prefix}_audio{'' if effective_per_chapter else '_tmp'}.{base_format}"
+                base_path = (outputs_dir if effective_per_chapter else temp_outputs_dir) / base_filename
 
                 max_chars = _get_chapter_chunk_max_chars()
                 segments = (
@@ -1501,11 +1553,7 @@ async def process_audiobook_job(
                     if len(segments) == 1:
                         segment_path = base_path
                     else:
-                        segment_filename = _build_filename(
-                            item_prefix,
-                            f"{chapter.chapter_id}_seg{seg_idx + 1}",
-                            base_format,
-                        )
+                        segment_filename = f"{chapter_prefix}_seg{seg_idx + 1}.{base_format}"
                         segment_path = temp_outputs_dir / segment_filename
                     await asyncio.to_thread(segment_path.write_bytes, seg_audio_bytes)
                     segment_paths.append(segment_path)
@@ -1645,6 +1693,7 @@ async def process_audiobook_job(
                         title=f"{item_display_title} {chapter.chapter_id}",
                         format_=base_format,
                         storage_path=base_filename,
+                        download_filename=_build_filename(download_prefix, f"{chapter.chapter_id}_audio", base_format),
                         metadata_json=json.dumps(base_meta),
                         job_id=job_id,
                         project_db_id=project_db_id,
@@ -1667,7 +1716,7 @@ async def process_audiobook_job(
                         if fmt not in SUPPORTED_TTS_FORMATS:
                             logger.warning(f"audiobook worker: unsupported tts format {fmt}; skipping")
                             continue
-                        target_filename = _build_filename(item_prefix, f"{chapter.chapter_id}_audio", fmt)
+                        target_filename = f"{chapter_prefix}_audio.{fmt}"
                         target_path = outputs_dir / target_filename
                         conv_labels = {
                             "from_format": base_format,
@@ -1717,6 +1766,7 @@ async def process_audiobook_job(
                             title=f"{item_display_title} {chapter.chapter_id}",
                             format_=fmt,
                             storage_path=target_filename,
+                            download_filename=_build_filename(download_prefix, f"{chapter.chapter_id}_audio", fmt),
                             metadata_json=json.dumps(meta),
                             job_id=job_id,
                             project_db_id=project_db_id,
@@ -1751,7 +1801,7 @@ async def process_audiobook_job(
                             0.5,
                         ),
                     )
-                    alignment_filename = _build_filename(item_prefix, f"{chapter.chapter_id}_alignment", "json")
+                    alignment_filename = f"{chapter_prefix}_alignment.json"
                     alignment_path = outputs_dir / alignment_filename
                     await asyncio.to_thread(
                         alignment_path.write_text,
@@ -1779,6 +1829,7 @@ async def process_audiobook_job(
                         title=f"{item_display_title} {chapter.chapter_id} alignment",
                         format_="json",
                         storage_path=alignment_filename,
+                        download_filename=_build_filename(download_prefix, f"{chapter.chapter_id}_alignment", "json"),
                         metadata_json=json.dumps(align_meta),
                         job_id=job_id,
                         project_db_id=project_db_id,
@@ -1825,11 +1876,7 @@ async def process_audiobook_job(
                                 max_chars=item_subtitle_cfg.get("max_chars"),
                                 max_lines=item_subtitle_cfg.get("max_lines"),
                             )
-                            subtitle_filename = _build_filename(
-                                item_prefix,
-                                f"{chapter.chapter_id}_subtitle",
-                                fmt,
-                            )
+                            subtitle_filename = f"{chapter_prefix}_subtitle.{fmt}"
                             subtitle_path = outputs_dir / subtitle_filename
                             await asyncio.to_thread(subtitle_path.write_text, subtitle_text, "utf-8")
                             subtitle_meta = {
@@ -1853,6 +1900,7 @@ async def process_audiobook_job(
                                 title=f"{item_display_title} {chapter.chapter_id} subtitle",
                                 format_=fmt,
                                 storage_path=subtitle_filename,
+                                download_filename=_build_filename(download_prefix, f"{chapter.chapter_id}_subtitle", fmt),
                                 metadata_json=json.dumps(subtitle_meta),
                                 job_id=job_id,
                                 project_db_id=project_db_id,
@@ -1894,7 +1942,7 @@ async def process_audiobook_job(
                 merged_base_path: Path | None = None
                 merged_base_filename: str | None = None
                 if output_formats:
-                    merged_base_filename = _build_filename(item_prefix, "merged_audio", base_format)
+                    merged_base_filename = f"{item_prefix}_merged_audio.{base_format}"
                     merged_base_path = outputs_dir / merged_base_filename
                     ok_merge = await AudioConverter.concat_audio_files(
                         chapter_audio_paths,
@@ -1923,6 +1971,7 @@ async def process_audiobook_job(
                         title=f"{item_display_title} merged audio",
                         format_=base_format,
                         storage_path=merged_base_filename,
+                        download_filename=_build_filename(download_prefix, "merged_audio", base_format),
                         metadata_json=json.dumps(merged_meta),
                         job_id=job_id,
                         project_db_id=project_db_id,
@@ -1945,7 +1994,7 @@ async def process_audiobook_job(
                         if fmt not in SUPPORTED_TTS_FORMATS:
                             logger.warning("audiobook worker: unsupported merged format {}; skipping", fmt)
                             continue
-                        merged_filename = _build_filename(item_prefix, "merged_audio", fmt)
+                        merged_filename = f"{item_prefix}_merged_audio.{fmt}"
                         merged_path = outputs_dir / merged_filename
                         ok_convert = await AudioConverter.convert_format(merged_base_path, merged_path, fmt)
                         if not ok_convert:
@@ -1971,6 +2020,7 @@ async def process_audiobook_job(
                             title=f"{item_display_title} merged audio",
                             format_=fmt,
                             storage_path=merged_filename,
+                            download_filename=_build_filename(download_prefix, "merged_audio", fmt),
                             metadata_json=json.dumps(merged_meta),
                             job_id=job_id,
                             project_db_id=project_db_id,
@@ -1988,7 +2038,7 @@ async def process_audiobook_job(
                         )
 
                 if wants_m4b:
-                    m4b_filename = _build_filename(item_prefix, "merged_audio", "m4b")
+                    m4b_filename = f"{item_prefix}_merged_audio.m4b"
                     m4b_path = outputs_dir / m4b_filename
                     m4b_metadata = {
                         "title": item_title or project_title,
@@ -2022,6 +2072,7 @@ async def process_audiobook_job(
                             title=f"{item_display_title} m4b",
                             format_="m4b",
                             storage_path=m4b_filename,
+                            download_filename=_build_filename(download_prefix, "merged_audio", "m4b"),
                             metadata_json=json.dumps(m4b_meta),
                             job_id=job_id,
                             project_db_id=project_db_id,
