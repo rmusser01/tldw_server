@@ -5,13 +5,19 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GenerateTab } from "../GenerateTab";
 import { useGenerateQuizMutation } from "../../hooks";
+import { DEFAULT_SCHEDULER_SETTINGS_ENVELOPE } from "@/components/Flashcards/utils/scheduler-settings";
 import { tldwClient } from "@/services/tldw";
+import {
+  expectInsideDesignSystemAlert,
+  expectInsideDesignSystemAlertAsync,
+} from "@/test-utils/designSystemAlert";
 import {
   createDeck,
   createFlashcard,
@@ -110,6 +116,8 @@ if (!(globalThis as any).ResizeObserver) {
 }
 
 describe("GenerateTab scalable media selection and generation flow", () => {
+  const emptyMediaPage = { items: [], pagination: { total_items: 0 } };
+
   const renderWithQueryClient = ({
     onNavigateToTake,
     onNavigateToManage,
@@ -301,6 +309,70 @@ describe("GenerateTab scalable media selection and generation flow", () => {
     });
   }, 20000);
 
+  it("announces empty media and retains the Media Library link", async () => {
+    vi.mocked(tldwClient.listMedia).mockResolvedValue(emptyMediaPage);
+
+    renderWithQueryClient();
+
+    const alert = await expectInsideDesignSystemAlertAsync("No media content found");
+    expect(alert).toHaveAttribute("role", "status");
+    expect(within(alert).getByRole("link", { name: "Media Library" })).toHaveAttribute(
+      "href",
+      "/media",
+    );
+  });
+
+  it.each([
+    ["Failed to load media library", tldwClient.listMedia],
+    ["Failed to load notes", tldwClient.listNotes],
+    ["Failed to load flashcard decks", listDecks],
+  ] as const)("retries the affected request after %s", async (title, load) => {
+    vi.mocked(tldwClient.listMedia).mockResolvedValue(emptyMediaPage);
+    vi.mocked(load).mockRejectedValueOnce(new Error("Source unavailable"));
+
+    renderWithQueryClient();
+
+    const alert = await expectInsideDesignSystemAlertAsync(title);
+    expect(alert).toHaveAttribute("role", "alert");
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(alert).not.toBeInTheDocument());
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries loading flashcards from the selected deck after a warning", async () => {
+    vi.mocked(tldwClient.listMedia).mockResolvedValue(emptyMediaPage);
+    vi.mocked(listDecks).mockResolvedValue([{
+      id: 20,
+      name: "Deck One",
+      review_prompt_side: "front",
+      deleted: false,
+      client_id: "test",
+      version: 1,
+      scheduler_type: "sm2_plus",
+      scheduler_settings: DEFAULT_SCHEDULER_SETTINGS_ENVELOPE,
+    }]);
+    vi.mocked(listFlashcards).mockRejectedValueOnce(new Error("Cards unavailable"));
+
+    renderWithQueryClient();
+
+    const deckSelect = screen.getByTestId("generate-deck-select");
+    fireEvent.mouseDown(within(deckSelect).getByRole("combobox"));
+    fireEvent.click(await screen.findByText("Deck One"));
+
+    const alert = await expectInsideDesignSystemAlertAsync(
+      "Failed to load flashcards for selected decks",
+    );
+    expect(alert).toHaveAttribute("role", "alert");
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(alert).not.toBeInTheDocument());
+    expect(listFlashcards).toHaveBeenCalledTimes(2);
+    expect(listFlashcards).toHaveBeenLastCalledWith(
+      expect.objectContaining({ deck_id: 20 }),
+    );
+  });
+
   it("uses the server generation profile catalog when available", async () => {
     vi.mocked(tldwClient.listMedia).mockResolvedValue({
       items: [],
@@ -480,9 +552,10 @@ describe("GenerateTab scalable media selection and generation flow", () => {
       name: /Generate Quiz/i,
     });
     expect(generateButton).toBeDisabled();
-    expect(screen.getByTestId("generate-blocking-reason")).toHaveTextContent(
+    const warning = expectInsideDesignSystemAlert(
       "Select at least one source to generate a quiz.",
     );
+    expect(warning).toHaveAttribute("role", "alert");
     fireEvent.click(generateButton);
     expect(mutateAsync).not.toHaveBeenCalled();
   }, 20000);
@@ -1067,6 +1140,10 @@ describe("GenerateTab scalable media selection and generation flow", () => {
         screen.getByTestId("generate-study-materials-summary"),
       ).toBeInTheDocument();
     });
+    expect(expectInsideDesignSystemAlert(/Flashcards ready: 2 cards saved/)).toHaveAttribute(
+      "role",
+      "status",
+    );
 
     expect(generateFlashcards).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1137,6 +1214,10 @@ describe("GenerateTab scalable media selection and generation flow", () => {
         screen.getByTestId("generate-study-materials-summary"),
       ).toBeInTheDocument();
     });
+    expect(expectInsideDesignSystemAlert("Flashcard generation needs attention.")).toHaveAttribute(
+      "role",
+      "alert",
+    );
 
     const { FLASHCARDS_GENERATE_HANDOFF_PREFIX } = await import("@/services/tldw/flashcards-generate-handoff");
     const transferKeys = () => Array.from({ length: window.localStorage.length }, (_, index) => window.localStorage.key(index)).filter(key => key?.startsWith(FLASHCARDS_GENERATE_HANDOFF_PREFIX));
