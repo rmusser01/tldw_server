@@ -1137,7 +1137,16 @@ class UnifiedAuditService:
                 Set to False for one-off/ephemeral usage where the caller will
                 explicitly call `flush()` and `stop()`.
         """
-        self._owner_loop = asyncio.get_running_loop()
+        current_loop = asyncio.get_running_loop()
+        self._owner_loop = current_loop
+        worker = self._requested_flush_task
+        if worker is not None and (worker.done() or self._task_loop(worker) is not current_loop):
+            if not worker.done():
+                with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                    worker.cancel()
+            self._requested_flush_task = None
+        if self._requested_flush_task is None:
+            self._flush_requested = False
         await self._init_database()
         self._last_chain_hash = await self._load_last_chain_hash()
         # With inline_io, avoid opening a persistent pooled connection to prevent
@@ -2082,6 +2091,48 @@ class UnifiedAuditService:
         if not self._replay_task:
             self._replay_task = asyncio.create_task(self._replay_fallback_loop())
 
+    @staticmethod
+    def _task_loop(task: asyncio.Task) -> Optional[asyncio.AbstractEventLoop]:
+        try:
+            return task.get_loop()
+        except _AUDIT_NONCRITICAL_EXCEPTIONS:
+            return None
+
+    async def _drain_requested_flush_task(
+        self,
+        current_loop: Optional[asyncio.AbstractEventLoop] = None,
+        *,
+        cancel: bool = False,
+    ) -> None:
+        """Await or cancel any pending threshold flush worker and clear its state."""
+        if current_loop is None:
+            current_loop = asyncio.get_running_loop()
+        while True:
+            worker = self._requested_flush_task
+            if worker is None:
+                self._flush_requested = False
+                return
+            same_loop = self._task_loop(worker) is current_loop
+            if not worker.done():
+                if cancel or not same_loop:
+                    with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                        worker.cancel()
+                if same_loop:
+                    try:
+                        await asyncio.gather(worker, return_exceptions=True)
+                    except asyncio.CancelledError:
+                        if cancel:
+                            if self._requested_flush_task is worker:
+                                self._requested_flush_task = None
+                            if self._requested_flush_task is None:
+                                self._flush_requested = False
+                        raise
+            if self._requested_flush_task is worker:
+                self._requested_flush_task = None
+            if self._requested_flush_task is None:
+                self._flush_requested = False
+                return
+
     async def stop(self):
         """Stop background tasks and flush remaining events"""
         current_loop = asyncio.get_running_loop()
@@ -2099,11 +2150,6 @@ class UnifiedAuditService:
         # Enforce same-loop shutdown only when the owner loop is still alive.
         if self._owner_loop and (not owner_closed) and current_loop is not self._owner_loop:
             raise RuntimeError("UnifiedAuditService.stop must run on the owner event loop")
-        def _task_loop(task: asyncio.Task) -> Optional[asyncio.AbstractEventLoop]:
-            try:
-                return task.get_loop()
-            except _AUDIT_NONCRITICAL_EXCEPTIONS:
-                return None
 
         async def _cancel_and_await(task: Optional[asyncio.Task]) -> None:
             if task is None:
@@ -2111,7 +2157,7 @@ class UnifiedAuditService:
             with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
 
-            task_loop = _task_loop(task)
+            task_loop = self._task_loop(task)
             if task_loop is None or task_loop is current_loop:
                 with suppress(asyncio.CancelledError):
                     await task
@@ -2124,13 +2170,7 @@ class UnifiedAuditService:
         await _cancel_and_await(self._replay_task)
         self._replay_task = None
 
-        worker = self._requested_flush_task
-        if worker is not None and not worker.done():
-            if _task_loop(worker) is current_loop:
-                await asyncio.gather(worker, return_exceptions=True)
-            else:
-                with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
-                    worker.cancel()
+        await self._drain_requested_flush_task(current_loop)
 
         # If the owner loop has been closed, a pooled aiosqlite connection created
         # on that loop may not be usable here. Close and recreate on the current loop
@@ -2149,11 +2189,13 @@ class UnifiedAuditService:
             await self.flush(raise_on_failure=True)
             async with self.buffer_lock:
                 self._accepting_events = False
-            # This also waits for any threshold worker that took a late batch.
+            # Drain any late threshold/high-risk worker spawned before sealing.
+            await self._drain_requested_flush_task(current_loop)
             await self.flush(raise_on_failure=True)
         except asyncio.CancelledError:
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
+            await self._drain_requested_flush_task(current_loop)
             async with self.buffer_lock:
                 remaining = list(self.event_buffer)
             fb_path: Optional[Path] = None
@@ -2179,6 +2221,7 @@ class UnifiedAuditService:
                 detail = f"{detail}; fallback spill failed: {spill_exc}"
             raise AuditShutdownError(detail) from exc
         finally:
+            await self._drain_requested_flush_task(current_loop, cancel=True)
             # Close connection pool deterministically even when shutdown fails.
             if self._db_pool:
                 with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
