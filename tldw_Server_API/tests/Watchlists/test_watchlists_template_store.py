@@ -353,3 +353,122 @@ def test_malformed_sidecar_cannot_hide_other_templates(tmp_path, monkeypatch, br
     with pytest.raises(ValueError):
         template_store.save_template("damaged", "md", "replacement", overwrite=True)
     assert (tmp_path / "damaged.meta.json").read_text(encoding="utf-8") == broken_index
+
+
+def test_read_state_raises_not_found_when_legacy_deleted_before_upgrade_lock(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    monkeypatch.setattr(template_store, "_defaults_seeded", True)
+    (tmp_path / "digest.md").write_text("latest", encoding="utf-8")
+    (tmp_path / "digest.meta.json").write_text(
+        json.dumps(
+            {
+                "current_version": 2,
+                "history": [{"version": 1, "format": "md", "content": "old", "updated_at": "2025-01-01"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    original_lock = template_store._template_lock
+
+    def delete_before_lock(name, *args, **kwargs):
+        monkeypatch.setattr(template_store, "_template_lock", original_lock)
+        template_store.delete_template(name)
+        return original_lock(name, *args, **kwargs)
+
+    monkeypatch.setattr(template_store, "_template_lock", delete_before_lock)
+    with pytest.raises(template_store.TemplateNotFoundError):
+        template_store._read_state("digest")
+
+
+def test_read_state_rechecks_legacy_state_after_acquiring_upgrade_lock(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    monkeypatch.setattr(template_store, "_defaults_seeded", True)
+    (tmp_path / "digest.md").write_text("latest", encoding="utf-8")
+    (tmp_path / "digest.meta.json").write_text(
+        json.dumps(
+            {
+                "current_version": 2,
+                "history": [{"version": 1, "format": "md", "content": "old", "updated_at": "2025-01-01"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    original_lock = template_store._template_lock
+
+    def replace_with_raw_legacy_before_lock(name, *args, **kwargs):
+        monkeypatch.setattr(template_store, "_template_lock", original_lock)
+        template_store.delete_template(name)
+        (tmp_path / f"{name}.html").write_text("<p>fresh</p>", encoding="utf-8")
+        return original_lock(name, *args, **kwargs)
+
+    monkeypatch.setattr(template_store, "_template_lock", replace_with_raw_legacy_before_lock)
+    meta, variants = template_store._read_state("digest")
+    assert meta == {}
+    assert variants == [tmp_path / "digest.html"]
+    assert not (tmp_path / "digest.meta.json").exists()
+
+
+def test_list_templates_skips_legacy_deleted_before_stat(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    monkeypatch.setattr(template_store, "_defaults_seeded", True)
+    template_store.save_template("healthy", "md", "ready")
+    (tmp_path / "legacy.md").write_text("raw", encoding="utf-8")
+    original_read_state = template_store._read_state
+
+    def delete_after_read_state(name):
+        state = original_read_state(name)
+        if name == "legacy":
+            template_store.delete_template("legacy")
+        return state
+
+    monkeypatch.setattr(template_store, "_read_state", delete_after_read_state)
+    assert [rec.name for rec in template_store.list_templates()] == ["healthy"]
+
+
+@pytest.mark.parametrize("delete_stage", ["before_stat", "before_read"])
+def test_load_template_translates_concurrent_legacy_deletion_to_not_found(tmp_path, monkeypatch, delete_stage):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    monkeypatch.setattr(template_store, "_defaults_seeded", True)
+    legacy_path = tmp_path / "legacy.md"
+    legacy_path.write_text("raw", encoding="utf-8")
+
+    if delete_stage == "before_stat":
+        original_read_state = template_store._read_state
+
+        def delete_after_read_state(name):
+            state = original_read_state(name)
+            monkeypatch.setattr(template_store, "_read_state", original_read_state)
+            template_store.delete_template(name)
+            return state
+
+        monkeypatch.setattr(template_store, "_read_state", delete_after_read_state)
+    else:
+        original_read_bytes = Path.read_bytes
+
+        def delete_before_read_bytes(path):
+            if path == legacy_path:
+                monkeypatch.setattr(Path, "read_bytes", original_read_bytes)
+                template_store.delete_template("legacy")
+            return original_read_bytes(path)
+
+        monkeypatch.setattr(Path, "read_bytes", delete_before_read_bytes)
+
+    with pytest.raises(template_store.TemplateNotFoundError):
+        template_store.load_template("legacy")
+
+
+def test_list_template_versions_translates_concurrent_legacy_deletion_to_not_found(tmp_path, monkeypatch):
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    monkeypatch.setattr(template_store, "_defaults_seeded", True)
+    (tmp_path / "legacy.md").write_text("raw", encoding="utf-8")
+    original_read_state = template_store._read_state
+
+    def delete_after_read_state(name):
+        state = original_read_state(name)
+        monkeypatch.setattr(template_store, "_read_state", original_read_state)
+        template_store.delete_template(name)
+        return state
+
+    monkeypatch.setattr(template_store, "_read_state", delete_after_read_state)
+    with pytest.raises(template_store.TemplateNotFoundError):
+        template_store.list_template_versions("legacy")

@@ -598,10 +598,18 @@ def _read_state(name: str) -> tuple[dict[str, Any], list[Path]]:
         try:
             with _template_lock(name, timeout=0):
                 locked_meta = _load_metadata(index)
-                if "current" not in locked_meta:
-                    locked_meta = _archive_legacy(name, locked_meta, variants[0])
+                if "current" in locked_meta:
+                    return locked_meta, []
+                locked_variants = _legacy_variants(name)
+                if not locked_variants:
+                    raise TemplateNotFoundError(name)
+                if len(locked_variants) == 1 and locked_meta.get("history"):
+                    locked_meta = _archive_legacy(name, locked_meta, locked_variants[0])
                     _save_metadata(index, locked_meta)
-                return locked_meta, []
+                    return locked_meta, []
+                return locked_meta, locked_variants
+        except TemplateNotFoundError:
+            raise
         except (OSError, LockAcquisitionError) as exc:
             logger.debug("Serving legacy Watchlist template {} during upgrade: {}", name, exc)
     return meta, variants
@@ -641,16 +649,18 @@ def list_templates() -> list[TemplateRecord]:
     for name in names:
         try:
             meta, variants = _read_state(name)
-        except TemplateNotFoundError:
+            history = _load_history(meta)
+            entry_records = []
+            for path in variants or [None]:
+                current = _current_header(meta, path)
+                versions = sorted({current["version"], *(e["version"] for e in history)})
+                entry_records.append(_record(name, meta, current, versions, ""))
+        except FileNotFoundError:
             continue
         except (OSError, ValueError) as exc:
             logger.warning("Skipping unreadable Watchlist template {}: {}", name, exc)
             continue
-        history = _load_history(meta)
-        for path in variants or [None]:
-            current = _current_header(meta, path)
-            versions = sorted({current["version"], *(e["version"] for e in history)})
-            records.append(_record(name, meta, current, versions, ""))
+        records.extend(entry_records)
     return records
 
 
@@ -659,7 +669,10 @@ def load_template(name: str, *, version: int | None = None) -> TemplateRecord:
     name = _sanitize_name(name)
     meta, variants = _read_state(name)
     legacy = variants[0] if variants else None
-    current = _current_header(meta, legacy)
+    try:
+        current = _current_header(meta, legacy)
+    except FileNotFoundError as exc:
+        raise TemplateNotFoundError(name) from exc
     versions = {e["version"]: e for e in _load_history(meta)}
     versions[current["version"]] = current
     requested = _safe_int(version, default=current["version"])
@@ -673,7 +686,7 @@ def load_template(name: str, *, version: int | None = None) -> TemplateRecord:
         try:
             content = path.read_bytes().decode("utf-8")
         except FileNotFoundError as exc:
-            if _load_metadata(_meta_path(name)) != meta:
+            if legacy is not None or _load_metadata(_meta_path(name)) != meta:
                 raise TemplateNotFoundError(name) from exc
             raise
     return _record(name, meta, selected, sorted(versions), content)
@@ -756,8 +769,12 @@ def save_template(
 
 def list_template_versions(name: str) -> list[TemplateVersionRecord]:
     _seed_defaults()
-    meta, variants = _read_state(_sanitize_name(name))
-    current = _current_header(meta, variants[0] if variants else None)
+    name = _sanitize_name(name)
+    meta, variants = _read_state(name)
+    try:
+        current = _current_header(meta, variants[0] if variants else None)
+    except FileNotFoundError as exc:
+        raise TemplateNotFoundError(name) from exc
     headers = {entry["version"]: entry for entry in _load_history(meta)}
     headers[current["version"]] = current
     return [
