@@ -2607,6 +2607,52 @@ class PersonaStateStore:
             if (item := self._persona_visual_pack_row_to_dict(row)) is not None
         ]
 
+    def list_persona_visual_capability_packs(
+        self, *, persona_id: str, user_id: str, draft_limit: int, draft_offset: int
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Return active and paged draft summaries plus whether another draft exists."""
+        live = False if self.backend_type == BackendType.POSTGRESQL else 0
+        scope = (user_id, persona_id, live)
+        cursor = self.execute_query(
+            """
+            WITH draft_candidates AS (
+                SELECT id, last_modified FROM persona_visual_packs
+                 WHERE user_id = ? AND persona_id = ? AND deleted = ? AND status = 'draft'
+                 ORDER BY last_modified DESC, id ASC
+                 LIMIT ? OFFSET ?
+            ), draft_page AS (
+                SELECT id FROM draft_candidates ORDER BY last_modified DESC, id ASC LIMIT ?
+            ), selected AS (
+                SELECT id FROM draft_page
+                UNION ALL
+                SELECT id FROM persona_visual_packs
+                 WHERE user_id = ? AND persona_id = ? AND deleted = ? AND status = 'active'
+            ), asset_counts AS (
+                SELECT a.pack_id, COUNT(*) AS assets_count
+                  FROM persona_visual_assets a
+                 WHERE a.user_id = ? AND a.persona_id = ? AND a.deleted = ?
+                   AND a.pack_id IN (SELECT id FROM selected)
+                 GROUP BY a.pack_id
+            )
+            SELECT p.id, p.persona_id, p.title, p.renderer_type, p.status, p.manifest_version,
+                   p.revision_number, p.version, p.provenance, p.parent_pack_id,
+                   CASE WHEN p.status = 'active' THEN p.manifest_json END AS manifest_json,
+                   COALESCE(c.assets_count, 0) AS assets_count,
+                   (SELECT COUNT(*) FROM draft_candidates) > ? AS has_more_drafts
+              FROM selected s
+              JOIN persona_visual_packs p ON p.id = s.id
+              JOIN persona_profiles pp ON pp.id = p.persona_id AND pp.user_id = p.user_id
+              LEFT JOIN asset_counts c ON c.pack_id = p.id
+             WHERE pp.deleted = ?
+             ORDER BY p.last_modified DESC, p.id ASC
+            """,
+            (*scope, draft_limit + 1, draft_offset, draft_limit, *scope, *scope, draft_limit, live),
+            read_only=True,
+        )
+        rows = cursor.fetchall()
+        packs = [pack for row in rows if (pack := self._persona_visual_pack_row_to_dict(row)) is not None]
+        return packs, bool(rows and rows[0]["has_more_drafts"])
+
     def get_active_persona_visual_pack(
         self,
         *,
@@ -3687,6 +3733,24 @@ class PersonaStateStore:
             ),
         )
         return self._persona_visual_asset_row_to_dict(cursor.fetchone())
+
+    def count_persona_visual_pack_assets(self, *, pack_id: str, persona_id: str, user_id: str) -> int:
+        """Count live assets for a single owned pack after a visual-pack edit."""
+        live = False if self.backend_type == BackendType.POSTGRESQL else 0
+        cursor = self.execute_query(
+            """
+            SELECT COUNT(*) AS assets_count
+              FROM persona_visual_assets a
+              JOIN persona_visual_packs p
+                ON p.id = a.pack_id AND p.persona_id = a.persona_id AND p.user_id = a.user_id
+              JOIN persona_profiles pp ON pp.id = p.persona_id AND pp.user_id = p.user_id
+             WHERE a.pack_id = ? AND a.persona_id = ? AND a.user_id = ?
+               AND a.deleted = ? AND p.deleted = ? AND pp.deleted = ?
+            """,
+            (pack_id, persona_id, user_id, live, live, live),
+            read_only=True,
+        )
+        return int(cursor.fetchone()["assets_count"])
 
     def list_persona_visual_assets(
         self,
