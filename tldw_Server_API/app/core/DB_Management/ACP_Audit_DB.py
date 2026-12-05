@@ -125,16 +125,21 @@ class ACPAuditDB:
         session_id = str(session_id)
         action.encode("utf-8")
         session_id.encode("utf-8")
-        event = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+        timestamp = datetime.now(timezone.utc).isoformat()
+        payload = dict(metadata or {})
+        event: dict[str, Any] = {
+            "timestamp": timestamp,
             "action": action,
             "user_id": user_id,
             "session_id": session_id,
-            "metadata": dict(metadata or {}),
+            "metadata": payload,
         }
         row = (
-            event["timestamp"], event["action"], event["session_id"], event["user_id"],
-            json.dumps(event["metadata"]),
+            timestamp,
+            action,
+            session_id,
+            user_id,
+            json.dumps(payload),
         )
         with self._buffer_lock:
             if self._closed:
@@ -280,6 +285,12 @@ _audit_db: ACPAuditDB | None = None
 _audit_db_lock = threading.Lock()
 
 
+def _set_audit_db(store: ACPAuditDB | None) -> None:
+    """Assign the module-level ACPAuditDB singleton."""
+    global _audit_db
+    _audit_db = store
+
+
 def _default_audit_retention_days() -> int:
     """Resolve ACP audit retention from config with a safe default."""
     raw = os.getenv("ACP_AUDIT_RETENTION_DAYS")
@@ -306,24 +317,25 @@ def get_acp_audit_db(
     retention_days: int | None = None,
 ) -> ACPAuditDB:
     """Get or create the module-level ACPAuditDB singleton."""
-    global _audit_db
     with _audit_db_lock:
-        if _audit_db is None:
-            _audit_db = ACPAuditDB(
+        store = _audit_db
+        if store is None:
+            store = ACPAuditDB(
                 db_path=db_path,
                 retention_days=_default_audit_retention_days()
                 if retention_days is None
                 else retention_days,
             )
+            _set_audit_db(store)
         elif retention_days is not None:
-            _audit_db._retention_days = _normalize_retention_days(retention_days)
-        return _audit_db
+            store._retention_days = _normalize_retention_days(retention_days)
+        return store
 
 
 def shutdown_acp_audit_db() -> None:
     """Close the active audit store, retaining it for retry if the drain fails."""
-    global _audit_db
     with _audit_db_lock:
-        if _audit_db is not None:
-            _audit_db.close()
-            _audit_db = None
+        store = _audit_db
+        if store is not None:
+            store.close()
+            _set_audit_db(None)
