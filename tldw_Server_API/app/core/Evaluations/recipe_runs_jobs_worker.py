@@ -730,21 +730,9 @@ def _execute_embeddings_recipe_run(
     resolved_user_id = str(user_id or "")
     dataset = _resolve_embeddings_dataset(record, db, user_id)
     config = _build_embeddings_abtest_config(record, dataset)
-    test_id = db.create_abtest(
-        name=f"recipe-{record.run_id}",
-        config=config.model_dump(),
-        created_by=resolved_user_id or None,
+    test_id, _ = db.create_or_get_abtest(
+        name=f"recipe-{record.run_id}", config=config, created_by=resolved_user_id, recipe_run_id=record.run_id,
     )
-    for idx, arm in enumerate(config.arms):
-        db.upsert_abtest_arm(
-            test_id=test_id,
-            arm_index=idx,
-            provider=arm.provider,
-            model_id=arm.model,
-            dimensions=arm.dimensions,
-            status="pending",
-        )
-    db.insert_abtest_queries(test_id, [query.model_dump() for query in config.queries])
 
     backend = get_content_backend_instance()
     db_path = get_user_media_db_path(resolved_user_id)
