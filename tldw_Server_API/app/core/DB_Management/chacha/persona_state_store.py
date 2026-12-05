@@ -3905,6 +3905,50 @@ class PersonaStateStore:
             if (item := self._persona_visual_candidate_row_to_dict(row)) is not None
         ]
 
+    def accept_persona_visual_candidate(
+        self,
+        *,
+        candidate_id: str,
+        pack_id: str,
+        persona_id: str,
+        user_id: str,
+        manifest: dict[str, Any],
+        expected_pack_version: int,
+        expected_statuses: set[str],
+    ) -> dict[str, Any] | None:
+        """Apply the validated revision only if the candidate can still be accepted."""
+        with self.transaction() as conn:
+            # A caller can catch a review failure inside a larger transaction.
+            conn.execute("SAVEPOINT accept_visual_candidate")
+            candidate = None
+            try:
+                pack = self.update_persona_visual_pack_manifest(
+                    pack_id=pack_id,
+                    persona_id=persona_id,
+                    user_id=user_id,
+                    manifest=manifest,
+                    expected_version=expected_pack_version,
+                )
+                if pack is None:
+                    raise ConflictError(
+                        "Persona visual pack disappeared during candidate review.",
+                        entity="persona_visual_packs",
+                        entity_id=pack_id,
+                    )
+                candidate = self.update_persona_visual_candidate_status(
+                    candidate_id=candidate_id,
+                    pack_id=pack_id,
+                    persona_id=persona_id,
+                    user_id=user_id,
+                    status="accepted",
+                    expected_statuses=expected_statuses,
+                )
+            finally:
+                if candidate is None:
+                    conn.execute("ROLLBACK TO SAVEPOINT accept_visual_candidate")
+                conn.execute("RELEASE SAVEPOINT accept_visual_candidate")
+            return candidate
+
     def update_persona_visual_candidate_status(
         self,
         *,
