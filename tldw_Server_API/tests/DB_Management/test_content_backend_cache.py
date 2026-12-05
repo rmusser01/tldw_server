@@ -7,17 +7,15 @@ from contextlib import contextmanager
 import pytest
 
 from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_db
-from tldw_Server_API.app.core.DB_Management import content_backend
 from tldw_Server_API.app.core.DB_Management import Collections_DB as collections_db
 from tldw_Server_API.app.core.DB_Management import Evaluations_DB as evaluations_db
 from tldw_Server_API.app.core.DB_Management import Watchlists_DB as watchlists_db
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.backends.base import QueryResult
+from tldw_Server_API.app.core.DB_Management import content_backend
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, QueryResult
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import (
     defaults as media_runtime_defaults,
 )
 from tldw_Server_API.app.core.RAG.rag_service import analytics_db
-
 
 _COLLECTIONS_AUTHORITY_SQL = (
     "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
@@ -290,6 +288,8 @@ def test_content_backend_cache_includes_password_and_sslmode(monkeypatch) -> Non
         return obj
 
     monkeypatch.delenv("TLDW_CONTENT_DB_BACKEND", raising=False)
+    monkeypatch.delenv("TLDW_CONTENT_PG_DSN", raising=False)
+    monkeypatch.delenv("POSTGRES_TEST_DSN", raising=False)
     monkeypatch.delenv("TLDW_CONTENT_PG_PASSWORD", raising=False)
     monkeypatch.delenv("TLDW_PG_PASSWORD", raising=False)
     monkeypatch.delenv("POSTGRES_TEST_PASSWORD", raising=False)

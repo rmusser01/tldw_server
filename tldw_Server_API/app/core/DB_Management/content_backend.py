@@ -293,24 +293,17 @@ def get_content_backend(config: ConfigParser):
     if settings.backend_type != BackendType.POSTGRESQL:
         return None
 
-    signature = (
-        settings.backend_type,
-        settings.database_config.connection_string,
-        settings.database_config.sqlite_path,
-        settings.database_config.pg_host,
-        settings.database_config.pg_port,
-        settings.database_config.pg_database,
-        settings.database_config.pg_user,
-        settings.database_config.pg_password,
-        settings.database_config.pg_sslmode,
-    )
+    db_config = settings.database_config
+    # A DSN overrides the individual connection fields. The native pool has a
+    # fixed maximum and does not consume the legacy max_overflow setting.
+    signature = (db_config.postgres_connection_string(), db_config.postgres_pool_limits())
 
     if _cache_lock is not None:
         with _cache_lock:
             if _cached_backend and _cached_backend_signature == signature:
                 return _cached_backend
             old_backend = _cached_backend
-            backend = DatabaseBackendFactory.create_backend(settings.database_config)
+            backend = DatabaseBackendFactory.create_backend(db_config)
             _cached_backend = backend
             _cached_backend_signature = signature
         # Retire the superseded backend after the cache update so callers no
@@ -324,7 +317,7 @@ def get_content_backend(config: ConfigParser):
     if _cached_backend and _cached_backend_signature == signature:
         return _cached_backend
     old_backend = _cached_backend
-    backend = DatabaseBackendFactory.create_backend(settings.database_config)
+    backend = DatabaseBackendFactory.create_backend(db_config)
     _cached_backend = backend
     _cached_backend_signature = signature
     if old_backend is not None and old_backend is not backend:

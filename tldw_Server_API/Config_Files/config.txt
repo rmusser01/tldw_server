@@ -399,7 +399,9 @@ pg_database = tldw_content
 pg_user = tldw_user
 pg_password = your_secure_password
 pg_sslmode = prefer
+# The shared psycopg pool rotates on a new capacity or checkout timeout.
 pg_pool_size = 20
+# Legacy setting. The native psycopg pool uses pg_pool_size as its hard maximum.
 pg_max_overflow = 40
 pg_pool_timeout = 30.0
 # Dev default — override via .env for deployment
