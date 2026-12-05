@@ -34,6 +34,7 @@ Acceptance reconciliation for #2021. The API guide records owner-scoped advisory
 Verified on remote dev base 9dc8ad084e with 328 backend VN generation and recovery tests, 369 VN frontend tests, three Chromium recovery scenarios, and 34 published-doc refresh tests. Scoped ESLint, frontend typecheck, strict MkDocs build, and git diff --check passed. Bandit is inapplicable because this change touches Markdown and TypeScript test fixtures.
 The automated checks use test workers and mocked providers or API responses. #2021 remains open for qualification on a target deployment with actual queues, databases, storage, image provider/model, and GPU runtime where used. Verify Redis on deployments that depend on it. Local Redis binaries are available, but no live VN generation rollout was run.
 Pull request: https://github.com/rmusser01/tldw_server/pull/3667
+Independent review of PR #3667 on dev 99edc59fe9 clarified V1-only durable variant recovery and older browser receipt replay. The deployment checklist now targets the gap between generated-file registration and variant publication. The Chromium Retry scenarios advertise a new source batch after reload and confirm recovery still submits the saved source and key. All 369 VN frontend tests and all three targeted Chromium scenarios passed locally. Live deployment verification remains open in #2021.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
