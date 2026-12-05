@@ -6,6 +6,7 @@ import functools
 import hashlib
 import json
 import os
+from sqlite3 import Error as SQLiteError
 import time
 from typing import Any
 
@@ -19,6 +20,7 @@ from tldw_Server_API.app.core.Chunking import Chunker, ChunkerConfig
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import ABTestCleanupResult, EvaluationsDatabase
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import (
@@ -51,6 +53,12 @@ _ABTEST_NONCRITICAL_EXCEPTIONS = (
     ConnectionError,
     TimeoutError,
     json.JSONDecodeError,
+)
+_ABTEST_CLEANUP_EXCEPTIONS = (
+    *_ABTEST_NONCRITICAL_EXCEPTIONS,
+    SQLiteError,
+    DatabaseError,
+    *_PG_ERRORS,
 )
 
 
@@ -494,10 +502,15 @@ async def build_collections_vector_only(
                 )
             arm_logger.info("Embeddings A/B collection build completed")
         except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-            with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
-                db.finish_abtest_arm_build(
-                    arm_id=arm_id, owner=created_by, collection_name=collection_name, status="failed",
-                    dimensions=arm.dimensions, stats={"error": str(exc)},
+            with contextlib.suppress(*_ABTEST_CLEANUP_EXCEPTIONS):
+                await asyncio.to_thread(
+                    db.finish_abtest_arm_build,
+                    arm_id=arm_id,
+                    owner=created_by,
+                    collection_name=collection_name,
+                    status="failed",
+                    dimensions=arm.dimensions,
+                    stats={"error": str(exc)},
                 )
             with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
                 record_abtest_arm_build(
@@ -787,7 +800,6 @@ async def run_abtest_full(
 ) -> None:
     """Background job that builds collections and executes evaluation, updating DB progress."""
     run_start = time.monotonic()
-    from sqlite3 import Error as SQLiteError
 
     run_logger = logger.bind(test_id=test_id)
     run_logger.info("Embeddings A/B test run starting")
@@ -809,9 +821,9 @@ async def run_abtest_full(
                 try:
                     await asyncio.to_thread(
                         cleanup_abtest_resources, db, user_id, test_id, delete_db=False, delete_idempotency=False,
-                        created_by=user_id,
+                        created_by=user_id or None,
                     )
-                except (*_ABTEST_NONCRITICAL_EXCEPTIONS, SQLiteError, DatabaseError) as exc:
+                except _ABTEST_CLEANUP_EXCEPTIONS as exc:
                     # The run succeeded. Retain its results and retry only the vector cleanup.
                     logger.warning("A/B test {} needs a cleanup retry ({})", test_id, type(exc).__name__)
                     ttl_hours = 0
@@ -832,7 +844,7 @@ async def run_abtest_full(
                         available_at=datetime.now(timezone.utc) + timedelta(hours=ttl_hours),
                         idempotency_key=abtest_jobs_idempotency_key(test_id, "cleanup"),
                     )
-                except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
+                except _ABTEST_CLEANUP_EXCEPTIONS as exc:
                     logger.warning("Failed to enqueue cleanup for A/B test {} ({})", test_id, type(exc).__name__)
     except EmbeddingsABTestRunError as exc:
         with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):

@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBack
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_jobs_worker as worker
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_service as service
+from tldw_Server_API.app.core.Evaluations import unified_evaluation_service
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import EmbeddingsABTestConfig
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 
@@ -114,7 +115,7 @@ def test_automatic_cleanup_preserves_status_results_export_and_replay(db, vector
     db.insert_abtest_result(test, second_arm, first_query["query_id"], ["2"], metrics={"ndcg": 0.5})
     svc = SimpleNamespace(db=db)
     monkeypatch.setattr(worker, "get_unified_evaluation_service_for_user", lambda owner: svc)
-    monkeypatch.setattr(route._unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda owner: svc)
+    monkeypatch.setattr(unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda owner: svc)
     async def built(*args):
         return [{"arm_id": arm, "collection_name": name}]
 
@@ -477,3 +478,105 @@ def test_live_chroma_remains_queryable_until_the_last_reference(db, tmp_path, mo
     assert remaining.query(query_embeddings=[[1.0, 0.0]], n_results=1)["documents"] == [["Original evidence."]]  # nosec B101
     cleanup(db, last, explicit=True)
     assert not client.list_collections()  # nosec B101
+
+
+@pytest.mark.parametrize("policy", [{"ttl_hours": 2}, {"on_complete": True}])
+@pytest.mark.parametrize(
+    "jobs_exc",
+    [
+        DatabaseError("jobs database temporarily unavailable"),
+        sqlite3.OperationalError("database is locked"),
+    ],
+)
+def test_cleanup_enqueue_db_error_preserves_completed_status(db, vectors, monkeypatch, policy, jobs_exc):
+    test, arm = ready(db, vectors, "enqueue_error_collection")
+
+    async def built(*args):
+        return [{"arm_id": arm, "collection_name": "enqueue_error_collection"}]
+
+    async def scored(*args):
+        return {arm: {"ndcg": 1.0}}
+
+    def fail_create_job(**_kwargs):
+        raise jobs_exc
+
+    if policy.get("on_complete"):
+        monkeypatch.setattr(
+            vectors,
+            "delete_collection",
+            lambda _name: (_ for _ in ()).throw(OSError("vector store temporarily unavailable")),
+        )
+    monkeypatch.setattr(service, "abtest_jobs_manager", lambda: SimpleNamespace(create_job=fail_create_job))
+    monkeypatch.setattr(service, "build_collections_vector_only", built)
+    monkeypatch.setattr(service, "run_vector_search_and_score", scored)
+
+    asyncio.run(service.run_abtest_full(db, config(cleanup_policy=policy), test, "17", None))
+    assert db.get_abtest(test)["status"] == "completed"  # nosec B101
+    assert db.list_abtest_results(test)[1] == 1  # nosec B101
+
+
+def test_run_abtest_full_blank_user_id_normalizes_created_by_to_none(db, vectors, monkeypatch):
+    test, arm = ready(db, vectors, "blank_owner_collection", owner=None)
+    seen_created_by = []
+    real_cleanup = service.cleanup_abtest_resources
+
+    def spy_cleanup(*args, **kwargs):
+        seen_created_by.append(kwargs.get("created_by"))
+        return real_cleanup(*args, **kwargs)
+
+    async def built(*args):
+        return [{"arm_id": arm, "collection_name": "blank_owner_collection"}]
+
+    async def scored(*args):
+        return {arm: {"ndcg": 1.0}}
+
+    enqueued = []
+    monkeypatch.setattr(
+        service, "abtest_jobs_manager", lambda: SimpleNamespace(create_job=lambda **job: enqueued.append(job))
+    )
+    monkeypatch.setattr(service, "cleanup_abtest_resources", spy_cleanup)
+    monkeypatch.setattr(service, "build_collections_vector_only", built)
+    monkeypatch.setattr(service, "run_vector_search_and_score", scored)
+
+    asyncio.run(service.run_abtest_full(db, config(cleanup_policy={"on_complete": True}), test, "", None))
+    assert seen_created_by == [None]  # nosec B101
+    assert enqueued == []  # nosec B101
+    assert db.get_abtest(test)["status"] == "completed"  # nosec B101
+    assert vectors.deleted == ["blank_owner_collection"]  # nosec B101
+    assert db.get_abtest_arms(test)[0]["collection_name"] is None  # nosec B101
+
+
+@pytest.mark.parametrize(
+    "finish_exc",
+    [
+        DatabaseError("evaluations database unavailable"),
+        sqlite3.OperationalError("database is locked"),
+    ],
+)
+def test_build_error_marks_arm_failed_off_event_loop_and_suppresses_db_errors(db, vectors, monkeypatch, finish_exc):
+    cfg = config(media_ids=[1])
+    test = db.create_abtest("build failure", cfg.model_dump(), "17")
+    corpus = SimpleNamespace(get_media_by_id=lambda _: {"content": "Evidence for failed build."})
+    finish_calls = []
+
+    async def fail_embed(*_args, **_kwargs):
+        raise RuntimeError("embedding provider down")
+
+    def failing_finish(**kwargs):
+        finish_calls.append((threading.get_ident(), kwargs["status"]))
+        raise finish_exc
+
+    monkeypatch.setattr(service, "_embed_texts", fail_embed)
+    monkeypatch.setattr(db, "finish_abtest_arm_build", failing_finish)
+
+    async def run_and_capture():
+        loop_thread = threading.get_ident()
+        with pytest.raises(service.EmbeddingsABTestRunError, match="embedding provider down"):
+            await service.build_collections_vector_only(db, cfg, test, "17", corpus)
+        return loop_thread
+
+    loop_thread = asyncio.run(run_and_capture())
+    assert len(finish_calls) == 1  # nosec B101
+    finish_thread, finish_status = finish_calls[0]
+    assert finish_status == "failed"  # nosec B101
+    assert finish_thread != loop_thread  # nosec B101
