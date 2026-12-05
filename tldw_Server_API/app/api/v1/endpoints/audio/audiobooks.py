@@ -680,16 +680,14 @@ async def parse_audiobook_source(
         raise HTTPException(status_code=400, detail="no_source_text")
 
     normalized_text = _normalize_subtitles(text, input_type)
-    tag_result = parse_tagged_text(normalized_text)
+    tag_result = parse_tagged_text(normalized_text, max_chars=request.max_chars)
     normalized_text = tag_result.clean_text
-    if request.max_chars and len(normalized_text) > request.max_chars:
-        normalized_text = normalized_text[: request.max_chars]
 
     chapters: list[ChapterPreview] = []
     if tag_result.chapter_markers:
         chapters = build_chapters_from_markers(
             normalized_text,
-            tag_result.chapter_markers,
+            tag_result.source_chapter_markers or tag_result.chapter_markers,
             warnings=tag_result.warnings,
         )
     elif request.detect_chapters:
