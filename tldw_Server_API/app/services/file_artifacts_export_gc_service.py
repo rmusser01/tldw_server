@@ -69,8 +69,8 @@ async def _purge_expired_exports_for_user(user_id: int, now_iso: str) -> tuple[i
         pending = set(cdb.list_pending_export_cleanup(now_iso))
         for row in cdb.list_file_artifacts_expired_exports(now_iso=now_iso):
             ref = FileExportRef.from_record(row)
-            cdb.request_export_cleanup(ref)
-            pending.add(ref)
+            if cdb.request_export_cleanup(ref, skip_tracked_consumed=True):
+                pending.add(ref)
         for ref in pending:
             try:
                 count, deleted = cdb.clean_export_file(ref)

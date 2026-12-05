@@ -96,6 +96,9 @@ class FileExportRef:
         return cls(row["id"], row["export_storage_path"], row["export_generation"], row["export_expires_at"])
 
 
+_DEFAULT_EXPORT_RECOVERY_TTL_SECONDS = 900
+
+
 _COLLECTIONS_NONCRITICAL_EXCEPTIONS = (
     OSError,
     ValueError,
@@ -9152,9 +9155,15 @@ class CollectionsDatabase:
                 raise FileExportChanged("file_export_changed")
             old = FileExportRef.from_record(current)
             if old.storage_path and old.storage_path != resolved_storage_path:
-                # An already-claimed download can still be sending the retired bytes.
-                due_at = current["export_expires_at"] if current["export_consumed_at"] else None
-                self._queue_export_file(conn, old, due_at or updated_at)
+                if current["export_consumed_at"]:
+                    # An already-claimed download can still be sending the retired bytes.
+                    now_dt = self._export_instant(updated_at) or datetime.now(timezone.utc)
+                    min_recover = now_dt + timedelta(seconds=_DEFAULT_EXPORT_RECOVERY_TTL_SECONDS)
+                    expires_dt = self._export_instant(current["export_expires_at"])
+                    fallback_due_at = (max(min_recover, expires_dt) if expires_dt else min_recover).isoformat()
+                    self._queue_export_file(conn, old, fallback_due_at, preserve_existing=True)
+                else:
+                    self._queue_export_file(conn, old, updated_at)
             if resolved_storage_path:
                 self.backend.execute(
                     "DELETE FROM file_artifact_export_cleanup WHERE user_id = ? AND storage_path = ?",
@@ -9191,26 +9200,58 @@ class CollectionsDatabase:
             self._queue_export_file(conn, ref, due_at)
         return ref
 
-    def _queue_export_file(self, conn: Any, ref: FileExportRef, due_at: str) -> None:
+    def _queue_export_file(
+        self,
+        conn: Any,
+        ref: FileExportRef,
+        due_at: str,
+        *,
+        preserve_existing: bool = False,
+    ) -> None:
         deadline = self._export_instant(due_at) or datetime.now(timezone.utc)
         due_at = deadline.isoformat()
+        if preserve_existing:
+            query = (
+                "INSERT INTO file_artifact_export_cleanup (user_id, storage_path, file_id, generation, expected_expires_at, due_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, storage_path) DO UPDATE SET "
+                "file_id = excluded.file_id, generation = excluded.generation, expected_expires_at = excluded.expected_expires_at, "
+                "due_at = CASE WHEN file_artifact_export_cleanup.file_id = excluded.file_id "
+                "AND file_artifact_export_cleanup.generation = excluded.generation "
+                "THEN file_artifact_export_cleanup.due_at ELSE excluded.due_at END"
+            )
+        else:
+            query = (
+                "INSERT INTO file_artifact_export_cleanup (user_id, storage_path, file_id, generation, expected_expires_at, due_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, storage_path) DO UPDATE SET "
+                "file_id = excluded.file_id, generation = excluded.generation, expected_expires_at = excluded.expected_expires_at, "
+                "due_at = CASE WHEN file_artifact_export_cleanup.file_id = excluded.file_id "
+                "AND file_artifact_export_cleanup.generation = excluded.generation "
+                "AND file_artifact_export_cleanup.due_at < excluded.due_at THEN file_artifact_export_cleanup.due_at "
+                "ELSE excluded.due_at END"
+            )
         self.backend.execute(
-            "INSERT INTO file_artifact_export_cleanup (user_id, storage_path, file_id, generation, expected_expires_at, due_at) "
-            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, storage_path) DO UPDATE SET "
-            "file_id = excluded.file_id, generation = excluded.generation, expected_expires_at = excluded.expected_expires_at, "
-            "due_at = CASE WHEN file_artifact_export_cleanup.generation = excluded.generation "
-            "AND file_artifact_export_cleanup.due_at < excluded.due_at THEN file_artifact_export_cleanup.due_at "
-            "ELSE excluded.due_at END",
+            query,
             (self.user_id, ref.storage_path, ref.file_id, ref.generation, ref.expires_at, due_at),
             connection=conn,
         )
 
-    def request_export_cleanup(self, ref: FileExportRef) -> None:
+    def request_export_cleanup(self, ref: FileExportRef, *, skip_tracked_consumed: bool = False) -> bool:
         """Keep this cleanup retryable even if the filesystem operation fails after a download."""
         with self.transaction() as conn:
             current = self._locked_file_export(conn, ref.file_id)
             if current and FileExportRef.from_record(current) == ref and ref.storage_path:
+                if skip_tracked_consumed and current["export_consumed_at"]:
+                    tracked = self.backend.execute(
+                        "SELECT 1 FROM file_artifact_export_cleanup "
+                        "WHERE user_id = ? AND storage_path = ? AND file_id = ? AND generation = ?",
+                        (self.user_id, ref.storage_path, ref.file_id, ref.generation),
+                        connection=conn,
+                    ).first
+                    if tracked:
+                        return False
                 self._queue_export_file(conn, ref, _utcnow_iso())
+                return True
+        return False
 
     def list_pending_export_cleanup(self, now_iso: str) -> list[FileExportRef]:
         cutoff = self._export_instant(now_iso)
@@ -9394,7 +9435,12 @@ class CollectionsDatabase:
         rows = self.backend.execute(
             "SELECT id, export_storage_path, export_format, export_bytes, export_content_type, export_job_id, "
             "export_expires_at, export_generation FROM file_artifacts WHERE user_id = ? AND export_status = 'ready' "
-            "AND export_storage_path IS NOT NULL AND export_expires_at IS NOT NULL AND export_expires_at < ?",
+            "AND export_storage_path IS NOT NULL AND export_expires_at IS NOT NULL AND export_expires_at < ? "
+            "AND (export_consumed_at IS NULL OR NOT EXISTS ("
+            "SELECT 1 FROM file_artifact_export_cleanup c "
+            "WHERE c.user_id = file_artifacts.user_id "
+            "AND c.storage_path = file_artifacts.export_storage_path "
+            "AND c.generation = file_artifacts.export_generation))",
             (self.user_id, upper),
         ).rows
         return [row for row in rows if (expires := self._export_instant(row["export_expires_at"])) and expires <= now]
