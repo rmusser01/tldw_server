@@ -33,6 +33,9 @@ from tldw_Server_API.app.core.exceptions import (
     STTTranscriptionError,
     TranscriptionCancelled,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.audio_file_metadata import (
+    audio_duration_seconds as _audio_duration_seconds,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
     PLANNED_STT_TRANSCRIPTION_FAILURE,
     SttAudioEgress,
@@ -691,16 +694,6 @@ def _resolve_vllm_endpoint(base_url: str) -> str:
         base_url.rstrip("/") + "/",
         "v1/audio/transcriptions",
     )
-
-
-def _audio_duration_seconds(audio_path: Path) -> float:
-    try:
-        info = sf.info(str(audio_path))
-        if info.samplerate and info.frames:
-            return float(info.frames) / float(info.samplerate)
-    except (OSError, RuntimeError, TypeError, ValueError):
-        pass
-    return 0.0
 
 
 def _transcribe_via_vllm_http(
