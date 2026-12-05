@@ -782,12 +782,17 @@ def test_collections_database_bootstrap_runs_once_per_shared_target_across_insta
         lambda self, backend: bootstrap_calls.append(self._backend_target_key(backend) or "<none>"),
     )
 
-    _ = collections_db.CollectionsDatabase(user_id="1")
-    _ = collections_db.CollectionsDatabase(user_id="1")
+    db1 = collections_db.CollectionsDatabase(user_id="1")
+    db2 = collections_db.CollectionsDatabase(user_id="1")
+    db3 = collections_db.CollectionsDatabase(user_id="2")
 
-    _ = collections_db.CollectionsDatabase(user_id="2")
+    target_key = collections_db.CollectionsDatabase._backend_target_key(shared_backend)
+    assert db1.backend is shared_backend  # nosec B101
+    assert db2.backend is shared_backend  # nosec B101
+    assert db3.backend is shared_backend  # nosec B101
+    assert target_key in collections_db.CollectionsDatabase._bootstrapped_backend_targets  # nosec B101
     assert owners == ["1", "1", "2"]  # nosec B101
-    assert bootstrap_calls == [collections_db.CollectionsDatabase._backend_target_key(shared_backend)]  # nosec B101 -- Pytest asserts the updated real contract.
+    assert bootstrap_calls == [target_key]  # nosec B101 -- Pytest asserts the updated real contract.
 
 
 def test_evaluations_database_bootstrap_runs_once_per_shared_target_across_instances(

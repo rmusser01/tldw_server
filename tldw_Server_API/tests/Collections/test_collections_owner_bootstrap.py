@@ -98,7 +98,7 @@ def test_shared_database_initializes_each_owner_in_arrival_order(shared_store, o
     )
     (directory / "starter.md").write_text("Shared starter", encoding="utf-8")
     (directory / "untouched.md").write_text("Library body", encoding="utf-8")
-    monkeypatch.setitem(settings, "WATCHLISTS_SEED_OUTPUT_TEMPLATES", True)
+    settings["WATCHLISTS_SEED_OUTPUT_TEMPLATES"] = True
     schema_once.reset("collections")
     CollectionsDatabase._bootstrapped_backend_targets.clear()
 

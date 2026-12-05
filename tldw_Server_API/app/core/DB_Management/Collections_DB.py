@@ -1501,16 +1501,25 @@ class CollectionsDatabase:
             and "idx_audiobook_projects_pending_id" in found
         )
 
+    def _ensure_audiobook_pending_index(self, backend: DatabaseBackend | None = None) -> None:
+        """Create the pending-audiobook partial index last so it only exists after full migration."""
+        target = backend or self.backend
+        target.execute(
+            "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_pending_id ON audiobook_projects(user_id, id) WHERE "
+            + _PENDING_AUDIOBOOK_PROJECT_ID
+        )
+
     def _ensure_schema_and_tag_identity(self) -> None:
         self._create_schema_tables()
         if not self._fts_available:
             ensure_tag_identity(self.backend, COLLECTION_TAGS)
-            return
-        # One SQLite transaction (the merge's own joins it on the thread's connection): the
-        # index gates the merge, so it must not commit unless the FTS rebuild does too.
-        with self.backend.transaction():
-            if ensure_tag_identity(self.backend, COLLECTION_TAGS):
-                self._rebuild_content_fts()
+        else:
+            # One SQLite transaction (the merge's own joins it on the thread's connection): the
+            # index gates the merge, so it must not commit unless the FTS rebuild does too.
+            with self.backend.transaction():
+                if ensure_tag_identity(self.backend, COLLECTION_TAGS):
+                    self._rebuild_content_fts()
+        self._ensure_audiobook_pending_index(self.backend)
 
     def _rebuild_content_fts(self, batch_size: int = 500) -> None:
         """Re-index every content item after a tag merge changed tag text (TASK-13950.5).
@@ -1560,6 +1569,7 @@ class CollectionsDatabase:
                 )
                 self._create_schema_tables()
                 ensure_tag_identity(backend, COLLECTION_TAGS)
+                self._ensure_audiobook_pending_index(backend)
         finally:
             backend.disconnect(guard)
 
@@ -1573,6 +1583,8 @@ class CollectionsDatabase:
             can_migrate, audiobook_revision = self._postgres_schema_state(backend)
             if can_migrate:
                 key = self._backend_target_key(backend)
+                if not audiobook_revision:
+                    type(self)._bootstrapped_backend_targets.discard(key)
                 if not audiobook_revision or key not in type(self)._bootstrapped_backend_targets:
                     self._migrate_postgres_schema(backend)
                     if key:
@@ -1888,6 +1900,7 @@ class CollectionsDatabase:
                 self._validate_postgres_runtime_schema(backend)
         else:
             self._create_schema_tables()
+            self._ensure_audiobook_pending_index(backend)
         self._backfill_audiobook_project_ids()
 
     def _create_schema_tables(self) -> None:
@@ -2984,10 +2997,6 @@ class CollectionsDatabase:
                         raise
         self.backend.execute(
             "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_project_id ON audiobook_projects(user_id, project_id)"
-        )
-        self.backend.execute(
-            "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_pending_id ON audiobook_projects(user_id, id) WHERE "
-            + _PENDING_AUDIOBOOK_PROJECT_ID
         )
         # Collections layer tables
         fts_available = self.backend.backend_type == BackendType.SQLITE

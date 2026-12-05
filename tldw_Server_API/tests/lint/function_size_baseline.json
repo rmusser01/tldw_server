@@ -319,10 +319,10 @@
     "params": 1,
     "reason": "moved from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._ensure_schema (TASK-15721.1268)"
   },
-  "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema": {
-    "lines": 1531,
+  "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase._create_schema_tables": {
+    "lines": 1203,
     "params": 1,
-    "reason": null
+    "reason": "moved from tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema (TASK-15721.1345)"
   },
   "tldw_Server_API.app.core.DB_Management.Connectors_DB:ensure_connectors_tables": {
     "lines": 345,
