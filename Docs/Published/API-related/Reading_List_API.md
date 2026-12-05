@@ -220,7 +220,7 @@ Response (202 Accepted):
 ```
 
 Import normalization behavior:
-- URLs are canonicalized (tracking params removed where possible) before dedupe/upsert.
+- Imports compare canonical URLs. The scheme and host are case-insensitive. The path, query parameter names, and query values retain their case. Default ports, fragments, and known tracking parameters are removed.
 - Equivalent URLs in one import batch are merged with tag union and strongest status precedence (`read > archived > reading > saved`).
 - Missing titles are backfilled from URL path/domain.
 - If merged status is `read` and no timestamp is provided, `read_at` is set automatically.
