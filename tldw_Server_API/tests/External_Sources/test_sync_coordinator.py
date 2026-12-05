@@ -685,7 +685,7 @@ async def test_reference_pdf_attachment_uses_connector_conversion_and_retries_fa
 
 
 @pytest.mark.asyncio
-@pytest.mark.integration
+@pytest.mark.unit
 async def test_drive_import_versions_changed_native_export_with_same_modified_time(connectors_db, media_db, monkeypatch):
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
