@@ -21,6 +21,8 @@ async def postgres_source_schema_is_ready(db: Any) -> bool:
         FROM (VALUES
             ('ingestion_sources', 'r', NULL::text),
             ('ingestion_source_state', 'r', NULL),
+            ('ingestion_source_attempts', 'r', NULL),
+            ('ingestion_source_sink_acks', 'r', NULL),
             ('ingestion_source_snapshots', 'r', NULL),
             ('ingestion_source_items', 'r', NULL),
             ('ingestion_item_events', 'r', NULL),

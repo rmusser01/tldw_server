@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL
 from tldw_Server_API.app.core.DB_Management.media_db.errors import SchemaError
 from tldw_Server_API.app.core.DB_Management.media_db.schema.document_workspace_schema import (
     ensure_postgres_document_workspace_schema,
@@ -124,6 +125,7 @@ def ensure_postgres_post_core_structures(
     db._ensure_postgres_source_hash_column(conn)
     db._ensure_postgres_claims_extensions(conn)
     run_postgres_migrate_to_v27(db, conn)
+    db.backend.execute(SINK_RECEIPT_DDL, connection=conn)
     db._ensure_postgres_email_schema(conn)
     # Sequence repair belongs to explicit migrations. A routine unscoped
     # handle may see no rows under forced RLS and must not rewind global IDs.
