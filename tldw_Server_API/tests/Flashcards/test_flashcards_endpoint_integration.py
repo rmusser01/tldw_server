@@ -4695,7 +4695,7 @@ def test_export_apkg_uses_due_at_for_review_cards(client_with_flashcards_db: Tes
     due_at = "2030-01-15T00:00:00Z"
     with flashcards_db.transaction() as conn:
         conn.execute(
-            "UPDATE flashcards SET repetitions = 3, interval_days = 10, due_at = ? WHERE uuid = ?",
+            "UPDATE flashcards SET queue_state = 'review', repetitions = 3, interval_days = 10, due_at = ? WHERE uuid = ?",
             (due_at, card_uuid),
         )
 
@@ -5137,6 +5137,16 @@ def test_import_apkg_invalid_archive_returns_400(client_with_flashcards_db: Test
     r = client_with_flashcards_db.post("/api/v1/flashcards/import/apkg", files=files, headers=AUTH_HEADERS)
     assert r.status_code == 400
     assert "Invalid APKG archive" in r.json().get("detail", "")
+
+
+def test_import_apkg_unsupported_collection_returns_400(client_with_flashcards_db):
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("unrelated.txt", "A normal ZIP file without an Anki collection")
+    result = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import/apkg", files={"file": ("unrelated.zip", package.getvalue())}, headers=AUTH_HEADERS,
+    )
+    assert (result.status_code, result.json()["detail"]) == (400, "APKG is missing collection database")  # nosec B101
 
 
 def test_import_apkg_returns_500_for_db_error(
@@ -5744,3 +5754,123 @@ def test_deck_update_checks_optional_expected_user(
     assert current["name"] == ("Reviewed name" if allowed else "Opening name")  # nosec B101 - New pytest persistence contract.
     if not allowed:
         assert current["version"] == original["version"]  # nosec B101 - Denial must leave the real version unchanged.
+
+
+def test_apkg_transfer_preserves_selected_queues_and_due_counts(client_with_flashcards_db, tmp_path):
+    """Exercise standard Anki schedule codes through the mounted import and export."""
+    states = {
+        "new": (0, 0, 1, 0, 0),
+        "review": (2, 2, -1, 14, 1),
+        "learning": (1, 1, 1_650_000_123, 0, 1),
+        "relearning": (3, 3, 0, 7, 5),
+        "suspended": (2, -1, -2, 20, 3),
+    }
+    rows = [{"front": state, "back": "A", "deck_name": "Queue transfer"} for state in states]
+    collection_path = tmp_path / "standard.anki2"
+    package = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(export_apkg_from_rows(rows))) as original:
+        collection_path.write_bytes(original.read("collection.anki2"))
+    with sqlite3.connect(collection_path) as conn:
+        # One standard collection creation day. Review and day-learning use offsets.
+        conn.execute("UPDATE col SET crt = ?", (1_650_067_200,))
+        for state, schedule in states.items():
+            conn.execute(
+                "UPDATE cards SET type=?, queue=?, due=?, ivl=?, reps=? "
+                "WHERE nid=(SELECT id FROM notes WHERE flds LIKE ?)",
+                (*schedule, state + "\x1f%"),
+            )
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.write(collection_path, "collection.anki2")
+    url = "/api/v1/flashcards"
+    posted = client_with_flashcards_db.post(
+        url + "/import/apkg", files={"file": ("schedules.apkg", package.getvalue())}, headers=AUTH_HEADERS,
+    )
+    assert posted.status_code == 200, posted.text  # nosec B101
+    assert (posted.json()["imported"], posted.json()["errors"]) == (len(states), [])  # nosec B101
+    fetched = client_with_flashcards_db.get(url, headers=AUTH_HEADERS).json()["items"]
+    by_state = {row["front"]: row for row in fetched}
+    for state, (_, _, _, interval, reps) in states.items():
+        row = by_state[state]
+        assert (row["queue_state"], row["interval_days"], row["repetitions"]) == (state, interval, reps)  # nosec B101
+        assert row["last_reviewed_at"] is None  # nosec B101
+    for status, expected in (("new", {"new"}), ("learning", {"learning", "relearning"}), ("due", {"review"})):
+        page = client_with_flashcards_db.get(url, params={"due_status": status}, headers=AUTH_HEADERS).json()
+        assert (page["total"], {row["front"] for row in page["items"]}) == (len(expected), expected)  # nosec B101
+    summary = client_with_flashcards_db.get(url + "/analytics/summary", headers=AUTH_HEADERS).json()
+    deck = next(item for item in summary["decks"] if item["deck_name"] == "Queue transfer")
+    assert (deck["total"], deck["new"], deck["learning"], deck["due"], summary["reviewed_today"]) == (5, 1, 2, 3, 0)  # nosec B101
+
+    exported = client_with_flashcards_db.get(url + "/export", params={"format": "apkg"}, headers=AUTH_HEADERS)
+    assert exported.status_code == 200  # nosec B101
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+        collection_path.write_bytes(archive.read("collection.anki2"))
+    with sqlite3.connect(collection_path) as conn:
+        new_crt = conn.execute("SELECT crt FROM col").fetchone()[0]
+        for fields, card_type, queue, due, interval, reps in conn.execute(
+            "SELECT n.flds, c.type, c.queue, c.due, c.ivl, c.reps FROM cards c JOIN notes n ON n.id=c.nid"
+        ):
+            state = fields.split("\x1f")[0]
+            old_type, old_queue, old_due, old_interval, old_reps = states[state]
+            assert (card_type, interval, reps) == (old_type, old_interval, old_reps)  # nosec B101
+            if state in {"review", "suspended"}:
+                assert (queue, new_crt + due * 86400) == (old_queue, 1_650_067_200 + old_due * 86400)  # nosec B101
+            elif state in {"learning", "relearning"}:
+                expected_due = old_due if old_queue == 1 else 1_650_067_200 + old_due * 86400
+                assert (queue, due) == (1, expected_due)  # nosec B101
+            else:
+                assert queue == 0 and due > 0  # nosec B101
+
+
+def test_apkg_import_uses_spooled_file(client_with_flashcards_db, monkeypatch):
+    from starlette.datastructures import UploadFile
+
+    reads = []
+    original_read = UploadFile.read
+
+    async def record_upload_read(self, size=-1):
+        reads.append(size)
+        return await original_read(self, size)
+
+    monkeypatch.setattr(UploadFile, "read", record_upload_read)
+    archive = export_apkg_from_rows([{"front": "Spool", "back": "A", "deck_name": "Spool"}])
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import/apkg", files={"file": ("spool.apkg", archive)}, headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 200, response.text  # nosec B101
+    assert response.json()["imported"] == 1  # nosec B101
+    assert -1 not in reads  # nosec B101
+
+
+def test_apkg_shared_media_attaches_a_distinct_asset_to_each_card(client_with_flashcards_db, flashcards_db, monkeypatch):
+    rows = [
+        {"deck_name": "Shared image", "front": f"Question {i} ![image](flashcard-asset://one)",
+         "back": "![image](flashcard-asset://one)"}
+        for i in range(2)
+    ]
+    archive = export_apkg_from_rows(rows, asset_loader=lambda _: {
+        "content": PNG_1X1_BYTES, "mime_type": "image/png", "original_filename": "image.png",
+    })
+    reads = []
+    original_read = zipfile.ZipExtFile.read
+
+    def record_member(member, size=-1):
+        if member.name.isdecimal():
+            reads.append((member.name, size))
+        return original_read(member, size)
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", record_member)
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import/apkg", files={"file": ("shared.apkg", archive)}, headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 200, response.text  # nosec B101
+    items = response.json()["items"]
+    assert len(items) == 2  # nosec B101
+    asset_ids = []
+    for item in items:
+        card = flashcards_db.flashcard_store.get_flashcard(item["uuid"])
+        [asset_id] = extract_flashcard_asset_uuids(card["front"])
+        assert extract_flashcard_asset_uuids(card["back"]) == [asset_id]  # nosec B101
+        assert flashcards_db.flashcard_store.get_flashcard_asset(asset_id)["card_uuid"] == item["uuid"]  # nosec B101
+        asset_ids.append(asset_id)
+    assert len(set(asset_ids)) == 2  # nosec B101
+    assert reads == [("0", len(PNG_1X1_BYTES))]  # nosec B101

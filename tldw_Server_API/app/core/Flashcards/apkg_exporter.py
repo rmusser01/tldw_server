@@ -17,9 +17,8 @@ import zipfile
 from datetime import datetime, timezone
 from typing import Optional
 
-from loguru import logger
-
 from tldw_Server_API.app.core.Flashcards.asset_refs import replace_markdown_asset_refs_for_export
+from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import QUEUE_STATES, parse_iso_datetime
 
 DEFAULT_MAX_TOTAL_MEDIA_BYTES = 256 * 1024 * 1024
 
@@ -219,38 +218,45 @@ def _build_conf_json(default_deck_id: int) -> dict:
     }
 
 
-def _compute_card_sched(model_type: str, ef: float, interval_days: int, repetitions: int, lapses: int,
-                        due_at_iso: Optional[str], col_crt_secs: int) -> tuple[int, int, int, int, int, int, int]:
-    # Returns: (type, queue, due, ivl, factor, reps, lapses)
+def _compute_card_sched(
+    queue_state: str | None, ef: float, interval_days: int, repetitions: int,
+    lapses: int, due_at_iso: str | None, col_crt_secs: int,
+) -> tuple[int, int, int, int, int, int, int]:
+    """Translate the stored schedule to Anki's type, queue, due, interval, factor, reps and lapses."""
     factor = int(round(ef * 1000)) if ef else 2500
-    reps_val = int(repetitions or 0)
-    lapses_val = int(lapses or 0)
-    # New: never studied yet
-    if reps_val == 0:
-        return (0, 0, 0, 0, factor, reps_val, lapses_val)
+    due_at = parse_iso_datetime(due_at_iso)
+    if queue_state not in QUEUE_STATES:
+        # Compatibility for older row producers that only supply SM-2 counters.
+        if repetitions == 0:
+            queue_state = "new"
+        elif interval_days == 0 or repetitions in (1, 2):
+            queue_state = "learning"
+            interval_days = 0
+        else:
+            queue_state = "review"
 
-    # Learning: studied at least once, no interval yet
-    if interval_days == 0 or reps_val in (1, 2):
-        # Learning
-        due_secs = _now_secs()
-        if due_at_iso:
-            try:
-                due_dt = datetime.fromisoformat(due_at_iso.replace('Z', '+00:00'))
-                due_secs = int(due_dt.timestamp())
-            except Exception as due_parse_error:
-                logger.debug("APKG exporter failed to parse due_at for new-card note", exc_info=due_parse_error)
-        return (1, 1, due_secs, 0, factor, reps_val, lapses_val)
-    # Review
-    ivl_days = max(1, int(interval_days))
-    # due: days since collection creation (prefer due_at when available)
-    days_since_crt = max(1, int((datetime.now(timezone.utc).timestamp() - col_crt_secs) / 86400.0))
-    if due_at_iso:
-        try:
-            due_dt = datetime.fromisoformat(due_at_iso.replace('Z', '+00:00'))
-            days_since_crt = max(1, int((due_dt.timestamp() - col_crt_secs) / 86400.0))
-        except Exception as due_parse_error:
-            logger.debug("APKG exporter failed to parse due_at for review-card note", exc_info=due_parse_error)
-    return (2, 2, days_since_crt, ivl_days, factor, reps_val, lapses_val)
+    suspended = queue_state == "suspended"
+    if suspended:
+        # Suspension overrides the queue; keep an intraday due time when present.
+        if due_at is not None and due_at.timestamp() % 86400:
+            queue_state = "relearning" if interval_days else "learning"
+        elif interval_days:
+            queue_state = "review"
+        else:
+            queue_state = "learning" if repetitions or due_at else "new"
+
+    if queue_state == "new":
+        card_type, queue, due, interval_days = 0, 0, 0, 0
+    elif queue_state in ("learning", "relearning"):
+        card_type = 3 if queue_state == "relearning" else 1
+        queue = 1
+        due = int(due_at.timestamp()) if due_at is not None else _now_secs()
+    else:
+        card_type, queue = 2, 2
+        # Zero and negative offsets are meaningful: today and overdue, respectively.
+        due = (int(due_at.timestamp()) // 86400 - col_crt_secs // 86400) if due_at is not None else 1
+        interval_days = max(1, interval_days)
+    return card_type, -1 if suspended else queue, due, interval_days, factor, repetitions, lapses
 
 
 def _extract_media_from_html(
@@ -548,13 +554,16 @@ def export_apkg_from_rows(
                     (nid, guid, mid, _now_secs(), -1, tags_str, flds, sfld, csum, 0, "")
                 )
 
+                schedule = _compute_card_sched(
+                    r.get("queue_state"), ef, interval_days, repetitions, lapses, due_at, crt,
+                )
                 if is_cloze:
                     # Generate one card per unique cloze index N in Text
                     cloze_ids = {int(m.group(1)) for m in re.finditer(r"\{\{c(\d+)::", front)}
                     if not cloze_ids:
                         cloze_ids = {1}
                     for n in sorted(cloze_ids):
-                        type_v, queue_v, due_v, ivl_v, factor_v, reps_v, lapses_v = _compute_card_sched(model_type, ef, interval_days, repetitions, lapses, due_at, crt)
+                        type_v, queue_v, due_v, ivl_v, factor_v, reps_v, lapses_v = schedule
                         if type_v == 0:
                             due_v = next_new_pos
                             next_new_pos += 1
@@ -567,7 +576,7 @@ def export_apkg_from_rows(
                         )
                 else:
                     # Card 1
-                    type_v, queue_v, due_v, ivl_v, factor_v, reps_v, lapses_v = _compute_card_sched(model_type, ef, interval_days, repetitions, lapses, due_at, crt)
+                    type_v, queue_v, due_v, ivl_v, factor_v, reps_v, lapses_v = schedule
                     if type_v == 0:
                         due_v = next_new_pos
                         next_new_pos += 1

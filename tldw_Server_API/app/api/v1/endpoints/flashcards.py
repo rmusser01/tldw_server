@@ -111,8 +111,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import Medi
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, scoped_context
 from tldw_Server_API.app.core.Flashcards.apkg_exporter import export_apkg_from_rows
 from tldw_Server_API.app.core.Flashcards.apkg_importer import (
+    DEFAULT_MAX_ARCHIVE_BYTES,
     APKGImportError,
-    import_rows_from_apkg_bytes,
+    import_rows_from_apkg_file,
 )
 from tldw_Server_API.app.core.Flashcards.asset_refs import (
     build_flashcard_asset_markdown,
@@ -1885,7 +1886,7 @@ async def import_flashcards_json(
 
 
 @router.post("/import/apkg")
-async def import_flashcards_apkg(
+def import_flashcards_apkg(
     file: UploadFile = File(...),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     max_items: Optional[int] = Query(
@@ -1901,8 +1902,6 @@ async def import_flashcards_apkg(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ):
     try:
-        raw = await file.read()
-
         env_max_items = _int_env("FLASHCARDS_IMPORT_MAX_LINES", 10000)
         env_max_field_length = _int_env("FLASHCARDS_IMPORT_MAX_FIELD_LENGTH", 8192)
         apkg_max_media_bytes = _get_flashcards_apkg_max_media_bytes()
@@ -1931,11 +1930,13 @@ async def import_flashcards_apkg(
                 logger.error(f"Failed to store APKG flashcard asset: {exc}")
                 raise APKGImportError("Failed to store APKG flashcard media") from exc
 
-        rows, errors = import_rows_from_apkg_bytes(
-            raw,
+        rows, errors = import_rows_from_apkg_file(
+            file.file,
             max_notes=effective_max_items,
             max_field_length=effective_max_field_length,
             max_total_media_bytes=apkg_max_media_bytes,
+            max_media_file_bytes=get_max_flashcard_asset_bytes(),
+            max_archive_bytes=max(DEFAULT_MAX_ARCHIVE_BYTES, apkg_max_media_bytes * 2),
             asset_importer=asset_importer,
         )
 
@@ -1991,6 +1992,7 @@ async def import_flashcards_apkg(
                 "repetitions": int(row.get("repetitions") or 0),
                 "lapses": int(row.get("lapses") or 0),
                 "due_at": row.get("due_at"),
+                "queue_state": row["queue_state"],
             }
             uuid = db.flashcard_store.add_flashcard(data)
             if _collect_flashcard_asset_refs_by_field(data):
