@@ -4,6 +4,21 @@ The Quiz API supports ordinary scored question quizzes and OSCE scenario
 practice. OSCE practice is self-marked study guidance. It does not calculate a
 score, percentage, passing threshold, or pass/fail result.
 
+## Scored Question Attempts
+
+`POST /api/v1/quizzes/{quiz_id}/attempts` snapshots the questions and their point
+values. Submit answers with `PUT /api/v1/quizzes/attempts/{attempt_id}`. Each
+question ID must occur at most once and belong to that snapshot. A repeated or
+unknown ID returns HTTP 400 and preserves the attempt's previous state. You may
+omit questions or submit an empty answer list. Omitted questions contribute to
+`total_possible` and earn no points.
+
+`GET /api/v1/quizzes/attempts/{attempt_id}` returns the graded answers for the
+questions you submitted. Set `include_questions=true` to see the original
+question list. For completed attempts, also set `include_answers=true` to see
+the snapshot's correct answers and explanations, including those for omitted
+questions. In-progress attempts return public question fields.
+
 ## Generation Metrics
 
 The shared generation service records the following metric families in the
