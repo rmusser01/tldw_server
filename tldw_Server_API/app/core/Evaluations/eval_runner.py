@@ -319,6 +319,11 @@ class EvaluationRunner:
             # Run synchronously (for testing)
             return await self._execute_evaluation(run_id, eval_id, eval_config)
 
+    def _update_active_progress(self, run_id: str, progress: dict[str, Any], **checkpoint: Any) -> None:
+        """Stop this worker when another transaction has retired the run."""
+        if not self.db.update_run_progress(run_id, progress, **checkpoint):
+            raise asyncio.CancelledError("Run retired before progress checkpoint")
+
     async def _execute_evaluation(
         self,
         run_id: str,
@@ -328,7 +333,8 @@ class EvaluationRunner:
         """Execute the evaluation"""
         try:
             # Update status to running
-            self.db.update_run_status(run_id, "running")
+            if not self.db.update_run_status(run_id, "running"):
+                raise asyncio.CancelledError("Run retired before start")
             start_time = time.time()
 
             # Get evaluation details
@@ -362,7 +368,7 @@ class EvaluationRunner:
                 "failed_samples": 0,
                 "current_batch": 0
             }
-            self.db.update_run_progress(run_id, progress)
+            self._update_active_progress(run_id, progress)
 
             # Special-case: rag_pipeline orchestrates across configs and samples
             sub_type = None
@@ -378,7 +384,7 @@ class EvaluationRunner:
                     "failed_samples": 0,
                     "current_batch": 0
                 }
-                self.db.update_run_progress(run_id, progress)
+                self._update_active_progress(run_id, progress)
 
                 # Execute rag_pipeline evaluation end-to-end
                 # This branch bypasses per-example processing; retain its former service deadline.
@@ -398,7 +404,8 @@ class EvaluationRunner:
 
                 # Store results and webhook
                 results["provenance"] = provenance
-                self.db.store_run_results(run_id, results, usage)
+                if not self.db.store_run_results(run_id, results, usage):
+                    raise asyncio.CancelledError("Run retired before completion")
                 webhook_url = eval_config.get("webhook_url")
                 if webhook_url:
                     await self._send_webhook(webhook_url, run_id, eval_id, "completed", results)
@@ -466,7 +473,7 @@ class EvaluationRunner:
 
                 # A later cancellation must preserve completed batches and their inputs.
                 metrics = self._normalize_metrics(eval_spec.get("metrics"), default=[])
-                checkpoint_saved = self.db.update_run_progress(
+                self._update_active_progress(
                     run_id, progress,
                     results={
                         "aggregate": self._calculate_aggregate_results(
@@ -479,8 +486,6 @@ class EvaluationRunner:
                     },
                     usage=self._calculate_usage(sample_results),
                 )
-                if not checkpoint_saved:
-                    raise asyncio.CancelledError("Run retired before batch checkpoint")
 
                 provider_error = next(
                     (row["error"] for row in batch_results if row.get("provider_error")), None
@@ -512,7 +517,8 @@ class EvaluationRunner:
             }
 
             # Store results
-            self.db.store_run_results(run_id, results, usage)
+            if not self.db.store_run_results(run_id, results, usage):
+                raise asyncio.CancelledError("Run retired before completion")
 
             # Send webhook if configured
             webhook_url = eval_config.get("webhook_url")
@@ -524,7 +530,8 @@ class EvaluationRunner:
 
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Evaluation run {run_id} failed: {e}")
-            self.db.update_run_status(run_id, "failed", error_message=str(e))
+            if not self.db.update_run_status(run_id, "failed", error_message=str(e)):
+                raise asyncio.CancelledError("Run retired before failure") from e
 
             # Send failure webhook
             webhook_url = eval_config.get("webhook_url")
@@ -693,7 +700,7 @@ class EvaluationRunner:
 
         # Initialize progress for total work units
         with suppress(_EVAL_RUNNER_NONCRITICAL_EXCEPTIONS):
-            self.db.update_run_progress(
+            self._update_active_progress(
                 run_id,
                 {
                     "total_samples": total_work,
@@ -824,7 +831,7 @@ class EvaluationRunner:
                     per_sample.append({"sample_index": s_idx, "error": str(e)})
                     completed += 1
                     failed += 1
-                    self.db.update_run_progress(
+                    self._update_active_progress(
                         run_id,
                         {
                             "completed_samples": completed,
@@ -974,7 +981,7 @@ class EvaluationRunner:
 
                 completed += 1
                 # Lightweight progress update
-                self.db.update_run_progress(
+                self._update_active_progress(
                     run_id,
                     {
                         "completed_samples": completed,
@@ -2516,9 +2523,9 @@ class EvaluationRunner:
             self.running_tasks.pop(run_id, None)
             return False
 
-        self.db.update_run_status(run_id, "cancelled")
+        changed = self.db.update_run_status(run_id, "cancelled")
         self.running_tasks.pop(run_id, None)
-        return True
+        return changed
 
     def get_run_status(self, run_id: str) -> Optional[str]:
         """Get the status of a run"""
