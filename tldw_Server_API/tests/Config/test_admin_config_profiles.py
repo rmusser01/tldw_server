@@ -268,10 +268,58 @@ def test_windows_snapshot_has_protected_owner_and_system_dacl(admin):
         kernel.LocalFree(descriptor)
 
 
-def test_invalid_import_preserves_ini_and_previous_rollback(admin):
+@pytest.mark.parametrize(
+    "sections",
+    [
+        {"A": {"value": "invalid 25%"}},
+        {"A": {"value": "%(missing)s"}},
+        {"A": {"value": "line1\rline2"}},
+        {"": {"value": "ok"}},
+        {"   ": {"value": "ok"}},
+        {"Bad\nSec": {"value": "ok"}},
+        {"Bad\rSec": {"value": "ok"}},
+        {"Bad]Sec": {"value": "ok"}},
+        {"A": {"": "ok"}},
+        {"A": {"   ": "ok"}},
+        {"A": {"bad\nkey": "ok"}},
+        {"A": {"bad\rkey": "ok"}},
+        {"A": {"bad=key": "ok"}},
+        {"A": {"bad:key": "ok"}},
+        {"A": {"#comment": "ok"}},
+    ],
+)
+def test_invalid_import_preserves_ini_and_previous_rollback(admin, sections):
     client, ini, profiles = admin
     assert client.post(BASE + "/import", json={"sections": {"A": {"value": "valid"}}}).status_code == 200  # nosec B101
     previous = ini.read_bytes(), profiles.read_bytes()
-    result = client.post(BASE + "/import", json={"sections": {"A": {"value": "invalid 25%"}}})
+    result = client.post(BASE + "/import", json={"sections": sections})
     assert result.status_code == 422  # nosec B101
     assert (ini.read_bytes(), profiles.read_bytes()) == previous  # nosec B101
+    assert client.get(BASE + "/export").status_code == 200  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("section_path", "values"),
+    [
+        ("Main", {"path": "%(missing)s"}),
+        ("Main", {"literal": "invalid 25%"}),
+        ("Main", {"value": "line1\rline2"}),
+        ("Main", {"": "ok"}),
+        ("Main", {"bad\nkey": "ok"}),
+        ("Main", {"bad\rkey": "ok"}),
+        ("Main", {"bad=key": "ok"}),
+        ("Main", {"bad:key": "ok"}),
+        ("Bad]Sec", {"key": "ok"}),
+        ("Bad%0aSec", {"key": "ok"}),
+        ("Bad%0dSec", {"key": "ok"}),
+        ("%20", {"key": "ok"}),
+    ],
+)
+def test_invalid_section_update_returns_422_and_preserves_ini(admin, section_path, values):
+    client, ini, profiles = admin
+    assert client.post(BASE + "/profiles/snapshot", json={"name": "baseline"}).status_code == 200  # nosec B101
+    previous = ini.read_bytes(), profiles.read_bytes()
+    result = client.put(f"{BASE}/sections/{section_path}", json={"values": values})
+    assert result.status_code == 422  # nosec B101
+    assert (ini.read_bytes(), profiles.read_bytes()) == previous  # nosec B101
+    assert client.get(BASE + "/export").status_code == 200  # nosec B101
