@@ -5487,6 +5487,7 @@ async def list_presets(
     response_model=PresetDetail,
     status_code=status.HTTP_201_CREATED,
     summary="Create a custom prompt preset",
+    responses={409: {"description": "An active or deleted custom preset already uses this ID."}},
     tags=["Presets"],
 )
 async def create_preset(
@@ -5494,13 +5495,17 @@ async def create_preset(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
-    """Create a new user-defined prompt preset."""
-    created = db.upsert_prompt_preset(
-        preset_id=body.preset_id,
-        name=body.name,
-        section_order=body.section_order,
-        section_templates=body.section_templates,
-    )
+    """Create a custom preset. Deleted preset IDs remain reserved."""
+    try:
+        created = db.upsert_prompt_preset(
+            preset_id=body.preset_id,
+            name=body.name,
+            section_order=body.section_order,
+            section_templates=body.section_templates,
+            create_only=True,
+        )
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Preset ID is already in use") from exc
     if not created:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
