@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Web_Scraping.preflight import (
 from tldw_Server_API.app.core.Web_Scraping.preflight.asyncio_compat import timeout as asyncio_timeout
 from tldw_Server_API.app.core.Web_Scraping.preflight.context import _CleanupEntry
 from tldw_Server_API.app.core.Web_Scraping.runtime import RuntimeRequestContext
+from tldw_Server_API.app.core.Web_Scraping.runtime.controls import PhysicalWork, physical_work
 from tldw_Server_API.tests.Web_Scraping.preflight_fakes import (
     FakeBrowserContext,
     FakeBrowserLocator,
@@ -2245,3 +2246,308 @@ def test_cleanup_graceful_deadline_does_not_restart_on_task_entry(
         loop.run_until_complete(exercise())
     finally:
         loop.close()
+
+
+class _CleanupBoundaryHandle:
+    """Keep a real cleanup coroutine pending across a controlled wait boundary."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.close_calls = 0
+        self.force_calls = 0
+        self.completed = False
+        self.error = error
+
+    async def close(self) -> None:
+        self.close_calls += 1
+        self.started.set()
+        await self.release.wait()
+        if self.error is not None:
+            raise self.error
+        self.completed = True
+
+    async def force_close(self) -> None:
+        self.force_calls += 1
+        self.release.set()
+
+
+def _cleanup_wait_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: FakeClock,
+    wait: Callable[..., Any],
+    create_task: Callable[..., Any] = asyncio.create_task,
+) -> None:
+    owner = sys.modules[PreflightRuntimeControls.__module__]
+    monkeypatch.setattr(
+        owner,
+        "asyncio",
+        types.SimpleNamespace(
+            get_running_loop=lambda: types.SimpleNamespace(time=clock),
+            create_task=create_task,
+            wait=wait,
+            FIRST_COMPLETED=asyncio.FIRST_COMPLETED,
+            sleep=asyncio.sleep,
+            shield=asyncio.shield,
+            CancelledError=asyncio.CancelledError,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["graceful", "final"])
+async def test_cleanup_early_wait_preserves_owned_work_until_absolute_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+) -> None:
+    controls = _controls()
+    clock = FakeClock()
+    handle = _CleanupBoundaryHandle()
+    work = PhysicalWork()
+    token = physical_work.set(work)
+    created: list[asyncio.Task[Any]] = []
+    waits: list[tuple[frozenset[asyncio.Task[Any]], float]] = []
+    original_wait = asyncio.wait
+    base_released = False
+
+    def create_owned(operation: Any, *, name: str) -> asyncio.Task[Any]:
+        task = asyncio.create_task(operation, name=name)
+        created.append(task)
+        return task
+
+    async def early_wait(tasks: Any, *, timeout: float, **kwargs: Any) -> Any:
+        nonlocal base_released
+        waits.append((frozenset(tasks), timeout))
+        if len(waits) == 1:
+            await handle.started.wait()
+            work.finish()
+            base_released = True
+            assert not work.drained.done()
+            clock.advance(0.004)
+            return set(), set(tasks)
+        if len(waits) == 2:
+            assert not work.drained.done()
+            clock.advance(0.001)
+            handle.release.set()
+        return await original_wait(tasks, timeout=timeout, **kwargs)
+
+    _cleanup_wait_boundary(monkeypatch, clock, early_wait, create_owned)
+    try:
+        if phase == "graceful":
+            await controls._cleanup_with_grace((handle,), 0.03)
+            expected_timeouts = [0.015, 0.011]
+            assert handle.force_calls == 0
+        else:
+            task = create_owned(handle.close(), name="controlled-cleanup-operation")
+            work.observe(task)
+            await controls._consume_cleanup_tasks_by_deadline({task}, deadline=0.03)
+            expected_timeouts = [0.03, 0.026]
+            assert not task.cancelled()
+        assert handle.completed
+        assert handle.close_calls == 1
+        assert handle.force_calls == 0
+        assert len(waits) >= 2
+        assert waits[0][0] == waits[1][0]
+        assert [timeout for _, timeout in waits[:2]] == pytest.approx(expected_timeouts, rel=0, abs=1e-12)
+    finally:
+        handle.release.set()
+        await asyncio.gather(*created, return_exceptions=True)
+        if not base_released:
+            work.finish()
+        await work.drained
+        physical_work.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["graceful", "final"])
+async def test_cleanup_actual_deadline_still_forces_or_cancels_owned_work(
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+) -> None:
+    controls = _controls()
+    clock = FakeClock()
+    handle = _CleanupBoundaryHandle()
+    created: list[asyncio.Task[Any]] = []
+    timeouts: list[float] = []
+    original_wait = asyncio.wait
+
+    def create_owned(operation: Any, *, name: str) -> asyncio.Task[Any]:
+        task = asyncio.create_task(operation, name=name)
+        created.append(task)
+        return task
+
+    async def expired_wait(tasks: Any, *, timeout: float, **kwargs: Any) -> Any:
+        timeouts.append(timeout)
+        if len(timeouts) == 1:
+            await handle.started.wait()
+            clock.advance(0.015 if phase == "graceful" else 0.03)
+            return set(), set(tasks)
+        assert phase == "graceful"
+        result = await original_wait(tasks, timeout=timeout, **kwargs)
+        assert handle.force_calls == 1
+        return result
+
+    _cleanup_wait_boundary(monkeypatch, clock, expired_wait, create_owned)
+    try:
+        if phase == "graceful":
+            await controls._cleanup_with_grace((handle,), 0.03)
+            assert handle.force_calls == 1
+            assert timeouts == pytest.approx([0.015, 0.015], rel=0, abs=1e-12)
+        else:
+            task = create_owned(handle.close(), name="expired-cleanup-operation")
+            await controls._consume_cleanup_tasks_by_deadline({task}, deadline=0.03)
+            assert task.cancelled()
+            assert timeouts == [0.03]
+        assert not handle.completed
+        assert handle.close_calls == 1
+    finally:
+        handle.release.set()
+        await asyncio.gather(*created, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_cleanup_early_wait_preserves_the_same_operation_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controls = _controls()
+    clock = FakeClock()
+    error = RuntimeError("controlled cleanup operation error")
+    handle = _CleanupBoundaryHandle(error)
+    task = asyncio.create_task(handle.close())
+    waits: list[tuple[frozenset[asyncio.Task[Any]], float]] = []
+    original_wait = asyncio.wait
+
+    async def early_wait(tasks: Any, *, timeout: float) -> Any:
+        waits.append((frozenset(tasks), timeout))
+        if len(waits) == 1:
+            await handle.started.wait()
+            clock.advance(0.004)
+            return set(), set(tasks)
+        clock.advance(0.001)
+        handle.release.set()
+        return await original_wait(tasks, timeout=timeout)
+
+    _cleanup_wait_boundary(monkeypatch, clock, early_wait)
+    try:
+        await controls._consume_cleanup_tasks_by_deadline({task}, deadline=0.03)
+        assert not task.cancelled()
+        assert task.exception() is error
+        assert handle.close_calls == 1 and handle.force_calls == 0
+        assert [tasks for tasks, _ in waits] == [frozenset({task}), frozenset({task})]
+        assert [timeout for _, timeout in waits] == pytest.approx([0.03, 0.026], rel=0, abs=1e-12)
+    finally:
+        handle.release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["error", "cancelled"])
+async def test_cleanup_early_wait_preserves_caller_outcome_after_physical_retirement(
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    controls = _controls()
+    clock = FakeClock()
+    handle = _CleanupBoundaryHandle()
+    error = RuntimeError("controlled caller error")
+    work = PhysicalWork()
+    token = physical_work.set(work)
+    created: list[asyncio.Task[Any]] = []
+    waits: list[float] = []
+    original_wait = asyncio.wait
+    base_released = False
+
+    def create_owned(operation: Any, *, name: str) -> asyncio.Task[Any]:
+        task = asyncio.create_task(operation, name=name)
+        created.append(task)
+        return task
+
+    async def early_wait(tasks: Any, *, timeout: float, **kwargs: Any) -> Any:
+        nonlocal base_released
+        waits.append(timeout)
+        if len(waits) == 1:
+            await handle.started.wait()
+            work.finish()
+            base_released = True
+            assert not work.drained.done()
+            if outcome == "cancelled":
+                caller.cancel("controlled caller cancellation")
+            clock.advance(0.004)
+            return set(), set(tasks)
+        if len(waits) == 2:
+            assert not work.drained.done()
+            clock.advance(0.001)
+            handle.release.set()
+        return await original_wait(tasks, timeout=timeout, **kwargs)
+
+    _cleanup_wait_boundary(monkeypatch, clock, early_wait, create_owned)
+
+    async def run_caller() -> None:
+        try:
+            if outcome == "error":
+                raise error
+        finally:
+            await controls.cleanup_handles((handle,), grace_s=0.03)
+
+    caller = asyncio.create_task(run_caller())
+    try:
+        if outcome == "error":
+            with pytest.raises(RuntimeError) as raised:
+                await caller
+            assert raised.value is error
+        else:
+            with pytest.raises(asyncio.CancelledError) as raised:
+                await caller
+            assert raised.value.args == ("controlled caller cancellation",)
+            assert caller.cancelled()
+        assert handle.completed
+        assert handle.close_calls == 1 and handle.force_calls == 0
+        assert controls._cleanup_grace_remaining_s == pytest.approx(0.025, rel=0, abs=1e-12)
+    finally:
+        handle.release.set()
+        await asyncio.gather(caller, *created, return_exceptions=True)
+        if not base_released:
+            work.finish()
+        await work.drained
+        physical_work.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_cleanup_early_wait_keeps_one_shared_budget_across_analyzer_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controls = _controls()
+    clock = FakeClock()
+    handles = [_CleanupBoundaryHandle(), _CleanupBoundaryHandle()]
+    original_wait = asyncio.wait
+    timeouts: list[list[float]] = [[], []]
+    episode = 0
+
+    async def early_wait(tasks: Any, *, timeout: float, **kwargs: Any) -> Any:
+        recorded = timeouts[episode]
+        recorded.append(timeout)
+        if len(recorded) == 1:
+            await handles[episode].started.wait()
+            clock.advance(0.004)
+            return set(), set(tasks)
+        if len(recorded) == 2:
+            clock.advance(0.001)
+            handles[episode].release.set()
+        return await original_wait(tasks, timeout=timeout, **kwargs)
+
+    _cleanup_wait_boundary(monkeypatch, clock, early_wait)
+    try:
+        await controls.cleanup_handles((handles[0],), grace_s=0.03)
+        assert controls._cleanup_grace_remaining_s == pytest.approx(0.025, rel=0, abs=1e-12)
+        clock.advance(0.05)
+        episode = 1
+        await controls.cleanup_handles((handles[1],), grace_s=0.03)
+        assert controls._cleanup_grace_remaining_s == pytest.approx(0.02, rel=0, abs=1e-12)
+        assert timeouts[0][:2] == pytest.approx([0.015, 0.011], rel=0, abs=1e-12)
+        assert timeouts[1][:2] == pytest.approx([0.0125, 0.0085], rel=0, abs=1e-12)
+        assert [handle.close_calls for handle in handles] == [1, 1]
+        assert [handle.force_calls for handle in handles] == [0, 0]
+        assert all(handle.completed for handle in handles)
+    finally:
+        for handle in handles:
+            handle.release.set()

@@ -13,6 +13,7 @@ from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import (
 from tldw_Server_API.app.core import feature_flags
 from tldw_Server_API.app.core.LLM_Calls.routing.decision_store import InMemoryRoutingDecisionStore
 from tldw_Server_API.app.core.LLM_Calls.routing.models import RoutingDecision
+from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime as credential_runtime_module
 from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
 from tldw_Server_API.tests.Chat.integration.test_persona_backed_chat_conversations import (
     _create_persona_conversation,
@@ -54,7 +55,7 @@ def test_persona_rejection_precedes_router_credentials_and_message_effects(
             conn.execute("UPDATE conversations SET assistant_id = ? WHERE id = ?",
                          (None if failure == "malformed" else "private-missing", cid))
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", wraps=chat_endpoint.ProviderCredentialRuntime) as credentials,
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", wraps=credential_runtime_module.ProviderCredentialRuntime) as credentials,
         patch.object(chat_endpoint, "_resolve_auto_chat_routing_decision", wraps=chat_endpoint._resolve_auto_chat_routing_decision) as router,
         patch.object(persona_chat_db, "add_message", wraps=persona_chat_db.add_message) as message,
     ):
@@ -373,7 +374,7 @@ def test_workspace_persona_generation_requires_current_scope_access(
         elif parent_state == "archived":
             conn.execute("UPDATE workspaces SET archived = ? WHERE id = ?", (True, "ws"))
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", wraps=chat_endpoint.ProviderCredentialRuntime) as credentials,
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", wraps=credential_runtime_module.ProviderCredentialRuntime) as credentials,
         patch.object(chat_endpoint, "_resolve_auto_chat_routing_decision", wraps=chat_endpoint._resolve_auto_chat_routing_decision) as router,
         patch.object(persona_chat_db, "add_message", wraps=persona_chat_db.add_message) as message,
     ):
@@ -404,7 +405,7 @@ def test_supplied_missing_or_deleted_target_rejects_before_generation(
         cid = persona_chat_db.add_conversation({"client_id": "1", "title": "Deleted target"})
         persona_chat_db.soft_delete_conversation(cid, expected_version=persona_chat_db.get_conversation_by_id(cid)["version"])
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", wraps=chat_endpoint.ProviderCredentialRuntime) as credentials,
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", wraps=credential_runtime_module.ProviderCredentialRuntime) as credentials,
         patch.object(chat_endpoint, "_resolve_auto_chat_routing_decision", wraps=chat_endpoint._resolve_auto_chat_routing_decision) as router,
         patch.object(persona_chat_db, "add_conversation", wraps=persona_chat_db.add_conversation) as create,
         patch.object(persona_chat_db, "add_message", wraps=persona_chat_db.add_message) as message,

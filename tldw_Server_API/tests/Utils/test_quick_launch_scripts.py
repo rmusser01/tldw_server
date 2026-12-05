@@ -70,6 +70,13 @@ if args[:2] == ["-m", "uvicorn"]:
     if mode == "crash":
         sys.exit(3)
     from http.server import BaseHTTPRequestHandler, HTTPServer
+    from socketserver import TCPServer
+    class LoopbackHealthServer(HTTPServer):
+        '''Keep fake loopback health setup independent of reverse DNS.'''
+        def server_bind(self):
+            '''Retain TCP bind/reuse behavior and numeric bound metadata.'''
+            TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(503 if mode == "unhealthy" else 200)
@@ -77,7 +84,7 @@ if args[:2] == ["-m", "uvicorn"]:
         def log_message(self, *_):
             pass
     port = int(args[args.index("--port") + 1])
-    HTTPServer(("127.0.0.1", port), Health).serve_forever()
+    LoopbackHealthServer(("127.0.0.1", port), Health).serve_forever()
 elif args[:2] == ["-m", "tldw_Server_API.cli.wizard.cli"]:
     sys.exit(0)
 else:

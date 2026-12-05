@@ -57,6 +57,8 @@ dependencies = [
   "email-validator>=2.0.0",
   # FastAPI 0.162 restores declared defaults for omitted boolean form fields.
   "fastapi>=0.162.0,<0.166.0",
+  # FastAPI native logging still uses the pre-1.46 positional logger factory.
+  "opentelemetry-api>=1.44.0,<1.46.0",
   "httpcore[asyncio]>=1.0.9,<2",
   "httpx>=0.24.0",
   "certifi>=2024.2.2",

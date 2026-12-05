@@ -1,0 +1,152 @@
+name: Windows signature verifier tool inventory
+on:
+  push:
+    branches: [codex/uat390-391-controlled-qualification-20261203]
+    paths: [.github/workflows/windows-signature-tool-inventory-task155.yml]
+permissions:
+  contents: read
+concurrency:
+  group: windows-signature-tool-inventory-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  inventory:
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/uat390-391-controlled-qualification-20261203' &&
+      github.run_attempt == 1
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact observer
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Read public tool metadata without executing tools
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          TASK155_INVENTORY_DIR: ${{ runner.temp }}/windows-signature-tool-inventory
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          $report = [IO.Path]::GetFullPath($env:TASK155_INVENTORY_DIR)
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+          if (-not $report.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $report)) { throw 'Inventory report admission failed' }
+          [IO.Directory]::CreateDirectory($report) | Out-Null
+          $receipt = [ordered]@{
+            schema = 'windows-signature-tool-inventory-v1'
+            observer = $env:GITHUB_SHA
+            run = $env:GITHUB_RUN_ID
+            attempt = $env:GITHUB_RUN_ATTEMPT
+            imageVersion = 'unclassified'
+            windowsVersion = [Environment]::OSVersion.Version.ToString()
+            powershellVersion = $PSVersionTable.PSVersion.ToString()
+            diagnosticOnly = $true
+            completed = $false
+            signatureVerified = $false
+            compilerApproved = $false
+            nativeAcceptance = $false
+            toolInvocations = 0
+            errorClass = 'none'
+            tools = @()
+            migrationMarker = 'unobserved'
+          }
+          try {
+            if ($env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REF -ne 'refs/heads/codex/uat390-391-controlled-qualification-20261203' -or $env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Inventory context refused' }
+            if ($env:ImageVersion -match '^[0-9A-Za-z.+_-]{1,128}$') { $receipt.imageVersion = $env:ImageVersion }
+            $allowedRoots = @(
+              [IO.Path]::GetFullPath((Join-Path $env:ProgramFiles 'dotnet')),
+              [IO.Path]::GetFullPath((Join-Path $env:ProgramData 'Chocolatey')),
+              [IO.Path]::GetFullPath($env:RUNNER_TOOL_CACHE)
+            )
+            if (@($allowedRoots | Where-Object { $_ -notmatch '^[A-Za-z]:\\' }).Count) { throw 'Nonlocal tool root refused' }
+            $candidates = [Collections.Generic.List[object]]::new()
+            foreach ($name in @('nuget.exe', 'dotnet.exe')) {
+              $command = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($null -ne $command) { $candidates.Add(@{ logical = $name; path = $command.Path }) }
+            }
+            $sdkRoot = Join-Path $env:ProgramFiles 'dotnet\sdk'
+            if (Test-Path -LiteralPath $sdkRoot -PathType Container) {
+              $sdks = @(Get-ChildItem -LiteralPath $sdkRoot -Directory | Select-Object -First 13)
+              if ($sdks.Count -gt 12) { throw 'SDK inventory bound exceeded' }
+              foreach ($sdk in ($sdks | Sort-Object Name)) {
+                if ($sdk.Name -notmatch '^[0-9][0-9A-Za-z.+_-]{0,79}$' -or ($sdk.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'SDK directory refused' }
+                foreach ($file in @('NuGet.Packaging.dll', 'NuGet.Common.dll', 'NuGet.Versioning.dll', 'NuGet.Frameworks.dll', 'NuGet.Configuration.dll', 'NuGet.Commands.dll', 'System.Security.Cryptography.Pkcs.dll')) {
+                  $candidate = Join-Path $sdk.FullName $file
+                  if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidates.Add(@{ logical = 'sdk/' + $sdk.Name + '/' + $file; path = $candidate }) }
+                }
+              }
+            }
+            if ($candidates.Count -eq 0 -or $candidates.Count -gt 86) { throw 'Tool inventory bound exceeded' }
+            $rows = [Collections.Generic.List[object]]::new()
+            foreach ($candidate in $candidates) {
+              if ($clock.Elapsed.TotalSeconds -ge 180) { throw 'Inventory time bound exceeded' }
+              $path = [IO.Path]::GetFullPath($candidate.path)
+              $root = $allowedRoots | Where-Object { $path.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+              if ($null -eq $root) { $rows.Add(@{ logical = $candidate.logical; status = 'unadmitted-path' }); continue }
+              $item = Get-Item -LiteralPath $path
+              $observedLength = $item.Length
+              if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $observedLength -gt 104857600) { throw 'Tool file refused' }
+              $parent = $item.Directory
+              while ($null -ne $parent) {
+                if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Aliased tool directory refused' }
+                $parent = $parent.Parent
+              }
+              $stream = $null
+              $hash = $null
+              try {
+                $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                $heldLength = $stream.Length
+                if ($heldLength -gt 104857600 -or $heldLength -ne $observedLength) { throw 'Held tool size changed or exceeded bound' }
+                $hash = [Security.Cryptography.SHA256]::Create()
+                $digest = [Convert]::ToHexString($hash.ComputeHash($stream)).ToLowerInvariant()
+                $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+                $fileVersion = if ($info.FileVersion -match '^[0-9A-Za-z.+_ -]{1,128}$') { $info.FileVersion } else { 'unclassified' }
+                $productVersion = if ($info.ProductVersion -match '^[0-9A-Za-z.+_ -]{1,128}$') { $info.ProductVersion } else { 'unclassified' }
+                $assemblyVersion = 'not-managed'
+                if ($item.Extension -eq '.dll') { $assemblyVersion = [Reflection.AssemblyName]::GetAssemblyName($path).Version.ToString() }
+                $rows.Add(@{ logical = $candidate.logical; status = 'metadata-read'; bytes = $heldLength; sha256 = $digest; fileVersion = $fileVersion; productVersion = $productVersion; assemblyVersion = $assemblyVersion })
+              } finally {
+                if ($null -ne $hash) { $hash.Dispose() }
+                if ($null -ne $stream) { $stream.Dispose() }
+              }
+            }
+            $receipt.tools = @($rows.ToArray())
+            if (@($rows | Where-Object { $_.status -eq 'metadata-read' }).Count -eq 0) { throw 'No admitted tool metadata' }
+            $marker = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'NuGet\Migrations\1'
+            $receipt.migrationMarker = 'missing'
+            if (Test-Path -LiteralPath $marker -PathType Leaf) {
+              $item = Get-Item -LiteralPath $marker
+              if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $held = [IO.File]::Open($marker, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                try { $receipt.migrationMarker = 'regular-readable-share-held' } finally { $held.Dispose() }
+              } else { $receipt.migrationMarker = 'reparse-refused' }
+            }
+            if ($clock.Elapsed.TotalSeconds -ge 180) { throw 'Inventory time bound exceeded' }
+            $receipt.completed = $true
+          } catch {
+            $kind = $_.Exception.GetType().Name
+            $receipt.errorClass = if ($kind -in @('IOException', 'UnauthorizedAccessException', 'BadImageFormatException', 'MethodInvocationException', 'RuntimeException')) { $kind } else { 'other' }
+          } finally {
+            $receipt.elapsedSeconds = [Math]::Round($clock.Elapsed.TotalSeconds, 3)
+            $json = ConvertTo-Json -InputObject $receipt -Depth 6
+            if ([Text.Encoding]::UTF8.GetByteCount($json) -gt 262144) { throw 'Inventory capsule bound exceeded' }
+            [IO.File]::WriteAllText((Join-Path $report 'capsule.json'), $json + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+          }
+          if (-not $receipt.completed) { exit 1 }
+      - name: Verify exact observer source
+        if: always()
+        shell: pwsh
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Observer identity changed' }
+          git diff --quiet HEAD --
+          exit $LASTEXITCODE
+      - name: Publish only public tool metadata
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: windows-signature-tool-inventory-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows-signature-tool-inventory/capsule.json
+          if-no-files-found: error
+          retention-days: 7

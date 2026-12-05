@@ -1,6 +1,7 @@
 """Unit tests for admin_webhooks_service — HMAC signing, CRUD, delivery."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import time
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import pytest_asyncio
 
 from tldw_Server_API.app.core.AuthNZ.admin_webhook_secrets import encrypt_admin_webhook_secret
 from tldw_Server_API.app.services.admin_webhooks_service import (
@@ -301,8 +303,8 @@ def _hook(url: str, *, retry_count: int = 0) -> WebhookRecord:
     )
 
 
-@pytest.fixture
-def http_route(monkeypatch: pytest.MonkeyPatch, svc: AdminWebhooksService):
+@pytest_asyncio.fixture
+async def http_route(monkeypatch: pytest.MonkeyPatch, svc: AdminWebhooksService):
     """Deliver through the default client factory and the real afetch over a MockTransport.
 
     Egress and redirect handling run for real; only the socket layer is replaced, and any
@@ -315,6 +317,9 @@ def http_route(monkeypatch: pytest.MonkeyPatch, svc: AdminWebhooksService):
 
     from tldw_Server_API.app.core import http_client
     from tldw_Server_API.app.services import admin_webhooks_service
+
+    # The runner must finish its self-pipe bootstrap before raw connections are blocked.
+    asyncio.get_running_loop()
 
     def _no_real_network(*_args, **_kwargs):
         raise AssertionError("admin webhook delivery bypassed core.http_client")
@@ -340,6 +345,20 @@ def http_route(monkeypatch: pytest.MonkeyPatch, svc: AdminWebhooksService):
     log = AsyncMock(return_value=MagicMock())
     svc._log_delivery = log  # type: ignore[method-assign]
     return requests, replies, log
+
+
+@pytest.mark.unit
+async def test_http_route_keeps_raw_connections_blocked(http_route):
+    """A missing guard must fail before a dummy call could reach an OS socket."""
+    import socket
+
+    guard = socket.create_connection
+    assert guard is socket.socket.connect
+    for address in (("93.184.216.34", 443), ("127.0.0.1", 80), ("169.254.169.254", 80)):
+        with pytest.raises(AssertionError, match="admin webhook delivery bypassed core.http_client"):
+            guard(address)
+        with pytest.raises(AssertionError, match="admin webhook delivery bypassed core.http_client"):
+            socket.socket.connect(None, address)
 
 
 @pytest.mark.unit
@@ -495,7 +514,10 @@ async def test_deliver_rechecks_egress_on_every_attempt(
 @pytest.mark.unit
 @pytest.mark.parametrize("outcome", ["egress", "transport", "delivered"])
 async def test_delivery_warnings_log_only_the_url_origin(
-    svc: AdminWebhooksService, http_route, monkeypatch: pytest.MonkeyPatch, outcome,
+    svc: AdminWebhooksService,
+    http_route,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome,
 ):
     """Slack/Discord-style URLs carry their secret in the path.
 
@@ -512,6 +534,8 @@ async def test_delivery_warnings_log_only_the_url_origin(
     from tldw_Server_API.app.services.admin_webhooks_service import logger
 
     _requests, replies, _log = http_route
+    # Only this privacy case needs a hostname; retain real policy checks without OS DNS.
+    _resolve_hostnames(monkeypatch, lambda _host: ["93.184.216.34"])
     if outcome == "egress":
         monkeypatch.setenv("EGRESS_DENYLIST", "hooks.slack.com")
     elif outcome == "transport":
@@ -554,12 +578,26 @@ async def test_delivery_warnings_log_only_the_url_origin(
     sink = logger.add(lambda message: loguru_records.append(str(message)), level="DEBUG", serialize=True)
     try:
         await svc.deliver(
-            _hook("https://hooks.slack.com/services/T000/B000/SECRETTOKEN?x=1"), "test.event", {"key": "value"},
+            _hook("https://hooks.slack.com/services/T000/B000/SECRETTOKEN?x=1"),
+            "test.event",
+            {"key": "value"},
         )
     finally:
         logger.remove(sink)
         httpx_logger.removeHandler(capture)
         httpx_logger.setLevel(previous_level)
+
+    logged = _log.await_args.kwargs
+    if outcome == "egress":
+        assert _requests == []
+    else:
+        assert len(_requests) == 1
+    if outcome == "delivered":
+        assert logged["status_code"] == 200
+        assert logged["delivered_at"] is not None
+    else:
+        assert logged["status_code"] is None
+        assert logged["delivered_at"] is None
 
     observed = "\n".join([*loguru_records, *stdlib_records, json.dumps(span_attributes, default=str)])
     assert loguru_records, "the loguru sink captured nothing"

@@ -510,3 +510,124 @@ async def test_localhost_answering_ipv6_first_reaches_an_ipv4_only_server_once(d
 
     assert [via_httpx.status_code, via_aiohttp.status_code, via_sync.status_code] == [200, 200, 200]
     assert [json.loads(body) for body in bodies] == [{"via": "httpx"}, {"via": "aiohttp"}, {"via": "sync"}]
+
+
+def _complete_immediate(coroutine):
+    """Drive fixed fake I/O only; refuse any coroutine needing an event loop."""
+    try:
+        coroutine.send(None)
+    except StopIteration as result:
+        return result.value
+    finally:
+        coroutine.close()
+    raise AssertionError("The fake transport unexpectedly suspended")
+
+
+class _ConnectBudgetSession(_AiohttpSession):
+    """Model documented connector-before-total ordering without clocks or sockets."""
+
+    def __init__(self, failure="connect"):
+        super().__init__([])
+        self.failure = failure
+        self.attempts = []
+        self.sent = []
+        self.timeouts = []
+
+    @asynccontextmanager
+    async def request(self, method, url, **kwargs):
+        host = urlsplit(url).hostname
+        self.attempts.append((host, kwargs["headers"]["Host"], kwargs.get("server_hostname")))
+        timeout = kwargs["timeout"]
+        self.timeouts.append(timeout)
+        if host == "::1":
+            if self.failure == "connect":
+                # Aiohttp's cumulative total timer surrounds its connector timer.
+                # A larger/equal connector budget cannot win safely for fallback.
+                if timeout.connect is None or not 0 < timeout.connect < timeout.total:
+                    raise TimeoutError("synthetic total timeout before connector timeout")
+                raise aiohttp.ConnectionTimeoutError("synthetic pre-send connector timeout")
+            self.sent.append((host, method, kwargs["json"]))
+            if self.failure == "total-after-send":
+                raise TimeoutError("synthetic total timeout after send")
+            raise aiohttp.SocketTimeoutError("synthetic read timeout after send")
+        self.sent.append((host, method, kwargs["json"]))
+        async with super().request(method, url, **kwargs) as response:
+            yield response
+
+
+@pytest.mark.parametrize("timeout", [2.0, aiohttp.ClientTimeout(total=2.0)])
+def test_nonfinal_aiohttp_connect_allocation_fits_inside_finite_total(timeout):
+    original = http_client._aiohttp_timeout_from_value(timeout)
+    capped = http_client._aiohttp_fallback_timeout(original)
+
+    assert capped.total == original.total == 2.0
+    assert 0 < capped.connect == capped.sock_connect < capped.total
+    assert capped.sock_read == original.sock_read
+
+
+@pytest.mark.parametrize("timeout", [2.0, 300.0])
+@pytest.mark.parametrize("url,sni", [(_LOCAL, None), ("https://localhost:8080/health", "localhost")])
+def test_aiohttp_pre_send_fallback_preserves_one_send_and_last_target_timeout(timeout, url, sni):
+    session = _ConnectBudgetSession()
+    response = _complete_immediate(
+        http_client._aiohttp_request_io(
+            session=session,
+            method="POST",
+            url=url,
+            json={"via": "owned"},
+            timeout=timeout,
+            accepted_resolved_ips=("::1", "127.0.0.1"),
+        )
+    )
+
+    assert response.content == b"ok"
+    assert session.attempts == [("::1", "localhost:8080", sni), ("127.0.0.1", "localhost:8080", sni)]
+    assert session.sent == [("127.0.0.1", "POST", {"via": "owned"})]
+    assert session.timeouts[-1] == aiohttp.ClientTimeout(total=timeout)
+    if timeout == 300.0:
+        assert session.timeouts[0] == aiohttp.ClientTimeout(
+            total=300.0, connect=http_client.DEFAULT_CONNECT_TIMEOUT, sock_connect=http_client.DEFAULT_CONNECT_TIMEOUT
+        )
+
+
+@pytest.mark.parametrize("failure", ["total-after-send", "read-after-send"])
+def test_aiohttp_post_send_timeouts_do_not_fall_back(failure):
+    session = _ConnectBudgetSession(failure)
+    error = TimeoutError if failure == "total-after-send" else aiohttp.SocketTimeoutError
+    with pytest.raises(error):
+        _complete_immediate(
+            http_client._aiohttp_request_io(
+                session=session,
+                method="POST",
+                url=_LOCAL,
+                json={"via": "owned"},
+                timeout=2.0,
+                accepted_resolved_ips=("::1", "127.0.0.1"),
+            )
+        )
+
+    assert session.attempts == [("::1", "localhost:8080", None)]
+    assert session.sent == [("::1", "POST", {"via": "owned"})]
+
+
+@pytest.mark.parametrize("total", [None, 0.0, -1.0, 2.0])
+def test_aiohttp_smaller_explicit_connect_limits_are_retained(total):
+    original = aiohttp.ClientTimeout(total=total, connect=0.25, sock_connect=0.125, sock_read=0.75)
+
+    assert http_client._aiohttp_fallback_timeout(original) == original
+
+
+@pytest.mark.parametrize(
+    "connect,sock_connect,expected",
+    [(None, None, (5.0, 5.0)), (0.25, 0.125, (0.25, 0.125))],
+)
+def test_aiohttp_subnormal_total_does_not_disable_connect_limits(monkeypatch, connect, sock_connect, expected):
+    tiny = float.fromhex("0x0.0000000000001p-1022")
+    original = aiohttp.ClientTimeout(total=tiny, connect=connect, sock_connect=sock_connect)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(http_client, "DEFAULT_CONNECT_TIMEOUT", 5.0)
+        capped = http_client._aiohttp_fallback_timeout(original)
+
+    assert capped.total == tiny
+    assert (capped.connect, capped.sock_connect) == expected

@@ -948,9 +948,12 @@ jobs:
           - name: auth-integration-authnz
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_authnz_*.py
-          - name: auth-integration-b-o
+          - name: auth-integration-b-d
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[b-d]*.py
+          - name: auth-integration-e-o
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_[e-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
@@ -960,9 +963,17 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user-cookie
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_cookie_session.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_scheduler*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_session*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_[bl]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_claims*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_storage*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -990,9 +1001,12 @@ jobs:
           - name: auth-core-unit-m-z
             paths: >-
               tldw_Server_API/tests/AuthNZ/unit/test_[m-z]*.py
-          - name: auth-sqlite
+          - name: auth-sqlite-a-l
             paths: >-
-              tldw_Server_API/tests/AuthNZ_SQLite
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[a-l]*.py
+          - name: auth-sqlite-m-z
+            paths: >-
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[m-z]*.py
           - name: auth-unit-a-l
             paths: >-
               tldw_Server_API/tests/AuthNZ_Unit/test_[a-l]*.py
@@ -1320,6 +1334,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_identity.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
               tldw_Server_API/tests/RAG_NEW/unit/test_source*.py
@@ -1633,11 +1648,13 @@ jobs:
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
+              tldw_Server_API/tests/Claims/test_chroma_existing_uri.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
               tldw_Server_API/tests/Claims/test_claims_alerts_*.py
               tldw_Server_API/tests/Claims/test_claims_alignment.py
               tldw_Server_API/tests/Claims/property/test_claims_analytics_export_state_properties.py
               tldw_Server_API/tests/Claims/property/test_claim_cluster_publication_order.py
+              tldw_Server_API/tests/Claims/property/test_claim_property_media_lifetime.py
               tldw_Server_API/tests/Claims/property/test_claims_cluster_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
@@ -2056,7 +2073,7 @@ jobs:
       - name: Install FFmpeg and PortAudio (Linux)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || matrix.shard.name == 'auth-integration-single-user-cookie' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -2720,9 +2737,12 @@ jobs:
           - name: auth-integration-authnz
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_authnz_*.py
-          - name: auth-integration-b-o
+          - name: auth-integration-b-d
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[b-d]*.py
+          - name: auth-integration-e-o
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_[e-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
@@ -2732,9 +2752,17 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user-cookie
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_cookie_session.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_scheduler*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_session*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_[bl]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_claims*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_storage*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -2762,9 +2790,12 @@ jobs:
           - name: auth-core-unit-m-z
             paths: >-
               tldw_Server_API/tests/AuthNZ/unit/test_[m-z]*.py
-          - name: auth-sqlite
+          - name: auth-sqlite-a-l
             paths: >-
-              tldw_Server_API/tests/AuthNZ_SQLite
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[a-l]*.py
+          - name: auth-sqlite-m-z
+            paths: >-
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[m-z]*.py
           - name: auth-unit-a-l
             paths: >-
               tldw_Server_API/tests/AuthNZ_Unit/test_[a-l]*.py
@@ -3093,6 +3124,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_identity.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
               tldw_Server_API/tests/RAG_NEW/unit/test_source*.py
@@ -3408,11 +3440,13 @@ jobs:
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
+              tldw_Server_API/tests/Claims/test_chroma_existing_uri.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
               tldw_Server_API/tests/Claims/test_claims_alerts_*.py
               tldw_Server_API/tests/Claims/test_claims_alignment.py
               tldw_Server_API/tests/Claims/property/test_claims_analytics_export_state_properties.py
               tldw_Server_API/tests/Claims/property/test_claim_cluster_publication_order.py
+              tldw_Server_API/tests/Claims/property/test_claim_property_media_lifetime.py
               tldw_Server_API/tests/Claims/property/test_claims_cluster_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
@@ -3822,7 +3856,7 @@ jobs:
       - name: Install FFmpeg and PortAudio (Linux)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || matrix.shard.name == 'auth-integration-single-user-cookie' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -4301,9 +4335,12 @@ jobs:
           - name: auth-integration-authnz
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_authnz_*.py
-          - name: auth-integration-b-o
+          - name: auth-integration-b-d
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[b-d]*.py
+          - name: auth-integration-e-o
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_[e-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
@@ -4313,9 +4350,17 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user-cookie
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_cookie_session.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_scheduler*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_session*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_[bl]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_claims*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_storage*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -4343,9 +4388,12 @@ jobs:
           - name: auth-core-unit-m-z
             paths: >-
               tldw_Server_API/tests/AuthNZ/unit/test_[m-z]*.py
-          - name: auth-sqlite
+          - name: auth-sqlite-a-l
             paths: >-
-              tldw_Server_API/tests/AuthNZ_SQLite
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[a-l]*.py
+          - name: auth-sqlite-m-z
+            paths: >-
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[m-z]*.py
           - name: auth-unit-a-l
             paths: >-
               tldw_Server_API/tests/AuthNZ_Unit/test_[a-l]*.py
@@ -4674,6 +4722,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_identity.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
               tldw_Server_API/tests/RAG_NEW/unit/test_source*.py
@@ -4989,11 +5038,13 @@ jobs:
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
+              tldw_Server_API/tests/Claims/test_chroma_existing_uri.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
               tldw_Server_API/tests/Claims/test_claims_alerts_*.py
               tldw_Server_API/tests/Claims/test_claims_alignment.py
               tldw_Server_API/tests/Claims/property/test_claims_analytics_export_state_properties.py
               tldw_Server_API/tests/Claims/property/test_claim_cluster_publication_order.py
+              tldw_Server_API/tests/Claims/property/test_claim_property_media_lifetime.py
               tldw_Server_API/tests/Claims/property/test_claims_cluster_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
@@ -5091,11 +5142,17 @@ jobs:
           - name: product-explainer
             paths: >-
               tldw_Server_API/tests/Explainer
-          - name: product-notes-persona
+          - name: product-notes-legacy
             paths: >-
               tldw_Server_API/tests/Notes
+          - name: product-notes-new
+            paths: >-
               tldw_Server_API/tests/Notes_NEW
+          - name: product-persona
+            paths: >-
               tldw_Server_API/tests/Persona
+          - name: product-personalization
+            paths: >-
               tldw_Server_API/tests/Personalization
           - name: product-prompts-legacy
             paths: >-
@@ -5371,7 +5428,7 @@ jobs:
       - name: Install FFmpeg (multi-OS)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || matrix.shard.name == 'auth-integration-single-user-cookie' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -5786,9 +5843,12 @@ jobs:
           - name: auth-integration-authnz
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_authnz_*.py
-          - name: auth-integration-b-o
+          - name: auth-integration-b-d
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[b-d]*.py
+          - name: auth-integration-e-o
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_[e-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
@@ -5798,9 +5858,17 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user-cookie
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_cookie_session.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_scheduler*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_session*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_[bl]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_claims*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_storage*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -5828,9 +5896,12 @@ jobs:
           - name: auth-core-unit-m-z
             paths: >-
               tldw_Server_API/tests/AuthNZ/unit/test_[m-z]*.py
-          - name: auth-sqlite
+          - name: auth-sqlite-a-l
             paths: >-
-              tldw_Server_API/tests/AuthNZ_SQLite
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[a-l]*.py
+          - name: auth-sqlite-m-z
+            paths: >-
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[m-z]*.py
           - name: auth-unit-a-l
             paths: >-
               tldw_Server_API/tests/AuthNZ_Unit/test_[a-l]*.py
@@ -6159,6 +6230,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_identity.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
               tldw_Server_API/tests/RAG_NEW/unit/test_source*.py
@@ -6474,11 +6546,13 @@ jobs:
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
+              tldw_Server_API/tests/Claims/test_chroma_existing_uri.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
               tldw_Server_API/tests/Claims/test_claims_alerts_*.py
               tldw_Server_API/tests/Claims/test_claims_alignment.py
               tldw_Server_API/tests/Claims/property/test_claims_analytics_export_state_properties.py
               tldw_Server_API/tests/Claims/property/test_claim_cluster_publication_order.py
+              tldw_Server_API/tests/Claims/property/test_claim_property_media_lifetime.py
               tldw_Server_API/tests/Claims/property/test_claims_cluster_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
@@ -6576,11 +6650,17 @@ jobs:
           - name: product-explainer
             paths: >-
               tldw_Server_API/tests/Explainer
-          - name: product-notes-persona
+          - name: product-notes-legacy
             paths: >-
               tldw_Server_API/tests/Notes
+          - name: product-notes-new
+            paths: >-
               tldw_Server_API/tests/Notes_NEW
+          - name: product-persona
+            paths: >-
               tldw_Server_API/tests/Persona
+          - name: product-personalization
+            paths: >-
               tldw_Server_API/tests/Personalization
           - name: product-prompts-legacy
             paths: >-
@@ -6856,7 +6936,7 @@ jobs:
       - name: Install FFmpeg (multi-OS)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || matrix.shard.name == 'auth-integration-single-user-cookie' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -7262,9 +7342,12 @@ jobs:
           - name: auth-integration-authnz
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_authnz_*.py
-          - name: auth-integration-b-o
+          - name: auth-integration-b-d
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[b-d]*.py
+          - name: auth-integration-e-o
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_[e-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
@@ -7274,9 +7357,17 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user-cookie
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_cookie_session.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_scheduler*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_session*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_[bl]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_single_user_claims*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_storage*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -7304,9 +7395,12 @@ jobs:
           - name: auth-core-unit-m-z
             paths: >-
               tldw_Server_API/tests/AuthNZ/unit/test_[m-z]*.py
-          - name: auth-sqlite
+          - name: auth-sqlite-a-l
             paths: >-
-              tldw_Server_API/tests/AuthNZ_SQLite
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[a-l]*.py
+          - name: auth-sqlite-m-z
+            paths: >-
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[m-z]*.py
           - name: auth-unit-a-l
             paths: >-
               tldw_Server_API/tests/AuthNZ_Unit/test_[a-l]*.py
@@ -7635,6 +7729,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_identity.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
               tldw_Server_API/tests/RAG_NEW/unit/test_source*.py
@@ -7950,11 +8045,13 @@ jobs:
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
+              tldw_Server_API/tests/Claims/test_chroma_existing_uri.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
               tldw_Server_API/tests/Claims/test_claims_alerts_*.py
               tldw_Server_API/tests/Claims/test_claims_alignment.py
               tldw_Server_API/tests/Claims/property/test_claims_analytics_export_state_properties.py
               tldw_Server_API/tests/Claims/property/test_claim_cluster_publication_order.py
+              tldw_Server_API/tests/Claims/property/test_claim_property_media_lifetime.py
               tldw_Server_API/tests/Claims/property/test_claims_cluster_rebuild_*.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports.py
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
@@ -8052,11 +8149,17 @@ jobs:
           - name: product-explainer
             paths: >-
               tldw_Server_API/tests/Explainer
-          - name: product-notes-persona
+          - name: product-notes-legacy
             paths: >-
               tldw_Server_API/tests/Notes
+          - name: product-notes-new
+            paths: >-
               tldw_Server_API/tests/Notes_NEW
+          - name: product-persona
+            paths: >-
               tldw_Server_API/tests/Persona
+          - name: product-personalization
+            paths: >-
               tldw_Server_API/tests/Personalization
           - name: product-prompts-legacy
             paths: >-
@@ -8332,7 +8435,7 @@ jobs:
       - name: Install FFmpeg (multi-OS)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || matrix.shard.name == 'auth-integration-single-user-cookie' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -8355,6 +8458,15 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install pytest pytest-asyncio
+
+      - name: Install Docker Compose CLI for monitoring render contract
+        if: runner.os == 'macOS' && matrix.shard.name == 'core-utils-tooling'
+        shell: bash
+        run: |
+          brew install docker docker-compose
+          mkdir -p "$HOME/.docker/cli-plugins"
+          ln -s "$(brew --prefix)/lib/docker/cli-plugins/docker-compose" "$HOME/.docker/cli-plugins/docker-compose"
+          docker compose version
 
       - name: Smoke start server (single-user)
         if: matrix.shard.name == 'core-server-smoke'

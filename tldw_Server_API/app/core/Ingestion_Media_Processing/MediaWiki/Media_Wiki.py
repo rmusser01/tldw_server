@@ -1012,11 +1012,10 @@ def import_mediawiki_dump(
             last_processed_id = load_checkpoint(str(checkpoint_file))
 
         # Single-pass import: the pre-count decompressed+parsed the ENTIRE
-        # dump (up to 10GB) just to produce a progress denominator. Emit
-        # indeterminate progress (None) while streaming and finalize
-        # total_pages once the pass completes.
+        # dump (up to 10GB) just to produce a progress denominator. Keep
+        # item progress indeterminate, then announce the exact integer total
+        # after the pass and resource cleanup complete successfully.
         processed_pages_count = 0
-        announced_total = False
 
         with contextlib.ExitStack() as stack:
             shared_media_writer = media_writer
@@ -1070,13 +1069,6 @@ def import_mediawiki_dump(
             ):
                 current_page_id = item_dict.get('page_id', 0)
                 processed_pages_count += 1
-                if not announced_total:
-                    announced_total = True
-                    yield {
-                        "type": "progress_total",
-                        "total_pages": None,
-                        "message": f"Streaming import started for '{wiki_name}'.",
-                    }
                 current_title = item_dict.get('title', 'Unknown Title')
 
                 if store_to_db and current_page_id <= last_processed_id:
@@ -1121,12 +1113,6 @@ def import_mediawiki_dump(
                 }
 
         total_pages = processed_pages_count
-        if not announced_total:
-            # Zero-page dump (empty/filtered): preserve the contract of an
-            # integer announcement rather than no progress_total at all.
-            yield {"type": "progress_total", "total_pages": 0,
-                   "message": f"No pages matched for '{wiki_name}'."}
-
         if store_to_db and checkpoint_file.exists():
             try:
                 # Validate checkpoint file path before deletion to ensure it's still safe
@@ -1147,6 +1133,11 @@ def import_mediawiki_dump(
             except OSError as e:
                 logging.warning(f"Could not remove checkpoint file {checkpoint_file}: {e}")
 
+        yield {
+            "type": "progress_total",
+            "total_pages": total_pages,
+            "message": f"Processed {total_pages} pages for '{wiki_name}'.",
+        }
         yield {
             "type": "summary",
             "total_pages": total_pages,

@@ -18,12 +18,15 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    cast,
     create_engine,
     func,
     select,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, selectinload, sessionmaker
+from sqlalchemy.types import TypeDecorator
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import resolve_trusted_database_path
 
@@ -40,6 +43,24 @@ def _iso_or_none(value: datetime | None) -> str | None:
     return value.astimezone(timezone.utc).isoformat()
 
 
+class _PostgresJSONText(TypeDecorator[str]):
+    """Keep serialized JSON strings compatible with JSONB and older TEXT tables."""
+
+    impl = Text
+    cache_ok = True
+
+    def bind_expression(self, bindvalue: Any) -> Any:
+        """Parse the existing JSON document without DBAPI JSON double encoding."""
+        return cast(bindvalue, JSONB)
+
+    def column_expression(self, column: Any) -> Any:
+        """Return serialized text from either PostgreSQL schema representation."""
+        return cast(column, Text)
+
+
+_JSON_TEXT = Text().with_variant(_PostgresJSONText(), "postgresql")
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -52,8 +73,8 @@ class EmbeddingABTest(Base):
     created_by: Mapped[str | None] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
-    config_json: Mapped[str] = mapped_column(Text, nullable=False)
-    stats_json: Mapped[str | None] = mapped_column(Text)
+    config_json: Mapped[str] = mapped_column(_JSON_TEXT, nullable=False)
+    stats_json: Mapped[str | None] = mapped_column(_JSON_TEXT)
     notes: Mapped[str | None] = mapped_column(Text)
 
     arms: Mapped[list[EmbeddingABTestArm]] = relationship(
@@ -85,8 +106,8 @@ class EmbeddingABTestArm(Base):
     pipeline_hash: Mapped[str | None] = mapped_column(String(128))
     collection_name: Mapped[str | None] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
-    stats_json: Mapped[str | None] = mapped_column(Text)
-    metadata_json: Mapped[str | None] = mapped_column(Text)
+    stats_json: Mapped[str | None] = mapped_column(_JSON_TEXT)
+    metadata_json: Mapped[str | None] = mapped_column(_JSON_TEXT)
 
     test: Mapped[EmbeddingABTest] = relationship(back_populates="arms")
     results: Mapped[list[EmbeddingABTestResult]] = relationship(back_populates="arm", cascade="all, delete-orphan")
@@ -102,8 +123,8 @@ class EmbeddingABTestQuery(Base):
     query_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     test_id: Mapped[str] = mapped_column(ForeignKey("embedding_abtests.test_id"), nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    ground_truth_ids: Mapped[str | None] = mapped_column(Text)
-    metadata_json: Mapped[str | None] = mapped_column(Text)
+    ground_truth_ids: Mapped[str | None] = mapped_column(_JSON_TEXT)
+    metadata_json: Mapped[str | None] = mapped_column(_JSON_TEXT)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     test: Mapped[EmbeddingABTest] = relationship(back_populates="queries")
@@ -121,14 +142,14 @@ class EmbeddingABTestResult(Base):
     test_id: Mapped[str] = mapped_column(ForeignKey("embedding_abtests.test_id"), nullable=False)
     arm_id: Mapped[str] = mapped_column(ForeignKey("embedding_abtest_arms.arm_id"), nullable=False)
     query_id: Mapped[str] = mapped_column(ForeignKey("embedding_abtest_queries.query_id"), nullable=False)
-    ranked_ids: Mapped[str] = mapped_column(Text, nullable=False)
-    scores: Mapped[str | None] = mapped_column(Text)
-    metrics_json: Mapped[str | None] = mapped_column(Text)
+    ranked_ids: Mapped[str] = mapped_column(_JSON_TEXT, nullable=False)
+    scores: Mapped[str | None] = mapped_column(_JSON_TEXT)
+    metrics_json: Mapped[str | None] = mapped_column(_JSON_TEXT)
     latency_ms: Mapped[float | None] = mapped_column(Float)
-    ranked_distances: Mapped[str | None] = mapped_column(Text)
-    ranked_metadatas: Mapped[str | None] = mapped_column(Text)
-    ranked_documents: Mapped[str | None] = mapped_column(Text)
-    rerank_scores: Mapped[str | None] = mapped_column(Text)
+    ranked_distances: Mapped[str | None] = mapped_column(_JSON_TEXT)
+    ranked_metadatas: Mapped[str | None] = mapped_column(_JSON_TEXT)
+    ranked_documents: Mapped[str | None] = mapped_column(_JSON_TEXT)
+    rerank_scores: Mapped[str | None] = mapped_column(_JSON_TEXT)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     test: Mapped[EmbeddingABTest] = relationship(back_populates="results")

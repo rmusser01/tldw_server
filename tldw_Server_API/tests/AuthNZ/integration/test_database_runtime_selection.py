@@ -43,21 +43,119 @@ def _runtime_env(tmp_path, database_url, *, backend=None, mode="single_user"):
 
 def _run_runtime(tmp_path, env, script):
     result = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, "-"],
+        input=script.encode("utf-8"),
         cwd=tmp_path,
         env=env,
         capture_output=True,
-        text=True,
         timeout=120,
         check=False,
     )
     # Never include raw subprocess output: startup diagnostics may contain DSNs.
     returncode = result.returncode
     assert returncode == 0, "Runtime subprocess failed (diagnostics withheld)"
-    records = [line.removeprefix(RESULT_PREFIX) for line in result.stdout.splitlines()
-               if line.startswith(RESULT_PREFIX)]
+    prefix = RESULT_PREFIX.encode("ascii")
+    records = [line.removeprefix(prefix) for line in result.stdout.splitlines() if line.startswith(prefix)]
     assert len(records) == 1, "Runtime subprocess did not return its safe result"
     return json.loads(records[0])
+
+
+def test_runtime_subprocess_avoids_windows_command_line_limit(tmp_path, monkeypatch):
+    from tldw_Server_API.tests.AuthNZ.integration.test_vn_generated_file_idempotency import STORAGE_SCRIPT
+
+    executable = r"C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe"
+    command_limit = 32767
+
+    def command_units(argv):
+        return len(subprocess.list2cmdline(argv).encode("utf-16-le")) // 2 + 1
+
+    assert command_units([executable, "-c", STORAGE_SCRIPT]) > command_limit
+    env = {"PYTHONIOENCODING": "cp1252", "RUNTIME_PRIVATE_SENTINEL": "retained"}
+    before = dict(env)
+    calls = []
+
+    def bounded_run(argv, **kwargs):
+        if command_units(argv) > command_limit:
+            raise OSError(206, "Windows CreateProcess command line exceeds its limit")
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, b'RUNTIME_RESULT={"complete": true}\n', b"")
+
+    monkeypatch.setattr(sys, "executable", executable)
+    monkeypatch.setattr(subprocess, "run", bounded_run)
+
+    assert _run_runtime(tmp_path, env, STORAGE_SCRIPT) == {"complete": True}
+    assert len(calls) == 1
+    argv, kwargs = calls[0]
+    assert argv == [executable, "-"]
+    assert kwargs["env"] is env
+    assert kwargs == {
+        "input": STORAGE_SCRIPT.encode("utf-8"),
+        "cwd": tmp_path,
+        "env": env,
+        "capture_output": True,
+        "timeout": 120,
+        "check": False,
+    }
+    assert env == before
+
+
+@pytest.mark.parametrize(
+    "returncode,stdout,message",
+    [
+        (1, b'RUNTIME_RESULT={"complete": true}\n', "Runtime subprocess failed "),
+        (0, b"", "Runtime subprocess did not return its safe result"),
+        (
+            0,
+            b'RUNTIME_RESULT={"complete": true}\nRUNTIME_RESULT={"complete": true}\n',
+            "Runtime subprocess did not return its safe result",
+        ),
+    ],
+    ids=["nonzero-child", "missing-result", "duplicate-result"],
+)
+def test_runtime_subprocess_rejects_unsafe_results_without_diagnostics(
+    tmp_path,
+    monkeypatch,
+    returncode,
+    stdout,
+    message,
+):
+    private = b"private-runtime-diagnostic-sentinel"
+
+    def failed_run(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, returncode, private + b"\n" + stdout, private)
+
+    monkeypatch.setattr(subprocess, "run", failed_run)
+
+    with pytest.raises(AssertionError, match=message) as caught:
+        _run_runtime(tmp_path, {}, "raise RuntimeError('private-runtime-diagnostic-sentinel')")
+
+    assert private.decode("ascii") not in str(caught.value)
+
+
+def test_runtime_subprocess_preserves_large_unicode_source_and_result(tmp_path):
+    value = "Unicode source and result: caf\u00e9, \u96ea, \U0001f680"
+    script = (
+        "# " + "padding" * 5000 + "\nimport json\n"
+        f"value = {value!r}\n"
+        "print('RUNTIME_RESULT=' + json.dumps({'value': value}, ensure_ascii=False))\n"
+    )
+    env = _runtime_env(tmp_path, "sqlite:///:memory:")
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    assert _run_runtime(tmp_path, env, script) == {"value": value}
+
+
+def test_runtime_subprocess_preserves_explicit_cp1252_output(tmp_path):
+    env = _runtime_env(tmp_path, "sqlite:///:memory:")
+    env["PYTHONIOENCODING"] = "cp1252"
+    script = (
+        "import json, sys\n"
+        "print('unrelated output: caf\u00e9 \u2013')\n"
+        "print('RUNTIME_RESULT=' + json.dumps({'encoding': sys.stdout.encoding, 'value': 'caf\u00e9'}))\n"
+    )
+
+    assert _run_runtime(tmp_path, env, script) == {"encoding": "cp1252", "value": "caf\u00e9"}
+    assert env["PYTHONIOENCODING"] == "cp1252"
 
 
 SELECTION_SCRIPT = """

@@ -3,6 +3,8 @@ import re
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
+from packaging.version import Version
 
 try:
     import tomllib
@@ -76,6 +78,13 @@ def test_starlette_dependency_floor_excludes_badhost_cve_versions():
 def test_fastapi_dependency_floor_supports_starlette_1_series_and_form_defaults():
     """Require a Starlette 1-compatible FastAPI that preserves omitted form boolean defaults."""
     _expect_project_dependency("fastapi", "fastapi>=0.162.0,<0.166.0")
+
+
+def test_direct_otel_api_contract_excludes_the_keyword_only_logger_break():
+    """Initial resolution must exclude the observed FastAPI/OTel bad pair."""
+    requirement = Requirement(_project_dependency("opentelemetry-api"))
+    assert all(Version(value) in requirement.specifier for value in ("1.44.0", "1.45.3"))
+    assert all(Version(value) not in requirement.specifier for value in ("1.43.0", "1.46.0", "2.0.0"))
 
 
 def test_httpcore_dependency_floor_supports_validated_network_backend():

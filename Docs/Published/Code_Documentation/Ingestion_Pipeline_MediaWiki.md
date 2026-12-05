@@ -24,8 +24,8 @@ Module: `tldw_Server_API.app.core.Ingestion_Media_Processing.MediaWiki.Media_Wik
 
 The iterator yields dicts with the following `type` fields:
 
-- `progress_total`: `{ "type": "progress_total", "total_pages": int, "message": str }`
-- `progress_item`: `{ "type": "progress_item", "status": str, "title": str, "page_id": int, "progress_percent": float }`
+- `progress_total`: `{ "type": "progress_total", "total_pages": int, "message": str }`, emitted once after successful parsing and managed resource shutdown, immediately before `summary`. The exact total includes checkpoint-skipped pages and is zero for an empty or fully filtered dump. No final total or success summary is emitted when parsing or managed resource shutdown raises an error. Checkpoint-file removal remains best effort and may warn without failing a completed import.
+- `progress_item`: `{ "type": "progress_item", "status": str, "title": str, "page_id": int, "progress_percent": null }`; per-item progress stays indeterminate during the single parsing pass.
 - `item_result`: `{ "type": "item_result", "data": { title, content, chunks, media_id?, message, status, ... } }`
 - `summary`: `{ "type": "summary", "message": str }`
 - `error`: `{ "type": "error", "message": str }`
@@ -123,11 +123,11 @@ curl -N -s \
 Example lines you may see in the stream (truncated for brevity):
 
 ```ndjson
-{"type":"progress_total","total_pages":1234,"message":"Found 1234 pages to process for 'enwiki'."}
-{"type":"progress_item","status":"skipped_checkpoint","title":"Main Page","page_id":1,"progress_percent":0.001}
-{"type":"item_result","data":{"title":"Alan Turing","content":"Alan Mathison Turing was...","namespace":0,"page_id":12345,"revision_id":67890,"timestamp":"2024-10-08T12:34:56+00:00","chunks":[{"text":"Alan Turing was..."}],"media_id":42,"message":"OK","status":"Success"},"progress_percent":0.42}
+{"type":"progress_item","status":"skipped_checkpoint","title":"Main Page","page_id":1,"progress_percent":null}
+{"type":"item_result","data":{"title":"Alan Turing","content":"Alan Mathison Turing was...","namespace":0,"page_id":12345,"revision_id":67890,"timestamp":"2024-10-08T12:34:56+00:00","chunks":[{"text":"Alan Turing was..."}],"media_id":42,"message":"OK","status":"Success"},"progress_percent":null}
 {"type":"validation_error","title":"Some Page","page_id":555,"detail":[{"loc":["content"],"msg":"field required","type":"value_error.missing"}]}
-{"type":"summary","message":"Successfully processed MediaWiki dump: enwiki. Processed 1200/1234 pages."}
+{"type":"progress_total","total_pages":1234,"message":"Processed 1234 pages for 'enwiki'."}
+{"type":"summary","total_pages":1234,"message":"Successfully processed MediaWiki dump: enwiki. Processed 1234/1234 pages."}
 ```
 
 For the ephemeral endpoint (`/mediawiki/process-dump`), validated page objects are streamed without the wrapper `type=item_result`. Example line:

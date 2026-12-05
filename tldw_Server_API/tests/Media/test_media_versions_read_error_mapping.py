@@ -3,9 +3,36 @@ from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.endpoints.media import versions as media_versions_endpoint
 from tldw_Server_API.app.api.v1.endpoints.media.versions import get_version, list_versions
+from tldw_Server_API.app.core.DB_Management.media_db import api as media_api
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metadata, expected_status", [({}, 404), ({"pmid": "abc"}, 400)])
+async def test_advanced_version_uses_canonical_lookup_after_metadata_validation(monkeypatch, metadata, expected_status):
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.api.v1.schemas.media_request_models import AdvancedVersionUpsertRequest
+
+    db = object()
+    lookup = Mock(return_value=None)
+    monkeypatch.setattr(media_api, "get_document_version", lookup)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await media_versions_endpoint.create_or_update_version_advanced(
+            media_id=42,
+            body=AdvancedVersionUpsertRequest(safe_metadata=metadata),
+            db=db,
+        )
+
+    assert exc_info.value.status_code == expected_status
+    if expected_status == 404:
+        assert exc_info.value.detail == "No active version found for this media."
+        lookup.assert_called_once_with(db, media_id=42, version_number=None, include_content=True)
+    else:
+        lookup.assert_not_called()
 
 
 class _LoggerStub:
@@ -109,7 +136,7 @@ async def test_get_version_maps_database_error(monkeypatch):
         raise _database_failure()
 
     monkeypatch.setattr(
-        media_versions_endpoint,
+        media_api,
         "get_document_version",
         _raise_database_error,
         raising=True,
@@ -175,7 +202,7 @@ async def test_get_version_sanitizes_unexpected_error_log(monkeypatch):
         raise RuntimeError("versions read exploded /private/tmp/media-versions.db")
 
     monkeypatch.setattr(
-        media_versions_endpoint,
+        media_api,
         "get_document_version",
         _raise_unexpected_error,
         raising=True,

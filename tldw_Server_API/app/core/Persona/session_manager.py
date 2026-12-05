@@ -184,9 +184,10 @@ class SessionManager:
             session.pending_plans.pop(plan_id, None)
 
     def _enforce_user_session_cap_locked(self, user_id: str) -> None:
+        # Stable activity sorting keeps the newest insertion when timestamps tie.
         user_sessions = [
             session
-            for session in self._sessions.values()
+            for session in reversed(self._sessions.values())
             if session.user_id == user_id
         ]
         if len(user_sessions) <= self._max_sessions_per_user:

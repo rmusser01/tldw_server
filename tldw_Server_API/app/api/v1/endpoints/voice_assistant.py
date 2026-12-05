@@ -31,10 +31,12 @@ from loguru import logger
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketState
 
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
+import tldw_Server_API.app.core.VoiceAssistant as _VoiceAssistant
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.voice_assistant_schemas import (
     VoiceActionType,
     VoiceAnalytics,
@@ -70,16 +72,16 @@ from tldw_Server_API.app.api.v1.schemas.voice_assistant_schemas import (
     WSWorkflowCompleteMessage,
     WSWorkflowProgressMessage,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
+    resolve_ws_principal_first_frame,
+    resolve_ws_principal_or_deprecated_query,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSError
 from tldw_Server_API.app.core.TTS.tts_request_resolution import (
     resolve_tts_request_defaults,
-)
-from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
-    resolve_ws_principal_first_frame,
-    resolve_ws_principal_or_deprecated_query,
 )
 from tldw_Server_API.app.core.VoiceAssistant import (
     ActionType,
@@ -96,7 +98,6 @@ from tldw_Server_API.app.core.VoiceAssistant import (
     get_voice_top_commands,
     get_voice_usage_by_day,
     save_voice_command,
-    save_voice_session,
 )
 from tldw_Server_API.app.core.VoiceAssistant import (
     delete_voice_command as delete_voice_command_db,
@@ -110,8 +111,6 @@ from tldw_Server_API.app.core.VoiceAssistant import (
 from tldw_Server_API.app.core.VoiceAssistant import (
     get_voice_session as get_voice_session_db,
 )
-import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
-import tldw_Server_API.app.core.VoiceAssistant as _VoiceAssistant
 
 # REST router
 router = APIRouter(
@@ -1023,7 +1022,7 @@ async def websocket_voice_assistant(websocket: WebSocket):
             db = await _ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id(user_id, client_id="voice_assistant")
             # Sockets own their ChaCha checkouts outside the HTTP middleware.
             await asyncio.to_thread(
-                chacha_operation(independent=True)(save_voice_session), db, session.model_copy(deep=True)
+                chacha_operation(independent=True)(_VoiceAssistant.save_voice_session), db, session.model_copy(deep=True)
             )
         except Exception:  # noqa: BLE001 - a full pool or a DB error degrades the session, not the socket
             logger.warning("Voice assistant DB init failed")

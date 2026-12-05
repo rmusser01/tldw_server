@@ -523,19 +523,18 @@ class TestStreamableHttpTransport:
         assert "ping" in stub.seen_methods
 
     @pytest.mark.asyncio
-    async def test_connect_failure_maps_reason_code(self) -> None:
+    async def test_connect_failure_maps_reason_code(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Connect failure maps reason code."""
-        import socket
 
-        probe = socket.socket()
-        probe.bind(("127.0.0.1", 0))
-        closed_port = probe.getsockname()[1]
-        probe.close()
+        async def refuse_send(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            raise httpx.ConnectError("fixture connection refused")
+
         transport = StreamableHttpExternalTransport(
-            _http_server_definition(f"http://127.0.0.1:{closed_port}"),
+            _http_server_definition("http://127.0.0.1/mcp"),
             connect_timeout_s=2.0,
             request_timeout_s=2.0,
         )
+        monkeypatch.setattr(transport, "_send_request", refuse_send)
         try:
             with pytest.raises(HttpExternalTransportError) as excinfo:
                 await transport.connect()

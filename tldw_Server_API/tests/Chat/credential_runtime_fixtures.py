@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
     ByokResolutionStatus,
     ResolvedByokCredentials,
@@ -16,6 +15,7 @@ from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
     ProviderCallCredentials,
     ProviderCredentialRuntime,
 )
+from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime as credential_runtime_module
 
 
 @pytest.fixture
@@ -73,7 +73,7 @@ def execution_scoped_provider_credentials(
             self.close_calls += 1
             await super().close()
 
-    monkeypatch.setattr(chat_endpoint, "ProviderCredentialRuntime", Runtime)
+    monkeypatch.setattr(credential_runtime_module, "ProviderCredentialRuntime", Runtime)
     yield
 
     assert len(Runtime.instances) == 1

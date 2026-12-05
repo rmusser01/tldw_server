@@ -264,6 +264,7 @@ async def test_core_worker_cleans_export_file_and_stops_renew_after_midflight_ca
     export_dir = tmp_path / "exports"
     export_dir.mkdir(parents=True, exist_ok=True)
     export_path = export_dir / "cancelled.chatbook"
+    export_started = asyncio.Event()
 
     class FakeExportJob:
         def __init__(self, jid: str):
@@ -301,6 +302,7 @@ async def test_core_worker_cleans_export_file_and_stops_renew_after_midflight_ca
 
         async def _create_chatbook_sync_wrapper(self, **kwargs):
             export_path.write_text("payload", encoding="utf-8")
+            export_started.set()
             await asyncio.sleep(0.4)
             return True, None, str(export_path)
 
@@ -343,9 +345,10 @@ async def test_core_worker_cleans_export_file_and_stops_renew_after_midflight_ca
 
     try:
         await asyncio.sleep(0.15)
+        deadline = time.time() + 3.0
+        await asyncio.wait_for(export_started.wait(), timeout=max(0.0, deadline - time.time()))
         jm.cancel_job(int(job["id"]))
 
-        deadline = time.time() + 3.0
         while time.time() < deadline:
             ej = FakeChatbookService.jobs.get("cb-clean-1")
             if (

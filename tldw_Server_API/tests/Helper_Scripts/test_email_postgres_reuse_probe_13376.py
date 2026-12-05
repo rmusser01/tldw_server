@@ -9,6 +9,8 @@ from secrets import token_urlsafe
 
 import pytest
 
+from tldw_Server_API.tests.Helper_Scripts._email_probe_manifest_contract import bind_posix_manifest_contract
+
 SCRIPT = Path(__file__).resolve().parents[3] / "Docs/Operations/probes/email_million_search_13376.py"
 RESOURCES = {
     "role": "email_probe_012345abcd", "auth_db": "email_auth_012345abcd", "content_db": "email_content_012345abcd",
@@ -187,7 +189,7 @@ def test_maintenance_rejects_unbound_or_unsafe_record(runner, maintenance, inval
 
 @pytest.mark.parametrize("live_failure", [None, "index", "privileged"])
 def test_postgres_reuse_validates_before_timing_skips_seed_and_preserves_maintenance(runner, provenance, maintenance, monkeypatch, tmp_path, live_failure):
-    """The runner must not call the seed loader or time an unchecked existing DB."""
+    """POSIX-metadata contract: never seed or time an unchecked existing DB."""
     from Helper_Scripts.benchmarks import email_search_bench as bench
     from loguru import logger
 
@@ -202,6 +204,9 @@ def test_postgres_reuse_validates_before_timing_skips_seed_and_preserves_mainten
         "--postgres-maintenance-report", str(maintenance_path), "--out", str(tmp_path / "rerun.json"),
     ])
     namespace = runner["_run"].__globals__
+    monkeypatch.setitem(namespace, "_validate_postgres_manifest", bind_posix_manifest_contract(
+        runner["_validate_postgres_manifest"], private, 0o600,
+    ))
     events = []
     identity = runner["_source_identity"]()
     monkeypatch.setitem(namespace, "_source_identity", lambda: identity)

@@ -5,14 +5,38 @@
 import asyncio
 import base64
 import json
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, Iterable, List, Optional
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import WebSocketException
 from starlette.websockets import WebSocketState
 
 from tldw_Server_API.app.api.v1.endpoints import voice_assistant
+
+
+def _tts_factory_tripwire() -> AsyncMock:
+    """Refuse service creation and retain every attempt for fixture teardown."""
+    return AsyncMock(side_effect=AssertionError("WebSocket fixture must not call the TTS service factory"))
+
+
+@pytest.mark.asyncio
+async def test_tts_factory_tripwire_refuses_and_records_awaited_calls():
+    factory = _tts_factory_tripwire()
+    with pytest.raises(AssertionError, match="TTS service factory"):
+        await factory()
+    with pytest.raises(AssertionError):
+        factory.assert_not_called()
+
+
+def test_tts_factory_tripwire_records_unawaited_calls():
+    factory = _tts_factory_tripwire()
+    pending = factory()
+    pending.close()
+    with pytest.raises(AssertionError):
+        factory.assert_not_called()
 
 
 class DummyWebSocket:
@@ -80,9 +104,10 @@ class DummySessionManager:
 
     async def create_session(self, user_id: int, metadata: Optional[Dict] = None) -> Any:
         """Create a dummy session."""
-        from tldw_Server_API.app.core.VoiceAssistant.schemas import VoiceSessionContext, VoiceSessionState
-        from datetime import datetime
         import uuid
+        from datetime import datetime
+
+        from tldw_Server_API.app.core.VoiceAssistant.schemas import VoiceSessionContext, VoiceSessionState
 
         session_id = str(uuid.uuid4())
         session = VoiceSessionContext(
@@ -193,7 +218,7 @@ class DummyRegistry:
 
 
 @pytest.fixture
-def mock_ws_dependencies(monkeypatch: pytest.MonkeyPatch) -> tuple:
+def mock_ws_dependencies(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple]:
     """Fixture that sets up common mocks for Voice Assistant WebSocket tests."""
 
     # Mock authentication: the first-frame protocol, with "valid-token" as user 1's credential
@@ -226,11 +251,9 @@ def mock_ws_dependencies(monkeypatch: pytest.MonkeyPatch) -> tuple:
         lambda: registry,
     )
 
-    # Mock TTS generation
-    async def _generate_tts(text, provider=None, model=None, voice=None, response_format="mp3"):
-        return b"audio-data", "audio/mpeg"
-
-    monkeypatch.setattr(voice_assistant, "_generate_tts_audio", _generate_tts)
+    # WebSockets use the streaming stub below, never the REST-only TTS helper.
+    tts_factory = _tts_factory_tripwire()
+    monkeypatch.setattr("tldw_Server_API.app.core.TTS.tts_service_v2.get_tts_service_v2", tts_factory)
 
     async def _stream_tts_response(websocket, text, config):
         return None
@@ -243,7 +266,8 @@ def mock_ws_dependencies(monkeypatch: pytest.MonkeyPatch) -> tuple:
 
     monkeypatch.setattr(voice_assistant, "_transcribe_audio", _transcribe)
 
-    return session_manager, command_router
+    yield session_manager, command_router
+    tts_factory.assert_not_called()
 
 
 class TestWebSocketAuthentication:

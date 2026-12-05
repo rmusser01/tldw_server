@@ -29,13 +29,67 @@ print(json.dumps([flag['key'] for flag in flags]))
 """
 
 
+@pytest.mark.parametrize("system_root_key", ["SystemRoot", "SYSTEMROOT", "systemroot"])
+def test_configured_store_children_preserve_only_required_os_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system_root_key: str
+) -> None:
+    """Keep Windows bootstrap state without inheriting application overrides."""
+    system_root = str(tmp_path / "windows")
+    monkeypatch.setattr(
+        os,
+        "environ",
+        {
+            system_root_key: system_root,
+            "PATH": "synthetic-executable-path",
+            "HOME": str(tmp_path),
+            "SYSTEM_OPS_STORE_PATH": "unrelated-profile.json",
+            "DATABASE_URL": "sqlite:///unrelated-profile.db",
+            "TEST_MODE": "1",
+            "JWT_SECRET_KEY": str(tmp_path / "unrelated-signing-key"),
+        },
+    )
+    children: list[str] = []
+
+    def capture_child(args: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+        """Inspect the real fixture's environment without starting a process."""
+        env = kwargs["env"]
+        if env.get(system_root_key) != system_root:
+            raise AssertionError("Configured-store child lost Windows SystemRoot")
+        expected_keys = {
+            system_root_key,
+            "PATH",
+            "HOME",
+            "PYTHONPATH",
+            "PYTHONDONTWRITEBYTECODE",
+            "SYSTEM_OPS_STORE_PATH",
+        }
+        if set(env) != expected_keys:
+            raise AssertionError("Configured-store child inherited unrelated settings")
+        path, key = Path(args[-3]), args[-2]
+        if env["SYSTEM_OPS_STORE_PATH"] != str(path) or kwargs["timeout"] != 15:
+            raise AssertionError("Configured-store child configuration changed")
+        children.append(key)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(json.dumps([key]).encode("utf-8"))
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps([key]), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", capture_child)
+    test_separate_configured_stores_do_not_share_user_flags(tmp_path)
+    if children != ["synthetic.alpha", "synthetic.beta"]:
+        raise AssertionError("Both independently configured children were not exercised")
+
+
 def test_separate_configured_stores_do_not_share_user_flags(tmp_path: Path) -> None:
     """Use real module initialization and JSON operations in separate processes."""
     first_bytes = None
     for name in ("alpha", "beta"):
         path = tmp_path / name / "system_ops.json"
         key = "synthetic." + name
-        env = {key: value for key, value in os.environ.items() if key in {"HOME", "USER", "PATH", "LANG", "LC_ALL"}}
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key in {"HOME", "USER", "PATH", "LANG", "LC_ALL"} or key.casefold() == "systemroot"
+        }
         env.update(PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1", SYSTEM_OPS_STORE_PATH=str(path))
         child = subprocess.run(  # nosec B603 -- Fixed interpreter/script and controlled private fixture paths.
             [sys.executable, "-B", "-c", CHILD, str(path), key, str(ROOT)],

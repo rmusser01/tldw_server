@@ -330,6 +330,28 @@ def _extract_error_status_code(err: Exception) -> int | None:
     return None
 
 
+def _is_unauthorized(err: Exception) -> bool:
+    """Recognize the existing status and message forms that permit token refresh."""
+    status = None
+    try:
+        resp = getattr(err, "response", None)
+        if resp is not None:
+            status = getattr(resp, "status_code", None)
+            if status is None:
+                status = getattr(resp, "status", None)
+        if status is None:
+            status = getattr(err, "status_code", None)
+        if status is None:
+            status = getattr(err, "status", None)
+        if status is not None and int(status) == 401:
+            return True
+    except (AttributeError, TypeError, ValueError):
+        pass
+    # Fallback: inspect message
+    msg = str(err).lower()
+    return '401' in msg or 'unauthorized' in msg
+
+
 def _is_gmail_history_cursor_invalid(err: Exception) -> bool:
     status_code = _extract_error_status_code(err)
     text = str(err or "").strip().lower()
@@ -755,27 +777,6 @@ async def _process_import_job(
 
     # Prepare connector
     conn = get_connector_by_name(provider)
-    # Helper to detect 401-like unauthorized errors from provider responses
-    def _is_unauthorized(err: Exception) -> bool:
-        status = None
-        try:
-            resp = getattr(err, "response", None)
-            if resp is not None:
-                status = getattr(resp, "status_code", None)
-                if status is None:
-                    status = getattr(resp, "status", None)
-            if status is None:
-                status = getattr(err, "status_code", None)
-            if status is None:
-                status = getattr(err, "status", None)
-            if status is not None and int(status) == 401:
-                return True
-        except (AttributeError, TypeError, ValueError):
-            pass
-        # Fallback: inspect message
-        msg = str(err).lower()
-        return '401' in msg or 'unauthorized' in msg
-
     async def _attempt_with_refresh(call_coro, *args, **kwargs):
         nonlocal acct
         try:

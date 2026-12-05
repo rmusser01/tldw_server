@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+from tldw_Server_API.app.core.Evaluations import audit_adapter, unified_evaluation_service
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_service as service
 
 pytestmark = pytest.mark.integration
@@ -42,10 +43,10 @@ def api(request, tmp_path, monkeypatch):
         kind="user", user_id=17, roles=["admin"], is_admin=True
     )
     monkeypatch.setattr(
-        route._unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda owner: state
+        unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda owner: state
     )
     monkeypatch.setattr(service, "get_collection_manager", lambda **kwargs: state.vectors)
-    monkeypatch.setattr(route._audit_adapter, "log_evaluation_deleted", state.audit)
+    monkeypatch.setattr(audit_adapter, "log_evaluation_deleted", state.audit)
     with TestClient(app, raise_server_exceptions=False) as client:
         state.client = client
         yield state

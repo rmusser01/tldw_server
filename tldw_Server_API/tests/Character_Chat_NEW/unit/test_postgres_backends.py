@@ -289,7 +289,17 @@ def test_world_book_entry_insert_uses_returning_clause():
     assert "client_id = ?" in _gather_sql(lookup_conn)
     assert lookup_conn.executed_params == [(world_book_id, False, db.client_id)]
     assert db.query_calls == [(lookup_conn.executed_sql[0], (world_book_id, False, db.client_id), True)]
-    assert entry_conn.executed_params == [(world_book_id, '["hero"]', "Hero lore", 10, True, False, False, True, "{}")]
+    assert entry_conn.executed_params == [
+        (world_book_id, db.client_id),
+        (world_book_id, '["hero"]', "Hero lore", 10, True, False, False, True, "{}"),
+    ]
+    assert [" ".join(sql.split()) for sql in entry_conn.executed_sql] == [
+        "UPDATE world_books SET version = version + 1, last_modified = CURRENT_TIMESTAMP "
+        "WHERE id = ? AND client_id = ?",
+        "INSERT INTO world_book_entries (world_book_id, keywords, content, priority, enabled, "
+        "case_sensitive, regex_match, whole_word_match, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    ]
+    assert db.client_id not in executed
     assert entry_conn.committed
     assert not entry_conn.rolled_back
 
@@ -326,3 +336,35 @@ def test_world_book_entry_rejects_missing_owner_before_insert():
     assert db.query_calls == [(lookup_conn.executed_sql[0], (99, False, db.client_id), True)]
     assert entry_conn.executed_sql == []
     assert not entry_conn.committed
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "mutation",
+    ["valid", "wrong-stamp-owner", "missing-stamp-owner", "changed-entry-argument", "omitted-stamp", "extra-query"],
+)
+def test_world_book_entry_recording_contract_rejects_protocol_mutations(monkeypatch, mutation):
+    """Exercise the real assertion contract against deliberately corrupted records."""
+    original_execute = RecordingConnection.execute
+
+    def execute(connection, sql, params=None):
+        statement = " ".join(sql.lower().split())
+        if statement.startswith("update world_books set version"):
+            if mutation == "wrong-stamp-owner":
+                params = (params[0], "foreign-owner")
+            elif mutation == "missing-stamp-owner":
+                params = (params[0],)
+            elif mutation == "omitted-stamp":
+                return _RecordingCursor(sql)
+            elif mutation == "extra-query":
+                original_execute(connection, "SELECT 1", ())
+        elif statement.startswith("insert into world_book_entries") and mutation == "changed-entry-argument":
+            params = (*params[:2], "Different lore", *params[3:])
+        return original_execute(connection, sql, params)
+
+    monkeypatch.setattr(RecordingConnection, "execute", execute)
+    if mutation == "valid":
+        test_world_book_entry_insert_uses_returning_clause()
+    else:
+        with pytest.raises(AssertionError):
+            test_world_book_entry_insert_uses_returning_clause()

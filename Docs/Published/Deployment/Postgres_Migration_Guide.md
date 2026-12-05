@@ -9,7 +9,7 @@ workflow jobs.
 
 ## Prerequisites
 
-- Back up all SQLite databases (`<USER_DB_BASE_DIR>/<user_id>/<content-db>.db`, `Databases/workflows.db`, `<USER_DB_BASE_DIR>/<user_id>/ChaChaNotes.db`, `Databases/Analytics.db`). If you have multiple users, repeat for each `<user_id>`.
+- Back up each user's content and ChaChaNotes databases, the configured workflows database, and `Databases/Analytics.db`.
 - Install PostgreSQL and ensure the target database is accessible (local host or remote).
 - Install the Python dependency `psycopg` (listed under pyproject extras, e.g., `.[multiplayer]`). For convenience use the binary extra:
   - pip install "psycopg[binary]"
@@ -35,10 +35,9 @@ export PGPASSWORD=super-secret
 
 ## Step 2 - Run the migration utility
 
-Invoke the migration module with paths to your existing SQLite databases. Provide `--content-sqlite`
-for the main media database and optionally pass `--chacha-sqlite`, `--analytics-sqlite`, and
-`--workflows-sqlite` if you want to migrate user notes, analytics data, and workflow runs in the
-same pass.
+Provide `--content-sqlite` for the main media database and optionally pass `--chacha-sqlite`
+and `--analytics-sqlite` for notes and analytics. Run the shared workflow import once, after
+the per-user loop. It replaces workflow data for all owners in the destination.
 
 ```bash
 # Repeat per user_id (single-user installs typically use the fixed default user_id).
@@ -65,8 +64,8 @@ for user_path in "${USER_DB_BASE_DIR}"/*; do
 
   migration_args=(
     --content-sqlite "${content_db}"
+    --user-id "${user_id}"
     --analytics-sqlite Databases/Analytics.db
-    --workflows-sqlite Databases/workflows.db
     --pg-host "$PGHOST"
     --pg-port "$PGPORT"
     --pg-database "$PGDATABASE"
@@ -85,16 +84,29 @@ for user_path in "${USER_DB_BASE_DIR}"/*; do
 done
 ```
 
-The script performs the following actions for each supplied database:
+Set `WORKFLOWS_SQLITE` to the source file containing the workflow history for every owner you
+intend to keep. Check `[Database] workflows_path` in the source installation. Its default is
+`<USER_DB_BASE_DIR>/<single-user-id>/workflows/workflows.db`. Each import replaces the previous one,
+so multiple per-user workflow files cannot be merged by running this command successively.
+The CLI rejects `--user-id` together with `--workflows-sqlite` before writing to any destination,
+including other databases selected in the same command.
 
-1. Reads table definitions from SQLite, respecting foreign-key dependencies.
-2. Deletes existing rows in PostgreSQL (in dependency order) so the migration is idempotent.
-3. Copies data in batches using the backend abstraction layer.
-4. Resyncs sequences so future inserts continue from the correct IDs.
-5. Emits a row-count summary for each migrated table (including workflow definitions, runs, steps,
-   events, and artifacts) so you can compare the SQLite and Postgres totals at a glance.
+```bash
+python -m tldw_Server_API.app.core.DB_Management.migration_tools \
+  --workflows-sqlite "${WORKFLOWS_SQLITE:?set WORKFLOWS_SQLITE to the verified workflow source}" \
+  --pg-host "$PGHOST" --pg-port "$PGPORT" --pg-database "$PGDATABASE" \
+  --pg-user "$PGUSER" --pg-password "$PGPASSWORD"
+```
 
-Use `--skip-table <table_name>` to omit auxiliary tables (for example, to skip large log tables).
+The workflow importer reads one SQLite snapshot and checks the required source tables before
+replacing definitions, runs, step runs, events, and artifacts in one PostgreSQL transaction.
+A failed copy rolls back the replacement. A successful copy reports the definition and run counts.
+Existing destination step attempts and research waits can be removed by cascading deletes during
+a successful replacement. Keep the original databases if you need that history.
+
+The generic importer for content, notes, and analytics discovers SQLite tables, copies rows in
+dependency order, and synchronizes PostgreSQL sequences. Use its `--skip-table <table_name>`
+option to omit auxiliary tables such as large logs.
 
 ## Step 3 - Validate the migration
 
@@ -105,7 +117,7 @@ Use `--skip-table <table_name>` to omit auxiliary tables (for example, to skip l
   SELECT COUNT(*) FROM media;
   SELECT COUNT(*) FROM claims;
   SELECT COUNT(*) FROM workflow_runs;
-  SELECT COUNT(*) FROM workflow_steps;
+  SELECT COUNT(*) FROM workflow_step_runs;
   ```
 
   ```bash
@@ -114,7 +126,7 @@ Use `--skip-table <table_name>` to omit auxiliary tables (for example, to skip l
     echo "User $user_id:"
     sqlite3 "${USER_DB_BASE_DIR}/${user_id}/${CONTENT_DB_NAME}" 'SELECT COUNT(*) FROM media;'
   done
-  sqlite3 Databases/workflows.db 'SELECT COUNT(*) FROM workflow_runs;'
+  sqlite3 "$WORKFLOWS_SQLITE" 'SELECT COUNT(*) FROM workflow_runs;'
   ```
 
 - Run the dual-backend regression tests to ensure the application-level routines behave correctly (requires a Postgres instance with `POSTGRES_TEST_*` env vars):
@@ -168,8 +180,9 @@ Use `--skip-table <table_name>` to omit auxiliary tables (for example, to skip l
 
 - **Foreign-key errors during copy** - ensure the PostgreSQL schema was created by running the API
   once before migrating. The script expects tables and constraints to exist.
-- **Sequence mismatch** - rerun the migration with `--batch-size 1` for the affected database to
-  recompute the sequence state, or run the generated `SELECT setval(...)` statements manually.
+- **Sequence mismatch** - the generic importer synchronizes sequences during the copy. After a
+  workflow import with explicit IDs, check the PostgreSQL sequences for `workflows.id` and
+  `workflow_events.event_id` against the imported maxima before resuming writes.
 - **Large datasets** - increase `--batch-size` (default 500) to improve throughput, or run per
   database to isolate issues.
 - **Workflow runtime lag** - confirm the connection pool overrides above are applied and check

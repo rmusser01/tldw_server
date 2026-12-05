@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
     ProviderCallCredentials,
     ProviderCredentialRuntime,
 )
+from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime as credential_runtime_module
 
 
 def _credentials(
@@ -179,8 +180,6 @@ def test_chat_endpoint_sets_post_parse_url_free_provenance(
     byok_base_url: str | None,
     expected: str,
 ) -> None:
-    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
     async def _resolve_byok(provider: str, **_kwargs) -> ResolvedByokCredentials:
         return ResolvedByokCredentials(
             provider=provider,
@@ -214,7 +213,7 @@ def test_chat_endpoint_sets_post_parse_url_free_provenance(
             ],
         }
 
-    monkeypatch.setattr(chat_endpoint, "ProviderCredentialRuntime", _Runtime)
+    monkeypatch.setattr(credential_runtime_module, "ProviderCredentialRuntime", _Runtime)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _perform_chat_api_call)
     body = {
         "api_provider": "custom-openai-api",

@@ -165,8 +165,36 @@ def test_guard_refuses_test_fallback_keys_for_every_production_marker(
     no_seams.setenv(key, "production")
     no_seams.setenv("TLDW_ALLOW_TEST_FALLBACK_KEYS", "1")
 
-    with pytest.raises(RuntimeError, match=f"production-like runtime \\({key}\\)"):
+    # Native environment aliases may report the detector's first canonical casing.
+    with pytest.raises(RuntimeError, match=f"production-like runtime \\((?i:{key})\\)"):
         validate_test_runtime_flags()
+
+
+@pytest.mark.parametrize("key", ("tldw_production", "TLDW_PRODUCTION"))
+def test_production_marker_aliases_preserve_the_real_startup_rejection(no_seams: pytest.MonkeyPatch, key: str) -> None:
+    """Both declared aliases may identify one native environment variable."""
+    no_seams.setenv("tldw_production", "production")
+    test_guard_refuses_test_fallback_keys_for_every_production_marker(no_seams, key)
+
+
+@pytest.mark.parametrize("marker", ("APP_ENV", "TLDW_NOT_PRODUCTION"))
+def test_production_marker_assertion_rejects_a_wrong_source_marker(no_seams: pytest.MonkeyPatch, marker: str) -> None:
+    from tldw_Server_API.app.core import testing
+
+    def wrong_marker() -> None:
+        raise RuntimeError(f"production-like runtime ({marker}): TLDW_ALLOW_TEST_FALLBACK_KEYS")
+
+    no_seams.setattr(testing, "validate_test_runtime_flags", wrong_marker)
+    with pytest.raises(AssertionError, match="Regex pattern did not match"):
+        test_guard_refuses_test_fallback_keys_for_every_production_marker(no_seams, "TLDW_PRODUCTION")
+
+
+def test_production_marker_assertion_rejects_missing_startup_rejection(no_seams: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core import testing
+
+    no_seams.setattr(testing, "validate_test_runtime_flags", lambda: None)
+    with pytest.raises(pytest.fail.Exception, match="DID NOT RAISE"):
+        test_guard_refuses_test_fallback_keys_for_every_production_marker(no_seams, "TLDW_PRODUCTION")
 
 
 # Value seams are armed by any non-empty value; switch seams only by a non-falsy one.

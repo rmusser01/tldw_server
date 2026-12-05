@@ -11,6 +11,7 @@ import json
 import re
 import sqlite3
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
@@ -617,8 +618,7 @@ class SecurityAuditor:
 
     def _generate_id(self) -> str:
         """Generate unique audit ID."""
-        content = f"{time.time()}:{hash(time.time())}"
-        return hashlib.sha256(content.encode()).hexdigest()[:16]
+        return uuid.uuid4().hex
 
     def get_audit_trail(
         self,

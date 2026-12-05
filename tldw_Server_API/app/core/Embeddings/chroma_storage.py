@@ -15,6 +15,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from chromadb.api.models.Collection import Collection
 from chromadb.api.types import validate_ids
@@ -302,12 +303,19 @@ class ExistingClient:
         required = {"allow_reset", "sqlite_db_config", "hnsw_cache_size", "persist_path"}
         if set(inspect.signature(bindings.Bindings).parameters) != required:
             raise ChromaStorageError("vector_unsupported_sdk", retryable=False)
+        sqlite_path = self.session.path / "chroma.sqlite3"
+        pathname = sqlite_path.as_posix()
+        if sqlite_path.drive and not pathname.startswith("/"):
+            pathname = "/" + pathname
+        # Chroma mkdirs the URL's parent before SQLx opens it. Encode separators
+        # so that parent is empty, while SQLite still decodes an exact no-create URI.
+        sqlite_uri = "file:" + quote(pathname, safe="") + "?mode=rw"
         return bindings.Bindings(
             allow_reset=False,
             sqlite_db_config=bindings.SqliteDBConfig(
                 hash_type=bindings.MigrationHash.MD5,
                 migration_mode=bindings.MigrationMode.Validate,
-                url=(self.session.path / "chroma.sqlite3").as_uri() + "?mode=rw",
+                url=sqlite_uri,
             ),
             hnsw_cache_size=5,
             persist_path=str(self.session.path),
