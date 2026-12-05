@@ -221,6 +221,41 @@ def _normalize_fts_level(level: str | None) -> Literal["media", "chunk"]:
     return "chunk" if str(level).lower() == "chunk" else "media"
 
 
+def _build_ephemeral_cache_key(
+    *,
+    user_id: str | None,
+    index_namespace: str | None,
+    query: str,
+    cfg: AgenticConfig,
+    docs: list[Document],
+) -> str | None:
+    # Timed work enters its deadline before source hashing. Provider and planner
+    # calls resolve request-owned model/credential state inside the tool loop.
+    if cfg.enable_tools and (
+        cfg.time_budget_sec is not None
+        or cfg.agentic_use_provider_embeddings_within
+        or cfg.use_llm_planner
+    ):
+        return None
+
+    def _hashable_doc(d: Document) -> tuple:
+        md = d.metadata or {}
+        created = str(md.get("created_at") or md.get("ingestion_date") or "")
+        length = str(len(d.content or ""))
+        return (d.id, created, length, hash(d.content or ""), str(md.get("title", "")))
+
+    key_raw = json.dumps(
+        [
+            user_id,
+            index_namespace,
+            query,
+            asdict(cfg),
+            [_hashable_doc(d) for d in docs[: cfg.top_k_docs]],
+        ]
+    )
+    return hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
+
+
 # Compatibility re-exports for callers and tests that still import the old names
 # from agentic_chunker.py while execution now lives in agentic_execution.py.
 
@@ -495,30 +530,14 @@ async def agentic_rag_pipeline(
             logger.debug("Agentic VLM late chunking skipped")
 
     # 3) Cache key
-    def _hashable_doc(d: Document) -> tuple:
-        md = d.metadata or {}
-        created = str(md.get("created_at") or md.get("ingestion_date") or "")
-        length = str(len(d.content or ""))
-        return (d.id, created, length, hash(d.content or ""), str(md.get("title", "")))
-
     agentic_embedding_metadata: dict[str, Any] = {}
-    cache_key = None
-    # Timed work enters its deadline before source hashing. Provider and planner
-    # calls resolve request-owned model/credential state inside the tool loop.
-    if not (
-        cfg.enable_tools
-        and (cfg.time_budget_sec is not None or cfg.agentic_use_provider_embeddings_within or cfg.use_llm_planner)
-    ):
-        key_raw = json.dumps(
-            [
-                resolved_request.user_id,
-                effective_index_namespace,
-                effective_query,
-                asdict(cfg),
-                [_hashable_doc(d) for d in docs[: cfg.top_k_docs]],
-            ]
-        )
-        cache_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
+    cache_key = _build_ephemeral_cache_key(
+        user_id=resolved_request.user_id,
+        index_namespace=effective_index_namespace,
+        query=effective_query,
+        cfg=cfg,
+        docs=docs,
+    )
     cached = _cache_get(cache_key) if cache_key is not None else None
     if cached:
         chunk_text = cached.get("chunk_text", "")
