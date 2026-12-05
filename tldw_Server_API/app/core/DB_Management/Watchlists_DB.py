@@ -2319,10 +2319,10 @@ class WatchlistsDatabase:
                 SELECT st.source_id AS source_id, t.name AS name
                 FROM source_tags st
                 JOIN tags t ON st.tag_id = t.id
-                WHERE st.source_id IN ({placeholders})
+                WHERE t.user_id = ? AND st.source_id IN ({placeholders})
                 ORDER BY st.source_id, st.tag_id
                 """,  # nosec B608
-                tuple(chunk),
+                tuple([self.user_id, *chunk]),
             ).rows
             for row in rows:
                 sid = int(row.get("source_id"))

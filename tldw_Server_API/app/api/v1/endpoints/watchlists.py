@@ -2165,12 +2165,6 @@ async def export_sources_opml(
     tag: list[str] | None = Query(None, description="Filter by tag(s)"),
     group: list[int] | None = Query(None, description="Filter by group id(s) (OR semantics)"),
     type: str | None = Query(None, description="Filter by source_type (rss/site/forum)"),
-    limit: int = Query(
-        10000,
-        ge=1,
-        le=10000,
-        description="Max sources to export, newest first (bulk export path; per-request listing stays capped).",
-    ),
     target_user_id: int | None = Query(
         None,
         ge=1,

@@ -1,6 +1,7 @@
 """Watchlist source hydration and OPML export against private on-disk SQLite."""
 
 import sqlite3
+import tempfile
 from contextlib import closing
 
 import pytest
@@ -12,7 +13,10 @@ from tldw_Server_API.app.api.v1.endpoints import watchlists
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import (
+    _SOURCE_TAG_BATCH_CHUNK,
+    WatchlistsDatabase,
+)
 
 
 @pytest.fixture
@@ -57,7 +61,7 @@ def test_full_export_through_http_includes_every_selected_feed(store):
 
 
 @pytest.mark.parametrize("reader", ["list", "watchlist", "group"])
-@pytest.mark.parametrize("count", [1, 100, 501])
+@pytest.mark.parametrize("count", [1, 100, _SOURCE_TAG_BATCH_CHUNK + 1])
 def test_source_tag_lookup_count_does_not_grow_per_row(store, reader, count):
     db, path = store
     watchlist_id = db.create_watchlist(name="Reading").id
@@ -79,7 +83,7 @@ def test_source_tag_lookup_count_does_not_grow_per_row(store, reader, count):
         elif reader == "watchlist":
             rows, total = db.list_watchlist_sources(watchlist_id, limit=count, offset=0)
         else:
-            rows = db.list_sources_by_group_ids([group_id])
+            rows = db.list_sources_by_group_ids([group_id], limit=count)
             total = len(rows)
     finally:
         connection.set_trace_callback(None)
@@ -88,7 +92,7 @@ def test_source_tag_lookup_count_does_not_grow_per_row(store, reader, count):
         i: ["Great", "Straße"] if i == 1 else [] for i in range(1, count + 1)
     }  # nosec B101
     tag_reads = [query for query in statements if "JOIN tags" in query]
-    batches = (count + 499) // 500
+    batches = (count + _SOURCE_TAG_BATCH_CHUNK - 1) // _SOURCE_TAG_BATCH_CHUNK
     selects = [query for query in statements if query.lstrip().upper().startswith("SELECT")]
     assert len(tag_reads) == batches  # nosec B101
     assert len(selects) == {"list": 2, "watchlist": 3, "group": 1}[reader] + batches  # nosec B101
@@ -214,7 +218,7 @@ def test_postgres_export_cursor_and_tag_hydration(pg_database_config):
 async def test_spool_write_failure_closes_cursor_and_tempfile_before_response(store, monkeypatch):
     db, _ = store
     closed = []
-    output = watchlists.tempfile.SpooledTemporaryFile(mode="w+b")
+    output = tempfile.SpooledTemporaryFile(mode="w+b")
 
     def selected(*args):
         try:
@@ -231,7 +235,7 @@ async def test_spool_write_failure_closes_cursor_and_tempfile_before_response(st
 
     monkeypatch.setattr(db, "iter_opml_sources", selected)
     monkeypatch.setattr(output, "write", fail_on_outline)
-    monkeypatch.setattr(watchlists.tempfile, "SpooledTemporaryFile", lambda **kwargs: output)
+    monkeypatch.setattr(tempfile, "SpooledTemporaryFile", lambda **kwargs: output)
     with pytest.raises(OSError, match="temporary storage"):
         await watchlists.export_sources_opml(
             tag=None,
