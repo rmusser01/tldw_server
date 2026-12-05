@@ -9111,7 +9111,7 @@ class CharactersRAGDB:
             )
             params = (attempt_id,)
         try:
-            cursor = self.execute_query(query, params)
+            cursor = self.execute_query(query, params, read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -9798,14 +9798,24 @@ class CharactersRAGDB:
         *,
         limit: int = 100,
         offset: int = 0,
+        latest: bool = False,
     ) -> list[dict[str, Any]]:
-        """List study-assistant messages for a thread in ascending order."""
+        """Return a chronological page, optionally counting limit and offset from the newest message.
+
+        Zero returns no rows. A negative limit returns all remaining messages.
+        """
+        limit = int(limit)
+        if limit == 0:
+            return []
         query = (
             "SELECT id, thread_id, role, action_type, input_modality, content, structured_payload_json, "
             "context_snapshot_json, provider, model, created_at, client_id "
-            "FROM study_assistant_messages WHERE thread_id = ? ORDER BY id ASC LIMIT ? OFFSET ?"
+            "FROM study_assistant_messages WHERE thread_id = ?"
         )
-        cursor = self.execute_query(query, (thread_id, int(limit), int(offset)), read_only=True)
+        query += " ORDER BY id DESC LIMIT ? OFFSET ?" if latest else " ORDER BY id ASC LIMIT ? OFFSET ?"
+        # SQLite uses a negative LIMIT for an unbounded page; PostgreSQL uses NULL.
+        sql_limit = None if limit < 0 and self.backend_type == BackendType.POSTGRESQL else limit
+        cursor = self.execute_query(query, (thread_id, sql_limit, int(offset)), read_only=True)
         items: list[dict[str, Any]] = []
         for row in cursor.fetchall():
             item = self._deserialize_row_fields(row, ["structured_payload_json", "context_snapshot_json"])
@@ -9814,7 +9824,72 @@ class CharactersRAGDB:
             item["structured_payload"] = item.pop("structured_payload_json", {}) or {}
             item["context_snapshot"] = item.pop("context_snapshot_json", {}) or {}
             items.append(item)
+        if latest:
+            items.reverse()
         return items
+
+    def append_study_assistant_turn(
+        self,
+        *,
+        thread_id: int,
+        action: str,
+        input_modality: str,
+        user_content: str,
+        context_snapshot: dict[str, Any],
+        provider: str | None,
+        model: str | None,
+        expected_thread_version: int | None,
+        reply: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Publish a generated pair and its thread version together after inference."""
+        structured_payload = reply.get("structured_payload") or {}
+        try:
+            with self.transaction(preserve_existing=True) as conn:
+                # A caller can catch a failed turn and continue its own transaction.
+                conn.execute("SAVEPOINT study_assistant_turn")
+                try:
+                    user_message = self.append_study_assistant_message(
+                        thread_id=thread_id,
+                        role="user",
+                        action_type=action,
+                        input_modality=input_modality,
+                        content=user_content,
+                        structured_payload={"action": action},
+                        context_snapshot=context_snapshot,
+                        provider=provider,
+                        model=model,
+                        expected_thread_version=expected_thread_version,
+                    )
+                    assistant_message = self.append_study_assistant_message(
+                        thread_id=thread_id,
+                        role="assistant",
+                        action_type=action,
+                        input_modality="text",
+                        content=str(reply.get("assistant_text") or "").strip(),
+                        structured_payload=structured_payload,
+                        context_snapshot=context_snapshot,
+                        provider=str(reply.get("provider") or provider or "default"),
+                        model=reply.get("model") or model,
+                    )
+                    thread = self.get_study_assistant_thread(thread_id)
+                    if thread is None:
+                        raise ConflictError(
+                            "Study assistant thread not found", entity="study_assistant_threads", identifier=thread_id
+                        )
+                except BaseException:
+                    conn.execute("ROLLBACK TO SAVEPOINT study_assistant_turn")
+                    raise
+                finally:
+                    conn.execute("RELEASE SAVEPOINT study_assistant_turn")
+        except (sqlite3.Error, BackendDatabaseError) as exc:
+            raise CharactersRAGDBError("Failed to save study assistant turn") from exc
+        return {
+            "thread": thread,
+            "user_message": user_message,
+            "assistant_message": assistant_message,
+            "structured_payload": structured_payload,
+            "context_snapshot": context_snapshot,
+        }
 
     def append_study_assistant_message(
         self,
@@ -9849,7 +9924,6 @@ class CharactersRAGDB:
         if not normalized_content:
             raise InputError("content is required for study assistant messages.")  # noqa: TRY003
 
-        now = self._get_current_utc_timestamp_iso()
         structured_payload_json = self._ensure_json_string(structured_payload or {})
         context_snapshot_json = self._ensure_json_string(context_snapshot or {})
         insert_sql = (
@@ -9858,26 +9932,15 @@ class CharactersRAGDB:
             "provider, model, created_at, client_id"
             ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
-        insert_params = (
-            int(thread_id),
-            normalized_role,
-            normalized_action,
-            normalized_modality,
-            normalized_content,
-            structured_payload_json,
-            context_snapshot_json,
-            provider,
-            model,
-            now,
-            self.client_id,
-        )
 
         try:
             with self.transaction() as conn:
-                thread_row = conn.execute(
-                    "SELECT id, version FROM study_assistant_threads WHERE id = ? AND deleted = 0",
-                    (int(thread_id),),
-                ).fetchone()
+                # SQLite already holds BEGIN IMMEDIATE. PostgreSQL writers lock the thread
+                # before assigning message IDs so one turn keeps its chronological position.
+                thread_query = "SELECT version FROM study_assistant_threads WHERE id = ? AND deleted = 0"
+                if self.backend_type == BackendType.POSTGRESQL:
+                    thread_query += " FOR UPDATE"
+                thread_row = conn.execute(thread_query, (int(thread_id),)).fetchone()
                 if not thread_row:
                     raise ConflictError(  # noqa: TRY003
                         "Study assistant thread not found",
@@ -9885,6 +9948,27 @@ class CharactersRAGDB:
                         identifier=thread_id,
                     )
 
+                if expected_thread_version is not None and int(thread_row["version"]) != int(expected_thread_version):
+                    raise ConflictError(
+                        "Version mismatch updating study assistant thread",
+                        entity="study_assistant_threads",
+                        identifier=thread_id,
+                    )
+
+                now = self._get_current_utc_timestamp_iso()
+                insert_params = (
+                    int(thread_id),
+                    normalized_role,
+                    normalized_action,
+                    normalized_modality,
+                    normalized_content,
+                    structured_payload_json,
+                    context_snapshot_json,
+                    provider,
+                    model,
+                    now,
+                    self.client_id,
+                )
                 if self.backend_type == BackendType.POSTGRESQL:
                     cursor = conn.execute(insert_sql + " RETURNING id", insert_params)
                     row = cursor.fetchone()
@@ -9897,26 +9981,13 @@ class CharactersRAGDB:
                     raise CharactersRAGDBError("Failed to determine study assistant message ID after insert")  # noqa: TRY003
                 message_id = int(message_id)
 
-                thread_update_params: tuple[Any, ...]
-                thread_update_sql = (
+                updated = conn.execute(
                     "UPDATE study_assistant_threads "
                     "SET last_message_at = ?, message_count = message_count + 1, last_modified = ?, "
-                    "version = version + 1, client_id = ? "
-                    "WHERE id = ? AND deleted = 0"
+                    "version = version + 1, client_id = ? WHERE id = ? AND deleted = 0 AND version = ?",
+                    (now, now, self.client_id, int(thread_id), thread_row["version"]),
                 )
-                thread_update_params = (now, now, self.client_id, int(thread_id))
-                if expected_thread_version is not None:
-                    thread_update_sql += " AND version = ?"
-                    thread_update_params = (
-                        now,
-                        now,
-                        self.client_id,
-                        int(thread_id),
-                        int(expected_thread_version),
-                    )
-
-                thread_update_cursor = conn.execute(thread_update_sql, thread_update_params)
-                if getattr(thread_update_cursor, "rowcount", 0) == 0:
+                if updated.rowcount == 0:
                     raise ConflictError(
                         "Version mismatch updating study assistant thread",
                         entity="study_assistant_threads",

@@ -72,7 +72,7 @@ Important behavior:
 
 ## Study Assistant Conflict Recovery
 
-The flashcard study assistant and quiz remediation assistant now recover cleanly if the same thread changes in another tab or client.
+The flashcard study assistant and quiz remediation assistant show the latest eight messages in conversation order. Each question and its generated reply are saved together. If saving fails, the thread keeps its previous messages and you can retry.
 
 What happens on a thread version conflict:
 
