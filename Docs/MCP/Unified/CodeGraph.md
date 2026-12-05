@@ -21,6 +21,10 @@ CodeGraph currently targets this initial language set:
 
 Python symbol extraction works without Tree-sitter. Install the `codegraph` extra for full dependency health and the Tree-sitter-backed languages.
 
+C and C++ symbol search includes declarations in header guards and in every preprocessor branch. Source locations distinguish alternatives with the same name. Calls to ambiguous alternatives remain unresolved. A unique target inside a conditional arm can resolve for a caller within that arm.
+
+C# call relationships include invocations in block and expression bodies. A unique same-file callable can resolve by name. Receiver-qualified calls and ambiguous names remain unresolved.
+
 ## Install Dependencies
 
 From the repository root:
