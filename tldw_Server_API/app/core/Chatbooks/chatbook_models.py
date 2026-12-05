@@ -88,6 +88,14 @@ class ContentType(str, Enum):
     EXPLAINER_SESSION = "explainer_session"
 
 
+def queued_import_content_selections(payload: dict[str, Any]) -> dict[str, list[str]] | None:
+    """Older import jobs encoded the default selection as an unmarked empty object."""
+    selections = payload.get("content_selections")
+    if selections == {} and "selection_mode" not in payload:
+        return None
+    return selections
+
+
 class ExportStatus(str, Enum):
     """Status of export job."""
     PENDING = "pending"

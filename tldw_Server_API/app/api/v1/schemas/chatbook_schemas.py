@@ -185,7 +185,7 @@ class ImportChatbookRequest(BaseModel):
     )
     content_selections: Optional[dict[ContentType, list[str]]] = Field(
         None,
-        description="Specific content to import, or None for all"
+        description="Content IDs by type. Omit for all manifest items or pass an empty object for none."
     )
     conflict_resolution: ConflictResolution = Field(
         ConflictResolution.SKIP,
