@@ -20,6 +20,7 @@ Security
 
 import contextlib
 import json
+import sqlite3
 from datetime import datetime
 from typing import Any, Optional
 
@@ -58,6 +59,7 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_optimization_requests impo
     OptimizationSimpleCreateRequest,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError
 from tldw_Server_API.app.core.Logging.log_context import (
     ensure_request_id,
@@ -84,6 +86,8 @@ _OPTIMIZATION_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     json.JSONDecodeError,
     DatabaseError,
+    sqlite3.Error,
+    *_PG_ERRORS,
 )
 
 ########################################################################################################################

@@ -160,35 +160,12 @@ def test_mounted_timeline_and_cancel_find_distant_matching_jobs(mounted, monkeyp
     assert manager.get_job(relevant[-2]["id"])["status"] == manager.get_job(noise[-1]["id"])["status"] == "queued"  # nosec B101
 
 
-@pytest.mark.parametrize(
-    "outcome",
-    [
-        "absent",
-        "rejected",
-        "mutation_error",
-        "lookup_error",
-        "initial_list_error",
-        "completed",
-        "already_cancelled",
-        "stale_terminal",
-    ],
-)
-def test_cancellation_reports_the_durable_outcome(mounted, monkeypatch, outcome):
+@pytest.mark.parametrize("outcome", ["absent", "already_cancelled", "completed"])
+def test_cancellation_reports_real_job_state_outcomes(mounted, outcome):
     manager, studio, client, (opt, _, _) = mounted
     job = enqueue(manager, opt) if outcome != "absent" else None
-    cancel = manager.cancel_job
-
-    def unavailable(*args, **kwargs):
-        raise ConnectionError("injected private storage diagnostic")
-
-    if outcome == "rejected":
-        monkeypatch.setattr(manager, "cancel_job", lambda *_a, **_kw: False)
-    elif outcome == "mutation_error":
-        monkeypatch.setattr(manager, "cancel_job", unavailable)
-    elif outcome == "lookup_error":
-        monkeypatch.setattr(manager, "get_job_by_uuid", unavailable)
-    elif outcome == "initial_list_error":
-        monkeypatch.setattr(manager, "list_jobs", unavailable)
+    if outcome == "already_cancelled":
+        assert manager.cancel_job(job["id"])  # nosec B101
     elif outcome == "completed":
         with closing(manager._connect()) as conn, closing(conn.cursor()) as cursor:
             q = (
@@ -198,29 +175,59 @@ def test_cancellation_reports_the_durable_outcome(mounted, monkeypatch, outcome)
             )
             cursor.execute(q, (job["id"],))
             conn.commit()
-    elif outcome in {"already_cancelled", "stale_terminal"}:
-        assert cancel(job["id"])  # nosec B101
-        if outcome == "stale_terminal":
-
-            def latest_completed(*args, **kwargs):
-                # The old core attempt is terminal. Another worker wins the
-                # domain completion after the endpoint read its running state.
-                studio.set_optimization_status(opt["id"], "completed", mark_completed=True)
-                return cancel(*args, **kwargs)
-
-            monkeypatch.setattr(manager, "cancel_job", latest_completed)
     response = client.post(f"{ROOT}/cancel/{opt['id']}", json="stop")
     if outcome in {"absent", "already_cancelled"}:
         assert response.status_code == 200, response.text  # nosec B101
         assert studio.get_optimization(opt["id"])["status"] == "cancelled"  # nosec B101
-    elif outcome == "stale_terminal":
-        assert response.status_code in (400, 409), response.text  # nosec B101
-        assert studio.get_optimization(opt["id"])["status"] == "completed"  # nosec B101
     else:
-        expected = 409 if outcome in {"rejected", "completed"} else 500
-        assert response.status_code == expected, response.text  # nosec B101
-        assert "private storage diagnostic" not in response.text  # nosec B101
+        assert response.status_code == 409, response.text  # nosec B101
         assert studio.get_optimization(opt["id"])["status"] == "running"  # nosec B101
+
+
+@pytest.mark.parametrize(
+    "fault_attr,failure_mode,expected_status",
+    [
+        ("cancel_job", "rejected", 409),
+        ("cancel_job", "unavailable", 500),
+        ("get_job_by_uuid", "unavailable", 500),
+        ("list_jobs", "unavailable", 500),
+    ],
+)
+def test_cancellation_handles_injected_storage_and_rejection_faults(
+    mounted, monkeypatch, fault_attr, failure_mode, expected_status
+):
+    manager, studio, client, (opt, _, _) = mounted
+    enqueue(manager, opt)
+
+    def unavailable(*args, **kwargs):
+        raise ConnectionError("injected private storage diagnostic")
+
+    handler = (lambda *_a, **_kw: False) if failure_mode == "rejected" else unavailable
+    monkeypatch.setattr(manager, fault_attr, handler)
+    response = client.post(f"{ROOT}/cancel/{opt['id']}", json="stop")
+    assert response.status_code == expected_status, response.text  # nosec B101
+    if expected_status == 500:
+        assert response.json() == {"detail": "Failed to cancel optimization"}  # nosec B101
+    assert "private storage diagnostic" not in response.text  # nosec B101
+    assert studio.get_optimization(opt["id"])["status"] == "running"  # nosec B101
+
+
+def test_cancellation_does_not_overwrite_concurrent_terminal_optimization(mounted, monkeypatch):
+    manager, studio, client, (opt, _, _) = mounted
+    job = enqueue(manager, opt)
+    cancel = manager.cancel_job
+    assert cancel(job["id"])  # nosec B101
+
+    def latest_completed(*args, **kwargs):
+        # The old core attempt is terminal. Another worker wins the
+        # domain completion after the endpoint read its running state.
+        studio.set_optimization_status(opt["id"], "completed", mark_completed=True)
+        return cancel(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "cancel_job", latest_completed)
+    response = client.post(f"{ROOT}/cancel/{opt['id']}", json="stop")
+    assert response.status_code in (400, 409), response.text  # nosec B101
+    assert studio.get_optimization(opt["id"])["status"] == "completed"  # nosec B101
 
 
 @pytest.mark.asyncio
@@ -390,9 +397,30 @@ def test_rejected_storage_write_leaves_both_records_runnable(mounted):
         conn.commit()
     response = client.post(f"{ROOT}/cancel/{opt['id']}", json="stop")
     assert response.status_code == 500, response.text  # nosec B101
+    assert response.json() == {"detail": "Failed to cancel optimization"}  # nosec B101
     assert "private test diagnostic" not in response.text  # nosec B101
     assert manager.get_job(job["id"])["status"] == "queued"  # nosec B101
     assert studio.get_optimization(opt["id"])["status"] == "running"  # nosec B101
+
+
+def test_history_maps_native_job_store_errors_to_structured_500(mounted, monkeypatch):
+    import sqlite3
+
+    manager, _, client, (opt, _, _) = mounted
+    error_cls: type[Exception] = sqlite3.OperationalError
+    if manager.backend == "postgres":
+        import psycopg
+
+        error_cls = psycopg.OperationalError
+
+    def broken_list(*_args, **_kwargs):
+        raise error_cls("private native store diagnostic")
+
+    monkeypatch.setattr(manager, "list_jobs", broken_list)
+    response = client.get(f"{ROOT}/history/{opt['id']}")
+    assert response.status_code == 500, response.text  # nosec B101
+    assert response.json() == {"detail": "Failed to fetch optimization history"}  # nosec B101
+    assert "private native store diagnostic" not in response.text  # nosec B101
 
 
 @pytest.mark.asyncio
