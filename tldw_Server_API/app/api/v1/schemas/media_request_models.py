@@ -297,7 +297,7 @@ class ReprocessMediaRequest(ChunkingOptions):
     embedding_provider: Optional[str] = Field(None, description="Embedding provider override")
     force_regenerate_embeddings: bool = Field(
         False,
-        description="Delete existing embeddings before regeneration when possible",
+        description="Regenerate embeddings and replace the previous chunks after successful generation",
     )
 
 

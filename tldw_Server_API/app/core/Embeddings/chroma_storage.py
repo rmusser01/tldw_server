@@ -56,6 +56,7 @@ class StorageSession:
         self._stop = None
         self._mode: bool | None = None
         self._shutdown_failed = False
+        self.media_recovery_required = False
 
     def __enter__(self) -> StorageSession:
         self.check_process()
@@ -113,6 +114,7 @@ class StorageSession:
                         self._shutdown_failed = True
                         _FAILED_SHUTDOWNS[str(self.path)] = self
                     else:
+                        self.media_recovery_required = False
                         self._stop = None
                         self._mode = None
                         if self._fd is not None:
@@ -130,11 +132,20 @@ class StorageSession:
         if not self._depth:
             raise RuntimeError("Chroma SDK access requires a storage session")
         self.require_mode(existing_only)
+        if self.media_recovery_required:
+            raise ChromaStorageError("media_vector_recovery_required", retryable=True)
         if self.sdk is None:
             self.sdk = factory() if existing_only else self._open_persistent(factory)
             self._mode = existing_only
             if not existing_only:
                 self._stop = lambda: _stop_client(self.sdk)
+                from tldw_Server_API.app.core.DB_Management.media_vector_publication import recover_media_publication
+
+                try:
+                    recover_media_publication(self.path, self.sdk)
+                except BaseException:
+                    self.media_recovery_required = True
+                    raise
         return self.sdk
 
     def check_process(self) -> None:
@@ -286,6 +297,9 @@ class ExistingClient:
             raise RuntimeError("Existing validation requires a held storage session")
         self.session.require_mode(True)
         if self._snapshot_epoch != self.session.epoch:
+            from tldw_Server_API.app.core.DB_Management.media_vector_publication import recover_media_publication
+
+            recover_media_publication(self.session.path)
             self._snapshot = preflight_existing_chroma(self.session.path, limits=self.limits)
             self._snapshot_epoch = self.session.epoch
         self._snapshot.check_identity()

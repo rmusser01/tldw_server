@@ -34,12 +34,30 @@ import asyncio
 import contextlib
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from fastapi import HTTPException
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.utils.rag_cache import invalidate_rag_caches
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
+from tldw_Server_API.app.core.Chunking.chunker import Chunker
+from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_processed
+from tldw_Server_API.app.core.DB_Management.db_path_utils import (
+    DatabasePaths,
+    get_user_media_db_path,
+)
+from tldw_Server_API.app.core.DB_Management.Kanban_DB import _kanban_card_indexable
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id, managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_vector_publication import (
+    MediaGenerationSuperseded,
+    media_status_current,
+)
+from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.core.Embeddings.media_embeddings import (
     FALLBACK_EMBEDDING_MODEL,
@@ -48,22 +66,9 @@ from tldw_Server_API.app.core.Embeddings.media_embeddings import (
     chunk_media_content,
     generate_embeddings_for_media,
 )
-from tldw_Server_API.app.api.v1.utils.rag_cache import invalidate_rag_caches
-from tldw_Server_API.app.core.Chunking.chunker import Chunker
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
-from tldw_Server_API.app.core.DB_Management.db_path_utils import (
-    DatabasePaths,
-    get_user_media_db_path,
-)
-from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_processed
-from tldw_Server_API.app.core.DB_Management.Kanban_DB import _kanban_card_indexable
-from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
-from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_REFUSAL_STATUS
-from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.testing import is_truthy
 
 _EMBEDDINGS_DOMAIN = "embeddings"
@@ -253,6 +258,8 @@ def _update_root_job(
 def _should_track_media_state(job_type: str | None, payload: dict[str, Any]) -> bool:
     """Return whether this embeddings job should update Media DB readiness state."""
 
+    if payload.get("_media_publication_superseded") is True:
+        return False
     if job_type in {
         _EMBEDDINGS_CHUNKING_JOB_TYPE,
         _EMBEDDINGS_EMBEDDING_JOB_TYPE,
@@ -286,6 +293,112 @@ def _mark_media_embeddings_error(*, user_id: str, media_id: int, error_message: 
         initialize=False,
     ) as db:
         db.mark_embeddings_error(int(media_id), str(error_message))
+
+
+_LEGACY_MIN_GENERATION = -(1 << 63)
+
+
+def _legacy_root_id(
+    *, root_uuid: str | None, job: dict[str, Any] | None, user_id: str
+) -> int | None:
+    if root_uuid:
+        try:
+            UUID(str(root_uuid))
+        except ValueError:
+            return None  # Some old standalone stages used a non-UUID artifact key.
+        root = _jobs_manager().get_job_by_uuid(str(root_uuid))
+        if root and str(root.get("owner_user_id")) == str(user_id) and root.get("domain") == _EMBEDDINGS_DOMAIN:
+            return int(root["id"])
+        return None
+    if job and job.get("id") is not None:
+        return int(job["id"])
+    return None
+
+
+def _resolve_error_generation(
+    *,
+    payload: dict[str, Any],
+    user_id: str,
+    media_id: int,
+    root_uuid: str | None = None,
+    job: dict[str, Any] | None = None,
+) -> int:
+    raw = payload.get("media_generation")
+    if raw is not None and raw != "":
+        return int(raw)
+    resolved_root_uuid = root_uuid if root_uuid is not None else _root_job_uuid(payload)
+    job_id = str((job or {}).get("uuid") or (job or {}).get("id") or "")
+    artifact_dir: Path | None = None
+    if resolved_root_uuid or job_id:
+        try:
+            artifact_dir = _artifact_dir(user_id, resolved_root_uuid, media_id, job_id)
+            stamp = artifact_dir / "media-generation"
+            if stamp.exists():
+                return int(stamp.read_text(encoding="ascii"))
+        except Exception as exc:
+            logger.debug(
+                "Failed to inspect media-generation stamp "
+                f"(user_id={user_id}, media_id={media_id}): {exc}"
+            )
+            artifact_dir = None
+    try:
+        root_id = _legacy_root_id(root_uuid=resolved_root_uuid, job=job, user_id=user_id)
+    except Exception as exc:
+        logger.debug(
+            "Failed to resolve legacy root id for error projection "
+            f"(user_id={user_id}, media_id={media_id}): {exc}"
+        )
+        root_id = None
+    if root_id is not None:
+        return -(1 << 62) + root_id
+    if artifact_dir is not None:
+        with contextlib.suppress(OSError):
+            times = [
+                p.stat().st_mtime_ns
+                for p in (_chunk_artifact_path(artifact_dir), _embedding_artifact_path(artifact_dir))
+                if p.exists()
+            ]
+            if times:
+                return _LEGACY_MIN_GENERATION + min(times)
+    return _LEGACY_MIN_GENERATION
+
+
+def _project_job_error(
+    *,
+    payload: dict[str, Any],
+    user_id: str,
+    media_id: int,
+    error_message: str,
+    root_uuid: str | None = None,
+    job: dict[str, Any] | None = None,
+) -> None:
+    # A failure still belongs to its root Job, but an older root must not
+    # invalidate the Media readiness of a successfully published newer root.
+    try:
+        generation = _resolve_error_generation(
+            payload=payload,
+            user_id=user_id,
+            media_id=media_id,
+            root_uuid=root_uuid,
+            job=job,
+        )
+        with media_status_current(
+            user_id,
+            _embedding_config_for_user(),
+            media_id,
+            generation,
+        ) as superseded:
+            if superseded is None:
+                _mark_media_embeddings_error_safely(
+                    user_id=user_id,
+                    media_id=media_id,
+                    error_message=error_message,
+                )
+    except Exception as exc:
+        logger.warning(
+            "Failed to project media embeddings error state "
+            f"(user_id={user_id}, media_id={media_id}): {exc}"
+        )
 
 
 def _mark_media_embeddings_error_safely(
@@ -597,6 +710,69 @@ def _enqueue_stage_job(
     )
 
 
+def _empty_stage_result(result, model, provider):
+    if result.get("superseded"):
+        return result
+    return {"embedding_count": 0, "chunks_processed": 0, "embedding_model": model,
+            "embedding_provider": provider, "total_chunks": 0}
+
+
+def _media_generation(payload, artifact_dir: Path, *, root_uuid, job, user_id) -> int:
+    """Pin legacy roots below modern admissions, ordered by original work, not delivery."""
+    generation = payload.get("media_generation")
+    if generation is not None and generation != "":
+        resolved = int(generation)
+        payload["media_generation"] = resolved
+        return resolved
+    stamp = artifact_dir / "media-generation"
+    if stamp.exists():
+        resolved = int(stamp.read_text(encoding="ascii"))
+        payload["media_generation"] = resolved
+        return resolved
+
+    root_id = _legacy_root_id(root_uuid=root_uuid, job=job, user_id=user_id)
+    if root_id is not None:
+        order = -(1 << 62) + root_id
+    else:
+        # A retained chunk or embedding is evidence from the original run,
+        # even if the first upgraded storage delivery occurs much later.
+        times = [p.stat().st_mtime_ns for p in (_chunk_artifact_path(artifact_dir), _embedding_artifact_path(artifact_dir))
+                 if p.exists()]
+        order = _LEGACY_MIN_GENERATION + min(times, default=artifact_dir.stat().st_mtime_ns)
+    # Atomically publish one immutable marker even if two deliveries race.
+    with tempfile.NamedTemporaryFile(dir=artifact_dir, delete=False) as tmp:
+        temporary = Path(tmp.name)
+        try:
+            tmp.write(str(order).encode("ascii"))
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            with contextlib.suppress(FileExistsError):
+                os.link(temporary, stamp)
+        finally:
+            tmp.close()
+            temporary.unlink(missing_ok=True)
+    resolved = int(stamp.read_text(encoding="ascii"))
+    payload["media_generation"] = resolved
+    return resolved
+
+
+def _publish_media(user_id, media_id, generation, texts, embeddings, metadatas, model):
+    manager = ChromaDBManager(user_id=str(user_id), user_embedding_config=_embedding_config_for_user())
+    try:
+        manager.publish_media_vectors(media_id, generation, texts=texts, embeddings=embeddings,
+                                      metadatas=metadatas, model=model)
+    finally:
+        manager.close()
+
+    try:
+        invalidate_rag_caches(None, namespaces=[user_id], media_id=int(media_id))
+    except _EMBEDDINGS_JOB_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning(
+            f"Failed to invalidate RAG caches after embeddings storage "
+            f"(user_id={user_id}, media_id={media_id}): {exc}"
+        )
+
+
 async def _handle_chunking_job(
     job: dict[str, Any],
     payload: dict[str, Any],
@@ -611,49 +787,35 @@ async def _handle_chunking_job(
     artifact_dir = _artifact_dir(user_id, root_uuid, media_id, str(job.get("uuid") or job.get("id")))
     chunks_path = _resolve_artifact_path(artifact_dir, payload, "chunks_path", _chunk_artifact_path(artifact_dir))
 
+    generation = _media_generation(payload, artifact_dir, root_uuid=root_uuid, job=job, user_id=user_id)
     if chunks_path.exists() and not force_regenerate:
         chunks = _read_json(chunks_path)
         count = len(chunks) if isinstance(chunks, list) else 0
-        _update_root_result(root_uuid, result={"total_chunks": count})
-        _update_root_progress(root_uuid, progress_percent=33.0, progress_message="chunking completed")
-        return {
-            "chunks_path": str(chunks_path),
-            "total_chunks": count,
-            "chunks_processed": count,
-            "idempotent": True,
-        }, False
-
-    media_content = _load_media_content(media_id, user_id)
-    allow_zero = _allow_zero_embeddings_for_media(media_content.get("media_item", {}))
-    content_text = _extract_content_text(media_content)
-    if not content_text or not content_text.strip():
-        if allow_zero:
-            _write_json(chunks_path, [])
-            _update_root_result(root_uuid, result={"total_chunks": 0})
+        if chunks != []:
+            _update_root_result(root_uuid, result={"total_chunks": count})
             _update_root_progress(root_uuid, progress_percent=33.0, progress_message="chunking completed")
-            return {
-                "chunks_path": str(chunks_path),
-                "total_chunks": 0,
-                "chunks_processed": 0,
-                "allow_zero_embeddings": True,
-                "skip_pipeline": True,
-            }, True
-        raise EmbeddingsJobError("No text content to generate embeddings from", retryable=False)
+            return {"chunks_path": str(chunks_path), "total_chunks": count,
+                    "chunks_processed": count, "idempotent": True}, False
+        # Only an allowed empty generation writes an empty chunk receipt.
+    else:
+        media_content = _load_media_content(media_id, user_id)
+        content_text = _extract_content_text(media_content)
+        chunks = chunk_media_content(content_text, chunk_size, chunk_overlap) if content_text.strip() else []
+        if not chunks and not _allow_zero_embeddings_for_media(media_content.get("media_item", {})):
+            reason = "No chunks produced from media content" if content_text.strip() else "No text content to generate embeddings from"
+            raise EmbeddingsJobError(reason, retryable=False)
 
-    chunks = chunk_media_content(content_text, chunk_size, chunk_overlap)
     if not chunks:
-        if allow_zero:
-            _write_json(chunks_path, [])
-            _update_root_result(root_uuid, result={"total_chunks": 0})
-            _update_root_progress(root_uuid, progress_percent=33.0, progress_message="chunking completed")
-            return {
-                "chunks_path": str(chunks_path),
-                "total_chunks": 0,
-                "chunks_processed": 0,
-                "allow_zero_embeddings": True,
-                "skip_pipeline": True,
-            }, True
-        raise EmbeddingsJobError("No chunks produced from media content", retryable=False)
+        try:
+            _publish_media(user_id, media_id, generation, [], [], [], None)
+        except MediaGenerationSuperseded as exc:
+            payload["_media_publication_superseded"] = True
+            return exc.result, True
+        _write_json(chunks_path, [])
+        _update_root_result(root_uuid, result={"total_chunks": 0})
+        _update_root_progress(root_uuid, progress_percent=33.0, progress_message="chunking completed")
+        return {"chunks_path": str(chunks_path), "total_chunks": 0, "chunks_processed": 0,
+                "allow_zero_embeddings": True, "skip_pipeline": True}, True
 
     _write_json(chunks_path, chunks)
     _update_root_result(root_uuid, result={"total_chunks": len(chunks)})
@@ -877,27 +1039,12 @@ async def _handle_storage_job(
             metadata["extra"] = dict(extra_metadata)
         metadatas.append(metadata)
 
-    ids = [f"media_{media_id}_chunk_{i}" for i in range(len(chunks))]
-    manager = ChromaDBManager(
-        user_id=str(user_id),
-        user_embedding_config=_embedding_config_for_user(),
-    )
-    manager.store_in_chroma(
-        collection_name=f"user_{user_id}_media_embeddings",
-        texts=chunk_texts,
-        embeddings=embeddings,
-        ids=ids,
-        metadatas=metadatas,
-        embedding_model_id_for_dim_check=embedding_model,
-    )
-
     try:
-        invalidate_rag_caches(None, namespaces=[user_id], media_id=int(media_id))
-    except _EMBEDDINGS_JOB_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(
-            f"Failed to invalidate RAG caches after embeddings storage "
-            f"(user_id={user_id}, media_id={media_id}): {exc}"
-        )
+        _publish_media(user_id, media_id, _media_generation(payload, artifact_dir, root_uuid=root_uuid, job=job, user_id=user_id),
+                       chunk_texts, embeddings, metadatas, embedding_model)
+    except MediaGenerationSuperseded as exc:
+        payload["_media_publication_superseded"] = True
+        return exc.result
 
     result = {
         "embedding_count": len(embeddings),
@@ -963,6 +1110,11 @@ async def _handle_content_job(
         "content": {"content": str(raw_content)},
     }
 
+    is_media = payload.get("media_id") is not None and payload.get("request_source") != "collections"
+    generation = None
+    if is_media:
+        directory = _artifact_dir(user_id, root_uuid, media_id, str(job.get("id")))
+        generation = _media_generation(payload, directory, root_uuid=root_uuid, job=job, user_id=user_id)
     result = await generate_embeddings_for_media(
         media_id=int(media_id),
         media_content=media_content,
@@ -971,8 +1123,13 @@ async def _handle_content_job(
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
         user_id=user_id,
+        replace_media=is_media,
+        media_generation=generation,
     )
 
+    if result.get("superseded"):
+        payload["_media_publication_superseded"] = True
+        return result
     allow_zero = bool(result.get("allow_zero_embeddings"))
     if result.get("status") != "success" and not allow_zero:
         error = result.get("error") or result.get("message") or "Embedding generation failed"
@@ -1205,13 +1362,7 @@ async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
                 root_uuid=root_uuid,
             )
             if skip:
-                payload_result = {
-                    "embedding_count": 0,
-                    "chunks_processed": 0,
-                    "embedding_model": embedding_model,
-                    "embedding_provider": embedding_provider,
-                    "total_chunks": 0,
-                }
+                payload_result = _empty_stage_result(result, embedding_model, embedding_provider)
                 _update_root_job(root_uuid, status="completed", result=payload_result)
                 if _should_track_media_state(job_type, payload):
                     _mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
@@ -1287,19 +1438,25 @@ async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
         if not getattr(exc, "retryable", False):
             _update_root_job(root_uuid, status="failed", error=str(exc))
             if _should_track_media_state(job_type, payload):
-                _mark_media_embeddings_error_safely(
+                _project_job_error(
+                    payload=payload,
                     user_id=user_id,
                     media_id=media_id,
                     error_message=str(exc),
+                    root_uuid=root_uuid,
+                    job=job,
                 )
         raise
     except Exception as exc:
         _update_root_job(root_uuid, status="failed", error=str(exc))
         if _should_track_media_state(job_type, payload):
-            _mark_media_embeddings_error_safely(
+            _project_job_error(
+                payload=payload,
                 user_id=user_id,
                 media_id=media_id,
                 error_message=str(exc),
+                root_uuid=root_uuid,
+                job=job,
             )
         raise
 
