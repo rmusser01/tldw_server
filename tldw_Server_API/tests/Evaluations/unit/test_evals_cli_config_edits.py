@@ -173,3 +173,17 @@ def test_import_dry_run_or_invalid_document_preserves_config(configs, tmp_path, 
     result = CliRunner().invoke(main, args if invalid else [*args, "--dry-run"])
     assert (result.exit_code != 0) == invalid  # nosec B101
     assert (selected.read_bytes(), other.read_bytes()) == before  # nosec B101
+
+
+def test_import_config_dry_run_rejects_non_object_json(configs, tmp_path):
+    selected, other = configs
+    before = selected.read_bytes(), other.read_bytes()
+    incoming = tmp_path / "array.json"
+    incoming.write_text("[]", encoding="utf-8")
+    result = CliRunner().invoke(
+        main,
+        ["--quiet", "--config", str(selected), "export", "import", "--type", "config", "--dry-run", str(incoming)],
+    )
+    assert result.exit_code == 1  # nosec B101
+    assert "A configuration import must contain a JSON object" in " ".join(result.output.split())  # nosec B101
+    assert (selected.read_bytes(), other.read_bytes()) == before  # nosec B101
