@@ -3205,6 +3205,11 @@ class CharactersRAGDB:
                     verify_persona_transcript_sqlite,
                 )
                 verify_persona_transcript_sqlite(conn)
+            if target_version >= 86:
+                from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
+
+                with TransactionContextManager(self):
+                    ensure_sqlite_review_session_scope(conn)
             return
         with TransactionContextManager(self):
             current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
@@ -3245,6 +3250,10 @@ class CharactersRAGDB:
                 )
             if current_db_version != target_version:
                 raise SchemaError("SQLite schema changed during initialization.")  # noqa: TRY003
+            if target_version >= 86:
+                from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
+
+                ensure_sqlite_review_session_scope(conn)
         logger.info("Database schema '{}' migrated to version {}.", self._SCHEMA_NAME, target_version)
 
     def _initialize_schema_postgres(self):

@@ -85,6 +85,14 @@ Retry labels:
 - Text questions use `Retry my message`.
 - Voice transcript fact-checks use `Retry transcript review`.
 
+## Review Session History
+
+Simultaneous first reviews in the same deck, all-decks or tag-filtered queue share one active session. A completed session stays in history. After 30 minutes of inactivity, the next review starts a new session.
+
+When upgrading older storage, the server combines reviews that were split across duplicate active sessions. The most recently active receipt holds the combined history and counts. Previously completed and abandoned sessions keep their own histories.
+
+For PostgreSQL installations with separate migration and runtime roles, drain old review writers, run the normal ChaCha schema initialization as the owner of the flashcard, review and session tables, then start the updated writers. Runtime roles can verify the installed index with read-only catalog access.
+
 ## Quiz Remediation Conversion State
 
 Quiz-results remediation flashcards now use server-backed conversion records instead of browser-only session state.
