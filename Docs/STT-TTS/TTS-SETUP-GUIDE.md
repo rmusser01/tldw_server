@@ -349,6 +349,7 @@ Runtime notes:
 - Public requests that target OmniVoice and omit `voice` normalize to `auto`.
 - Explicit voices still win over the provider default.
 - Supported request modes are automatic voice selection, voice design via `extra_params.instruct`, and cloning via direct `voice_reference` or stored `custom:<voice_id>` plus `extra_params.reference_text`.
+- For cloning, the adapter validates the request before staging a private copy of the recording. If the caller cancels after synthesis starts, the adapter waits for the sidecar request to finish or time out before removing its copy.
 - The sidecar returns native 24 kHz WAV/PCM; public `response_format` conversion and any resampling happen in the main tldw adapter.
 
 Example request:
