@@ -860,6 +860,26 @@ class WorldBookService:
             (world_book_id, *owner_params),
         )
 
+    def _bump_world_book_stamps_in_tx(self, conn: Any, world_book_ids: Sequence[int]) -> None:
+        """Bump parent world book versions and last_modified in chunks inside an open transaction."""
+        unique_ids = sorted({int(book_id) for book_id in world_book_ids})
+        if not unique_ids:
+            return
+        owner_filter, owner_params = self._owner_filter()
+        batch_size = _WORLD_BOOK_BATCH_SIZE
+        if self.db.backend_type == BackendType.SQLITE:
+            batch_size = max(
+                1,
+                min(conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - len(owner_params), batch_size),
+            )
+        for book_ids in batched(unique_ids, batch_size):
+            marks = ",".join("?" for _ in book_ids)
+            conn.execute(
+                "UPDATE world_books SET version = version + 1, last_modified = CURRENT_TIMESTAMP "
+                "WHERE id IN (" + marks + ") AND " + owner_filter,  # nosec B608 - fixed owner predicate; all values remain bound
+                (*book_ids, *owner_params),
+            )
+
     def _bump_world_book_stamp_for_entry_in_tx(self, conn: Any, entry_id: int) -> None:
         """Bump parent world book version and last_modified for an entry inside an open transaction."""
         owner_filter, owner_params = self._owner_filter()
@@ -2626,6 +2646,8 @@ class WorldBookService:
                     raise ConflictError(f"World book '{name}' already exists", "world_books", name)
                 book_id = existing["id"]
             count = self._insert_entries(conn, book_id, entries)
+            if existing is not None and count > 0:
+                self._bump_world_book_stamp_in_tx(conn, book_id)
         return {"world_book_id": book_id, "name": name, "entries_imported": count, "merged": existing is not None}
 
     # --- Helper Methods ---
@@ -2831,12 +2853,14 @@ class WorldBookService:
         book_condition = " AND world_book_id = ?" if world_book_id is not None else ""
         book_params = (world_book_id,) if world_book_id is not None else ()
         affected: set[int] = set()
+        affected_books: set[int] = set()
 
         def apply_batch(conn, ids: tuple[int, ...]) -> None:
             marks = ",".join("?" for _ in ids)
             sql = (
                 command + " WHERE id IN (" + marks + ") AND world_book_id IN "  # nosec B608 - fixed SQL and bind placeholders
-                "(SELECT id FROM world_books WHERE deleted = ? AND " + owner + ")" + book_condition + " RETURNING id"
+                "(SELECT id FROM world_books WHERE deleted = ? AND " + owner + ")" + book_condition
+                + " RETURNING id, world_book_id"
             )
             try:
                 with _batch_savepoint(conn):
@@ -2849,7 +2873,9 @@ class WorldBookService:
                     apply_batch(conn, ids[:midpoint])
                     apply_batch(conn, ids[midpoint:])
             else:
-                affected.update(int(row["id"]) for row in rows)
+                for row in rows:
+                    affected.add(int(row["id"]))
+                    affected_books.add(int(row["world_book_id"]))
 
         with self._batch_transaction() as conn:
             batch_size = _WORLD_BOOK_BATCH_SIZE
@@ -2858,6 +2884,8 @@ class WorldBookService:
                 batch_size = max(1, min(available, batch_size))
             for ids in batched(dict.fromkeys(entry_ids), batch_size):
                 apply_batch(conn, ids)
+            if affected_books:
+                self._bump_world_book_stamps_in_tx(conn, sorted(affected_books))
         return affected
 
     def clone_world_book(self, source_wb_id: int, new_name: str) -> int:
@@ -2873,12 +2901,18 @@ class WorldBookService:
             })
             if book_id is None:
                 raise ConflictError(f"World book '{new_name}' already exists", "world_books", new_name)
-            # The view's top-level metadata flags are projections with defaults.
-            # Copy the actual stored metadata, including absent optional flags.
-            rows = (
-                {k: v for k, v in entry._d.items() if k not in ("appendable", "recursive_scanning", "group")}
-                for entry in self.get_entries(source_wb_id, enabled_only=False)
-            )
+            source_rows = conn.execute(
+                "SELECT keywords, content, priority, enabled, case_sensitive, regex_match, "
+                "whole_word_match, metadata FROM world_book_entries "
+                "WHERE world_book_id = ? ORDER BY priority DESC, id",
+                (source_wb_id,),
+            ).fetchall()
+            rows = []
+            for row in source_rows:
+                record = dict(row)
+                record["keywords"] = safe_parse_json_list(record.get("keywords"), "keywords")
+                record["metadata"] = safe_parse_json_dict(record.get("metadata"), "metadata")
+                rows.append(record)
             self._insert_entries(conn, book_id, rows)
         return book_id
 
@@ -2925,6 +2959,8 @@ class WorldBookService:
             if self._locked_book(conn, "id", world_book_id) is None:
                 raise InputError("World book not found")
             count = self._insert_entries(conn, world_book_id, entries)
+            if count > 0:
+                self._bump_world_book_stamp_in_tx(conn, world_book_id)
         return {"added": count}
 
     def filter_entries(self, world_book_id: int, min_priority: Optional[int] = None, recursive_only: bool = False) -> list[dict[str, Any]]:
