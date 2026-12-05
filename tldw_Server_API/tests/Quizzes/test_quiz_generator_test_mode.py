@@ -425,21 +425,20 @@ def test_normalize_questions_rejects_invalid_emq_answers(raw_answer: object) -> 
         )
 
 
-def test_normalize_questions_preserves_legacy_mcq_answer_fallback() -> None:
-    questions = _normalize_questions(
-        [
-            {
-                "question_type": "multiple_choice",
-                "question_text": "Legacy MCQ",
-                "options": ["First", "Second"],
-                "correct_answer": "not an option",
-            }
-        ],
-        default_source_type="note",
-        default_source_id="note-legacy",
-    )
-
-    assert questions[0]["correct_answer"] == 0
+def test_normalize_questions_rejects_unmatched_standard_answer() -> None:
+    with pytest.raises(ValueError, match="multiple_choice correct_answer"):
+        _normalize_questions(
+            [
+                {
+                    "question_type": "multiple_choice",
+                    "question_text": "Legacy MCQ",
+                    "options": ["First", "Second"],
+                    "correct_answer": "not an option",
+                }
+            ],
+            default_source_type="note",
+            default_source_id="note-legacy",
+        )
 
 
 @pytest.mark.parametrize("generation_profile", ["standard_recall", "mixed_assessment", "best_of_five"])
