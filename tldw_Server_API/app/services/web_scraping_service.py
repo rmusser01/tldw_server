@@ -241,15 +241,28 @@ class _IngestArticles(list[dict[str, Any]]):
         self.service_status = service_status
 
 
-async def _ingest_sitemap_report(url: str, allow_llm_extraction: bool) -> CrawlReport:
+def _article_metadata(overrides: list[str], index: int, extracted: str | None, default: str) -> str:
+    """Prefer the positional override, then metadata the extractor actually found."""
+    if index < len(overrides) and overrides[index].strip():
+        return overrides[index]
+    # Article extraction strategies return "N/A" for an absent title or byline.
+    if extracted and extracted.strip() and extracted != "N/A":
+        return extracted
+    return default
+
+
+async def _ingest_sitemap_report(url: str, allow_llm_extraction: bool, max_pages: int | None) -> CrawlReport:
     """Consume the existing collector before compatibility list reduction."""
+    config = (load_and_log_configs() or {}).get("web_scraper", {})
+    if max_pages is None:
+        max_pages = max(1, config.get("web_crawl_max_pages", 100))
     options = {"allow_llm_extraction": allow_llm_extraction}
     report = await execute_crawl(
-        CrawlRequest(url),
+        CrawlRequest(url, max_pages=max_pages),
         profile="legacy_sitemap",
         options=options,
         supplied=frozenset(options),
-        config=(load_and_log_configs() or {}).get("web_scraper", {}),
+        config=config,
         credentials={},
     )
     raise_for_empty_failed_crawl(report)
@@ -458,23 +471,10 @@ async def ingest_web_content_orchestrate(
         titles = getattr(request, "titles", None) or []
         authors = getattr(request, "authors", None) or []
         keywords = getattr(request, "keywords", None) or []
-        num_urls = len(urls)
-
-        if len(titles) < num_urls:
-            titles += ["Untitled"] * (num_urls - len(titles))
-        if len(authors) < num_urls:
-            authors += ["Unknown"] * (num_urls - len(authors))
-        if len(keywords) < num_urls:
-            keywords += ["no_keyword_set"] * (num_urls - len(keywords))
-
         custom_cookies_list = parse_cookies()
 
         results: list[dict[str, Any]] = []
         for i, url in enumerate(urls):
-            title_ = titles[i]
-            author_ = authors[i]
-            kw_ = keywords[i]
-
             try:
                 article_data = await scrape_article(
                     url,
@@ -518,9 +518,9 @@ async def ingest_web_content_orchestrate(
                 logging.warning(f"Failed to scrape: {url}")
                 continue
 
-            article_data["title"] = title_ or article_data.get("title")
-            article_data["author"] = author_ or article_data.get("author")
-            article_data["keywords"] = kw_
+            article_data["title"] = _article_metadata(titles, i, article_data.get("title"), "Untitled")
+            article_data["author"] = _article_metadata(authors, i, article_data.get("author"), "Unknown")
+            article_data["keywords"] = keywords[i] if i < len(keywords) else "no_keyword_set"
 
             article_data = await maybe_summarize_one(article_data)
             results.append(article_data)
@@ -535,7 +535,9 @@ async def ingest_web_content_orchestrate(
 
         sitemap_url = urls[0]
 
-        report = await _ingest_sitemap_report(sitemap_url, bool(request.perform_analysis))
+        report = await _ingest_sitemap_report(
+            sitemap_url, bool(request.perform_analysis), getattr(request, "max_pages", None)
+        )
         results = list(report.articles)
 
         if not results:

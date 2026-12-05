@@ -51,6 +51,9 @@ def resolve_crawl_plan(
     if profile == "enhanced_url_level":
         values.update(level=3, summarize=False, allow_llm_extraction=False)
     sources = dict.fromkeys(values, "default")
+    if profile == "legacy_sitemap" and request.max_pages is not None:
+        # Sitemap discovery caps selected entries before scheduling article work.
+        values["max_urls"], sources["max_urls"] = request.max_pages, "request"
     for name in ("max_pages", "max_depth"):
         value = getattr(request, name)
         if name in values and value is not None:
