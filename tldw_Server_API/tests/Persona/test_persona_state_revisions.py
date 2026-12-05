@@ -14,12 +14,15 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import character_memory, persona
+from tldw_Server_API.app.core import feature_flags
+from tldw_Server_API.app.core.AuthNZ import websocket_principal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware, chacha_operation
 from tldw_Server_API.app.core.DB_Management.chacha.persona_state_store import PersonaStateStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Persona import session_manager
 from tldw_Server_API.tests.Characters.test_character_functionality_db import sample_card_data
 from tldw_Server_API.tests.Persona.test_persona_ws import _recv_until, _stub_persona_conversation
@@ -38,11 +41,11 @@ def api(request, tmp_path, monkeypatch):
     backend = None
     if request.param == "postgres":
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-    path = tmp_path / "persona.db"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "per-user"))
+    path = DatabasePaths.get_chacha_db_path(21)
     db = CharactersRAGDB(path, client_id="21", backend=backend)
     observer = CharactersRAGDB(path, client_id="21", backend=backend)
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "per-user"))
-    monkeypatch.setattr(persona._feature_flags, "is_persona_enabled", lambda: True)
+    monkeypatch.setattr(feature_flags, "is_persona_enabled", lambda: True)
     app = FastAPI()
     app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(persona.router, prefix="/api/v1/persona")
@@ -165,12 +168,13 @@ def test_persistent_websocket_chat_receives_all_state_documents_after_unrelated_
     )
     manager = session_manager.SessionManager()
     monkeypatch.setattr(session_manager, "get_session_manager", lambda: manager)
-    monkeypatch.setattr(persona, "_open_persona_ws_db", lambda owner: api.db)
+    if api.pg:
+        monkeypatch.setattr(ChaChaNotes_DB, "get_content_backend", lambda parser=None: api.db.backend)
 
     async def authenticated(*args, **kwargs):
-        return "21", True, True
+        return SimpleNamespace(user_id=21, active_org_id=None, active_team_id=None, token_type="api_key")
 
-    monkeypatch.setattr(persona, "_resolve_authenticated_user_id", authenticated)
+    monkeypatch.setattr(websocket_principal, "resolve_ws_principal_or_deprecated_query", authenticated)
     calls = _stub_persona_conversation(monkeypatch)
     with api.client.websocket_connect("/api/v1/persona/stream") as ws:
         ws.receive_json()
@@ -382,11 +386,11 @@ def test_driver_open_transaction_can_roll_back_a_successful_revision(api, action
     try:
         conn.execute("UPDATE persona_profiles SET name = 'Before state' WHERE id = ?", (api.pid,))
         if action == "restore":
-            result = api.db.set_persona_state_revision_archived(
+            result = api.db.persona_state_store.set_persona_state_revision_archived(
                 persona_id=api.pid, user_id="21", entry_id="older", archived=False
             )
         else:
-            result = api.db.replace_persona_state_documents(
+            result = api.db.persona_state_store.replace_persona_state_documents(
                 persona_id=api.pid, user_id="21", updates={"soul_md": "new"}
             )
         assert result
@@ -406,7 +410,7 @@ def test_caller_can_commit_surrounding_work_after_late_revision_failure(api):
         try:
             conn.execute("UPDATE persona_profiles SET name = 'Before state' WHERE id = ?", (api.pid,))
             with pytest.raises(CharactersRAGDBError):
-                api.db.replace_persona_state_documents(
+                api.db.persona_state_store.replace_persona_state_documents(
                     persona_id=api.pid, user_id="21", updates={"soul_md": "first", "identity_md": "refused"}
                 )
             conn.execute("UPDATE persona_profiles SET system_prompt = 'After state' WHERE id = ?", (api.pid,))

@@ -2253,7 +2253,7 @@ async def _set_state_revision_archived(
     action = "archive" if archived else "restore"
     try:
         rows = await _run_persona_db_call(
-            db.set_persona_state_revision_archived,
+            db.persona_state_store.set_persona_state_revision_archived,
             persona_id=persona_id,
             user_id=user_id,
             entry_id=entry_id,
@@ -5534,7 +5534,10 @@ async def replace_persona_profile_state(
             )
     try:
         rows = await _run_persona_db_call(
-            db.replace_persona_state_documents, user_id=user_id, persona_id=persona_id, updates=updates
+            db.persona_state_store.replace_persona_state_documents,
+            user_id=user_id,
+            persona_id=persona_id,
+            updates=updates,
         )
         if rows is None:
             _increment_persona_state_metric(action="write", result="not_found")

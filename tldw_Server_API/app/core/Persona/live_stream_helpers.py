@@ -666,7 +666,7 @@ def _get_persona_state_rows(
     user_id: str,
     persona_id: str,
 ) -> list[dict[str, Any]]:
-    return db.get_current_persona_state_entries(user_id=user_id, persona_id=persona_id)
+    return db.persona_state_store.get_current_persona_state_entries(user_id=user_id, persona_id=persona_id)
 
 
 def _normalize_persona_state_hint_text(text: Any, *, max_chars: int) -> str:
