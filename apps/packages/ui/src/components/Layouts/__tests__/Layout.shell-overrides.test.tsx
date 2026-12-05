@@ -952,14 +952,17 @@ it.each([
 )
 
 
-it("shared shell demand-mounts its existing helper inside a cold real mobile Drawer", async () => {
+it.each([
+  { path: "/chat", rail: true },
+  { path: "/notes", rail: false }
+])("demand-mounts Quick Chat through the closed navigation drawer on $path", async ({ path, rail }) => {
   capabilityProbe.actualDrawer = true
-  sidebarState.enabled = true
+  sidebarState.enabled = rail
   sidebarState.mobile = true
   useQuickChatStore.getState().setIsOpen(false)
   try {
     render(
-      <MemoryRouter initialEntries={["/chat"]}>
+      <MemoryRouter initialEntries={[path]}>
         <OptionLayout>
           <textarea
             aria-label="Shared mobile draft"
@@ -983,6 +986,8 @@ it("shared shell demand-mounts its existing helper inside a cold real mobile Dra
     ).not.toBeInTheDocument()
   } finally {
     capabilityProbe.actualDrawer = false
+    sidebarState.enabled = false
+    sidebarState.mobile = false
     useQuickChatStore.getState().setIsOpen(false)
   }
 })
@@ -1011,6 +1016,41 @@ it.each([
   } finally {
     capabilityProbe.actualDrawer = false
     sidebarState.enabled = false
+    sidebarState.mobile = false
+  }
+})
+
+it.each([
+  { path: "/notes", mobile: false },
+  { path: "/notes/", mobile: true }
+])("uses the Notes menu with the Chat sidebar disabled on $path", async ({ path, mobile }) => {
+  capabilityProbe.actualDrawer = true
+  sidebarState.enabled = false
+  sidebarState.mobile = mobile
+  function NavigateToChat() {
+    const navigate = useNavigate()
+    return <button onClick={() => navigate("/chat")}>Go to Chat</button>
+  }
+
+  try {
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <OptionLayout>
+          <NavigateToChat />
+        </OptionLayout>
+      </MemoryRouter>
+    )
+    act(() => window.dispatchEvent(new Event("tldw:open-chat-sidebar")))
+    const menu = await screen.findByRole("dialog", { name: "Menu" })
+    expect(within(menu).getByTestId("chat-sidebar")).toBeInTheDocument()
+    expect(screen.queryByText("Legacy conversations")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Go to Chat" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    act(() => window.dispatchEvent(new Event("tldw:open-chat-sidebar")))
+    expect(await screen.findByText("Legacy conversations")).toBeVisible()
+  } finally {
+    capabilityProbe.actualDrawer = false
     sidebarState.mobile = false
   }
 })

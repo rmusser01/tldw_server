@@ -32,6 +32,7 @@ import { CurrentChatModelSettings } from '@/components/Common/Settings/CurrentCh
 import { Sidebar } from '@/components/Option/Sidebar';
 import { Header } from '@/components/Layouts/Header';
 import { isMainChatRoute } from '@/components/Layouts/header-action-policy';
+import { useSidebarDrawerKind } from '@/components/Layouts/useSidebarDrawerKind';
 import { QuickIngestModalHost } from '@/components/Layouts/QuickIngestButton';
 import { useMigration } from '@/hooks/useMigration';
 import { useStorageMigrations } from '@/hooks/useStorageMigrations';
@@ -145,7 +146,6 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const shellCommandsEnabled = location.pathname !== '/__debug__/sidepanel-chat';
   const historyId = useStoreMessageOption((state) => state.historyId);
   const serverChatId = useStoreMessageOption((state) => state.serverChatId);
-  const mobileSidebarPathRef = React.useRef(location.pathname);
   const sidebarRouteKey = JSON.stringify([
     location.key,
     location.pathname,
@@ -181,6 +181,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const [chatBackgroundImage] = useSetting(CHAT_BACKGROUND_IMAGE_SETTING);
   const [stickyChatInput] = useStorage('stickyChatInput', false);
   const isChatScreen = location.pathname === '/chat';
+  const drawerKind = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobileViewport, setSidebarOpen);
   const shouldRenderChatSidebar =
     showChatSidebar &&
     shellSidebarEnabled &&
@@ -358,17 +359,6 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
       setSidebarOpen(false);
     }
   }, [isMobileViewport, showChatSidebar, sidebarOpen]);
-
-  React.useEffect(() => {
-    if (!isMobileViewport || !showChatSidebar) {
-      mobileSidebarPathRef.current = location.pathname;
-      return;
-    }
-    if (location.pathname !== mobileSidebarPathRef.current && sidebarOpen) {
-      setSidebarOpen(false);
-    }
-    mobileSidebarPathRef.current = location.pathname;
-  }, [isMobileViewport, showChatSidebar, sidebarOpen, location.pathname]);
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -594,8 +584,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
               {shortcutLoading && renderShortcutOverlay()}
             </div>
           </div>
-          {/* Mobile Drawer for ChatSidebar when the persistent sidebar is enabled */}
-          {shellSidebarEnabled && showChatSidebar && isMobileViewport && (
+          {shellSidebarEnabled && drawerKind === 'navigation' && (
             <Drawer
               title={
                 // Named after what ChatSidebar shows on this route (XP-11).
@@ -619,8 +608,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
               />
             </Drawer>
           )}
-          {/* Legacy Drawer sidebar - only shown when new ChatSidebar feature is disabled */}
-          {shellSidebarEnabled && !showChatSidebar && (
+          {shellSidebarEnabled && drawerKind === 'legacy-chat' && (
             <Drawer
               title={
                 <div className="flex items-center justify-between">
@@ -712,7 +700,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
           )}
 
           {/* Quick Chat Helper floating button (legacy layout only) */}
-          {shellSidebarEnabled && !showChatSidebar && <QuickChatHelperButton />}
+          {shellSidebarEnabled && drawerKind === 'legacy-chat' && <QuickChatHelperButton />}
 
           {/* Timeline Modal - lazy-loaded */}
           {!hideHeader && (

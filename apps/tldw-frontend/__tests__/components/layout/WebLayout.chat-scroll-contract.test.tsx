@@ -637,6 +637,25 @@ describe('WebLayout /chat scroll contract', () => {
     expect(screen.queryByRole('dialog', { name: 'Chats' })).toBeNull();
   });
 
+  it.each([false, true])('uses the Notes menu with the persistent sidebar off at mobile=%s', async (mobile) => {
+    capabilityProbe.actualDrawer = true;
+    featureFlagState.showChatSidebar = false;
+    mediaQueryState.isMobile = mobile;
+    routerState.location.pathname = '/notes';
+    const content = () => <OptionLayout><div>Workspace content</div></OptionLayout>;
+    const { rerender } = render(content());
+    act(() => window.dispatchEvent(new CustomEvent('tldw:open-chat-sidebar')));
+    const dialog = await screen.findByRole('dialog', { name: 'Menu' });
+    expect(within(dialog).getByTestId('chat-sidebar')).toBeInTheDocument();
+
+    routerState.location.pathname = '/chat';
+    rerender(content());
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    act(() => window.dispatchEvent(new CustomEvent('tldw:open-chat-sidebar')));
+    const legacyHistory = await screen.findByRole('dialog');
+    expect(within(legacyHistory).queryByTestId('chat-sidebar')).not.toBeInTheDocument();
+  });
+
   it('demand-mounts the helper in a cold real mobile Drawer without opening the sidebar', async () => {
     capabilityProbe.actualDrawer = true;
     featureFlagState.showChatSidebar = true;
