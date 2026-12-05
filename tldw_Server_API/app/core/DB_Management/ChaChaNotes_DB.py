@@ -11197,8 +11197,10 @@ class CharactersRAGDB:
         self,
         character_id: int,
         limit: int = 50,
+        *,
+        versions: tuple[int, ...] | None = None,
     ) -> list[dict[str, Any]]:
-        """Return character sync snapshots ordered by newest-first change_id."""
+        """List up to limit changes newest first. A version filter keeps only its latest change per version."""
         if not isinstance(character_id, int) or character_id <= 0:
             raise InputError("character_id must be a positive integer.")  # noqa: TRY003
         if not isinstance(limit, int) or limit <= 0:
@@ -11215,15 +11217,27 @@ class CharactersRAGDB:
                 exc,
             )
 
+        entity_filter = f"entity = ? AND {entity_col} = ?"
+        params: list[Any] = ["character_cards", str(character_id)]
+        if versions is not None:
+            if not versions:
+                return []
+            if any(not isinstance(version, int) or version < 1 for version in versions):
+                raise InputError("versions must contain positive integers.")  # noqa: TRY003
+            placeholders = ", ".join("?" for _ in versions)
+            # The latest change wins when a retained version has several log rows.
+            entity_filter = (
+                f"change_id IN (SELECT MAX(change_id) FROM sync_log WHERE {entity_filter} "  # nosec B608
+                f"AND version IN ({placeholders}) GROUP BY version)"
+            )
+            params.extend(versions)
         query = (
-            f"SELECT change_id, operation, timestamp, client_id, version, payload "  # nosec B608
-            f"FROM sync_log "
-            f"WHERE entity = ? AND {entity_col} = ? "
-            f"ORDER BY change_id DESC LIMIT ?"
+            "SELECT change_id, operation, timestamp, client_id, version, payload "  # nosec B608
+            f"FROM sync_log WHERE {entity_filter} ORDER BY change_id DESC LIMIT ?"
         )
 
         try:
-            cursor = self.execute_query(query, ("character_cards", str(character_id), limit))
+            cursor = self.execute_query(query, (*params, limit))
             entries: list[dict[str, Any]] = []
             for row in cursor.fetchall():
                 entry = dict(row)
