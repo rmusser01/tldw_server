@@ -12,8 +12,8 @@ from tldw_Server_API.tests.RAG_NEW.integration.test_rag_agentic_api import (
 
 @pytest.fixture
 def mounted_agentic(client_with_agentic_overrides, monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import rag_unified
     from tldw_Server_API.app.core.RAG.rag_service import agentic_chunker
+    from tldw_Server_API.app.core.RAG.rag_service import generation as rag_generation
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     source_text = "a source statement. " * 1000
@@ -31,20 +31,14 @@ def mounted_agentic(client_with_agentic_overrides, monkeypatch):
 
     generation = []
 
-    async def stream(context, **kwargs):
-        generation.extend(d.content for d in context.documents)
-
-        async def tokens():
+    class Generator:
+        async def generate_stream(self, context, query, **kwargs):
+            generation.extend(d.content for d in context.documents)
             yield "answer"
-
-        context.stream_generator = tokens()
-        context.metadata = {}
-        return context
 
     agentic_chunker.clear_agentic_caches()
     monkeypatch.setattr(agentic_chunker, "MultiDatabaseRetriever", Retriever)
-    monkeypatch.setattr(rag_unified, "MultiDatabaseRetriever", Retriever)
-    monkeypatch.setattr(rag_unified, "generate_streaming_response", stream)
+    monkeypatch.setattr(rag_generation, "create_generator", lambda _cfg: Generator())
     return client_with_agentic_overrides, generation, source_text
 
 
