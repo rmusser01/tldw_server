@@ -12,14 +12,13 @@ import json
 import importlib.util
 import collections.abc
 import os
-import collections.abc
 import sqlite3
 import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timezone
-from typing import Any, Callable, Literal, NotRequired, Optional, TypedDict
+from typing import Any, Literal, NotRequired, Optional, TypedDict
 
 from loguru import logger
 
