@@ -925,7 +925,7 @@ async def cleanup_pack(
 @router.get(
     "/packs/{pack_id}/cleanup/history",
     response_model=VNAssetCleanupHistoryResponse,
-    dependencies=[Depends(rbac_rate_limit("vn_assets.cleanup_history", per_user=True))],
+    dependencies=[Depends(get_request_user), Depends(rbac_rate_limit("vn_assets.cleanup_history", per_user=True))],
 )
 def get_cleanup_history(
     pack_id: Annotated[int, PathParam(ge=1, le=2**63 - 1)],

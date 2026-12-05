@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
@@ -845,6 +845,54 @@ def test_cleanup_history_shows_claim_interrupted_before_first_checkpoint(
     replay = client.post(endpoint, json=request.model_dump(mode="json"))
     assert replay.status_code == 409
     assert replay.json()["detail"]["code"] == "idempotency_key_in_progress"
+
+
+@pytest.mark.parametrize("auth_kind", ["user", "api_key"])
+def test_cleanup_history_enforces_per_user_rate_limit(
+    client: TestClient,
+    asset_with_generated_file: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_kind: str,
+) -> None:
+    """Cleanup history populates request auth before applying its per-user catalog rate limit."""
+    from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+
+    async def authenticated_user(request: Request) -> User:
+        request.state.user_id = USER_ID
+        request.state.auth = AuthContext(principal=AuthPrincipal(kind=auth_kind, user_id=USER_ID))
+        return User(id=USER_ID, username="vn-storage-user")
+
+    async def _fetchone(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def _fetchall(*_args: Any, **_kwargs: Any) -> list[Any]:
+        return []
+
+    async def no_custom_limits() -> SimpleNamespace:
+        return SimpleNamespace(pool=True, fetchone=_fetchone, fetchall=_fetchall)
+
+    calls: list[dict[str, Any]] = []
+
+    def deny_token(**kwargs: Any) -> tuple[bool, int]:
+        calls.append(kwargs)
+        return False, 30
+
+    monkeypatch.setattr(auth_deps, "_consume_auth_deps_fallback_rate_token", deny_token)
+    client.app.dependency_overrides[get_request_user] = authenticated_user
+    client.app.dependency_overrides[auth_deps.get_db_pool] = no_custom_limits
+
+    response = client.get(
+        f"/api/v1/vn/vn-assets/packs/{asset_with_generated_file.pack_id}/cleanup/history"
+    )
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "30"
+    assert len(calls) == 1
+    assert calls[0]["dependency"] == "rbac_rate_limit:vn_assets.cleanup_history"
+    assert calls[0]["identifier"] == f"user:{USER_ID}:vn_assets.cleanup_history"
+    assert calls[0]["limit"] > 0
+    assert calls[0]["burst"] > 0
 
 
 def test_cleanup_rejected_confirmation_leaves_no_history_entry(
