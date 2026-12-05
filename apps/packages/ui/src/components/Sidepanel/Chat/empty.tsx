@@ -371,7 +371,7 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
             <Sparkles className="size-3.5" />
             {t("sidepanel:emptyChat.demoIndicator", "Running in demo mode")}
           </div>
-          <p className="mt-1 text-[10px] text-purple-600 dark:text-purple-400">
+          <p className="mt-1 text-caption text-purple-600 dark:text-purple-400">
             {t(
               "sidepanel:emptyChat.demoLimitations",
               "Some features are limited. Connect to tldw_server for full functionality.",

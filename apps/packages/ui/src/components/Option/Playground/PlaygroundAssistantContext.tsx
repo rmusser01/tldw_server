@@ -94,7 +94,7 @@ export const PlaygroundAssistantContext = ({
           )}
         </div>
         {effectiveAssistantSummary.mode !== "none" && (
-          <span className="shrink-0 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-semibold text-text-muted">
+          <span className="shrink-0 rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption font-semibold text-text-muted">
             {assistantModeLabel}
           </span>
         )}
