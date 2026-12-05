@@ -12,12 +12,14 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.Evaluations.recipes.embeddings_retrieval import (
+    build_embedding_recipe_arms,
+    build_embedding_recipe_retrieval,
+)
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
-    ABTestArm,
     ABTestChunking,
     ABTestQuery,
-    ABTestRetrieval,
     EmbeddingsABTestConfig,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
@@ -171,17 +173,6 @@ def _resolve_inline_or_persisted_dataset(
         raise ValueError(f"Dataset '{dataset_id}' was not found for recipe execution.")
     samples = dataset_row.get("samples") or []
     return [dict(sample) for sample in samples]
-
-
-def _resolve_candidate_provider_model(candidate: dict[str, Any]) -> tuple[str, str]:
-    provider = str(candidate.get("provider") or "").strip()
-    model = str(candidate.get("model") or "").strip()
-    if provider and model:
-        return provider, model
-    if ":" in model:
-        inferred_provider, inferred_model = model.split(":", 1)
-        return inferred_provider.strip(), inferred_model.strip()
-    raise ValueError("Embeddings recipe candidates must include provider and model.")
 
 
 def _split_candidate_model_id(candidate_model_id: str) -> tuple[str, str]:
@@ -589,26 +580,9 @@ def _score_summary_with_geval(
 
 def _build_embeddings_abtest_config(record: Any, dataset: list[dict[str, Any]]) -> EmbeddingsABTestConfig:
     run_config = _run_config_for_execution(record)
-    candidates = run_config.get("candidates") or []
-    if not isinstance(candidates, list) or not candidates:
-        raise ValueError("Embeddings recipe run_config.candidates must be populated before execution.")
-
-    comparison_mode = str(run_config.get("comparison_mode") or "embedding_only").strip()
-    search_mode = "hybrid" if comparison_mode == "retrieval_stack" else "vector"
-    top_k = int(run_config.get("top_k") or 10)
-    hybrid_alpha = run_config.get("hybrid_alpha")
+    retrieval = build_embedding_recipe_retrieval(run_config)
+    arms = build_embedding_recipe_arms(run_config.get("candidates"))
     media_ids = _coerce_media_ids(run_config, dataset)
-
-    arms = []
-    for candidate in candidates:
-        provider, model = _resolve_candidate_provider_model(dict(candidate))
-        arms.append(
-            ABTestArm(
-                provider=provider,
-                model=model,
-                dimensions=candidate.get("dimensions"),
-            )
-        )
 
     queries = []
     for sample in dataset:
@@ -629,11 +603,7 @@ def _build_embeddings_abtest_config(record: Any, dataset: list[dict[str, Any]]) 
         arms=arms,
         media_ids=media_ids,
         chunking=ABTestChunking(method="sentences", size=200, overlap=20, language=None),
-        retrieval=ABTestRetrieval(
-            k=top_k,
-            search_mode=search_mode,
-            hybrid_alpha=float(hybrid_alpha) if hybrid_alpha is not None else None,
-        ),
+        retrieval=retrieval,
         queries=queries,
         metric_level="media",
         reuse_existing=True,
