@@ -32,6 +32,10 @@ export type PlaygroundCockpitShellProps = {
   rightRail: React.ReactNode;
   /** The composer dock's height: an overlay rail stops above it. */
   overlayBottomInset?: number;
+  /** Hide legacy floating side-edge Context/Runtime restore tabs when Zone 4 Workbench dock is active (ADR-097). */
+  hideEdgeRestoreTabs?: boolean;
+  /** Hide legacy stacked mobile Context/Runtime bar when Zone 4 Workbench dock is active (ADR-097). */
+  hideMobileRailBar?: boolean;
   children: React.ReactNode;
 };
 
@@ -137,6 +141,8 @@ export const PlaygroundCockpitShell = ({
   leftRail,
   rightRail,
   overlayBottomInset,
+  hideEdgeRestoreTabs = false,
+  hideMobileRailBar = false,
   children,
 }: PlaygroundCockpitShellProps) => {
   const { t } = useTranslation("playground");
@@ -319,8 +325,8 @@ export const PlaygroundCockpitShell = ({
     : ({
         "--cockpit-grid-columns": cockpitGridColumns,
       } as React.CSSProperties);
-  const showLeftRestore = !focusMode && !showLeftRail;
-  const showRightRestore = !focusMode && !showRightRail;
+  const showLeftRestore = !focusMode && !showLeftRail && !hideEdgeRestoreTabs;
+  const showRightRestore = !focusMode && !showRightRail && !hideEdgeRestoreTabs;
   const leftRestoreWrapperClassName = showLeftRestore
     ? COCKPIT_LEFT_RESTORE_WRAPPER_CLASS
     : "absolute left-0 top-[clamp(18rem,36vh,24rem)] z-50 hidden";
@@ -342,7 +348,7 @@ export const PlaygroundCockpitShell = ({
         {modeSummary}
       </p>
 
-      {!focusMode && renderMobileSurface && (
+      {!focusMode && renderMobileSurface && !hideMobileRailBar && (
         <div
           key="mobile-rails"
           data-testid="playground-cockpit-mobile-rails"
@@ -587,7 +593,7 @@ export const PlaygroundCockpitShell = ({
           </aside>
         )}
 
-        {renderDesktopSurface && (
+        {renderDesktopSurface && !hideEdgeRestoreTabs && (
           <>
             <CockpitTooltipButton
               key="left-restore"

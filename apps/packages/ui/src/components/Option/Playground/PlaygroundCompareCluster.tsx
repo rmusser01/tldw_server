@@ -84,6 +84,7 @@ type PlaygroundCompareClusterProps = {
   deleteMessage: (index: number) => void | boolean | Promise<void | boolean>
   toggleMessagePinned: (index: number) => Promise<void> | void
   createChatBranch: (messageId: string, comparison?: {model_id: string; cluster_id: string | null}, onOpened?: (childId: string) => void) => Promise<ForkResultV1>
+  canNativeServerFork?: boolean
   stopStreamingRequest: (...args: any[]) => void
   runContinue?: () => void
   runSteeredContinue: (mode: "continue_as_user" | "impersonate_user") => void
@@ -221,6 +222,7 @@ export const PlaygroundCompareCluster = ({
   deleteMessage,
   toggleMessagePinned,
   createChatBranch,
+  canNativeServerFork = true,
   stopStreamingRequest,
   runContinue,
   runSteeredContinue,
@@ -460,9 +462,13 @@ export const PlaygroundCompareCluster = ({
         onTogglePinned={() => {
           void toggleMessagePinned(block.userIndex)
         }}
-        onNewBranch={() => {
-          void createChatBranch(userMessage.id ?? "")
-        }}
+        onNewBranch={
+          canNativeServerFork
+            ? () => {
+                void createChatBranch(userMessage.id ?? "")
+              }
+            : undefined
+        }
         isTTSEnabled={ttsEnabled}
         generationInfo={userMessage?.generationInfo}
         toolCalls={userMessage?.toolCalls}
@@ -1011,17 +1017,21 @@ export const PlaygroundCompareCluster = ({
                 onTogglePinned={() => {
                   void toggleMessagePinned(index)
                 }}
-                onNewBranch={() => {
-                  void createChatBranch(
-                    message.id ?? "",
-                    { model_id: modelKey, cluster_id: block.clusterId },
-                    () => {
-                      setCompareMode(false)
-                      setSelectedModel(modelKey)
-                      setCompareSelectedModels([modelKey])
-                    }
-                  )
-                }}
+                onNewBranch={
+                  canNativeServerFork
+                    ? () => {
+                        void createChatBranch(
+                          message.id ?? "",
+                          { model_id: modelKey, cluster_id: block.clusterId },
+                          () => {
+                            setCompareMode(false)
+                            setSelectedModel(modelKey)
+                            setCompareSelectedModels([modelKey])
+                          }
+                        )
+                      }
+                    : undefined
+                }
                 isTTSEnabled={ttsEnabled}
                 generationInfo={message?.generationInfo}
                 toolCalls={message?.toolCalls}

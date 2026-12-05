@@ -245,6 +245,7 @@ import { ChatModelSelectorDropdown } from "./ChatModelSelectorDropdown";
 // ContextFootprintPanel moved to PlaygroundContextWindowModal
 import { CompareToggle } from "./CompareToggle";
 import { ComposerTextarea } from "./ComposerTextarea";
+import { applySetComposerMessageEvent, type SetComposerMessageEventDetail } from "./composer-draft-events";
 import { ComposerToolbar } from "./ComposerToolbar";
 import { DocumentProcessingChoices } from "./DocumentProcessingChoices";
 import { MentionsDropdown } from "./MentionsDropdown";
@@ -3559,23 +3560,18 @@ export const PlaygroundForm = ({
     return () => window.removeEventListener("tldw:focus-composer", handler);
   }, [textAreaFocus]);
 
-  // Allow other components (e.g., empty state) to set the composer message
+  // Allow other components (e.g., empty state, Rewind, Quote) to populate the composer
   React.useEffect(() => {
-    const handler = (event: CustomEvent<{ message: string }>) => {
-      if (event.detail?.message) {
-        form.setFieldValue("message", event.detail.message);
-      }
-    };
-    window.addEventListener(
-      "tldw:set-composer-message",
-      handler as EventListener,
-    );
-    return () =>
-      window.removeEventListener(
-        "tldw:set-composer-message",
-        handler as EventListener,
-      );
-  }, [form]);
+    const handler = (event: CustomEvent<SetComposerMessageEventDetail>) =>
+      applySetComposerMessageEvent(event.detail, {
+        getCurrentMessage: () => String(form.values.message || ""),
+        setMessage: (v) => form.setFieldValue("message", v),
+        setImage: (v) => form.setFieldValue("image", v),
+        clearSelectedDocuments, addDocument, focusComposer: textAreaFocus,
+      });
+    window.addEventListener("tldw:set-composer-message", handler as EventListener);
+    return () => window.removeEventListener("tldw:set-composer-message", handler as EventListener);
+  }, [addDocument, clearSelectedDocuments, form, textAreaFocus]);
 
   React.useEffect(() => {
     const handleToggleCompareMode = () => {

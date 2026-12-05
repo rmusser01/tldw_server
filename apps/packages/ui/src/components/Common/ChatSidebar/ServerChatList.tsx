@@ -52,6 +52,7 @@ import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { CHAT_RECENCY_GROUP_LABELS, groupChatsByRecency } from "./chat-history-groups"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
 import { removeLocalCopyOfServerChat } from "@/components/Sidepanel/Chat/tab-conversation-actions"
+import { useChatAttentionStore } from "@/store/chat-attention"
 
 const FolderPickerModal = React.lazy(
   () => import("@/components/Sidepanel/Chat/FolderPickerModal")
@@ -77,6 +78,10 @@ type TrashUndoTarget = {
   /** Set when an earlier Undo restored only part of the offer. */
   partial?: { restored: number; total: number }
 }
+
+const EMPTY_STRING_ARRAY: string[] = []
+const EMPTY_UNREAD_MAP: Record<string, unknown> = {}
+type BulkConfirmAction = "trash" | "hard_delete"
 
 interface ServerChatListProps {
   searchQuery: string
@@ -136,6 +141,7 @@ export function ServerChatList({
     SIDEBAR_SERVER_CHAT_FILTER_SETTING
   )
   const isTrashView = chatTypeFilter === "trash"
+  const isArchivedView = chatTypeFilter === "archived"
 
   const {
     serverChatId,
@@ -225,6 +231,30 @@ export function ServerChatList({
     !!historyOwnerKey &&
     !!historyRequestScope &&
     historyOwnerCurrent()
+  const attentionOwnerKey = historyOwnerKey || "default"
+  const archivedChatIds = useChatAttentionStore(
+    (state) => state.archivedByOwner[attentionOwnerKey] || EMPTY_STRING_ARRAY
+  )
+  const manualUnreadMap = useChatAttentionStore(
+    (state) => state.manualUnreadByOwner[attentionOwnerKey] || EMPTY_UNREAD_MAP
+  )
+  const archiveChatAction = useChatAttentionStore((state) => state.archiveChat)
+  const unarchiveChatAction = useChatAttentionStore(
+    (state) => state.unarchiveChat
+  )
+  const toggleManualUnreadAction = useChatAttentionStore(
+    (state) => state.toggleManualUnread
+  )
+  const clearManualUnreadOnDeliberateVisit = useChatAttentionStore(
+    (state) => state.clearManualUnreadOnDeliberateVisit
+  )
+  const clearUnseenResult = useChatAttentionStore(
+    (state) => state.clearUnseenResult
+  )
+  const archivedChatSet = React.useMemo(
+    () => new Set(archivedChatIds),
+    [archivedChatIds]
+  )
   const historyOwner = React.useMemo(
     () =>
       ownerReady
@@ -419,7 +449,14 @@ export function ServerChatList({
   )
   const filteredChatsByType = React.useMemo(() => {
     if (chatTypeFilter === "trash") return serverChats
-    if (chatTypeFilter === "all") return serverChats
+    const isArchivedChat = (chat: ServerChatHistoryItem) =>
+      archivedChatSet.has(chat.id) ||
+      String(chat.state || "").toLowerCase() === "archived"
+    if (chatTypeFilter === "archived") {
+      return serverChats.filter((chat) => isArchivedChat(chat))
+    }
+    const activeChats = serverChats.filter((chat) => !isArchivedChat(chat))
+    if (chatTypeFilter === "all") return activeChats
     const isCharacterChat = (chat: ServerChatHistoryItem) => {
       const characterId = chat.character_id
       if (characterId == null) return false
@@ -427,10 +464,10 @@ export function ServerChatList({
       return true
     }
     if (chatTypeFilter === "character") {
-      return serverChats.filter((chat) => isCharacterChat(chat))
+      return activeChats.filter((chat) => isCharacterChat(chat))
     }
-    return serverChats.filter((chat) => !isCharacterChat(chat))
-  }, [chatTypeFilter, serverChats])
+    return activeChats.filter((chat) => !isCharacterChat(chat))
+  }, [archivedChatSet, chatTypeFilter, serverChats])
   const pinnedChatSet = React.useMemo(
     () => (isTrashView ? new Set<string>() : new Set(pinnedChatIds || [])),
     [isTrashView, pinnedChatIds]
@@ -1264,6 +1301,72 @@ export function ServerChatList({
     [captureAction]
   )
 
+  const handleToggleManualUnread = React.useCallback(
+    (chat: ServerChatHistoryItem) => {
+      if (!captureAction([chat.id])) return
+      toggleManualUnreadAction(attentionOwnerKey, {
+        chatId: chat.id,
+        source: "server",
+        title:
+          String(chat.title || "").trim() ||
+          t("option:header.untitledChat", "Untitled"),
+        capturedRevision:
+          typeof chat.version === "number" && Number.isFinite(chat.version)
+            ? chat.version
+            : 1
+      })
+    },
+    [attentionOwnerKey, captureAction, t, toggleManualUnreadAction]
+  )
+
+  const handleArchiveChat = React.useCallback(
+    (chat: ServerChatHistoryItem) => {
+      if (!captureAction([chat.id])) return
+      archiveChatAction(attentionOwnerKey, chat.id)
+      setOpenMenuFor(null)
+      const noticeKey = `chat-archive-${chat.id}`
+      message.open({
+        key: noticeKey,
+        type: "info",
+        duration: 6,
+        content: (
+          <span className="inline-flex items-center gap-2">
+            <span>
+              {t("common:chatSidebar.archivedNotice", {
+                defaultValue: "Chat archived."
+              })}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                unarchiveChatAction(attentionOwnerKey, chat.id)
+                message.destroy(noticeKey)
+              }}
+              className="rounded px-1.5 py-0.5 text-xs font-semibold text-primaryStrong underline hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              {t("common:undo", { defaultValue: "Undo" })}
+            </button>
+          </span>
+        )
+      })
+    },
+    [archiveChatAction, attentionOwnerKey, captureAction, t, unarchiveChatAction]
+  )
+
+  const handleUnarchiveChat = React.useCallback(
+    (chat: ServerChatHistoryItem) => {
+      if (!captureAction([chat.id])) return
+      unarchiveChatAction(attentionOwnerKey, chat.id)
+      setOpenMenuFor(null)
+      message.success(
+        t("common:chatSidebar.unarchivedNotice", {
+          defaultValue: "Chat restored from archive."
+        })
+      )
+    },
+    [attentionOwnerKey, captureAction, t, unarchiveChatAction]
+  )
+
   const handleRowClick = React.useCallback(
     (chat: ServerChatHistoryItem) => {
       if (
@@ -1279,9 +1382,20 @@ export function ServerChatList({
       }
       if (isTrashView) return
       if (selectServerChat(chat) === false) return
+      clearManualUnreadOnDeliberateVisit(
+        attentionOwnerKey,
+        chat.id,
+        typeof chat.version === "number" && Number.isFinite(chat.version)
+          ? chat.version
+          : undefined
+      )
+      clearUnseenResult(attentionOwnerKey, chat.id)
       onConversationSelected?.()
     },
     [
+      attentionOwnerKey,
+      clearManualUnreadOnDeliberateVisit,
+      clearUnseenResult,
       freshResults,
       historyOwnerCurrent,
       visibleChatIdSet,
@@ -1602,6 +1716,12 @@ export function ServerChatList({
             })
           },
           {
+            value: "archived",
+            label: t("common:chatSidebar.filter.archived", {
+              defaultValue: "Archived"
+            })
+          },
+          {
             value: "trash",
             label: t("common:chatSidebar.filter.trash", {
               defaultValue: "Trash"
@@ -1651,7 +1771,9 @@ export function ServerChatList({
         (other) => other.id !== chat.id && other.title === chat.title
       )}
       isTrashView={isTrashView}
+      isArchivedView={isArchivedView}
       isPinned={pinnedChatSet.has(chat.id)}
+      isManualUnread={Boolean(manualUnreadMap[chat.id])}
       isActive={serverChatId === chat.id}
       readOnly={readOnly || !freshResults}
       disabled={!freshResults}
@@ -1659,6 +1781,9 @@ export function ServerChatList({
       setOpenMenuFor={setOpenMenuFor}
       onSelectChat={handleRowClick}
       onTogglePinned={togglePinned}
+      onToggleManualUnread={handleToggleManualUnread}
+      onArchiveChat={handleArchiveChat}
+      onUnarchiveChat={handleUnarchiveChat}
       onOpenSettings={handleOpenSettings}
       onRenameChat={handleRenameChat}
       onCreateTable={handleCreateTable}
@@ -1760,9 +1885,13 @@ export function ServerChatList({
               ? t("common:chatSidebar.trashEmpty", {
                   defaultValue: "Trash is empty."
                 })
-              : t("common:chatSidebar.noServerChats", {
-                  defaultValue: "No server chats yet"
-                })}
+              : isArchivedView
+                ? t("common:chatSidebar.archiveEmpty", {
+                    defaultValue: "No archived chats."
+                  })
+                : t("common:chatSidebar.noServerChats", {
+                    defaultValue: "No server chats yet"
+                  })}
         </p>
         {hasForeignScope && (
           <p role="alert">

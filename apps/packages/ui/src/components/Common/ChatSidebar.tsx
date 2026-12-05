@@ -42,6 +42,17 @@ import { requestQuickIngestOpen } from "@/utils/quick-ingest-open"
 import { ServerChatList } from "./ChatSidebar/ServerChatList"
 import { LocalChatList } from "./ChatSidebar/LocalChatList"
 import { FolderChatList } from "./ChatSidebar/FolderChatList"
+import { NeedsAttentionSection } from "./ChatSidebar/NeedsAttentionSection"
+import {
+  projectAttentionQueue,
+  useChatAttentionStore,
+  type ChatAttentionItem
+} from "@/store/chat-attention"
+import { useACPSessionsStore } from "@/store/acp-sessions"
+import {
+  serverChatSaveStatusStore,
+  toServerChatSaveStatus
+} from "@/store/server-chat-save-status"
 import {
   normalizeSidebarShortcutSelection,
   type SidebarShortcutAction
@@ -155,7 +166,146 @@ export function ChatSidebar({
 
   const clearChat = useClearChat()
   const temporaryChat = useStoreMessageOption((state) => state.temporaryChat)
+  const activeStreaming = useStoreMessageOption((state) => state.streaming)
+  const activeServerChatId = useStoreMessageOption((state) => state.serverChatId)
+  const activeHistoryId = useStoreMessageOption((state) => state.historyId)
+  const activeServerChatTitle = useStoreMessageOption(
+    (state) => state.serverChatTitle
+  )
   const startRouteTransition = useRouteTransitionStore((state) => state.start)
+
+  const attentionOwnerKey = readOwner.ownerKey || "default"
+  const manualUnreadById = useChatAttentionStore(
+    (state) => state.manualUnreadByOwner[attentionOwnerKey]
+  )
+  const unseenResultById = useChatAttentionStore(
+    (state) => state.unseenResultByOwner[attentionOwnerKey]
+  )
+  const clearManualUnreadOnDeliberateVisit = useChatAttentionStore(
+    (state) => state.clearManualUnreadOnDeliberateVisit
+  )
+  const clearUnseenResult = useChatAttentionStore(
+    (state) => state.clearUnseenResult
+  )
+  const acpSessionsMap = useACPSessionsStore((state) => state.sessions)
+  const [saveStatusEntries, setSaveStatusEntries] = React.useState(
+    () => serverChatSaveStatusStore.getState().entries
+  )
+  React.useEffect(() => {
+    return serverChatSaveStatusStore.subscribe((state) => {
+      setSaveStatusEntries(state.entries)
+    })
+  }, [])
+
+  const attentionItems = useMemo(() => {
+    const failedServerChatIds = Object.entries(saveStatusEntries)
+      .filter(([, entry]) => toServerChatSaveStatus(entry) === "failed")
+      .map(([chatId]) => ({
+        chatId,
+        title:
+          chatId === activeServerChatId && activeServerChatTitle
+            ? activeServerChatTitle
+            : undefined
+      }))
+
+    const acpSessions = Object.values(acpSessionsMap || {}).map((session) => ({
+      sessionId: session.id,
+      title: session.name || session.agentType || undefined,
+      state: session.state,
+      updatedAt: session.updatedAt
+    }))
+
+    const runningChats =
+      activeStreaming && !location.pathname.startsWith("/chat")
+        ? [
+            {
+              chatId: activeServerChatId || activeHistoryId || "active-chat",
+              source: (activeServerChatId ? "server" : "local") as
+                | "server"
+                | "local",
+              title: activeServerChatTitle || undefined,
+              updatedAt: Date.now()
+            }
+          ]
+        : []
+
+    return projectAttentionQueue({
+      ownerKey: attentionOwnerKey,
+      acpSessions,
+      failedServerChatIds,
+      runningChats,
+      unseenResults: Object.values(unseenResultById || {}),
+      manualUnread: Object.values(manualUnreadById || {})
+    })
+  }, [
+    acpSessionsMap,
+    activeHistoryId,
+    activeServerChatId,
+    activeServerChatTitle,
+    activeStreaming,
+    attentionOwnerKey,
+    location.pathname,
+    manualUnreadById,
+    saveStatusEntries,
+    unseenResultById
+  ])
+
+  const handleSelectAttentionItem = React.useCallback(
+    (item: ChatAttentionItem) => {
+      if (item.targetKind === "acp") {
+        navigate(`/acp-playground?session=${encodeURIComponent(item.id)}`)
+        onConversationSelected?.()
+        return
+      }
+      if (item.targetKind === "server") {
+        if (!location.pathname.startsWith("/chat")) {
+          navigate(`/chat?chat=${encodeURIComponent(item.id)}`)
+        } else if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("tldw:open-server-chat", {
+              detail: { chatId: item.id }
+            })
+          )
+        }
+      } else if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("tldw:open-history", {
+            detail: { historyId: item.id }
+          })
+        )
+      }
+      clearManualUnreadOnDeliberateVisit(
+        attentionOwnerKey,
+        item.id,
+        item.capturedRevision
+      )
+      clearUnseenResult(attentionOwnerKey, item.id)
+      onConversationSelected?.()
+    },
+    [
+      attentionOwnerKey,
+      clearManualUnreadOnDeliberateVisit,
+      clearUnseenResult,
+      location.pathname,
+      navigate,
+      onConversationSelected
+    ]
+  )
+
+  const handleDismissAttentionItem = React.useCallback(
+    (item: ChatAttentionItem) => {
+      if (item.kind === "manual_unread") {
+        clearManualUnreadOnDeliberateVisit(
+          attentionOwnerKey,
+          item.id,
+          item.capturedRevision
+        )
+      } else if (item.kind === "unseen_result") {
+        clearUnseenResult(attentionOwnerKey, item.id)
+      }
+    },
+    [attentionOwnerKey, clearManualUnreadOnDeliberateVisit, clearUnseenResult]
+  )
 
   // Count only the verified view's successful server folder snapshot.
   const folderData = useFolderStore(useShallow(state => ({
@@ -649,6 +799,11 @@ export function ChatSidebar({
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto" data-chat-sidebar-scroll>
+        <NeedsAttentionSection
+          items={attentionItems}
+          onSelectItem={handleSelectAttentionItem}
+          onDismissItem={handleDismissAttentionItem}
+        />
         {showChatList && (
           <>
             {/* Recent Conversations */}
