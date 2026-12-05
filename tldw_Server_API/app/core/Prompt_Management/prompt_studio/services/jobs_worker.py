@@ -1442,6 +1442,17 @@ async def _cancelled_job_reconciliation_loop(
             await asyncio.sleep(interval_seconds)
 
 
+def _strip_internal_provider_result_keys(result: dict[str, Any]) -> None:
+    """Remove worker-internal provider dispatch markers before returning a job result."""
+    for key in (
+        "_provider_dispatches",
+        "provider_dispatches",
+        "_scorer_provider_dispatched",
+        "scorer_provider_dispatched",
+    ):
+        result.pop(key, None)
+
+
 async def _handle_job(
     job: dict[str, Any],
     *,
@@ -1788,13 +1799,7 @@ async def _handle_job(
                         raise _cancelled_job_error()
                     cancelled_result = dict(result)
                     cancelled_result["status"] = "cancelled"
-                    for key in (
-                        "_provider_dispatches",
-                        "provider_dispatches",
-                        "_scorer_provider_dispatched",
-                        "scorer_provider_dispatched",
-                    ):
-                        cancelled_result.pop(key, None)
+                    _strip_internal_provider_result_keys(cancelled_result)
                     return cancelled_result
                 if job_manager is not None and _sync_live_job_cancellation(
                     processor=processor,
@@ -1821,13 +1826,7 @@ async def _handle_job(
                 ).strip().lower()
                 if result_status == "completed":
                     _require_provider_success(result)
-                for key in (
-                    "_provider_dispatches",
-                    "provider_dispatches",
-                    "_scorer_provider_dispatched",
-                    "scorer_provider_dispatched",
-                ):
-                    result.pop(key, None)
+                _strip_internal_provider_result_keys(result)
                 return result
             except asyncio.CancelledError:
                 raise
