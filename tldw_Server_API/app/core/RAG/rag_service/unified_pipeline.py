@@ -2532,12 +2532,34 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
 
             await _generation.run_generation(rcfg, state)
 
-            await _verification.check_citations_and_groundedness(rcfg, state)
+            # Publish initial citation reports in stage order. Let claims and repairs finish
+            # before a strict gate can replace the answer they are meant to evaluate.
+            defer_gate = state.require_hard_citations and (
+                rcfg.verification.enable_claims
+                or rcfg.verification.enable_post_verification
+                or (state.enable_numeric_fidelity and state.numeric_fidelity_behavior != "continue")
+            )
+            state.citation_candidate_answer = state.result.generated_answer
+            state.answer_declined = False
+            initial_candidate = state.citation_candidate_answer
+            _verification.check_answer_citations(state, enforce=not defer_gate)
+            initial_documents = state.result.documents
+            await _verification.run_fast_groundedness(rcfg, state)
             await _claims.run_claims(rcfg, state)
-
             await _verification.run_numeric_fidelity(rcfg, state)
-
             await _verification.run_post_verification(rcfg, state)
+            adopted_rerun = bool((state.result.metadata.get("adaptive_rerun") or {}).get("adopted"))
+            if not adopted_rerun and (
+                defer_gate
+                or state.claims_payload is not None
+                or state.citation_candidate_answer != initial_candidate
+                or state.result.documents is not initial_documents
+            ):
+                _verification.check_answer_citations(
+                    state,
+                    enforce=not state.answer_declined,
+                    candidate_answer=state.citation_candidate_answer,
+                )
 
             await _post_processing.finish_answer(rcfg, state)
 

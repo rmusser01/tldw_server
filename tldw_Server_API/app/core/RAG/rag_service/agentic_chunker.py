@@ -220,6 +220,39 @@ def _normalize_fts_level(level: str | None) -> Literal["media", "chunk"]:
     return "chunk" if str(level).lower() == "chunk" else "media"
 
 
+def _apply_agentic_citation_gate(
+    result: UnifiedPipelineResult,
+    synthetic: Document,
+    candidate_answer: str,
+    claims_payload: Any,
+    require_hard_citations: bool,
+    low_confidence_behavior: str,
+    answer_declined: bool,
+) -> None:
+    """Map quote/hard citations on the pre-disclaimer candidate and enforce strict gating."""
+    try:
+        from .guardrails import build_hard_citations, build_quote_citations
+
+        result.metadata["quote_citations"] = build_quote_citations(candidate_answer, [synthetic])
+        hc = build_hard_citations(candidate_answer, [synthetic], claims_payload=claims_payload)
+        if isinstance(hc, dict):
+            result.metadata["hard_citations"] = hc
+            cov = float(hc.get("coverage") or 0.0)
+            if require_hard_citations and not answer_declined and (cov < 1.0 or hc.get("truncated")):
+                result.metadata.setdefault("generation_gate", {})
+                result.metadata["generation_gate"].update({
+                    "reason": "missing_hard_citations",
+                    "coverage": cov,
+                    "at": time.time(),
+                })
+                if low_confidence_behavior == "ask":
+                    result.generated_answer += "\n\n[Note] Some statements lack supporting citations. Please clarify or provide sources."
+                elif low_confidence_behavior == "decline":
+                    result.generated_answer = "Insufficient evidence: missing citations for some statements."
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as _ec:
+        result.errors.append(f"Hard citations failed: {str(_ec)}")
+
+
 # Compatibility re-exports for callers and tests that still import the old names
 # from agentic_chunker.py while execution now lives in agentic_execution.py.
 
@@ -363,7 +396,8 @@ async def agentic_rag_pipeline(
     # ensures quality-gate tests have at least one document when media exists.
     if (not docs) and media_db_path and effective_search_mode in ("fts", "hybrid"):
         try:
-            from .database_retrievers import MediaDBRetriever as _MDBR, RetrievalConfig as _RCfg
+            from .database_retrievers import MediaDBRetriever as _MDBR
+            from .database_retrievers import RetrievalConfig as _RCfg
             fb_cfg = _RCfg(
                 max_results=effective_top_k,
                 min_score=effective_min_score,
@@ -709,7 +743,7 @@ async def agentic_rag_pipeline(
 
     # Guardrails and verification: hard citations + numeric fidelity + optional claims/NLI
     if result.generated_answer:
-        claims_payload = None
+        candidate_answer, answer_declined, claims_payload = result.generated_answer, False, None
         # Optional claims verification (NLI/LLM) constrained to assembled spans
         if enable_claims:
             try:
@@ -845,25 +879,6 @@ async def agentic_rag_pipeline(
                 else:
                     logger.debug("Agentic claims verification skipped")
 
-        # Hard citations using assembled spans
-        try:
-            from .guardrails import build_hard_citations
-            hc = build_hard_citations(result.generated_answer, [synthetic], claims_payload=claims_payload)
-            if isinstance(hc, dict):
-                result.metadata["hard_citations"] = hc
-                cov = float(hc.get("coverage") or 0.0)
-                if require_hard_citations and cov < 1.0:
-                    result.metadata.setdefault("generation_gate", {})
-                    result.metadata["generation_gate"].update({
-                        "reason": "missing_hard_citations",
-                        "coverage": cov,
-                        "at": time.time(),
-                    })
-                    # Abstain if strict
-                    result.generated_answer = "Insufficient evidence: missing citations for some statements."
-        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as _ec:
-            result.errors.append(f"Hard citations failed: {str(_ec)}")
-
     # Numeric fidelity check and optional mitigation
         try:
             from .guardrails import check_numeric_fidelity
@@ -882,6 +897,7 @@ async def agentic_rag_pipeline(
                             result.generated_answer = (result.generated_answer or "") + note
                         elif numeric_fidelity_behavior == "decline":
                             result.generated_answer = "Insufficient evidence to verify numeric claims in the current context."
+                            answer_declined = True
                         elif numeric_fidelity_behavior == "retry":
                             try:
                                 if media_db_path:
@@ -1039,6 +1055,7 @@ async def agentic_rag_pipeline(
                         result.generated_answer = (result.generated_answer or "") + note
                     elif low_confidence_behavior == "decline":
                         result.generated_answer = "Insufficient evidence found to answer confidently."
+                        answer_declined = True
         except (ImportError, AttributeError, ConnectionError, RuntimeError, TypeError, ValueError, TimeoutError) as _enlv:
             if credential_runtime is not None:
                 result.metadata["post_verification"] = {
@@ -1048,6 +1065,11 @@ async def agentic_rag_pipeline(
                 logger.warning("Agentic NLI verification provider unavailable")
             else:
                 result.errors.append(f"NLI verification failed: {str(_enlv)}")
+
+        _apply_agentic_citation_gate(
+            result, synthetic, candidate_answer, claims_payload,
+            require_hard_citations, low_confidence_behavior, answer_declined,
+        )
 
     # Include tool trace on debug
     if (debug_mode or cfg.debug_trace) and (not cached_hit) and cfg.enable_tools:
