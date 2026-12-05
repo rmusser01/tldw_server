@@ -3,7 +3,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter } from "react-router-dom"
-import { DEFAULT_COMPANION_HOME_LAYOUT } from "@/store/companion-home-layout"
 
 const mocks = vi.hoisted(() => ({
   fetchCompanionHomeSnapshot: vi.fn(),

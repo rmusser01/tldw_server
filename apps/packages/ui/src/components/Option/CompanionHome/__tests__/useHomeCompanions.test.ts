@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
-  fetchWithAuth: vi.fn(),
+  listPersonaProfiles: vi.fn(),
   listWorkspaces: vi.fn(),
   listBuddies: vi.fn(),
   getBuddyAttachment: vi.fn(),
@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
-    fetchWithAuth: (...args: unknown[]) => mocks.fetchWithAuth(...args),
+    listPersonaProfiles: (...args: unknown[]) => mocks.listPersonaProfiles(...args),
     listWorkspaces: (...args: unknown[]) => mocks.listWorkspaces(...args)
   }
 }))
@@ -35,14 +35,11 @@ describe("useHomeCompanions", () => {
     localStorage.clear()
     useBuddyManagementStore.setState({ open: false, target: null, attached: false })
 
-    mocks.fetchWithAuth.mockResolvedValue({
-      ok: true,
-      json: async () => [
-        { id: "archivist", name: "Archivist", description: "Research" },
-        { id: "tutor", name: "Study Tutor", description: "Study" },
-        { id: "ops", name: "Ops Monitor", description: "Ops" }
-      ]
-    })
+    mocks.listPersonaProfiles.mockResolvedValue([
+      { id: "archivist", name: "Archivist", description: "Research" },
+      { id: "tutor", name: "Study Tutor", description: "Study" },
+      { id: "ops", name: "Ops Monitor", description: "Ops" }
+    ])
     mocks.listWorkspaces.mockResolvedValue({
       items: [
         {

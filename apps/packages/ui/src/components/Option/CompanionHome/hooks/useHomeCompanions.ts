@@ -70,13 +70,8 @@ export function useHomeCompanions({
     const load = async () => {
       const [catalogRes, workspacesRes, buddiesRes, attachmentRes] =
         await Promise.allSettled([
-          typeof tldwClient.fetchWithAuth === "function"
-            ? tldwClient
-                .fetchWithAuth("/api/v1/persona/catalog", {
-                  method: "GET",
-                  suppressBackendUnavailableEvent: true
-                })
-                .then(async (res) => (res?.ok ? res.json() : []))
+          typeof tldwClient.listPersonaProfiles === "function"
+            ? tldwClient.listPersonaProfiles()
             : Promise.resolve([]),
           typeof tldwClient.listWorkspaces === "function"
             ? tldwClient.listWorkspaces()
