@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react"
 import { Button, Input, InputNumber, Select, Switch } from "antd"
 import { Clock } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { previewWatchlistSchedule } from "@/services/watchlists"
 import { CronDisplay, WatchlistsHelpTooltip } from "../shared"
 import { trackWatchlistsPreventionTelemetry } from "@/utils/watchlists-prevention-telemetry"
 import {
@@ -27,20 +28,101 @@ interface SchedulePickerProps {
   onTimezoneChange?: (tz: string) => void
 }
 
+type ScheduleSelectorKey = "manual" | SchedulePresetKey
+
+export const getDefaultBrowserTimezone = (): string => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+  } catch {
+    return "UTC"
+  }
+}
+
 const TIMEZONES = [
-  { value: "UTC", label: "UTC" },
-  { value: "America/New_York", label: "US Eastern" },
-  { value: "America/Chicago", label: "US Central" },
-  { value: "America/Denver", label: "US Mountain" },
-  { value: "America/Los_Angeles", label: "US Pacific" },
-  { value: "Europe/London", label: "London" },
-  { value: "Europe/Paris", label: "Paris" },
-  { value: "Europe/Berlin", label: "Berlin" },
-  { value: "Asia/Tokyo", label: "Tokyo" },
-  { value: "Asia/Shanghai", label: "Shanghai" },
-  { value: "Asia/Singapore", label: "Singapore" },
-  { value: "Australia/Sydney", label: "Sydney" }
+  { value: "UTC", label: "UTC (Coordinated Universal Time)" },
+  { value: "America/New_York", label: "America/New_York (US Eastern)" },
+  { value: "America/Chicago", label: "America/Chicago (US Central)" },
+  { value: "America/Denver", label: "America/Denver (US Mountain)" },
+  { value: "America/Los_Angeles", label: "America/Los_Angeles (US Pacific)" },
+  { value: "America/Anchorage", label: "America/Anchorage (US Alaska)" },
+  { value: "Pacific/Honolulu", label: "Pacific/Honolulu (Hawaii)" },
+  { value: "America/Toronto", label: "America/Toronto (Eastern Canada)" },
+  { value: "America/Vancouver", label: "America/Vancouver (Pacific Canada)" },
+  { value: "America/Mexico_City", label: "America/Mexico_City (Mexico)" },
+  { value: "America/Sao_Paulo", label: "America/Sao_Paulo (Brazil)" },
+  { value: "Europe/London", label: "Europe/London (UK)" },
+  { value: "Europe/Dublin", label: "Europe/Dublin (Ireland)" },
+  { value: "Europe/Paris", label: "Europe/Paris (Central Europe)" },
+  { value: "Europe/Berlin", label: "Europe/Berlin (Germany)" },
+  { value: "Europe/Amsterdam", label: "Europe/Amsterdam (Netherlands)" },
+  { value: "Europe/Zurich", label: "Europe/Zurich (Switzerland)" },
+  { value: "Europe/Stockholm", label: "Europe/Stockholm (Sweden)" },
+  { value: "Europe/Warsaw", label: "Europe/Warsaw (Poland)" },
+  { value: "Europe/Athens", label: "Europe/Athens (Eastern Europe)" },
+  { value: "Asia/Dubai", label: "Asia/Dubai (Gulf)" },
+  { value: "Asia/Kolkata", label: "Asia/Kolkata (India)" },
+  { value: "Asia/Bangkok", label: "Asia/Bangkok (Indochina)" },
+  { value: "Asia/Singapore", label: "Asia/Singapore (Singapore)" },
+  { value: "Asia/Hong_Kong", label: "Asia/Hong_Kong (Hong Kong)" },
+  { value: "Asia/Shanghai", label: "Asia/Shanghai (China)" },
+  { value: "Asia/Seoul", label: "Asia/Seoul (Korea)" },
+  { value: "Asia/Tokyo", label: "Asia/Tokyo (Japan)" },
+  { value: "Australia/Melbourne", label: "Australia/Melbourne" },
+  { value: "Australia/Sydney", label: "Australia/Sydney" },
+  { value: "Pacific/Auckland", label: "Pacific/Auckland (New Zealand)" }
 ]
+
+const formatRunInTimezone = (isoDate: string, tz: string): string => {
+  const date = new Date(isoDate)
+  if (Number.isNaN(date.getTime())) return isoDate
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      timeZone: tz,
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZoneName: "short"
+    }).format(date)
+  } catch {
+    return date.toLocaleString()
+  }
+}
+
+const deriveUpcomingRuns = (
+  response: { next_run_at?: string | null; following_run_at?: string | null; next_runs?: string[] } | null | undefined,
+  scheduleExpr: string
+): string[] => {
+  if (!response) return []
+  if (Array.isArray(response.next_runs) && response.next_runs.length > 0) {
+    return response.next_runs.filter((entry): entry is string => typeof entry === "string").slice(0, 3)
+  }
+  const runs: string[] = []
+  if (response.next_run_at) runs.push(response.next_run_at)
+  if (response.following_run_at) runs.push(response.following_run_at)
+
+  if (runs.length === 2) {
+    const firstMs = Date.parse(runs[0])
+    const secondMs = Date.parse(runs[1])
+    if (Number.isFinite(firstMs) && Number.isFinite(secondMs) && secondMs > firstMs) {
+      const deltaMs = secondMs - firstMs
+      const parts = scheduleExpr.trim().split(/\s+/)
+      const dow = (parts[4] || "*").toUpperCase()
+      if (dow === "MON-FRI" || dow === "1-5") {
+        // Advance one day at a time until a weekday (Mon-Fri in UTC approximation)
+        const candidate = new Date(secondMs)
+        do {
+          candidate.setTime(candidate.getTime() + 24 * 60 * 60 * 1000)
+        } while (candidate.getUTCDay() === 0 || candidate.getUTCDay() === 6)
+        runs.push(candidate.toISOString())
+      } else {
+        runs.push(new Date(secondMs + deltaMs).toISOString())
+      }
+    }
+  }
+  return runs.slice(0, 3)
+}
 
 const WEEKDAY_OPTIONS: Array<{ value: WeekdayToken; label: string }> = [
   { value: "MON", label: "Monday" },
@@ -81,14 +163,74 @@ const CRON_EXAMPLES = [
 export const SchedulePicker: React.FC<SchedulePickerProps> = ({
   value,
   onChange,
-  timezone = "UTC",
+  timezone,
   onTimezoneChange
 }) => {
   const { t } = useTranslation(["watchlists"])
+  const resolvedTimezone = timezone || getDefaultBrowserTimezone()
   const [customCron, setCustomCron] = useState(value || "")
   const [advancedMode, setAdvancedMode] = useState(false)
   const [presetState, setPresetState] = useState<PresetScheduleState>(createDefaultPresetState())
+  const [selectorMode, setSelectorMode] = useState<ScheduleSelectorKey>(() => {
+    const parsed = parsePresetFromCron(value)
+    return parsed ? parsed.preset : value ? createDefaultPresetState().preset : "manual"
+  })
   const [customValidationError, setCustomValidationError] = useState<string | null>(null)
+  const [upcomingRuns, setUpcomingRuns] = useState<string[]>([])
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewError, setPreviewError] = useState<string | null>(null)
+
+  const timezoneOptions = useMemo(() => {
+    const known = new Set(TIMEZONES.map((tz) => tz.value))
+    const extras: Array<{ value: string; label: string }> = []
+    const browserTz = getDefaultBrowserTimezone()
+    if (browserTz && !known.has(browserTz)) {
+      known.add(browserTz)
+      extras.push({ value: browserTz, label: `${browserTz} (Local)` })
+    }
+    if (resolvedTimezone && !known.has(resolvedTimezone)) {
+      known.add(resolvedTimezone)
+      extras.push({ value: resolvedTimezone, label: resolvedTimezone })
+    }
+    return [...extras, ...TIMEZONES]
+  }, [resolvedTimezone])
+
+  useEffect(() => {
+    const trimmedExpr = typeof value === "string" ? value.trim() : ""
+    if (!trimmedExpr || validateCronFormat(trimmedExpr) !== null || typeof previewWatchlistSchedule !== "function") {
+      setUpcomingRuns([])
+      setPreviewLoading(false)
+      setPreviewError(null)
+      return
+    }
+
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      setPreviewLoading(true)
+      setPreviewError(null)
+      void previewWatchlistSchedule(
+        { schedule_expr: trimmedExpr, timezone: resolvedTimezone },
+        controller.signal
+      )
+        .then((res) => {
+          if (controller.signal.aborted) return
+          setUpcomingRuns(deriveUpcomingRuns(res, trimmedExpr))
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return
+          setUpcomingRuns([])
+          setPreviewError(err instanceof Error ? err.message : "Could not preview upcoming runs")
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setPreviewLoading(false)
+        })
+    }, 150)
+
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [value, resolvedTimezone])
 
   const getCronFormatError = (expression: string): string | null => {
     const validationResult = validateCronFormat(expression)
@@ -126,11 +268,13 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
     const parsed = parsePresetFromCron(value)
     if (parsed) {
       setPresetState(parsed)
+      setSelectorMode(parsed.preset)
       setAdvancedMode(false)
       return
     }
     if (!value) {
       setPresetState(createDefaultPresetState())
+      setSelectorMode("manual")
       setAdvancedMode(false)
       return
     }
@@ -140,6 +284,11 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
   const presetOptions = useMemo(
     () =>
       [
+        {
+          value: "manual",
+          label: "Manual only (no schedule)",
+          description: "Runs only when triggered manually."
+        },
         {
           value: "interval",
           label: t("watchlists:schedule.preset.interval.label", "Every N hours/minutes"),
@@ -172,11 +321,12 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
             "Runs once a week on the selected weekday and time."
           )
         }
-      ] as Array<{ value: SchedulePresetKey; label: string; description: string }>,
+      ] as Array<{ value: ScheduleSelectorKey; label: string; description: string }>,
     [t]
   )
 
-  const selectedPreset = presetOptions.find((item) => item.value === presetState.preset)
+  const activeSelectorValue: ScheduleSelectorKey = selectorMode
+  const selectedPreset = presetOptions.find((item) => item.value === activeSelectorValue)
 
   const applyPreset = (nextState: PresetScheduleState) => {
     onChange(buildCronFromPreset(nextState))
@@ -192,7 +342,12 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
     })
   }
 
-  const handlePresetChange = (preset: SchedulePresetKey) => {
+  const handlePresetChange = (preset: ScheduleSelectorKey) => {
+    if (preset === "manual") {
+      handleClear()
+      return
+    }
+    setSelectorMode(preset)
     updatePresetState((previous) => ({ ...previous, preset }))
   }
 
@@ -284,6 +439,7 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
     setCustomCron("")
     setCustomValidationError(null)
     setPresetState(createDefaultPresetState())
+    setSelectorMode("manual")
     setAdvancedMode(false)
     onChange(null)
   }
@@ -291,14 +447,36 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
   return (
     <div className="space-y-4">
       {value && (
-        <div className="flex items-center justify-between rounded-lg border border-primary/30 bg-primary/10 p-3">
-          <div className="flex items-center gap-2">
-            <Clock className="h-4 w-4 text-primary" />
-            <CronDisplay expression={value} showIcon={false} />
+        <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/10 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="h-4 w-4 text-primary" />
+              <CronDisplay expression={value} showIcon={false} />
+            </div>
+            <Button size="small" onClick={handleClear}>
+              {t("watchlists:schedule.clear", "Clear")}
+            </Button>
           </div>
-          <Button size="small" onClick={handleClear}>
-            {t("watchlists:schedule.clear", "Clear")}
-          </Button>
+          {previewLoading ? (
+            <div className="text-xs text-text-muted" data-testid="schedule-upcoming-loading">
+              Calculating next scheduled runs...
+            </div>
+          ) : upcomingRuns.length > 0 ? (
+            <div className="text-xs text-text-muted space-y-0.5" data-testid="schedule-upcoming-runs">
+              <div className="font-medium text-text">
+                Next scheduled runs ({resolvedTimezone}):
+              </div>
+              <ul className="m-0 list-disc pl-4 space-y-0.5">
+                {upcomingRuns.map((runIso, index) => (
+                  <li key={`${runIso}-${index}`}>{formatRunInTimezone(runIso, resolvedTimezone)}</li>
+                ))}
+              </ul>
+            </div>
+          ) : previewError ? (
+            <div className="text-xs text-text-muted" data-testid="schedule-upcoming-error">
+              Upcoming run preview unavailable.
+            </div>
+          ) : null}
         </div>
       )}
 
@@ -307,8 +485,8 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
           {t("watchlists:schedule.presets", "Schedule presets")}
         </div>
         <Select
-          value={presetState.preset}
-          onChange={(value) => handlePresetChange(value as SchedulePresetKey)}
+          value={activeSelectorValue}
+          onChange={(selected) => handlePresetChange(selected as ScheduleSelectorKey)}
           options={presetOptions}
           className="w-full"
         />
@@ -322,6 +500,7 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
           )}
         </div>
 
+        {activeSelectorValue !== "manual" && (
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
           {presetState.preset === "interval" && (
             <>
@@ -416,6 +595,7 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
             </div>
           )}
         </div>
+        )}
       </div>
 
       <div className="flex items-center justify-between rounded-md border border-border px-3 py-2">
@@ -520,10 +700,10 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
             {t("watchlists:schedule.timezone", "Timezone")}
           </div>
           <Select
-            value={timezone}
+            value={resolvedTimezone}
             onChange={onTimezoneChange}
-            className="w-56"
-            options={TIMEZONES}
+            className="w-72 max-w-full"
+            options={timezoneOptions}
             showSearch
             optionFilterProp="label"
           />
