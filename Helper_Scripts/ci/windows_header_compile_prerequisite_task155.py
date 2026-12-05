@@ -215,7 +215,14 @@ class _SnapshotReader:
 def member_parts(member):
     """Validate even ignored ZIP paths/classes before selecting header data."""
     name = member.filename
-    if type(name) is not str or member.flag_bits & 1 or "\x00" in member.orig_filename:
+    original = member.orig_filename
+    if (
+        type(name) is not str
+        or type(original) is not str
+        or original != name
+        or member.flag_bits & 1
+        or "\x00" in original
+    ):
         raise Refused("archive_rejected")
     directory = name.endswith("/")
     parts = name[:-1].split("/") if directory else name.split("/")

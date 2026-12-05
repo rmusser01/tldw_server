@@ -70,7 +70,7 @@ full15-callsite oracle mapping in the spec are explicit. Root reviews the
 exact future argv/API/capsule/source manifest. Unsupported contracts stop here.
 **Tests:** Source review and fixed finite descriptor/API examples only; no live
 browser, endpoint, original evidence refetch or installed-module fabrication.
-**Status:** Not Started
+**Status:** In Progress
 
 - [ ] Bind the bundled browser revision/executable to its official source. Prove
   actual loopback-only listener and profile-file/endpoint ownership semantics;
@@ -109,7 +109,7 @@ qualification. Independent ACTUAL/security review precedes publication.
 only the fixed owned Node control children may use their existing5s/1s-VM caps.
 Fatal browser/app/SDK/network/loop/unapproved-start guards remain, with no installed
 module fabrication or local browser startup.
-**Status:** Not Started
+**Status:** In Progress
 
 - [ ] RED/GREEN the actual profile-selection and public API delegation: one
   connect, noDefaults true, no newPage, no private hook and no fallback. Preserve
@@ -212,3 +212,8 @@ ADR required: **no new durable production rule**. The design retains accepted
 025/030 provider/egress,049 ownership,059 tracking and084 task-identity decisions,
 linked in the spec. It changes no production API, permission or storage contract.
 Root owns the task/PR assessment; no accepted rationale or ADR status is edited.
+
+
+## Source implementation release after protected restoration
+
+Corrected design821af5186dff357698402fca9aac910fb9c47bb33c17151dfb5efac20ab952e1 is committed in Native edac1b2001d122a7b4ab9fe919584da810d5ceee. Root released the four existing source/control/workflow paths after the P03 window restored all144 owned bytes/modes and an empty index. Source-backed profile review is recorded; actual host eligibility remains unobserved. The two retained actual-path assertion REDs are not hosted evidence. Remaining identity, lifetime, source/privacy and original-oracle controls must exercise the actual boundary before independent review and a separately released hosted case. Instrumentation effects and worker continuity stay unverified; original native/cold/full-workload acceptance stays open.

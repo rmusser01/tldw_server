@@ -430,3 +430,22 @@ source-bound actionlint is reused without an unchanged workflow replay. Stage3
 is In Progress for accepted ACTUAL/security review plus pending delta/index,
 publication and hosted observation; Stage4 and every original native/product gate
 remain open. No hosted/compiler/SDK/app/native/Git/network/evidence action occurs.
+
+
+## Verified source publication and hosted release
+
+The accepted five-file implementation is committed in Native edac1b2001d122a7b4ab9fe919584da810d5ceee. The exact three sources, two P03 documents and existing Task155 record were independently reviewed in the TEMP final index, passed normal configured checks and were published normally at eb49c52f82f4559ddeb2130f3c8b1cfa4627a4a1. Root released one first-attempt push-triggered Windows header prerequisite. Native returned with all144 owned bytes/modes exact and zero stash operations. Actual compiler/header compatibility, signatures, tracing, deadline fit and cleanup require the new hosted capsule; no original native or release criterion has closed.
+
+
+## First hosted control failure and causal repair
+
+Exact TEMP eb49c52f82f4559ddeb2130f3c8b1cfa4627a4a1 run47522026029, push/attempt1, failed in guarded controls (job145680272627, assigned runner1000992985). All56 controls ran:54 passed, one failed and one errored in1.453s; forbidden attempts were zero and hooks restored. Signature verification and compilation were skipped. Complete3/3 annotations preceded a single retained40382-byte log read (SHA256554d708246813bea1a2dbb3706832f22113564561f1c6c92d5db56b84ac149ba). Artifact inventory was empty; no capsule was fetched.
+
+The unsafe-name fixture exposed a diagnostic validation gap: CPython normalizes ZIP names on both writing and reading. The original spelling must be validated before selection; a normalized member cannot stand in for that proof. The separate wrapper test used translated text output, although actual prepare_inputs already writes exact binary bytes. Root released the minimal original-name check, raw malicious ZIP fixture and binary wrapper fixture, with genuine Windows-semantics controls. Source, signatures, raw path restrictions, original ABI assertions and limits remain held exact outside this causal delta. Actual compiler/header compatibility, deadline fit and every native safety gate remain open. No same-head retry is authorized by this repair.
+
+
+## Reviewed Windows raw-name and byte-fixture repair
+
+The two-code-file successor d029110903216d6786ea5d48a2132d280a2d69ee599e73e02a01db048b848148 is ACTUAL/security CLEAR at Root and the independent reviewer. The parent refuses changed original ZIP spelling before selection. Test data preserves malicious raw names, and wrapper fixtures use the same binary bytes as the real preparation path. Five narrow Windows-postcondition controls produced four assertion REDs, then passed; the complete actual local suite passes61 methods in0.328s with zero forbidden attempts and restored hooks. Three isolated inverses fail2/2/1 assertions without errors. All110 original assertion ASTs remain exact; scoped style/syntax/security and actual61-method quality checks pass without detector/baseline growth. The existing unsuppressed B102 disposition remains; workflow/protected sources are exact.
+
+This repairs the existing strict archive contract; it introduces no new durable architecture or native policy. Final index, normal configured checks and source publication are pending. Hosted signature/compiler compatibility and all native, cold, full-owner and release gates remain open. The in-progress Task127 source is excluded and preserved during this publication.

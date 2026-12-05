@@ -210,18 +210,41 @@ Task127's design now requires two distinct identity barriers: owned endpoint/bro
 **Goal**: bind the 15 owned files to independent source/security and final-index review.
 **Success Criteria**: no source drift, only TASK-13938 justified checkbox/status changes, cached configured checks and exact staged patch.
 **Tests**: scoped static/security receipts, current hash/mode/criteria guards and normal cached checks. The single raw P03 B102 remains visible with its trusted fixed-source non-vulnerability disposition. Prior default5736 scan retains its exact earlier scope; the new Helper control was separately and actually traversed.
-**Status**: In Progress
+**Status**: Complete
 
 ### Stage 3: Publish normally and preserve the worktree
 **Goal**: normal same-branch Native commit/push, then the six-file P03 subset to the existing TEMP branch through a clean committed protected window.
 **Success Criteria**: exact reviewed staged/committed patch and leases, fresh remote/REST/GQL/body guards, all owned bytes/modes restored, no stash operation or protected-lock access. All held original four stay absent from TEMP; C++ input comes only from pinned571 sparse data checkout.
 **Tests**: independent final index, normal hooks/commit/push and protected return proof. Source Task127 preparation stays outside the repository until restoration.
-**Status**: Not Started
+**Status**: Complete
 
 ### Stage 4: Observe the actual declaring headers
 **Goal**: one first-attempt Windows compile-only prerequisite on the exact new source.
 **Success Criteria**: fresh same-job strict package signatures, original two translation units, positive syntax success and the deliberate offset21 rejection, same include inventory, source integrity and owned retirement within unchanged limits.
 **Tests**: completed exact-source run/job/step binding and one hash-verified closed capsule. No package-manager/target execution or old artifact/pass-flag substitution.
-**Status**: Not Started
+**Status**: In Progress
 
 TASK-13938 is Done at d3b8: SQLite2,579PASS/2SKIP and PostgreSQL1,577PASS/3SKIP, zero failures/errors/duplicates in each report; repaired nodes are included in SQLite passes. The five inherited gated skips remain unverified, and cross-report uniqueness was not computed. All full Native, Windows privacy/ordinary/P03/ctypes/G1-G6, cold, provider and release acceptance remains open. PR4264 is unarmed with no merge authority or summary waiver; its authored description remains unchanged.
+
+
+### Verified next publication and implementation release
+
+Native edac1b2001d122a7b4ab9fe919584da810d5ceee preserves the reviewed 15-file index and commit patch (275525 bytes, SHA25694a0786c32e84d8007628edcb4126e8d08a80105610a512f22c538c0b3fce73a). Independent final-index review and normal configured checks passed before the normal exact-lease fast-forward push. Complete REST/GQL/body guards verified the new head, open/ready/unarmed state and unchanged authored description. New-head actual CI remains open; prior D3b executions remain historical evidence, and the verified Task13938 fixture closeout stays Done.
+
+The six-file P03 subset is published at TEMP eb49c52f82f4559ddeb2130f3c8b1cfa4627a4a1 after independent final-index review and normal configured checks (198545-byte patch, SHA25677ed6f1c6430d4302cb8a5bb0f24c7794e1a47fc75f7c122d71c4bcaa832bc46). Native restoration verified all144 owned bytes/modes, empty index and zero stash operations. One first-attempt declaring-header prerequisite is released; actual compatibility and time fit remain open. All original native storage and release gates remain open.
+
+Root then released Task127 implementation in its four existing source paths under the corrected instrumented public-CDP diagnostic contract. Original15 expects and two polls remain; worker continuity is unknown. No Task127 hosted execution is released yet. No new durable architecture decision or accepted ADR change.
+
+
+## First hosted control failure and causal repair
+
+Exact TEMP eb49c52f82f4559ddeb2130f3c8b1cfa4627a4a1 run47522026029, push/attempt1, failed in guarded controls (job145680272627, assigned runner1000992985). All56 controls ran:54 passed, one failed and one errored in1.453s; forbidden attempts were zero and hooks restored. Signature verification and compilation were skipped. Complete3/3 annotations preceded a single retained40382-byte log read (SHA256554d708246813bea1a2dbb3706832f22113564561f1c6c92d5db56b84ac149ba). Artifact inventory was empty; no capsule was fetched.
+
+The unsafe-name fixture exposed a diagnostic validation gap: CPython normalizes ZIP names on both writing and reading. The original spelling must be validated before selection; a normalized member cannot stand in for that proof. The separate wrapper test used translated text output, although actual prepare_inputs already writes exact binary bytes. Root released the minimal original-name check, raw malicious ZIP fixture and binary wrapper fixture, with genuine Windows-semantics controls. Source, signatures, raw path restrictions, original ABI assertions and limits remain held exact outside this causal delta. Actual compiler/header compatibility, deadline fit and every native safety gate remain open. No same-head retry is authorized by this repair.
+
+
+## Reviewed Windows raw-name and byte-fixture repair
+
+The two-code-file successor d029110903216d6786ea5d48a2132d280a2d69ee599e73e02a01db048b848148 is ACTUAL/security CLEAR at Root and the independent reviewer. The parent refuses changed original ZIP spelling before selection. Test data preserves malicious raw names, and wrapper fixtures use the same binary bytes as the real preparation path. Five narrow Windows-postcondition controls produced four assertion REDs, then passed; the complete actual local suite passes61 methods in0.328s with zero forbidden attempts and restored hooks. Three isolated inverses fail2/2/1 assertions without errors. All110 original assertion ASTs remain exact; scoped style/syntax/security and actual61-method quality checks pass without detector/baseline growth. The existing unsuppressed B102 disposition remains; workflow/protected sources are exact.
+
+This repairs the existing strict archive contract; it introduces no new durable architecture or native policy. Final index, normal configured checks and source publication are pending. Hosted signature/compiler compatibility and all native, cold, full-owner and release gates remain open. The in-progress Task127 source is excluded and preserved during this publication.

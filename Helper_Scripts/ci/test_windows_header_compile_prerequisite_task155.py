@@ -93,7 +93,12 @@ def archive_bytes(entries):
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, value in entries:
-            archive.writestr(name, value)
+            member = zipfile.ZipInfo(name)
+            # Preserve deliberately unsafe test data before the real reader
+            # applies its platform filename normalization.
+            member.filename = member.orig_filename
+            member.compress_type = archive.compression
+            archive.writestr(member, value)
     return output.getvalue()
 
 
@@ -308,7 +313,7 @@ class MainCase:
         inputs = parent.compiler_inputs(compiler, abi, roots, output)
         paths = {abi: "abi", roots[1] + r"\Windows.h": "sdk:um:Windows.h", roots[2] + r"\ntifs.h": "wdk:km:ntifs.h"}
         for name, text in inputs["wrappers"].items():
-            (tooling / name).write_text(text)
+            (tooling / name).write_bytes(text.encode("ascii"))
         self.bindings = {
             "inputs": inputs,
             "compiler": compiler,
@@ -962,7 +967,7 @@ class TestCommandAndInputRefusals(unittest.TestCase):
                 },
             }
             for name, text in inputs["wrappers"].items():
-                (root / name).write_text(text)
+                (root / name).write_bytes(text.encode("ascii"))
             real_path = parent.Path
 
             def path_role(value):
@@ -982,7 +987,7 @@ class TestCommandAndInputRefusals(unittest.TestCase):
                     parent.recheck_inputs(context, bindings, parent.time.monotonic() + 10)
                 self.assertEqual(failure.exception.reason, "input_changed")
                 header.write_bytes(b"aaaa")
-                (root / "task155_nt.cpp").write_text("changed owned wrapper")
+                (root / "task155_nt.cpp").write_bytes(b"changed owned wrapper")
                 with self.assertRaises(parent.Refused):
                     parent.recheck_inputs(context, bindings, parent.time.monotonic() + 10)
             self.assertIs(parent.Path, real_path)
@@ -1381,6 +1386,77 @@ class TestCompilerDefaultProfile(unittest.TestCase):
 
             with self.assertRaises(parent.Refused):
                 parent.toolset_declaration(MetadataFile(), parent.time.monotonic() + 10)
+
+
+@contextlib.contextmanager
+def windows_zip_separators():
+    """Delegate only CPython's Windows filename-separator postcondition.
+
+    Real ZipInfo construction and real ZIP writing/reading/CRC remain active.
+    No OS/platform global or installed SDK module is replaced.
+    """
+    original = zipfile.ZipInfo
+
+    class SeparatorInfo(original):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.filename = self.filename.replace("\\", "/")
+
+    with changed(((zipfile, "ZipInfo", SeparatorInfo),)):
+        yield
+
+
+class TestWindowsFixtureContracts(unittest.TestCase):
+    """Actual fixture paths under narrowly forced stdlib Windows semantics."""
+
+    def test_zip_fixture_retains_deliberately_unsafe_raw_spelling(self):
+        raw = r"x\backslash.h"
+        with windows_zip_separators():
+            value = archive_bytes([(raw, b"owned")])
+            self.assertIn(raw.encode("ascii"), value)
+            with zipfile.ZipFile(io.BytesIO(value)) as archive:
+                info = archive.infolist()[0]
+                self.assertEqual((info.orig_filename, info.filename), (raw, "x/backslash.h"))
+
+    def test_normalized_original_spelling_is_refused_before_header_selection(self):
+        with windows_zip_separators():
+            info = zipfile.ZipInfo(r"x\backslash.h")
+            self.assertEqual((info.orig_filename, info.filename), (r"x\backslash.h", "x/backslash.h"))
+            with self.assertRaises(parent.Refused):
+                parent.member_parts(info)
+
+    def test_canonical_zip_entries_remain_valid_through_real_parser(self):
+        name = "c/Include/10.0.28000.0/um/Windows.h"
+        with windows_zip_separators(), tempfile.TemporaryDirectory() as directory:
+            value = archive_bytes([(name, b"owned canonical header")])
+            with zipfile.ZipFile(io.BytesIO(value)) as archive:
+                info = archive.infolist()[0]
+                self.assertEqual((info.orig_filename, info.filename), (name, name))
+            root = Path(directory)
+            parent.extract_headers(value, "sdk", root, {}, parent.time.monotonic() + 10)
+            self.assertEqual((root / "sdk" / name).read_bytes(), b"owned canonical header")
+
+    def test_original_unsafe_archive_cases_reject_under_windows_constructor(self):
+        outcome = unittest.TestResult()
+        with windows_zip_separators():
+            TestArchiveRefusals("test_unsafe_paths_and_wrong_versions_refuse").run(outcome)
+        self.assertTrue(outcome.wasSuccessful(), "original unsafe-member fixture did not reject")
+
+    def test_original_wrapper_recheck_uses_exact_bytes_under_windows_text_newlines(self):
+        original = Path.write_text
+
+        def windows_text(path, value, *args, **kwargs):
+            if path.name in parent.WRAPPERS and value.startswith("#define TASK155_PUBLIC"):
+                kwargs["newline"] = "\r\n"
+                kwargs.setdefault("encoding", "ascii")
+            return original(path, value, *args, **kwargs)
+
+        outcome = unittest.TestResult()
+        with changed(((Path, "write_text", windows_text),)):
+            TestCommandAndInputRefusals("test_actual_file_recheck_detects_same_size_changed_header_and_wrapper").run(
+                outcome
+            )
+        self.assertTrue(outcome.wasSuccessful(), "original wrapper fixture changed its expected bytes")
 
 
 if __name__ == "__main__":
