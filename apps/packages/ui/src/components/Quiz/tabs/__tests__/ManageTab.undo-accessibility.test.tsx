@@ -1,6 +1,7 @@
 import React from "react"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { expectInsideDesignSystemAlert } from "@/test-utils/designSystemAlert"
 
 import { ManageTab } from "../ManageTab"
 import {
@@ -111,7 +112,7 @@ describe("ManageTab undo accessibility", () => {
     vi.mocked(useDeleteQuestionMutation).mockReturnValue({ mutateAsync: vi.fn() } as any)
   })
 
-  it("shows a focusable inline undo banner after delete", async () => {
+  it("offers a focusable Undo in the design-system quiz deletion alert", async () => {
     render(
       <ManageTab
         onNavigateToCreate={() => {}}
@@ -127,7 +128,9 @@ describe("ManageTab undo accessibility", () => {
       expect(screen.queryByText("Biology Basics")).not.toBeInTheDocument()
     })
 
-    const undoButton = screen.getByRole("button", { name: /undo/i })
+    const alert = expectInsideDesignSystemAlert("Quiz deleted: Biology Basics")
+    expect(alert).toHaveAttribute("role", "alert")
+    const undoButton = within(alert).getByRole("button", { name: "Undo" })
     undoButton.focus()
     expect(undoButton).toHaveFocus()
 
@@ -135,6 +138,46 @@ describe("ManageTab undo accessibility", () => {
     await waitFor(() => {
       expect(screen.getByText("Biology Basics")).toBeInTheDocument()
     })
+  })
+
+  it("restores a deleted question from the design-system undo alert", async () => {
+    const question = {
+      id: 42,
+      quiz_id: 7,
+      question_type: "short_answer",
+      question_text: "Which organelle makes ATP?",
+      correct_answer: "Mitochondrion",
+      points: 1,
+      order_index: 0,
+      version: 1
+    }
+    vi.mocked(useQuestionsQuery).mockReturnValue({
+      data: { items: [question], count: 1 },
+      isLoading: false,
+      refetch: vi.fn()
+    } as never)
+    render(
+      <ManageTab
+        onNavigateToCreate={() => {}}
+        onNavigateToGenerate={() => {}}
+        onStartQuiz={() => {}}
+      />
+    )
+
+    const editTrigger = screen.getByTestId("quiz-edit-7")
+    fireEvent.click(editTrigger)
+    const modal = within(screen.getByTestId("manage-edit-quiz-modal"))
+    fireEvent.click(modal.getByRole("button", { name: "Delete" }))
+    expect(modal.queryByText(question.question_text)).not.toBeInTheDocument()
+    fireEvent.click(modal.getByRole("button", { name: "Cancel" }))
+
+    const alert = expectInsideDesignSystemAlert(`Question deleted: ${question.question_text}`)
+    expect(alert).toHaveAttribute("role", "alert")
+    fireEvent.click(within(alert).getByRole("button", { name: "Undo" }))
+    expect(alert).not.toBeInTheDocument()
+
+    fireEvent.click(editTrigger)
+    expect(await screen.findByText(question.question_text)).toBeInTheDocument()
   })
 
   it("returns focus to the edit trigger after the edit modal closes", async () => {
