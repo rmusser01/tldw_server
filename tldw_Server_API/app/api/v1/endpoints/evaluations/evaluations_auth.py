@@ -30,6 +30,7 @@ from tldw_Server_API.app.core.Evaluations.identity import (
     evaluations_identity_from_user,
 )
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
+from tldw_Server_API.app.core.exceptions import RecipeGenerationConfigError
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
 import tldw_Server_API.app.core.AuthNZ.jwt_service as _jwt_service
 import tldw_Server_API.app.core.AuthNZ.settings as _settings
@@ -63,6 +64,8 @@ def sanitize_error_message(error: Exception, context: str = "") -> str:
         "NotFoundError": "The requested resource was not found",
         "ValidationError": "Validation failed for the provided data",
     }
+    if isinstance(error, RecipeGenerationConfigError):
+        return RecipeGenerationConfigError.message
     name = type(error).__name__
     if name in mapping:
         return mapping[name]
