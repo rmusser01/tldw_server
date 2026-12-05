@@ -210,15 +210,16 @@ class _AdminBackupScheduler:
                 self._run_schedule,
                 trigger=DateTrigger(run_date=run_dt),
                 id=str(item["id"]),
-                args=[str(item["id"])],
+                args=[str(item["id"]), run_dt],
                 max_instances=1,
                 coalesce=True,
-                misfire_grace_time=300,
+                # Exactly one persisted slot is claimed, even after a long outage.
+                misfire_grace_time=None,
             )
         except _NONCRITICAL_EXCEPTIONS:
             logger.warning("Admin backup scheduler failed to add job {}", item.get("id"))
 
-    async def _run_schedule(self, schedule_id: str) -> None:
+    async def _run_schedule(self, schedule_id: str, expected_slot: datetime | None = None) -> None:
         repo = await self._ensure_repo()
         schedule = await repo.get_schedule(schedule_id, include_deleted=True)
         if not schedule or schedule.get("deleted_at") is not None or bool(schedule.get("is_paused")):
@@ -228,6 +229,8 @@ class _AdminBackupScheduler:
         scheduled_dt = _parse_datetime(scheduled_raw)
         if scheduled_dt is None:
             logger.warning("Admin backup scheduler missing next_run_at for {}", schedule_id)
+            return
+        if expected_slot is not None and scheduled_dt != expected_slot:
             return
 
         now_utc = datetime.now(timezone.utc)
