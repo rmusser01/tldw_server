@@ -8,6 +8,7 @@ import socket
 import sqlite3
 import ssl
 import time
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -48,7 +49,7 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_alert_delivery import (
     normalize_claims_alert_channels as _normalize_channels,
 )
 from tldw_Server_API.app.core.Claims_Extraction.claims_clustering import rebuild_claim_clusters_embeddings
-from tldw_Server_API.app.core.Claims_Extraction.claims_embeddings import claim_embedding_id
+from tldw_Server_API.app.core.Claims_Extraction import claim_vector_reconciliation
 from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
     dispatch_claim_review_notifications,
     record_watchlist_cluster_notifications,
@@ -67,6 +68,7 @@ from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
     resolve_claims_llm_config,
     resolve_claims_prompt_validation_config,
 )
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
@@ -1073,83 +1075,17 @@ async def send_claims_alert_email_digest_for_scheduler(
     }
 
 
-def _refresh_claim_embedding(
-    *,
-    claim_id: int,
-    media_id: int,
-    chunk_index: int,
-    old_text: str,
-    new_text: str,
-    user_id: str,
-) -> None:
-    """Best-effort re-embed updated claim text into the claims collection."""
-    if not bool(settings.get("CLAIMS_EMBED", False)):
-        return
-    if not new_text or new_text == old_text:
-        return
-    try:
-        from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import (
-            ChromaDBManager,
-            create_embeddings_batch,
-        )
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        return
-    embedding_config = dict(settings.get("EMBEDDING_CONFIG") or {})
-    user_db_base_dir = settings.get("USER_DB_BASE_DIR")
-    if not user_db_base_dir:
-        return
-    try:
-        user_embedding_config = {
-            "USER_DB_BASE_DIR": user_db_base_dir,
-            "embedding_config": embedding_config,
-        }
-        manager = ChromaDBManager(user_id=str(user_id), user_embedding_config=user_embedding_config)
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        return
-    collection_name = f"claims_for_{user_id}"
-    try:
-        collection = manager.get_or_create_collection(collection_name)
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        return
+async def _commit_claim_update(write: Callable[..., Any], claim_id: int, *, reconcile: bool, **fields: Any) -> Any:
+    """Retain the request's DB handle until the offloaded source transaction finishes."""
+    if reconcile:
+        fields["reconcile_vectors"] = True
+    return await await_owned_worker(asyncio.to_thread(write, claim_id, **fields))
 
-    old_id = claim_embedding_id(media_id, chunk_index, old_text)
-    new_id = claim_embedding_id(media_id, chunk_index, new_text)
-    try:
-        collection.delete(ids=[old_id])
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        with suppress(_CLAIMS_NONCRITICAL_EXCEPTIONS):
-            collection.delete(where={"media_id": str(media_id), "claim_text": str(old_text)})
 
-    model_id = (
-        settings.get("CLAIMS_EMBED_MODEL_ID")
-        or embedding_config.get("default_model_id")
-        or embedding_config.get("embedding_model")
-    )
-    try:
-        embeddings = create_embeddings_batch(
-            texts=[new_text],
-            user_app_config=user_embedding_config,
-            model_id_override=model_id,
-        )
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        return
-
-    metadata = {
-        "source": "claim",
-        "media_id": str(media_id),
-        "chunk_index": int(chunk_index),
-        "claim_text": str(new_text),
-        "claim_id": str(claim_id),
-    }
-    try:
-        collection.upsert(
-            documents=[new_text],
-            embeddings=embeddings,
-            ids=[new_id],
-            metadatas=[metadata],
-        )
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        return
+async def _deliver_claim_vector(db: MediaDatabase, row: dict[str, Any]) -> None:
+    owner = _resolve_claim_owner_user_id(row, None)
+    path = str(db.db_path_str) if db.backend_type == BackendType.SQLITE else None
+    await asyncio.to_thread(claim_vector_reconciliation.deliver, owner, str(row["uuid"]), path)
 
 
 def _claims_settings_snapshot() -> dict[str, Any]:
@@ -2844,7 +2780,9 @@ async def review_claim(
                 corrected_text=corrected_text,
             )
 
-        updated = target_db.update_claim_review(
+        reconcile = corrected_text is not None and bool(settings.get("CLAIMS_EMBED", False))
+        updated = await _commit_claim_update(
+            target_db.update_claim_review,
             int(claim_id),
             review_status=new_status,
             reviewer_id=reviewer_id,
@@ -2852,6 +2790,7 @@ async def review_claim(
             review_notes=payload.get("notes"),
             review_reason_code=payload.get("reason_code"),
             corrected_text=corrected_text,
+            reconcile=reconcile,
             span_start=span_start,
             span_end=span_end,
             expected_version=int(payload.get("review_version")),
@@ -2888,16 +2827,8 @@ async def review_claim(
                 db_path=str(target_db.db_path_str),
                 owner_user_id=owner_user_id,
             )
-        if corrected_text is not None:
-            target_user_id = str(user_id) if user_id is not None else str(current_user.id)
-            _refresh_claim_embedding(
-                claim_id=int(claim_id),
-                media_id=int(claim_row.get("media_id") or 0),
-                chunk_index=int(claim_row.get("chunk_index") or 0),
-                old_text=str(claim_row.get("claim_text") or ""),
-                new_text=str(corrected_text),
-                user_id=target_user_id,
-            )
+        if reconcile:
+            await _deliver_claim_vector(target_db, updated)
         if owner_user_id:
             try:
                 notif_payload = {
@@ -4618,7 +4549,11 @@ async def update_claim_item(
 
         await _ensure_claim_edit_access(principal=principal, claim_row=claim_row)
 
-        updated = target_db.update_claim(
+        reconcile = bool(settings.get("CLAIMS_EMBED", False)) and (
+            payload.get("claim_text") is not None or payload.get("deleted") is not None
+        )
+        updated = await _commit_claim_update(
+            target_db.update_claim,
             int(claim_id),
             claim_text=payload.get("claim_text"),
             span_start=payload.get("span_start"),
@@ -4627,22 +4562,12 @@ async def update_claim_item(
             extractor=payload.get("extractor"),
             extractor_version=payload.get("extractor_version"),
             deleted=payload.get("deleted"),
+            reconcile=reconcile,
         )
         if not updated:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Claim not found")
-        if payload.get("claim_text") is not None:
-            old_text = str(claim_row.get("claim_text") or "")
-            new_text = str(payload.get("claim_text"))
-            if new_text != old_text:
-                target_user_id = str(user_id) if user_id is not None else str(current_user.id)
-                _refresh_claim_embedding(
-                    claim_id=int(claim_id),
-                    media_id=int(claim_row.get("media_id") or 0),
-                    chunk_index=int(claim_row.get("chunk_index") or 0),
-                    old_text=old_text,
-                    new_text=new_text,
-                    user_id=target_user_id,
-                )
+        if reconcile:
+            await _deliver_claim_vector(target_db, updated)
         return _normalize_claim_row(dict(updated))
 
 

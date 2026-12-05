@@ -108,6 +108,7 @@ def test_collect_startup_worker_specs_accepts_real_provider_graph() -> None:
         "automation_definitions_sched_task",
         "chatbooks_cleanup",
         "chat_macros_jobs_task",
+        "claim_vector_recovery",
         "claims_alerts_task",
         "claims_jobs_task",
         "claims_rebuild",

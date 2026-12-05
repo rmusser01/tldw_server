@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Protocol
 
 from tldw_Server_API.app.core.DB_Management.media_db.errors import SchemaError
+from tldw_Server_API.app.core.DB_Management.media_db.schema.claim_vector_work import CLAIM_VECTOR_WORK_DDL
 from tldw_Server_API.app.core.DB_Management.media_db.schema.document_workspace_schema import (
     ensure_postgres_document_workspace_schema,
 )
@@ -124,6 +125,8 @@ def ensure_postgres_post_core_structures(
     db._ensure_postgres_source_hash_column(conn)
     db._ensure_postgres_claims_extensions(conn)
     run_postgres_migrate_to_v27(db, conn)
+    for statement in CLAIM_VECTOR_WORK_DDL:
+        db.backend.execute(statement, connection=conn)
     db._ensure_postgres_email_schema(conn)
     # Sequence repair belongs to explicit migrations. A routine unscoped
     # handle may see no rows under forced RLS and must not rewind global IDs.
