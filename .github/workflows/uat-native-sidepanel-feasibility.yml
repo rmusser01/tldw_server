@@ -1,0 +1,88 @@
+name: Native sidepanel surface feasibility
+
+on:
+  push:
+    branches: [codex/uat390-391-controlled-qualification-20261203]
+    paths:
+      - .github/workflows/uat-native-sidepanel-feasibility.yml
+      - Helper_Scripts/ci/uat_native_sidepanel_feasibility.py
+      - Helper_Scripts/ci/uat_native_sidepanel_feasibility.spec.cjs
+      - Helper_Scripts/ci/test_uat_native_sidepanel_feasibility.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-sidepanel-feasibility-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native-surface:
+    name: Native sidepanel feasibility (Linux Chromium)
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/uat390-391-controlled-qualification-20261203' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      SKIP_WXT_PREPARE: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+    steps:
+      - name: Checkout frozen application
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 5ed9317ce0a8b82dd20a65cf2ecff777718ca963
+          path: application
+          persist-credentials: false
+      - name: Checkout only the reviewed diagnostic
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          path: diagnostic
+          persist-credentials: false
+          sparse-checkout: |
+            Helper_Scripts/ci/uat_native_sidepanel_feasibility.py
+            Helper_Scripts/ci/uat_native_sidepanel_feasibility.spec.cjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.2'
+      - name: Locked frontend dependencies
+        working-directory: application/apps/tldw-frontend
+        run: bun install --frozen-lockfile
+      - name: Locked extension dependencies
+        working-directory: application/apps/extension
+        run: bun install --frozen-lockfile
+      - name: Production Chrome extension
+        working-directory: application/apps/extension
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: bun run build:chrome:prod
+      - name: Install bundled Chromium and host prerequisites
+        working-directory: application/apps/tldw-frontend
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/native-sidepanel-browsers
+        run: bunx playwright install --with-deps chromium
+      - name: One actual docked-sidepanel feasibility case
+        timeout-minutes: 6
+        env:
+          UAT_SOURCE_ROOT: ${{ github.workspace }}/application
+          UAT_CAPSULE_DIR: ${{ runner.temp }}/native-sidepanel-capsule
+          UAT_NATIVE_DRIVER_PROFILE: public-cdp-onconnect-instrumented
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/native-sidepanel-browsers
+        run: xvfb-run -a python diagnostic/Helper_Scripts/ci/uat_native_sidepanel_feasibility.py
+      - name: Publish content-free diagnostic capsule only
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: native-sidepanel-feasibility-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-sidepanel-capsule/native-sidepanel-feasibility.json
+          if-no-files-found: error
+          retention-days: 14

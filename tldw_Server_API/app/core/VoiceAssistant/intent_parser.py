@@ -367,14 +367,17 @@ class IntentParser:
         """Use LLM to parse complex or ambiguous intents."""
         try:
             # Import here to avoid circular imports and allow graceful degradation
-            from tldw_Server_API.app.core.LLM_Calls.LLM_API_Calls_Unified import chat_api_call_async
+            from tldw_Server_API.app.core.LLM_Calls import gateway as llm_gateway
+            from tldw_Server_API.app.core.LLM_Calls.provider_results import extract_response_content
 
             # Build prompt for intent classification
             available_commands = self.registry.get_all_commands(user_id)
-            command_descriptions = "\n".join([
-                f"- {cmd.name}: {cmd.description or 'No description'} (triggers: {', '.join(cmd.phrases[:3])})"
-                for cmd in available_commands[:10]  # Limit to top 10
-            ])
+            command_descriptions = "\n".join(
+                [
+                    f"- {cmd.name}: {cmd.description or 'No description'} (triggers: {', '.join(cmd.phrases[:3])})"
+                    for cmd in available_commands[:10]  # Limit to top 10
+                ]
+            )
 
             system_prompt = f"""You are an intent parser for a voice assistant. Classify the user's intent and extract any relevant entities.
 
@@ -393,32 +396,41 @@ Only respond with valid JSON, no other text."""
             messages = []
             if context and context.get("conversation_history"):
                 for turn in context["conversation_history"][-3:]:  # Last 3 turns
-                    messages.append({
-                        "role": turn["role"],
-                        "content": turn["content"],
-                    })
+                    messages.append(
+                        {
+                            "role": turn["role"],
+                            "content": turn["content"],
+                        }
+                    )
 
             messages.append({"role": "user", "content": text})
 
             # Call LLM
-            response = await chat_api_call_async(
-                input_data=text,
-                custom_prompt=system_prompt,
+            llm_response = await llm_gateway.perform_chat_api_call_async(
+                messages_payload=[{"role": "user", "content": text}],
+                system_message=system_prompt,
                 api_endpoint="openai",  # Use configured default
                 api_key=None,  # Use configured key
                 temp=0.1,
                 max_tokens=200,
+                streaming=False,
                 llm_surface="voice.assistant",
             )
+            response = extract_response_content(llm_response)
 
             if not response:
                 return None
 
             # Parse LLM response
             try:
-                # Extract JSON from response
-                json_match = re.search(r'\{[^{}]*\}', response, re.DOTALL)
-                result = json.loads(json_match.group()) if json_match else json.loads(response)
+                # Parse the whole object so nested entities and literal braces survive.
+                try:
+                    result = json.loads(response)
+                except json.JSONDecodeError:
+                    fenced = re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*", response, re.DOTALL | re.IGNORECASE)
+                    if fenced is None:
+                        raise
+                    result = json.loads(fenced.group(1))
 
                 confidence = float(result.get("confidence", 0.5))
 
@@ -458,14 +470,14 @@ Only respond with valid JSON, no other text."""
                 )
 
             except json.JSONDecodeError:
-                logger.debug(f"Failed to parse LLM response as JSON: {response[:100]}")
+                logger.debug("Failed to parse LLM response as JSON")
                 return None
 
         except ImportError:
             logger.warning("LLM API not available for intent parsing")
             return None
         except Exception as e:
-            logger.warning(f"LLM intent parsing failed: {e}")
+            logger.warning("LLM intent parsing failed ({})", type(e).__name__)
             return None
 
 

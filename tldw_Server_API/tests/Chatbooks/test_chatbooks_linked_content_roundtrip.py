@@ -228,8 +228,10 @@ def test_note_links_survive_active_sync_capture(tmp_path, monkeypatch):
     service = ChatbookService(user_id="user-1", db=db)
     note_path = tmp_path / "content/notes/note_source-note.md"
     note_path.parent.mkdir(parents=True)
-    note_path.write_text(
-        "---\ntitle: Linked capture\nconversation_id: source-chat\nmessage_id: source-message\n---\n\n" + NOTE
+    note_path.write_bytes(
+        ("---\ntitle: Linked capture\nconversation_id: source-chat\nmessage_id: source-message\n---\n\n" + NOTE).encode(
+            "utf-8"
+        )
     )
     status = ImportJob(job_id="note-capture", user_id="user-1", status=ImportStatus.IN_PROGRESS, chatbook_path="local")
     service._import_notes(
@@ -246,6 +248,24 @@ def test_note_links_survive_active_sync_capture(tmp_path, monkeypatch):
     assert status.successful_items == 1 and not status.failed_items  # nosec B101 -- Pytest behavior assertion.
     assert (note["content"], note["conversation_id"], note["message_id"]) == (NOTE, conversation, message)  # nosec B101 -- Pytest behavior assertion.
     assert _domains(sync_store) == ["notes.note"]  # nosec B101 -- Pytest behavior assertion.
+
+
+def test_active_sync_fixture_keeps_exact_bytes_with_windows_text_writes(tmp_path, monkeypatch):
+    """Retain declared LF bytes through real capture under Windows text defaults."""
+    note_path = tmp_path / "content/notes/note_source-note.md"
+    write_text = Path.write_text
+
+    def windows_text_write(path, data, *args, **kwargs):
+        """Translate only the owned fixture's default, preserving explicit keywords."""
+        if path == note_path and kwargs.get("newline") is None:
+            kwargs["newline"] = "\r\n"
+        return write_text(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", windows_text_write)
+    test_note_links_survive_active_sync_capture(tmp_path, monkeypatch)
+    assert note_path.read_bytes() == (
+        "---\ntitle: Linked capture\nconversation_id: source-chat\nmessage_id: source-message\n---\n\n" + NOTE
+    ).encode("utf-8")
 
 
 @pytest.mark.parametrize("linked_archive", ["\r\nRowan\r\n\r\n", "\rRowan\r\r"], indirect=True)

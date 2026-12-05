@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 import pytest
+import tomllib
 import yaml
 
 
@@ -468,6 +469,12 @@ PLAYWRIGHT_BROWSER_JOBS = {
         "onboarding-gate",
         "smoke-gate"
     ],
+    "uat390-391-controlled-qualification.yml": [
+        "journeys"
+    ],
+    "uat-native-sidepanel-feasibility.yml": [
+        "native-surface"
+    ],
     "ui-research-workspace-nightly.yml": [
         "webui-research-workspace-real-backend",
         "extension-research-workspace-real-backend"
@@ -863,6 +870,7 @@ def test_full_suite_ffmpeg_setup_scopes_heavy_install_to_media_runtime_shards() 
         "matrix.shard.name == 'rag-new-unit-media-ingest' || "
         "matrix.shard.name == 'product-claims-service' || "
         "matrix.shard.name == 'auth-integration-s-z' || "
+        "matrix.shard.name == 'auth-integration-single-user-cookie' || "
         "(matrix.shard.name == 'platform-services-core' || "
         "matrix.shard.name == 'platform-services-main-routing' || "
         "matrix.shard.name == 'platform-services-main-pollers') }}"
@@ -1072,12 +1080,15 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "auth-core-unit-m-z",
             "auth-integration-admin-auth",
             "auth-integration-authnz",
-            "auth-integration-b-o",
+            "auth-integration-b-d",
+            "auth-integration-e-o",
             "auth-integration-postgres-profiles",
             "auth-integration-prompts-providers",
             "auth-integration-s-z",
+            "auth-integration-single-user-cookie",
             "auth-postgres",
-            "auth-sqlite",
+            "auth-sqlite-a-l",
+            "auth-sqlite-m-z",
             "auth-unit-a-l",
             "auth-unit-m-z",
             "chacha-core-stores",
@@ -1177,7 +1188,10 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "product-evaluations-recipes-persona",
             "product-evaluations-unit",
             "product-flashcards",
-            "product-notes-persona",
+            "product-notes-legacy",
+            "product-notes-new",
+            "product-persona",
+            "product-personalization",
             "product-prompt-studio",
             "product-prompts-legacy",
             "product-prompts-new",
@@ -1185,14 +1199,6 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "product-watchlists-core",
             "product-watchlists-pipeline",
         } | workflow_shards
-        if job_name in ("full-suite-linux-312-shards", "full-suite-linux-313-shards"):
-            product_shards.remove("product-notes-persona")
-            product_shards.update({
-                "product-notes-legacy",
-                "product-notes-new",
-                "product-persona",
-                "product-personalization",
-            })
         assert product_shards.issubset(shard_names)
         assert "product-workflows" not in shard_names
         assert "product-workflows-adapters" not in shard_names
@@ -2176,16 +2182,31 @@ def test_writing_partitions_isolate_app_setup_and_preserve_every_module() -> Non
         )
 
 def test_auth_integration_separates_expensive_suites_and_preserves_every_file() -> None:
-    """Keep the four expensive auth families independent under existing job budgets."""
+    """Keep expensive auth families independent under existing job budgets."""
     workflow = _load(".github/workflows/ci.yml")
     root = Path("tldw_Server_API/tests/AuthNZ/integration")
     files = {path.as_posix() for path in root.glob("test_[b-z]*.py")}
     expensive = (
+        "test_chat_share_cookie_session.py",
         "test_evaluations_cookie_session.py",
         "test_postgres_runtime_schema.py",
         "test_prompt_studio_cookie_session.py",
+        "test_sessions_api_cookie.py",
         "test_single_user_cookie_session.py",
     )
+    partition_patterns = {
+        "auth-integration-b-d": ("test_[b-d]*.py",),
+        "auth-integration-e-o": ("test_[e-o]*.py",),
+        "auth-integration-single-user-cookie": ("test_single_user_cookie_session.py",),
+        "auth-integration-s-z": (
+            "test_scheduler*.py",
+            "test_session*.py",
+            "test_single_user_[bl]*.py",
+            "test_single_user_claims*.py",
+            "test_storage*.py",
+            "test_[t-z]*.py",
+        ),
+    }
     jobs = (
         "full-suite-linux-312-shards",
         "full-suite-linux-313-shards",
@@ -2225,6 +2246,66 @@ def test_auth_integration_separates_expensive_suites_and_preserves_every_file() 
             job,
             assignments,
         )  # nosec B101 -- Independent real-app/database workloads need separate job budgets.
+        shard_patterns = {shard["name"]: set(str(shard["paths"]).split()) for shard in shards}
+        assert "auth-integration-b-o" not in shard_patterns
+        partition_files = set()
+        for name, patterns in partition_patterns.items():
+            assert name in shard_patterns, (job, name)
+            expected = {(root / pattern).as_posix() for pattern in patterns}
+            assert shard_patterns[name] == expected, (job, name)
+            partition_files.update(filename for filename, names in owners.items() if names == [name])
+        original_files = {
+            path.as_posix() for pattern in ("test_[b-o]*.py", "test_[s-z]*.py") for path in root.glob(pattern)
+        }
+        assert partition_files == original_files, (job, partition_files ^ original_files)
+
+
+def test_auth_sqlite_partitions_preserve_recursive_test_ownership() -> None:
+    """Keep every SQLite auth test in one independently budgeted owner."""
+    workflow = _load(".github/workflows/ci.yml")
+    root = Path("tldw_Server_API/tests/AuthNZ_SQLite")
+    config = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    files = {
+        path
+        for pattern in config["tool"]["pytest"]["ini_options"]["python_files"]
+        for path in root.rglob(pattern)
+        if path.is_file()
+    }
+    expected = {
+        "auth-sqlite-a-l": {(root / "test_[a-l]*.py").as_posix()},
+        "auth-sqlite-m-z": {(root / "test_[m-z]*.py").as_posix()},
+    }
+    jobs = (
+        "full-suite-linux-312-shards",
+        "full-suite-linux-313-shards",
+        "full-suite-macos-312-shards",
+        "full-suite-windows-312-shards",
+        "full-suite-os-313-release-shards",
+        "full-suite-windows-313-release-shards",
+    )
+    for job in jobs:
+        shards = workflow["jobs"][job]["strategy"]["matrix"]["shard"]
+        owners: dict[Path, list[str]] = {path: [] for path in files}
+        for shard in shards:
+            for pattern in str(shard["paths"]).split():
+                selected = Path(pattern.split("::", 1)[0])
+                if selected.is_dir():
+                    matches = {path for path in files if selected in path.parents}
+                else:
+                    matches = files.intersection(Path().glob(selected.as_posix()))
+                if shard["name"] in expected:
+                    assert matches, (job, shard["name"], pattern)
+                for path in matches:
+                    owners[path].append(shard["name"])
+        assert files and all(len(names) == 1 for names in owners.values()), (
+            job,
+            {path.as_posix(): names for path, names in owners.items() if len(names) != 1},
+        )
+        assert {names[0] for names in owners.values()} == set(expected), job
+        shard_patterns = {shard["name"]: set(str(shard["paths"]).split()) for shard in shards}
+        assert "auth-sqlite" not in shard_patterns, job
+        for name, patterns in expected.items():
+            assert shard_patterns[name] == patterns, (job, name)
 
 
 def test_auth_core_unit_partitions_cover_each_file_once() -> None:
@@ -2789,8 +2870,8 @@ def test_gap5_partitions_preserve_workload_pgvector_and_admission() -> None:
         assert files and all(len(names) == 1 for names in owners.values()), (job, owners)  # nosec B101 -- No omission or duplication.
         assert {names[0] for names in owners.values()} == set(groups)  # nosec B101 -- Three independent budgets.
 
-def test_notes_persona_linux_partitions_preserve_every_module_once() -> None:
-    """Give the timed-out product families independent unchanged Linux budgets."""
+def test_notes_persona_partitions_preserve_every_module_once() -> None:
+    """Give the timed-out product families independent unchanged native budgets."""
     from Helper_Scripts.ci.check_shard_coverage import is_covered
 
     workflow = _load(".github/workflows/ci.yml")
@@ -2810,7 +2891,9 @@ def test_notes_persona_linux_partitions_preserve_every_module_once() -> None:
         for path in Path(directory).rglob("*.py")
         if path.name.startswith("test_") or path.name.endswith("_test.py")
     }
-    for job in ("full-suite-linux-312-shards", "full-suite-linux-313-shards"):
+    for job in ("full-suite-linux-312-shards", "full-suite-linux-313-shards",
+                "full-suite-macos-312-shards", "full-suite-windows-312-shards",
+                "full-suite-os-313-release-shards", "full-suite-windows-313-release-shards"):
         shards = workflow["jobs"][job]["strategy"]["matrix"]["shard"]
         assert len(shards) <= 256  # nosec B101 -- Preserve matrix admission.
         assert all(shard["name"] != "product-notes-persona" for shard in shards)  # nosec B101 -- Retire the combined budget.

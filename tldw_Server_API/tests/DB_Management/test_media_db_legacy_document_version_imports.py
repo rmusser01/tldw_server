@@ -157,7 +157,7 @@ def test_versions_endpoint_imports_document_version_from_legacy_wrappers(
     )
 
     reloaded = importlib.reload(versions_endpoint)
-    assert reloaded.get_document_version is media_db_api.get_document_version
+    assert reloaded._api is media_db_api
 
 
 def test_data_tables_jobs_worker_imports_document_version_from_legacy_wrappers(

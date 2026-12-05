@@ -12,96 +12,88 @@
 
 from __future__ import annotations
 
-import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-
 pytestmark = [pytest.mark.unit, pytest.mark.performance]
 
 
-def _jobs_db(tmp_path: Path, name: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(tmp_path / name)
-    conn.execute(
-        """CREATE TABLE jobs (
-            id INTEGER PRIMARY KEY, domain TEXT, queue TEXT, job_type TEXT,
-            status TEXT, available_at TEXT, owner_user_id TEXT, priority INTEGER,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-        )"""
-    )
-    return conn
-
-
-def test_reconcile_single_aggregate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The SQLite reconcile branch issues one COUNT-less aggregate for groups."""
+@pytest.fixture
+def metrics_service(tmp_path, monkeypatch):
+    """Use the official schema and counter-backed gauge path on private SQLite."""
     from tldw_Server_API.app.services import jobs_metrics_service as svc
 
-    conn = _jobs_db(tmp_path, "jobs.db")
-    rows = [
-        ("media_ingest", "default", "ingest", "queued", None),
-        ("media_ingest", "default", "ingest", "queued", "2099-01-01"),
-        ("media_ingest", "default", "ingest", "processing", None),
-        ("chatbooks", "default", "build", "processing", None),
-    ]
-    for domain, queue, job_type, status, available_at in rows:
-        conn.execute(
-            "INSERT INTO jobs (domain, queue, job_type, status, available_at) VALUES (?,?,?,?,?)",
-            (domain, queue, job_type, status, available_at),
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "metrics.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setenv("JOBS_COUNTERS_ENABLED", "true")
+    # JobManager's operations own their connections; it retains no open handle.
+    return svc.JobsMetricsService()
+
+
+def test_reconcile_single_aggregate(metrics_service, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real SQLite manager reconciles groups with one COUNT-less aggregate."""
+    service = metrics_service
+    manager = service.jm
+    for domain, job_type in (("media_ingest", "ingest"), ("chatbooks", "build")):
+        created = manager.create_job(
+            domain=domain,
+            queue="default",
+            job_type=job_type,
+            payload={},
+            owner_user_id=None,
         )
-    conn.commit()
-
-    # Drive reconcile_once on the SQLite branch via a stub JobManager whose
-    # _connect returns the seeded connection.
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS job_counters ("
-        "domain TEXT, queue TEXT, job_type TEXT, ready_count INTEGER,"
-        " scheduled_count INTEGER, processing_count INTEGER, quarantined_count INTEGER,"
-        " updated_at TEXT, PRIMARY KEY (domain, queue, job_type))"
-    )
-    conn.commit()
-
-    db_path = tmp_path / "jobs.db"
+        claimed = manager.acquire_next_job(
+            domain=domain,
+            queue="default",
+            lease_seconds=60,
+            worker_id="metrics-test",
+        )
+        assert claimed["id"] == created["id"]
+    for available_at in (None, datetime(2099, 1, 1, tzinfo=UTC)):
+        manager.create_job(
+            domain="media_ingest",
+            queue="default",
+            job_type="ingest",
+            payload={},
+            owner_user_id=None,
+            available_at=available_at,
+        )
+    conn = manager._connect()
+    try:
+        stale = conn.execute("UPDATE job_counters SET ready_count=0, scheduled_count=0, processing_count=0")
+        assert stale.rowcount == 2
+        conn.commit()
+    finally:
+        conn.close()
     statements: list[str] = []
+    connect = manager._connect
 
-    class _FakeJM:
-        backend = "sqlite"
+    def trace_connection():
+        conn = connect()
+        conn.set_trace_callback(statements.append)
+        return conn
 
-        @staticmethod
-        def _connect():
-            fresh = sqlite3.connect(db_path)
-            fresh.set_trace_callback(statements.append)
-            return fresh
-
-        @staticmethod
-        def _update_gauges(**kwargs: Any) -> None:
-            return None
-
-    service = svc.JobsMetricsService.__new__(svc.JobsMetricsService)
-    service.jm = _FakeJM()
-    service.group_cap = 100
-    with monkeypatch.context() as m:
-        m.setattr(svc, "_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS", (Exception,))
-        reconciled = service.reconcile_once(limit_groups=100)
+    monkeypatch.setattr(manager, "_connect", trace_connection)
+    reconciled = service.reconcile_once(limit_groups=100)
     assert reconciled == 2
 
-    aggregate_selects = [
-        s for s in statements
-        if "SUM(CASE WHEN" in s and "GROUP BY domain, queue, job_type" in s
-    ]
+    aggregate_selects = [s for s in statements if "SUM(CASE WHEN" in s and "GROUP BY domain, queue, job_type" in s]
     assert len(aggregate_selects) == 1, "one aggregate for all groups"
     assert not any("COUNT(*) FROM jobs WHERE domain=" in s for s in statements), "no per-group COUNT scans"
 
-    counters = {
-        (r[0], r[1], r[2]): (r[3], r[4], r[5])
-        for r in conn.execute(
-            "SELECT domain, queue, job_type, ready_count, scheduled_count, processing_count FROM job_counters"
-        ).fetchall()
-    }
-    # NOTE: job_counters table is created by the service under test; if the
-    # helper did not create it the dict is empty and the counts assert below
-    # would fail — assert explicitly.
+    conn = manager._connect()
+    try:
+        counters = {
+            (r[0], r[1], r[2]): (r[3], r[4], r[5])
+            for r in conn.execute(
+                "SELECT domain, queue, job_type, ready_count, scheduled_count, processing_count FROM job_counters"
+            ).fetchall()
+        }
+    finally:
+        conn.close()
     assert counters.get(("media_ingest", "default", "ingest")) == (1, 1, 1)
     assert counters.get(("chatbooks", "default", "build")) == (0, 0, 1)
 
@@ -183,7 +175,6 @@ def test_ingest_batch_stops_at_the_limit() -> None:
     assert [job["id"] for job in jobs] == [1, 2, 3]
 
 
-
 def test_listing_jobs_without_a_batch_group_returns_only_those(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The manager filter behind the compatibility scan, on a real SQLite job table."""
     from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -191,13 +182,32 @@ def test_listing_jobs_without_a_batch_group_returns_only_those(tmp_path: Path, m
     monkeypatch.setenv("JOBS_BACKEND", "sqlite")
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
     manager = JobManager(db_path=str(tmp_path / "jobs.db"))
-    indexed = manager.create_job(domain="media_ingest", queue="default", job_type="media_ingest_item",
-                                 payload={"batch_id": "b-1"}, batch_group="b-1", owner_user_id="1")
-    legacy = manager.create_job(domain="media_ingest", queue="default", job_type="media_ingest_item",
-                                payload={"batch_id": "b-1"}, owner_user_id="1")
-    blank = manager.create_job(domain="media_ingest", queue="default", job_type="media_ingest_item",
-                               payload={"batch_id": "b-1"}, batch_group="", owner_user_id="1")
-    other_domain = manager.create_job(domain="chatbooks", queue="default", job_type="build", payload={}, owner_user_id="1")
+    indexed = manager.create_job(
+        domain="media_ingest",
+        queue="default",
+        job_type="media_ingest_item",
+        payload={"batch_id": "b-1"},
+        batch_group="b-1",
+        owner_user_id="1",
+    )
+    legacy = manager.create_job(
+        domain="media_ingest",
+        queue="default",
+        job_type="media_ingest_item",
+        payload={"batch_id": "b-1"},
+        owner_user_id="1",
+    )
+    blank = manager.create_job(
+        domain="media_ingest",
+        queue="default",
+        job_type="media_ingest_item",
+        payload={"batch_id": "b-1"},
+        batch_group="",
+        owner_user_id="1",
+    )
+    other_domain = manager.create_job(
+        domain="chatbooks", queue="default", job_type="build", payload={}, owner_user_id="1"
+    )
 
     def ids(rows: list[dict[str, Any]]) -> set[int]:
         return {int(row["id"]) for row in rows}
@@ -207,6 +217,8 @@ def test_listing_jobs_without_a_batch_group_returns_only_those(tmp_path: Path, m
     assert ids(ungrouped) == {int(legacy["id"]), int(blank["id"])}
     # A domain filter still applies, and the two batch filters never both match a row.
     assert ids(manager.list_jobs(missing_batch_group=True)) == {
-        int(legacy["id"]), int(blank["id"]), int(other_domain["id"])
+        int(legacy["id"]),
+        int(blank["id"]),
+        int(other_domain["id"]),
     }
     assert manager.list_jobs(domain="media_ingest", batch_group="b-1", missing_batch_group=True) == []

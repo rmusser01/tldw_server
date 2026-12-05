@@ -290,23 +290,25 @@ def test_same_dir_temp_write_closes_fd_when_fdopen_fails(
 ) -> None:
     storage = _storage_module()
     target_path = tmp_path / "asset.png"
+    opened_fds: list[int] = []
     closed_fds: list[int] = []
     real_close = storage.os.close
 
     def fail_fdopen(fd: int, mode: str):
+        opened_fds.append(fd)
         raise OSError("fdopen failed")
 
     def record_close(fd: int) -> None:
         closed_fds.append(fd)
         real_close(fd)
 
-    monkeypatch.setattr(storage.os, "fdopen", fail_fdopen)
-    monkeypatch.setattr(storage.os, "close", record_close)
+    monkeypatch.setattr(storage, "os", SimpleNamespace(fdopen=fail_fdopen, close=record_close))
 
     with pytest.raises(OSError, match="fdopen failed"):
         storage._write_same_dir_temp_file(target_path, b"content")
 
     assert len(closed_fds) == 1
+    assert closed_fds == opened_fds
     assert list(tmp_path.glob(f".{target_path.name}.*.tmp")) == []
 
 

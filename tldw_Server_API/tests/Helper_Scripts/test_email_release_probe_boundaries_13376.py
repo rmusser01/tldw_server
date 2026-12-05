@@ -122,11 +122,13 @@ async def test_release_rejects_effective_connector_or_worker_enablement(release_
             await validate(client, read_headers={}, sample_media_id=101, expected_media_ids=EXPECTED_IDS)
 
 
-def guard_preamble(script, tmp_path, *, manifest=None):
+def guard_preamble(script, tmp_path, *, manifest=None, manifest_permissions=None):
     """Execute guard setup in a process that stops before application imports.
 
     No database, model, network or server module can import. The temporary-root
     factory records attempts instead of creating a retained probe directory.
+    Explicit POSIX-metadata inputs model only this synthetic manifest on Windows;
+    they do not establish native Windows credential-file privacy.
     """
     code = '''
 import json
@@ -134,6 +136,7 @@ import os
 import runpy
 import sys
 import tempfile
+from pathlib import Path
 
 class ApplicationImportStopped(RuntimeError):
     pass
@@ -151,6 +154,13 @@ def root_factory(*args, **kwargs):
 tempfile.mkdtemp = root_factory
 sys.meta_path.insert(0, StopApplicationImports())
 sys.path.insert(0, os.path.dirname(sys.argv[1]))
+if sys.argv[4] != "native":
+    import email_million_search_13376 as probe
+    from tldw_Server_API.tests.Helper_Scripts._email_probe_manifest_contract import bind_posix_manifest_contract
+
+    probe._validate_postgres_manifest = bind_posix_manifest_contract(
+        probe._validate_postgres_manifest, Path(sys.argv[3]), int(sys.argv[4]),
+    )
 try:
     runpy.run_path(sys.argv[1], run_name="probe_guard_test")
 except ApplicationImportStopped:
@@ -179,7 +189,8 @@ print(json.dumps({
         environment["EMAIL_PROBE_PG_MANIFEST"] = str(manifest)
     # Fixed Python code and repository probe paths; no shell or application imports.
     result = subprocess.run(  # nosec B603
-        [sys.executable, "-c", code, str(PROBES / script), str(tmp_path)],
+        [sys.executable, "-c", code, str(PROBES / script), str(tmp_path),
+         str(manifest) if manifest is not None else "", str(manifest_permissions) if manifest_permissions is not None else "native"],
         env=environment, capture_output=True, text=True, timeout=15, check=True,
     )
     return json.loads(result.stdout)
@@ -209,12 +220,14 @@ def test_postgres_guard_rejects_unsafe_manifest_before_creating_root(tmp_path, u
         target = manifest.with_name("target.json")
         manifest.rename(target)
         manifest.symlink_to(target)
-    observed = guard_preamble("email_archive_throughput_postgres_2026_09_25.py", tmp_path, manifest=manifest)
+    observed = guard_preamble("email_archive_throughput_postgres_2026_09_25.py", tmp_path, manifest=manifest,
+                              manifest_permissions=0o644 if unsafe == "public" else 0o600)
     assert observed["status"] == "rejected"
     assert observed["roots_created"] == 0
 
 
 def test_postgres_guard_accepts_private_generated_target_before_application_imports(tmp_path):
+    """POSIX-metadata contract, not native Windows private-manifest support."""
     manifest = tmp_path / "private.json"
     manifest.write_text(json.dumps({
         "host": "127.0.0.1", "port": 5434, "role": "email_probe_012345abcd",
@@ -222,11 +235,26 @@ def test_postgres_guard_accepts_private_generated_target_before_application_impo
         "content_db": "email_content_012345abcd",
     }), encoding="utf-8")
     manifest.chmod(0o600)
-    observed = guard_preamble("email_archive_throughput_postgres_2026_09_25.py", tmp_path, manifest=manifest)
+    observed = guard_preamble("email_archive_throughput_postgres_2026_09_25.py", tmp_path, manifest=manifest,
+                              manifest_permissions=0o600)
     assert observed == {
         "status": "configured", "roots_created": 1,
         "content_mode": "postgresql", "backend": "postgresql", "has_pg_dsn": True,
     }
+
+
+def test_native_manifest_guard_fails_closed_without_windows_private_mode(tmp_path):
+    """No metadata model: Windows must reject before root or application setup."""
+    manifest = tmp_path / "native.json"
+    manifest.write_text(json.dumps({
+        "host": "127.0.0.1", "port": 5434, "role": "email_probe_012345abcd",
+        "password": token_urlsafe(24), "auth_db": "email_auth_012345abcd",
+        "content_db": "email_content_012345abcd",
+    }), encoding="utf-8")
+    manifest.chmod(0o600)
+    observed = guard_preamble("email_archive_throughput_postgres_2026_09_25.py", tmp_path, manifest=manifest)
+    assert observed["status"] == ("configured" if os.name == "posix" else "rejected")
+    assert observed["roots_created"] == (1 if os.name == "posix" else 0)
 
 
 @pytest.mark.parametrize("configured,port,accepted", [
@@ -234,6 +262,7 @@ def test_postgres_guard_accepts_private_generated_target_before_application_impo
     ("1", True, False), ("65535", 65535, True), ("1", 1, True),
 ])
 def test_private_manifest_port_matches_configured_loopback_only(monkeypatch, tmp_path, configured, port, accepted):
+    """Port checks use real POSIX permissions or the named metadata contract."""
     if configured is None:
         monkeypatch.delenv("EMAIL_PROBE_PG_PORT", raising=False)
     else:
@@ -245,7 +274,8 @@ def test_private_manifest_port_matches_configured_loopback_only(monkeypatch, tmp
         "content_db": "email_content_012345abcd",
     }))
     manifest.chmod(0o600)
-    observed = guard_preamble("email_archive_throughput_postgres_2026_09_25.py", tmp_path, manifest=manifest)
+    observed = guard_preamble("email_archive_throughput_postgres_2026_09_25.py", tmp_path, manifest=manifest,
+                              manifest_permissions=0o600)
     assert observed["status"] == ("configured" if accepted else "rejected")
     assert observed["roots_created"] == (1 if accepted else 0)
 
@@ -260,6 +290,7 @@ def test_private_manifest_rejects_invalid_port_configuration_before_roots(monkey
         "content_db": "email_content_012345abcd",
     }))
     manifest.chmod(0o600)
-    observed = guard_preamble("email_archive_throughput_postgres_2026_09_25.py", tmp_path, manifest=manifest)
+    observed = guard_preamble("email_archive_throughput_postgres_2026_09_25.py", tmp_path, manifest=manifest,
+                              manifest_permissions=0o600)
     assert observed["status"] == "rejected"
     assert observed["roots_created"] == 0

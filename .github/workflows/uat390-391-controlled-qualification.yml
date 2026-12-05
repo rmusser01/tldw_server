@@ -1,0 +1,234 @@
+name: UAT390 and UAT391 controlled qualification
+
+on:
+  push:
+    branches: [codex/uat390-391-controlled-qualification-20261203]
+    paths:
+      - .github/workflows/uat390-391-controlled-qualification.yml
+      - Helper_Scripts/ci/uat390_391_hosted.py
+      - Helper_Scripts/ci/test_uat390_391_hosted.py
+      - Helper_Scripts/ci/uat390_391_constraints.txt
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uat390-391-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  diagnostic-controls:
+    name: Diagnostic helper controls
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/uat390-391-controlled-qualification-20261203' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UAT_SOURCE_ROOT: ${{ github.workspace }}
+      UV_CONSTRAINT: ${{ github.workspace }}/.uat390-391-diagnostic/Helper_Scripts/ci/uat390_391_constraints.txt
+      PIP_CONSTRAINT: ${{ github.workspace }}/.uat390-391-diagnostic/Helper_Scripts/ci/uat390_391_constraints.txt
+      PYTHONPATH: ${{ github.workspace }}/.uat390-391-diagnostic/Helper_Scripts/ci:${{ github.workspace }}:${{ github.workspace }}/mock_openai_server
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      TLDW_TEST_NO_DOCKER: '1'
+      AUTO_DOWNLOAD_MODELS: 'false'
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+    steps:
+      - name: Checkout frozen application
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 5ed9317ce0a8b82dd20a65cf2ecff777718ca963
+          persist-credentials: false
+      - name: Checkout reviewed controls
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          path: .uat390-391-diagnostic
+          persist-credentials: false
+          sparse-checkout: |
+            Helper_Scripts/ci/uat390_391_hosted.py
+            Helper_Scripts/ci/test_uat390_391_hosted.py
+            Helper_Scripts/ci/uat390_391_constraints.txt
+            .github/workflows/uat390-391-controlled-qualification.yml
+          sparse-checkout-cone-mode: false
+      - name: Native backend prerequisites
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'false'
+          install-portaudio: 'true'
+      - name: Python 3.12 and ordinary backend dependencies
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: '3.12'
+          extras: dev
+          use-uv: 'true'
+      - name: Bind source and resolved runtime
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          import uat390_391_hosted as driver
+          driver.require_run_context(os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF'], os.environ['GITHUB_RUN_ATTEMPT'])
+          driver.check_source(Path(os.environ['UAT_SOURCE_ROOT']))
+          observer = Path(driver.__file__).resolve().parents[2]
+          env = {'PATH': os.environ['PATH']}
+          if driver.command(['git', 'rev-parse', 'HEAD'], cwd=observer, env=env).strip() != os.environ['GITHUB_SHA']:
+              raise ValueError('Diagnostic checkout is not the workflow head')
+          if driver.command(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=observer, env=env).strip():
+              raise ValueError('Diagnostic tracked bytes changed')
+          driver.record_runtime_compatibility(Path(driver.__file__).with_name('uat390_391_constraints.txt'))
+          print(json.dumps({'sourceHead': driver.SOURCE_SHA, 'diagnosticHead': os.environ['GITHUB_SHA'], 'runtimeCompatibility': driver.STATE['runtimeCompatibility']}, sort_keys=True))
+          PY
+      - name: Run complete diagnostic controls and recheck sources
+        run: |
+          python -m pytest --noconftest -p pytest_timeout --timeout=300 --timeout-method=thread \
+            -p no:cacheprovider --tb=no --show-capture=no -q \
+            .uat390-391-diagnostic/Helper_Scripts/ci/test_uat390_391_hosted.py || task177_status=$?
+          task177_status=${task177_status:-0}
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import uat390_391_hosted as driver
+          driver.check_source(Path(os.environ['UAT_SOURCE_ROOT']))
+          observer = Path(driver.__file__).resolve().parents[2]
+          env = {'PATH': os.environ['PATH']}
+          if driver.command(['git', 'rev-parse', 'HEAD'], cwd=observer, env=env).strip() != os.environ['GITHUB_SHA']:
+              raise ValueError('Diagnostic checkout is not the workflow head')
+          if driver.command(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=observer, env=env).strip():
+              raise ValueError('Diagnostic tracked bytes changed')
+          PY
+          exit "$task177_status"
+  journeys:
+    needs: diagnostic-controls
+    name: Controlled journeys (${{ matrix.cell }})
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/uat390-391-controlled-qualification-20261203' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        cell: [sqlite-single, pg-single]
+    services:
+      postgres:
+        # An empty image disables this service for the SQLite cell.
+        image: ${{ matrix.cell == 'pg-single' && 'postgres:18-bookworm' || '' }}
+        env:
+          POSTGRES_USER: uat_fixture_admin
+          POSTGRES_PASSWORD: uat_disposable_fixture_only
+          POSTGRES_DB: postgres
+        ports: ['5432/tcp']
+        options: >-
+          --health-cmd "pg_isready -U uat_fixture_admin -d postgres"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      UV_CONSTRAINT: ${{ github.workspace }}/.uat390-391-diagnostic/Helper_Scripts/ci/uat390_391_constraints.txt
+      PIP_CONSTRAINT: ${{ github.workspace }}/.uat390-391-diagnostic/Helper_Scripts/ci/uat390_391_constraints.txt
+      SKIP_WXT_PREPARE: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE: advanced
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
+      NEXT_DISABLE_MEM_OVERRIDE: '1'
+      NODE_OPTIONS: --max-old-space-size=5120
+    steps:
+      - name: Checkout frozen application
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 5ed9317ce0a8b82dd20a65cf2ecff777718ca963
+          persist-credentials: false
+
+      - name: Checkout only the reviewed diagnostic
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          path: .uat390-391-diagnostic
+          persist-credentials: false
+          sparse-checkout: |
+            Helper_Scripts/ci/uat390_391_hosted.py
+            Helper_Scripts/ci/uat390_391_constraints.txt
+          sparse-checkout-cone-mode: false
+
+      - name: Native backend prerequisites
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'false'
+          install-portaudio: 'true'
+
+      - name: Python 3.12 and ordinary backend dependencies
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: '3.12'
+          extras: dev
+          use-uv: 'true'
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.2'
+
+      - name: Locked frontend dependencies
+        working-directory: apps/tldw-frontend
+        run: bun install --frozen-lockfile
+
+      - name: Install actual Chromium
+        working-directory: apps/tldw-frontend
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/uat390-391-browsers
+        run: bunx playwright install --with-deps chromium
+
+      - name: Production build and standalone assets
+        working-directory: apps/tldw-frontend
+        run: |
+          # The development profile preserves Advanced mode; Next still performs a production build.
+          bun run build:dev
+          cp -R public .next/standalone/apps/tldw-frontend/public
+          cp -R .next/static .next/standalone/apps/tldw-frontend/.next/static
+
+      - name: Original journeys with official provisioning
+        timeout-minutes: 22
+        env:
+          UAT_CELL: ${{ matrix.cell }}
+          UAT_SOURCE_ROOT: ${{ github.workspace }}
+          UAT_DIAGNOSTIC_SHA: ${{ github.sha }}
+          UAT_BROWSER_PATH: ${{ runner.temp }}/uat390-391-browsers
+          UAT_REPORT_DIR: ${{ runner.temp }}/uat390-391-capsule
+          TLDW_TEST_POSTGRES_REQUIRED: '1'
+          TLDW_TEST_NO_DOCKER: '1'
+          POSTGRES_TEST_HOST: 127.0.0.1
+          POSTGRES_TEST_PORT: ${{ job.services.postgres.ports['5432'] || '5432' }}
+          POSTGRES_TEST_USER: uat_fixture_admin
+          POSTGRES_TEST_PASSWORD: uat_disposable_fixture_only
+          POSTGRES_TEST_DB: postgres
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/.uat390-391-diagnostic/Helper_Scripts/ci:$GITHUB_WORKSPACE"
+          python -m pytest \
+            -p no:cacheprovider -p pytest_timeout -p tldw_Server_API.tests._plugins.postgres -p uat390_391_hosted \
+            .uat390-391-diagnostic/Helper_Scripts/ci/uat390_391_hosted.py::test_controlled_journeys \
+            --confcutdir=.uat390-391-diagnostic/Helper_Scripts/ci \
+            --import-mode=prepend -o timeout=1200 --maxfail=1 --tb=short -q
+          python -c 'import json,os; from pathlib import Path; p=Path(os.environ["UAT_REPORT_DIR"])/"capsule.json"; assert json.loads(p.read_text())["qualified"] is True'
+
+      - name: Frozen tracked source guard
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = 5ed9317ce0a8b82dd20a65cf2ecff777718ca963
+          git diff --exit-code HEAD --
+
+      - name: Publish only the bounded capsule
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: uat390-391-${{ matrix.cell }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/uat390-391-capsule/capsule.json
+          if-no-files-found: error
+          retention-days: 7

@@ -24,9 +24,11 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 
 
-async def _require_billing_schema() -> None:
+async def _require_billing_schema(
+    pool: _database.DatabasePool = Depends(_database.get_db_pool),
+) -> None:
     """The OSS AuthNZ migrations intentionally omit the hosted billing tables."""
-    repo = _billing_repo.AuthnzBillingRepo(await _database.get_db_pool())
+    repo = _billing_repo.AuthnzBillingRepo(pool)
     if not await repo.has_admin_billing_tables():
         raise HTTPException(status_code=404, detail="Billing is not available on this server.")
 

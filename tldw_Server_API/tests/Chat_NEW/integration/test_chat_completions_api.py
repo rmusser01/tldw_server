@@ -9,6 +9,7 @@ import asyncio
 import configparser
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -43,16 +44,105 @@ def _message_text(message: dict) -> str:
         return content
     if isinstance(content, list):
         return "\n".join(
-            str(part.get("text") or "")
-            for part in content
-            if isinstance(part, dict) and part.get("type") == "text"
+            str(part.get("text") or "") for part in content if isinstance(part, dict) and part.get("type") == "text"
         )
     return ""
+
+
+@contextmanager
+def _saved_media_stores(tmp_path):
+    """Own explicitly selected SQLite stores without consulting ambient backends."""
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+    from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbFactory
+
+    path = tmp_path / "saved_chacha.db"
+    backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path)))
+    chacha_db = None
+    factory = None
+    try:
+        chacha_db = CharactersRAGDB(path, client_id="1", owner_user_id="1", backend=backend)
+        factory = MediaDbFactory.for_sqlite_path(str(tmp_path / "saved_media.db"), client_id="1")
+        yield chacha_db, factory
+    finally:
+        if factory is not None:
+            factory.close()
+        if chacha_db is not None:
+            chacha_db.close_all_connections()
+        backend.get_pool().close_all()
+
+
+@pytest.fixture
+def saved_media_chat(credentialed_test_client, tmp_path, monkeypatch):
+    """Inject real owned request sessions; global store selection is outside this fixture."""
+    from tldw_Server_API.app.api.v1.API_Deps import DB_Deps as media_db_deps
+
+    with _saved_media_stores(tmp_path) as (chacha_db, factory):
+
+        async def owned_media_db(request, current_user):
+            assert current_user.id == 1
+            db = factory.for_request()
+            try:
+                yield db
+            finally:
+                db.release_context_connection()
+
+        with monkeypatch.context() as bindings:
+            bindings.setattr(media_db_deps, "get_media_db_for_user", owned_media_db)
+            bindings.setitem(
+                credentialed_test_client.app.dependency_overrides,
+                get_chacha_db_for_user,
+                lambda: chacha_db,
+            )
+            media_db = factory.for_request()
+            try:
+                yield credentialed_test_client, media_db
+            finally:
+                media_db.release_context_connection()
+
+
+def test_saved_media_stores_never_select_an_ambient_backend(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.API_Deps import DB_Deps as media_db_deps
+    from tldw_Server_API.app.api.v1.utils.media_analysis import read_saved_media_text
+    from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime import backend_resolution
+
+    def reject_ambient(*args, **kwargs):
+        raise AssertionError("private saved-media stores consulted the ambient backend")
+
+    monkeypatch.setattr(chacha_module, "get_content_backend", reject_ambient)
+    monkeypatch.setattr(backend_resolution, "get_content_backend", reject_ambient)
+    monkeypatch.setattr(media_db_deps, "get_content_backend_instance", reject_ambient)
+    with _saved_media_stores(tmp_path) as (chacha_db, factory):
+        assert chacha_db.backend_type == BackendType.SQLITE
+        assert chacha_db.db_path.parent == tmp_path
+        assert factory.backend.backend_type == BackendType.SQLITE
+        assert Path(factory.db_path).parent == tmp_path
+        media_db = factory.for_request()
+        try:
+            media_id, _, _ = media_db.add_media_with_keywords(
+                title="Private source",
+                content="stored locally",
+                media_type="document",
+                owner_user_id=1,
+                keywords=[],
+                chunks=[],
+            )
+            assert read_saved_media_text(media_db, media_id, owner_user_id=1) == "stored locally"
+            with pytest.raises(HTTPException) as refused:
+                read_saved_media_text(media_db, media_id, owner_user_id=2)
+            assert refused.value.status_code == 404
+        finally:
+            media_db.release_context_connection()
 
 
 # ========================================================================
 # Basic Endpoint Tests
 # ========================================================================
+
 
 class TestChatCompletionsEndpoint:
     """Test the /v1/chat/completions endpoint."""
@@ -64,18 +154,19 @@ class TestChatCompletionsEndpoint:
 
         response = test_client.post(
             "/api/v1/chat/completions",
-            json={
-                "model": "gpt-5-mini",
-                "messages": [{"role": "user", "content": "Hello"}]
-            },
-            headers=auth_headers
+            json={"model": "gpt-5-mini", "messages": [{"role": "user", "content": "Hello"}]},
+            headers=auth_headers,
         )
 
         # Debug output if test fails
         if response.status_code != status.HTTP_200_OK:
             print(f"\nResponse status: {response.status_code}")
             print(f"Response body: {response.json()}")
-            print(f"OPENAI_API_KEY env: {os.getenv('OPENAI_API_KEY', 'NOT SET')[:10]}..." if os.getenv('OPENAI_API_KEY') else "OPENAI_API_KEY: NOT SET")
+            print(
+                f"OPENAI_API_KEY env: {os.getenv('OPENAI_API_KEY', 'NOT SET')[:10]}..."
+                if os.getenv("OPENAI_API_KEY")
+                else "OPENAI_API_KEY: NOT SET"
+            )
 
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
@@ -96,10 +187,10 @@ class TestChatCompletionsEndpoint:
                     {"role": "system", "content": "You are helpful."},
                     {"role": "user", "content": "What is 2+2?"},
                     {"role": "assistant", "content": "2+2 equals 4."},
-                    {"role": "user", "content": "What about 3+3?"}
-                ]
+                    {"role": "user", "content": "What about 3+3?"},
+                ],
             },
-            headers=auth_headers
+            headers=auth_headers,
         )
 
         assert response.status_code == status.HTTP_200_OK
@@ -110,11 +201,7 @@ class TestChatCompletionsEndpoint:
     def test_missing_auth_header(self, test_client):
         """Test request without authentication header."""
         response = test_client.post(
-            "/api/v1/chat/completions",
-            json={
-                "model": "gpt-5-mini",
-                "messages": [{"role": "user", "content": "Hello"}]
-            }
+            "/api/v1/chat/completions", json={"model": "gpt-5-mini", "messages": [{"role": "user", "content": "Hello"}]}
         )
 
         # Depending on auth configuration, might be 401 or allowed
@@ -123,13 +210,7 @@ class TestChatCompletionsEndpoint:
     @pytest.mark.integration
     def test_invalid_request_body(self, test_client, auth_headers):
         """Test request with invalid body."""
-        response = test_client.post(
-            "/api/v1/chat/completions",
-            json={
-                "invalid_field": "value"
-            },
-            headers=auth_headers
-        )
+        response = test_client.post("/api/v1/chat/completions", json={"invalid_field": "value"}, headers=auth_headers)
 
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
@@ -137,24 +218,17 @@ class TestChatCompletionsEndpoint:
     def test_empty_messages_list(self, test_client, auth_headers):
         """Test request with empty messages list."""
         response = test_client.post(
-            "/api/v1/chat/completions",
-            json={
-                "model": "gpt-5-mini",
-                "messages": []
-            },
-            headers=auth_headers
+            "/api/v1/chat/completions", json={"model": "gpt-5-mini", "messages": []}, headers=auth_headers
         )
 
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     @pytest.mark.integration
-    def test_time_slash_command_still_injects_and_calls_provider(self, monkeypatch, test_client, auth_headers):
+    def test_time_slash_command_still_injects_and_calls_provider(
+        self, monkeypatch, credentialed_test_client, auth_headers
+    ):
         monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
         monkeypatch.setenv("CHAT_COMMAND_INJECTION_MODE", "system")
-        monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-
-        from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
         captured = {"messages": None, "kwargs": None}
 
         def fake_call(**kwargs):
@@ -164,13 +238,14 @@ class TestChatCompletionsEndpoint:
 
         monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fake_call)
 
-        response = test_client.post(
+        response = credentialed_test_client.post(
             "/api/v1/chat/completions",
             json={"model": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": "/time"}]},
             headers=auth_headers,
         )
 
         assert response.status_code == status.HTTP_200_OK, response.text
+        assert captured["kwargs"]["api_key"] == "test-openai-key"
         messages = captured["messages"] or []
         system_text = "\n".join(
             [_message_text(message) for message in messages if message.get("role") == "system"]
@@ -184,8 +259,6 @@ class TestChatCompletionsEndpoint:
         db = _install_isolated_chat_db(test_client, tmp_path, monkeypatch)
         job_manager = FakeJobManager()
         test_client.app.dependency_overrides[try_get_job_manager] = lambda: job_manager
-
-        from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not be called for chat macros")
@@ -256,7 +329,10 @@ class TestChatCompletionsEndpoint:
         config = configparser.ConfigParser()
         administrator: dict[str, str | None] = {"model": None}
         monkeypatch.setattr(chat_endpoint, "_config", config)
-        monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.get_override_default_model", lambda _provider: administrator["model"])
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.get_override_default_model",
+            lambda _provider: administrator["model"],
+        )
         monkeypatch.setattr(chat_endpoint, "get_llm_provider_override", lambda _provider: None)
         if default_source == "environment":
             monkeypatch.setenv("DEFAULT_MODEL_LOCAL_LLM", "request-time-model")
@@ -371,8 +447,6 @@ class TestChatCompletionsEndpoint:
         job_manager = FakeJobManager()
         test_client.app.dependency_overrides[try_get_job_manager] = lambda: job_manager
 
-        from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not be called for streaming chat macros")
 
@@ -421,8 +495,6 @@ class TestChatCompletionsEndpoint:
         monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
         db = _install_isolated_chat_db(test_client, tmp_path, monkeypatch)
         test_client.app.dependency_overrides[try_get_job_manager] = lambda: None
-
-        from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not receive failed macro invocations")
@@ -508,8 +580,6 @@ class TestChatCompletionsEndpoint:
         monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
         db = _install_isolated_chat_db(test_client, tmp_path, monkeypatch)
 
-        from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
         class DenyLimiter:
             config = type("Config", (), {"per_user_rpm": 1})()
 
@@ -552,8 +622,6 @@ class TestChatCompletionsEndpoint:
         monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
         db = _install_isolated_chat_db(test_client, tmp_path, monkeypatch)
 
-        from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not be called for invalid chat macros")
 
@@ -586,8 +654,6 @@ class TestChatCompletionsEndpoint:
         monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
         monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
 
-        from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
         calls = []
 
         def fake_call(**kwargs):
@@ -606,9 +672,11 @@ class TestChatCompletionsEndpoint:
         assert calls
         assert response.json()["choices"][0]["message"]["content"] == "provider fallback"
 
+
 # ========================================================================
 # Provider Routing Tests
 # ========================================================================
+
 
 class TestProviderRouting:
     """Test routing to different LLM providers."""
@@ -620,12 +688,8 @@ class TestProviderRouting:
 
         response = test_client.post(
             "/api/v1/chat/completions",
-            json={
-                "api_provider": "openai",
-                "model": "gpt-5-mini",
-                "messages": [{"role": "user", "content": "Test"}]
-            },
-            headers=auth_headers
+            json={"api_provider": "openai", "model": "gpt-5-mini", "messages": [{"role": "user", "content": "Test"}]},
+            headers=auth_headers,
         )
 
         assert response.status_code == status.HTTP_200_OK
@@ -633,7 +697,9 @@ class TestProviderRouting:
         assert "choices" in data
 
     @pytest.mark.integration
-    @pytest.mark.skipif(not os.getenv("ANTHROPIC_API_KEY"), reason="Requires ANTHROPIC_API_KEY for real integration test")
+    @pytest.mark.skipif(
+        not os.getenv("ANTHROPIC_API_KEY"), reason="Requires ANTHROPIC_API_KEY for real integration test"
+    )
     def test_anthropic_provider_routing(self, test_client, auth_headers):
         """Test routing to Anthropic provider - REAL API CALL."""
 
@@ -642,9 +708,9 @@ class TestProviderRouting:
             json={
                 "api_provider": "anthropic",
                 "model": "claude-sonnet-4-20250514",
-                "messages": [{"role": "user", "content": "Test"}]
+                "messages": [{"role": "user", "content": "Test"}],
             },
-            headers=auth_headers
+            headers=auth_headers,
         )
 
         assert response.status_code == status.HTTP_200_OK
@@ -658,20 +724,19 @@ class TestProviderRouting:
 
         response = test_client.post(
             "/api/v1/chat/completions",
-            json={
-                "model": "gpt-5-mini",
-                "messages": [{"role": "user", "content": "Test"}]
-            },
-            headers=auth_headers
+            json={"model": "gpt-5-mini", "messages": [{"role": "user", "content": "Test"}]},
+            headers=auth_headers,
         )
 
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
         assert "choices" in data
 
+
 # ========================================================================
 # Database Integration Tests
 # ========================================================================
+
 
 class TestDatabaseIntegration:
     """Test database persistence and retrieval."""
@@ -693,11 +758,8 @@ class TestDatabaseIntegration:
         try:
             response = test_client.post(
                 "/api/v1/chat/completions",
-                json={
-                    "model": "gpt-5-mini",
-                    "messages": [{"role": "user", "content": "Save this message"}]
-                },
-                headers=auth_headers
+                json={"model": "gpt-5-mini", "messages": [{"role": "user", "content": "Save this message"}]},
+                headers=auth_headers,
             )
 
             assert response.status_code == status.HTTP_200_OK
@@ -705,11 +767,11 @@ class TestDatabaseIntegration:
             # Check database for saved conversation
             # Get the default character first
             characters = populated_chacha_db.list_character_cards()
-            default_char = next((c for c in characters if c['name'] == DEFAULT_CHARACTER_NAME), None)
+            default_char = next((c for c in characters if c["name"] == DEFAULT_CHARACTER_NAME), None)
             assert default_char is not None
 
             # Get conversations for the character
-            conversations = populated_chacha_db.get_conversations_for_character(default_char['id'])
+            conversations = populated_chacha_db.get_conversations_for_character(default_char["id"])
             assert len(conversations) > 0
 
         finally:
@@ -734,8 +796,11 @@ class TestDatabaseIntegration:
 
             # Find the default character owned by the populated fixture.
             test_char = next(
-                (c for c in characters
-                 if c['name'] == DEFAULT_CHARACTER_NAME and c['client_id'] == populated_chacha_db.client_id),
+                (
+                    c
+                    for c in characters
+                    if c["name"] == DEFAULT_CHARACTER_NAME and c["client_id"] == populated_chacha_db.client_id
+                ),
                 None,
             )
             assert test_char is not None, f"Could not find test character '{DEFAULT_CHARACTER_NAME}'"
@@ -750,9 +815,11 @@ class TestDatabaseIntegration:
         finally:
             test_client.app.dependency_overrides.pop(get_chacha_db_for_user, None)
 
+
 # ========================================================================
 # Error Handling Tests
 # ========================================================================
+
 
 class TestErrorHandling:
     """Test error handling in the API."""
@@ -768,17 +835,15 @@ class TestErrorHandling:
         monkeypatch.setenv("TEST_CHAT_TOKENS_PER_MINUTE", "1000")
         monkeypatch.delenv("TEST_CHAT_BURST_MULTIPLIER", raising=False)
         from tldw_Server_API.app.core.Chat.rate_limiter import initialize_rate_limiter
+
         initialize_rate_limiter()
 
         statuses = []
         for i in range(4):
             resp = test_client.post(
                 "/api/v1/chat/completions",
-                json={
-                    "model": "gpt-5-mini",
-                    "messages": [{"role": "user", "content": f"Ping {i}"}]
-                },
-                headers=auth_headers
+                json={"model": "gpt-5-mini", "messages": [{"role": "user", "content": f"Ping {i}"}]},
+                headers=auth_headers,
             )
             statuses.append(resp.status_code)
         assert 429 in statuses
@@ -789,16 +854,15 @@ class TestErrorHandling:
         from unittest.mock import patch
 
         from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAuthenticationError
+
         def raise_auth(*args, **kwargs):
             raise ChatAuthenticationError("Invalid API key", provider="openai")
+
         with patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", new=raise_auth):
             response = credentialed_test_client.post(
                 "/api/v1/chat/completions",
-                json={
-                    "model": "gpt-5-mini",
-                    "messages": [{"role": "user", "content": "Test"}]
-                },
-                headers=auth_headers
+                json={"model": "gpt-5-mini", "messages": [{"role": "user", "content": "Test"}]},
+                headers=auth_headers,
             )
             # Provider authentication is a downstream failure, not client auth.
             assert response.status_code == status.HTTP_502_BAD_GATEWAY
@@ -810,21 +874,21 @@ class TestErrorHandling:
     def test_general_error_handling(self, credentialed_test_client, auth_headers):
         """Test handling of general errors by forcing provider call to raise."""
         from unittest.mock import patch
+
         def boom(*args, **kwargs):
             raise Exception("Unexpected error")
+
         with patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", new=boom):
             response = credentialed_test_client.post(
                 "/api/v1/chat/completions",
-                json={
-                    "model": "gpt-5-mini",
-                    "messages": [{"role": "user", "content": "Test"}]
-                },
-                headers=auth_headers
+                json={"model": "gpt-5-mini", "messages": [{"role": "user", "content": "Test"}]},
+                headers=auth_headers,
             )
             assert response.status_code == status.HTTP_502_BAD_GATEWAY
             data = response.json()
             assert data["detail"] == "The chat service provider is currently unavailable."
             assert "Unexpected error" not in response.text
+
 
 # ========================================================================
 # Request Queue Admission (queued execution disabled)
@@ -954,9 +1018,11 @@ class TestRequestQueueAdmission:
 
         assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
 
+
 # ========================================================================
 # Streaming Tests
 # ========================================================================
+
 
 class TestStreamingResponses:
     """Test streaming response functionality."""
@@ -968,33 +1034,31 @@ class TestStreamingResponses:
     async def test_streaming_response(self, async_client, auth_headers):
         """Test streaming chat completion - REAL API CALL."""
         async with async_client.stream(
-                "POST",
-                "/api/v1/chat/completions",
-                json={
-                    "model": "gpt-4o-mini",
-                    "messages": [{"role": "user", "content": "Stream this"}],
-                    "stream": True
-                },
-                headers=auth_headers
-            ) as response:
-                # Debug: print error if request failed
-                if response.status_code != status.HTTP_200_OK:
-                    error_text = await response.aread()
-                    print(f"\nStreaming test error response: {error_text.decode() if error_text else 'No response body'}")
-                assert response.status_code == status.HTTP_200_OK
+            "POST",
+            "/api/v1/chat/completions",
+            json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "Stream this"}], "stream": True},
+            headers=auth_headers,
+        ) as response:
+            # Debug: print error if request failed
+            if response.status_code != status.HTTP_200_OK:
+                error_text = await response.aread()
+                print(f"\nStreaming test error response: {error_text.decode() if error_text else 'No response body'}")
+            assert response.status_code == status.HTTP_200_OK
 
-                chunks = []
-                async for chunk in response.aiter_text():
-                    if chunk:
-                        chunks.append(chunk)
+            chunks = []
+            async for chunk in response.aiter_text():
+                if chunk:
+                    chunks.append(chunk)
 
-                assert len(chunks) > 0
-                # Should receive SSE formatted chunks
-                assert any("data:" in chunk for chunk in chunks)
+            assert len(chunks) > 0
+            # Should receive SSE formatted chunks
+            assert any("data:" in chunk for chunk in chunks)
+
 
 # ========================================================================
 # Parameter Validation Tests
 # ========================================================================
+
 
 class TestParameterValidation:
     """Test parameter validation and constraints."""
@@ -1007,24 +1071,16 @@ class TestParameterValidation:
         # Valid temperature
         response = test_client.post(
             "/api/v1/chat/completions",
-            json={
-                "model": "gpt-5-mini",
-                "messages": [{"role": "user", "content": "Test"}],
-                "temperature": 1.5
-            },
-            headers=auth_headers
+            json={"model": "gpt-5-mini", "messages": [{"role": "user", "content": "Test"}], "temperature": 1.5},
+            headers=auth_headers,
         )
         assert response.status_code == status.HTTP_200_OK
 
         # Invalid temperature (too high)
         response = test_client.post(
             "/api/v1/chat/completions",
-            json={
-                "model": "gpt-5-mini",
-                "messages": [{"role": "user", "content": "Test"}],
-                "temperature": 2.5
-            },
-            headers=auth_headers
+            json={"model": "gpt-5-mini", "messages": [{"role": "user", "content": "Test"}], "temperature": 2.5},
+            headers=auth_headers,
         )
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
@@ -1036,47 +1092,71 @@ class TestParameterValidation:
         # Valid max_tokens
         response = test_client.post(
             "/api/v1/chat/completions",
-            json={
-                "model": "gpt-5-mini",
-                "messages": [{"role": "user", "content": "Test"}],
-                "max_tokens": 100
-            },
-            headers=auth_headers
+            json={"model": "gpt-5-mini", "messages": [{"role": "user", "content": "Test"}], "max_tokens": 100},
+            headers=auth_headers,
         )
         assert response.status_code == status.HTTP_200_OK
 
         # Invalid max_tokens (negative)
         response = test_client.post(
             "/api/v1/chat/completions",
-            json={
-                "model": "gpt-5-mini",
-                "messages": [{"role": "user", "content": "Test"}],
-                "max_tokens": -1
-            },
-            headers=auth_headers
+            json={"model": "gpt-5-mini", "messages": [{"role": "user", "content": "Test"}], "max_tokens": -1},
+            headers=auth_headers,
         )
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("window, stream, source_length, prompt, completion_cap, expected_status, error_code", [
-    (1_000_000, False, 1_405_967, "", None, 200, None),
-    (1_000_000, True, 1_405_967, "", None, 200, None),
-    (16_384, True, 1_405_967, "", None, 413, "media_analysis_context_too_large"),
-    (1_000_000, True, 0, "", None, 422, "media_analysis_no_content"),
-    (1_000_000, False, 100, "/time", None, 200, None),
-    (16_384, False, 100, "", 32_768, 413, "media_analysis_context_too_large"),
-    (2_048, False, 100, "", 32, 200, None),
-])
+@pytest.mark.parametrize(
+    "window, stream, source_length, prompt, completion_cap, expected_status, error_code",
+    [
+        (1_000_000, False, 1_405_967, "", None, 200, None),
+        (1_000_000, True, 1_405_967, "", None, 200, None),
+        (16_384, True, 1_405_967, "", None, 413, "media_analysis_context_too_large"),
+        (1_000_000, True, 0, "", None, 422, "media_analysis_no_content"),
+        (1_000_000, False, 100, "/time", None, 200, None),
+        (16_384, False, 100, "", 32_768, 413, "media_analysis_context_too_large"),
+        (2_048, False, 100, "", 32, 200, None),
+    ],
+)
 def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
-    monkeypatch, test_client, auth_headers, window, stream, source_length, prompt, completion_cap, expected_status, error_code
+    monkeypatch,
+    saved_media_chat,
+    auth_headers,
+    window,
+    stream,
+    source_length,
+    prompt,
+    completion_cap,
+    expected_status,
+    error_code,
 ):
     from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
     from tldw_Server_API.app.core.Chat import chat_service, completion_execution, rate_limiter
+    from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides
 
+    test_client, media_db = saved_media_chat
     token_cap = 1 if error_code == "media_analysis_context_too_large" else 1_000_000
     monkeypatch.setattr(rate_limiter.get_rate_limiter().config, "per_user_tokens_per_minute", token_cap)
     text = "x" * source_length
+    media_id, _, _ = media_db.add_media_with_keywords(
+        title="Whole saved book",
+        content=text,
+        media_type="document",
+        owner_user_id=1,
+        keywords=[],
+        chunks=[],
+    )
+    llm_provider_overrides.set_llm_provider_overrides_cache_for_tests(
+        {
+            "openai": llm_provider_overrides.LLMProviderOverride(
+                provider="openai",
+                api_key="test-openai-key",
+                allowed_models=["gpt-4o-mini"],
+                config={"default_model": "gpt-4o-mini", "model_context_windows": {"gpt-4o-mini": window}},
+            ),
+        }
+    )
     dispatched = []
     execute_completion = completion_execution.execute_chat_completion
 
@@ -1084,36 +1164,30 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
         assert not state.allow_provider_fallback_for_request
         return await execute_completion(state, *args, **kwargs)
 
-    async def media_db(_request, current_user):
-        assert current_user.id == 1
-        yield object()
-
     def call_provider(**kwargs):
         dispatched.extend(kwargs["messages_payload"])
         if stream:
-            return iter([
-                'data: {"choices":[{"delta":{"content":"book analyzed"}}]}\n\n',
-                "data: [DONE]\n\n",
-            ])
+            return iter(
+                [
+                    'data: {"choices":[{"delta":{"content":"book analyzed"}}]}\n\n',
+                    "data: [DONE]\n\n",
+                ]
+            )
         return {"choices": [{"message": {"role": "assistant", "content": "book analyzed"}}]}
 
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
     monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
     monkeypatch.setenv("CHAT_COMMAND_INJECTION_MODE", "system")
     monkeypatch.setattr(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True)
     monkeypatch.setattr(chat_endpoint, "_should_enforce_strict_model_selection", lambda: False)
     monkeypatch.setattr(completion_execution, "execute_chat_completion", execute_without_fallback)
-    monkeypatch.setattr(chat_endpoint, "get_media_db_for_user", media_db)
-    monkeypatch.setattr(chat_endpoint, "read_saved_media_text", lambda _db, media_id, **_kwargs: text if media_id == 42 else "")
-    monkeypatch.setattr(chat_endpoint, "resolve_model_context_window", lambda *_args: window)
     monkeypatch.setattr(chat_service, "perform_chat_api_call", call_provider)
-    monkeypatch.setattr(chat_endpoint, "perform_chat_api_call", call_provider)
 
     response = test_client.post(
-        "/api/v1/chat/completions/media/42",
+        f"/api/v1/chat/completions/media/{media_id}",
         headers=auth_headers,
         json={
-            "model": "openai/gpt-4o-mini", "stream": stream,
+            "model": "openai/gpt-4o-mini",
+            "stream": stream,
             "messages": [{"role": "user", "content": prompt}],
             **({"max_completion_tokens": completion_cap} if completion_cap is not None else {}),
         },
@@ -1121,10 +1195,7 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
     assert response.status_code == expected_status, response.text
     if expected_status == 200:
         assert _message_text(dispatched[-1]) == (f"{prompt}\n\n{text}" if prompt else text)
-        metadata = (
-            json.loads(response.text.splitlines()[0].removeprefix("data: "))
-            if stream else response.json()
-        )
+        metadata = json.loads(response.text.splitlines()[0].removeprefix("data: ")) if stream else response.json()
         assert metadata["tldw_media_source_sha256"] == chat_endpoint.media_source_sha256(text)
     else:
         assert response.json()["detail"]["code"] == error_code
@@ -1134,41 +1205,56 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
 @pytest.mark.integration
 @pytest.mark.parametrize("store_unavailable", [False, True])
 def test_saved_media_analysis_resolves_the_default_model_once(
-    monkeypatch, test_client, auth_headers, store_unavailable
+    monkeypatch, saved_media_chat, auth_headers, store_unavailable
 ):
     from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
     from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides
 
+    test_client, media_db = saved_media_chat
+    media_id, _, _ = media_db.add_media_with_keywords(
+        title="Saved default-model source",
+        content="saved text",
+        media_type="document",
+        owner_user_id=1,
+        keywords=[],
+        chunks=[],
+    )
+    llm_provider_overrides.set_llm_provider_overrides_cache_for_tests(
+        {
+            "openai": llm_provider_overrides.LLMProviderOverride(
+                provider="openai",
+                api_key="test-openai-key",
+                allowed_models=["gpt-4o-mini"],
+                config={"default_model": "gpt-4o-mini", "model_context_windows": {"gpt-4o-mini": 1_000_000}},
+            ),
+        }
+    )
     lookups = []
     checked_models = []
-
-    async def media_db(_request, _user):
-        yield object()
+    resolve_default_model = chat_endpoint._get_default_model_for_provider_name
+    resolve_context_window = chat_service.resolve_model_context_window
 
     def default_model(provider):
         lookups.append(provider)
         if store_unavailable:
             raise chat_endpoint.ByokResolutionError("credential_store_unavailable", provider)
-        return "gpt-4o-mini"
+        return resolve_default_model(provider)
 
     def context_window(provider, model):
         checked_models.append((provider, model))
-        return 1_000_000
+        return resolve_context_window(provider, model)
 
     def call_provider(**kwargs):
         assert kwargs["model"] == "gpt-4o-mini"
         return {"choices": [{"message": {"role": "assistant", "content": "analysis"}}]}
 
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-    monkeypatch.setattr(chat_endpoint, "get_media_db_for_user", media_db)
-    monkeypatch.setattr(chat_endpoint, "read_saved_media_text", lambda *_args, **_kwargs: "saved text")
     monkeypatch.setattr(chat_endpoint, "_get_default_model_for_provider_name", default_model)
-    monkeypatch.setattr(chat_endpoint, "resolve_model_context_window", context_window)
-    monkeypatch.setattr(chat_endpoint, "perform_chat_api_call", call_provider)
+    monkeypatch.setattr(chat_service, "resolve_model_context_window", context_window)
     monkeypatch.setattr(chat_service, "perform_chat_api_call", call_provider)
 
     response = test_client.post(
-        "/api/v1/chat/completions/media/42",
+        f"/api/v1/chat/completions/media/{media_id}",
         headers=auth_headers,
         json={"api_provider": "openai", "messages": [{"role": "user", "content": "Summarize"}]},
     )

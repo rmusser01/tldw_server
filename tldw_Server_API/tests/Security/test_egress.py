@@ -1,4 +1,5 @@
 import threading
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -778,7 +779,7 @@ class TestEgressPolicy:
             def monotonic() -> float:
                 return next(times)
 
-        times = iter([100.0, 100.03, 100.04, 100.05])
+        times = iter([100.0, 100.03, 100.04, 100.11, 100.11])
         monkeypatch.setattr(egress, "_DNS_RESOLVER_SLOTS", _FakeSlots(), raising=False)
         monkeypatch.setattr(egress.threading, "Thread", _FakeThread)
         monkeypatch.setattr(egress, "time", _FakeTime())
@@ -791,3 +792,163 @@ class TestEgressPolicy:
             fields.get("event") == "dns_resolver_timeout" and fields.get("host") == "example.invalid"
             for fields, _message in captured_logger.warning_logs
         )
+
+
+def _dns_join_control(monkeypatch, outcome="complete", error=OSError):
+    """A finite worker timeline; never create a real thread or resolver."""
+    state = SimpleNamespace(
+        now=0.0,
+        joins=[],
+        acquired=0,
+        released=0,
+        starts=0,
+        constructed=0,
+        resolutions=0,
+        worker=None,
+        logger=_CapturedLogger(),
+    )
+
+    class Slots:
+        def acquire(self, blocking=True, timeout=None):
+            state.acquired += 1
+            if outcome == "expired":
+                state.now = 0.1
+            return outcome != "saturated"
+
+        def release(self):
+            state.released += 1
+
+    def resolve(*_args, **_kwargs):
+        state.resolutions += 1
+        if outcome == "error":
+            raise error("synthetic private-dns.example resolver failure")
+        return [(2, 1, 6, "", ("93.184.216.34", 443))]
+
+    class Worker:
+        def __init__(self, target, daemon):
+            state.constructed += 1
+            state.worker = self
+            self.target = target
+            self.alive = False
+
+        def start(self):
+            state.starts += 1
+            if outcome == "start-error":
+                raise RuntimeError("synthetic start refusal")
+            self.alive = True
+            if outcome == "error":
+                self.complete()
+
+        def complete(self):
+            if self.alive:
+                try:
+                    self.target()
+                finally:
+                    self.alive = False
+
+        def join(self, timeout=None):
+            state.joins.append(timeout)
+            if not self.alive:
+                return
+            if outcome == "stalled-clock":
+                raise AssertionError("A nonprogressing fake join is not an admissible clock model")
+            if timeout is None or not 0 < timeout <= 0.1 - state.now or len(state.joins) > 2:
+                raise AssertionError("Join exceeded the finite remaining budget")
+            state.now = 0.07 if len(state.joins) == 1 else (0.09 if outcome == "complete" else 0.1)
+            if len(state.joins) == 2 and outcome == "complete":
+                self.complete()
+
+        def is_alive(self):
+            return self.alive
+
+    monkeypatch.setenv(egress.DNS_RESOLVER_SLOT_WAIT_SECONDS_ENV, "0.05")
+    monkeypatch.setattr(egress, "_DNS_RESOLVER_SLOTS", Slots())
+    monkeypatch.setattr(egress, "threading", SimpleNamespace(Thread=Worker))
+    monkeypatch.setattr(egress, "socket", SimpleNamespace(AF_UNSPEC=0, SOCK_STREAM=1, getaddrinfo=resolve))
+    monkeypatch.setattr(egress, "time", SimpleNamespace(monotonic=lambda: state.now))
+    monkeypatch.setattr(egress, "logger", state.logger)
+    return state
+
+
+@pytest.mark.unit
+def test_dns_early_join_wakeup_waits_for_success_within_the_same_budget(monkeypatch):
+    state = _dns_join_control(monkeypatch)
+
+    result = egress._getaddrinfo_with_timeout("private-dns.example", timeout_s=0.1, sensitive_observability=True)
+
+    assert result == [(2, 1, 6, "", ("93.184.216.34", 443))]
+    assert state.joins == [0.1, 0.1 - 0.07]
+    assert state.now == 0.09
+    assert (state.acquired, state.constructed, state.starts, state.resolutions, state.released) == (1, 1, 1, 1, 1)
+    assert state.logger.warning_logs == []
+
+
+@pytest.mark.unit
+def test_dns_early_join_timeout_keeps_the_live_workers_slot_until_its_finally(monkeypatch):
+    state = _dns_join_control(monkeypatch, "blocked")
+
+    assert egress._getaddrinfo_with_timeout("private-dns.example", timeout_s=0.1, sensitive_observability=True) == []
+    assert state.joins == [0.1, 0.1 - 0.07]
+    assert state.now == 0.1
+    assert (state.acquired, state.constructed, state.starts, state.resolutions, state.released) == (1, 1, 1, 0, 0)
+    assert any(fields.get("event") == "dns_resolver_timeout" for fields, _ in state.logger.warning_logs)
+    assert "private-dns.example" not in repr(state.logger.warning_logs)
+    state.now = 0.11
+    state.worker.complete()
+    assert (state.resolutions, state.released) == (1, 1)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("error", [OSError, RuntimeError])
+def test_dns_completed_worker_error_is_not_an_early_join_timeout(monkeypatch, error):
+    state = _dns_join_control(monkeypatch, "error", error)
+
+    assert egress._getaddrinfo_with_timeout("private-dns.example", timeout_s=0.1, sensitive_observability=True) == []
+    assert (state.now, state.resolutions, state.released) == (0.0, 1, 1)
+    assert state.logger.warning_logs == []
+    assert any(
+        fields.get("event") == "dns_resolver_error" and fields.get("exception_type") == error.__name__
+        for fields, _ in state.logger.debug_logs
+    )
+    assert "private-dns.example" not in repr(state.logger.debug_logs)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "outcome,expected,event",
+    [
+        ("saturated", (1, 0, 0, 0), "dns_resolver_slots_exhausted"),
+        ("start-error", (1, 1, 1, 1), "dns_resolver_worker_start_failed"),
+        ("expired", (1, 0, 0, 1), "dns_resolver_timeout_budget_exhausted"),
+    ],
+)
+def test_dns_preworker_refusals_retain_ownership_and_privacy(monkeypatch, outcome, expected, event):
+    state = _dns_join_control(monkeypatch, outcome)
+
+    assert egress._getaddrinfo_with_timeout("private-dns.example", timeout_s=0.1, sensitive_observability=True) == []
+    assert (state.acquired, state.constructed, state.starts, state.released) == expected
+    assert state.joins == []
+    assert state.resolutions == 0
+    assert any(fields.get("event") == event for fields, _ in state.logger.warning_logs)
+    assert "private-dns.example" not in repr(state.logger.warning_logs)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("budget", [0.0, -1.0, float("inf"), float("nan")])
+def test_dns_invalid_budgets_never_acquire_or_start_a_worker(monkeypatch, budget):
+    state = _dns_join_control(monkeypatch)
+
+    assert egress._getaddrinfo_with_timeout("private-dns.example", timeout_s=budget, sensitive_observability=True) == []
+    assert (state.acquired, state.constructed, state.starts, state.resolutions, state.released) == (0, 0, 0, 0, 0)
+    assert state.joins == []
+
+
+@pytest.mark.unit
+def test_dns_join_model_explicitly_refuses_a_nonprogressing_clock(monkeypatch):
+    state = _dns_join_control(monkeypatch, "stalled-clock")
+    try:
+        with pytest.raises(AssertionError, match="nonprogressing fake join"):
+            egress._getaddrinfo_with_timeout("private-dns.example", timeout_s=0.1, sensitive_observability=True)
+    finally:
+        state.worker.complete()
+    assert state.released == 1

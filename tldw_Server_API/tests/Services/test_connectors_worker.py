@@ -82,3 +82,63 @@ def test_create_connector_media_db_uses_shared_factory(
     assert captured["client_id"] == "42"
     assert captured["db_path"] == "/tmp/user-42.db"
     assert captured["kwargs"] == {}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("location", ("response.status_code", "response.status", "status_code", "status"))
+@pytest.mark.parametrize("status", (401, "401", 403))
+def test_unauthorized_error_status_locations(location, status) -> None:
+    from types import SimpleNamespace
+
+    error = RuntimeError("synthetic provider failure")
+    if location.startswith("response."):
+        error.response = SimpleNamespace(**{location.split(".")[1]: status})
+    else:
+        setattr(error, location, status)
+
+    assert connectors_worker._is_unauthorized(error) is (int(status) == 401)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("message", "status", "expected"),
+    (
+        ("UNAUTHORIZED", None, True),
+        ("provider returned 401", None, True),
+        ("unrelated failure", None, False),
+        ("unauthorized", "invalid", True),
+        ("unrelated failure", "invalid", False),
+        ("unauthorized", 403, True),
+    ),
+)
+def test_unauthorized_error_preserves_message_fallback(message, status, expected) -> None:
+    error = RuntimeError(message)
+    error.status_code = status
+
+    assert connectors_worker._is_unauthorized(error) is expected
+
+
+@pytest.mark.unit
+def test_unauthorized_error_preserves_status_precedence() -> None:
+    from types import SimpleNamespace
+
+    error = RuntimeError("unrelated failure")
+    error.response = SimpleNamespace(status_code=403, status=401)
+    error.status_code = 401
+
+    assert connectors_worker._is_unauthorized(error) is False
+
+
+@pytest.mark.unit
+def test_unauthorized_error_does_not_swallow_unexpected_property_failure() -> None:
+    failure = RuntimeError("synthetic status property failure")
+
+    class ProviderError(Exception):
+        @property
+        def response(self):
+            raise failure
+
+    with pytest.raises(RuntimeError) as raised:
+        connectors_worker._is_unauthorized(ProviderError())
+
+    assert raised.value is failure

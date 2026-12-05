@@ -180,39 +180,51 @@ class TestDocumentGenerationIntegration:
 
     def test_generate_multiple_document_types(self, doc_gen_service, test_db, sample_conversation_data):
         """Test generating different document types from same conversation."""
-        # Mock conversation retrieval
-        with patch.object(test_db, 'get_conversation_by_id', return_value=sample_conversation_data):
-            with patch.object(test_db, 'get_messages_for_conversation', return_value=sample_conversation_data["messages"]):
-                # Mock LLM calls with appropriate responses
-                with patch.object(doc_gen_service, '_call_llm') as mock_llm:
-                    mock_llm.side_effect = [
-                        "Timeline:\n- User asks about dragons\n- Assistant explains dragon lore\n- Discussion of wizards\n- Quest description",
-                        "Study Guide:\n1. Dragons - Ancient magical creatures\n2. Wizards - Magic practitioners\n3. Quests - Hero's journey pattern",
-                        "Executive Briefing:\nKey Topics: Fantasy worldbuilding elements\nMain Points: Dragons, magic system, quest structure"
-                    ]
+        # Mock the newest-first text projection consumed by document generation.
+        projected_messages = [
+            {**message, "has_image": False} for message in reversed(sample_conversation_data["messages"])
+        ]
+        with patch.object(test_db.message_store, "get_recent_conversation_text", return_value=projected_messages):
+            # Mock LLM calls with appropriate responses
+            with patch.object(doc_gen_service, '_call_llm') as mock_llm:
+                mock_llm.side_effect = [
+                    "Timeline:\n- User asks about dragons\n- Assistant explains dragon lore\n- Discussion of wizards\n- Quest description",
+                    "Study Guide:\n1. Dragons - Ancient magical creatures\n2. Wizards - Magic practitioners\n3. Quests - Hero's journey pattern",
+                    "Executive Briefing:\nKey Topics: Fantasy worldbuilding elements\nMain Points: Dragons, magic system, quest structure"
+                ]
 
-                    # Generate different document types
-                    timeline = doc_gen_service.generate_document(
-                        conversation_id="test_conv_1",
-                        document_type=DocumentType.TIMELINE,
-                        provider="openai",
-                        model="gpt-3.5-turbo",
-                        api_key="test_key"
-                    )
-                    study_guide = doc_gen_service.generate_document(
-                        conversation_id="test_conv_1",
-                        document_type=DocumentType.STUDY_GUIDE,
-                        provider="openai",
-                        model="gpt-3.5-turbo",
-                        api_key="test_key"
-                    )
-                    briefing = doc_gen_service.generate_document(
-                        conversation_id="test_conv_1",
-                        document_type=DocumentType.BRIEFING,
-                        provider="openai",
-                        model="gpt-3.5-turbo",
-                        api_key="test_key"
-                    )
+                # Generate different document types
+                timeline = doc_gen_service.generate_document(
+                    conversation_id="test_conv_1",
+                    document_type=DocumentType.TIMELINE,
+                    provider="openai",
+                    model="gpt-3.5-turbo",
+                    api_key="test_key"
+                )
+                study_guide = doc_gen_service.generate_document(
+                    conversation_id="test_conv_1",
+                    document_type=DocumentType.STUDY_GUIDE,
+                    provider="openai",
+                    model="gpt-3.5-turbo",
+                    api_key="test_key"
+                )
+                briefing = doc_gen_service.generate_document(
+                    conversation_id="test_conv_1",
+                    document_type=DocumentType.BRIEFING,
+                    provider="openai",
+                    model="gpt-3.5-turbo",
+                    api_key="test_key"
+                )
+
+        assert mock_llm.call_count == 3
+        for provider_call in mock_llm.call_args_list:
+            user_prompt = provider_call.kwargs["user_prompt"]
+            for message in sample_conversation_data["messages"]:
+                assert message["content"] in user_prompt
+            timestamps = [f"[{message['timestamp']}]" for message in sample_conversation_data["messages"]]
+            assert all(timestamp in user_prompt for timestamp in timestamps)
+            positions = [user_prompt.index(timestamp) for timestamp in timestamps]
+            assert positions == sorted(positions)
 
         # Verify all succeeded (returns strings, not dicts)
         assert isinstance(timeline, str)
@@ -242,18 +254,27 @@ class TestDocumentGenerationIntegration:
         processed_conv = sample_conversation_data.copy()
         processed_conv["messages"] = processed_messages
 
-        with patch.object(test_db, 'get_conversation_by_id', return_value=processed_conv):
-            with patch.object(test_db, 'get_messages_for_conversation', return_value=processed_messages):
-                with patch.object(doc_gen_service, '_call_llm') as mock_llm:
-                    mock_llm.return_value = "Summary with wyrm instead of dragon"
+        projected_messages = [{**message, "has_image": False} for message in reversed(processed_conv["messages"])]
+        with patch.object(test_db.message_store, "get_recent_conversation_text", return_value=projected_messages):
+            with patch.object(doc_gen_service, '_call_llm') as mock_llm:
+                mock_llm.return_value = "Summary with wyrm instead of dragon"
 
-                    result = doc_gen_service.generate_document(
-                        conversation_id="test_conv_1",
-                        document_type=DocumentType.SUMMARY,
-                        provider="openai",
-                        model="gpt-3.5-turbo",
-                        api_key="test_key"
-                    )
+                result = doc_gen_service.generate_document(
+                    conversation_id="test_conv_1",
+                    document_type=DocumentType.SUMMARY,
+                    provider="openai",
+                    model="gpt-3.5-turbo",
+                    api_key="test_key"
+                )
+
+        assert mock_llm.call_count == 1
+        user_prompt = mock_llm.call_args.kwargs["user_prompt"]
+        for message in processed_messages:
+            assert message["content"] in user_prompt
+        timestamps = [f"[{message['timestamp']}]" for message in processed_messages]
+        assert all(timestamp in user_prompt for timestamp in timestamps)
+        positions = [user_prompt.index(timestamp) for timestamp in timestamps]
+        assert positions == sorted(positions)
 
         # Result is a string, not a dict
         assert isinstance(result, str)

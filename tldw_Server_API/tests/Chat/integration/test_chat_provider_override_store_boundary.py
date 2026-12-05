@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
     ProviderCredentialRuntime,
 )
 from tldw_Server_API.app.core.Chat import chat_service
+from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime as credential_runtime_module
 
 pytestmark = pytest.mark.integration
 
@@ -181,7 +182,7 @@ def test_failed_refresh_racing_two_public_resolutions_never_reaches_static_fallb
         dispatch_calls=dispatch_calls,
     )
     monkeypatch.setattr(overrides_module, "AuthnzLLMProviderOverridesRepo", FailingRepo)
-    monkeypatch.setattr(chat_endpoint, "ProviderCredentialRuntime", GatedCredentialRuntime)
+    monkeypatch.setattr(credential_runtime_module, "ProviderCredentialRuntime", GatedCredentialRuntime)
     overrides_module.set_llm_provider_overrides_cache_for_tests({"openai": last_good})
 
     def refresh() -> dict[str, LLMProviderOverride]:

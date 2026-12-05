@@ -38,7 +38,7 @@ from fastapi import (
 # ---------------------------------------------------------------------------
 # Imports
 # ---------------------------------------------------------------------------
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps import DB_Deps as _media_db_deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -55,10 +55,10 @@ from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import (
     LegacyHistoryProjectionV1,
     LegacyProjectionConfirmEnvelopeV1,
 )
+from tldw_Server_API.app.api.v1.utils import media_analysis as _media_analysis
 from tldw_Server_API.app.api.v1.utils.media_analysis import (
     media_source_sha256,
     prepare_analysis_text,
-    read_saved_media_text,
 )
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
@@ -100,10 +100,6 @@ from tldw_Server_API.app.api.v1.API_Deps.document_chat_scope import (
     require_linked_document_chat,
 )
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
-from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
-    NOTES_SYNC_EXCEPTIONS,
-    notes_sync_http_error,
-)
 from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
     ChatAnalyticsBucket,
     ChatAnalyticsPagination,
@@ -138,6 +134,10 @@ from tldw_Server_API.app.api.v1.schemas.chat_validators import (
     validate_temperature,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     validate_tool_definitions,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
 )
+from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
+    NOTES_SYNC_EXCEPTIONS,
+    notes_sync_http_error,
+)
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
     ChatSettingsSizeError,
 )
@@ -167,7 +167,6 @@ from tldw_Server_API.app.core.Chat.chat_service import (
     estimate_tokens_from_json,  # noqa: F401 - read by tests and the completion modules
     execute_streaming_call,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     perform_chat_api_call,
-    resolve_model_context_window,
     resolve_provider_and_model,
     resolve_provider_api_key,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
 )
@@ -279,7 +278,6 @@ from tldw_Server_API.app.api.v1.utils.chat_http_errors import (  # noqa: F401 - 
     _provider_credential_http_exception_for_code,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.core.Usage.llm_budget_guard import enforce_llm_budget
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ, SYSTEM_LOGS
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory, get_billing_enforcer
 from tldw_Server_API.app.core.Chat import command_router
@@ -287,39 +285,6 @@ from tldw_Server_API.app.core.Chat.command_authorization import (
     authorize_command,
     build_command_authorization_context,
 )
-from tldw_Server_API.app.core.Chat.validate_dictionary import validate_dictionary as _validate_dictionary
-from tldw_Server_API.app.core.Chat_Macros.context_snapshot import build_macro_context_snapshot
-from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError
-from tldw_Server_API.app.core.Chat_Macros.jobs import enqueue_chat_macro_run_job
-from tldw_Server_API.app.core.Chat_Macros.parser import enforce_background_execution, parse_macro_args
-from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
-from tldw_Server_API.app.core.Chat_Macros.service import ChatMacroCatalogItem, ChatMacrosService
-from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
-from tldw_Server_API.app.core.Persona.memory_integration import persist_persona_turn
-from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
-    derive_trusted_credential_scope,
-)
-from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
-    ByokResolutionError,
-)
-from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
-    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-    ProviderCredentialRuntime,
-)
-from tldw_Server_API.app.core.Resource_Governance import cost_units
-from tldw_Server_API.app.core.testing import (
-    env_flag_enabled as _shared_env_flag_enabled,
-)
-from tldw_Server_API.app.core.testing import (
-    is_truthy as _shared_is_truthy,
-)
-from tldw_Server_API.app.core.Usage.llm_call_context import (
-    llm_call_context,
-)
-
-from . import chat_dictionaries, chat_documents, chat_grammars
-from .llm_providers import get_configured_providers
-
 from tldw_Server_API.app.core.Chat.completion_admission import (  # noqa: F401 - re-exported, moved by TASK-13950.26
     _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS,
     _ChatMacroJobsUnavailableError,
@@ -337,6 +302,39 @@ from tldw_Server_API.app.core.Chat.completion_preparation import (  # noqa: F401
     _system_message_guard,
     _system_message_locks,
 )
+from tldw_Server_API.app.core.Chat.validate_dictionary import validate_dictionary as _validate_dictionary
+from tldw_Server_API.app.core.Chat_Macros.context_snapshot import build_macro_context_snapshot
+from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError
+from tldw_Server_API.app.core.Chat_Macros.jobs import enqueue_chat_macro_run_job
+from tldw_Server_API.app.core.Chat_Macros.parser import enforce_background_execution, parse_macro_args
+from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
+from tldw_Server_API.app.core.Chat_Macros.service import ChatMacroCatalogItem, ChatMacrosService
+from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
+from tldw_Server_API.app.core.Persona.memory_integration import persist_persona_turn
+from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime as _credential_runtime
+from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
+    derive_trusted_credential_scope,
+)
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    ByokResolutionError,
+)
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+)
+from tldw_Server_API.app.core.Resource_Governance import cost_units
+from tldw_Server_API.app.core.testing import (
+    env_flag_enabled as _shared_env_flag_enabled,
+)
+from tldw_Server_API.app.core.testing import (
+    is_truthy as _shared_is_truthy,
+)
+from tldw_Server_API.app.core.Usage.llm_budget_guard import enforce_llm_budget
+from tldw_Server_API.app.core.Usage.llm_call_context import (
+    llm_call_context,
+)
+
+from . import chat_dictionaries, chat_documents, chat_grammars
+from .llm_providers import get_configured_providers
 
 
 async def _own_key_before_the_hosted_plan(current_user: Any, provider: str, billing_org_id: Any) -> bool | None:
@@ -458,10 +456,8 @@ def _chat_connectors_enabled() -> bool:
 
 
 # Load configuration values from config
-from tldw_Server_API.app.core.config import load_comprehensive_config
-from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key
-import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
 import tldw_Server_API.app.core.AuthNZ.crypto_utils as _crypto_utils
 import tldw_Server_API.app.core.AuthNZ.rbac as _rbac
@@ -474,15 +470,17 @@ import tldw_Server_API.app.core.Chat.completion_execution as _completion_executi
 import tldw_Server_API.app.core.Chat.completion_preparation as _completion_preparation
 import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.config as __config
 import tldw_Server_API.app.core.LLM_Calls.routing as _routing
 import tldw_Server_API.app.core.Metrics.metrics_logger as _metrics_logger
 import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
+import tldw_Server_API.app.core.testing as _testing
 import tldw_Server_API.app.core.Utils.chunked_image_processor as _chunked_image_processor
 import tldw_Server_API.app.core.Utils.image_validation as _image_validation
-import tldw_Server_API.app.core.config as __config
-import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.core.Chat import call_state as _call_state
+from tldw_Server_API.app.core.config import load_comprehensive_config
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key
 
 _config = load_comprehensive_config()
 # ConfigParser uses sections, check if Chat-Module section exists
@@ -801,7 +799,7 @@ _trusted_credential_runtime_scope = derive_trusted_credential_scope
 
 def _attach_credential_runtime_cleanup(
     response: Any,
-    runtime: ProviderCredentialRuntime,
+    runtime: _credential_runtime.ProviderCredentialRuntime,
     initial_chunks: tuple[Any, ...] = (),
     stream_error_state: dict[str, Any] | None = None,
     *,
@@ -1294,7 +1292,7 @@ async def _select_auto_chat_llm_router_choice(
     request: Request,
     current_user: User | None,
     request_id: str | None,
-    credential_runtime: ProviderCredentialRuntime,
+    credential_runtime: _credential_runtime.ProviderCredentialRuntime,
 ) -> tuple[dict[str, str] | None, dict[str, Any]]:
     try:
         request_state = getattr(request, "state", None)
@@ -1510,7 +1508,7 @@ async def _resolve_auto_chat_routing_decision(
     sticky_store: InMemoryRoutingDecisionStore,
     current_user: User | None,
     request_id: str | None,
-    credential_runtime: ProviderCredentialRuntime,
+    credential_runtime: _credential_runtime.ProviderCredentialRuntime,
 ) -> tuple[Any | None, dict[str, Any]]:
     """Resolve `model='auto'` into a canonical provider/model pair."""
     provider_overrides = get_llm_provider_overrides_snapshot()
@@ -2838,16 +2836,16 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
         if default_model:
             state.selected_model = default_model
             state.request_data.model = default_model
-    async with asynccontextmanager(get_media_db_for_user)(state.request, state.current_user) as media_db:
+    async with asynccontextmanager(_media_db_deps.get_media_db_for_user)(state.request, state.current_user) as media_db:
         text = await asyncio.to_thread(
-            read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
+            _media_analysis.read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
         )
     message.content = prepare_analysis_text(message.content, text)
     state.analyzed_source_sha256 = media_source_sha256(text)
     state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
     media_estimated_tokens = estimate_tokens_from_json(state.request_json)
     state._estimated_request_tokens = media_estimated_tokens
-    context_window = resolve_model_context_window(state.selected_provider, state.selected_model)
+    context_window = _chat_service.resolve_model_context_window(state.selected_provider, state.selected_model)
     completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
     if isinstance(context_window, int) and context_window > 0 and (
         media_estimated_tokens + completion_cap > context_window
@@ -3022,7 +3020,7 @@ async def create_chat_completion(
         )
     except ByokResolutionError as exc:
         raise_detached_error(_provider_credential_http_exception(exc))
-    state.credential_runtime = ProviderCredentialRuntime(
+    state.credential_runtime = _credential_runtime.ProviderCredentialRuntime(
         user_id=runtime_user_id,
         team_ids=runtime_team_ids,
         org_ids=runtime_org_ids,

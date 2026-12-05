@@ -28,13 +28,19 @@ from tldw_Server_API.tests.helpers.app_main_state import reload_app_main
     ],
 )
 def test_served_query_routes_register_quota_dependency_even_when_disabled(
-    monkeypatch, quotas_enabled, path, scope, endpoint_module, endpoint_name,
+    monkeypatch,
+    quotas_enabled,
+    path,
+    scope,
+    endpoint_module,
+    endpoint_name,
 ):
     """Quota enablement changes enforcement, never the served route contract."""
     monkeypatch.setenv("USAGE_QUOTAS_ENABLED", quotas_enabled)
     app = reload_app_main().app
     routes = [
-        served for served in iter_served_routes(app.routes)
+        served
+        for served in iter_served_routes(app.routes)
         if isinstance(served.route, APIRoute) and served.path == path and "POST" in served.methods
     ]
     assert len(routes) == 1
@@ -43,9 +49,9 @@ def test_served_query_routes_register_quota_dependency_even_when_disabled(
     assert route.endpoint.__module__ == f"tldw_Server_API.app.api.v1.endpoints.{endpoint_module}"
     assert route.endpoint.__name__ == endpoint_name
     quota_dependencies = [
-        dependency.call for dependency in served.dependant.dependencies
-        if getattr(dependency.call, "__module__", None)
-        == "tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps"
+        dependency.call
+        for dependency in served.dependant.dependencies
+        if getattr(dependency.call, "__module__", None) == "tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps"
     ]
     assert len(quota_dependencies) == 1
     assert quota_dependencies[0].__qualname__ == "require_rag_query_quota.<locals>._check"
@@ -319,3 +325,47 @@ def test_privilege_registry_snapshot_matches_live_app():
         "Privilege route registry snapshot is stale. "
         "Run Helper_Scripts/update_privilege_registry_snapshot.py to regenerate and commit the updated snapshot."
     )
+
+
+@pytest.mark.parametrize(
+    ("path", "endpoint_scope", "other_scope"),
+    [
+        ("/api/v1/chat/completions", "chat.completions", "media.analysis"),
+        ("/api/v1/chat/completions/media/{media_analysis_id:int}", "media.analysis", "chat.completions"),
+    ],
+)
+def test_served_chat_aliases_retain_distinct_scopes_and_shared_admission(path, endpoint_scope, other_scope):
+    """Registry regeneration must preserve each alias's actual served guards."""
+    from tldw_Server_API.app.api.v1.endpoints import chat
+
+    served = [
+        entry
+        for entry in iter_served_routes(fastapi_app.routes)
+        if isinstance(entry.route, APIRoute) and entry.path == path and "POST" in entry.methods
+    ]
+    assert len(served) == 1
+    route = served[0]
+    assert route.endpoint is chat.create_chat_completion
+    calls = [dependency.call for dependency in route.dependant.dependencies]
+    assert chat.require_expected_user in calls
+    assert chat.get_auth_principal in calls
+    assert chat.enforce_llm_budget in calls
+    scope_guards = [call for call in calls if getattr(call, "_tldw_token_scope", False)]
+    assert len(scope_guards) == 1
+    guard = scope_guards[0]
+    assert (guard._tldw_scope_name, guard._tldw_endpoint_id, guard._tldw_count_as) == ("any", endpoint_scope, "call")
+    rate_resources = [getattr(call, "_tldw_rate_limit_resource", None) for call in calls]
+    assert rate_resources.count("chat.create") == 1
+    billing_guards = [
+        call
+        for call in calls
+        if getattr(call, "__module__", "") == "tldw_Server_API.app.api.v1.API_Deps.billing_deps"
+        and getattr(call, "__qualname__", "") == "require_within_limit.<locals>._check_limit"
+    ]
+    assert len(billing_guards) == 1
+    registry = serialize_route_registry(collect_privilege_route_registry(fastapi_app, load_catalog(), strict=True))
+    for bucket in ("any", endpoint_scope):
+        entries = [entry for entry in registry[bucket] if entry["path"] == path and entry["methods"] == ["POST"]]
+        assert len(entries) == 1
+        assert entries[0]["rate_limit_resources"] == ["chat.create"]
+    assert not any(entry["path"] == path for entry in registry.get(other_scope, []))

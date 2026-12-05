@@ -12,13 +12,12 @@ Regenerate (only on unmodified code):
 from __future__ import annotations
 
 import configparser
-import contextlib
 import dataclasses
 import json
 import os
 import sys
 from collections.abc import Callable, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -108,7 +107,7 @@ class _AnyParser:
         except KeyError:
             raise ValueError(f"Not a boolean: {raw}") from None
 
-    def __getitem__(self, section: str) -> "_AnySection":
+    def __getitem__(self, section: str) -> _AnySection:
         return _AnySection(self, section)
 
 
@@ -136,6 +135,7 @@ SCENARIOS: dict[str, tuple[str | None, str | None | BaseException]] = {
     "cfg_raises": (None, configparser.InterpolationSyntaxError("o", "S", "bad %")),
 }
 
+
 def _loader(parser: Any) -> Callable[..., Any]:
     def _load(*_: Any, **__: Any) -> Any:
         return parser
@@ -144,7 +144,9 @@ def _loader(parser: Any) -> Callable[..., Any]:
     return _load
 
 
-def _in_runtime(call: Callable[[Any], object], *, not_pytest: bool = False) -> Callable[[Mapping[str, str], Any], object]:
+def _in_runtime(
+    call: Callable[[Any], object], *, not_pytest: bool = False
+) -> Callable[[Mapping[str, str], Any], object]:
     """Run ``call(parser)`` with os.environ swapped for the spy env and config.txt loading swapped for the spy parser."""
 
     def run(env: Mapping[str, str], parser: Any) -> object:
@@ -197,7 +199,9 @@ _GETTERS: dict[str, Callable[[], object]] = {
 GETTER_SUBJECTS: dict[str, Callable[[Mapping[str, str], Any], object]] = {
     f"getter:{name}": _in_runtime(lambda parser, fn=fn: fn()) for name, fn in _GETTERS.items()
 }
-GETTER_SUBJECTS["getter:rg_enabled_outside_pytest"] = _in_runtime(lambda parser: config_mod.rg_enabled(), not_pytest=True)
+GETTER_SUBJECTS["getter:rg_enabled_outside_pytest"] = _in_runtime(
+    lambda parser: config_mod.rg_enabled(), not_pytest=True
+)
 GETTER_SUBJECTS["getter:_load_claims_review_metrics_settings"] = _in_runtime(
     lambda parser: config_mod._load_claims_review_metrics_settings(parser)
 )
@@ -235,9 +239,24 @@ SUBJECTS: dict[str, Callable[[Mapping[str, str], Any], object]] = {
 
 
 def _plain(value: object) -> object:
-    """JSON-shaped: tuples become lists, Paths strings, and the repo root ``<repo>``."""
-    text = json.dumps(value, default=str).replace(str(REPO_ROOT), "<repo>")
-    return json.loads(text)
+    """JSON shape, with only native repository path values made host-independent."""
+    root = str(REPO_ROOT)
+    separator = "\\" if isinstance(REPO_ROOT, PureWindowsPath) else "/"
+
+    def normalize(item: object) -> object:
+        if isinstance(item, dict):
+            return {key: normalize(child) for key, child in item.items()}
+        if isinstance(item, list):
+            return [normalize(child) for child in item]
+        if isinstance(item, str):
+            if item == root:
+                return "<repo>"
+            if item.startswith(root + separator):
+                return "<repo>/" + item[len(root) + 1 :].replace(separator, "/")
+        return item
+
+    # Compare decoded values, never JSON text whose Windows separators are escaped.
+    return normalize(json.loads(json.dumps(value, default=str)))
 
 
 def outcome(subject: Callable[[Mapping[str, str], Any], object], env_value: str | None, parser_value: Any) -> dict:
@@ -296,8 +315,71 @@ def test_the_golden_holds_no_harness_errors() -> None:
     assert bad == [], f"the fakes are missing a method: {bad}"
 
 
+@pytest.mark.parametrize(
+    "root",
+    [PurePosixPath("/work/tldw_server"), PureWindowsPath(r"D:\a\tldw_server\tldw_server")],
+    ids=["posix", "windows"],
+)
+@pytest.mark.parametrize(
+    "suffix",
+    ["", "tldw_Server_API/Config_Files/resource_governor_policies.yaml", "  7  ", "abc", "true", "false", "8", "9"],
+)
+def test_plain_canonicalizes_only_repo_paths_before_json_escaping(monkeypatch, root, suffix) -> None:
+    monkeypatch.setitem(globals(), "REPO_ROOT", root)
+    value = root / suffix if suffix else root
+    assert _plain(value) == "<repo>" + (f"/{suffix}" if suffix else "")
+
+
+@pytest.mark.parametrize(
+    "root",
+    [PurePosixPath("/work/tldw_server"), PureWindowsPath(r"D:\a\tldw_server\tldw_server")],
+    ids=["posix", "windows"],
+)
+@pytest.mark.parametrize(
+    "kind", ["sibling", "embedded", "leading_space", "json_text", "other_root", "literal_backslashes", "blank", "space"]
+)
+def test_plain_retains_wrong_paths_and_arbitrary_string_values(monkeypatch, root, kind) -> None:
+    monkeypatch.setitem(globals(), "REPO_ROOT", root)
+    path = str(root / "policy.yaml")
+    values = {
+        "sibling": str(root) + "-other/policy.yaml",
+        "embedded": "diagnostic=" + path,
+        "leading_space": " " + path,
+        "json_text": json.dumps({"path": path}),
+        "other_root": str(root.parent / "other" / "policy.yaml"),
+        "literal_backslashes": r"keep\literal\separators  ",
+        "blank": "",
+        "space": "  \t  ",
+    }
+    assert _plain(values[kind]) == values[kind]
+
+
+@pytest.mark.parametrize(
+    "root",
+    [PurePosixPath("/work/tldw_server"), PureWindowsPath(r"D:\a\tldw_server\tldw_server")],
+    ids=["posix", "windows"],
+)
+def test_plain_preserves_json_shape_keys_whitespace_and_getter_traces(monkeypatch, root) -> None:
+    monkeypatch.setitem(globals(), "REPO_ROOT", root)
+
+    def subject(env, parser):
+        literal = env.get("FIRST")
+        parser.get("Section", "option")
+        env.get("SECOND")
+        env.get("FIRST")
+        return {str(root): (root / "  7  ", literal, True, None, 7)}
+
+    assert outcome(subject, "  7  ", "cfg") == {
+        "value": {str(root): ["<repo>/  7  ", "  7  ", True, None, 7]},
+        "env": ["FIRST", "SECOND"],
+        "config": [["Section", "option"]],
+    }
+
+
 if __name__ == "__main__":
     if sys.argv[1:] != ["--write-golden"]:
-        raise SystemExit("usage: python -m tldw_Server_API.tests.Config.test_config_resolver_characterization --write-golden")
+        raise SystemExit(
+            "usage: python -m tldw_Server_API.tests.Config.test_config_resolver_characterization --write-golden"
+        )
     GOLDEN_PATH.write_text(_dump(outcomes()), encoding="utf-8")
     print(f"wrote {GOLDEN_PATH}")

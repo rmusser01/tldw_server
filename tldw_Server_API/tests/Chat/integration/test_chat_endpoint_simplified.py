@@ -55,6 +55,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.exceptions import ProviderCredentialTerminalError
 from tldw_Server_API.app.core.LLM_Calls import bounded_daemon as bounded_daemon_module
 from tldw_Server_API.app.core.LLM_Calls.routing.models import RouterRequest, RoutingPolicy
+from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime as credential_runtime_module
 from tldw_Server_API.app.main import app
 from tldw_Server_API.tests.helpers.provider_keys import api_keys_source
 from tldw_Server_API.tests.provider_credential_test_helpers import (
@@ -445,7 +446,7 @@ def test_chat_user_credential_never_uses_server_fallback_or_leaks(
     sink_id = logger.add(logs.append, format="{message}")
     try:
         with (
-            patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+            patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
             patch(
                 "tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager",
                 return_value=provider_manager,
@@ -556,7 +557,7 @@ def test_chat_oauth_refresh_keeps_user_credential_isolated_and_secret_free(
     sink_id = logger.add(logs.append, format="{message}")
     try:
         with (
-            patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+            patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
             patch(
                 "tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager",
                 return_value=provider_manager,
@@ -663,7 +664,7 @@ def test_chat_terminal_credential_resolution_never_falls_back_or_leaks(
     sink_id = logger.add(logs.append, format="{message}")
     try:
         with (
-            patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+            patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
             patch(
                 "tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager",
                 return_value=provider_manager,
@@ -746,7 +747,7 @@ def test_chat_completion_missing_saved_llamacpp_grammar_is_bad_request(
     )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
     ):
@@ -1116,7 +1117,7 @@ def test_chat_completion_omitted_model_uses_provider_configuration_in_payload(
         )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", False),
         patch.object(
@@ -1206,7 +1207,7 @@ def test_chat_completion_explicit_model_precedes_provider_configuration(
         return StreamingResponse(body(), media_type="text/event-stream")
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", False),
         patch.object(
@@ -1325,7 +1326,7 @@ def test_chat_completion_uses_one_runtime_and_marks_success_once(
     provider_manager.circuit_breakers = {"openai": SimpleNamespace(can_attempt_call=lambda: True)}
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type, create=True),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type, create=True),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch(
@@ -1379,7 +1380,7 @@ def test_chat_completion_resolves_health_fallback_with_same_runtime(
     provider_manager.get_available_provider.return_value = "anthropic"
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type, create=True),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type, create=True),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch(
@@ -1490,7 +1491,7 @@ def test_health_fallback_keeps_model_policy_atomic_during_config_rotation(
     monkeypatch.setenv("DEFAULT_MODEL_ANTHROPIC", "claude-before-rotation")
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", Runtime),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", Runtime),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch(
@@ -2825,7 +2826,7 @@ def test_chat_credential_resolution_errors_are_terminal_503(
     )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type, create=True),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type, create=True),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "legacy-key"})),
         patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
@@ -2856,7 +2857,7 @@ def test_chat_missing_runtime_credentials_are_terminal_503(
     )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type, create=True),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type, create=True),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "legacy-key"})),
         patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
@@ -2885,7 +2886,7 @@ def test_test_mode_invalid_runtime_key_maps_to_downstream_auth_502(
     )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.testing.is_test_mode", return_value=True),
         patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
     ):
@@ -2926,7 +2927,7 @@ def test_health_fallback_configuration_error_preserves_structured_503(
         return original_builder(**kwargs)
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch(
@@ -2980,7 +2981,7 @@ def test_chat_provider_auth_and_config_errors_are_sanitized_and_terminal(
     )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type, create=True),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type, create=True),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "legacy-key"})),
         patch(
@@ -3268,7 +3269,7 @@ def test_chat_closes_runtime_for_every_setup_failure_after_construction(
     failure = RuntimeError(f"injected {failure_point} failure")
 
     with ExitStack() as stack:
-        stack.enter_context(patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type))
+        stack.enter_context(patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type))
         stack.enter_context(
             patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "legacy-key"}))
         )
@@ -3350,7 +3351,7 @@ def test_chat_closes_runtime_for_unexpected_setup_baseexception(
         service.log_event.side_effect = InjectedSetupFailure("injected usage failure")
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch.dict(app.dependency_overrides, {dependency: lambda: service}),
         pytest.raises(InjectedSetupFailure, match=failure_point),
     ):
@@ -3386,7 +3387,7 @@ def test_chat_closes_runtime_when_billing_exit_fails_after_stream_response_creat
         yield 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Billing.enforcement.enforcement_enabled", return_value=True),
         patch("tldw_Server_API.app.api.v1.API_Deps.billing_deps.LimitEnforcer", return_value=billing_enforcer),
         patch.object(
@@ -3431,7 +3432,7 @@ def test_chat_closes_runtime_when_rg_refund_fails_after_stream_response_created(
         yield 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.config.rg_enabled", return_value=True),
         patch.object(app.state, "rg_governor", governor, create=True),
         patch.object(app.state, "rg_policy_loader", policy_loader, create=True),
@@ -3466,7 +3467,7 @@ def test_chat_completion_openai_oauth_auth_failure_retries_once(
     runtime_type = _credential_runtime_double(auth_source="oauth")
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type, create=True),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type, create=True),
         patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
     ):
         mock_llm.side_effect = [
@@ -3507,7 +3508,7 @@ def test_chat_completion_openai_oauth_propagates_original_auth_error_after_secon
     runtime_type = _credential_runtime_double(auth_source="oauth")
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type, create=True),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type, create=True),
         patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
     ):
         mock_llm.side_effect = [
@@ -3544,7 +3545,7 @@ def test_chat_completion_openai_oauth_refresh_failure_does_not_log_raw_error(
     sink_id = logger.add(logs.append, format="{message}")
     try:
         with (
-            patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+            patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
             patch(
                 "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
                 side_effect=ChatAuthenticationError("expired oauth access token", provider="openai"),
@@ -3600,7 +3601,7 @@ def test_real_openai_adapter_nonstream_failure_is_bounded_across_endpoint_logs_a
     sink_id = logger.add(logs.append, format="{message}")
     try:
         with (
-            patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+            patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
             patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
             patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", False),
             patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -3655,7 +3656,7 @@ def test_nonstream_output_limit_guidance_reaches_http_boundary(
     provider_manager = MagicMock()
     provider_manager.circuit_breakers = {"openai": SimpleNamespace(can_attempt_call=lambda: True)}
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", False),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -3738,7 +3739,7 @@ def test_plain_provider_exception_is_bounded_across_endpoint_logs_and_audit(
     sink_id = logger.add(logs.append, format="{message}")
     try:
         with ExitStack() as stack:
-            stack.enter_context(patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type))
+            stack.enter_context(patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type))
             stack.enter_context(
                 patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager)
             )
@@ -3812,7 +3813,7 @@ def test_health_fallback_to_anthropic_does_not_refresh_requested_openai_oauth(
     )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
@@ -3851,7 +3852,7 @@ def test_health_fallback_to_openai_oauth_refreshes_selected_provider_once(
     )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
@@ -3917,7 +3918,7 @@ def test_streaming_preoutput_typed_error_maps_before_response_handoff(
         raise lazy_error
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -3969,7 +3970,7 @@ def test_streaming_eager_typed_error_maps_before_response_handoff(
     )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -4018,7 +4019,7 @@ def test_streaming_lazy_openai_oauth_refreshes_once_before_output(
         yield "data: [DONE]\n\n"
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -4068,7 +4069,7 @@ def test_streaming_oauth_retry_records_one_usage_row_for_the_successful_attempt(
         yield "data: [DONE]\n\n"
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -4165,7 +4166,7 @@ def test_real_openai_401_refreshes_oauth_once_before_stream_output(
 
     with (
         patch.dict(os.environ, {"STREAMS_UNIFIED": "1"}),
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -4214,7 +4215,7 @@ def test_streaming_keepalive_before_auth_error_does_not_certify_replay(
 
     provider_side_effect = [keepalive_then_error()]
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -4260,7 +4261,7 @@ def test_streaming_sse_control_field_before_auth_error_does_not_certify_replay(
 
     side_effect = [control_then_error()]
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -4306,7 +4307,7 @@ def test_streaming_delayed_sse_controls_do_not_certify_replay(
 
     side_effect = [delayed_control_then_error()]
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -4347,7 +4348,7 @@ def test_execution_fallback_to_openai_oauth_refreshes_nonstream_and_marks_active
     }
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -4396,7 +4397,7 @@ def test_execution_fallback_oauth_refresh_failure_is_terminal_nonstream(
     )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -4455,7 +4456,7 @@ def test_execution_fallback_lazy_stream_auth_uses_active_oauth_state(
         raise auth_error if partial_output else _certified_pre_dispatch(auth_error)
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -4517,7 +4518,7 @@ def test_execution_fallback_stream_refresh_failure_is_terminal_and_sanitized(
         )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -4562,7 +4563,7 @@ def test_execution_fallback_lazy_stream_config_is_terminal_and_sanitized(
         raise ChatConfigurationError("sentinel fallback stream config", provider="openai")
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -4616,7 +4617,7 @@ def test_streaming_fallback_excludes_every_attempted_provider_and_terminates(
         )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch.object(chat_endpoint, "_should_enforce_strict_model_selection", return_value=False),
@@ -4727,7 +4728,7 @@ def test_queued_lazy_stream_fallback_uses_unique_attempt_ids_while_prior_job_is_
         yield "data: [DONE]\n\n"
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch.object(chat_endpoint, "_should_enforce_strict_model_selection", return_value=False),
@@ -4775,7 +4776,7 @@ def test_streaming_prompt_guardrail_preserves_terminal_sse_contract_at_endpoint_
     )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -4876,7 +4877,7 @@ def test_oauth_refresh_failure_preserves_terminal_credential_taxonomy(
         provider_side_effect = [ChatAuthenticationError("sentinel initial auth", provider="openai")]
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -4975,7 +4976,7 @@ def test_streaming_auth_failure_after_output_is_sanitized_without_refresh(
         raise ChatAuthenticationError("sentinel post-output body", provider="openai")
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -5034,7 +5035,7 @@ def test_streaming_provider_failure_after_output_is_sanitized_without_fallback(
         )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -5099,7 +5100,7 @@ def test_streaming_empty_terminal_is_bounded_without_usage_mark(
         yield from provider_chunks
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -5156,7 +5157,7 @@ def test_streaming_semantic_output_is_not_rejected_as_empty(
     }
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -5224,7 +5225,7 @@ def test_concurrent_empty_and_valid_streams_keep_usage_accounting_isolated(
         )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", False),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -5597,7 +5598,7 @@ def test_streaming_provider_failure_is_bounded_at_http_boundary(
     sink_id = logger.add(logs.append, format="{message}")
     try:
         with (
-            patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+            patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
             patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
             patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
             patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -5684,7 +5685,7 @@ def test_streaming_semantic_output_blocks_certified_replay_and_closes_once(
     sink_id = logger.add(logs.append, format="{message}")
     try:
         with (
-            patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+            patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
             patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
             patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
             patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -5766,7 +5767,7 @@ def test_streaming_replay_requires_literal_trusted_three_flag_certificate(
         stream=True,
     )
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
@@ -6357,7 +6358,7 @@ def test_provider_forged_guardrail_response_boolean_cannot_bypass_stream_priming
         stream=True,
     )
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -6405,7 +6406,7 @@ def test_provider_forged_guardrail_http_exception_boolean_is_sanitized(
         stream=True,
     )
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -6470,7 +6471,7 @@ def test_concurrent_real_guardrail_and_normal_provider_response_are_isolated(
         )
 
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -6535,7 +6536,7 @@ def test_endpoint_preserves_malformed_error_like_assistant_json(
         stream=True,
     )
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -6609,7 +6610,7 @@ def test_stream_prime_factory_and_metadata_share_one_absolute_deadline(
         stream=True,
     )
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -6707,7 +6708,7 @@ def test_stream_prime_fallback_attempts_share_one_absolute_deadline(
         stream=True,
     )
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch.object(chat_endpoint, "_should_enforce_strict_model_selection", return_value=False),
@@ -6819,7 +6820,7 @@ def test_real_openai_nonstream_auth_status_controls_oauth_refresh(
         stream=False,
     )
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -6876,7 +6877,7 @@ def _real_openai_inventory_call(client, *, discover, stream: bool = False, auth_
         stream=stream,
     )
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
@@ -7093,7 +7094,7 @@ def test_queued_real_prompt_guardrail_returns_terminal_sse_without_enqueue_or_di
         stream=True,
     )
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=queue),
         patch.object(chat_service, "get_request_queue", return_value=queue),
@@ -7188,7 +7189,7 @@ def test_queued_provider_forged_guardrail_boolean_is_sanitized(
         stream=True,
     )
     with (
-        patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
+        patch.object(credential_runtime_module, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=queue),
         patch.object(chat_service, "get_request_queue", return_value=queue),

@@ -26,9 +26,9 @@ except ImportError:
 
 import contextlib
 
+import tldw_Server_API.app.core.http_client as _http_client
 from tldw_Server_API.app.api.v1.API_Deps.backpressure import guard_backpressure_and_quota
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (
     BioRxivFunderPaper,
     BioRxivFunderSearchRequestForm,
@@ -67,6 +67,7 @@ from tldw_Server_API.app.api.v1.schemas.research_schemas import (
     SemanticScholarSearchRequestForm,
     SemanticScholarSearchResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     MediaDbSession,
     MediaWriterLike,
@@ -79,9 +80,6 @@ from tldw_Server_API.app.core.http_client import (
 )
 from tldw_Server_API.app.core.http_client import (
     afetch as _http_afetch,
-)
-from tldw_Server_API.app.core.http_client import (
-    create_client as _create_http_client,
 )
 from tldw_Server_API.app.core.Third_Party import PMC_OA as PMC_OA
 from tldw_Server_API.app.core.Third_Party import PMC_OAI as PMC_OAI
@@ -1041,7 +1039,7 @@ def _http_session():
 
     Uses the shared http_client factory (trust_env=False) and sets basic headers.
     """
-    client = _create_http_client(timeout=30)
+    client = _http_client.create_client(timeout=30)
     with contextlib.suppress(_PAPER_SEARCH_NONCRITICAL_EXCEPTIONS):
         client.headers.update({"Accept-Encoding": "gzip, deflate"})
     return client
@@ -2349,8 +2347,8 @@ async def biorxiv_raw_usage(
 from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (  # noqa: E402
     ChemRxivSearchRequestForm,
     DOIRequestForm,
-    GenericPaper,
     GenericPageSearchResponse,
+    GenericPaper,
     GenericSearchResponse,
     IacrConferenceResponse,
     IEEESearchRequestForm,
@@ -2448,10 +2446,10 @@ def _handle_provider_error(err: str) -> None:
 
 # ---------------- RePEc / CitEc Endpoints ----------------
 
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (  # noqa: E402
     RepecCitationsResponse,
 )
-import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 
 
 @router.get(

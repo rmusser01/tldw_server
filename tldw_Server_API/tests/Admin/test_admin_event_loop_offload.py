@@ -22,6 +22,7 @@ from tldw_Server_API.app.api.v1.endpoints.admin import admin_api_keys as admin_a
 from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops as admin_ops_mod
 from tldw_Server_API.app.api.v1.schemas.llamacpp_admin_schemas import LlamaCppInventoryResponse
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.core.Local_LLM import llamacpp_config_service, llamacpp_inventory_service
 
 
 def _admin_principal() -> AuthPrincipal:
@@ -94,8 +95,8 @@ def test_llamacpp_inventory_uses_threadpool(monkeypatch: pytest.MonkeyPatch):
         return LlamaCppInventoryResponse(models=[], warnings=[], scan_limited=False)
 
     monkeypatch.setattr(lp, "run_in_threadpool", _threadpool_recorder)
-    monkeypatch.setattr(lp.llamacpp_config_service, "get_config_state", _fake_get_config_state)
-    monkeypatch.setattr(lp.llamacpp_inventory_service, "scan_inventory", _fake_scan_inventory)
+    monkeypatch.setattr(llamacpp_config_service, "get_config_state", _fake_get_config_state)
+    monkeypatch.setattr(llamacpp_inventory_service, "scan_inventory", _fake_scan_inventory)
 
     app = _make_llamacpp_app()
     with TestClient(app) as client:

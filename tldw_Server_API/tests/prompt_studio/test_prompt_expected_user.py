@@ -41,7 +41,14 @@ def scoped_routes(isolated_db, tmp_path, monkeypatch):
         "client_id": "scope-test",
         "is_admin": False,
     }
-    app.dependency_overrides[prompt_studio_deps.get_prompt_studio_db] = lambda: isolated_db
+
+    async def override_db():
+        try:
+            yield isolated_db
+        finally:
+            isolated_db.close_connection()
+
+    app.dependency_overrides[prompt_studio_deps.get_prompt_studio_db] = override_db
     app.dependency_overrides[prompt_studio_deps.get_security_config] = lambda: SecurityConfig(
         enable_rate_limiting=False
     )

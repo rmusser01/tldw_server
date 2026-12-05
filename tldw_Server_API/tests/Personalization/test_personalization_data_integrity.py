@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import personalization
+from tldw_Server_API.app.core import feature_flags
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management import db_path_utils
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB, UsageEvent
@@ -26,7 +27,7 @@ def personal_api(tmp_path, monkeypatch):
     app.include_router(personalization.router, prefix=API)
     app.dependency_overrides[get_request_user] = lambda: User(id=1, username="owner", is_active=True)
     monkeypatch.setattr(db_path_utils.DatabasePaths, "get_personalization_db_path", lambda user_id: path)
-    monkeypatch.setattr(personalization._feature_flags, "is_personalization_enabled", lambda: True)
+    monkeypatch.setattr(feature_flags, "is_personalization_enabled", lambda: True)
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client, path
 

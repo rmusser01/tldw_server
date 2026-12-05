@@ -34,9 +34,7 @@ def test_empty_tick_single_connection(tmp_path: Path, monkeypatch: pytest.Monkey
     manager = JobManager(db_path=str(tmp_path / "tick.db"))
     try:
         with count_connections() as counter:
-            job = manager.acquire_next_job(
-                domain="tick-test", queue="default", lease_seconds=30, worker_id="w"
-            )
+            job = manager.acquire_next_job(domain="tick-test", queue="default", lease_seconds=30, worker_id="w")
         assert job is None
         # flags+reconcile+quota+recover share one tick connection; the claim
         # acquire keeps its own for transaction isolation. Constant bound.
@@ -58,9 +56,7 @@ def test_reconcile_runs_once_per_tick(tmp_path: Path, monkeypatch: pytest.Monkey
             return original(**{k: v for k, v in kwargs.items() if k != "conn"})
 
         monkeypatch.setattr(manager, "_reconcile_terminal_dependents", counting_reconcile)
-        manager.acquire_next_job(
-            domain="reconcile-once", queue="default", lease_seconds=30, worker_id="w"
-        )
+        manager.acquire_next_job(domain="reconcile-once", queue="default", lease_seconds=30, worker_id="w")
         # Empty tick: no recovery happened -> exactly one reconcile pass.
         assert len(calls) == 1, calls
     finally:
@@ -68,51 +64,68 @@ def test_reconcile_runs_once_per_tick(tmp_path: Path, monkeypatch: pytest.Monkey
             manager.close()
 
 
-def test_backoff_grows_and_resets(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_backoff_grows_and_resets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Drive run_chatbooks_core_jobs_worker and verify backoff growth, reset on job, and clamp."""
     monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "1.0")
     monkeypatch.setenv("JOBS_EMPTY_POLL_MAX_SLEEP_SEC", "5.0")
+    manager = JobManager(db_path=tmp_path / "backoff.db", backend="sqlite")
 
     stop_event = asyncio.Event()
     waits: list[float] = []
     failed_jobs: list[tuple[int, str]] = []
-    # 4 empty ticks -> sleeps 1, 2, 4, 5; 1 job (missing owner triggers fast fail_job & backoff reset);
-    # 2 empty ticks -> sleeps 1, 2 -> stop.
-    acquire_results: list[dict[str, Any] | None] = [
-        None,
-        None,
-        None,
-        None,
-        {"id": 42, "lease_id": "lease-42", "owner_user_id": None, "payload": {}},
-        None,
-        None,
-    ]
+    admitted: dict[str, Any] = {}
+    claims: list[dict[str, Any]] = []
+    acquire = manager.acquire_next_job
+    fail = manager.fail_job
 
-    class _StubJobManager:
-        def acquire_next_job(self, **_kwargs: Any) -> dict[str, Any] | None:
-            if acquire_results:
-                return acquire_results.pop(0)
-            stop_event.set()
-            return None
+    def record_claim(**kwargs: Any) -> dict[str, Any] | None:
+        job = acquire(**kwargs)
+        if job is not None:
+            claims.append(job)
+        return job
 
-        def fail_job(self, job_id: int, *, error: str, **_kwargs: Any) -> None:
-            failed_jobs.append((job_id, error))
+    def record_failure(job_id: int, *, error: str, **kwargs: Any) -> bool:
+        failed_jobs.append((job_id, error))
+        return fail(job_id, error=error, **kwargs)
 
     async def fake_wait_for(coro: Any, *, timeout: float) -> Any:
         waits.append(timeout)
-        if not acquire_results:
+        # The database is genuinely empty for four polls; admission is the arrival.
+        if len(waits) == 4:
+            admitted.update(
+                manager.create_job(
+                    domain="chatbooks",
+                    queue="default",
+                    job_type="export",
+                    payload={},
+                    owner_user_id=None,
+                )
+            )
+        if len(waits) == 6:
             stop_event.set()
             return await coro
         coro.close()
         raise asyncio.TimeoutError
 
-    monkeypatch.setattr(core_jobs_worker, "JobManager", _StubJobManager)
+    monkeypatch.setattr(core_jobs_worker, "JobManager", lambda: manager)
+    monkeypatch.setattr(manager, "acquire_next_job", record_claim)
+    monkeypatch.setattr(manager, "fail_job", record_failure)
     monkeypatch.setattr(asyncio, "wait_for", fake_wait_for)
 
     asyncio.run(core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event=stop_event))
-
-    assert failed_jobs == [(42, "missing owner_user_id")]
+    assert failed_jobs == [(admitted["id"], "missing owner_user_id")]
     assert waits == [1.0, 2.0, 4.0, 5.0, 1.0, 2.0], waits
+    assert len(claims) == 1
+    assert claims[0]["id"] == admitted["id"]
+    assert claims[0]["lease_id"]
+    stored = manager.get_job(admitted["id"])
+    assert stored["status"] == "failed"
+    assert stored["error_message"] == "missing owner_user_id"
+    assert stored["owner_user_id"] is None
+    assert stored["lease_id"] is None
+    assert stored["worker_id"] is None
+    assert stored["id"] == admitted["id"]
+    assert stored["uuid"] == admitted["uuid"]
 
 
 def test_core_worker_env_clamping_and_immediate_stop_wakeup(monkeypatch: pytest.MonkeyPatch) -> None:

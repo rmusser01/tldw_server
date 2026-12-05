@@ -1,0 +1,97 @@
+name: Windows authenticated header compile prerequisite
+on:
+  push:
+    branches: [codex/uat390-391-controlled-qualification-20261203]
+    paths:
+      - .github/workflows/windows-header-compile-prerequisite-task155.yml
+      - Helper_Scripts/ci/windows_header_compile_prerequisite_task155.py
+      - Helper_Scripts/ci/test_windows_header_compile_prerequisite_task155.py
+permissions:
+  contents: read
+concurrency:
+  group: windows-header-compile-prerequisite-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  header-compile-prerequisite:
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/uat390-391-controlled-qualification-20261203' &&
+      github.run_attempt == 1
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact observer and unchanged signature sources
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          ref: ${{ github.sha }}
+          path: observer
+          persist-credentials: false
+          lfs: false
+          submodules: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/workflows/windows-header-compile-prerequisite-task155.yml
+            Helper_Scripts/ci/windows_header_compile_prerequisite_task155.py
+            Helper_Scripts/ci/test_windows_header_compile_prerequisite_task155.py
+            .github/workflows/windows-package-signature-prerequisite-task155.yml
+            Helper_Scripts/ci/windows_package_signature_prerequisite_task155.py
+            Helper_Scripts/ci/windows_package_signature_prerequisite_task155.ps1
+            Helper_Scripts/ci/test_windows_package_signature_prerequisite_task155.py
+      - name: Checkout immutable pin data and released C++ syntax input
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          ref: 571df6aab430b9eae2930b51de5125e393a6ddb2
+          path: native-pins
+          persist-credentials: false
+          lfs: false
+          submodules: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            Helper_Scripts/ci/windows_anchored_contract_probe_task155.py
+            Helper_Scripts/ci/windows_anchored_contract_probe_task155_abi.cpp
+      - name: Set up x64 Python without application dependencies
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Run guarded stdlib protocol and data controls
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          TASK155_PIN_ROOT: ${{ github.workspace }}/native-pins
+          PYTHONFAULTHANDLER: '0'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -I -B "${{ github.workspace }}/observer/Helper_Scripts/ci/test_windows_header_compile_prerequisite_task155.py"
+          exit $LASTEXITCODE
+      - name: Verify current signatures and compile headers under one total cap
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          TASK155_OBSERVER: ${{ github.workspace }}/observer
+          TASK155_PIN_ROOT: ${{ github.workspace }}/native-pins
+          TASK155_HEADER_COMPILE: '1'
+          PYTHONFAULTHANDLER: '0'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TASK155_PWSH = Join-Path $PSHOME 'pwsh.exe'
+          python -I -B "$env:TASK155_OBSERVER/Helper_Scripts/ci/windows_header_compile_prerequisite_task155.py"
+          exit $LASTEXITCODE
+      - name: Upload only the closed public header prerequisite capsule
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: windows-header-compile-prerequisite
+          path: ${{ runner.temp }}/task155-header-compile-report/capsule.json
+          if-no-files-found: error
+          retention-days: 3

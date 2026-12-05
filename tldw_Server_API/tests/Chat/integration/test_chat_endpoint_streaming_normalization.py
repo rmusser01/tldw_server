@@ -68,12 +68,15 @@ def _json_sse_payloads(text: str) -> list[dict[str, Any]]:
 
 @contextmanager
 def _make_test_client(db):
-    with TestClient(app) as client:
-        # CSRF token for POST
-        resp = client.get("/api/v1/health")
-        csrf = resp.cookies.get("csrf_token", "")
-        client.csrf_token = csrf
-        yield client
+    try:
+        with TestClient(app) as client:
+            # CSRF token for POST
+            resp = client.get("/api/v1/health")
+            csrf = resp.cookies.get("csrf_token", "")
+            client.csrf_token = csrf
+            yield client
+    finally:
+        db.close_all_connections()
 
 
 def _auth_headers(client):
@@ -652,3 +655,116 @@ def test_endpoint_forwards_an_empty_choices_usage_chunk_only_to_a_client_that_as
         for path in (db_path, db_path + "-wal", db_path + "-shm"):
             if os.path.exists(path):
                 os.unlink(path)
+
+
+@pytest.fixture
+def _no_listener_client_boundary(monkeypatch):
+    """Replace only this module's TestClient with a non-starting lifetime boundary."""
+    import secrets
+    from types import SimpleNamespace
+
+    state = {
+        "events": [],
+        "phase": "normal",
+        "failure": RuntimeError("controlled client lifetime failure"),
+        "csrf": secrets.token_hex(16),
+    }
+
+    class NoListenerClient:
+        def __init__(self, _app):
+            pass
+
+        def __enter__(self):
+            state["events"].append("client_enter")
+            if state["phase"] == "entry":
+                raise state["failure"]
+            return self
+
+        def get(self, url):
+            assert url == "/api/v1/health"
+            state["events"].append("health")
+            if state["phase"] == "health":
+                raise state["failure"]
+            return SimpleNamespace(cookies={"csrf_token": state["csrf"]})
+
+        def __exit__(self, _kind, _value, _trace):
+            state["events"].append("client_exit")
+            if state["phase"] == "exit":
+                raise state["failure"]
+            return False
+
+    monkeypatch.setitem(_make_test_client.__wrapped__.__globals__, "TestClient", NoListenerClient)
+    return state
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("phase", ["normal", "entry", "health", "body", "exit", "cleanup"])
+def test_owned_client_lifetime_retires_database_after_client_exit(_no_listener_client_boundary, phase):
+    """Own cleanup on every client path while preserving the original failure identity."""
+    state = _no_listener_client_boundary
+    state["phase"] = phase
+
+    class OwnedDatabase:
+        def close_all_connections(self):
+            state["events"].append("db_close")
+            if phase == "cleanup":
+                raise state["failure"]
+
+    def exercise():
+        with _make_test_client(OwnedDatabase()) as client:
+            assert client.csrf_token == state["csrf"]
+            state["events"].append("body")
+            if phase == "body":
+                raise state["failure"]
+
+    if phase == "normal":
+        exercise()
+    else:
+        with pytest.raises(RuntimeError) as captured:
+            exercise()
+        assert captured.value is state["failure"]
+
+    expected = ["client_enter", "health", "body", "client_exit", "db_close"]
+    if phase == "entry":
+        expected = ["client_enter", "db_close"]
+    elif phase == "health":
+        expected = ["client_enter", "health", "client_exit", "db_close"]
+    assert state["events"] == expected
+
+
+@pytest.mark.unit
+def test_owned_client_lifetime_closes_real_private_handles_only(tmp_path, _no_listener_client_boundary):
+    """Require real SQLite retirement before unlink without draining another private pool."""
+    import sqlite3
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+    from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
+
+    path = tmp_path / "owned.sqlite"
+    other_path = tmp_path / "unrelated.sqlite"
+    backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path)))
+    other_backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(other_path)))
+    db = CharactersRAGDB(path, "owned-cleanup", backend=backend)
+    other = CharactersRAGDB(other_path, "unrelated-cleanup", backend=other_backend)
+    try:
+        handle = db.get_connection()
+        other_handle = other.get_connection()
+        pool = backend.get_pool()
+        other_pool = other_backend.get_pool()
+        with _make_test_client(db):
+            assert handle.execute("SELECT 1").fetchone()[0] == 1
+
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            handle.execute("SELECT 1")
+        assert pool.get_stats()["closed"] is True
+        assert other_handle.execute("SELECT 2").fetchone()[0] == 2
+        assert other_pool.get_stats()["closed"] is False
+
+        artifacts = [path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")]
+        for artifact in artifacts:
+            if artifact.exists():
+                artifact.unlink()
+        assert not any(artifact.exists() for artifact in artifacts)
+    finally:
+        db.close_all_connections()
+        other.close_all_connections()

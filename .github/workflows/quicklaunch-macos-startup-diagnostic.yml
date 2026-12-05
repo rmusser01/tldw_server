@@ -1,0 +1,82 @@
+name: Frozen macOS quick-launch startup diagnostic
+
+on:
+  push:
+    branches: [codex/uat390-391-controlled-qualification-20261203]
+    paths:
+      - .github/workflows/quicklaunch-macos-startup-diagnostic.yml
+      - Helper_Scripts/ci/quicklaunch_macos_startup_diagnostic.py
+      - Helper_Scripts/ci/test_quicklaunch_macos_startup_diagnostic.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quicklaunch-macos-startup-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  startup:
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/uat390-391-controlled-qualification-20261203' &&
+      github.run_attempt == 1
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13']
+    env:
+      PYTHONPATH: .
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      TEST_MODE: 'true'
+      DISABLE_HEAVY_STARTUP: '1'
+      TLDW_TEST_NO_DOCKER: '1'
+      AUTO_DOWNLOAD_MODELS: 'false'
+    steps:
+      - name: Checkout frozen application
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 3331d33256e26caf115e64661ddcbb6c5ac55af8
+          persist-credentials: false
+      - name: Checkout only the observer
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          path: .quicklaunch-startup-observer
+          persist-credentials: false
+          sparse-checkout: Helper_Scripts/ci/quicklaunch_macos_startup_diagnostic.py
+          sparse-checkout-cone-mode: false
+      - name: Native PortAudio build prerequisite
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'false'
+          install-portaudio: 'true'
+      - name: Ordinary Python dependencies
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: ${{ matrix.python }}
+          extras: dev
+          use-uv: 'true'
+      - name: Observe the original proxy-health case
+        env:
+          QL_DIAG_REPORT_DIR: ${{ runner.temp }}/quicklaunch-startup-metadata
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/.quicklaunch-startup-observer/Helper_Scripts/ci:$GITHUB_WORKSPACE"
+          python -m pytest -p no:cacheprovider -p pytest_timeout -p quicklaunch_macos_startup_diagnostic \
+            tldw_Server_API/tests/Utils/test_quick_launch_scripts.py::test_shell_launcher_health_probe_ignores_http_proxy \
+            --import-mode=prepend -o timeout=300 -o timeout_method=signal --maxfail=1 --tb=no --show-capture=no -q
+      - name: Frozen tracked source guard
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = 3331d33256e26caf115e64661ddcbb6c5ac55af8
+          git diff --exit-code HEAD --
+      - name: Publish only closed metadata
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: quicklaunch-startup-${{ matrix.python }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quicklaunch-startup-metadata/capsule.json
+          if-no-files-found: error
+          retention-days: 7

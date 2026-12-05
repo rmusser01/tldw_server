@@ -1,6 +1,7 @@
 """Synchronous response byte limits through the real central HTTP transport."""
 
 import asyncio
+import math
 import socket
 import threading
 import time
@@ -23,11 +24,36 @@ CUT_BOUND_SECONDS = UNCUT_SECONDS / 2
 TRICKLE_INTERVAL_SECONDS = 0.15  # 33-40 trickled bytes ~ 5-6 s if never cut
 
 
+class DeadlineClock:
+    """A transport-local clock; asyncio and other modules retain their clocks."""
+
+    def __init__(self, origin=1000.0, early_wake=0.0):
+        self.now = origin
+        self.early_wake = early_wake
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, delay):
+        self.sleeps.append(delay)
+        self.now += max(0.0, delay - self.early_wake)
+
+    def install(self, monkeypatch):
+        facade = types.SimpleNamespace(**vars(time))
+        facade.monotonic = self.monotonic
+        facade.sleep = self.sleep
+        monkeypatch.setattr(hc, "time", facade)
+
+
+@pytest.mark.parametrize("origin", [0.0, 1000.0])
 @pytest.mark.parametrize("phase", ["connect", "handshake"])
 def test_sync_deadline_bounds_certificate_pinning(
-    monkeypatch: pytest.MonkeyPatch, phase: str,
+    monkeypatch: pytest.MonkeyPatch, phase: str, origin: float,
 ) -> None:
     """Pin preflight cannot consume an independent connect/handshake budget."""
+    clock = DeadlineClock(origin)
+    clock.install(monkeypatch)
     budgets: list[float] = []
 
     class Socket:
@@ -48,13 +74,13 @@ def test_sync_deadline_bounds_certificate_pinning(
         """Never create a real network socket."""
         budgets.append(timeout)
         if phase == "connect":
-            time.sleep(min(timeout, UNCUT_SECONDS))
+            clock.sleep(min(timeout, UNCUT_SECONDS))
             raise TimeoutError("synthetic sensitive connect failure")
         return Socket()
 
     def handshake(sock: Socket, **_kwargs: Any) -> None:
         """Simulate a handshake that exhausts its socket timeout."""
-        time.sleep(min(sock.timeout, UNCUT_SECONDS))
+        clock.sleep(min(sock.timeout, UNCUT_SECONDS))
         raise TimeoutError("synthetic sensitive handshake failure")
 
     monkeypatch.setattr(hc.socket, "create_connection", connect)
@@ -62,15 +88,84 @@ def test_sync_deadline_bounds_certificate_pinning(
         hc.ssl, "create_default_context",
         lambda **_kwargs: types.SimpleNamespace(minimum_version=None, wrap_socket=handshake),
     )
-    started = time.monotonic()
+    started = clock.monotonic()
+    wall_started = time.monotonic()
     with pytest.raises(hc.NetworkError, match="^TimeoutError$"):
         hc.fetch(
             method="GET", url="https://93.184.216.34/models",
             max_response_bytes=4, deadline=started + 0.1,
             cert_pinning={"93.184.216.34": {"0" * 64}}, sensitive_observability=True,
         )
-    assert time.monotonic() - started < CUT_BOUND_SECONDS
+    assert clock.monotonic() - started < CUT_BOUND_SECONDS
+    assert time.monotonic() - wall_started < CUT_BOUND_SECONDS
     assert budgets and all(0 < budget <= 0.1 for budget in budgets)
+
+
+@pytest.mark.parametrize("budget", [0.0, math.ulp(1000.0), 0.0005])
+def test_sync_pinning_never_allocates_a_minimum_past_its_deadline(monkeypatch, budget):
+    clock = DeadlineClock()
+    clock.install(monkeypatch)
+    budgets = []
+
+    def connect(_address, *, timeout):
+        budgets.append(timeout)
+        clock.sleep(timeout)
+        raise TimeoutError("synthetic sensitive tiny-budget failure")
+
+    monkeypatch.setattr(hc, "_validate_egress_or_raise", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(hc.socket, "create_connection", connect)
+    monkeypatch.setattr(hc.ssl, "create_default_context", lambda **_kwargs: types.SimpleNamespace(minimum_version=None))
+    with pytest.raises(hc.NetworkError, match="^TimeoutError$"):
+        hc._check_cert_pinning("93.184.216.34", 443, {"0" * 64}, None,
+                               deadline=clock.monotonic() + budget, sensitive_observability=True)
+    if budget <= math.ulp(1000.0):
+        assert budgets == []
+    else:
+        assert budgets and all(0 < timeout <= budget for timeout in budgets)
+
+
+def test_sync_pinning_coarse_predeadline_failure_remains_a_typed_tls_denial(monkeypatch):
+    """An early clock observation is not proof that the deadline expired."""
+    clock = DeadlineClock(early_wake=0.02)
+    clock.install(monkeypatch)
+
+    def connect(_address, *, timeout):
+        clock.sleep(timeout)
+        raise TimeoutError("synthetic predeadline failure")
+
+    monkeypatch.setattr(hc, "_validate_egress_or_raise", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(hc.socket, "create_connection", connect)
+    monkeypatch.setattr(hc.ssl, "create_default_context", lambda **_kwargs: types.SimpleNamespace(minimum_version=None))
+    deadline = clock.monotonic() + 0.1
+    with pytest.raises(hc.EgressPolicyError) as error:
+        hc._check_cert_pinning("93.184.216.34", 443, {"0" * 64}, None, deadline=deadline)
+    assert error.value.reason_code == "tls_pin_error"
+    assert clock.monotonic() < deadline
+
+
+def test_sync_pinning_fallback_shares_the_original_deadline_budget(monkeypatch):
+    clock = DeadlineClock()
+    clock.install(monkeypatch)
+    budgets = []
+    addresses = []
+
+    def connect(address, *, timeout):
+        addresses.append(address)
+        budgets.append(timeout)
+        clock.sleep(0.04 if len(addresses) == 1 else timeout)
+        raise TimeoutError("synthetic sensitive fallback failure")
+
+    monkeypatch.setattr(hc, "_validate_egress_or_raise", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(hc.socket, "create_connection", connect)
+    monkeypatch.setattr(hc.ssl, "create_default_context", lambda **_kwargs: types.SimpleNamespace(minimum_version=None))
+    with pytest.raises(hc.NetworkError, match="^TimeoutError$"):
+        hc._check_cert_pinning("models.example", 443, {"0" * 64}, None,
+                               accepted_resolved_ips=("93.184.216.34", "93.184.216.35"),
+                               deadline=clock.monotonic() + 0.1, sensitive_observability=True)
+    assert addresses == [("93.184.216.34", 443), ("93.184.216.35", 443)]
+    assert 0 < budgets[0] <= 0.1
+    assert 0 < budgets[1] <= 0.06
+    assert budgets[1] < budgets[0]
 
 
 @pytest.mark.parametrize("slow_lookup", [1, 2])
@@ -107,7 +202,11 @@ def test_sync_deadline_bounds_dns_before_transport(
 
 
 @pytest.mark.parametrize("failure", ["network", "retry_after", "redirect_without_location"])
-def test_sync_deadline_bounds_retry_sleep_without_late_dispatch(monkeypatch, failure):
+@pytest.mark.parametrize("clock_mode", ["real", "coarse"])
+def test_sync_deadline_bounds_retry_sleep_without_late_dispatch(monkeypatch, failure, clock_mode):
+    clock = DeadlineClock(early_wake=0.01) if clock_mode == "coarse" else time
+    if clock_mode == "coarse":
+        clock.install(monkeypatch)
     calls = []
     clients = []
 
@@ -127,13 +226,15 @@ def test_sync_deadline_bounds_retry_sleep_without_late_dispatch(monkeypatch, fai
 
     monkeypatch.setattr(hc, "create_async_client", owned_client)
     monkeypatch.setattr(hc, "_decorrelated_jitter_sleep", lambda *_args: UNCUT_SECONDS)
-    started = time.monotonic()
+    started = clock.monotonic()
+    wall_started = time.monotonic()
     with pytest.raises(hc.NetworkError, match="^TimeoutError$"):
         hc.fetch(
             method="GET", url=URL, max_response_bytes=4, deadline=started + 0.15,
             sensitive_observability=True,
         )
-    assert time.monotonic() - started < CUT_BOUND_SECONDS
+    assert clock.monotonic() - started < CUT_BOUND_SECONDS
+    assert time.monotonic() - wall_started < CUT_BOUND_SECONDS
     assert len(calls) == 1
     assert clients and all(client.is_closed for client in clients)
 

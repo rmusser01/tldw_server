@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, List, Optional
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -93,6 +94,38 @@ def _add_persona_connection(
 
 
 # Fixtures
+
+
+@pytest.fixture(autouse=True)
+def voice_llm_provider(monkeypatch):
+    """Control only parser inference and fail if a real provider path is entered."""
+    from tldw_Server_API.app.core.LLM_Calls import gateway
+
+    provider = AsyncMock(
+        return_value={
+            "choices": [{"message": {"content": json.dumps({"intent": "chat", "confidence": 0.9})}}],
+        }
+    )
+    preflight = AsyncMock(side_effect=AssertionError("Voice pipeline tests must not enter the real LLM gateway"))
+    adapter = Mock(side_effect=AssertionError("Voice pipeline tests must not load provider adapters"))
+    monkeypatch.setattr(gateway, "perform_chat_api_call_async", provider)
+    monkeypatch.setattr(gateway, "check_llm_call_async", preflight)
+    monkeypatch.setattr(gateway, "_get_llm_registry", adapter)
+    yield provider
+    preflight.assert_not_called()
+    adapter.assert_not_called()
+    assert provider.call_count == provider.await_count
+    for call in provider.await_args_list:
+        assert call.args == ()
+        kwargs = call.kwargs
+        assert kwargs["api_endpoint"] == "openai" and kwargs["api_key"] is None
+        assert kwargs["temp"] == 0.1 and kwargs["max_tokens"] == 200
+        assert kwargs["streaming"] is False and kwargs["llm_surface"] == "voice.assistant"
+        assert kwargs["system_message"].startswith("You are an intent parser for a voice assistant.")
+        assert len(kwargs["messages_payload"]) == 1
+        assert kwargs["messages_payload"][0]["role"] == "user"
+        assert isinstance(kwargs["messages_payload"][0]["content"], str)
+
 
 @pytest.fixture
 def session_manager():

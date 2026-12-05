@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.tests.Helper_Scripts._email_probe_manifest_contract import posix_manifest_metadata
+
 SCRIPT = Path(__file__).resolve().parents[3] / "Docs/Operations/probes/email_million_search_13376.py"
 
 
@@ -87,6 +89,7 @@ def test_reuse_rejects_symlink_database(runner, reusable_fixture):
 
 
 def test_postgres_manifest_validation_rejects_unrelated_and_public_credentials(runner, tmp_path):
+    """POSIX-metadata contract; a Windows model does not prove private ACLs."""
     manifest = tmp_path / "private.json"
     data = {
         "host": "127.0.0.1",
@@ -98,16 +101,16 @@ def test_postgres_manifest_validation_rejects_unrelated_and_public_credentials(r
     }
     manifest.write_text(json.dumps(data), encoding="utf-8")
     manifest.chmod(0o600)
-    assert runner["_validate_postgres_manifest"](manifest)["content_db"] == data["content_db"]
+    assert runner["_validate_postgres_manifest"](posix_manifest_metadata(manifest, 0o600))["content_db"] == data["content_db"]
     data["host"] = "192.0.2.1"
     manifest.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="generated local"):
-        runner["_validate_postgres_manifest"](manifest)
+        runner["_validate_postgres_manifest"](posix_manifest_metadata(manifest, 0o600))
     data["host"] = "127.0.0.1"
     manifest.write_text(json.dumps(data), encoding="utf-8")
     manifest.chmod(0o644)
     with pytest.raises(ValueError, match="private"):
-        runner["_validate_postgres_manifest"](manifest)
+        runner["_validate_postgres_manifest"](posix_manifest_metadata(manifest, 0o644))
 
 
 def test_persisted_fixture_validation_checks_real_native_identity_and_isolation(runner, tmp_path):

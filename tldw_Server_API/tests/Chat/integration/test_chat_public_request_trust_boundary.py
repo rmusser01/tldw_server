@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
 )
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.LLM_Calls.providers import huggingface_adapter as hf_module
+from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime as credential_runtime_module
 
 pytestmark = pytest.mark.integration
 
@@ -143,7 +144,7 @@ def huggingface_boundary(monkeypatch: pytest.MonkeyPatch) -> _RecordingHuggingFa
     transport = _RecordingHuggingFaceTransport()
     monkeypatch.setenv("CHAT_FORCE_MOCK", "false")
     monkeypatch.setenv("LLM_ADAPTERS_NATIVE_HTTP_HUGGINGFACE", "1")
-    monkeypatch.setattr(chat_endpoint, "ProviderCredentialRuntime", _KeyOnlyCredentialRuntime)
+    monkeypatch.setattr(credential_runtime_module, "ProviderCredentialRuntime", _KeyOnlyCredentialRuntime)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", lambda: None)
     # ENABLE_PROVIDER_FALLBACK is not patched: get_provider_manager returns None above, so no failover path can run
     # whatever the flag is (it is also off by default, config.txt enable_provider_fallback = False).
@@ -163,7 +164,7 @@ def huggingface_router_boundary(
     monkeypatch: pytest.MonkeyPatch,
     huggingface_boundary: _RecordingHuggingFaceTransport,
 ) -> _RecordingHuggingFaceTransport:
-    monkeypatch.setattr(chat_endpoint, "ProviderCredentialRuntime", _RouterCredentialRuntime)
+    monkeypatch.setattr(credential_runtime_module, "ProviderCredentialRuntime", _RouterCredentialRuntime)
     return huggingface_boundary
 
 

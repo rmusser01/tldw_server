@@ -272,7 +272,7 @@ def test_zero_threshold_matches_all_pairs(monkeypatch):
 
 
 @pytest.mark.performance
-def test_candidate_search_grows_linearly_not_quadratically():
+def test_candidate_search_grows_linearly_not_quadratically(monkeypatch):
     """Doubling the chunks about doubles the indexed scan and more than triples the all-pairs scan.
 
     Measured on this fixture: indexed 2.0x, 2.1x, 2.0x per doubling from 200 to
@@ -281,6 +281,7 @@ def test_candidate_search_grows_linearly_not_quadratically():
     multiple: it widens with the document (1.6x at 200 chunks, 6.3x at 1600).
     Ratios, not seconds, so a loaded machine does not change the answer.
     """
+    _dedupe_config(monkeypatch, use_simhash=True, hamming_threshold=3)
     rng = random.Random(11)
     large = _chunks([_long_text(rng) for _ in range(800)])
     small = large[:400]

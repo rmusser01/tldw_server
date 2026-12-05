@@ -1630,7 +1630,7 @@ def test_media_versions_imports_errors_and_state_helpers_outside_media_db_v2(mon
     assert module.DatabaseError is media_db_errors.DatabaseError
     assert module.InputError is media_db_errors.InputError
     assert module.check_media_exists is media_db_api.check_media_exists
-    assert module.get_document_version is media_db_api.get_document_version
+    assert module._api is media_db_api
     assert "MediaDatabase" not in module.__dict__
 
 

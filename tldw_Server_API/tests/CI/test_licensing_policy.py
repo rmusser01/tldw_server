@@ -221,10 +221,119 @@ def test_extension_contribution_copy_obeys_temporary_gate() -> None:
     assert "Contributions are welcome! Please open an issue or PR." not in extension_readme
 
 
+def _assert_landing_repository_binding(landing: str, links: str) -> None:
+    """Resolve every visible GitHub anchor to the canonical repository target."""
+    expected = "https://github.com/rmusser01/tldw_server"
+    retired = r"""https://github\.com/rmusser01/tldw(?=[/"'`?#.\s]|$)"""
+    for source in (landing, links):
+        assert re.search(retired, source) is None
+    # Ignore source comments so an unused example cannot satisfy the binding.
+    landing_code, links_code = (
+        re.sub(r"/\*.*?\*/|^\s*//[^\n]*", "", source, flags=re.DOTALL | re.MULTILINE) for source in (landing, links)
+    )
+    anchors = re.findall(r"<a\b([^>]*)>\s*GitHub\s*</a>", landing_code, re.DOTALL)
+    assert anchors
+    uses_binding = False
+    for attributes in anchors:
+        hrefs = re.findall(r"""(?:^|\s)href\s*=\s*(\{[^}]*\}|"[^"]*"|'[^']*')""", attributes)
+        assert len(hrefs) == 1
+        if hrefs[0][0] in {"'", '"'}:
+            assert hrefs[0][1:-1] == expected
+        else:
+            assert re.fullmatch(r"\{\s*repositoryUrl\s*\}", hrefs[0])
+            uses_binding = True
+    if uses_binding:
+        exports = re.findall(
+            r"""^\s*export\s+const\s+repositoryUrl\s*=\s*(["'])([^"'\r\n]+)\1\s*;?\s*$""",
+            links_code,
+            re.MULTILINE,
+        )
+        assert [value for _quote, value in exports] == [expected]
+        imports = re.findall(
+            r"""^\s*import\s*\{([^}]+)\}\s*from\s*(["'])([^"']+)\2""",
+            landing_code,
+            re.MULTILINE,
+        )
+        assert [
+            module
+            for names, _quote, module in imports
+            if "repositoryUrl" in {name.strip() for name in names.split(",")}
+        ] == ["./links"]
+
+
 def test_landing_links_to_current_repository() -> None:
-    landing = _read("apps/tldw-frontend/components/landing/LandingLayout.tsx")
-    assert 'href="https://github.com/rmusser01/tldw_server"' in landing
-    assert 'href="https://github.com/rmusser01/tldw"' not in landing
+    _assert_landing_repository_binding(
+        _read("apps/tldw-frontend/components/landing/LandingLayout.tsx"),
+        _read("apps/tldw-frontend/components/landing/links.ts"),
+    )
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("href_kind", ["binding", "literal"])
+def test_landing_repository_binding_accepts_current_target(quote: str, href_kind: str) -> None:
+    current = "https://github.com/rmusser01/tldw_server"
+    if href_kind == "binding":
+        landing = f"import {{ repositoryUrl }} from {quote}./links{quote}\n<a href={{ repositoryUrl }}>GitHub</a>"
+        links = f"export const repositoryUrl = {quote}{current}{quote}"
+    else:
+        landing = f"<a href={quote}{current}{quote}>GitHub</a>"
+        links = ""
+    _assert_landing_repository_binding(
+        landing,
+        links,
+    )
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "wrong_constant",
+        "disconnected_import",
+        "wrong_href",
+        "wrong_first_anchor",
+        "wrong_last_anchor",
+        "unused_good_constant",
+        "comment_only_import",
+        "comment_only_anchor",
+        "retired_layout",
+        "retired_links",
+    ],
+)
+def test_landing_repository_binding_rejects_disconnected_or_retired_sources(broken: str) -> None:
+    current = "https://github.com/rmusser01/tldw_server"
+    landing = 'import { repositoryUrl } from "./links"\n<a href={repositoryUrl}>GitHub</a>'
+    links = f'export const repositoryUrl = "{current}"'
+    if broken in {"wrong_constant", "unused_good_constant"}:
+        links = 'export const repositoryUrl = "https://example.invalid/repository"'
+        if broken == "unused_good_constant":
+            links += f'\nexport const unusedRepositoryUrl = "{current}"'
+    elif broken == "disconnected_import":
+        landing = landing.replace('"./links"', '"./different-links"')
+    elif broken == "wrong_href":
+        landing = landing.replace("href={repositoryUrl}", 'href="https://example.invalid/wrong"')
+    elif broken in {"wrong_first_anchor", "wrong_last_anchor"}:
+        landing = _read("apps/tldw-frontend/components/landing/LandingLayout.tsx")
+        links = _read("apps/tldw-frontend/components/landing/links.ts")
+        anchors = list(re.finditer(r"<a\b[^>]*>\s*GitHub\s*</a>", landing, re.DOTALL))
+        assert anchors
+        anchor = anchors[0 if broken == "wrong_first_anchor" else -1]
+        invalid = re.sub(
+            r"""(?<![\w-])href\s*=\s*(\{[^}]*\}|"[^"]*"|'[^']*')""",
+            'href="https://example.invalid/wrong"',
+            anchor.group(),
+            count=1,
+        )
+        landing = landing[: anchor.start()] + invalid + landing[anchor.end() :]
+    elif broken == "comment_only_import":
+        landing = '/* import { repositoryUrl } from "./links" */\n<a href={repositoryUrl}>GitHub</a>'
+    elif broken == "comment_only_anchor":
+        landing = 'import { repositoryUrl } from "./links"\n{/* <a href={repositoryUrl}>GitHub</a> */}'
+    elif broken == "retired_layout":
+        landing += '\n<a href="https://github.com/rmusser01/tldw/issues">Issues</a>'
+    else:
+        links += '\nexport const unusedUrl = "https://github.com/rmusser01/tldw"'
+    with pytest.raises(AssertionError):
+        _assert_landing_repository_binding(landing, links)
 
 
 def test_contributing_links_to_current_issue_tracker() -> None:

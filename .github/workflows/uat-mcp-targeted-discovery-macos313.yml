@@ -1,0 +1,138 @@
+name: MCP targeted discovery on macOS Python 3.13
+
+on:
+  push:
+    branches: [codex/uat390-391-controlled-qualification-20261203]
+    paths:
+      - .github/workflows/uat-mcp-targeted-discovery-macos313.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uat-mcp-targeted-discovery-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  targeted-discovery:
+    name: Unchanged MCP targeted discovery module
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/uat390-391-controlled-qualification-20261203' &&
+      github.run_attempt == 1
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      UAT_SOURCE_SHA: ca837f79cd508b1102f45abf09e51c6f8ff8fb2d
+      UAT_OBSERVER_ROOT: ${{ github.workspace }}/.uat-mcp-diagnostic
+      UV_CONSTRAINT: ${{ github.workspace }}/.uat-mcp-diagnostic/Helper_Scripts/ci/uat390_391_constraints.txt
+      PIP_CONSTRAINT: ${{ github.workspace }}/.uat-mcp-diagnostic/Helper_Scripts/ci/uat390_391_constraints.txt
+      PYTHONPATH: .
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      TEST_MODE: 'true'
+      DISABLE_HEAVY_STARTUP: '1'
+      PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+      TLDW_TEST_NO_DOCKER: '1'
+      WORKFLOWS_EGRESS_ALLOWLIST: '93.184.216.34,does-not-resolve.invalid,example.com'
+      AUTO_DOWNLOAD_MODELS: 'false'
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+    steps:
+      - name: Checkout fixed Native source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ca837f79cd508b1102f45abf09e51c6f8ff8fb2d
+          persist-credentials: false
+
+      - name: Checkout reviewed metadata guard and constraint
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          path: .uat-mcp-diagnostic
+          persist-credentials: false
+          sparse-checkout: |
+            Helper_Scripts/ci/uat390_391_hosted.py
+            Helper_Scripts/ci/uat390_391_constraints.txt
+            .github/workflows/uat-mcp-targeted-discovery-macos313.yml
+          sparse-checkout-cone-mode: false
+
+      - name: Bind checkouts and initial constraint
+        shell: bash
+        run: |
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/codex/uat390-391-controlled-qualification-20261203
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD)" = "$UAT_SOURCE_SHA"
+          task177_source_dirty="$(git status --porcelain --untracked-files=no)"
+          test -z "$task177_source_dirty"
+          test "$(git -C "$UAT_OBSERVER_ROOT" rev-parse HEAD)" = "$GITHUB_SHA"
+          task177_observer_dirty="$(git -C "$UAT_OBSERVER_ROOT" status --porcelain --untracked-files=no)"
+          test -z "$task177_observer_dirty"
+          task177_constraint_sha="$(shasum -a 256 < "$UV_CONSTRAINT")"
+          test "${task177_constraint_sha%% *}" = 6447368379830a3164f4b2b726ce6ad3731e3d988fc8f55a712c9a6ace0800c6
+
+      - name: Original native backend prerequisites
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'false'
+          install-portaudio: 'true'
+
+      - name: Original Python 3.13 dependency setup
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: '3.13'
+          extras: dev
+          use-uv: 'true'
+
+      - name: Original pytest plugin installation
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio
+
+      - name: Verify unchanged module and matched runtime metadata
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, sys
+          from pathlib import Path
+          if sys.platform != 'darwin' or sys.version_info[:2] != (3, 13):
+              raise ValueError('Unexpected diagnostic platform or Python version')
+          module = Path('tldw_Server_API/tests/MCP_unified/test_mcp_hub_targeted_discovery.py')
+          if hashlib.sha256(module.read_bytes()).hexdigest() != '9c435e355ea2f45f5cd74c18e209792cb87e59fa49fa2348b04361f00404e3ca':
+              raise ValueError('Targeted discovery module differs from original source')
+          observer = Path(os.environ['UAT_OBSERVER_ROOT'])
+          sys.path.insert(0, str(observer / 'Helper_Scripts/ci'))
+          import uat390_391_hosted as driver
+          driver.require_run_context(os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_REF'], os.environ['GITHUB_RUN_ATTEMPT'])
+          driver.record_runtime_compatibility(observer / 'Helper_Scripts/ci/uat390_391_constraints.txt')
+          print(json.dumps({'sourceHead': os.environ['UAT_SOURCE_SHA'], 'diagnosticHead': os.environ['GITHUB_SHA'], 'runtimeCompatibility': driver.STATE['runtimeCompatibility']}, sort_keys=True))
+          PY
+
+      - name: Run unchanged fourteen-case module once
+        shell: bash
+        env:
+          RESULTS_DIR: ${{ runner.temp }}/uat-mcp-targeted-discovery-results
+        run: |
+          umask 077
+          mkdir -p "$RESULTS_DIR"
+          export DATABASE_URL="sqlite:///./Databases/users.db"
+          unset TEST_DATABASE_URL POSTGRES_TEST_DB
+          pytest -q --disable-warnings -p pytest_asyncio.plugin \
+            -p pytest_timeout --timeout=300 -o timeout_method=signal \
+            -m "not jobs and not e2e" \
+            tldw_Server_API/tests/MCP_unified/test_mcp_hub_targeted_discovery.py \
+            --durations=50 --tb=no --show-capture=no --no-summary \
+            --junit-xml="$RESULTS_DIR/targeted-discovery.xml"
+
+      - name: Recheck source and observer after execution
+        if: always()
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$UAT_SOURCE_SHA"
+          task177_source_dirty="$(git status --porcelain --untracked-files=no)"
+          test -z "$task177_source_dirty"
+          test "$(git -C "$UAT_OBSERVER_ROOT" rev-parse HEAD)" = "$GITHUB_SHA"
+          task177_observer_dirty="$(git -C "$UAT_OBSERVER_ROOT" status --porcelain --untracked-files=no)"
+          test -z "$task177_observer_dirty"
