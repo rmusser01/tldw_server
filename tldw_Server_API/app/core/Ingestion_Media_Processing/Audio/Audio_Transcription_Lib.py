@@ -70,6 +70,11 @@ from tldw_Server_API.app.core.exceptions import (
     STTTranscriptionError,
     TranscriptionCancelled,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.model_utils import (
+    is_qwen_vllm_prefixed_selector,
+    qwen_vllm_batch_configured,
+    resolve_qwen_vllm_model,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
     PLANNED_STT_TRANSCRIPTION_FAILURE,
     SttBatchExecutionPlan,
@@ -3106,6 +3111,12 @@ def parse_transcription_model(model_name: str) -> tuple:
             stt_cfg = get_stt_config() or {}
         except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
             stt_cfg = {}
+        if qwen_vllm_batch_configured(stt_cfg):
+            return (
+                "qwen3-asr",
+                resolve_qwen_vllm_model(model_name, stt_cfg.get("qwen3_asr_vllm_model_id")),
+                None,
+            )
         base_path = str(stt_cfg.get("qwen3_asr_model_path", "./models/qwen3_asr/1.7B")).strip()
         if not base_path:
             base_path = "./models/qwen3_asr/1.7B"
@@ -4235,7 +4246,7 @@ def speech_to_text(
 
             registry = get_stt_provider_registry()
             adapter = registry.get_adapter("qwen3-asr")
-            model_name_for_provider = model or whisper_model
+            model_name_for_provider = whisper_model if is_qwen_vllm_prefixed_selector(whisper_model) and model == resolve_qwen_vllm_model(whisper_model, None) else (model or whisper_model)
             artifact = adapter.transcribe_batch(
                 str(file_path),
                 model=model_name_for_provider,

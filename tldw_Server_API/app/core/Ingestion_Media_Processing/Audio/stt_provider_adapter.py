@@ -35,7 +35,9 @@ from tldw_Server_API.app.core.exceptions import (
 )
 from tldw_Server_API.app.core.Infrastructure.provider_registry import ProviderRegistryBase
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.model_utils import (
+    is_qwen_vllm_default_selector,
     qwen_vllm_batch_configured,
+    qwen_vllm_default_selector,
     resolve_qwen_vllm_model,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
@@ -129,6 +131,12 @@ def _fallback_parse_transcription_model(
             stt_cfg = get_stt_config() or {}
         except Exception:
             stt_cfg = {}
+        if qwen_vllm_batch_configured(stt_cfg):
+            return (
+                "qwen3-asr",
+                resolve_qwen_vllm_model(model_name, stt_cfg.get("qwen3_asr_vllm_model_id")),
+                None,
+            )
         base_path = str(stt_cfg.get("qwen3_asr_model_path", "./models/qwen3_asr/1.7B")).strip()
         if not base_path:
             base_path = "./models/qwen3_asr/1.7B"
@@ -256,6 +264,10 @@ def _validate_execution_plan_request(
         )
     if model is not None:
         if route.provider == SttProviderName.QWEN3_ASR.value and route.backend == "vllm_http":
+            planned_default = plan.runtime_values().get("requested_model_is_default")
+            request_is_default = is_qwen_vllm_default_selector(model)
+            if not isinstance(planned_default, bool) or request_is_default != planned_default:
+                raise STTExecutionPlanError("Execution plan model does not match request")
             model = resolve_qwen_vllm_model(model, None)
         model_label = _safe_requested_model_label(model)
         if model_label != descriptor.requested_model_label:
@@ -1733,6 +1745,7 @@ class Qwen3ASRAdapter(SttProviderAdapter):
                 "endpoint": endpoint,
                 "endpoint_id": endpoint_id,
                 "request_model": requested,
+                "requested_model_is_default": is_qwen_vllm_default_selector(model),
                 "sample_rate": int(
                     settings.get("sample_rate") or 16000
                 ),
@@ -3076,25 +3089,30 @@ class SttProviderRegistry:
             if lowered == "qwen":
                 provider = SttProviderName.QWEN2AUDIO.value
                 return provider, "qwen2audio", None
-            if lowered.startswith(("qwen3-asr", "qwen3_asr")):
+            if lowered.startswith("external:"):
+                provider = SttProviderName.EXTERNAL.value
+                return provider, normalized_name, None
+            if "qwen3" in lowered and "asr" in lowered:
                 provider = SttProviderName.QWEN3_ASR.value
                 try:
                     stt_cfg = get_stt_config() or {}
                 except _STT_PROVIDER_NONCRITICAL_EXCEPTIONS:
                     stt_cfg = {}
                 if qwen_vllm_batch_configured(stt_cfg):
-                    return provider, resolve_qwen_vllm_model(normalized_name, stt_cfg.get("qwen3_asr_vllm_model_id")), None
-                # Map model name to HuggingFace path
-                if "0.6b" in lowered:
-                    return provider, "Qwen/Qwen3-ASR-0.6B", None
-                elif "1.7b" in lowered:
-                    return provider, "Qwen/Qwen3-ASR-1.7B", None
-                else:
-                    # Default to 1.7B
-                    return provider, "Qwen/Qwen3-ASR-1.7B", None
-            if lowered.startswith("external:"):
-                provider = SttProviderName.EXTERNAL.value
-                return provider, normalized_name, None
+                    return (
+                        provider,
+                        resolve_qwen_vllm_model(normalized_name, stt_cfg.get("qwen3_asr_vllm_model_id")),
+                        None,
+                    )
+                if lowered.startswith(("qwen3-asr", "qwen3_asr")):
+                    # Map model name to HuggingFace path
+                    if "0.6b" in lowered:
+                        return provider, "Qwen/Qwen3-ASR-0.6B", None
+                    elif "1.7b" in lowered:
+                        return provider, "Qwen/Qwen3-ASR-1.7B", None
+                    else:
+                        # Default to 1.7B
+                        return provider, "Qwen/Qwen3-ASR-1.7B", None
 
             raw_provider, model, variant = parse_transcription_model(normalized_name)
         except _STT_PROVIDER_NONCRITICAL_EXCEPTIONS:
@@ -3149,6 +3167,8 @@ def resolve_default_transcription_model(fallback_whisper_model: str) -> str:
     model, _ = _resolve_default_model_for_provider(provider, stt_cfg)
     if provider == SttProviderName.FASTER_WHISPER.value:
         return fallback_whisper_model
+    if provider == SttProviderName.QWEN3_ASR.value and qwen_vllm_batch_configured(stt_cfg):
+        return qwen_vllm_default_selector(model)
     return model or fallback_whisper_model
 
 

@@ -14,6 +14,33 @@ def qwen_vllm_batch_configured(settings: Mapping[str, object]) -> bool:
     )
 
 
+def is_qwen_vllm_default_selector(override: str | None) -> bool:
+    """Return whether override selects the configured Qwen3-ASR vLLM default model."""
+    requested = (override or "").strip()
+    selector, separator, served = requested.partition(":")
+    if separator and selector.lower() in {"qwen3-asr", "qwen3_asr"}:
+        return not served.strip()
+    return requested.lower() in {"", "qwen3-asr", "qwen3_asr"}
+
+
+def is_qwen_vllm_prefixed_selector(override: str | None) -> bool:
+    """Return whether override uses an explicit `qwen3-asr:<model>` prefix."""
+    requested = (override or "").strip()
+    selector, separator, served = requested.partition(":")
+    return bool(separator and selector.lower() in {"qwen3-asr", "qwen3_asr"} and served.strip())
+
+
+def qwen_vllm_default_selector(configured: str | None) -> str:
+    """Return a provider-qualified selector for the configured Qwen3-ASR vLLM default."""
+    model = resolve_qwen_vllm_model(None, configured)
+    lowered = model.lower()
+    if lowered in {"qwen3-asr", "qwen3_asr"}:
+        return "qwen3-asr"
+    if lowered.startswith(("qwen3-asr:", "qwen3_asr:")):
+        return model
+    return f"qwen3-asr:{model}"
+
+
 def resolve_qwen_vllm_model(override: str | None, configured: str | None) -> str:
     """A bare provider selector uses the served model configured for batch requests."""
     requested = (override or "").strip()
@@ -88,4 +115,9 @@ __all__ = [
     "normalize_model_and_variant",
     "ALLOWED_PARAKEET_VARIANTS",
     "CANONICAL_PARAKEET_ONNX_ALIASES",
+    "qwen_vllm_batch_configured",
+    "is_qwen_vllm_default_selector",
+    "is_qwen_vllm_prefixed_selector",
+    "qwen_vllm_default_selector",
+    "resolve_qwen_vllm_model",
 ]
