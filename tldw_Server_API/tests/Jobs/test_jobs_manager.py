@@ -349,13 +349,14 @@ def test_update_job_result_merges(jobs_db):
 def test_acquire_decrypts_payload(jobs_db, monkeypatch):
 
 
-    from tldw_Server_API.app.core.Security.crypto import encrypt_json_blob
+    from tldw_Server_API.app.core.Security import crypto
 
     monkeypatch.setenv("JOBS_ENCRYPT_SECURE", "true")
-    key = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkwMTIzNDU2Nzg5MDEy"[:44]
+    key = base64.b64encode(b"A" * 32).decode("ascii")
     monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", key)
-    if encrypt_json_blob({"probe": True}) is None:
+    if not crypto._HAS_CRYPTO:
         pytest.skip("Crypto backend unavailable; skipping encryption test")
+    assert crypto.encrypt_json_blob({"probe": True}) is not None, "Encryption probe failed with a valid fixture key"
 
     jm = JobManager(jobs_db)
     payload = {"secret": "value", "count": 1}
@@ -1836,14 +1837,15 @@ def test_archive_list_raises_typed_decryption_error(jobs_db, monkeypatch):
 def test_rotate_encryption_keys_respects_filters_sqlite(jobs_db, monkeypatch):
 
 
-    from tldw_Server_API.app.core.Security.crypto import encrypt_json_blob
+    from tldw_Server_API.app.core.Security import crypto
 
     monkeypatch.setenv("JOBS_ENCRYPT", "true")
-    old_key = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkwMTIzNDU2Nzg5MDEy"[:44]
-    new_key = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwQUJDREVGR0hJSktMTU5PUFFSU1RVVldY"[:44]
+    old_key = base64.b64encode(b"A" * 32).decode("ascii")
+    new_key = base64.b64encode(b"B" * 32).decode("ascii")
     monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", old_key)
-    if encrypt_json_blob({"probe": True}) is None:
+    if not crypto._HAS_CRYPTO:
         pytest.skip("Crypto backend unavailable; skipping encryption test")
+    assert crypto.encrypt_json_blob({"probe": True}) is not None, "Encryption probe failed with a valid fixture key"
 
     jm = JobManager(jobs_db)
     jm.create_job(domain="d1", queue="default", job_type="t", payload={"x": 1}, owner_user_id="1")
