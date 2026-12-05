@@ -255,14 +255,13 @@ class HiggsAdapter(TTSAdapter):
 
             # Register model with resource manager
             if self.serve_engine:
-                register_result = resource_manager.register_model(
+                await self._register_managed_model(
+                    resource_manager,
                     provider=self.provider_name.lower(),
                     model_instance=self.serve_engine,
-                    cleanup_callback=self._model_slot_cleanup("serve_engine", self.close),
+                    cleanup_callback=self._model_slot_cleanup("serve_engine", self._release_evicted_model),
                     model_key=str(self.model_path),
                 )
-                if asyncio.iscoroutine(register_result):
-                    await register_result
 
             logger.info(
                 f"{self.provider_name}: Initialized successfully "
@@ -649,8 +648,8 @@ class HiggsAdapter(TTSAdapter):
 
         return voice_mappings.get(voice_id.lower(), "conversational")
 
-    async def close(self):
-        """Clean up resources"""
+    async def _cleanup_resources(self):
+        """Clean up Higgs model resources"""
         if hasattr(self, 'serve_engine') and self.serve_engine:
             del self.serve_engine
             self.serve_engine = None
@@ -659,8 +658,6 @@ class HiggsAdapter(TTSAdapter):
         torch_mod = _get_torch(allow_import=False)
         if self.device == "cuda" and _torch_cuda_available(allow_import=False) and torch_mod is not None:
             torch_mod.cuda.empty_cache()
-
-        await super().close()
 
 #
 # End of higgs_adapter.py

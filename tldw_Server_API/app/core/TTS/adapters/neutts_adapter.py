@@ -72,6 +72,9 @@ class NeuTTSAdapter(TTSAdapter):
         self._supports_streaming = False
         self.audio_normalizer = None
 
+    async def _cleanup_resources(self) -> None:
+        self._engine = None
+
     async def initialize(self) -> bool:
         """Initialize NeuTTS Air engine and dependencies."""
         try:
@@ -84,14 +87,13 @@ class NeuTTSAdapter(TTSAdapter):
             try:
                 from ..tts_resource_manager import get_resource_manager
                 resource_manager = await get_resource_manager()
-                register_result = resource_manager.register_model(
+                await self._register_managed_model(
+                    resource_manager,
                     provider=self.provider_name.lower(),
                     model_instance=self._engine,
-                    cleanup_callback=self._model_slot_cleanup("_engine", self.close),
+                    cleanup_callback=self._model_slot_cleanup("_engine", self._release_evicted_model),
                     model_key=f"{self.backbone_repo}:{self.codec_repo}",
                 )
-                if asyncio.iscoroutine(register_result):
-                    await register_result
             except Exception as registration_error:
                 logger.debug(
                     "NeuTTS provider registration failed; continuing; exception_type={}",

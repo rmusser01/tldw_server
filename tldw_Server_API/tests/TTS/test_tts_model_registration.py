@@ -307,17 +307,313 @@ async def test_standalone_monitor_releases_adapter_owning_the_model(monkeypatch)
     calls = []
 
     class Adapter:
-        def __init__(self):
-            self.model = Model("retired", calls)
+        def __init__(self, model):
+            self.model = model
 
         def close(self):
             self.model.close()
 
-    adapter = Adapter()
-    adapter_ref, model_ref = weakref.ref(adapter), weakref.ref(adapter.model)
-    monitor.register_model(adapter.model, adapter.close)
-    del adapter
+    model = Model("retired", calls)
+    adapter = Adapter(model)
+    adapter_ref, model_ref = weakref.ref(adapter), weakref.ref(model)
+    monitor.register_model(model, adapter.close)
+    del adapter, model
     gc.collect()
     assert adapter_ref() is None and model_ref() is None
     await monitor.force_cleanup()
     assert not calls
+
+
+@pytest.mark.asyncio
+async def test_registry_get_adapter_reloads_evicted_single_engine_adapter(monkeypatch, tmp_path):
+    import types
+
+    import numpy as np
+
+    from tldw_Server_API.app.core.TTS import adapter_registry as reg_mod
+    from tldw_Server_API.app.core.TTS import tts_resource_manager as rm_mod
+    from tldw_Server_API.app.core.TTS.adapter_registry import TTSAdapterRegistry, TTSProvider
+    from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, ProviderStatus, TTSRequest
+
+    (tmp_path / "M1.json").write_text("{}")
+
+    class DummySupertonicEngine:
+        def __init__(self, calls_log):
+            self.sample_rate = 24000
+            self.calls_log = calls_log
+
+        def __call__(self, text, style, total_step, speed):
+            self.calls_log.append(text)
+            return np.zeros((1, 400), dtype=np.float32), np.array([0.02])
+
+    first_calls, second_calls = [], []
+    engines = (DummySupertonicEngine(log) for log in (first_calls, second_calls))
+    fake_vendor = types.SimpleNamespace(
+        load_text_to_speech=lambda *_a, **_kw: next(engines),
+        load_voice_style=lambda *_a, **_kw: {"style": "m1"},
+    )
+    monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.TTS.vendors.supertonic", fake_vendor)
+
+    manager = TTSResourceManager({"model_cache_max_entries": 1})
+    critical = False
+    monkeypatch.setattr(manager.memory_monitor, "is_memory_critical", lambda: critical)
+    monkeypatch.setattr(rm_mod, "get_resource_manager", AsyncMock(return_value=manager))
+    monkeypatch.setattr(reg_mod, "get_resource_manager", AsyncMock(return_value=manager))
+    monkeypatch.setattr(reg_mod, "get_existing_resource_manager", lambda: manager)
+
+    registry = TTSAdapterRegistry(
+        {
+            "providers": {
+                "supertonic": {
+                    "enabled": True,
+                    "model_path": str(tmp_path),
+                    "device": "cpu",
+                    "extra_params": {
+                        "voice_styles_dir": str(tmp_path),
+                        "voice_files": {"supertonic_m1": "M1.json"},
+                    },
+                }
+            }
+        }
+    )
+
+    adapter = await registry.get_adapter(TTSProvider.SUPERTONIC)
+    assert adapter is not None
+    assert adapter.status == ProviderStatus.AVAILABLE
+    assert adapter._engine is not None
+
+    # Evict the cached single-engine model via capacity pressure from another provider.
+    eviction = manager.register_model("other", Model("other", []))
+    if eviction is not None:
+        await eviction
+    await manager.unregister_model("other")
+
+    assert adapter._engine is None
+    assert adapter._initialized is False
+    assert adapter.status == ProviderStatus.EVICTED
+
+    # Critical memory defers reload without permanently failing the provider.
+    critical = True
+    assert await registry.get_adapter(TTSProvider.SUPERTONIC) is None
+
+    # Once memory recovers, registry.get_adapter reloads the cached adapter cleanly.
+    critical = False
+    reloaded = await registry.get_adapter(TTSProvider.SUPERTONIC)
+    assert reloaded is adapter
+    assert reloaded.status == ProviderStatus.AVAILABLE
+    assert reloaded._initialized is True
+    assert reloaded._engine is not None
+
+    response = await reloaded.generate(
+        TTSRequest(text="after eviction", voice="supertonic_m1", format=AudioFormat.WAV, stream=False)
+    )
+    assert response.audio_data
+    assert not first_calls and second_calls == ["after eviction"]
+    await registry.close_all()
+
+
+@pytest.mark.asyncio
+async def test_vibevoice_variant_switch_releases_superseded_model_cache_entry(monkeypatch):
+    from tldw_Server_API.app.core.TTS import tts_resource_manager as rm_mod
+    from tldw_Server_API.app.core.TTS.adapters import vibevoice_adapter as vv_mod
+    from tldw_Server_API.app.core.TTS.adapters.vibevoice_adapter import VibeVoiceAdapter
+
+    class FakeModel:
+        def __init__(self, variant_tag: str):
+            self.variant_tag = variant_tag
+
+        def eval(self):
+            return self
+
+    # Unlimited cache mimics default TTSResourceManager() where leaks persist without unregistering.
+    manager = TTSResourceManager()
+    monkeypatch.setattr(manager.memory_monitor, "is_memory_critical", lambda: False)
+    monkeypatch.setattr(rm_mod, "get_resource_manager", AsyncMock(return_value=manager))
+    monkeypatch.setattr(vv_mod, "get_resource_manager", AsyncMock(return_value=manager))
+
+    adapter = VibeVoiceAdapter({"vibevoice_variant": "1.5B", "vibevoice_device": "cpu"})
+    created_models = (FakeModel(tag) for tag in ("1.5B", "7B"))
+
+    async def fake_initialize():
+        rm = await vv_mod.get_resource_manager()
+        adapter.model = next(created_models)
+        adapter.processor = object()
+        await adapter._register_managed_model(
+            rm,
+            provider=adapter.provider_name.lower(),
+            model_instance=adapter.model,
+            cleanup_callback=adapter._model_slot_cleanup("model", adapter._release_evicted_model),
+            model_key=f"{adapter.variant}:{adapter.model_path}",
+        )
+        adapter._initialized = True
+        return True
+
+    monkeypatch.setattr(adapter, "initialize", fake_initialize)
+    assert await adapter.initialize()
+    old_key = f"1.5B:{adapter.MODEL_VARIANTS['1.5B']['path']}"
+    new_key = f"7B:{adapter.MODEL_VARIANTS['7B']['path']}"
+    old_model_ref = weakref.ref(adapter.model)
+    assert manager.touch_model("vibevoice", old_key)
+
+    await adapter._reload_model_for_variant("7B")
+    gc.collect()
+
+    assert old_model_ref() is None
+    assert not manager.touch_model("vibevoice", old_key)
+    assert manager.touch_model("vibevoice", new_key)
+    assert manager.get_statistics()["models"]["cache_size"] == 1
+    await adapter.close()
+    assert manager.get_statistics()["models"]["cache_size"] == 0
+
+
+@pytest.mark.asyncio
+async def test_close_request_adapter_unregisters_override_model_without_touching_cached(monkeypatch):
+    from tldw_Server_API.app.core.TTS import tts_resource_manager as rm_mod
+    from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSAdapter, TTSCapabilities, TTSRequest, TTSResponse
+    from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
+
+    class SingleModelAdapter(TTSAdapter):
+        PROVIDER_KEY = "custom_local"
+
+        def __init__(self, config=None):
+            super().__init__(config=config)
+            self._engine = None
+
+        async def initialize(self) -> bool:
+            return True
+
+        async def generate(self, request: TTSRequest) -> TTSResponse:
+            return TTSResponse(audio_data=b"", format=AudioFormat.WAV)
+
+        async def get_capabilities(self) -> TTSCapabilities:
+            return TTSCapabilities(
+                provider_name="custom_local",
+                supported_languages={"en"},
+                supported_voices=[],
+                supported_formats={AudioFormat.WAV},
+                max_text_length=1000,
+                supports_streaming=False,
+            )
+
+        async def _cleanup_resources(self) -> None:
+            self._engine = None
+
+    manager = TTSResourceManager()
+    monkeypatch.setattr(manager.memory_monitor, "is_memory_critical", lambda: False)
+    monkeypatch.setattr(rm_mod, "get_existing_resource_manager", lambda: manager)
+
+    cached_adapter = SingleModelAdapter()
+    cached_model = Model("cached", [])
+    cached_adapter._engine = cached_model
+    await cached_adapter._register_managed_model(
+        manager,
+        provider="custom_local",
+        model_instance=cached_model,
+        cleanup_callback=cached_adapter._model_slot_cleanup("_engine", cached_adapter._release_evicted_model),
+        model_key="default-path",
+    )
+
+    override_adapter = SingleModelAdapter()
+    override_model = Model("override", [])
+    override_adapter._engine = override_model
+    await override_adapter._register_managed_model(
+        manager,
+        provider="custom_local",
+        model_instance=override_model,
+        cleanup_callback=override_adapter._model_slot_cleanup("_engine", override_adapter._release_evicted_model),
+        model_key="override-path",
+    )
+    assert manager.get_statistics()["models"]["cache_size"] == 2
+
+    service = TTSServiceV2.__new__(TTSServiceV2)
+    service.factory = type("Factory", (), {"registry": type("Reg", (), {"_adapters": {"custom_local": cached_adapter}})()})()
+    service._factory = service.factory
+
+    override_adapter_ref = weakref.ref(override_adapter)
+    override_model_ref = weakref.ref(override_model)
+    await service._close_request_adapter(override_adapter, {"model_path": "override-path"})
+    del override_adapter, override_model
+    gc.collect()
+
+    assert override_adapter_ref() is None
+    assert override_model_ref() is None
+    assert not manager.touch_model("custom_local", "override-path")
+    assert manager.touch_model("custom_local", "default-path")
+    assert manager.get_statistics()["models"]["cache_size"] == 1
+    await cached_adapter.close()
+    assert manager.get_statistics()["models"]["cache_size"] == 0
+
+
+@pytest.mark.asyncio
+async def test_kokoro_reloads_model_after_eviction_while_remaining_available(monkeypatch, tmp_path):
+    import numpy as np
+
+    from tldw_Server_API.app.core.TTS import tts_resource_manager as rm_mod
+    from tldw_Server_API.app.core.TTS.adapters import kokoro_adapter as kokoro_mod
+    from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, ProviderStatus, TTSRequest
+    from tldw_Server_API.app.core.TTS.adapters.kokoro_adapter import KokoroAdapter
+
+    class FakeKokoroOnnx:
+        def __init__(self, tag: str, synth_calls: list[str]):
+            self.tag = tag
+            self.synth_calls = synth_calls
+
+        def create(self, text, voice, speed=1.0, lang="en-us"):
+            self.synth_calls.append(self.tag)
+            return np.zeros(400, dtype=np.float32), 24000
+
+    manager = TTSResourceManager({"model_cache_max_entries": 1})
+    monkeypatch.setattr(manager.memory_monitor, "is_memory_critical", lambda: False)
+    monkeypatch.setattr(rm_mod, "get_resource_manager", AsyncMock(return_value=manager))
+    monkeypatch.setattr(kokoro_mod, "get_resource_manager", AsyncMock(return_value=manager))
+
+    model_file = tmp_path / "kokoro.onnx"
+    model_file.write_bytes(b"onnx")
+    adapter = KokoroAdapter(
+        {
+            "kokoro_use_onnx": True,
+            "kokoro_lazy_init": False,
+            "kokoro_model_path": str(model_file),
+            "kokoro_device": "cpu",
+        }
+    )
+
+    synth_calls: list[str] = []
+    instances = iter([FakeKokoroOnnx("first", synth_calls), FakeKokoroOnnx("second", synth_calls)])
+
+    async def fake_load_onnx(_run):
+        adapter.kokoro_instance = next(instances)
+        rm = await kokoro_mod.get_resource_manager()
+        await adapter._register_managed_model(
+            rm,
+            provider=adapter.provider_name.lower(),
+            model_instance=adapter.kokoro_instance,
+            cleanup_callback=adapter._model_slot_cleanup("kokoro_instance"),
+            model_key=f"onnx:{adapter.model_path}",
+        )
+        return True
+
+    monkeypatch.setattr(adapter, "_load_onnx_model", fake_load_onnx)
+    assert await adapter.ensure_initialized()
+    assert adapter.status == ProviderStatus.AVAILABLE
+    assert adapter._initialized is True
+    assert adapter._deferred_model_load is False
+    assert adapter.kokoro_instance is not None
+
+    # Evict Kokoro under memory pressure; adapter stays AVAILABLE with _initialized=True.
+    await manager.memory_monitor.force_cleanup()
+    assert adapter.kokoro_instance is None
+    assert adapter.status == ProviderStatus.AVAILABLE
+    assert adapter._initialized is True
+    assert adapter._deferred_model_load is False
+
+    # Next generate() must transparently reload the evicted model and synthesize audio.
+    response = await adapter.generate(
+        TTSRequest(text="hello again", voice="af_bella", format=AudioFormat.WAV, stream=False)
+    )
+    assert response.audio_data
+    assert synth_calls == ["second"]
+    assert adapter.kokoro_instance is not None
+    assert manager.touch_model("kokoro", f"onnx:{adapter.model_path}")
+    await adapter.close()
+    assert manager.get_statistics()["models"]["cache_size"] == 0

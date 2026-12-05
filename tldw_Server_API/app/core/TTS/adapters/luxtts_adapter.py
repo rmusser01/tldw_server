@@ -198,14 +198,13 @@ class LuxTTSAdapter(TTSAdapter):
         try:
             from ..tts_resource_manager import get_resource_manager
             resource_manager = await get_resource_manager()
-            register_result = resource_manager.register_model(
+            await self._register_managed_model(
+                resource_manager,
                 provider=self.PROVIDER_KEY,
                 model_instance=self._engine,
-                cleanup_callback=self._model_slot_cleanup("_engine", self.close),
+                cleanup_callback=self._model_slot_cleanup("_engine", self._release_evicted_model),
                 model_key=str(self.model_path),
             )
-            if asyncio.iscoroutine(register_result):
-                await register_result
         except Exception as registration_error:
             logger.debug(
                 "LuxTTS provider registration failed; continuing; exception_type={}",
