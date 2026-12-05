@@ -107,6 +107,35 @@ def _copy_source(
                 last_id = page[-1][0]
 
 
+def _scalar_text(row: Any) -> str:
+    if isinstance(row, Mapping):
+        value = next(iter(row.values()), "")
+    elif isinstance(row, (list, tuple)) and row:
+        value = row[0]
+    else:
+        value = ""
+    return str(value).strip().lower()
+
+
+def _begin_postgres_read_snapshot(conn: Any) -> None:
+    statement = (
+        "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+        if getattr(conn, "autocommit", False)
+        else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+    )
+    with closing(conn.cursor()) as cur:
+        cur.execute(statement)
+        cur.execute("SHOW transaction_isolation")
+        isolation = _scalar_text(cur.fetchone())
+        cur.execute("SHOW transaction_read_only")
+        read_only = _scalar_text(cur.fetchone())
+    if isolation != "repeatable read" or read_only not in {"on", "true"}:
+        raise RuntimeError(
+            "PostgreSQL evaluation snapshot requires a REPEATABLE READ READ ONLY transaction "
+            f"(got isolation={isolation!r}, read_only={read_only!r})"
+        )
+
+
 def freeze_owned_sources(snapshot: sqlite3.Connection, owner: str, scope: dict[str, Any]) -> None:
     """Read active caller-owned rows in stable order without migrating or writing a live source."""
     from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -123,8 +152,7 @@ def freeze_owned_sources(snapshot: sqlite3.Connection, owner: str, scope: dict[s
         with scoped_context(user_id=None), backend.transaction() as conn:
             conn.rollback()  # A fresh pool checkout applied its default GUCs in a transaction.
             backend.apply_and_verify_scope(conn, fallback_user_id=owner)
-            with closing(conn.cursor()) as cur:
-                cur.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            _begin_postgres_read_snapshot(conn)
             for source in scope["sources"]:
                 _copy_source(snapshot, conn, owner, source, selections[source], postgres=True)
         return

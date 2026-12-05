@@ -363,3 +363,133 @@ def test_serving_chunk_judgments_require_all_candidates_to_use_the_same_fixed_in
     del cfg["corpus_scope"]["indexing_fixed"]
     cfg["candidates"] = cfg["candidates"][:1]
     assert svc.create_run("rag_retrieval_tuning", dataset=labeled, run_config=cfg).run_id  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("isolation", "read_only", "expect_error"),
+    [
+        ("repeatable read", "on", False),
+        ("read committed", "on", True),
+        ("repeatable read", "off", True),
+    ],
+)
+def test_postgres_snapshot_enforces_repeatable_read_only_for_autocommit_false(
+    monkeypatch, isolation, read_only, expect_error
+):
+    from contextlib import contextmanager
+
+    from tldw_Server_API.app.core.DB_Management import DB_Manager, evaluation_corpus
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+
+    executed: list[str] = []
+
+    class _FakeCursor:
+        def __init__(self):
+            self._last_sql = ""
+
+        def execute(self, sql, params=()):
+            del params
+            self._last_sql = str(sql)
+            executed.append(self._last_sql)
+
+        def fetchone(self):
+            if self._last_sql == "SHOW transaction_isolation":
+                return {"transaction_isolation": isolation}
+            if self._last_sql == "SHOW transaction_read_only":
+                return {"transaction_read_only": read_only}
+            return None
+
+        def fetchall(self):
+            return [{"id": 7, "title": "Catalog", "content": "snapshot body"}]
+
+        def close(self):
+            return None
+
+    class _FakeConn:
+        autocommit = False
+
+        def rollback(self):
+            return None
+
+        def cursor(self):
+            return _FakeCursor()
+
+    class _FakeBackend:
+        backend_type = BackendType.POSTGRESQL
+
+        def __init__(self):
+            self.scope_owners: list[str] = []
+
+        @contextmanager
+        def transaction(self):
+            yield _FakeConn()
+
+        def apply_and_verify_scope(self, conn, *, fallback_user_id=None):
+            del conn
+            self.scope_owners.append(str(fallback_user_id))
+
+    backend = _FakeBackend()
+    monkeypatch.setattr(DB_Manager, "get_content_backend_instance", lambda: backend)
+    with evaluation_corpus.corpus_snapshot() as snapshot:
+        if expect_error:
+            with pytest.raises(RuntimeError, match="REPEATABLE READ READ ONLY"):
+                evaluation_corpus.freeze_owned_sources(snapshot, "481", {"sources": ["media_db"]})
+            assert not any("FROM Media" in sql for sql in executed)  # nosec B101
+        else:
+            evaluation_corpus.freeze_owned_sources(snapshot, "481", {"sources": ["media_db"]})
+            assert list(evaluation_corpus.corpus_records(snapshot)) == [  # nosec B101
+                ("media_db", "7", "Catalog", "snapshot body")
+            ]
+    assert backend.scope_owners == ["481"]  # nosec B101
+    assert executed[:3] == [  # nosec B101
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        "SHOW transaction_isolation",
+        "SHOW transaction_read_only",
+    ]
+
+
+def test_verify_existing_collection_initializes_uninitialized_pgvector_adapter():
+    import asyncio
+    import sqlite3
+
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import (
+        VectorStoreConfig,
+        VectorStoreType,
+    )
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.pgvector_adapter import PGVectorAdapter
+
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+
+    class _LazyPGVectorAdapter(PGVectorAdapter):
+        def __init__(self, config: VectorStoreConfig):
+            super().__init__(config)
+            self.init_calls = 0
+
+        async def initialize(self) -> None:
+            self.init_calls += 1
+            self._conn = conn
+            self._initialized = True
+
+    adapter = _LazyPGVectorAdapter(
+        VectorStoreConfig(
+            store_type=VectorStoreType.PGVECTOR,
+            connection_params={},
+            embedding_dim=2,
+            user_id="422",
+        )
+    )
+    table_name = adapter._sanitize_collection("user_422_media_embeddings")
+    conn.execute(f"CREATE TABLE {table_name} (id TEXT)")  # nosec B608
+    conn.execute(f"INSERT INTO {table_name} VALUES ('c1'), ('c2')")  # nosec B608
+    conn.commit()
+    try:
+        assert adapter._initialized is False  # nosec B101
+        asyncio.run(adapter.verify_existing_collection("user_422_media_embeddings"))
+        assert adapter.init_calls == 1  # nosec B101
+        assert adapter._initialized is True  # nosec B101
+        asyncio.run(adapter.verify_existing_collection("user_422_media_embeddings"))
+        assert adapter.init_calls == 1  # nosec B101
+        with pytest.raises(sqlite3.OperationalError):
+            asyncio.run(adapter.verify_existing_collection("user_422_missing_embeddings"))
+    finally:
+        conn.close()
