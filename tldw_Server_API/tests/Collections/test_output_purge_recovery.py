@@ -632,6 +632,23 @@ def test_unverified_legacy_audiobook_size_preserves_its_quota_and_locator(reopen
     assert db.get_audiobook_output_usage() == 18 and outside.read_bytes() == b"offlimits"  # nosec B101
 
 
+@pytest.mark.parametrize("delete_files", [False, True])
+def test_missing_audiobook_file_without_byte_size_metadata_still_purges(reopen, delete_files):
+    db = reopen()
+    book = db.create_output_artifact(
+        type_="audiobook_audio",
+        title="missing-book",
+        format_="mp3",
+        storage_path="missing-book.mp3",
+        retention_until=PAST,
+    )
+    db.set_audiobook_output_usage(27)
+    assert purge(db, delete_files=delete_files) == stats(1)  # nosec B101
+    with pytest.raises(KeyError):
+        db.get_output_artifact(book.id, include_deleted=True)
+    assert db.get_audiobook_output_usage() == 27  # nosec B101
+
+
 @pytest.mark.asyncio
 async def test_history_insert_during_delivery_keeps_the_original_row_recoverable(reopen, monkeypatch):
     db = reopen()

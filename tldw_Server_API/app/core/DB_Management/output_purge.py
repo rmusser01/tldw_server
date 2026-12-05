@@ -160,9 +160,9 @@ def admit(
         )
         file = describe_file(expected_path) if delete_files or shared or size is None else None
         if size is None:
-            if not isinstance(file, list):
+            if file == "unverified":
                 raise ValueError("audiobook_output_size_unavailable")
-            size = file[2]
+            size = file[2] if isinstance(file, list) else 0
         for other in shared:
             if _references_file(expected_path, other["storage_path"], file, describe_file):
                 db.backend.execute(
