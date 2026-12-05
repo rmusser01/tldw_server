@@ -105,11 +105,11 @@ def test_filtered_multi_revision_dump_keeps_wire_contract_and_completed_page_cou
     )
     assert response.status_code == 200 and response.headers["content-type"].startswith("application/x-ndjson")  # nosec B101
     rows = [json.loads(line) for line in response.text.splitlines()]
-    assert rows[0]["type"] == "progress_total" and rows[0]["total_pages"] == 2  # nosec B101
-    assert rows[-1]["type"] == "summary" and "Processed 2/2 pages" in rows[-1]["message"]  # nosec B101
+    assert rows[0]["type"] == "progress_total" and rows[0]["total_pages"] is None  # nosec B101
+    assert rows[-1]["type"] == "summary" and rows[-1]["total_pages"] == 2 and "Processed 2/2 pages" in rows[-1]["message"]  # nosec B101
     items = rows[1:-1]
     if route == "ingest-dump":
-        assert [row["progress_percent"] for row in items] == [0, 0, 0.5, 1]  # nosec B101
+        assert [row["progress_percent"] for row in items] == [None, None, None, None]  # nosec B101
         items = [row["data"] for row in items]
         with contextlib.closing(sqlite3.connect(setup.path)) as conn:
             saved = [r[0] for r in conn.execute("SELECT content FROM revisions ORDER BY rowid")]
@@ -136,7 +136,7 @@ def test_resume_after_partial_page_replays_its_unfinished_revisions(setup, tmp_p
 
     try:
         with contextlib.closing(events()) as first:
-            assert next(first)["total_pages"] == 3  # nosec B101
+            assert next(first)["total_pages"] is None  # nosec B101
             assert next(first)["data"]["revision_id"] == 10  # nosec B101
             assert next(first)["data"]["revision_id"] == 20  # nosec B101
         checkpoint = wiki.get_safe_checkpoint_path("History")
@@ -145,8 +145,8 @@ def test_resume_after_partial_page_replays_its_unfinished_revisions(setup, tmp_p
         resumed = list(events())
         assert [r["data"]["revision_id"] for r in resumed if r["type"] == "item_result"] == [20, 21, 22, 30]  # nosec B101
         assert [r["page_id"] for r in resumed if r["type"] == "progress_item"] == [1]  # nosec B101
-        assert callbacks == pytest.approx([1 / 3, 1 / 3, 1 / 3, 2 / 3, 1])  # nosec B101
-        assert "Processed 3/3 pages" in resumed[-1]["message"] and not checkpoint.exists()  # nosec B101
+        assert callbacks == [None, None, None, None, None]  # nosec B101
+        assert resumed[-1]["total_pages"] == 3 and "Processed 3/3 pages" in resumed[-1]["message"] and not checkpoint.exists()  # nosec B101
     finally:
         setup.release_context_connection()
 
@@ -160,10 +160,13 @@ def test_empty_and_single_revision_pages_have_defined_totals(setup, tmp_path, pa
             str(path), "History", store_to_db=False, store_to_vector_db=False, allowed_dir=tmp_path
         )
     )
-    assert events[0]["total_pages"] == count  # nosec B101
+    has_revisions = bool(pages and pages[0][2])
+    assert events[0]["type"] == "progress_total"  # nosec B101
+    assert events[0]["total_pages"] == (None if has_revisions else count)  # nosec B101
+    assert events[-1]["total_pages"] == count  # nosec B101
     assert f"Processed {count}/{count} pages" in events[-1]["message"]  # nosec B101
     assert [r["progress_percent"] for r in events if r["type"] == "item_result"] == (
-        [1] if pages and pages[0][2] else []
+        [None] if has_revisions else []
     )  # nosec B101
 
 
@@ -239,7 +242,7 @@ async def test_gated_count_and_item_allow_unrelated_http_and_no_item_delay(setup
         return {"alive": True}
 
     loop_thread = threading.get_ident()
-    count_entered, item_entered, count_release, item_release = (threading.Event() for _ in range(4))
+    parse_entered, item_entered, parse_release, item_release = (threading.Event() for _ in range(4))
     observed = []
 
     def gate(original, entered, release):
@@ -251,7 +254,7 @@ async def test_gated_count_and_item_allow_unrelated_http_and_no_item_delay(setup
 
         return run
 
-    monkeypatch.setattr(wiki, "count_pages", gate(wiki.count_pages, count_entered, count_release))
+    monkeypatch.setattr(wiki.mwparserfromhell, "parse", gate(wiki.mwparserfromhell.parse, parse_entered, parse_release))
     monkeypatch.setattr(wiki, "process_single_item", gate(wiki.process_single_item, item_entered, item_release))
     delays = []
     sleep = asyncio.sleep
@@ -272,18 +275,19 @@ async def test_gated_count_and_item_allow_unrelated_http_and_no_item_delay(setup
                 )
             )
             try:
-                for entered, release in [(count_entered, count_release), (item_entered, item_release)]:
+                for entered, release in [(parse_entered, parse_release), (item_entered, item_release)]:
                     assert await asyncio.to_thread(entered.wait, 3)  # nosec B101
                     assert (await client.get("/pulse")).status_code == 200 and not task.done()  # nosec B101
-                    assert observed[-1] != loop_thread  # nosec B101 -- count, parse and storage share an independent worker.
+                    assert observed[-1] != loop_thread  # nosec B101 -- parse and storage share an independent worker.
                     release.set()
             finally:
-                count_release.set()
+                parse_release.set()
                 item_release.set()
                 response = await task
         assert len(set(observed)) == 1 and delays == []  # nosec B101
-        assert json.loads(response.text.splitlines()[0])["total_pages"] == 2  # nosec B101
-        assert json.loads(response.text.splitlines()[-1])["type"] == "summary"  # nosec B101
+        lines = [json.loads(line) for line in response.text.splitlines()]
+        assert lines[0]["total_pages"] is None  # nosec B101
+        assert lines[-1]["type"] == "summary" and lines[-1]["total_pages"] == 2  # nosec B101
         if route == "ingest-dump":
             assert set(setup.writes) == set(observed) and setup.closed == [observed[0]]  # nosec B101
     finally:
@@ -508,7 +512,7 @@ def test_packaged_request_writer_releases_native_worker_connections(setup, tmp_p
             )
             assert response.status_code == 200  # nosec B101
             rows = [json.loads(line) for line in response.text.splitlines()]
-            assert rows[0]["total_pages"] == 2 and "Processed 2/2 pages" in rows[-1]["message"]  # nosec B101
+            assert rows[0]["total_pages"] is None and rows[-1]["total_pages"] == 2 and "Processed 2/2 pages" in rows[-1]["message"]  # nosec B101
             items = [r["data"] for r in rows if r["type"] == "item_result"]
             assert all(r["status"] == "Success" for r in items) and [r["revision_id"] for r in items] == [
                 11,
