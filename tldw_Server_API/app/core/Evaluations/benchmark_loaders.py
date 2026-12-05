@@ -22,6 +22,7 @@ from typing import Any, Optional
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Evaluations.benchmark_recipes import QARecipe, SimpleQARecipe
 from tldw_Server_API.app.core.http_client import fetch, fetch_json
 
 logger = logger
@@ -357,6 +358,16 @@ class BenchmarkDatasetLoader:
         return [row for row in rows if not row.get("is_control", False)]
 
 
+def _load_configured_source(source: str, data_format: str) -> list[dict[str, Any]]:
+    if source.startswith("huggingface://") or data_format == "huggingface":
+        dataset_id = source.removeprefix("huggingface://").removeprefix("https://huggingface.co/datasets/")
+        return DatasetLoader.load_huggingface(dataset_id)
+    loaders = {"json": DatasetLoader.load_json, "jsonl": DatasetLoader.load_jsonl, "csv": DatasetLoader.load_csv}
+    if data_format not in loaders:
+        raise ValueError(f"unsupported dataset_format: {data_format}")
+    return loaders[data_format](source)
+
+
 def load_benchmark_dataset(benchmark_name: str,
                           source: Optional[str] = None,
                           limit: Optional[int] = None,
@@ -389,7 +400,12 @@ def load_benchmark_dataset(benchmark_name: str,
         "gpqa_diamond": lambda s: BenchmarkDatasetLoader.load_gpqa(s, subset="diamond"),
     }
 
-    if benchmark_name in loaders:
+    if config and (isinstance(config.recipe, (QARecipe, SimpleQARecipe)) or (
+        benchmark_name not in loaders and source in (None, registered_source)
+    )):
+        # Use the file's declared format before mapping columns; filenames need not have an extension.
+        data = _load_configured_source(source or config.dataset_source, config.dataset_format)
+    elif benchmark_name in loaders:
         data = loaders[benchmark_name](source)
     else:
         # Try generic loading based on source format
