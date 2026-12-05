@@ -35,7 +35,7 @@ export const getFlashcardSourceMeta = (
     return {
       type,
       label: `Media #${sourceId}`,
-      href: `/media?id=${encodeURIComponent(sourceId)}`,
+      href: `/media/${encodeURIComponent(sourceId)}/view`,
       unavailable: false
     }
   }
@@ -53,7 +53,7 @@ export const getFlashcardSourceMeta = (
     return {
       type,
       label: `Note #${sourceId}`,
-      href: `/notes?source_ref_id=${encodeURIComponent(sourceId)}`,
+      href: `/notes?note=${encodeURIComponent(sourceId)}`,
       unavailable: false
     }
   }

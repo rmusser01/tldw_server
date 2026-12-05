@@ -22,8 +22,11 @@ import {
   ChevronRight,
   Search,
   X,
-  Download
+  Download,
+  FilePlus2
 } from "lucide-react"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { ExportAnnotationsModal } from "./ExportAnnotationsModal"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import {
@@ -47,6 +50,7 @@ interface AnnotationCardProps {
   onNavigate: () => void
   onEdit: () => void
   onDelete: () => void
+  onPromoteToNote?: () => void
 }
 
 const AnnotationCard: React.FC<AnnotationCardProps> = ({
@@ -55,7 +59,8 @@ const AnnotationCard: React.FC<AnnotationCardProps> = ({
   pending,
   onNavigate,
   onEdit,
-  onDelete
+  onDelete,
+  onPromoteToNote
 }) => {
   const { t } = useTranslation(["option", "common"])
   const colorInfo = COLOR_BADGES[annotation.color]
@@ -106,6 +111,19 @@ const AnnotationCard: React.FC<AnnotationCardProps> = ({
           )}
         </div>
         <div className="flex items-center gap-1 text-text-muted hover:text-text transition-colors">
+          {onPromoteToNote && (
+            <Tooltip title={t("option:documentWorkspace.promoteToNote", "Save to Notes")}>
+              <button
+                aria-label={t("option:documentWorkspace.promoteToNote", "Save to Notes")}
+                disabled={pending}
+                onClick={onPromoteToNote}
+                className="rounded p-1 hover:bg-hover"
+                data-testid={`annotation-promote-note-${annotation.id}`}
+              >
+                <FilePlus2 className="h-3.5 w-3.5 text-text-secondary hover:text-primary" />
+              </button>
+            </Tooltip>
+          )}
           <Tooltip title={t("common:edit", "Edit")}>
             <button
               aria-label={t("common:edit", "Edit")}
@@ -372,6 +390,31 @@ export const AnnotationsPanel: React.FC = () => {
     }
   }, [activeDocumentType, activeDocumentId, setCurrentPage])
 
+  const antdMessage = useAntdMessage()
+  const handlePromoteToNote = useCallback(async (annotation: Annotation) => {
+    const locationText =
+      activeDocumentType === "epub"
+        ? annotation.chapterTitle || String(annotation.location || "")
+        : `Page ${annotation.location}`
+    const title = `Document note (${locationText})`
+    const parts: string[] = []
+    if (annotation.text?.trim()) parts.push(`> ${annotation.text.trim()}`)
+    if (annotation.note?.trim()) parts.push(annotation.note.trim())
+    parts.push(`\n*Source: Document #${annotation.documentId} · ${locationText}*`)
+    try {
+      await tldwClient.createNote(parts.join("\n\n"), {
+        title,
+        keywords: ["document-annotation"]
+      })
+      antdMessage.success(t("option:documentWorkspace.promotedToNote", "Saved to Notes"))
+    } catch (err: any) {
+      antdMessage.error(
+        err?.message ||
+          t("option:documentWorkspace.promoteToNoteError", "Could not save annotation to Notes.")
+      )
+    }
+  }, [activeDocumentType, antdMessage, t])
+
   const handleEdit = useCallback((annotation: Annotation) => {
     if (!operation?.isCurrent() || pending.some(item => item.id === annotation.id)) return
     dialogOwner.current = operation
@@ -612,6 +655,9 @@ export const AnnotationsPanel: React.FC = () => {
                 onNavigate={() => handleNavigate(annotation)}
                 onEdit={() => handleEdit(annotation)}
                 onDelete={() => handleDelete(annotation)}
+                onPromoteToNote={() => {
+                  void handlePromoteToNote(annotation)
+                }}
               />
             ))}
           </div>

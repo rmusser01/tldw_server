@@ -994,12 +994,23 @@ const SidepanelChatContent = ({
     setNoteError(null)
     setNoteSaving(true)
     try {
-      await tldwClient.createNote(buildCapturedNoteContent(content, noteSourceUrl), {
+      const created = await tldwClient.createNote(buildCapturedNoteContent(content, noteSourceUrl), {
         title,
         keywords: [CAPTURED_NOTE_KEYWORD]
       })
+      const createdId = (created as { id?: string | number } | null | undefined)?.id
+      const { getQueryClient } = await import("@/services/query-client")
+      void getQueryClient()?.invalidateQueries({ queryKey: ["notes"] })
       notification.success({
-        message: t("sidepanel:notification.savedToNotes", "Saved to Notes")
+        message: t("sidepanel:notification.savedToNotes", "Saved to Notes"),
+        btn: createdId != null ? (
+          <a
+            href={`/notes?note=${encodeURIComponent(String(createdId))}`}
+            className="text-xs font-medium text-primary hover:underline"
+          >
+            {t("option:notesSearch.restoredOpenNote", "Open note")}
+          </a>
+        ) : undefined
       })
       resetNoteModal()
     } catch (e: any) {

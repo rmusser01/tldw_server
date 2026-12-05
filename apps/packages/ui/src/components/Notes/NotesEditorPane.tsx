@@ -26,8 +26,13 @@ import { MetaText } from '@/components/Common/MetaText'
 import type { TaskChecklistTogglePayload } from '@/components/Notes/TaskChecklistPreview'
 import TaskActivityNotice from '@/components/Notes/TaskActivityNotice'
 import type { ActiveWikilinkQuery, WikilinkCandidate } from '@/components/Notes/wikilinks'
-import { MISSING_WIKILINK_PREVIEW_CLASSES } from '@/components/Notes/wikilinks'
+import {
+  MISSING_WIKILINK_PREVIEW_CLASSES,
+  getActiveWikilinkQuery,
+} from '@/components/Notes/wikilinks'
 import { WikilinkSuggestionList } from '@/components/Notes/WikilinkSuggestionList'
+import NotesConflictDiffModal from '@/components/Notes/NotesConflictDiffModal'
+import NotesInspectorRail, { type NotesInspectorTab } from '@/components/Notes/NotesInspectorRail'
 import { useComposerCombobox } from '@/hooks/useComposerCombobox'
 import type {
   NoteTask,
@@ -45,7 +50,7 @@ import type {
   MarkdownToolbarAction,
 } from './notes-manager-types'
 import type { SingleNoteCopyMode, SingleNoteExportFormat } from './export-utils'
-import type { NoteStudioState, NotesStudioPaperSize } from './notes-studio-types'
+import type { NoteStudioState, NotesStudioDiagramType, NotesStudioPaperSize } from './notes-studio-types'
 import type { NotesTitleSuggestStrategy } from '@/services/settings/ui-settings'
 import type { NotesSaveIssue } from './hooks/useNotesEditorState'
 import { notesEditorSupportHint } from './notes-editor-hints'
@@ -136,6 +141,10 @@ export interface NotesEditorPaneProps {
   isOnline: boolean
   /** The notes list cannot reach the server; edits fall back to this device (NL-16). */
   notesServerUnavailable?: boolean
+  onRetryServerUnavailable?: () => void
+  onReloadNote?: () => void
+  onReconcileTasks?: () => void
+  tasksReconciling?: boolean
   loadingDetail: boolean
   saving: boolean
 
@@ -194,6 +203,8 @@ export interface NotesEditorPaneProps {
   onStudioPaperSizeChange?: (paperSize: NotesStudioPaperSize) => void
   onRegenerateStudioView?: () => void
   studioRegenerating?: boolean
+  onGenerateStudioDiagram?: (diagramType: NotesStudioDiagramType, sourceSectionIds: string[]) => void
+  studioDiagramGenerating?: boolean
 
   // Title strategy state setter
   setTitleSuggestStrategy: (strategy: NotesTitleSuggestStrategy) => void
@@ -227,8 +238,18 @@ export interface NotesEditorPaneProps {
   // Wikilinks
   activeWikilinkQuery: ActiveWikilinkQuery | null
   wikilinkSuggestions: WikilinkCandidate[]
+  wikilinkCandidates?: WikilinkCandidate[]
   wikilinkSuggestionDisplayCounts: Map<string, number>
   wikilinkSelectionIndex: number
+  onCreateNoteFromWikilink?: (title: string) => void
+
+  // Inspector & attachments
+  attachmentsSlot?: React.ReactNode
+  onOpenTasksWorkspace?: () => void
+  onSearchManualLinks?: (query: string) => void
+  canSearchMoreNotes?: boolean
+  onGenerateQuiz?: () => void
+  onChatAboutNote?: () => void
 
   // Metrics
   metricSummaryText: string
@@ -251,6 +272,7 @@ export interface NotesEditorPaneProps {
   toggleTaskCheckboxLocal: (payload: TaskChecklistTogglePayload) => void
   toggleTaskCheckboxStatus: (payload: TaskChecklistTogglePayload) => void
   dismissTaskActivity: (eventId: string) => Promise<void>
+  dismissAllTaskActivity?: (eventIds: string[]) => Promise<void>
   inspectTaskActivity: () => void
   setEditorMode: (mode: NotesEditorMode) => void
   setEditorKeywords: (keywords: string[]) => void
@@ -364,6 +386,10 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   saveUnavailableReason = null,
   isDirty,
   notesServerUnavailable = false,
+  onRetryServerUnavailable,
+  onReloadNote,
+  onReconcileTasks,
+  tasksReconciling = false,
   isOnline,
   loadingDetail,
   saving,
@@ -409,6 +435,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   onStudioPaperSizeChange = () => {},
   onRegenerateStudioView = () => {},
   studioRegenerating = false,
+  onGenerateStudioDiagram,
+  studioDiagramGenerating = false,
   setTitleSuggestStrategy,
   manualLinkTargetId,
   setManualLinkTargetId,
@@ -427,8 +455,16 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   wysiwygRevision,
   activeWikilinkQuery,
   wikilinkSuggestions,
+  wikilinkCandidates = [],
   wikilinkSuggestionDisplayCounts,
   wikilinkSelectionIndex,
+  onCreateNoteFromWikilink,
+  attachmentsSlot,
+  onOpenTasksWorkspace,
+  onSearchManualLinks,
+  canSearchMoreNotes = false,
+  onGenerateQuiz,
+  onChatAboutNote,
   metricSummaryText,
   provenanceSummaryText,
   onRestoreSourceHistory,
@@ -445,6 +481,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   toggleTaskCheckboxLocal,
   toggleTaskCheckboxStatus,
   dismissTaskActivity,
+  dismissAllTaskActivity,
   inspectTaskActivity,
   setEditorMode,
   setEditorKeywords,
@@ -557,12 +594,160 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   }
 
   const { t } = useTranslation(['option', 'common'])
+  const [conflictDiffOpen, setConflictDiffOpen] = React.useState(false)
+  const [inspectorOpen, setInspectorOpen] = React.useState(true)
+  const [inspectorTab, setInspectorTab] = React.useState<NotesInspectorTab>('all')
+  const [richWikilinkQuery, setRichWikilinkQuery] = React.useState<ActiveWikilinkQuery | null>(null)
+  const [richWikilinkDismissedKey, setRichWikilinkDismissedKey] = React.useState<string | null>(null)
+  const [richWikilinkIndex, setRichWikilinkIndex] = React.useState(0)
+
+  const detectRichWikilink = React.useCallback(() => {
+    if (editorDisabled || editorInputMode !== 'wysiwyg') {
+      setRichWikilinkQuery(null)
+      return
+    }
+    const sel = window.getSelection?.()
+    const anchorNode = sel?.anchorNode
+    if (!sel || !anchorNode || anchorNode.nodeType !== Node.TEXT_NODE) {
+      setRichWikilinkQuery(null)
+      return
+    }
+    const container = richEditorRef.current
+    if (!container || !container.contains(anchorNode)) {
+      setRichWikilinkQuery(null)
+      return
+    }
+    const text = anchorNode.textContent || ''
+    const query = getActiveWikilinkQuery(text, sel.anchorOffset)
+    setRichWikilinkQuery(query)
+    if (!query) {
+      setRichWikilinkDismissedKey(null)
+    }
+  }, [editorDisabled, editorInputMode, richEditorRef])
+
+  const richWikilinkKey = richWikilinkQuery
+    ? `${richWikilinkQuery.start}:${richWikilinkQuery.query}`
+    : null
+  const activeRichWikilink =
+    richWikilinkQuery && richWikilinkDismissedKey !== richWikilinkKey ? richWikilinkQuery : null
+
+  const richWikilinkSuggestions = React.useMemo(() => {
+    if (!activeRichWikilink) return [] as WikilinkCandidate[]
+    const q = activeRichWikilink.query.trim().toLowerCase()
+    const currentId = selectedId != null ? String(selectedId) : null
+    const pool = wikilinkCandidates.length > 0 ? wikilinkCandidates : wikilinkSuggestions
+    const seen = new Set<string>()
+    return pool
+      .filter((candidate) => {
+        if (!candidate.title) return false
+        if (currentId && candidate.id === currentId) return false
+        if (seen.has(candidate.id)) return false
+        if (q && !candidate.title.toLowerCase().includes(q)) return false
+        seen.add(candidate.id)
+        return true
+      })
+      .slice(0, 8)
+  }, [activeRichWikilink, selectedId, wikilinkCandidates, wikilinkSuggestions])
+
+  const richWikilinkDisplayCounts = React.useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const candidate of richWikilinkSuggestions) {
+      const key = candidate.title.toLowerCase()
+      counts.set(key, (counts.get(key) || 0) + 1)
+    }
+    return counts
+  }, [richWikilinkSuggestions])
+
+  React.useEffect(() => {
+    setRichWikilinkIndex(0)
+  }, [richWikilinkKey])
+
+  const applyRichWikilinkSuggestion = React.useCallback(
+    (candidate: WikilinkCandidate) => {
+      if (!activeRichWikilink) return
+      const sel = window.getSelection?.()
+      const anchorNode = sel?.anchorNode
+      const container = richEditorRef.current
+      if (!sel || !anchorNode || anchorNode.nodeType !== Node.TEXT_NODE || !container?.contains(anchorNode)) {
+        return
+      }
+      const text = anchorNode.textContent || ''
+      const replacement = `[[${candidate.title}]]`
+      const nextText =
+        text.slice(0, activeRichWikilink.start) + replacement + text.slice(activeRichWikilink.end)
+      anchorNode.textContent = nextText
+      const nextOffset = activeRichWikilink.start + replacement.length
+      const range = document.createRange()
+      range.setStart(anchorNode, nextOffset)
+      range.collapse(true)
+      sel.removeAllRanges()
+      sel.addRange(range)
+      setRichWikilinkQuery(null)
+      setRichWikilinkDismissedKey(null)
+      handleWysiwygInput({ currentTarget: container } as React.FormEvent<HTMLDivElement>)
+    },
+    [activeRichWikilink, handleWysiwygInput, richEditorRef]
+  )
+
+  const handleRichEditorKeyDown = React.useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (activeRichWikilink && richWikilinkSuggestions.length > 0) {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          setRichWikilinkIndex((current) => (current + 1) % richWikilinkSuggestions.length)
+          return
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          setRichWikilinkIndex((current) =>
+            current === 0 ? richWikilinkSuggestions.length - 1 : current - 1
+          )
+          return
+        }
+        if (event.key === 'Enter' || event.key === 'Tab') {
+          event.preventDefault()
+          const picked =
+            richWikilinkSuggestions[
+              Math.max(0, Math.min(richWikilinkIndex, richWikilinkSuggestions.length - 1))
+            ]
+          if (picked) applyRichWikilinkSuggestion(picked)
+          return
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          if (richWikilinkKey) setRichWikilinkDismissedKey(richWikilinkKey)
+          return
+        }
+      }
+      handleWysiwygKeyDown(event)
+    },
+    [
+      activeRichWikilink,
+      applyRichWikilinkSuggestion,
+      handleWysiwygKeyDown,
+      richWikilinkIndex,
+      richWikilinkKey,
+      richWikilinkSuggestions,
+    ]
+  )
+
+  const richWikilinkSuggestionsOpen =
+    Boolean(activeRichWikilink) &&
+    (richWikilinkSuggestions.length > 0 ||
+      Boolean(onCreateNoteFromWikilink && activeRichWikilink?.query.trim()))
+
   // The note textarea points into its [[wikilink]] suggestions; it stays a textbox (AX-12).
-  const wikilinkSuggestionsOpen = Boolean(activeWikilinkQuery) && wikilinkSuggestions.length > 0
+  const wikilinkSuggestionsOpen =
+    Boolean(activeWikilinkQuery) && wikilinkSuggestions.length > 0
   const wikilinkCombobox = useComposerCombobox({
     open: wikilinkSuggestionsOpen,
     count: wikilinkSuggestions.length,
     activeIndex: wikilinkSelectionIndex
+  })
+  const richWikilinkCombobox = useComposerCombobox({
+    open: richWikilinkSuggestionsOpen,
+    count: richWikilinkSuggestions.length,
+    activeIndex: richWikilinkIndex
   })
   const unavailableStateLabel =
     getDesignSystemState('unavailable')?.label ?? UNAVAILABLE_STATE_LABEL
@@ -641,7 +826,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   ) => (
     <span className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] leading-none">
       {relationLabel ? (
-        <span className="rounded bg-surface3 px-1.5 py-0.5 text-text-muted">
+        <span className="rounded bg-elevated px-1.5 py-0.5 text-text-muted">
           {relationLabel}
         </span>
       ) : null}
@@ -662,7 +847,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       className={`flex min-h-0 flex-col gap-3 ${editorMode === 'split' ? 'overflow-auto flex-none' : 'flex-1'}`}
     >
       <TaskChecklistToggle
-        content={previewContent}
+        content={content}
         tasks={noteTasks}
         isDirty={isDirty}
         disabled={editorDisabled}
@@ -738,6 +923,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         canDelete={!editorDisabled && isOnline && selectedId != null}
         isDirty={isDirty}
         saveIndicator={saveIndicator}
+        hideSecondaryActions={showEmptyState}
         lastSavedAt={selectedLastSavedAt}
         saveStatusDetail={saveStatusDetail}
         onOpenLinkedConversation={() => {
@@ -764,6 +950,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         }}
         canCreateStudyPack={!editorDisabled && selectedId != null && !isDirty && Boolean(title.trim())}
         onGenerateFlashcards={handleGenerateFlashcardsFromNote}
+        onGenerateQuiz={onGenerateQuiz}
+        onChatAboutNote={onChatAboutNote}
         onCreateStudyPack={handleCreateStudyPackFromNote}
         onOpenNotesStudio={handleOpenNotesStudio}
         onExport={(format) => {
@@ -779,9 +967,25 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           void deleteNote()
         }}
         studioBadgeLabel={studioBadgeLabel}
+        showInspectorToggle={!showEmptyState && (selectedId != null || shouldShowToc)}
+        inspectorOpen={inspectorOpen}
+        onToggleInspector={() => setInspectorOpen((prev) => !prev)}
       />
-      <div className="flex-1 flex flex-col px-4 py-3 overflow-auto" data-testid="notes-editor-body">
-        <NotesServerUnavailableBanner unavailable={notesServerUnavailable} />
+      <div className="flex-1 flex flex-col xl:flex-row gap-4 px-4 py-3 overflow-auto" data-testid="notes-editor-body">
+        <div className="flex min-w-0 flex-1 flex-col">
+        <NotesServerUnavailableBanner
+          unavailable={notesServerUnavailable}
+          onRetry={onRetryServerUnavailable}
+        />
+        {saveUnavailableReason ? (
+          <div
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border border-warn/50 bg-warn/10 px-3 py-2 text-xs text-warn"
+            role="status"
+            data-testid="notes-save-unavailable-callout"
+          >
+            <span>{saveUnavailableReason}</span>
+          </div>
+        ) : null}
         {showStudioMarkdownOnlyNotice ? (
           <div className="mb-3 flex items-center justify-between gap-3 rounded border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn">
             <span>
@@ -816,7 +1020,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             </span>
           </div>
         )}
-        {selectedStudioState && editorMode !== 'edit' ? (
+        {selectedStudioState && editorMode === 'preview' ? (
           <NotesStudioView
             note={selectedStudioState.note}
             studioDocument={selectedStudioState.studio_document}
@@ -826,6 +1030,9 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             onPaperSizeChange={onStudioPaperSizeChange}
             onRegenerate={onRegenerateStudioView}
             regenerating={studioRegenerating}
+            onPrint={() => exportSelected('print')}
+            onGenerateDiagram={onGenerateStudioDiagram}
+            diagramGenerating={studioDiagramGenerating}
             onContinueEditingPlainNote={() => {
               handleEditorInputModeChange('markdown')
               setEditorMode('edit')
@@ -860,47 +1067,51 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               flex: '1 1 0%'
             }}
           />
-          <Tooltip
-            title={t('option:notesSearch.generateTitleTooltip', {
-              defaultValue: 'Generate title from content'
-            })}
-          >
-            <Button
-              size="small"
-              onClick={() => {
-                void suggestTitle()
-              }}
-              disabled={editorDisabled || !isOnline || content.trim().length === 0}
-              loading={titleSuggestionLoading}
-              icon={(<SparklesIcon className="w-4 h-4" />)}
-              aria-label={t('option:notesSearch.generateTitleTooltip', {
-                defaultValue: 'Generate title from content'
-              })}
-              data-testid="notes-generate-title-button"
-            >
-              {t('option:notesSearch.generateTitleAction', {
-                defaultValue: 'Generate title'
-              })}
-            </Button>
-          </Tooltip>
-          {canSwitchTitleStrategy ? (
-            <Select
-              size="small"
-              className="min-w-[170px]"
-              value={effectiveTitleSuggestStrategy}
-              options={titleStrategyOptions}
-              onChange={(value) => {
-                const normalized = normalizeNotesTitleStrategy(value)
-                if (!normalized) return
-                setTitleSuggestStrategy(normalized)
-                void setSetting(NOTES_TITLE_SUGGEST_STRATEGY_SETTING, normalized)
-              }}
-              disabled={editorDisabled || !isOnline || titleSuggestionLoading}
-              aria-label={t('option:notesSearch.titleStrategyLabel', {
-                defaultValue: 'Title generation strategy'
-              })}
-              data-testid="notes-title-strategy-select"
-            />
+          {!showEmptyState ? (
+            <>
+              <Tooltip
+                title={t('option:notesSearch.generateTitleTooltip', {
+                  defaultValue: 'Generate title from content'
+                })}
+              >
+                <Button
+                  size="small"
+                  onClick={() => {
+                    void suggestTitle()
+                  }}
+                  disabled={editorDisabled || !isOnline || content.trim().length === 0}
+                  loading={titleSuggestionLoading}
+                  icon={(<SparklesIcon className="w-4 h-4" />)}
+                  aria-label={t('option:notesSearch.generateTitleTooltip', {
+                    defaultValue: 'Generate title from content'
+                  })}
+                  data-testid="notes-generate-title-button"
+                >
+                  {t('option:notesSearch.generateTitleAction', {
+                    defaultValue: 'Generate title'
+                  })}
+                </Button>
+              </Tooltip>
+              {canSwitchTitleStrategy ? (
+                <Select
+                  size="small"
+                  className="min-w-[170px]"
+                  value={effectiveTitleSuggestStrategy}
+                  options={titleStrategyOptions}
+                  onChange={(value) => {
+                    const normalized = normalizeNotesTitleStrategy(value)
+                    if (!normalized) return
+                    setTitleSuggestStrategy(normalized)
+                    void setSetting(NOTES_TITLE_SUGGEST_STRATEGY_SETTING, normalized)
+                  }}
+                  disabled={editorDisabled || !isOnline || titleSuggestionLoading}
+                  aria-label={t('option:notesSearch.titleStrategyLabel', {
+                    defaultValue: 'Title generation strategy'
+                  })}
+                  data-testid="notes-title-strategy-select"
+                />
+              ) : null}
+            </>
           ) : null}
           <Tooltip
             title={t('option:notesSearch.shortcutHelpTooltip', {
@@ -977,6 +1188,16 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               </span>
               {saveIssue.kind === 'conflict' ? (
                 <>
+                  {selectedId != null && (
+                    <Button
+                      size="small"
+                      onClick={() => setConflictDiffOpen(true)}
+                      disabled={editorDisabled}
+                      data-testid="notes-conflict-compare"
+                    >
+                      {t('option:notesSearch.compareVersions', { defaultValue: 'Compare versions' })}
+                    </Button>
+                  )}
                   <Button
                     size="small"
                     danger
@@ -1055,7 +1276,9 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           {offlineStatusText && (
             <Typography.Text
               type={currentOfflineDraft?.syncState === 'conflict' ? 'danger' : 'secondary'}
-              className="block text-[11px] mt-1 text-text-muted"
+              className={`block text-[11px] mt-1 ${
+                currentOfflineDraft?.syncState === 'conflict' ? 'text-danger' : 'text-text-muted'
+              }`}
               data-testid="notes-offline-sync-status"
             >
               {offlineStatusText}
@@ -1074,23 +1297,40 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           )}
           {taskConflictNotice && (
             <div
-              className="mt-2 rounded border border-warn/50 bg-warn/10 px-2 py-2 text-[12px] text-warn"
+              className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-warn/50 bg-warn/10 px-2 py-2 text-[12px] text-warn"
               role="alert"
               aria-live="polite"
               data-testid="notes-task-conflict-notice"
             >
-              {taskConflictNotice}
+              <span>{taskConflictNotice}</span>
+              {onReloadNote ? (
+                <Button size="small" onClick={onReloadNote} data-testid="notes-task-conflict-reload">
+                  {t('option:notesSearch.reloadNote', { defaultValue: 'Reload note' })}
+                </Button>
+              ) : null}
             </div>
           )}
           {taskReconciliation?.status === 'incomplete' && (
             <div
-              className="mt-2 rounded border border-warn/50 bg-warn/10 px-2 py-2 text-[12px] text-warn"
+              className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-warn/50 bg-warn/10 px-2 py-2 text-[12px] text-warn"
               role="status"
               data-testid="notes-task-reconciliation-warning"
             >
-              {t('option:notesSearch_taskIncompleteReconciliationWarning', {
-                defaultValue: 'Some task updates are still reconciling.'
-              })}
+              <span>
+                {t('option:notesSearch.taskIncompleteReconciliationWarning', {
+                  defaultValue: 'Some task updates are still reconciling.'
+                })}
+              </span>
+              {onReconcileTasks ? (
+                <Button
+                  size="small"
+                  loading={tasksReconciling}
+                  onClick={onReconcileTasks}
+                  data-testid="notes-task-reconcile-now"
+                >
+                  {t('option:notesSearch.taskReconcileNow', { defaultValue: 'Reconcile now' })}
+                </Button>
+              ) : null}
             </div>
           )}
           <TaskActivityNotice
@@ -1099,6 +1339,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             testId="notes-task-activity-notice"
             onInspect={inspectTaskActivity}
             onDismiss={(eventId) => void dismissTaskActivity(eventId)}
+            onDismissAll={dismissAllTaskActivity ? (eventIds) => void dismissAllTaskActivity(eventIds) : undefined}
           />
           {canUndoAssist && (
             <div className="mt-2">
@@ -1115,348 +1356,19 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             </div>
           )}
         </div>
-        {selectedId != null && (
-          <CollapsibleSection
-            key={noteNeighborsRequestKey}
-            headingLevel={3}
-            title={t('option:notesSearch.connectionsSectionTitle', {
-              defaultValue: 'Connections'
-            })}
-            titleAccessory={
-              <Tooltip
-                title={t('option:notesSearch.connectionsHelpTooltip', {
-                  defaultValue: 'Links between this note and others — created by you, by [[ ]] note links, or automatically.'
-                })}
-              >
-                {renderHelpButton(
-                  t('option:notesSearch.connectionsHelpLabel', {
-                    defaultValue: 'Connections help'
-                  })
-                )}
-              </Tooltip>
-            }
-            defaultOpen={!onRequestNeighbors || connectionsDisclosure.initiallyOpen}
-            storageKey={onRequestNeighbors ? undefined : "connections"}
-            onOpenChange={connectionsDisclosure.onOpenChange}
-            testId="notes-section-connections"
-          >
-          {noteNeighborsUnavailable ? (
-            <div>
-              <Typography.Text type="secondary" role="status">
-                {t('option:notesSearch.connectionsUnavailable', {
-                  defaultValue: 'Note connections are unavailable for this account.'
-                })}
-              </Typography.Text>
-              {onRecheckNeighborsAccess && <Button size="small" type="link" onClick={onRecheckNeighborsAccess} data-testid="notes-connections-recheck">
-                {t('option:notesSearch.relatedNotesRetry', { defaultValue: 'Retry' })}
-              </Button>}
-            </div>
-          ) : noteNeighborsLoading ? (
-            <Typography.Text type="secondary" role="status">
-              {t('option:notesSearch.connectionsLoading', {
-                defaultValue: 'Loading note connections...'
-              })}
-            </Typography.Text>
-          ) : noteNeighborsState === 'not_loaded' ? (
-            <Typography.Text type="secondary" role="status">
-              {!isOnline
-                ? t('option:notesSearch.connectionsOffline', { defaultValue: 'Connect to the server to load note connections.' })
-                : t('option:notesSearch.connectionsNotLoaded', { defaultValue: 'Note connections have not been loaded.' })}
-            </Typography.Text>
-          ) : noteNeighborsState === 'error' ? (
-            <div role="status" data-testid="notes-related-error">
-              <Typography.Text type="secondary">
-                {t('option:notesSearch.connectionsError', { defaultValue: 'Could not load note connections.' })}
-              </Typography.Text>
-              {onRetryNeighbors && <Button size="small" type="link" onClick={onRetryNeighbors} data-testid="notes-related-retry">
-                {t('option:notesSearch.relatedNotesRetry', { defaultValue: 'Retry' })}
-              </Button>}
-            </div>
-          ) : <div
-            className="grid grid-cols-1 gap-3 xl:grid-cols-2"
-            data-testid="notes-graph-relation-panels"
-          >
-            <div className="rounded-lg border border-border bg-surface2 p-3">
-              <Typography.Text
-                className="text-[11px] uppercase tracking-[0.08em] text-text-muted"
-                data-testid="notes-related-heading"
-              >
-                {t('option:notesSearch.relatedNotesHeading', {
-                  defaultValue: 'Related notes'
-                })}
-              </Typography.Text>
-              <Button
-                size="small"
-                className="mt-2"
-                onClick={openGraphWorkspace}
-                data-testid="notes-open-graph-view"
-              >
-                {t('option:notesSearch.graphOpenButton', {
-                  defaultValue: 'Open graph view'
-                })}
-              </Button>
-              <div className="mt-2 flex items-center gap-2">
-                <Select
-                  className="flex-1"
-                  size="small"
-                  value={manualLinkTargetId ?? undefined}
-                  onChange={(value) => {
-                    setManualLinkTargetId(value || null)
-                  }}
-                  disabled={manualLinkSaving || editorDisabled || manualLinkOptions.length === 0}
-                  placeholder={t('option:notesSearch.manualLinkTargetPlaceholder', {
-                    defaultValue: 'Select a note to link'
-                  })}
-                  allowClear
-                  showSearch
-                  optionFilterProp="label"
-                  options={manualLinkOptions.map((option) => ({
-                    value: option.value,
-                    label: option.label
-                  }))}
-                  data-testid="notes-manual-link-target-select"
-                />
-                <Button
-                  size="small"
-                  type="primary"
-                  onClick={() => {
-                    void createManualLink()
-                  }}
-                  disabled={!manualLinkTargetId || editorDisabled}
-                  loading={manualLinkSaving}
-                  data-testid="notes-manual-link-add"
-                >
-                  {t('option:notesSearch.manualLinkAdd', {
-                    defaultValue: 'Add link'
-                  })}
-                </Button>
-              </div>
-              <Typography.Text
-                type="secondary"
-                className="block mt-2 text-[11px] text-text-muted"
-              >
-                {t('option:notesSearch.manualLinksHeading', {
-                  defaultValue: 'Manual links'
-                })}
-              </Typography.Text>
-              {noteRelations.manualLinks.length === 0 ? (
-                <Typography.Text
-                  type="secondary"
-                  className="block mt-1 text-[12px] text-text-muted"
-                  data-testid="notes-manual-links-empty"
-                >
-                  {t('option:notesSearch.manualLinksEmpty', {
-                    defaultValue: 'No manual links yet.'
-                  })}
-                </Typography.Text>
-              ) : (
-                <div className="mt-1 flex flex-wrap gap-1.5" data-testid="notes-manual-links-list">
-                  {noteRelations.manualLinks.map((link) => (
-                    <div
-                      key={link.edgeId}
-                      className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-1"
-                      data-testid={`notes-manual-link-${toSafeTestId(link.edgeId)}`}
-                    >
-                      <button
-                        type="button"
-                        aria-label={
-                          link.available === false
-                            ? `${link.title} ${link.unavailableReason || unavailableLabel}`
-                            : link.title
-                        }
-                        className={`flex flex-col items-start text-xs ${
-                          link.available === false
-                            ? 'cursor-not-allowed text-text-muted'
-                            : 'text-text hover:underline'
-                        }`}
-                        disabled={link.available === false}
-                        onClick={() => {
-                          if (link.available === false) return
-                          void handleSelectNote(link.noteId)
-                        }}
-                      >
-                        <span>{link.title}</span>
-                        {renderRelationMeta(link.relationLabel, link.unavailableReason)}
-                      </button>
-                      <button
-                        type="button"
-                        className="text-xs text-danger hover:underline"
-                        onClick={() => {
-                          void removeManualLink(link.edgeId)
-                        }}
-                        disabled={manualLinkDeletingEdgeId === link.edgeId}
-                        aria-label={t('option:notesSearch.manualLinkRemoveAria', {
-                          defaultValue: `Remove manual link ${link.title}`
-                        })}
-                        data-testid={`notes-manual-link-remove-${toSafeTestId(link.edgeId)}`}
-                      >
-                        {manualLinkDeletingEdgeId === link.edgeId
-                          ? t('option:notesSearch.manualLinkRemoving', {
-                              defaultValue: 'Removing...'
-                            })
-                          : t('option:notesSearch.manualLinkRemove', {
-                              defaultValue: 'Remove'
-                            })}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {noteNeighborsLoading ? (
-                <Typography.Text
-                  type="secondary"
-                  className="block mt-2 text-[12px] text-text-muted"
-                >
-                  {t('option:notesSearch.relatedNotesLoading', {
-                    defaultValue: 'Loading related notes...'
-                  })}
-                </Typography.Text>
-              ) : noteNeighborsError ? (
-                <div className="mt-2" data-testid="notes-related-error">
-                  <Typography.Text type="danger" className="text-[12px]">
-                    {t('option:notesSearch.relatedNotesError', {
-                      defaultValue: 'Could not load related notes.'
-                    })}
-                  </Typography.Text>
-                  {onRetryNeighbors && (
-                    <Button
-                      size="small"
-                      type="link"
-                      className="ml-1 !px-0 text-[12px]"
-                      onClick={onRetryNeighbors}
-                      data-testid="notes-related-retry"
-                    >
-                      {t('option:notesSearch.relatedNotesRetry', {
-                        defaultValue: 'Retry'
-                      })}
-                    </Button>
-                  )}
-                </div>
-              ) : relatedNotes.length === 0 ? (noteRelations.manualLinks.length > 0 ? null : (
-                <Typography.Text
-                  type="secondary"
-                  className="block mt-2 text-[12px] text-text-muted"
-                  data-testid="notes-related-empty"
-                >
-                  {t('option:notesSearch.relatedNotesEmpty', {
-                    defaultValue: 'No related notes yet.'
-                  })}
-                </Typography.Text>
-              )) : (
-                <div className="mt-2 flex flex-wrap gap-1.5" data-testid="notes-related-list">
-                  {relatedNotes.map((note) => (
-                    <div
-                      key={`related-${note.id}`}
-                      className="rounded border border-border bg-surface"
-                      data-testid={`notes-related-note-${toSafeTestId(note.id)}`}
-                    >
-                      <button
-                        type="button"
-                        aria-label={
-                          note.available === false
-                            ? `${note.title} ${note.unavailableReason || unavailableLabel}`
-                            : note.title
-                        }
-                        className={`flex min-w-[7rem] flex-col items-start px-2 py-1 text-left text-xs ${
-                          note.available === false
-                            ? 'cursor-not-allowed text-text-muted'
-                            : 'text-text hover:bg-surface3'
-                        }`}
-                        disabled={note.available === false}
-                        onClick={() => {
-                          if (note.available === false) return
-                          void handleSelectNote(note.id)
-                        }}
-                      >
-                        <span>{note.title}</span>
-                        {renderRelationMeta(note.relationLabel, note.unavailableReason)}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div className="rounded-lg border border-border bg-surface2 p-3">
-              <Typography.Text
-                className="text-[11px] uppercase tracking-[0.08em] text-text-muted"
-                data-testid="notes-backlinks-heading"
-              >
-                {t('option:notesSearch.backlinksHeading', {
-                  defaultValue: 'Backlinks'
-                })}
-              </Typography.Text>
-              {noteNeighborsLoading ? (
-                <Typography.Text
-                  type="secondary"
-                  className="block mt-2 text-[12px] text-text-muted"
-                >
-                  {t('option:notesSearch.backlinksLoading', {
-                    defaultValue: 'Loading backlinks...'
-                  })}
-                </Typography.Text>
-              ) : noteNeighborsError ? (
-                <Typography.Text
-                  type="danger"
-                  className="block mt-2 text-[12px]"
-                  data-testid="notes-backlinks-error"
-                >
-                  {t('option:notesSearch.backlinksError', {
-                    defaultValue: 'Could not load backlinks.'
-                  })}
-                </Typography.Text>
-              ) : noteRelations.backlinks.length === 0 ? (
-                <Typography.Text
-                  type="secondary"
-                  className="block mt-2 text-[12px] text-text-muted"
-                  data-testid="notes-backlinks-empty"
-                >
-                  {t('option:notesSearch.backlinksEmpty', {
-                    defaultValue: 'No backlinks yet.'
-                  })}
-                </Typography.Text>
-              ) : (
-                <div className="mt-2 flex flex-wrap gap-1.5" data-testid="notes-backlinks-list">
-                  {noteRelations.backlinks.map((note) => (
-                    <div
-                      key={`backlink-${note.id}`}
-                      className="rounded border border-border bg-surface"
-                      data-testid={`notes-backlink-note-${toSafeTestId(note.id)}`}
-                    >
-                      <button
-                        type="button"
-                        aria-label={
-                          note.available === false
-                            ? `${note.title} ${note.unavailableReason || unavailableLabel}`
-                            : note.title
-                        }
-                        className={`flex min-w-[7rem] flex-col items-start px-2 py-1 text-left text-xs ${
-                          note.available === false
-                            ? 'cursor-not-allowed text-text-muted'
-                            : 'text-text hover:bg-surface3'
-                        }`}
-                        disabled={note.available === false}
-                        onClick={() => {
-                          if (note.available === false) return
-                          void handleSelectNote(note.id)
-                        }}
-                      >
-                        <span>{note.title}</span>
-                        {renderRelationMeta(note.relationLabel, note.unavailableReason)}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>}
-          </CollapsibleSection>
-        )}
         {editorMode !== 'preview' && (
-          <div className="mt-3 flex items-center flex-wrap gap-1 rounded-lg border border-border bg-surface2 p-2"
-            onMouseDownCapture={captureToolbarSelection} onFocusCapture={captureToolbarSelection}>
+          <div
+            role="toolbar"
+            aria-label={t('option:notesSearch.formattingToolbarAria', {
+              defaultValue: 'Note formatting and AI assist'
+            })}
+            className="mt-3 flex items-center gap-1 overflow-x-auto rounded-lg border border-border bg-surface2 p-2 sm:flex-wrap"
+            onMouseDownCapture={captureToolbarSelection}
+            onFocusCapture={captureToolbarSelection}
+          >
             {NOTES_WYSIWYG_INPUT_ENABLED && (
               <div
-                className="mr-2 inline-flex items-center gap-1 rounded-md border border-border bg-surface px-1 py-0.5"
+                className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-1 py-0.5"
                 role="group"
                 aria-label={t('option:notesSearch.inputModeGroup', {
                   defaultValue: 'Input mode'
@@ -1483,8 +1395,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   disabled={editorDisabled}
                   data-testid="notes-input-mode-wysiwyg"
                 >
-                  {t('option:notesSearch.inputModeWysiwyg', {
-                    defaultValue: 'WYSIWYG'
+                  {t('option:notesSearch.inputModeRich', {
+                    defaultValue: 'Rich'
                   })}
                 </Button>
               </div>
@@ -1587,75 +1499,79 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 data-testid="notes-toolbar-code"
               />
             </Tooltip>
-            <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
-            <MetaText className="mr-1 uppercase tracking-[0.08em]">
-              {t('option:notesSearch.assistLabel', {
-                defaultValue: 'Assist'
-              })}
-            </MetaText>
-            <Tooltip
-              title={t('option:notesSearch.assistSummarizeTooltip', {
-                defaultValue: 'Generate a concise summary draft'
-              })}
-            >
-              <Button
-                size="small"
-                type="text"
-                icon={(<SparklesIcon className="w-4 h-4" />)}
-                onClick={() => {
-                  void runAssistAction('summarize')
-                }}
-                disabled={editorDisabled || content.trim().length === 0}
-                loading={assistLoadingAction === 'summarize'}
-                data-testid="notes-assist-summarize"
-              >
-                {t('option:notesSearch.assistSummarizeAction', {
-                  defaultValue: 'Summarize'
-                })}
-              </Button>
-            </Tooltip>
-            <Tooltip
-              title={t('option:notesSearch.assistExpandOutlineTooltip', {
-                defaultValue: 'Generate an expanded outline draft'
-              })}
-            >
-              <Button
-                size="small"
-                type="text"
-                icon={(<SparklesIcon className="w-4 h-4" />)}
-                onClick={() => {
-                  void runAssistAction('expand_outline')
-                }}
-                disabled={editorDisabled || content.trim().length === 0}
-                loading={assistLoadingAction === 'expand_outline'}
-                data-testid="notes-assist-expand-outline"
-              >
-                {t('option:notesSearch.assistExpandOutlineAction', {
-                  defaultValue: 'Expand outline'
-                })}
-              </Button>
-            </Tooltip>
-            <Tooltip
-              title={t('option:notesSearch.assistSuggestKeywordsTooltip', {
-                defaultValue: 'Suggest tags from note content'
-              })}
-            >
-              <Button
-                size="small"
-                type="text"
-                icon={(<SparklesIcon className="w-4 h-4" />)}
-                onClick={() => {
-                  void runAssistAction('suggest_keywords')
-                }}
-                disabled={editorDisabled || content.trim().length === 0}
-                loading={assistLoadingAction === 'suggest_keywords'}
-                data-testid="notes-assist-suggest-keywords"
-              >
-                {t('option:notesSearch.assistSuggestKeywordsAction', {
-                  defaultValue: 'Suggest tags'
-                })}
-              </Button>
-            </Tooltip>
+            {!showEmptyState ? (
+              <>
+                <span className="mx-1 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+                <MetaText className="mr-1 shrink-0 uppercase tracking-[0.08em]">
+                  {t('option:notesSearch.assistLabel', {
+                    defaultValue: 'Assist'
+                  })}
+                </MetaText>
+                <Tooltip
+                  title={t('option:notesSearch.assistSummarizeTooltip', {
+                    defaultValue: 'Generate a concise summary draft'
+                  })}
+                >
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={(<SparklesIcon className="w-4 h-4" />)}
+                    onClick={() => {
+                      void runAssistAction('summarize')
+                    }}
+                    disabled={editorDisabled || content.trim().length === 0}
+                    loading={assistLoadingAction === 'summarize'}
+                    data-testid="notes-assist-summarize"
+                  >
+                    {t('option:notesSearch.assistSummarizeAction', {
+                      defaultValue: 'Summarize'
+                    })}
+                  </Button>
+                </Tooltip>
+                <Tooltip
+                  title={t('option:notesSearch.assistExpandOutlineTooltip', {
+                    defaultValue: 'Generate an expanded outline draft'
+                  })}
+                >
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={(<SparklesIcon className="w-4 h-4" />)}
+                    onClick={() => {
+                      void runAssistAction('expand_outline')
+                    }}
+                    disabled={editorDisabled || content.trim().length === 0}
+                    loading={assistLoadingAction === 'expand_outline'}
+                    data-testid="notes-assist-expand-outline"
+                  >
+                    {t('option:notesSearch.assistExpandOutlineAction', {
+                      defaultValue: 'Expand outline'
+                    })}
+                  </Button>
+                </Tooltip>
+                <Tooltip
+                  title={t('option:notesSearch.assistSuggestKeywordsTooltip', {
+                    defaultValue: 'Suggest tags from note content'
+                  })}
+                >
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={(<SparklesIcon className="w-4 h-4" />)}
+                    onClick={() => {
+                      void runAssistAction('suggest_keywords')
+                    }}
+                    disabled={editorDisabled || content.trim().length === 0}
+                    loading={assistLoadingAction === 'suggest_keywords'}
+                    data-testid="notes-assist-suggest-keywords"
+                  >
+                    {t('option:notesSearch.assistSuggestKeywordsAction', {
+                      defaultValue: 'Suggest tags'
+                    })}
+                  </Button>
+                </Tooltip>
+              </>
+            ) : null}
             <input
               ref={attachmentInputRef}
               type="file"
@@ -1664,34 +1580,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               onChange={handleAttachmentInputChange}
               data-testid="notes-attachment-input"
             />
-          </div>
-        )}
-        {shouldShowToc && (
-          <div className="mt-3 rounded-lg border border-border bg-surface2 p-2">
-            <CollapsibleSection
-              key={`${selectedId ?? 'draft'}-${tocEntries.length > 6}`}
-              headingLevel={3}
-              title={t('option:notesSearch.tocHeading', { defaultValue: 'Table of contents' })}
-              badge={tocEntries.length}
-              defaultOpen={tocEntries.length <= 6}
-              storageKey="toc"
-              testId="notes-toc-panel"
-            >
-            <div className="mt-2 max-h-48 overflow-auto space-y-1">
-              {tocEntries.map((entry) => (
-                <button
-                  key={`toc-${entry.id}-${entry.offset}`}
-                  type="button"
-                  className="block w-full rounded px-2 py-1 text-left text-xs text-text hover:bg-surface3"
-                  style={{ paddingLeft: `${8 + (entry.level - 1) * 12}px` }}
-                  onClick={() => handleTocJump(entry)}
-                  data-testid={`notes-toc-item-${entry.id}`}
-                >
-                  {entry.text}
-                </button>
-              ))}
-            </div>
-            </CollapsibleSection>
           </div>
         )}
         <div className="mt-2 flex-1 min-h-0">
@@ -1755,26 +1643,53 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   })}
                 </Typography.Text>
                 {editorInputMode === 'wysiwyg' ? (
-                  <div
-                    ref={richEditorRef}
-                    role="textbox"
-                    aria-multiline="true"
-                    contentEditable={!editorDisabled}
-                    suppressContentEditableWarning
-                    className={`w-full min-h-[220px] text-sm p-4 rounded-lg border border-border bg-surface2 text-text overflow-auto leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
-                    onInput={handleWysiwygInput}
-                    onChange={handleWysiwygInput}
-                    onKeyDown={handleWysiwygKeyDown}
-                    onScroll={syncSplitScroll}
-                    style={{ maxHeight: editorMaxHeight }}
-                    onPaste={handleWysiwygPaste}
-                    onBlur={() => setEditorCursorIndex(null)}
-                    aria-label={t('option:notesSearch.editorAriaLabel', {
-                      defaultValue: 'Note content'
-                    })}
-                    aria-describedby={contentDescribedBy}
-                    data-testid="notes-wysiwyg-editor"
-                  />
+                  <>
+                    <div
+                      ref={richEditorRef}
+                      role="textbox"
+                      aria-multiline="true"
+                      contentEditable={!editorDisabled}
+                      suppressContentEditableWarning
+                      data-placeholder={t('option:notesSearch.richEditorPlaceholder', {
+                        defaultValue: 'Start writing your note...'
+                      })}
+                      className={`w-full min-h-[220px] text-sm p-4 rounded-lg border border-border bg-surface2 text-text overflow-auto leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus empty:before:content-[attr(data-placeholder)] empty:before:text-text-muted empty:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
+                      onInput={(event) => {
+                        handleWysiwygInput(event)
+                        detectRichWikilink()
+                      }}
+                      onChange={(event) => {
+                        handleWysiwygInput(event)
+                        detectRichWikilink()
+                      }}
+                      onKeyDown={handleRichEditorKeyDown}
+                      onKeyUp={detectRichWikilink}
+                      onClick={detectRichWikilink}
+                      onScroll={syncSplitScroll}
+                      style={{ maxHeight: editorMaxHeight }}
+                      onPaste={handleWysiwygPaste}
+                      onBlur={() => {
+                        setEditorCursorIndex(null)
+                        setRichWikilinkQuery(null)
+                      }}
+                      aria-label={t('option:notesSearch.editorAriaLabel', {
+                        defaultValue: 'Note content'
+                      })}
+                      aria-describedby={contentDescribedBy}
+                      {...richWikilinkCombobox.inputProps}
+                      data-testid="notes-wysiwyg-editor"
+                    />
+                    <WikilinkSuggestionList
+                      open={richWikilinkSuggestionsOpen}
+                      listboxId={richWikilinkCombobox.listboxId}
+                      suggestions={richWikilinkSuggestions}
+                      displayCounts={richWikilinkDisplayCounts}
+                      selectionIndex={richWikilinkIndex}
+                      onApply={applyRichWikilinkSuggestion}
+                      activeQuery={activeRichWikilink?.query}
+                      onCreateNote={onCreateNoteFromWikilink}
+                    />
+                  </>
                 ) : (
                   <>
                     <textarea
@@ -1806,6 +1721,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       displayCounts={wikilinkSuggestionDisplayCounts}
                       selectionIndex={wikilinkSelectionIndex}
                       onApply={applyWikilinkSuggestion}
+                      activeQuery={activeWikilinkQuery?.query}
+                      onCreateNote={onCreateNoteFromWikilink}
                     />
                   </>
                 )}
@@ -1817,7 +1734,25 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 </MetaText>
               </div>
               <div className="flex min-h-0 flex-col">
-                {content.trim().length > 0 ? (
+                {selectedStudioState ? (
+                  <NotesStudioView
+                    note={selectedStudioState.note}
+                    studioDocument={selectedStudioState.studio_document}
+                    isStale={selectedStudioState.is_stale}
+                    staleReason={selectedStudioState.stale_reason}
+                    paperSize={studioPaperSize}
+                    onPaperSizeChange={onStudioPaperSizeChange}
+                    onRegenerate={onRegenerateStudioView}
+                    regenerating={studioRegenerating}
+                    onPrint={() => exportSelected('print')}
+                    onGenerateDiagram={onGenerateStudioDiagram}
+                    diagramGenerating={studioDiagramGenerating}
+                    onContinueEditingPlainNote={() => {
+                      handleEditorInputModeChange('markdown')
+                      setEditorMode('edit')
+                    }}
+                  />
+                ) : content.trim().length > 0 ? (
                   <>
                     <Typography.Text
                       type="secondary"
@@ -1864,25 +1799,52 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           ) : (
             <div className="flex h-full min-h-0 flex-col">
               {editorInputMode === 'wysiwyg' ? (
-                <div
-                  ref={richEditorRef}
-                  role="textbox"
-                  aria-multiline="true"
-                  contentEditable={!editorDisabled}
-                  suppressContentEditableWarning
-                  className={`w-full min-h-[280px] text-sm p-4 rounded-lg border border-border bg-surface2 text-text overflow-auto leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
-                  onInput={handleWysiwygInput}
-                  onChange={handleWysiwygInput}
-                  onKeyDown={handleWysiwygKeyDown}
-                  style={{ maxHeight: editorMaxHeight }}
-                  onPaste={handleWysiwygPaste}
-                  onBlur={() => setEditorCursorIndex(null)}
-                  aria-label={t('option:notesSearch.editorAriaLabel', {
-                    defaultValue: 'Note content'
-                  })}
-                  aria-describedby={contentDescribedBy}
-                  data-testid="notes-wysiwyg-editor"
-                />
+                <>
+                  <div
+                    ref={richEditorRef}
+                    role="textbox"
+                    aria-multiline="true"
+                    contentEditable={!editorDisabled}
+                    suppressContentEditableWarning
+                    data-placeholder={t('option:notesSearch.richEditorPlaceholder', {
+                      defaultValue: 'Start writing your note...'
+                    })}
+                    className={`w-full min-h-[280px] text-sm p-4 rounded-lg border border-border bg-surface2 text-text overflow-auto leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus empty:before:content-[attr(data-placeholder)] empty:before:text-text-muted empty:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
+                    onInput={(event) => {
+                      handleWysiwygInput(event)
+                      detectRichWikilink()
+                    }}
+                    onChange={(event) => {
+                      handleWysiwygInput(event)
+                      detectRichWikilink()
+                    }}
+                    onKeyDown={handleRichEditorKeyDown}
+                    onKeyUp={detectRichWikilink}
+                    onClick={detectRichWikilink}
+                    style={{ maxHeight: editorMaxHeight }}
+                    onPaste={handleWysiwygPaste}
+                    onBlur={() => {
+                      setEditorCursorIndex(null)
+                      setRichWikilinkQuery(null)
+                    }}
+                    aria-label={t('option:notesSearch.editorAriaLabel', {
+                      defaultValue: 'Note content'
+                    })}
+                    aria-describedby={contentDescribedBy}
+                    {...richWikilinkCombobox.inputProps}
+                    data-testid="notes-wysiwyg-editor"
+                  />
+                  <WikilinkSuggestionList
+                    open={richWikilinkSuggestionsOpen}
+                    listboxId={richWikilinkCombobox.listboxId}
+                    suggestions={richWikilinkSuggestions}
+                    displayCounts={richWikilinkDisplayCounts}
+                    selectionIndex={richWikilinkIndex}
+                    onApply={applyRichWikilinkSuggestion}
+                    activeQuery={activeRichWikilink?.query}
+                    onCreateNote={onCreateNoteFromWikilink}
+                  />
+                </>
               ) : (
                 <>
                   <textarea
@@ -1913,6 +1875,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     displayCounts={wikilinkSuggestionDisplayCounts}
                     selectionIndex={wikilinkSelectionIndex}
                     onApply={applyWikilinkSuggestion}
+                    activeQuery={activeWikilinkQuery?.query}
+                    onCreateNote={onCreateNoteFromWikilink}
                   />
                 </>
               )}
@@ -1942,12 +1906,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           >
             {provenanceSummaryText}
           </Typography.Text>
-          <KnowledgeNoteHistory note={sourceHistory} />
-          {onRestoreSourceHistory && (
-            <Button size="small" onClick={onRestoreSourceHistory} disabled={saving || editorDisabled}>
-              {t('option:notesSearch.restoreSourceHistory', { defaultValue: 'Restore retained source history' })}
-            </Button>
-          )}
           {queuedOfflineDraftCount > 0 && (
             <Typography.Text
               type="secondary"
@@ -1961,7 +1919,460 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             </Typography.Text>
           )}
         </div>
+        </div>
+        <NotesInspectorRail
+          open={inspectorOpen && !showEmptyState && (selectedId != null || shouldShowToc)}
+          activeTab={inspectorTab}
+          onTabChange={setInspectorTab}
+          onClose={() => setInspectorOpen(false)}
+          hasOutline={shouldShowToc}
+          hasLinks={selectedId != null}
+          hasTasks={selectedId != null && (noteTasks.length > 0 || Boolean(onOpenTasksWorkspace))}
+          hasFiles={selectedId != null && Boolean(attachmentsSlot)}
+          hasSources={Boolean(sourceHistory || onRestoreSourceHistory)}
+          outlineContent={
+            shouldShowToc ? (
+              <div className="rounded-lg border border-border bg-surface2 p-2">
+                <CollapsibleSection
+                  key={`${selectedId ?? 'draft'}-${tocEntries.length > 6}`}
+                  headingLevel={3}
+                  title={t('option:notesSearch.tocHeading', { defaultValue: 'Table of contents' })}
+                  badge={tocEntries.length}
+                  defaultOpen={tocEntries.length <= 6}
+                  storageKey="toc"
+                  testId="notes-toc-panel"
+                >
+                  <div className="mt-2 max-h-48 overflow-auto space-y-1">
+                    {tocEntries.map((entry) => (
+                      <button
+                        key={`toc-${entry.id}-${entry.offset}`}
+                        type="button"
+                        className="block w-full rounded px-2 py-1 text-left text-xs text-text hover:bg-elevated"
+                        style={{ paddingLeft: `${8 + (entry.level - 1) * 12}px` }}
+                        onClick={() => handleTocJump(entry)}
+                        data-testid={`notes-toc-item-${entry.id}`}
+                      >
+                        {entry.text}
+                      </button>
+                    ))}
+                  </div>
+                </CollapsibleSection>
+              </div>
+            ) : null
+          }
+          linksContent={
+            selectedId != null ? (
+              <CollapsibleSection
+                key={noteNeighborsRequestKey}
+                headingLevel={3}
+                title={t('option:notesSearch.connectionsSectionTitle', {
+                  defaultValue: 'Connections'
+                })}
+                titleAccessory={
+                  <Tooltip
+                    title={t('option:notesSearch.connectionsHelpTooltip', {
+                      defaultValue: 'Links between this note and others — created by you, by [[ ]] note links, or automatically.'
+                    })}
+                  >
+                    {renderHelpButton(
+                      t('option:notesSearch.connectionsHelpLabel', {
+                        defaultValue: 'Connections help'
+                      })
+                    )}
+                  </Tooltip>
+                }
+                defaultOpen={!onRequestNeighbors || connectionsDisclosure.initiallyOpen}
+                storageKey={onRequestNeighbors ? undefined : 'connections'}
+                onOpenChange={connectionsDisclosure.onOpenChange}
+                testId="notes-section-connections"
+              >
+                {noteNeighborsUnavailable ? (
+                  <div>
+                    <Typography.Text type="secondary" role="status">
+                      {t('option:notesSearch.connectionsUnavailable', {
+                        defaultValue: 'Note connections are unavailable for this account.'
+                      })}
+                    </Typography.Text>
+                    {onRecheckNeighborsAccess && (
+                      <Button size="small" type="link" onClick={onRecheckNeighborsAccess} data-testid="notes-connections-recheck">
+                        {t('option:notesSearch.relatedNotesRetry', { defaultValue: 'Retry' })}
+                      </Button>
+                    )}
+                  </div>
+                ) : noteNeighborsLoading ? (
+                  <Typography.Text type="secondary" role="status">
+                    {t('option:notesSearch.connectionsLoading', {
+                      defaultValue: 'Loading note connections...'
+                    })}
+                  </Typography.Text>
+                ) : noteNeighborsState === 'not_loaded' ? (
+                  <Typography.Text type="secondary" role="status">
+                    {!isOnline
+                      ? t('option:notesSearch.connectionsOffline', { defaultValue: 'Connect to the server to load note connections.' })
+                      : t('option:notesSearch.connectionsNotLoaded', { defaultValue: 'Note connections have not been loaded.' })}
+                  </Typography.Text>
+                ) : noteNeighborsState === 'error' ? (
+                  <div role="status" data-testid="notes-related-error">
+                    <Typography.Text type="secondary">
+                      {t('option:notesSearch.connectionsError', { defaultValue: 'Could not load note connections.' })}
+                    </Typography.Text>
+                    {onRetryNeighbors && (
+                      <Button size="small" type="link" onClick={onRetryNeighbors} data-testid="notes-related-retry">
+                        {t('option:notesSearch.relatedNotesRetry', { defaultValue: 'Retry' })}
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-3" data-testid="notes-graph-relation-panels">
+                    <div className="rounded-lg border border-border bg-surface2 p-3">
+                      <Typography.Text
+                        className="text-[11px] uppercase tracking-[0.08em] text-text-muted"
+                        data-testid="notes-related-heading"
+                      >
+                        {t('option:notesSearch.relatedNotesHeading', {
+                          defaultValue: 'Related notes'
+                        })}
+                      </Typography.Text>
+                      <Button
+                        size="small"
+                        className="mt-2"
+                        onClick={openGraphWorkspace}
+                        data-testid="notes-open-graph-view"
+                      >
+                        {t('option:notesSearch.graphOpenButton', {
+                          defaultValue: 'Open graph view'
+                        })}
+                      </Button>
+                      <div className="mt-2 flex items-center gap-2">
+                        <Select
+                          className="flex-1 min-w-0"
+                          size="small"
+                          value={manualLinkTargetId ?? undefined}
+                          onChange={(value) => {
+                            setManualLinkTargetId(value || null)
+                          }}
+                          onSearch={onSearchManualLinks}
+                          disabled={
+                            manualLinkSaving ||
+                            editorDisabled ||
+                            (manualLinkOptions.length === 0 && !canSearchMoreNotes)
+                          }
+                          placeholder={t('option:notesSearch.manualLinkTargetPlaceholder', {
+                            defaultValue: 'Select a note to link'
+                          })}
+                          allowClear
+                          showSearch
+                          optionFilterProp="label"
+                          options={manualLinkOptions.map((option) => ({
+                            value: option.value,
+                            label: option.label
+                          }))}
+                          data-testid="notes-manual-link-target-select"
+                        />
+                        <Button
+                          size="small"
+                          type="primary"
+                          onClick={() => {
+                            void createManualLink()
+                          }}
+                          disabled={!manualLinkTargetId || editorDisabled}
+                          loading={manualLinkSaving}
+                          data-testid="notes-manual-link-add"
+                        >
+                          {t('option:notesSearch.manualLinkAdd', {
+                            defaultValue: 'Add link'
+                          })}
+                        </Button>
+                      </div>
+                      <Typography.Text
+                        type="secondary"
+                        className="block mt-2 text-[11px] text-text-muted"
+                      >
+                        {t('option:notesSearch.manualLinksHeading', {
+                          defaultValue: 'Manual links'
+                        })}
+                      </Typography.Text>
+                      {noteRelations.manualLinks.length === 0 ? (
+                        <Typography.Text
+                          type="secondary"
+                          className="block mt-1 text-[12px] text-text-muted"
+                          data-testid="notes-manual-links-empty"
+                        >
+                          {t('option:notesSearch.manualLinksEmpty', {
+                            defaultValue: 'No manual links yet.'
+                          })}
+                        </Typography.Text>
+                      ) : (
+                        <div className="mt-1 flex flex-wrap gap-1.5" data-testid="notes-manual-links-list">
+                          {noteRelations.manualLinks.map((link) => (
+                            <div
+                              key={link.edgeId}
+                              className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-1"
+                              data-testid={`notes-manual-link-${toSafeTestId(link.edgeId)}`}
+                            >
+                              <button
+                                type="button"
+                                aria-label={
+                                  link.available === false
+                                    ? `${link.title} ${link.unavailableReason || unavailableLabel}`
+                                    : link.title
+                                }
+                                className={`flex flex-col items-start text-xs ${
+                                  link.available === false
+                                    ? 'cursor-not-allowed text-text-muted'
+                                    : 'text-text hover:underline'
+                                }`}
+                                disabled={link.available === false}
+                                onClick={() => {
+                                  if (link.available === false) return
+                                  void handleSelectNote(link.noteId)
+                                }}
+                              >
+                                <span>{link.title}</span>
+                                {renderRelationMeta(link.relationLabel, link.unavailableReason)}
+                              </button>
+                              <button
+                                type="button"
+                                className="text-xs text-danger hover:underline"
+                                onClick={() => {
+                                  void removeManualLink(link.edgeId)
+                                }}
+                                disabled={manualLinkDeletingEdgeId === link.edgeId}
+                                aria-label={t('option:notesSearch.manualLinkRemoveAria', {
+                                  defaultValue: `Remove manual link ${link.title}`
+                                })}
+                                data-testid={`notes-manual-link-remove-${toSafeTestId(link.edgeId)}`}
+                              >
+                                {manualLinkDeletingEdgeId === link.edgeId
+                                  ? t('option:notesSearch.manualLinkRemoving', {
+                                      defaultValue: 'Removing...'
+                                    })
+                                  : t('option:notesSearch.manualLinkRemove', {
+                                      defaultValue: 'Remove'
+                                    })}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {noteNeighborsLoading ? (
+                        <Typography.Text
+                          type="secondary"
+                          className="block mt-2 text-[12px] text-text-muted"
+                        >
+                          {t('option:notesSearch.relatedNotesLoading', {
+                            defaultValue: 'Loading related notes...'
+                          })}
+                        </Typography.Text>
+                      ) : noteNeighborsError ? (
+                        <div className="mt-2" data-testid="notes-related-error">
+                          <Typography.Text type="danger" className="text-[12px]">
+                            {t('option:notesSearch.relatedNotesError', {
+                              defaultValue: 'Could not load related notes.'
+                            })}
+                          </Typography.Text>
+                          {onRetryNeighbors && (
+                            <Button
+                              size="small"
+                              type="link"
+                              className="ml-1 !px-0 text-[12px]"
+                              onClick={onRetryNeighbors}
+                              data-testid="notes-related-retry"
+                            >
+                              {t('option:notesSearch.relatedNotesRetry', {
+                                defaultValue: 'Retry'
+                              })}
+                            </Button>
+                          )}
+                        </div>
+                      ) : relatedNotes.length === 0 ? (noteRelations.manualLinks.length > 0 ? null : (
+                        <Typography.Text
+                          type="secondary"
+                          className="block mt-2 text-[12px] text-text-muted"
+                          data-testid="notes-related-empty"
+                        >
+                          {t('option:notesSearch.relatedNotesEmpty', {
+                            defaultValue: 'No related notes yet.'
+                          })}
+                        </Typography.Text>
+                      )) : (
+                        <div className="mt-2 flex flex-wrap gap-1.5" data-testid="notes-related-list">
+                          {relatedNotes.map((note) => (
+                            <div
+                              key={`related-${note.id}`}
+                              className="rounded border border-border bg-surface"
+                              data-testid={`notes-related-note-${toSafeTestId(note.id)}`}
+                            >
+                              <button
+                                type="button"
+                                aria-label={
+                                  note.available === false
+                                    ? `${note.title} ${note.unavailableReason || unavailableLabel}`
+                                    : note.title
+                                }
+                                className={`flex min-w-[7rem] flex-col items-start px-2 py-1 text-left text-xs ${
+                                  note.available === false
+                                    ? 'cursor-not-allowed text-text-muted'
+                                    : 'text-text hover:bg-elevated'
+                                }`}
+                                disabled={note.available === false}
+                                onClick={() => {
+                                  if (note.available === false) return
+                                  void handleSelectNote(note.id)
+                                }}
+                              >
+                                <span>{note.title}</span>
+                                {renderRelationMeta(note.relationLabel, note.unavailableReason)}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div className="rounded-lg border border-border bg-surface2 p-3">
+                      <Typography.Text
+                        className="text-[11px] uppercase tracking-[0.08em] text-text-muted"
+                        data-testid="notes-backlinks-heading"
+                      >
+                        {t('option:notesSearch.backlinksHeading', {
+                          defaultValue: 'Backlinks'
+                        })}
+                      </Typography.Text>
+                      {noteNeighborsLoading ? (
+                        <Typography.Text
+                          type="secondary"
+                          className="block mt-2 text-[12px] text-text-muted"
+                        >
+                          {t('option:notesSearch.backlinksLoading', {
+                            defaultValue: 'Loading backlinks...'
+                          })}
+                        </Typography.Text>
+                      ) : noteNeighborsError ? (
+                        <Typography.Text
+                          type="danger"
+                          className="block mt-2 text-[12px]"
+                          data-testid="notes-backlinks-error"
+                        >
+                          {t('option:notesSearch.backlinksError', {
+                            defaultValue: 'Could not load backlinks.'
+                          })}
+                        </Typography.Text>
+                      ) : noteRelations.backlinks.length === 0 ? (
+                        <Typography.Text
+                          type="secondary"
+                          className="block mt-2 text-[12px] text-text-muted"
+                          data-testid="notes-backlinks-empty"
+                        >
+                          {t('option:notesSearch.backlinksEmpty', {
+                            defaultValue: 'No backlinks yet.'
+                          })}
+                        </Typography.Text>
+                      ) : (
+                        <div className="mt-2 flex flex-wrap gap-1.5" data-testid="notes-backlinks-list">
+                          {noteRelations.backlinks.map((note) => (
+                            <div
+                              key={`backlink-${note.id}`}
+                              className="rounded border border-border bg-surface"
+                              data-testid={`notes-backlink-note-${toSafeTestId(note.id)}`}
+                            >
+                              <button
+                                type="button"
+                                aria-label={
+                                  note.available === false
+                                    ? `${note.title} ${note.unavailableReason || unavailableLabel}`
+                                    : note.title
+                                }
+                                className={`flex min-w-[7rem] flex-col items-start px-2 py-1 text-left text-xs ${
+                                  note.available === false
+                                    ? 'cursor-not-allowed text-text-muted'
+                                    : 'text-text hover:bg-elevated'
+                                }`}
+                                disabled={note.available === false}
+                                onClick={() => {
+                                  if (note.available === false) return
+                                  void handleSelectNote(note.id)
+                                }}
+                              >
+                                <span>{note.title}</span>
+                                {renderRelationMeta(note.relationLabel, note.unavailableReason)}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </CollapsibleSection>
+            ) : null
+          }
+          tasksContent={
+            selectedId != null && (noteTasks.length > 0 || onOpenTasksWorkspace) ? (
+              <div className="rounded-lg border border-border bg-surface2 p-3" data-testid="notes-inspector-tasks">
+                <div className="flex items-center justify-between gap-2">
+                  <Typography.Text className="text-[11px] uppercase tracking-[0.08em] text-text-muted">
+                    {t('option:notesSearch.inspectorTasksHeading', { defaultValue: 'Note tasks' })}
+                  </Typography.Text>
+                  <span className="text-[11px] text-text-muted">{noteTasks.length}</span>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {onReconcileTasks && (
+                    <Button
+                      size="small"
+                      loading={tasksReconciling}
+                      onClick={onReconcileTasks}
+                      data-testid="notes-inspector-reconcile-tasks"
+                    >
+                      {t('option:notesSearch.taskReconcileNow', { defaultValue: 'Reconcile now' })}
+                    </Button>
+                  )}
+                  {onOpenTasksWorkspace && (
+                    <Button
+                      size="small"
+                      onClick={onOpenTasksWorkspace}
+                      data-testid="notes-inspector-open-tasks"
+                    >
+                      {t('option:notesSearch.openAllTasksAction', { defaultValue: 'Open all tasks' })}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ) : null
+          }
+          filesContent={attachmentsSlot}
+          sourcesContent={
+            sourceHistory || onRestoreSourceHistory ? (
+              <div className="rounded-lg border border-border bg-surface2 p-3" data-testid="notes-inspector-sources">
+                <KnowledgeNoteHistory note={sourceHistory} />
+                {onRestoreSourceHistory && (
+                  <Button
+                    size="small"
+                    className="mt-2"
+                    onClick={onRestoreSourceHistory}
+                    disabled={saving || editorDisabled}
+                  >
+                    {t('option:notesSearch.restoreSourceHistory', { defaultValue: 'Restore retained source history' })}
+                  </Button>
+                )}
+              </div>
+            ) : null
+          }
+        />
       </div>
+      <NotesConflictDiffModal
+        open={conflictDiffOpen}
+        noteId={selectedId}
+        localTitle={title}
+        localContent={content}
+        busy={Boolean(saveIssue?.busy)}
+        onClose={() => setConflictDiffOpen(false)}
+        onKeepMine={() => {
+          void keepMyVersion()
+        }}
+        onTakeTheirs={() => {
+          void takeTheirVersion()
+        }}
+      />
     </section>
   )
 }

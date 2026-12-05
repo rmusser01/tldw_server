@@ -133,6 +133,7 @@ type NotesListPanelProps = {
   onOpenSettings: () => void
   onOpenHealth: () => void
   onRestoreNote: (id: string | number, version?: number) => void
+  onPurgeNote?: (id: string | number, version?: number) => void
   /** A bulk action is running: row Restore waits for it (NL-05). */
   restoreDisabled?: boolean
   onExportAllMd: () => void
@@ -188,6 +189,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
   onOpenSettings,
   onOpenHealth,
   onRestoreNote,
+  onPurgeNote,
   restoreDisabled = false,
   onExportAllMd,
   onExportAllCsv,
@@ -654,7 +656,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                       isTrashView
                         ? isBulkSelected ? 'bg-surface2/70 px-4' : 'px-4'
                         : isSelectedNote
-                          ? 'bg-surface2 border-l-4 border-l-primary px-3'
+                          ? 'bg-primary/10 ring-1 ring-inset ring-primary/30 px-4'
                           : isBulkSelected
                             ? 'bg-surface2/70 px-4'
                             : 'px-4 hover:bg-surface2'
@@ -704,7 +706,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                       }}
                     >
                       <StarIcon
-                        className={`h-4 w-4 ${isPinned ? 'fill-current text-amber-500' : ''}`}
+                        className={`h-4 w-4 ${isPinned ? 'fill-current text-warn' : ''}`}
                         aria-hidden="true"
                       />
                     </button>
@@ -784,7 +786,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                                         defaultValue: 'Pinned note'
                                       })}
                                     >
-                                      <StarIcon className="h-3.5 w-3.5 fill-current text-amber-500" aria-hidden="true" />
+                                      <StarIcon className="h-3.5 w-3.5 fill-current text-warn" aria-hidden="true" />
                                     </Tooltip>
                                   )}
                                   {hasKeywords && (
@@ -933,17 +935,32 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                           ? renderRowDate(item.updated_at, rowDate, rowDateTestId)
                           : null}
                       </div>
-                      <Button
-                        size="small"
-                        type="primary"
-                        disabled={restoreDisabled}
-                        onClick={() => onRestoreNote(item.id, item.version)}
-                        data-testid={`notes-restore-${String(item.id)}`}
-                      >
-                        {t('option:notesSearch.restoreAction', {
-                          defaultValue: 'Restore'
-                        })}
-                      </Button>
+                      <div className="flex items-center gap-1.5">
+                        {onPurgeNote && (
+                          <Button
+                            size="small"
+                            danger
+                            disabled={restoreDisabled}
+                            onClick={() => onPurgeNote(item.id, item.version)}
+                            data-testid={`notes-trash-purge-${String(item.id)}`}
+                          >
+                            {t('option:notesSearch.deletePermanentlyAction', {
+                              defaultValue: 'Delete permanently'
+                            })}
+                          </Button>
+                        )}
+                        <Button
+                          size="small"
+                          type="primary"
+                          disabled={restoreDisabled}
+                          onClick={() => onRestoreNote(item.id, item.version)}
+                          data-testid={`notes-restore-${String(item.id)}`}
+                        >
+                          {t('option:notesSearch.restoreAction', {
+                            defaultValue: 'Restore'
+                          })}
+                        </Button>
+                      </div>
                     </div>
                   </div>
                   </div>

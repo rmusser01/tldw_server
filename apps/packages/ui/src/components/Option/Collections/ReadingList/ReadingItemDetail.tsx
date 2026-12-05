@@ -29,6 +29,7 @@ import {
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useCollectionsStore } from "@/store/collections"
+import { bgRequest } from "@/services/background-proxy"
 import { safeExternalUrl } from "@/utils/safe-external-url"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
 import type { Highlight, HighlightColor, ReadingNoteLink, ReadingStatus } from "@/types/collections"
@@ -63,6 +64,47 @@ function ReadingItemVisit({
 
   const setCurrentItem = useCollectionsStore((s) => s.setCurrentItem)
   const setCurrentItemLoading = useCollectionsStore((s) => s.setCurrentItemLoading)
+  const [noteLinkOptions, setNoteLinkOptions] = useState<Array<{ value: string; label: string }>>([])
+  const [noteLinkSearching, setNoteLinkSearching] = useState(false)
+
+  const searchNotesForLink = useCallback(async (searchText: string) => {
+    const trimmed = searchText.trim()
+    setNoteLinkSearching(true)
+    try {
+      const path = trimmed
+        ? `/api/v1/notes/search/?query=${encodeURIComponent(trimmed)}&title_only=true&limit=20`
+        : `/api/v1/notes/?limit=20`
+      const response = await bgRequest<
+        Array<{ id?: string | number; title?: string }> |
+        { items?: Array<{ id?: string | number; title?: string }>; notes?: Array<{ id?: string | number; title?: string }>; results?: Array<{ id?: string | number; title?: string }> }
+      >({ path: path as any, method: "GET" })
+      const rows = Array.isArray(response)
+        ? response
+        : Array.isArray(response?.items)
+          ? response.items
+          : Array.isArray(response?.notes)
+            ? response.notes
+            : Array.isArray(response?.results)
+              ? response.results
+              : []
+      const mapped = rows
+        .filter((row) => row?.id != null)
+        .map((row) => ({
+          value: String(row.id),
+          label: String(row.title || "").trim() || `Note ${row.id}`
+        }))
+      if (trimmed && !mapped.some((opt) => opt.value === trimmed)) {
+        mapped.unshift({ value: trimmed, label: `Note ID: ${trimmed}` })
+      }
+      setNoteLinkOptions(mapped)
+    } catch {
+      if (trimmed) {
+        setNoteLinkOptions([{ value: trimmed, label: `Note ID: ${trimmed}` }])
+      }
+    } finally {
+      setNoteLinkSearching(false)
+    }
+  }, [])
   const setReadingNoteLinksEnabled = useCollectionsStore((s) => s.setReadingNoteLinksEnabled)
   const closeItemDetail = useCollectionsStore((s) => s.closeItemDetail)
   const updateItemInList = useCollectionsStore((s) => s.updateItemInList)
@@ -988,14 +1030,27 @@ function ReadingItemVisit({
                 {t("collections:reading.linkedNotes.title", "Linked Notes")}
               </h4>
               <div className="mb-3 flex items-center gap-2">
-                <Input
-                  value={linkNoteId}
-                  onChange={(e) => setLinkNoteId(e.target.value)}
+                <Select
+                  showSearch
+                  allowClear
+                  className="flex-1"
+                  filterOption={false}
+                  loading={noteLinkSearching}
+                  value={linkNoteId || undefined}
+                  onFocus={() => {
+                    if (noteLinkOptions.length === 0) void searchNotesForLink("")
+                  }}
+                  onSearch={(val) => {
+                    setLinkNoteId(val)
+                    void searchNotesForLink(val)
+                  }}
+                  onChange={(val) => setLinkNoteId(String(val || ""))}
+                  options={noteLinkOptions}
                   placeholder={t(
                     "collections:reading.linkedNotes.placeholder",
-                    "Enter note ID to link"
+                    "Search notes by title or enter note ID"
                   )}
-                  onPressEnter={() => void handleLinkNote()}
+                  data-testid="reading-link-note-select"
                 />
                 <Button
                   type="primary"
@@ -1021,7 +1076,16 @@ function ReadingItemVisit({
                       key={link.note_id}
                       className="flex items-center justify-between gap-2 rounded border border-border px-3 py-2"
                     >
-                      <span className="text-sm text-text">{link.note_id}</span>
+                      <a
+                        href={`/notes?note=${encodeURIComponent(String(link.note_id))}`}
+                        className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
+                        data-testid={`reading-linked-note-${link.note_id}`}
+                      >
+                        <span>
+                          {(link as ReadingNoteLink & { title?: string }).title || link.note_id}
+                        </span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
                       <Button
                         size="small"
                         onClick={() => void handleUnlinkNote(link.note_id)}

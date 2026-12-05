@@ -8,6 +8,7 @@ import type { NotesBulkSelectionControls } from './hooks/useNotesMatchingSelecti
 export type NotesBulkRunControls = {
   progress: NotesBulkProgress | null
   failures: NotesBulkFailures | null
+  onCancel?: () => void
   onRetryFailures: () => void
   onDismissFailures: () => void
 }
@@ -171,13 +172,26 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
       {hasSelection && renderMatchingSelection()}
       {progress && progress.total > 0 && (
         <div
-          className="mt-1 flex items-center gap-2 text-xs text-text-muted"
+          className="mt-1 flex items-center justify-between gap-2 text-xs text-text-muted"
           role="status"
           aria-live="polite"
           data-testid="notes-bulk-progress"
         >
-          <Spin size="small" />
-          <span>{progressText(progress)}</span>
+          <span className="inline-flex items-center gap-2">
+            <Spin size="small" />
+            <span>{progressText(progress)}</span>
+          </span>
+          {run?.onCancel ? (
+            <Button
+              size="small"
+              type="link"
+              className="!px-0 text-xs"
+              onClick={run.onCancel}
+              data-testid="notes-bulk-cancel"
+            >
+              {t('common:cancel', { defaultValue: 'Cancel' })}
+            </Button>
+          ) : null}
         </div>
       )}
       {hasSelection && listMode === 'trash' && (
@@ -195,10 +209,10 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
         </div>
       )}
       {hasSelection && listMode === 'active' && (
-        <div className="mt-2 grid grid-cols-3 gap-2">
+        <div className="mt-2 flex flex-wrap gap-2">
           <Button
             size="small"
-            className={buttonClass}
+            className={`flex-1 ${buttonClass}`}
             disabled={actionsLocked}
             onClick={onExport}
             data-testid="notes-bulk-export"
@@ -207,7 +221,7 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
           </Button>
           <Button
             size="small"
-            className={buttonClass}
+            className={`flex-1 ${buttonClass}`}
             disabled={actionsLocked}
             onClick={onAddTags}
             data-testid="notes-bulk-assign-keywords"
@@ -216,7 +230,7 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
           </Button>
           <Button
             size="small"
-            className={buttonClass}
+            className={`w-full ${buttonClass}`}
             danger
             disabled={actionsLocked}
             onClick={onDelete}

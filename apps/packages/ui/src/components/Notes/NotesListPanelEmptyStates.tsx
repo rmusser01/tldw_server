@@ -210,6 +210,45 @@ const NotesListPanelEmptyStates: React.FC<NotesListPanelEmptyStatesProps> = ({
   }
 
   if (variant === 'no-results') {
+    if (isTrashView) {
+      return (
+        <div data-testid="notes-list-no-results-state">
+          <FeatureEmptyState
+            title={
+              <span className="inline-flex items-center gap-2">
+                <span className="rounded-full bg-surface2 px-2 py-0.5 text-[11px] font-medium text-text">
+                  No results
+                </span>
+                <span>
+                  {t('option:notesSearch.noTrashResultsTitle', {
+                    defaultValue: 'No matching notes in Trash'
+                  })}
+                </span>
+              </span>
+            }
+            description={
+              normalizedSearchQuery
+                ? t('option:notesSearch.noResultsDescriptionWithQuery', {
+                    defaultValue: 'No notes match "{{query}}".'
+                  }).replace('{{query}}', normalizedSearchQuery)
+                : t('option:notesSearch.noTrashResultsDescription', {
+                    defaultValue: 'No deleted notes match the current Trash search.'
+                  })
+            }
+            examples={[
+              t('option:notesSearch.noTrashResultsExample', {
+                defaultValue: 'Clear the Trash search to view all deleted notes.'
+              })
+            ]}
+            primaryActionLabel={t('option:notesSearch.clearTrashSearch', {
+              defaultValue: 'Clear search'
+            })}
+            onPrimaryAction={onClearFilters}
+            icon={SearchXIcon}
+          />
+        </div>
+      )
+    }
     return (
       <div data-testid="notes-list-no-results-state">
         <FeatureEmptyState

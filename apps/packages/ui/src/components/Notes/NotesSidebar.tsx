@@ -1,6 +1,6 @@
 import React from 'react'
 import type { InputRef } from 'antd'
-import { Input, Typography, Select, Button, Tooltip, Popover, Spin } from 'antd'
+import { Input, Pagination, Typography, Select, Button, Tooltip, Popover, Spin } from 'antd'
 import {
   Network as NetworkIcon,
   Plus as PlusIcon,
@@ -167,10 +167,16 @@ export interface NotesSidebarProps {
   openKeywordPicker: () => void
   createNotebookFromCurrentKeywords: () => void
   removeSelectedNotebook: () => Promise<void>
+  migrateSelectedNotebookToMoodboard?: () => Promise<void>
   createMoodboard: () => Promise<void>
   renameMoodboard: () => Promise<void>
   deleteMoodboard: () => Promise<void>
   addNoteToMoodboard: (noteId: string | number) => Promise<void>
+  removeNoteFromMoodboard?: (noteId: string | number) => Promise<void>
+  updateMoodboardRules?: (updates: {
+    description?: string | null
+    smartRule?: Record<string, unknown> | null
+  }) => Promise<void>
   clearBulkSelection: () => void
   exportSelectedBulk: () => void
   addTagsToSelectedBulk: () => Promise<void>
@@ -190,6 +196,8 @@ export interface NotesSidebarProps {
   bulkSelection?: NotesBulkSelectionControls
   toggleNotePinned: (id: string | number) => Promise<void>
   restoreNote: (id: string | number, version?: number) => Promise<void>
+  purgeNote?: (id: string | number, version?: number) => Promise<void>
+  emptyTrash?: () => Promise<void>
   exportAll: () => Promise<void>
   exportAllCSV: () => Promise<void>
   exportAllJSON: () => Promise<void>
@@ -339,10 +347,13 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   openKeywordPicker,
   createNotebookFromCurrentKeywords,
   removeSelectedNotebook,
+  migrateSelectedNotebookToMoodboard,
   createMoodboard,
   renameMoodboard,
   deleteMoodboard,
   addNoteToMoodboard,
+  removeNoteFromMoodboard,
+  updateMoodboardRules,
   clearBulkSelection,
   exportSelectedBulk,
   addTagsToSelectedBulk,
@@ -355,6 +366,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   bulkSelection,
   toggleNotePinned,
   restoreNote,
+  purgeNote,
+  emptyTrash,
   exportAll,
   exportAllCSV,
   exportAllJSON,
@@ -397,6 +410,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   // With no rows yet, "0 total" would be wrong while the first page loads (NL-16).
   // A refetch of a loaded empty list keeps its count.
   const isLoadingFirstRows = isFetching && filteredCount === 0 && (isPlaceholderData || !listLoaded)
+  const rangeStart = filteredCount > 0 ? (page - 1) * pageSize + 1 : 0
+  const rangeEnd = filteredCount > 0 ? Math.min(total, rangeStart + filteredCount - 1) : 0
   const headerCountLabel = hasListError
     ? t('option:notesSearch.headerRefreshFailed', {
         defaultValue: 'Refresh failed'
@@ -406,11 +421,18 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
           defaultValue: 'Loading…'
         })
     : hasActiveFilters
-      ? t('option:notesSearch.headerCount', {
-          defaultValue: '{{visible}} of {{total}}',
-          visible: filteredCount,
-          total
-        })
+      ? total > filteredCount && filteredCount > 0
+        ? t('option:notesSearch.headerCountRange', {
+            defaultValue: '{{start}}–{{end}} of {{total}}',
+            start: rangeStart,
+            end: rangeEnd,
+            total
+          })
+        : t('option:notesSearch.headerCount', {
+            defaultValue: '{{visible}} of {{total}}',
+            visible: filteredCount,
+            total
+          })
       : t('option:notesSearch.headerCountFallback', {
           defaultValue: '{{total}} total',
           total
@@ -423,13 +445,16 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
     (mode: NotesListViewMode) => {
       setListViewMode(mode)
       setPage(1)
+      if (isMobileViewport && (mode === 'graph' || mode === 'tasks')) {
+        setMobileSidebarOpen(false)
+      }
     },
-    [setListViewMode, setPage]
+    [isMobileViewport, setListViewMode, setMobileSidebarOpen, setPage]
   )
 
   const listErrorState = hasListError ? (
     <div
-      className="rounded-md border border-error/30 bg-error/5 px-3 py-4 text-sm text-text"
+      className="rounded-md border border-danger/30 bg-danger/5 px-3 py-4 text-sm text-text"
       data-testid="notes-list-error-state"
       role="alert"
     >
@@ -517,7 +542,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     type="text"
                     shape="circle"
                     onClick={() => void handleNewNote()}
-                    className="flex items-center justify-center"
+                    className={`flex items-center justify-center ${isMobileViewport ? 'min-h-[44px] min-w-[44px]' : ''}`}
                     icon={(<PlusIcon className="w-4 h-4" />)}
                     aria-label={t('option:notesSearch.new', {
                       defaultValue: 'New note'
@@ -529,8 +554,11 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   <Button
                     type="text"
                     shape="circle"
-                    onClick={() => setMobileSidebarOpen(false)}
-                    className="flex items-center justify-center"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setMobileSidebarOpen(false)
+                    }}
+                    className="flex min-h-[44px] min-w-[44px] items-center justify-center"
                     icon={(<CloseIcon className="w-4 h-4" aria-hidden="true" />)}
                     aria-label={t('option:notesSearch.closeMobileSidebar', {
                       defaultValue: 'Close notes list'
@@ -544,14 +572,14 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
             <div className="space-y-2">
               {/* ---- Search first: above Views, so it is the first control after the header (NL-04, NL-12) ---- */}
               {listMode === 'active' ? (
-                <div className="flex items-center gap-2">
-                  <div className="min-w-0 flex-1">
+                <div className="space-y-2">
+                  <div className="w-full min-w-0">
                     <Input
                       allowClear
                       placeholder={t('option:notesSearch.placeholder', {
                         defaultValue: 'Search notes... (use quotes for exact match)'
                       })}
-                      prefix={(<SearchIcon className="w-4 h-4 text-text-subtle" />)}
+                      prefix={(<SearchIcon className="w-4 h-4 text-text-subtle" aria-hidden="true" />)}
                       value={queryInput}
                       aria-label={t('option:notesSearch.searchInputAriaLabel', {
                         defaultValue: 'Search notes'
@@ -585,25 +613,49 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       {...{ [NOTES_SEARCH_INPUT_ATTR]: '' }}
                     />
                   </div>
-                  <Select
-                    value={sortOption}
-                    onChange={(value) => {
-                      setSortOption(value as NotesSortOption)
-                      setPage(1)
-                    }}
-                    className="w-[160px] flex-shrink-0"
-                    size="small"
-                    data-testid="notes-sort-select"
-                    aria-label={t('option:notesSearch.sortAriaLabel', {
-                      defaultValue: 'Sort notes'
-                    })}
-                    options={buildNotesSortOptions(t, {
-                      bestMatchAvailable: Boolean(sortBestMatchAvailable)
-                    })}
-                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-text-muted">
+                      {t('option:notesSearch.sortLabel', { defaultValue: 'Sort' })}
+                    </span>
+                    <Select
+                      value={sortOption}
+                      onChange={(value) => {
+                        setSortOption(value as NotesSortOption)
+                        setPage(1)
+                      }}
+                      className="min-w-0 flex-1"
+                      size="small"
+                      data-testid="notes-sort-select"
+                      aria-label={t('option:notesSearch.sortAriaLabel', {
+                        defaultValue: 'Sort notes'
+                      })}
+                      options={buildNotesSortOptions(t, {
+                        bestMatchAvailable: Boolean(sortBestMatchAvailable)
+                      })}
+                    />
+                  </div>
                 </div>
               ) : setTrashQuery ? (
-                <NotesTrashSearch value={trashQuery} onSearch={setTrashQuery} />
+                <div className="space-y-2">
+                  <NotesTrashSearch value={trashQuery} onSearch={setTrashQuery} />
+                  {emptyTrash && total > 0 && (
+                    <div className="flex justify-end">
+                      <Button
+                        size="small"
+                        danger
+                        disabled={!isOnline || bulkRun?.progress != null}
+                        onClick={() => {
+                          void emptyTrash()
+                        }}
+                        data-testid="notes-trash-empty-button"
+                      >
+                        {t('option:notesSearch.emptyTrashAction', {
+                          defaultValue: 'Empty Trash'
+                        })}
+                      </Button>
+                    </div>
+                  )}
+                </div>
               ) : null}
               {/* ---- Collapsible: Views (always visible) ---- */}
               <CollapsibleSection
@@ -718,11 +770,22 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     onClick={() => switchViewMode('graph')}
                     disabled={listMode !== 'active'}
                     icon={<NetworkIcon size={14} aria-hidden="true" />}
-                    className="col-span-2"
                     data-testid="notes-view-mode-graph"
                   >
                     {t('option:notesSearch.viewModeGraph', {
                       defaultValue: 'Graph'
+                    })}
+                  </Button>
+                  <Button
+                    size="small"
+                    type={listViewMode === 'tasks' ? 'primary' : 'default'}
+                    aria-pressed={listViewMode === 'tasks'}
+                    onClick={() => switchViewMode('tasks')}
+                    disabled={listMode !== 'active'}
+                    data-testid="notes-view-mode-tasks"
+                  >
+                    {t('option:notesSearch.viewModeTasks', {
+                      defaultValue: 'Tasks'
                     })}
                   </Button>
                 </div>
@@ -814,6 +877,21 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         })}
                       </Button>
                     </div>
+                    {selectedNotebook && migrateSelectedNotebookToMoodboard ? (
+                      <Button
+                        size="small"
+                        type="link"
+                        className="!h-auto !px-0 text-xs"
+                        onClick={() => {
+                          void migrateSelectedNotebookToMoodboard()
+                        }}
+                        data-testid="notes-notebook-migrate-collection"
+                      >
+                        {t('option:notesSearch.notebookMigrateToCollection', {
+                          defaultValue: 'Convert to Smart Collection'
+                        })}
+                      </Button>
+                    ) : null}
                     <Typography.Text
                       type="secondary"
                       className="block text-[11px] text-text-muted"
@@ -1020,7 +1098,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                           <button
                             key={recent.id}
                             type="button"
-                            className="block w-full truncate rounded px-2 py-1 text-left text-xs text-text hover:bg-surface3"
+                            className="block w-full truncate rounded px-2 py-1 text-left text-xs text-text hover:bg-elevated"
                             onClick={() => {
                               void handleSelectNote(recent.id)
                             }}
@@ -1153,6 +1231,18 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     ))}
                   </div>
                 ) : null}
+                {total > pageSize && (
+                  <div className="mt-3 flex items-center justify-center border-t border-border pt-2" data-testid="notes-timeline-pagination">
+                    <Pagination
+                      size="small"
+                      current={page}
+                      pageSize={pageSize}
+                      total={total}
+                      showSizeChanger={false}
+                      onChange={(nextPage) => setPage(nextPage)}
+                    />
+                  </div>
+                )}
               </div>
             ) : listMode === 'active' && listViewMode === 'moodboard' ? (
               <div className="h-full overflow-y-auto px-3 py-3" data-testid="notes-moodboard-view">
@@ -1166,12 +1256,15 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     selectedId != null &&
                     visibleNotes.some((note) => String(note.id) === String(selectedId))
                   }
+                  availableKeywords={availableKeywords}
                   setSelectedMoodboardId={setSelectedMoodboardId}
                   setPage={setPage}
                   createMoodboard={createMoodboard}
                   renameMoodboard={renameMoodboard}
                   deleteMoodboard={deleteMoodboard}
                   addNoteToMoodboard={addNoteToMoodboard}
+                  removeNoteFromMoodboard={removeNoteFromMoodboard}
+                  updateMoodboardRules={updateMoodboardRules}
                 />
                 {listErrorState ? (
                   listErrorState
@@ -1236,7 +1329,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   </div>
                 ) : (
                   <>
-                    <div className="columns-1 gap-3 sm:columns-2 xl:columns-3">
+                    <div className="space-y-3">
                       {visibleNotes.map((note) => {
                         const noteId = String(note.id)
                         const isSelected = selectedId != null && String(selectedId) === noteId
@@ -1244,10 +1337,10 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         const membership = String(note.membership_source || 'manual')
                         const membershipLabel =
                           membership === 'both'
-                            ? t('option:notesSearch.moodboardMembershipBoth', { defaultValue: 'Pinned + Rule-matched' })
+                            ? t('option:notesSearch.moodboardMembershipBoth', { defaultValue: 'Added + Auto-matched' })
                             : membership === 'smart'
-                              ? t('option:notesSearch.moodboardMembershipSmart', { defaultValue: 'Rule-matched' })
-                              : t('option:notesSearch.moodboardMembershipManual', { defaultValue: 'Pinned' })
+                              ? t('option:notesSearch.moodboardMembershipSmart', { defaultValue: 'Auto-matched' })
+                              : t('option:notesSearch.moodboardMembershipManual', { defaultValue: 'Added' })
                         return (
                           <button
                             key={noteId}
@@ -1269,7 +1362,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                                 className="h-32 w-full object-cover"
                               />
                             ) : (
-                              <div className="flex h-24 w-full items-center justify-center bg-surface3 text-xl font-semibold text-text-muted">
+                              <div className="flex h-20 w-full items-center justify-center bg-elevated text-xl font-semibold text-text-muted">
                                 {String(note.title || '').trim().slice(0, 1).toUpperCase() || '#'}
                               </div>
                             )}
@@ -1280,18 +1373,45 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               {preview ? (
                                 <div className="line-clamp-4 text-xs text-text-muted">{preview}</div>
                               ) : null}
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="rounded-full bg-surface3 px-2 py-0.5 text-[10px] uppercase tracking-[0.08em] text-text-muted">
-                                  {membershipLabel}
-                                </span>
-                                {(note.keywords || []).slice(0, 2).map((keyword) => (
-                                  <span
-                                    key={`${noteId}-${keyword}`}
-                                    className="rounded-full border border-border px-2 py-0.5 text-[10px] text-text-muted"
-                                  >
-                                    {keyword}
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="rounded-full bg-elevated px-2 py-0.5 text-[10px] uppercase tracking-[0.04em] text-text-muted">
+                                    {membershipLabel}
                                   </span>
-                                ))}
+                                  {(note.keywords || []).slice(0, 2).map((keyword) => (
+                                    <span
+                                      key={`${noteId}-${keyword}`}
+                                      className="rounded-full border border-border px-2 py-0.5 text-[10px] text-text-muted"
+                                    >
+                                      {keyword}
+                                    </span>
+                                  ))}
+                                </div>
+                                {removeNoteFromMoodboard && membership !== 'smart' ? (
+                                  <span
+                                    role="button"
+                                    tabIndex={0}
+                                    className="rounded px-1.5 py-0.5 text-[11px] text-danger hover:bg-danger/10"
+                                    data-testid={`notes-moodboard-remove-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
+                                    aria-label={t('option:notesSearch.moodboardRemoveNoteAria', {
+                                      defaultValue: 'Remove {{title}} from collection',
+                                      title: String(note.title || `Note ${noteId}`)
+                                    })}
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      void removeNoteFromMoodboard(note.id)
+                                    }}
+                                    onKeyDown={(event) => {
+                                      if (event.key === 'Enter' || event.key === ' ') {
+                                        event.preventDefault()
+                                        event.stopPropagation()
+                                        void removeNoteFromMoodboard(note.id)
+                                      }
+                                    }}
+                                  >
+                                    {t('option:notesSearch.moodboardRemoveAction', { defaultValue: 'Remove' })}
+                                  </span>
+                                ) : null}
                               </div>
                             </div>
                           </button>
@@ -1430,6 +1550,9 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 onRestoreNote={(id, version) => {
                   void restoreNote(id, version)
                 }}
+                onPurgeNote={purgeNote ? (id, version) => {
+                  void purgeNote(id, version)
+                } : undefined}
                 onExportAllMd={() => {
                   void exportAll()
                 }}

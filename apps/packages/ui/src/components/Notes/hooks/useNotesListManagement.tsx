@@ -184,7 +184,8 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   React.useEffect(() => {
     if (!bestMatchAvailable) setSearchSortOption('relevance')
   }, [bestMatchAvailable])
-  const listQueryViewMode = listViewMode === 'graph' ? 'list' : listViewMode
+  const listQueryViewMode =
+    listViewMode === 'graph' || listViewMode === 'tasks' ? 'list' : listViewMode
   // Render-state transitions stay local to React until this tree commits.
   const [storedAuthorityOwner, setStoredAuthorityOwner] =
     React.useState<NotesAuthorityOwner>(() => ({
@@ -913,6 +914,123 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     }
   }, [authorityOwner, isCurrentAuthority, message, refetch, selectedMoodboard, t])
 
+  /** Removes a manually pinned note from the selected collection (ADR-040 / ADR-142). */
+  const removeNoteFromMoodboard = React.useCallback(async (noteId: string | number) => {
+    const requestOwner = authorityOwner
+    if (!isCurrentAuthority(requestOwner)) return
+    if (!selectedMoodboard) {
+      message.warning("Select a collection first")
+      return
+    }
+    try {
+      await bgRequest({
+        path: `/api/v1/notes/moodboards/${selectedMoodboard.id}/notes/${encodeURIComponent(String(noteId))}` as any,
+        method: "DELETE" as any
+      })
+      if (!isCurrentAuthority(requestOwner)) return
+      await refetch()
+      if (!isCurrentAuthority(requestOwner)) return
+      message.success(
+        t('option:notesSearch.moodboardRemoveNoteSuccess', {
+          defaultValue: 'Removed from "{{name}}"',
+          name: selectedMoodboard.name
+        })
+      )
+    } catch {
+      if (isCurrentAuthority(requestOwner)) {
+        message.error(
+          t('option:notesSearch.moodboardRemoveNoteError', {
+            defaultValue: 'Could not remove the note from this collection'
+          })
+        )
+      }
+    }
+  }, [authorityOwner, isCurrentAuthority, message, refetch, selectedMoodboard, t])
+
+  /** Updates a collection's description and/or smart rule (ADR-040 / ADR-142). */
+  const updateMoodboardRules = React.useCallback(
+    async (updates: { description?: string | null; smartRule?: Record<string, unknown> | null }) => {
+      const requestOwner = authorityOwner
+      if (!isCurrentAuthority(requestOwner) || !selectedMoodboard) return
+      const expectedVersion = selectedMoodboard.version ?? 1
+      try {
+        await bgRequest({
+          path: `/api/v1/notes/moodboards/${selectedMoodboard.id}` as any,
+          method: "PATCH" as any,
+          headers: { "expected-version": String(expectedVersion) } as any,
+          body: {
+            ...(updates.description !== undefined ? { description: updates.description } : {}),
+            ...(updates.smartRule !== undefined ? { smart_rule: updates.smartRule } : {})
+          }
+        })
+        if (!isCurrentAuthority(requestOwner)) return
+        await refetchMoodboards()
+        if (!isCurrentAuthority(requestOwner)) return
+        await refetch()
+        message.success(
+          t('option:notesSearch.moodboardRulesUpdated', {
+            defaultValue: 'Updated collection rules'
+          })
+        )
+      } catch {
+        if (isCurrentAuthority(requestOwner)) {
+          message.error(
+            t('option:notesSearch.moodboardRulesUpdateError', {
+              defaultValue: 'Could not update collection rules'
+            })
+          )
+        }
+      }
+    },
+    [authorityOwner, isCurrentAuthority, message, refetch, refetchMoodboards, selectedMoodboard, t]
+  )
+
+  /** Migrates the selected Saved Filter into a Smart Collection (ADR-142 Decision #1). */
+  const migrateSelectedNotebookToMoodboard = React.useCallback(async () => {
+    const requestOwner = authorityOwner
+    if (!isCurrentAuthority(requestOwner)) return
+    const notebook = notebookOptions.find((item) => item.id === selectedNotebookId) || null
+    if (!notebook) return
+    try {
+      const created = await bgRequest<any>({
+        path: "/api/v1/notes/moodboards" as any,
+        method: "POST" as any,
+        body: {
+          name: notebook.name,
+          description: notebook.keywords.length > 0
+            ? `Migrated from saved filter (${notebook.keywords.join(', ')})`
+            : null,
+          smart_rule: notebook.keywords.length > 0
+            ? { keyword_tokens: notebook.keywords }
+            : null
+        }
+      })
+      if (!isCurrentAuthority(requestOwner)) return
+      const createdId = Number(created?.id)
+      await refetchMoodboards()
+      if (!isCurrentAuthority(requestOwner)) return
+      if (Number.isFinite(createdId)) {
+        setSelectedMoodboardId(Math.floor(createdId))
+      }
+      setListViewMode("moodboard")
+      setPage(1)
+      message.success(
+        t('option:notesSearch.notebookMigratedToCollection', {
+          defaultValue: 'Created Smart Collection "{{name}}"',
+          name: notebook.name
+        })
+      )
+    } catch {
+      if (isCurrentAuthority(requestOwner)) {
+        message.error(
+          t('option:notesSearch.notebookMigrateError', {
+            defaultValue: 'Could not migrate saved filter to a collection'
+          })
+        )
+      }
+    }
+  }, [authorityOwner, isCurrentAuthority, message, notebookOptions, refetchMoodboards, selectedNotebookId, setSelectedMoodboardId, t])
+
   // ---- notebook server operations ----
   const fetchServerNotebooks = React.useCallback(async (): Promise<NotebookFilterOption[]> => {
     const requestOwner = authorityOwner
@@ -1199,26 +1317,30 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
 
   // Notes and Trash both select rows (NL-05): Trash restores the selection.
   const handleToggleBulkSelection = React.useCallback(
-    (id: string | number, checked: boolean, shiftKey: boolean) => {
+    (id: string | number, checked: boolean, shiftKey: boolean, visualOrderedIds?: readonly string[]) => {
       const targetId = String(id)
+      const activeOrder =
+        visualOrderedIds && visualOrderedIds.length > 0
+          ? visualOrderedIds
+          : orderedVisibleNoteIds
       // Every visible row is selected while all matching notes are. Any toggle
       // also abandons a "Select all matching" still gathering.
       const fromMatching = matching != null
       clearMatchingSelection()
       setBulkSelectedIds((current) => {
-        const next = new Set(fromMatching ? orderedVisibleNoteIds : current)
+        const next = new Set(fromMatching ? activeOrder : current)
         const anchorId = bulkSelectionAnchorRef.current.value
         const canApplyRange =
           shiftKey &&
           !!anchorId &&
-          orderedVisibleNoteIds.includes(anchorId) &&
-          orderedVisibleNoteIds.includes(targetId)
+          activeOrder.includes(anchorId) &&
+          activeOrder.includes(targetId)
 
         if (canApplyRange && anchorId) {
-          const start = orderedVisibleNoteIds.indexOf(anchorId)
-          const end = orderedVisibleNoteIds.indexOf(targetId)
+          const start = activeOrder.indexOf(anchorId)
+          const end = activeOrder.indexOf(targetId)
           const [minIndex, maxIndex] = start <= end ? [start, end] : [end, start]
-          const rangeIds = orderedVisibleNoteIds.slice(minIndex, maxIndex + 1)
+          const rangeIds = activeOrder.slice(minIndex, maxIndex + 1)
           for (const rangeId of rangeIds) {
             if (checked) next.add(rangeId)
             else next.delete(rangeId)
@@ -1229,7 +1351,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
         }
 
         bulkSelectionAnchorRef.current.value = targetId
-        return orderedVisibleNoteIds.filter((visibleId) => next.has(visibleId))
+        return activeOrder.filter((visibleId) => next.has(visibleId))
       })
     },
     [clearMatchingSelection, matching, orderedVisibleNoteIds, setBulkSelectedIds]
@@ -1457,6 +1579,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     searchQueryTimeoutRef,
     // callbacks
     createMoodboard, renameMoodboard, deleteMoodboard, addNoteToMoodboard,
+    removeNoteFromMoodboard, updateMoodboardRules, migrateSelectedNotebookToMoodboard,
     createNotebookFromCurrentKeywords, removeSelectedNotebook,
     handleClearFilters,
     clearBulkSelection, handleToggleBulkSelection,

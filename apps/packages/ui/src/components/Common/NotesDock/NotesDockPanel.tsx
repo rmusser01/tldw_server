@@ -4,6 +4,7 @@ import { Button, Empty, Input, Modal, Spin, Tag, Tooltip } from "antd"
 import {
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   FolderOpen,
   Plus,
   RefreshCcw,
@@ -24,7 +25,11 @@ import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { classNames } from "@/libs/class-name"
 import { useNavigate } from "react-router-dom"
 import { buildNotePath } from "@/routes/hooks/useNotesRouteAddress"
-import { stripKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance"
+import {
+  knowledgeNoteWriteFields,
+  retainKnowledgeNoteProvenance,
+  stripKnowledgeNoteProvenance
+} from "@/utils/knowledge-note-provenance"
 import { toPlainPreview } from "@/utils/plain-text-preview"
 import { getQueryClient } from "@/services/query-client"
 import TaskChecklistPreview, {
@@ -531,7 +536,8 @@ export const NotesDockPanel: React.FC = () => {
         content: detail.content || "",
         keywords,
         version: detail.version ?? null,
-        requestScope: snapshot.requestScope
+        requestScope: snapshot.requestScope,
+        originalNote: detail
       }))
     } catch (error) {
       if (operation.isCurrent()) message.error(t("option:notesDock.loadDetailError", "Failed to open note"))
@@ -640,8 +646,11 @@ export const NotesDockPanel: React.FC = () => {
       const ownedRequest = dockRequestOptions(snapshot)
       const payload: Record<string, unknown> = {
         title: note.title.trim() || "Untitled Note",
-        content: note.content,
-        keywords: note.keywords ?? []
+        content: note.originalNote
+          ? retainKnowledgeNoteProvenance(note.content, note.originalNote)
+          : note.content,
+        keywords: note.keywords ?? [],
+        ...(note.originalNote ? knowledgeNoteWriteFields(note.content, note.originalNote) : {})
       }
 
       let saved: NoteListItem
@@ -988,6 +997,12 @@ export const NotesDockPanel: React.FC = () => {
       ref={dockRef}
       role="dialog"
       aria-label={t("option:notesDock.title", "Notes Dock")}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !unsavedModalOpen) {
+          event.stopPropagation()
+          handleRequestClose()
+        }
+      }}
       className={classNames(
         "fixed z-[70] flex flex-col rounded-xl border border-border bg-surface shadow-xl",
         "overflow-hidden"
@@ -1014,6 +1029,19 @@ export const NotesDockPanel: React.FC = () => {
           {t("option:notesDock.title", "Notes Dock")}
         </div>
         <div className="flex items-center gap-1" data-no-drag>
+          <Tooltip title={t("option:notesDock.openNotes", "Open in Notes")}>
+            <Button
+              type="text"
+              size="small"
+              icon={<ExternalLink className="h-3.5 w-3.5" />}
+              onClick={() => {
+                setOpen(false)
+                navigate(activeNotePagePath)
+              }}
+              aria-label={t("option:notesDock.openNotes", "Open in Notes")}
+              data-testid="notes-dock-open-notes-button"
+            />
+          </Tooltip>
           <Tooltip title={t("option:notesDock.new", "New note")}>
             <Button
               type="text"
@@ -1059,6 +1087,7 @@ export const NotesDockPanel: React.FC = () => {
                   icon={<RefreshCcw className="h-3.5 w-3.5" />}
                   onClick={() => fetchNotesList(searchQuery)}
                   disabled={editorDisabled || loadingList}
+                  aria-label={t("option:notesDock.refreshArchive", "Refresh notes archive")}
                 />
               </Tooltip>
             )}
@@ -1080,6 +1109,11 @@ export const NotesDockPanel: React.FC = () => {
                   )
                 }
                 onClick={() => setArchiveCollapsed((prev) => !prev)}
+                aria-label={
+                  archiveCollapsed
+                    ? t("option:notesDock.expandArchive", "Expand archive")
+                    : t("option:notesDock.collapseArchive", "Collapse archive")
+                }
               />
             </Tooltip>
           </div>
@@ -1165,7 +1199,10 @@ export const NotesDockPanel: React.FC = () => {
               <div className="border-t border-border px-3 py-2">
                 <button
                   type="button"
-                  onClick={() => navigate(activeNotePagePath)}
+                  onClick={() => {
+                    setOpen(false)
+                    navigate(activeNotePagePath)
+                  }}
                   className="text-xs text-primary hover:text-primaryStrong"
                 >
                   {t("option:notesDock.openNotes", "Open Notes page")}

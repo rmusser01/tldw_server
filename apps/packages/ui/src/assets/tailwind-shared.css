@@ -527,9 +527,23 @@ body {
   color: rgb(var(--color-text)) !important;
 }
 
+.ant-dropdown-menu-item-group-title {
+  color: rgb(var(--color-text-muted)) !important;
+  background-color: transparent !important;
+}
+
 .ant-dropdown-menu-item-disabled,
+.ant-dropdown-menu-submenu-disabled,
+.ant-dropdown-menu-submenu-disabled > .ant-dropdown-menu-submenu-title,
+.ant-dropdown-menu-submenu-title-disabled {
+  background-color: transparent !important;
+}
+
+.ant-dropdown-menu-item-disabled,
+.ant-dropdown-menu-submenu-disabled > .ant-dropdown-menu-submenu-title,
 .ant-dropdown-menu-submenu-title-disabled,
 .ant-dropdown-menu-item-disabled .ant-dropdown-menu-title-content,
+.ant-dropdown-menu-submenu-disabled .ant-dropdown-menu-title-content,
 .ant-dropdown-menu-submenu-title-disabled .ant-dropdown-menu-title-content,
 .ant-form-item-extra,
 .ant-form-item-explain,

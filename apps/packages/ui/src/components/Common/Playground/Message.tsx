@@ -1453,7 +1453,7 @@ const PlaygroundMessageImpl = (props: Props) => {
     setSavingKnowledge(makeFlashcard ? "flashcard" : "note")
     try {
       await tldwClient.initialize().catch(() => null)
-      await tldwClient.saveChatKnowledge(
+      const savedKnowledge = await tldwClient.saveChatKnowledge(
         {
           conversation_id: props.serverChatId,
           message_id: props.serverMessageId,
@@ -1466,11 +1466,22 @@ const PlaygroundMessageImpl = (props: Props) => {
         },
         props.scope ? { scope: props.scope } : undefined
       )
-      messageApi.success(
-        makeFlashcard
-          ? t("savedToFlashcards", "Saved to Flashcards")
-          : t("savedToNotes", "Saved to Notes")
-      )
+      if (!makeFlashcard) {
+        const savedNoteId =
+          savedKnowledge && typeof savedKnowledge === "object"
+            ? (savedKnowledge as { note_id?: string | number; id?: string | number }).note_id ??
+              (savedKnowledge as { note_id?: string | number; id?: string | number }).id
+            : undefined
+        if (savedNoteId != null && String(savedNoteId).trim().length > 0) {
+          messageApi.success(
+            savedAnswerNoteToast(t, { id: String(savedNoteId) })
+          )
+        } else {
+          messageApi.success(t("savedToNotes", "Saved to Notes"))
+        }
+      } else {
+        messageApi.success(t("savedToFlashcards", "Saved to Flashcards"))
+      }
       setFlashcardDraft((draft) => draft === reviewedCard ? null : draft)
     } catch (err: unknown) {
       const errorMessage =
