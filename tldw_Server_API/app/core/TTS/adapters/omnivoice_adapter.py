@@ -181,6 +181,12 @@ class OmniVoiceAdapter(TTSAdapter):
                 provider=self.PROVIDER_KEY,
             ) from exc
 
+        # External supervisors may manage their own lifetime.
+        active_synthesis = getattr(self._supervisor, "active_synthesis", contextlib.nullcontext)
+        with active_synthesis():
+            return await self._generate_audio(request)
+
+    async def _generate_audio(self, request: TTSRequest) -> TTSResponse:
         supervisor = self._supervisor
         if supervisor is None:
             raise TTSProviderNotConfiguredError(
