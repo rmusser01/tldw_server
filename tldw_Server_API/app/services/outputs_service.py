@@ -582,29 +582,15 @@ def find_outputs_to_purge(
     Combines retention-based and aged soft-deleted selections.
     """
     paths: dict[int, str] = {}
-    # Retention-based candidates
     if include_retention:
         try:
-            cur = cdb.backend.execute(
-                "SELECT id, storage_path FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?",
-                (cdb.user_id, now_iso),
-            )
-            for row in cur.rows:
-                rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-                paths[rid] = row["storage_path"] if isinstance(row, dict) else row[1]
-        except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as e:
-            logger.warning(f"outputs_service.purge: retention scan failed: {e}")
-    # Soft-deleted grace candidates
+            paths.update(cdb.list_due_output_paths(now_iso=now_iso))
+        except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
+            logger.bind(error_type=type(exc).__name__).warning("outputs_service.purge: retention scan failed")
     try:
-        cur2 = cdb.backend.execute(
-            "SELECT id, storage_path FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND julianday(?) - julianday(deleted_at) >= ?",
-            (cdb.user_id, now_iso, soft_deleted_grace_days),
-        )
-        for row in cur2.rows:
-            rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-            paths[rid] = row["storage_path"] if isinstance(row, dict) else row[1]
-    except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as e:
-        logger.warning(f"outputs_service.purge: soft-deleted scan failed: {e}")
+        paths.update(cdb.list_due_output_paths(now_iso=now_iso, soft_deleted_grace_days=soft_deleted_grace_days))
+    except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
+        logger.bind(error_type=type(exc).__name__).warning("outputs_service.purge: soft-deleted scan failed")
     return paths
 
 

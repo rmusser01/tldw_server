@@ -21,7 +21,7 @@ import re
 import threading
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -59,6 +59,7 @@ from tldw_Server_API.app.core.exceptions import (
     StorageUnavailableError,
 )
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, UniqueConstraintError
@@ -106,6 +107,29 @@ def _count_row_total(row: Any) -> int:
 
 def _utcnow_iso() -> str:
     return datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
+
+
+def _output_instant(value: object) -> datetime | None:
+    """Read historical output timestamps as UTC, retaining supported ISO spellings."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith("z"):
+        text = text[:-1] + "Z"
+    try:
+        instant = parse_iso_utc(text)
+        if instant is not None:
+            return instant
+        # Python 3.12 rejects ISO end-of-day while newer runtimes accept it.
+        end = re.fullmatch(r"(.+[Tt ])24:?00(?::?00)?(?:[.,]0+)?(Z|[+-].+)?", text)
+        if end is not None:
+            midnight = parse_iso_utc(f"{end[1]}00:00:00{end[2] or ''}")
+            if midnight is not None:
+                return midnight + timedelta(days=1)
+    except OverflowError:
+        # A valid local year 1 or 9999 can fall outside the UTC datetime range.
+        return None
+    return None
 
 
 def _extract_output_byte_size(metadata_json: str | None) -> int | None:
@@ -8832,36 +8856,84 @@ class CollectionsDatabase:
         res = self.backend.execute(q, (_utcnow_iso(), consumer_name, lease_owner_id))
         return bool(res.rowcount and res.rowcount > 0)
 
+    def _due_output_batches(
+        self, backend: DatabaseBackend, now_iso: str, grace_days: int | None, *, connection: Any = None,
+    ) -> Generator[list[dict[str, Any]], None, None]:
+        """Read possible deadlines in bounded owner/ID order, validating each with one ISO parser."""
+        cutoff = _output_instant(now_iso)
+        if cutoff is None:
+            raise ValueError("Invalid output purge time")
+        column = "retention_until" if grace_days is None else "deleted_at"
+        scope = "user_id = ?" if grace_days is None else "user_id = ? AND deleted = TRUE"
+        try:
+            cutoff -= timedelta(days=grace_days or 0)
+        except OverflowError:
+            if grace_days and grace_days > 0:
+                return
+            cutoff = datetime.max.replace(tzinfo=timezone.utc)
+
+        # An ISO UTC offset is less than a day. For a YYYY-MM-DD prefix, a later local
+        # day cannot be due. Other ISO layouts (including week/basic dates) need the
+        # parser. The binary collation keeps the date-prefix comparison locale independent.
+        last_local_day = date.fromordinal(min(cutoff.toordinal() + 1, date.max.toordinal())).isoformat()
+        collation = '"C"' if backend.backend_type == BackendType.POSTGRESQL else "BINARY"
+        query = (
+            f"SELECT id, storage_path, {column} AS deadline FROM outputs WHERE {scope} "  # nosec B608 - internal columns
+            f"AND {column} IS NOT NULL AND (substr({column}, 5, 1) <> '-' OR substr({column}, 8, 1) <> '-' "
+            f"OR substr({column}, 1, 10) COLLATE {collation} <= ?)"
+        )
+        page_size = 250
+        after_id = None
+        while True:
+            params: tuple = (self.user_id, last_local_day)
+            page_query = query
+            if after_id is not None:
+                page_query += " AND id > ?"
+                params += (after_id,)
+            rows = backend.execute(page_query + " ORDER BY id LIMIT ?", (*params, page_size), connection=connection).rows
+            due = [row for row in rows if (instant := _output_instant(row["deadline"])) is not None and instant <= cutoff]
+            if due:
+                yield due
+            if len(rows) < page_size:
+                return
+            after_id = rows[-1]["id"]
+
+    def list_due_output_paths(self, *, now_iso: str, soft_deleted_grace_days: int | None = None) -> dict[int, str]:
+        """List retained outputs due by now, or aged soft deletions when given a grace period."""
+        return {
+            int(row["id"]): row["storage_path"]
+            for batch in self._due_output_batches(self.backend, now_iso, soft_deleted_grace_days)
+            for row in batch
+        }
+
+    def _delete_due_outputs(self, backend: DatabaseBackend, now: str, grace_days: int | None) -> int:
+        """Delete each page only while the selected owner, status and original deadline still apply."""
+        scope = "user_id = ?" if grace_days is None else "user_id = ? AND deleted = TRUE"
+        column = "retention_until" if grace_days is None else "deleted_at"
+        removed = 0
+        with backend.transaction() as conn:
+            for batch in self._due_output_batches(backend, now, grace_days, connection=conn):
+                pairs = ", ".join(["(?, ?)"] * len(batch))
+                params = [self.user_id]
+                for row in batch:
+                    params.extend((row["id"], row["deadline"]))
+                result = backend.execute(
+                    f"DELETE FROM outputs WHERE {scope} AND (id, {column}) IN (VALUES {pairs})",  # nosec B608
+                    params,
+                    connection=conn,
+                )
+                removed += int(result.rowcount or 0)
+        return removed
+
     def purge_expired_outputs(self) -> int:
         """Hard delete expired/retained outputs. Returns number of rows removed."""
         now = _utcnow_iso()
-        if self.backend.backend_type == BackendType.POSTGRESQL:
-            r1 = self.backend.execute(
-                "DELETE FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until::timestamptz <= ?",
-                (self.user_id, now),
-            )
-            try:
-                r2 = self.backend.execute(
-                    "DELETE FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND (NOW() - deleted_at::timestamptz) >= INTERVAL '30 days'",
-                    (self.user_id,),
-                )
-                return int((r1.rowcount or 0) + (r2.rowcount or 0))
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                return int(r1.rowcount or 0)
-        # Hard delete those with retention_until past
-        r1 = self.backend.execute(
-            "DELETE FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?",
-            (self.user_id, now),
-        )
-        # Soft-deleted older than 30 days
+        backend = self.backend
+        removed = self._delete_due_outputs(backend, now, None)
         try:
-            r2 = self.backend.execute(
-                "DELETE FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND julianday(?) - julianday(deleted_at) >= 30",
-                (self.user_id, now),
-            )
-            return int((r1.rowcount or 0) + (r2.rowcount or 0))
+            return removed + self._delete_due_outputs(backend, now, 30)
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-            return int(r1.rowcount or 0)
+            return removed
 
     # ------------------------
     # File artifacts API

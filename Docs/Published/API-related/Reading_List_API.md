@@ -358,6 +358,12 @@ Response:
 Notes:
 - Output metadata includes `suggestions_count`, `suggestions_item_ids`, and `suggestions_config` when enabled.
 
+### Purge outputs for the signed-in user
+
+Digest files use the shared Outputs API. `POST /api/v1/outputs/purge` applies to all outputs belonging to the signed-in user. An output is eligible when its retention deadline has passed or its soft deletion has reached `soft_deleted_grace_days` (default 30). Both boundaries are inclusive. Explicit UTC offsets are honored, and timestamps without an offset use UTC.
+
+Set `include_retention` to `false` to purge only aged soft deletions. Set `delete_files` to `true` to remove the associated files as well. To enable automatic purging, set `OUTPUTS_PURGE_ENABLED=true`. The scheduler uses `OUTPUTS_PURGE_GRACE_DAYS` (default 30) and keeps files unless `OUTPUTS_PURGE_DELETE_FILES=true`.
+
 ## Import Jobs
 
 `GET /api/v1/reading/import/jobs`
