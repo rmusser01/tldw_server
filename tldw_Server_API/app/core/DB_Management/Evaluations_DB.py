@@ -45,6 +45,7 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
 )
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import compact_recipe_metadata, expand_recipe_metadata
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
@@ -2445,7 +2446,7 @@ class EvaluationsDatabase:
                         dataset_content_hash,
                         self._json_dump_value(confidence_summary),
                         self._json_dump_mapping(recommendation_slots_payload),
-                        self._json_dump_mapping(metadata or {}),
+                        self._json_dump_mapping(compact_recipe_metadata(metadata or {})),
                     ),
                 )
                 if child_run_ids is not None:
@@ -2506,7 +2507,7 @@ class EvaluationsDatabase:
             if recommendation_slots is not None
             else None
         )
-        metadata_payload = self._json_dump_mapping(metadata) if metadata is not None else None
+        metadata_payload = self._json_dump_mapping(compact_recipe_metadata(metadata)) if metadata is not None else None
 
         with self.get_connection() as conn:
             cursor = conn.cursor()
@@ -2686,7 +2687,7 @@ class EvaluationsDatabase:
             "child_run_ids": child_run_ids,
             "created_at": self._parse_recipe_datetime(row["created_at"]),
             "updated_at": self._parse_recipe_datetime(row["updated_at"]) if row["updated_at"] else None,
-            "metadata": metadata,
+            "metadata": expand_recipe_metadata(metadata),
         }
         return RecipeRunRecord.model_validate(payload)
 

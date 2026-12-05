@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecipeRunRecord,
     RecommendationSlot,
 )
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
     build_dataset_content_hash,
     build_dataset_snapshot_ref,
@@ -670,7 +671,7 @@ class RecipeRunsService:
         return "[REDACTED]"
 
     def _extract_recipe_report_inputs(self, record: RecipeRunRecord) -> dict[str, Any] | None:
-        explicit_inputs = record.metadata.get("recipe_report_inputs")
+        explicit_inputs = recover_recipe_evidence(record.recipe_id, record.metadata).get("recipe_report_inputs")
         if isinstance(explicit_inputs, dict):
             return dict(explicit_inputs)
 
