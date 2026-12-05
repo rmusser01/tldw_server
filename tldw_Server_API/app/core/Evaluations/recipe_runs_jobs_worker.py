@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution import (
     serialize_index_plan,
 )
+from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_judgments import RetrievalJudgments
 from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality_execution import (
     execute_rag_answer_quality_recipe_run,
     run_live_retrieval_request,
@@ -349,48 +350,6 @@ def _extract_rag_query(sample: dict[str, Any]) -> str:
     raise ValueError("RAG retrieval tuning samples must include a non-empty query.")
 
 
-def _normalize_rag_targets(sample: dict[str, Any]) -> dict[str, Any]:
-    targets = sample.get("targets") or {}
-    normalized = {
-        "media": {},
-        "notes": {},
-        "chunks": {},
-        "spans": [],
-    }
-
-    for item in targets.get("relevant_media_ids") or []:
-        try:
-            normalized["media"][str(item.get("id")).strip()] = min(3, max(0, int(item.get("grade", 0))))
-        except (AttributeError, TypeError, ValueError):
-            continue
-    for item in targets.get("relevant_note_ids") or []:
-        try:
-            normalized["notes"][str(item.get("id")).strip()] = min(3, max(0, int(item.get("grade", 0))))
-        except (AttributeError, TypeError, ValueError):
-            continue
-    for item in targets.get("relevant_chunk_ids") or []:
-        try:
-            normalized["chunks"][str(item.get("id")).strip()] = min(3, max(0, int(item.get("grade", 0))))
-        except (AttributeError, TypeError, ValueError):
-            continue
-    for item in targets.get("relevant_spans") or []:
-        if not isinstance(item, dict):
-            continue
-        try:
-            normalized["spans"].append(
-                {
-                    "source": str(item.get("source") or "").strip(),
-                    "record_id": str(item.get("record_id") or "").strip(),
-                    "start": int(item.get("start")),
-                    "end": int(item.get("end")),
-                    "grade": min(3, max(0, int(item.get("grade", 0)))),
-                }
-            )
-        except (TypeError, ValueError):
-            continue
-    return normalized
-
-
 async def _run_unified_rag_request(
     *,
     request: Any,
@@ -419,7 +378,9 @@ def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[di
         if isinstance(doc, dict)
     ]
     metadata = response_payload.get("metadata") or {}
-    first_pass_docs = metadata.get("pre_rerank_documents") or metadata.get("first_pass_documents")
+    first_pass_docs = metadata.get("pre_rerank_documents")
+    if not isinstance(first_pass_docs, list):
+        first_pass_docs = metadata.get("first_pass_documents")
     reranked_docs = metadata.get("reranked_documents")
     if not isinstance(first_pass_docs, list):
         first_pass_docs = documents
@@ -433,39 +394,35 @@ def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[di
 
 def _extract_doc_identity(doc: dict[str, Any]) -> dict[str, Any]:
     metadata = doc.get("metadata") or {}
-    source = str(
-        doc.get("source")
-        or metadata.get("source")
-        or doc.get("sql_target_id")
-        or metadata.get("sql_target_id")
-        or ""
-    ).strip()
-    media_id = doc.get("media_id")
-    if media_id is None:
-        media_id = metadata.get("media_id")
-    note_id = doc.get("note_id")
-    if note_id is None:
-        note_id = metadata.get("note_id")
-    record_id = doc.get("record_id")
-    if record_id is None:
-        record_id = metadata.get("record_id")
-    chunk_id = doc.get("chunk_id")
-    if chunk_id is None:
-        chunk_id = metadata.get("chunk_id")
-    if chunk_id is None:
-        chunk_id = doc.get("id")
+
+    def field(*aliases: str) -> Any:
+        for alias in aliases:
+            value = doc.get(alias)
+            if value is None:
+                value = metadata.get(alias)
+            if value is not None:
+                return value
+        return None
+
+    source = str(field("source", "sql_target_id") or "").strip()
+    if source == "notes_db":
+        source = "notes"
+    media_id, note_id = field("media_id"), field("note_id")
+    if not source:
+        if media_id is not None and note_id is None:
+            source = "media_db"
+        elif note_id is not None and media_id is None:
+            source = "notes"
+    record_id = field("record_id", "source_id")
+    if source == "media_db" and media_id is None:
+        media_id = record_id
+    if source == "notes" and note_id is None:
+        note_id = record_id
     if record_id is None:
         record_id = media_id if media_id is not None else note_id
-    start = doc.get("start")
-    if start is None:
-        start = metadata.get("start")
-    if start is None:
-        start = metadata.get("chunk_start")
-    end = doc.get("end")
-    if end is None:
-        end = metadata.get("end")
-    if end is None:
-        end = metadata.get("chunk_end")
+    chunk_id = field("chunk_id", "id")
+    start = field("start", "chunk_start", "start_char")
+    end = field("end", "chunk_end", "end_char")
     return {
         "source": source,
         "media_id": str(media_id).strip() if media_id is not None else None,
@@ -475,33 +432,6 @@ def _extract_doc_identity(doc: dict[str, Any]) -> dict[str, Any]:
         "start": int(start) if start is not None else None,
         "end": int(end) if end is not None else None,
     }
-
-
-def _grade_rag_document(doc: dict[str, Any], normalized_targets: dict[str, Any]) -> int:
-    identity = _extract_doc_identity(doc)
-    grade = 0
-    media_id = identity.get("media_id")
-    note_id = identity.get("note_id")
-    if media_id is not None:
-        grade = max(grade, int(normalized_targets["media"].get(media_id, 0)))
-    if note_id is not None:
-        grade = max(grade, int(normalized_targets["notes"].get(note_id, 0)))
-    chunk_id = identity.get("chunk_id")
-    if chunk_id is not None:
-        grade = max(grade, int(normalized_targets["chunks"].get(chunk_id, 0)))
-    record_id = identity.get("record_id")
-    start = identity.get("start")
-    end = identity.get("end")
-    if record_id and start is not None and end is not None:
-        for span in normalized_targets["spans"]:
-            if span["record_id"] != record_id:
-                continue
-            if span["source"] and identity.get("source") and span["source"] != identity["source"]:
-                continue
-            overlaps = not (end <= span["start"] or start >= span["end"])
-            if overlaps:
-                grade = max(grade, int(span["grade"]))
-    return min(3, max(0, grade))
 
 
 def _aggregate_rag_candidate_metrics(query_results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -892,6 +822,7 @@ def _execute_rag_retrieval_tuning_recipe_run(
         owner_user_id=owner_user_id,
     )
 
+    judgments_by_query = [RetrievalJudgments(sample.get("targets") or {}) for sample in dataset]
     candidate_results: list[dict[str, Any]] = []
     serialized_index_plans = {
         candidate_id: serialize_index_plan(plan)
@@ -921,24 +852,30 @@ def _execute_rag_retrieval_tuning_recipe_run(
             latency_ms = (time.perf_counter() - started) * 1000.0
             candidate_latency_values.append(latency_ms)
             first_pass_docs, reranked_docs = _extract_ranked_documents(response_payload)
-            normalized_targets = _normalize_rag_targets(sample)
+            judgments = judgments_by_query[index]
             first_pass_hits = [
-                {"grade": _grade_rag_document(doc, normalized_targets)}
-                for doc in first_pass_docs
+                judgments.grade_hit(_extract_doc_identity(doc)) for doc in first_pass_docs[: request.top_k]
             ]
-            reranked_hits = [
-                {"grade": _grade_rag_document(doc, normalized_targets)}
-                for doc in reranked_docs
-            ]
+            rerank_k = (response_payload.get("metadata") or {}).get("final_k")
+            if rerank_k is None:
+                reranking = request.enable_reranking and request.reranking_strategy != "none"
+                rerank_k = (request.rerank_top_k or request.top_k) if reranking else request.top_k
+            reranked_hits = [judgments.grade_hit(_extract_doc_identity(doc)) for doc in reranked_docs[:rerank_k]]
             query_results.append(
                 {
                     "query_id": sample_id,
                     "query": query,
                     "latency_ms": latency_ms,
+                    "judgments": judgments.records,
                     "metrics": recipe.summarize_candidate_metrics(
                         first_pass_hits=first_pass_hits,
                         reranked_hits=reranked_hits,
+                        target_grades=judgments.grades,
+                        first_pass_k=request.top_k,
+                        rerank_k=rerank_k,
                     )["metrics"],
+                    "first_pass_k": request.top_k,
+                    "rerank_k": rerank_k,
                     "first_pass_hits": first_pass_hits,
                     "reranked_hits": reranked_hits,
                 }
@@ -955,6 +892,7 @@ def _execute_rag_retrieval_tuning_recipe_run(
                     if candidate_latency_values
                     else None
                 ),
+                "metrics_version": 2,
                 "metrics": _aggregate_rag_candidate_metrics(query_results),
                 "query_results": query_results,
                 "index_plan": serialized_index_plans[candidate_id],
