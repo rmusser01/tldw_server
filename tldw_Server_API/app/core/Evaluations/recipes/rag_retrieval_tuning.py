@@ -22,6 +22,7 @@ from .rag_retrieval_tuning_execution import (
     CandidateIndexPlan,
     build_unified_rag_request as build_unified_rag_request_helper,
     plan_candidate_indexes as plan_candidate_indexes_helper,
+    requires_index_build,
     summarize_candidate_metrics as summarize_candidate_metrics_helper,
 )
 
@@ -209,11 +210,13 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
         *,
         first_pass_hits: list[Mapping[str, Any]],
         reranked_hits: list[Mapping[str, Any]],
+        observed_rankings: bool = False,
     ) -> dict[str, Any]:
         """Summarize first-pass and post-rerank metrics for a candidate."""
         return summarize_candidate_metrics_helper(
             first_pass_hits=first_pass_hits,
             reranked_hits=reranked_hits,
+            observed_rankings=observed_rankings,
         )
 
     def build_report(
@@ -850,6 +853,10 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
         errors: list[str] | None = None,
         index: int | None = None,
     ) -> bool:
+        candidates = run_config.get("candidates")
+        if candidates:
+            # Admission already expanded auto sweeps. A fixed flag cannot make serving chunk IDs portable.
+            return all(not requires_index_build(candidate.get("indexing_config") or {}) for candidate in candidates)
         if self._parse_bool_flag(
             run_config.get("indexing_fixed"),
             errors=errors,
