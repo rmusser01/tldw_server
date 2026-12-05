@@ -59,7 +59,7 @@ from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import (
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     begin_immediate_if_needed,
     configure_sqlite_connection,
-    execute_sqlite_schema_statements,
+    execute_sqlite_schema,
 )
 from tldw_Server_API.app.core.exceptions import PromptsConflictError as ConflictError
 from tldw_Server_API.app.core.exceptions import PromptsDatabaseError as DatabaseError
@@ -793,7 +793,7 @@ class PromptsDatabase:
             """
             with self.transaction():
                 logging.debug("[Schema V1] Applying Core Schema + Version Update...")
-                execute_sqlite_schema_statements(conn, core_schema_script_with_version_update)
+                execute_sqlite_schema(conn, core_schema_script_with_version_update)
                 logging.debug("[Schema V1] Core Schema script (incl. version update) executed.")
                 # Validation
                 cursor = conn.execute("PRAGMA table_info(Prompts)")
@@ -834,7 +834,7 @@ class PromptsDatabase:
                 {self._SCHEMA_UPDATE_VERSION_SQL_V2}
             """
             with self.transaction():
-                execute_sqlite_schema_statements(conn, migration_script)
+                execute_sqlite_schema(conn, migration_script)
                 cursor_check = conn.execute("SELECT version FROM schema_version LIMIT 1")
                 version_in_tx = cursor_check.fetchone()
                 if not version_in_tx or version_in_tx["version"] != 2:
@@ -1082,7 +1082,7 @@ class PromptsDatabase:
         try:
             conn.execute("DROP TABLE IF EXISTS prompts_fts")
             conn.execute("DROP TABLE IF EXISTS prompt_keywords_fts")
-            execute_sqlite_schema_statements(conn, self._FTS_TABLES_SQL)
+            execute_sqlite_schema(conn, self._FTS_TABLES_SQL)
             conn.execute(
                 "INSERT INTO prompt_keywords_fts(rowid, keyword) SELECT id, keyword FROM PromptKeywordsTable WHERE deleted = 0"
             )
