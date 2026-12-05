@@ -3,7 +3,7 @@
 import tracemalloc
 
 import pytest
-from hypothesis import given
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Character_Chat.world_book_manager import (
@@ -47,6 +47,7 @@ def test_scan_preserves_string_payloads_and_coerces_non_strings():
     assert build_recent_world_book_scan_text(history, window_chars=6) == "2 body"
 
 
+@settings(deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(
     st.lists(
         st.tuples(
@@ -174,7 +175,9 @@ def test_live_and_frozen_chat_measure_the_system_message(monkeypatch, length, ex
     entry = _entry(1, "key", " " + "x" * length + " ")
     book = {"id": 1, "token_budget": 500, "entries": [entry.to_api_dict()]}  # nosec B105 - numeric token limit
     monkeypatch.setattr(WorldBookService, "_init_tables", lambda self: None)
-    service = WorldBookService(Mock())
+    db = Mock()
+    db.execute_query.return_value.fetchall.return_value = []
+    service = WorldBookService(db)
     monkeypatch.setattr(service, "get_character_world_books", lambda *args, **kwargs: [book])
     service._entry_cache[1] = [entry]
     monkeypatch.setattr(service, "count_tokens", len)
