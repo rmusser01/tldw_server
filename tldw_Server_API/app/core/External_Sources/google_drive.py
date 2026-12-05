@@ -413,6 +413,7 @@ class GoogleDriveConnector(BaseConnector):
                 "modifiedTime": f.get("modifiedTime"),
                 "md5Checksum": f.get("md5Checksum"),
                 "remote_revision": str(f.get("version") or "") or None,
+                "remote_parent_id": ((f.get("parents") or [None])[0]),
                 "size": int(f.get("size") or 0),
                 "is_folder": str(f.get("mimeType") or "").startswith("application/vnd.google-apps.folder"),
             })
