@@ -2933,7 +2933,8 @@ async def test_agentic_post_verification_generic_failure_preserves_runtime_trust
         assert sensitive not in str(result.errors)  # nosec B101
     else:
         assert "post_verification" not in result.metadata  # nosec B101
-        assert any(sensitive in error for error in result.errors)  # nosec B101
+        assert "nli_verification_failed" in result.errors  # nosec B101
+    assert sensitive not in str(result.errors)  # nosec B101
     assert sensitive not in str(result.metadata)  # nosec B101
 
 
