@@ -22,6 +22,7 @@ from typing import Any, Literal, NotRequired, Optional, TypedDict
 from loguru import logger
 
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
+    EMBEDDING_APPLY_AUDIT_KEY,
     ConfidenceSummary,
     RecommendationSlot,
     RecipeRunRecord,
@@ -2392,6 +2393,51 @@ class EvaluationsDatabase:
 
     # ============= Recipe Run CRUD Operations =============
 
+    def record_embedding_apply_audit(
+        self,
+        run_id: str,
+        audit: dict[str, Any],
+        *,
+        owner_user_id: str,
+        allow_legacy_unowned: bool,
+    ) -> bool:
+        """Replace the audit field only while the stored recipe run belongs to the caller."""
+        owner = (owner_user_id or "").strip()
+        if not owner:
+            return False
+        if self.backend_type == BackendType.POSTGRESQL:
+            update = """COALESCE(NULLIF(metadata_json, 'null'::jsonb), '{}'::jsonb)
+                        || jsonb_build_object(?::text, ?::jsonb)"""
+            valid_owner_type = "jsonb_typeof(metadata_json -> 'owner_user_id') IN ('string', 'number')"
+            stored_owner = "trim(metadata_json ->> 'owner_user_id')"
+            key = EMBEDDING_APPLY_AUDIT_KEY
+        else:
+            update = "json_set(COALESCE(NULLIF(metadata_json, 'null'), '{}'), ?, json(?))"
+            valid_owner_type = "json_type(metadata_json, '$.owner_user_id') IN ('text', 'integer', 'real')"
+            stored_owner = "trim(CAST(json_extract(metadata_json, '$.owner_user_id') AS TEXT))"
+            key = f"$.{EMBEDDING_APPLY_AUDIT_KEY}"
+
+        sql = """
+            UPDATE evaluation_recipe_runs
+            SET metadata_json = {update}, updated_at = CURRENT_TIMESTAMP
+            WHERE run_id = ?
+              AND (({valid_owner_type} AND {stored_owner} = ?)
+                   OR (? AND NULLIF({stored_owner}, '') IS NULL))
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    sql.format(update=update, stored_owner=stored_owner, valid_owner_type=valid_owner_type),
+                    (key, self._json_dump_mapping(audit), run_id, owner, allow_legacy_unowned),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception:
+                with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
+                    conn.rollback()
+                raise
+
     def create_recipe_run(
         self,
         *,
@@ -2508,27 +2554,29 @@ class EvaluationsDatabase:
         )
         metadata_payload = self._json_dump_mapping(metadata) if metadata is not None else None
 
+        metadata_update, metadata_params = self._recipe_metadata_replacement(metadata_payload)
+        update_sql = """
+            UPDATE evaluation_recipe_runs
+            SET
+                status = COALESCE(?, status),
+                review_state = COALESCE(?, review_state),
+                confidence_summary_json = COALESCE(?, confidence_summary_json),
+                recommendation_slots_json = COALESCE(?, recommendation_slots_json),
+                metadata_json = COALESCE({metadata_update}, metadata_json),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE run_id = ?
+        """
         with self.get_connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
-                    """
-                    UPDATE evaluation_recipe_runs
-                    SET
-                        status = COALESCE(?, status),
-                        review_state = COALESCE(?, review_state),
-                        confidence_summary_json = COALESCE(?, confidence_summary_json),
-                        recommendation_slots_json = COALESCE(?, recommendation_slots_json),
-                        metadata_json = COALESCE(?, metadata_json),
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE run_id = ?
-                    """,
+                    update_sql.format(metadata_update=metadata_update),
                     (
                         status_value,
                         review_value,
                         confidence_payload,
                         recommendation_payload,
-                        metadata_payload,
+                        *metadata_params,
                         run_id,
                     ),
                 )
@@ -2640,6 +2688,34 @@ class EvaluationsDatabase:
         else:
             payload = value
         return json.dumps(payload, sort_keys=True)
+
+    def _recipe_metadata_replacement(
+        self,
+        payload: str | None,
+        fields: tuple[tuple[str, str], ...] = (),
+    ) -> tuple[str, list[str | None]]:
+        """Build one atomic replacement that retains selected typed fields from the stored row."""
+        expression = "?"
+        params = [payload]
+        if payload is None:
+            return expression, params
+        # The dedicated apply writer owns this field even if an unrelated caller
+        # took its metadata copy before the latest audit transition.
+        for key, kind in (*fields, (EMBEDDING_APPLY_AUDIT_KEY, "object")):
+            if self.backend_type == BackendType.POSTGRESQL:
+                expression = f"""({expression})::jsonb || CASE
+                    WHEN jsonb_typeof(metadata_json -> CAST(? AS text)) = ?
+                    THEN jsonb_build_object(CAST(? AS text), metadata_json -> CAST(? AS text))
+                    ELSE '{{}}'::jsonb END"""
+                params.extend((key, kind, key, key))
+            else:
+                # The NULL path leaves the replacement alone when the stored field is absent.
+                stored = "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END"
+                expression = f"""json_set({expression},
+                    CASE WHEN json_type({stored}, ?) = ? THEN ? END, json_extract({stored}, ?))"""
+                path = f"$.{key}"
+                params.extend((path, kind, path, path))
+        return expression, params
 
     def _json_dump_mapping(self, value: Optional[dict[str, Any]]) -> Optional[str]:
         if value is None:
