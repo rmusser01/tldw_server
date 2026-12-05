@@ -136,7 +136,7 @@ def ensure_sqlite_email_schema(db: Any, conn: sqlite3.Connection) -> None:
         )
     except sqlite3.Error as exc:
         logger.warning("Could not ensure email-native SQLite schema (error_type={})", type(exc).__name__[:80])
-        return
+        raise EmailSearchIndexError("Failed to synchronize the SQLite email search index") from exc
     try:
         _ensure_sqlite_email_fts(db, conn)
     except sqlite3.Error as exc:
