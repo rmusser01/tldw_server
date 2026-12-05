@@ -258,3 +258,30 @@ def test_store_claims_review_assignment_job_pg_enqueue_failure_does_not_rollback
             "notification_ids": [101],
         }
     ]
+
+
+def test_store_claims_skips_dispatch_when_assignment_transaction_fails(monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.Claims_Extraction import claims_jobs, claims_notifications
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    db = MediaDatabase(str(tmp_path / "claims.db"), client_id="1")
+    monkeypatch.setattr(ingestion_claims, "apply_review_rules", lambda *, db, claims: [
+        {**claim, "reviewer_id": 7} for claim in claims
+    ])
+    dispatched = []
+    monkeypatch.setattr(claims_jobs, "enqueue_claims_review_notification", lambda **kw: dispatched.append(kw))
+    monkeypatch.setattr(claims_notifications, "dispatch_claim_review_notifications", lambda **kw: dispatched.append(kw))
+
+    def fail(**kwargs):
+        raise DatabaseError("assignment batch rolled back")
+
+    monkeypatch.setattr(db, "insert_claim_assignment_notifications", fail)
+    try:
+        media_id, _, _ = db.add_media_with_keywords(title="Doc", media_type="text", content="A.", keywords=None)
+        inserted = store_claims(db, media_id=media_id, chunk_texts_by_index={0: "A."},
+                                claims=[{"chunk_index": 0, "claim_text": "A."}])
+        assert inserted == 1
+        assert db.list_claim_notifications(user_id="1") == []
+        assert dispatched == []
+    finally:
+        db.close_connection()
