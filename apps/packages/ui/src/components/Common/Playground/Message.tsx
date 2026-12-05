@@ -3379,7 +3379,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                   ),
                   children: (
                     <div className="mb-3 flex flex-col gap-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-[11px] text-text-muted">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text-muted">
                         <span>
                           {t(
                             "playground:sources.citationWorkflowHint",
@@ -3390,7 +3390,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           <button
                             type="button"
                             onClick={() => handleAskWithSources(props.sources || [])}
-                            className="rounded border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text-subtle hover:bg-surface2 hover:text-text"
+                            className="rounded border border-border bg-surface px-2 py-0.5 font-medium text-text-subtle hover:bg-surface2 hover:text-text"
                           >
                             {t(
                               "playground:sources.askWithSources",
@@ -3400,7 +3400,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           <button
                             type="button"
                             onClick={handleOpenKnowledgePanel}
-                            className="rounded border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text-subtle hover:bg-surface2 hover:text-text"
+                            className="rounded border border-border bg-surface px-2 py-0.5 font-medium text-text-subtle hover:bg-surface2 hover:text-text"
                           >
                             {t(
                               "playground:sources.openKnowledgePanel",
