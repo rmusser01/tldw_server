@@ -5024,10 +5024,16 @@ async def test_import_stops_reading_over_limit_multipart_stream(client_with_flas
         "POST", path, files={"file": ("cards.json", b'[{"front":"hello"}]')},
     )
     body = request.read()
-    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_BODY_BYTES", str(len(body) - 1))
+    limit = len(body) - 1
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_BODY_BYTES", str(limit))
+
+    yielded = 0
 
     async def chunks():
+        nonlocal yielded
+        yielded += 1
         yield body[:-1]
+        yielded += 1
         yield body[-1:]
         pytest.fail("The importer read past the first over-limit chunk")
 
@@ -5038,6 +5044,49 @@ async def test_import_stops_reading_over_limit_multipart_stream(client_with_flas
             path, content=chunks(), headers={"content-type": request.headers["content-type"], **AUTH_HEADERS},
         )
     assert response.status_code == 413
+    assert response.json()["detail"] == f"Flashcard import exceeds the request limit of {limit} bytes"
+    assert yielded == 2
+
+
+def test_import_tsv_rejects_lone_surrogate_in_header_and_row(client_with_flashcards_db, flashcards_db):
+    import json as _json
+
+    json_headers = {"content-type": "application/json", **AUTH_HEADERS}
+
+    header_response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import",
+        content=_json.dumps({"content": "Deck\tFront\ud800\nD\tok", "delimiter": "\t", "has_header": True}).encode("ascii"),
+        headers=json_headers,
+    )
+    assert header_response.status_code == 400
+    assert "UTF-8" in header_response.json()["detail"]
+
+    row_response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import",
+        content=_json.dumps(
+            {"content": "Deck\tFront\tBack\nD\tbad\ud800\tb1\nD\tgood\tb2", "delimiter": "\t", "has_header": True}
+        ).encode("ascii"),
+        headers=json_headers,
+    )
+    assert row_response.status_code == 200
+    row_data = row_response.json()
+    assert row_data["imported"] == 1
+    assert row_data["errors"] == [{"line": 2, "error": "Invalid UTF-8 text: line"}]
+    created = flashcards_db.flashcard_store.get_flashcard(row_data["items"][0]["uuid"])
+    assert created["front"] == "good"
+    assert created["back"] == "b2"
+
+    no_header_response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import",
+        content=_json.dumps(
+            {"content": "D\tbad\ud800\tb1\t\t\nD\tgood2\tb3\t\t", "delimiter": "\t", "has_header": False}
+        ).encode("ascii"),
+        headers=json_headers,
+    )
+    assert no_header_response.status_code == 200
+    no_header_data = no_header_response.json()
+    assert no_header_data["imported"] == 1
+    assert no_header_data["errors"] == [{"line": 1, "error": "Invalid UTF-8 text: line"}]
 
 
 def test_import_json_file_basic(client_with_flashcards_db: TestClient):
