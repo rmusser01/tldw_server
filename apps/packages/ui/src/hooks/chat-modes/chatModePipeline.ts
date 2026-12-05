@@ -43,6 +43,20 @@ import {
   consumeStreamingChunk,
   type StreamingChunk
 } from "@/utils/streaming-chunks"
+import {
+  PROVIDER_CONTINUATION_KEY,
+  RETAINED_THINKING_KEY,
+  sanitizeProviderContinuation,
+  sanitizeRetainedThinking,
+  type ProviderContinuationV1,
+  type RetainedThinkingBlock
+} from "@/utils/retained-thinking"
+import {
+  CITATION_PROVENANCE_KEY,
+  RESEARCH_PROVENANCE_KEY,
+  buildCitationProvenanceBundle,
+  verifyCitationProvenanceEntries
+} from "@/utils/citation-provenance"
 import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import { buildMessageSteeringSnippet } from "@/utils/message-steering"
 import { useStoreMessageOption } from "@/store/option"
@@ -1017,6 +1031,9 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     let reasoningStartTime: Date | null = null
     let reasoningEndTime: Date | null = null
     let apiReasoning = false
+    let thinkingBlocks: RetainedThinkingBlock[] | undefined = undefined
+    let providerContinuation: Partial<ProviderContinuationV1> | null | undefined =
+      undefined
     let streamTransportInterrupted = false
     let streamTransportInterruptionReason: string | null = null
 
@@ -1042,12 +1059,20 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       }
 
       const chunkState = consumeStreamingChunk(
-        { fullText, contentToSave, apiReasoning },
+        {
+          fullText,
+          contentToSave,
+          apiReasoning,
+          thinkingBlocks,
+          providerContinuation
+        },
         chunk as StreamingChunk
       )
       fullText = chunkState.fullText
       contentToSave = chunkState.contentToSave
       apiReasoning = chunkState.apiReasoning
+      thinkingBlocks = chunkState.thinkingBlocks
+      providerContinuation = chunkState.providerContinuation
 
       if (isReasoningStarted(fullText) && !reasoningStartTime) {
         reasoningStartTime = new Date()
@@ -1183,14 +1208,128 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       !sourceProvenance
     )
       throw new Error("Source history is invalid or too large to save");
+    const parsedSelection = parseProviderQualifiedModelSelection(
+      params.selectedModel
+    )
+    const retainedThinking =
+      thinkingBlocks && thinkingBlocks.length > 0
+        ? sanitizeRetainedThinking({
+            blocks: thinkingBlocks,
+            provider: parsedSelection.provider ?? undefined,
+            model_id: parsedSelection.modelId || params.selectedModel,
+            signature_intact: thinkingBlocks.every((blk) =>
+              blk.type === "redacted_thinking"
+                ? Boolean(blk.data && blk.data.trim().length > 0)
+                : Boolean(blk.signature && blk.signature.trim().length > 0)
+            )
+          })
+        : null
+    const sanitizedContinuation = providerContinuation
+      ? sanitizeProviderContinuation({
+          ...providerContinuation,
+          provider:
+            providerContinuation.provider ??
+            parsedSelection.provider ??
+            undefined,
+          model_id:
+            providerContinuation.model_id ??
+            (parsedSelection.modelId || params.selectedModel)
+        })
+      : null
+    const rawCitationProvenance =
+      sources.length > 0
+        ? buildCitationProvenanceBundle(
+            sources as Array<Record<string, unknown>>
+          )
+        : null
+    let citationProvenance = rawCitationProvenance
+    if (rawCitationProvenance && rawCitationProvenance.entries.length > 0) {
+      const verifiableIndices: number[] = []
+      const verifiableEntries = rawCitationProvenance.entries.filter((entry, idx) => {
+        if (entry.source_type !== "web" && Boolean(entry.source_id)) {
+          verifiableIndices.push(idx)
+          return true
+        }
+        return false
+      })
+      if (verifiableEntries.length > 0) {
+        try {
+          const verified = await verifyCitationProvenanceEntries(
+            verifiableEntries
+          )
+          const mergedEntries = [...rawCitationProvenance.entries]
+          verifiableIndices.forEach((origIdx, vIdx) => {
+            const vEntry = verified[vIdx]
+            if (!vEntry) return
+            mergedEntries[origIdx] = vEntry
+            const targetSource = sources[origIdx]
+            if (targetSource && typeof targetSource === "object") {
+              ;(targetSource as Record<string, unknown>).verification_status =
+                vEntry.status
+              ;(targetSource as Record<string, unknown>).verification_reason =
+                vEntry.reason ?? null
+              ;(targetSource as Record<string, unknown>).can_open =
+                vEntry.can_open
+            }
+          })
+          citationProvenance = {
+            ...rawCitationProvenance,
+            entries: mergedEntries
+          }
+        } catch {
+          // Verification network/server failures stay explicitly unverified (never promoted to verified).
+          for (const origIdx of verifiableIndices) {
+            const targetSource = sources[origIdx]
+            if (targetSource && typeof targetSource === "object") {
+              ;(targetSource as Record<string, unknown>).verification_status =
+                "unverified"
+            }
+          }
+        }
+      }
+    }
+    const researchProvenance = params.researchContext
+      ? {
+          version: 1,
+          run_id: params.researchContext.run_id,
+          query: params.researchContext.query,
+          question: params.researchContext.question,
+          research_url: params.researchContext.research_url,
+          key_claims_count: Array.isArray(params.researchContext.key_claims)
+            ? params.researchContext.key_claims.length
+            : 0,
+          verification_summary: params.researchContext.verification_summary ?? null,
+          source_trust_summary: params.researchContext.source_trust_summary ?? null
+        }
+      : null
     const assistantMetadataExtra =
-      dynamicUIEnvelope || sourceProvenance || documentCitations
+      dynamicUIEnvelope ||
+      sourceProvenance ||
+      documentCitations ||
+      citationProvenance ||
+      researchProvenance ||
+      retainedThinking ||
+      sanitizedContinuation
         ? {
             ...(dynamicUIEnvelope ? { dynamic_ui: dynamicUIEnvelope } : {}),
             ...(sourceProvenance
               ? { [WORKSPACE_RAG_SOURCES_KEY]: sourceProvenance }
               : {}),
-            ...(documentCitations ? { [DOCUMENT_CHAT_SOURCES]: documentCitations } : {})
+            ...(documentCitations
+              ? { [DOCUMENT_CHAT_SOURCES]: documentCitations }
+              : {}),
+            ...(citationProvenance
+              ? { [CITATION_PROVENANCE_KEY]: citationProvenance }
+              : {}),
+            ...(researchProvenance
+              ? { [RESEARCH_PROVENANCE_KEY]: researchProvenance }
+              : {}),
+            ...(retainedThinking
+              ? { [RETAINED_THINKING_KEY]: retainedThinking }
+              : {}),
+            ...(sanitizedContinuation
+              ? { [PROVIDER_CONTINUATION_KEY]: sanitizedContinuation }
+              : {}),
           }
         : undefined;
     setMessagesWithTransition((prev) =>

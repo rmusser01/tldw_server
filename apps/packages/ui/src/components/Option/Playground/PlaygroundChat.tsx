@@ -26,6 +26,7 @@ import { generateID, updateMessageMedia } from "@/db/dexie/helpers"
 import { clearChatModelsCache } from "@/services/tldw-server";
 import { useIsConnected } from "@/hooks/useConnectionState"
 import { tldwClient, type ChatLinkedResearchRun } from "@/services/tldw/TldwApiClient"
+import { fetchNativeForkCapabilities } from "@/services/native-fork-client"
 import { NoProviderBanner } from "@/components/Common/NoProviderBanner"
 import { applyVariantToMessage } from "@/utils/message-variants"
 import {
@@ -445,16 +446,25 @@ export const PlaygroundChat = ({
         : null,
     [returnedResearchRun]
   )
+  const attachingResearchRunIdsRef = React.useRef<Set<string>>(new Set())
   const handleAttachResearchRun = React.useCallback(
     async (runId: string, query: string) => {
       if (!onAttachResearchContext) {
         return
       }
-      await tldwClient.initialize().catch(() => null)
-      const bundle = await tldwClient.getResearchBundle(runId)
-      onAttachResearchContext(
-        deriveAttachedResearchContext(bundle, runId, query)
-      )
+      if (attachingResearchRunIdsRef.current.has(runId)) {
+        return
+      }
+      attachingResearchRunIdsRef.current.add(runId)
+      try {
+        await tldwClient.initialize().catch(() => null)
+        const bundle = await tldwClient.getResearchBundle(runId)
+        onAttachResearchContext(
+          deriveAttachedResearchContext(bundle, runId, query)
+        )
+      } finally {
+        attachingResearchRunIdsRef.current.delete(runId)
+      }
     },
     [onAttachResearchContext]
   )
@@ -1255,11 +1265,20 @@ export const PlaygroundChat = ({
     [historySelection, isProcessing, streaming]
   )
 
-  // Hard shipping gate (ADR-050 H2): public native server Fork stays gated
-  // unless the captured snapshot explicitly certifies native_fork_context.supported.
+  const { data: nativeForkCapabilities } = useQuery({
+    queryKey: ["native-fork-capabilities", serverChatId],
+    queryFn: ({ signal }) => fetchNativeForkCapabilities(signal),
+    enabled: Boolean(isConnected && serverChatId && !temporaryChat),
+    staleTime: 60_000,
+    retry: false
+  })
+
+  // ADR-050 H2: allow native server Fork when either H2 native_atomic_v1 capabilities
+  // are advertised or the captured H1 snapshot certifies native_fork_context.supported.
   const canNativeServerFork =
     !temporaryChat &&
     (!serverChatId ||
+      nativeForkCapabilities?.protocol === "native_atomic_v1" ||
       (historySelection?.capture?.status === "captured" &&
         historySelection.capture.snapshot.native_fork_context?.supported ===
           true))

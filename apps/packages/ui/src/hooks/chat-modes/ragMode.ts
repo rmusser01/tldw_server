@@ -8,6 +8,7 @@ import {
   type Knowledge
 } from "~/store/option"
 import { generateHistory } from "@/utils/generate-history"
+import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import { pageAssistModel } from "@/models"
 import { humanMessageFormatter } from "@/utils/human-message"
 import { removeReasoning } from "@/libs/reasoning"
@@ -476,26 +477,75 @@ const prepareRagRetrieval = async (
   const ragRes = (await tldwClient.ragSearch(query, ragOptions)) as RagResponse
   ctx.assertPreparationCurrent?.()
   const docs = getRagDocuments(ragRes)
+  const rawRagRecord =
+    ragRes && typeof ragRes === "object"
+      ? (ragRes as unknown as Record<string, unknown>)
+      : {}
   const context = formatDocs(
-    docs.map((doc) => ({
-      pageContent: doc.content || doc.text || doc.chunk || "",
-      metadata: doc.metadata || {}
-    }))
+    docs.map((doc) => {
+      const rawDoc = doc as unknown as Record<string, unknown>
+      const mergedMeta: Record<string, unknown> = {
+        ...(doc.metadata || {}),
+        ...(rawDoc.id != null ? { source_id: (doc.metadata as Record<string, unknown>)?.source_id ?? rawDoc.id } : {}),
+        ...(rawDoc.source_id != null ? { source_id: rawDoc.source_id } : {}),
+        ...(rawDoc.chunk_id != null ? { chunk_id: rawDoc.chunk_id } : {}),
+        ...(rawDoc.revision_id != null ? { revision_id: rawDoc.revision_id } : {}),
+        ...(rawDoc.content_hash != null ? { content_hash: rawDoc.content_hash } : {})
+      }
+      return {
+        pageContent: doc.content || doc.text || doc.chunk || "",
+        metadata: mergedMeta
+      }
+    })
   )
-  const source = docs.map((doc) => ({
-    name:
-      getMetadataString(doc.metadata, "title") ||
-      getMetadataString(doc.metadata, "source") ||
-      "untitled",
-    type:
-      getMetadataString(doc.metadata, "type") ||
-      getMetadataString(doc.metadata, "media_type") ||
-      "unknown",
-    mode: "rag" as const,
-    url: getMetadataString(doc.metadata, "url"),
-    pageContent: doc.content || doc.text || doc.chunk || "",
-    metadata: doc.metadata || {}
-  }))
+  const source = docs.map((doc) => {
+    const rawDoc = doc as unknown as Record<string, unknown>
+    const docMeta: Record<string, unknown> = {
+      ...(doc.metadata || {}),
+      ...(rawDoc.id != null ? { id: rawDoc.id } : {}),
+      ...(rawDoc.source_id != null ? { source_id: rawDoc.source_id } : {}),
+      ...(rawDoc.chunk_id != null ? { chunk_id: rawDoc.chunk_id } : {}),
+      ...(rawDoc.revision_id != null ? { revision_id: rawDoc.revision_id } : {}),
+      ...(rawDoc.content_hash != null ? { content_hash: rawDoc.content_hash } : {}),
+      ...(typeof rawDoc.score === "number" ? { score: rawDoc.score } : {}),
+      ...(Array.isArray(rawRagRecord.citations)
+        ? { citations: rawRagRecord.citations }
+        : {}),
+      ...(Array.isArray(rawRagRecord.academic_citations)
+        ? { academic_citations: rawRagRecord.academic_citations }
+        : {}),
+      ...(Array.isArray(rawRagRecord.chunk_citations)
+        ? { chunk_citations: rawRagRecord.chunk_citations }
+        : {}),
+      ...(rawRagRecord.knowledge_trust !== undefined
+        ? { knowledge_trust: rawRagRecord.knowledge_trust }
+        : {}),
+      ...(Array.isArray(rawRagRecord.hard_citations)
+        ? { hard_citations: rawRagRecord.hard_citations }
+        : {})
+    }
+    return {
+      ...(rawDoc.id != null ? { id: String(rawDoc.id) } : {}),
+      ...(rawDoc.source_id != null ? { source_id: String(rawDoc.source_id) } : {}),
+      ...(rawDoc.chunk_id != null ? { chunk_id: String(rawDoc.chunk_id) } : {}),
+      ...(rawDoc.revision_id != null ? { revision_id: String(rawDoc.revision_id) } : {}),
+      ...(rawDoc.content_hash != null ? { content_hash: String(rawDoc.content_hash) } : {}),
+      ...(typeof rawDoc.score === "number" ? { score: rawDoc.score } : {}),
+      name:
+        getMetadataString(doc.metadata, "title") ||
+        getMetadataString(doc.metadata, "source") ||
+        "untitled",
+      type:
+        getMetadataString(doc.metadata, "type") ||
+        getMetadataString(doc.metadata, "media_type") ||
+        getMetadataString(doc.metadata, "source_type") ||
+        "unknown",
+      mode: "rag" as const,
+      url: getMetadataString(doc.metadata, "url"),
+      pageContent: doc.content || doc.text || doc.chunk || "",
+      metadata: docMeta
+    }
+  })
   return {
     query,
     context,
@@ -621,9 +671,14 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
     })
     ctx.assertPreparationCurrent?.()
 
+    const parsedTarget = parseProviderQualifiedModelSelection(ctx.selectedModel)
     let applicationChatHistory = generateHistory(
       ctx.historyForModel ?? ctx.history,
-      ctx.selectedModel
+      ctx.selectedModel,
+      {
+        targetProvider: parsedTarget.provider,
+        targetModel: parsedTarget.modelId || ctx.selectedModel
+      }
     )
 
     const templatesActive = false

@@ -59,6 +59,7 @@ import {
   formatSelectedHistory
 } from "@/db/dexie/helpers"
 import { generateHistory } from "@/utils/generate-history"
+import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import { excludeLocalRagDiagnostics } from "@/utils/local-rag-diagnostic"
 import { createImageDataUrl } from "@/utils/image-utils"
 import { humanMessageFormatter } from "@/utils/human-message"
@@ -670,10 +671,15 @@ const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> = {
       }
     }
 
+    const parsedTarget = parseProviderQualifiedModelSelection(ctx.selectedModel)
     let applicationChatHistory = generateHistory(
       ctx.historyForModel ?? ctx.history,
       ctx.selectedModel,
-      ctx.historyTurn ? { versioned: true } : undefined
+      {
+        ...(ctx.historyTurn ? { versioned: true } : {}),
+        targetProvider: parsedTarget.provider,
+        targetModel: parsedTarget.modelId || ctx.selectedModel
+      }
     )
     const baseSystemPrompts: string[] = []
     const overlayPrompt = ctx.overlaySystemPrompt?.trim() || ""

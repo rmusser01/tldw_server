@@ -614,6 +614,45 @@ export const IndependentBuddySession = ({
   )
 }
 
+const hashOpaqueTokenFingerprint = (token: string): string => {
+  // Deterministic non-reversible 64-bit FNV-1a pair so distinct opaque tokens
+  // always isolate Buddy sessions without storing or exposing raw credentials.
+  let h1 = 2166136261
+  let h2 = 374761393
+  for (let i = 0; i < token.length; i += 1) {
+    const code = token.charCodeAt(i)
+    h1 ^= code
+    h1 = Math.imul(h1, 16777619)
+    h2 ^= code ^ (i & 0xff)
+    h2 = Math.imul(h2, 2246822519)
+  }
+  return `opaque:${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`
+}
+
+const extractPrincipalSubjectFromToken = (
+  accessToken?: string | null
+): string | null => {
+  if (!accessToken || typeof accessToken !== "string") return null
+  const trimmed = accessToken.trim()
+  if (!trimmed) return null
+  const parts = trimmed.split(".")
+  if (parts.length === 3) {
+    try {
+      const normalized = parts[1].replace(/-/g, "+").replace(/_/g, "/")
+      const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4)
+      const decoded = JSON.parse(atob(padded)) as Record<string, unknown>
+      const sub =
+        decoded.sub ?? decoded.user_id ?? decoded.uid ?? decoded.username
+      if (typeof sub === "string" || typeof sub === "number") {
+        return `jwt:${String(sub)}`
+      }
+    } catch {
+      // Non-JSON JWT segment; fall through to non-reversible opaque fingerprint.
+    }
+  }
+  return hashOpaqueTokenFingerprint(trimmed)
+}
+
 export const IndependentBuddyHost = ({
   root = "web"
 }: {
@@ -627,13 +666,15 @@ export const IndependentBuddyHost = ({
     mode: s.mode,
     offlineBypass: s.offlineBypass
   }))
-  // Authentication changes create a new ephemeral UI lifetime. No credential or
-  // conversation identity is written to localStorage or exposed in a React key.
+  // Authentication principal changes create a new ephemeral UI lifetime, while
+  // same-user JWT token refreshes keep the Buddy session, speech, and drafts intact (R03).
+  // No credential or conversation identity is written to localStorage or exposed in a React key.
+  const principalSubject = extractPrincipalSubjectFromToken(config?.accessToken)
   const identity = [
     config?.serverUrl,
     config?.authMode,
     config?.apiKey,
-    config?.accessToken,
+    principalSubject,
     config?.authSource,
     config?.orgId
   ]

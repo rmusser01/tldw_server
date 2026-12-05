@@ -12,6 +12,10 @@ type Props = {
     score?: number
     relevance?: number
     chunk_id?: string
+    revision_id?: string
+    verification_status?: "verified" | "drifted" | "deleted" | "locked" | "external" | "unverified"
+    verification_reason?: string | null
+    current_revision?: string | null
     strategy?: string
     retrieval_strategy?: string
     search_mode?: string
@@ -80,6 +84,19 @@ export const MessageSource: React.FC<Props> = ({
     ""
   const url = source?.url
   const safeUrl = safeExternalUrl(url)
+  const verificationStatus = source?.verification_status
+  const isBlockedSource =
+    verificationStatus === "deleted" || verificationStatus === "locked"
+  const verificationBadgeLabel =
+    verificationStatus === "verified"
+      ? t("sourceStatusVerified", "Verified")
+      : verificationStatus === "drifted"
+        ? t("sourceStatusDrifted", "Revision changed")
+        : verificationStatus === "deleted"
+          ? t("sourceStatusDeleted", "Source deleted")
+          : verificationStatus === "locked"
+            ? t("sourceStatusLocked", "Access restricted")
+            : null
   const page = source?.metadata?.page
   const lineFrom = source?.metadata?.loc?.lines?.from
   const lineTo = source?.metadata?.loc?.lines?.to
@@ -179,7 +196,7 @@ export const MessageSource: React.FC<Props> = ({
   }, [emitDwell])
 
   if (!isExpandable) {
-    if (safeUrl) {
+    if (safeUrl && !isBlockedSource) {
       return (
         <a
           href={safeUrl}
@@ -188,15 +205,31 @@ export const MessageSource: React.FC<Props> = ({
           onClick={() => {
             onSourceNavigate && onSourceNavigate(source)
           }}
-          className="inline-flex items-center rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80 transition-shadow duration-200 ease-in-out hover:bg-surface hover:opacity-100 hover:shadow-md">
+          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80 transition-shadow duration-200 ease-in-out hover:bg-surface hover:opacity-100 hover:shadow-md">
           <span className="text-caption">{label}</span>
+          {verificationBadgeLabel && (
+            <span
+              data-testid={`source-verification-badge-${verificationStatus}`}
+              className="rounded border border-border bg-surface px-1 py-0.5 text-[10px] text-text-muted">
+              {verificationBadgeLabel}
+            </span>
+          )}
         </a>
       )
     }
 
     return (
-      <span className="inline-flex items-center rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80">
-        {label}
+      <span
+        data-testid={isBlockedSource ? "source-blocked-compact" : undefined}
+        className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80">
+        <span>{label}</span>
+        {verificationBadgeLabel && (
+          <span
+            data-testid={`source-verification-badge-${verificationStatus}`}
+            className="rounded border border-border bg-surface px-1 py-0.5 text-[10px] text-text-muted">
+            {verificationBadgeLabel}
+          </span>
+        )}
       </span>
     )
   }
@@ -223,8 +256,21 @@ export const MessageSource: React.FC<Props> = ({
           <KnowledgeIcon type={source.type} className="h-3 w-3" />
         )}
         <span className="text-caption">{label}</span>
+        {verificationBadgeLabel && (
+          <span
+            data-testid={`source-verification-badge-${verificationStatus}`}
+            className="rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-muted"
+          >
+            {verificationBadgeLabel}
+          </span>
+        )}
       </summary>
       <div className="mt-2 rounded-md border border-border bg-surface px-2 py-2 text-xs text-text-muted">
+        {source?.verification_reason && (
+          <p className="mb-1.5 rounded border border-border bg-surface2 px-2 py-1 text-[11px] text-text-muted">
+            {source.verification_reason}
+          </p>
+        )}
         <p className="whitespace-pre-wrap text-xs text-text-muted">{content}</p>
         {transparencyDetails.length > 0 && (
           <div className="mt-2 rounded-md border border-border bg-surface2 px-2 py-1.5">
@@ -256,7 +302,7 @@ export const MessageSource: React.FC<Props> = ({
                 {`Line ${lineFrom} - ${lineTo}`}
               </span>
             )}
-            {safeUrl && (
+            {safeUrl && !isBlockedSource && (
               <a
                 href={safeUrl}
                 target="_blank"

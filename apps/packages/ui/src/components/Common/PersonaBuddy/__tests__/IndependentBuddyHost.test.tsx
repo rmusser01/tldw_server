@@ -688,3 +688,28 @@ it("backs off Buddy reads that keep failing the same way (XP-16)", async () => {
   expect(failedReads).toBeGreaterThan(0)
   expect(failedReads).toBeLessThanOrEqual(6)
 })
+
+it("preserves Buddy session and unsent draft across same-user JWT accessToken refresh (R03)", async () => {
+  const makeJwt = (sub: string, exp: number) =>
+    `eyJhbGciOiJIUzI1NiJ9.${btoa(JSON.stringify({ sub, exp }))}.sig`
+  mocks.connection = {
+    ...mocks.connection,
+    accessToken: makeJwt("alice", 1000)
+  }
+  const view = render(<IndependentBuddyHost />)
+  const openBtn = await screen.findByRole("button", { name: "Open Duck — Research" })
+  fireEvent.click(openBtn)
+  const input = await screen.findByLabelText("Draft reply")
+  fireEvent.change(input, { target: { value: "Keep this unsent draft" } })
+  expect((input as HTMLInputElement).value).toBe("Keep this unsent draft")
+
+  // Refresh JWT for the SAME user -> MUST NOT remount or lose draft!
+  mocks.connection = {
+    ...mocks.connection,
+    accessToken: makeJwt("alice", 2000)
+  }
+  view.rerender(<IndependentBuddyHost />)
+  expect((screen.getByLabelText("Draft reply") as HTMLInputElement).value).toBe(
+    "Keep this unsent draft"
+  )
+})
