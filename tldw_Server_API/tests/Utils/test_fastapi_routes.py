@@ -158,26 +158,15 @@ def test_router_routes_version_changes_on_include() -> None:
 @pytest.mark.parametrize("protocol", ["http", "websocket"])
 def test_native_telemetry_logs_without_the_keyword_only_factory_break(protocol: str) -> None:
     """Our allowed dependency pair must retain actual HTTP/WS native logging."""
+    from unittest.mock import create_autospec
+
     from fastapi import __version__
     from fastapi.telemetry._asgi import NativeTelemetry
+    from opentelemetry._logs import Logger, LoggerProvider
 
-    class MemoryLogger:
-        def __init__(self) -> None:
-            self.records: list[dict] = []
-
-        def emit(self, **record) -> None:
-            self.records.append(record)
-
-    class OwnedProvider:
-        def __init__(self) -> None:
-            self.logger = MemoryLogger()
-            self.scopes: list[tuple] = []
-
-        def get_logger(self, name, version=None, schema_url=None, attributes=None):
-            self.scopes.append((name, version, schema_url, attributes))
-            return self.logger
-
-    provider = OwnedProvider()
+    provider = create_autospec(LoggerProvider, instance=True)
+    logger = create_autospec(Logger, instance=True)
+    provider.get_logger.return_value = logger
     middleware = NativeTelemetry(
         {
             "logger_provider": provider,
@@ -227,10 +216,11 @@ def test_native_telemetry_logs_without_the_keyword_only_factory_break(protocol: 
     assert messages == (
         [{"type": "http.response.start", "status": 500}] if protocol == "http" else [{"type": "websocket.accept"}]
     )
-    assert [(name, version) for name, version, _schema, _attributes in provider.scopes] == [("fastapi", __version__)]
-    assert len(provider.logger.records) == 1
-    assert provider.logger.records[0]["exception"] is failure
-    assert provider.logger.records[0]["event_name"] == (
+    assert [(call.args[0], call.args[1]) for call in provider.get_logger.call_args_list] == [("fastapi", __version__)]
+    assert logger.emit.call_count == 1
+    record = logger.emit.call_args.kwargs
+    assert record["exception"] is failure
+    assert record["event_name"] == (
         "http.server.request.exception" if protocol == "http" else "fastapi.websocket.exception"
     )
     assert "fastapi.telemetry" not in scope

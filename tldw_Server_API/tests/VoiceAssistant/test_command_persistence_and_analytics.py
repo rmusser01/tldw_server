@@ -17,6 +17,7 @@ from tldw_Server_API.app.api.v1.endpoints import voice_assistant
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.VoiceAssistant import db_helpers
 from tldw_Server_API.app.core.VoiceAssistant.intent_parser import IntentParser
@@ -111,6 +112,7 @@ async def voice(tmp_path, monkeypatch, voice_provider):
         )
         monkeypatch.setattr(router, "_execute_llm_chat", action)
         app = FastAPI()
+        app.add_middleware(ChaChaOperationMiddleware)
         app.include_router(voice_assistant.router, prefix=PREFIX)
         app.dependency_overrides[voice_assistant.get_request_user] = lambda: User(id=1, username="voice")
         app.dependency_overrides[voice_assistant.get_chacha_db_for_user] = lambda: db
@@ -195,6 +197,7 @@ async def voice_socket_auth(voice, tmp_path, monkeypatch, fresh_services):
             assert await runtime.get_db(str(db.db_path.parent), lambda: db, user_id=user_id) is db
             assert await ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id(user_id, client_id="voice_assistant") is db
             app = FastAPI()
+            app.add_middleware(ChaChaOperationMiddleware)
             app.state.services = fresh_services
             yield SimpleNamespace(token=jwt.create_access_token(user_id, "voice", "user"), app=app)
     finally:

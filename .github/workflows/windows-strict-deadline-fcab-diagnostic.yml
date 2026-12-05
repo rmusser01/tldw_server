@@ -1,0 +1,93 @@
+name: Current fcab Windows strict deadline diagnostic
+
+on:
+  push:
+    branches: [codex/uat390-391-controlled-qualification-20261203]
+    paths:
+      - .github/workflows/windows-strict-deadline-fcab-diagnostic.yml
+      - Helper_Scripts/ci/windows_strict_deadline_fcab_diagnostic.py
+      - Helper_Scripts/ci/test_windows_strict_deadline_fcab_diagnostic.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-strict-deadline-fcab-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deadline:
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/uat390-391-controlled-qualification-20261203' &&
+      github.run_attempt == 1
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      TEST_MODE: 'true'
+      DISABLE_HEAVY_STARTUP: '1'
+      TLDW_TEST_NO_DOCKER: '1'
+      AUTO_DOWNLOAD_MODELS: 'false'
+    steps:
+      - name: Checkout immutable fcab application
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: fcab5ada443c03e904d366677ff4676461fe6624
+          persist-credentials: false
+      - name: Checkout only the observer
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          path: .windows-deadline-fcab-observer
+          persist-credentials: false
+          sparse-checkout: |
+            Helper_Scripts/ci/windows_strict_deadline_fcab_diagnostic.py
+            Helper_Scripts/ci/windows_tcp_retirement_diagnostic.py
+          sparse-checkout-cone-mode: false
+      - name: Ordinary Python dependencies
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: '3.12'
+          extras: dev
+          use-uv: 'true'
+      - name: Observe the unchanged deadline case once
+        env:
+          WINDOWS_STRICT_DEADLINE_REPORT_DIR: ${{ runner.temp }}/windows-strict-deadline-fcab-metadata
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "$env:GITHUB_WORKSPACE\.windows-deadline-fcab-observer\Helper_Scripts\ci;$env:GITHUB_WORKSPACE"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $testExit = 1
+          try {
+            $captured = & python -m pytest -p no:cacheprovider -p no:faulthandler -p pytest_asyncio.plugin -p pytest_timeout -p pytest_mock -p windows_strict_deadline_fcab_diagnostic `
+              'tldw_Server_API/tests/unit/test_llamacpp_strict_async_transport.py::test_strict_deadline_retires_socket_without_a_retry' `
+              --import-mode=prepend -o timeout=300 -o timeout_method=thread --no-summary --tb=no --show-capture=no --disable-warnings -q 2>&1
+            $testExit = $LASTEXITCODE
+          } catch {
+            $testExit = 1
+          } finally {
+            $captured = $null
+          }
+          Write-Output "WINDOWS_STRICT_DEADLINE_EXIT=$testExit"
+          exit $testExit
+      - name: Both tracked source guards
+        if: always()
+        shell: pwsh
+        run: |
+          $actualHead = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actualHead -ne 'fcab5ada443c03e904d366677ff4676461fe6624') { throw 'Immutable source identity changed' }
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Immutable source changed' }
+          $observerHead = git -C .windows-deadline-fcab-observer rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $observerHead -ne "$env:GITHUB_SHA") { throw 'Observer identity changed' }
+          git -C .windows-deadline-fcab-observer diff --quiet HEAD --
+          exit $LASTEXITCODE
+      - name: Publish only closed diagnostic metadata
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: windows-strict-deadline-fcab-312-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows-strict-deadline-fcab-metadata/capsule.json
+          if-no-files-found: error
+          retention-days: 7

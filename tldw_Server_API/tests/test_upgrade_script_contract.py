@@ -103,11 +103,27 @@ elif arguments != ["pull", "origin", "main"]:
 """,
     )
 
+    shell_environment = tmp_path / "fixture startup with spaces.sh"
+    shell_environment.write_text(
+        r"""fixture_tools="$(cd -- "$UPGRADE_TEST_TOOLS" && pwd -P)" || exit 96
+export PATH="$fixture_tools:$PATH"
+if [[ "$(command -v git)" != "$fixture_tools/git" ]]; then
+    printf '%s\n' 'Refused nonowned Git execution' >&2
+    exit 96
+fi
+unset fixture_tools
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+
     def run(*arguments, precheck=0, postcheck=0):
         environment = os.environ.copy()
         environment.update(
             PYTHON=stub.as_posix(),
             PATH=str(tools) + os.pathsep + environment.get("PATH", ""),
+            BASH_ENV=shell_environment.as_posix(),
+            UPGRADE_TEST_TOOLS=tools.as_posix(),
             TMPDIR=temporary.as_posix(),
             UPGRADE_TEST_COMMANDS=str(commands),
             UPGRADE_PRECHECK_EXIT=str(precheck),
@@ -224,3 +240,69 @@ def test_upgrade_fixture_executes_checked_out_crlf_source(tmp_path, monkeypatch)
     assert not operations
     assert not (repository / "Backups").exists()
     assert not list(temporary.iterdir())
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(test_postcheck_failure_cannot_report_upgrade_success, id="postcheck"),
+        pytest.param(test_successful_code_update_keeps_migration_validation_pending, id="successful-update"),
+    ],
+)
+def test_upgrade_owns_git_after_shell_startup(upgrade_script, tmp_path, monkeypatch, case):
+    """Replay the actual contracts after startup places another Git first."""
+    refusing_tools = tmp_path / "startup tools with spaces"
+    refusing_tools.mkdir()
+    refusal = tmp_path / "refused-git.txt"
+    _write_command_stub(
+        refusing_tools / "git",
+        "import os\nfrom pathlib import Path\n"
+        'Path(os.environ["UPGRADE_CONTROL_REFUSAL_MARKER"]).write_text("refused")\n'
+        "raise SystemExit(97)\n",
+    )
+    startup = tmp_path / "startup guard with spaces.sh"
+    startup.write_text(
+        r"""control_tools="$(cd -- "$UPGRADE_CONTROL_TOOLS" && pwd -P)" || exit 96
+control_refusal="$(cd -- "$UPGRADE_CONTROL_REFUSAL_TOOLS" && pwd -P)" || exit 96
+export PATH="$control_refusal:$PATH"
+if [[ -n "${UPGRADE_CONTROL_BOOTSTRAP:-}" ]]; then
+    source "$UPGRADE_CONTROL_BOOTSTRAP"
+fi
+git() {
+    local selected
+    selected="$(type -P git)" || return 96
+    case "$selected" in
+        "$control_tools/git"|"$control_refusal/git") "$selected" "$@" ;;
+        *) printf '%s\n' 'Refused nonowned Git execution' >&2; return 96 ;;
+    esac
+}
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    real_run = subprocess.run
+    real_bash = _bash_executable()
+
+    def launch(arguments, **kwargs):
+        if arguments[0] != real_bash or not Path(arguments[1]).resolve().is_relative_to(tmp_path):
+            raise AssertionError("Only the owned Bash script may execute")
+        environment = dict(kwargs["env"])
+        python = Path(environment["PYTHON"])
+        if not python.resolve().is_relative_to(tmp_path):
+            raise AssertionError("Only the closed Python command double may execute")
+        bootstrap = environment.get("BASH_ENV", "")
+        if bootstrap and not Path(bootstrap).resolve().is_relative_to(tmp_path):
+            raise AssertionError("Only the owned fixture startup file may execute")
+        environment.update(
+            BASH_ENV=startup.as_posix(),
+            UPGRADE_CONTROL_BOOTSTRAP=bootstrap,
+            UPGRADE_CONTROL_TOOLS=python.parent.as_posix(),
+            UPGRADE_CONTROL_REFUSAL_TOOLS=refusing_tools.as_posix(),
+            UPGRADE_CONTROL_REFUSAL_MARKER=str(refusal),
+        )
+        return real_run(arguments, **{**kwargs, "env": environment})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", launch)
+        case(upgrade_script)
+    assert not refusal.exists()

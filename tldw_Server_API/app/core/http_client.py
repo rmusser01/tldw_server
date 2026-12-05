@@ -1908,11 +1908,17 @@ def _aiohttp_fallback_timeout(timeout: Any) -> Any:
     """An aiohttp ``ClientTimeout`` with its connect phases capped."""
     if aiohttp is None or not isinstance(timeout, aiohttp.ClientTimeout):
         return timeout
+    connect_cap = DEFAULT_CONNECT_TIMEOUT
+    if timeout.total is not None and timeout.total > 0:
+        # A connector timeout must precede the total timer to permit safe fallback.
+        connect_share = timeout.total / 2
+        if connect_share > 0:
+            connect_cap = min(connect_cap, connect_share)
     return aiohttp.ClientTimeout(
         total=timeout.total,
-        connect=_capped_connect(timeout.connect),
+        connect=min(_capped_connect(timeout.connect), connect_cap),
         sock_read=timeout.sock_read,
-        sock_connect=_capped_connect(timeout.sock_connect),
+        sock_connect=min(_capped_connect(timeout.sock_connect), connect_cap),
     )
 
 

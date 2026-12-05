@@ -1,0 +1,75 @@
+name: Task155 finite hosted Windows contract diagnostic
+
+on:
+  push:
+    branches: [codex/uat390-391-controlled-qualification-20261203]
+    paths:
+      - .github/workflows/windows-anchored-contract-probe-task155.yml
+      - Helper_Scripts/ci/windows_anchored_contract_probe_task155.py
+      - Helper_Scripts/ci/test_windows_anchored_contract_probe_task155.py
+      - Helper_Scripts/ci/windows_anchored_contract_probe_task155_abi.cpp
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-anchored-task155-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/uat390-391-controlled-qualification-20261203' &&
+      github.run_attempt == 1
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13']
+    steps:
+      - name: Checkout frozen application without importing it
+        timeout-minutes: 1
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 5ed9317ce0a8b82dd20a65cf2ecff777718ca963
+          persist-credentials: false
+      - name: Checkout only the four reviewed diagnostic sources
+        timeout-minutes: 1
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          path: .windows-anchored-observer
+          persist-credentials: false
+          sparse-checkout: |
+            Helper_Scripts/ci/windows_anchored_contract_probe_task155.py
+            Helper_Scripts/ci/test_windows_anchored_contract_probe_task155.py
+            Helper_Scripts/ci/windows_anchored_contract_probe_task155_abi.cpp
+            .github/workflows/windows-anchored-contract-probe-task155.yml
+          sparse-checkout-cone-mode: false
+      - name: Setup unchanged hosted Python
+        timeout-minutes: 1
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run pure controls and the explicit finite observer
+        id: observe
+        timeout-minutes: 14
+        shell: pwsh
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python .windows-anchored-observer/Helper_Scripts/ci/test_windows_anchored_contract_probe_task155.py -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python .windows-anchored-observer/Helper_Scripts/ci/windows_anchored_contract_probe_task155.py
+          exit $LASTEXITCODE
+      - name: Publish only independently closed private output
+        if: always() && steps.observe.outputs.safe_publication == 'true'
+        timeout-minutes: 1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: windows-anchored-task155-${{ matrix.python }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/task155-report/capsule
+          if-no-files-found: error
+          retention-days: 7

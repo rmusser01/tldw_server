@@ -640,12 +640,44 @@ def _child_physical_publisher(
             original(handle, **kwargs)
 
     blob_store._publish_native_file_at = paused
+    primary_error: BaseException | None = None
     try:
         result = _publish(io, generation) if stage == "final" else _chunk(io, generation)
         channel.send(("completed", result))
+    except BaseException as error:  # noqa: BLE001 -- Re-raise the primary after both cleanup attempts.
+        primary_error = error
     finally:
-        db.close_connection()
-        channel.close()
+        cleanup_errors: list[BaseException] = []
+        for cleanup in (db.close_all_connections, channel.close):
+            try:
+                cleanup()
+            except BaseException as error:  # noqa: BLE001 -- Re-raise faults after both cleanup attempts.
+                cleanup_errors.append(error)
+
+        def error_tail(error: BaseException, stopped: set[int]) -> tuple[BaseException, BaseException | None, set[int]]:
+            visited: set[int] = set()
+            while True:
+                visited.add(id(error))
+                following = error.__cause__
+                if following is None and not error.__suppress_context__:
+                    following = error.__context__
+                if following is None or id(following) in visited or id(following) in stopped:
+                    return error, following, visited
+                error = following
+
+        pending_error = primary_error
+        for cleanup_error in cleanup_errors:
+            if pending_error is None:
+                pending_error = cleanup_error
+                continue
+            tail, successor, visited = error_tail(pending_error, set())
+            if id(cleanup_error) not in visited:
+                cleanup_tail, _, _ = error_tail(cleanup_error, visited)
+                tail.__cause__ = cleanup_error
+                if successor is not None:
+                    cleanup_tail.__cause__ = successor
+        if pending_error is not None:
+            raise pending_error
 
 
 @pytest.mark.parametrize("stage,outcome", [("chunk", "drain"), ("final", "drain"), ("chunk", "die"), ("final", "die")])

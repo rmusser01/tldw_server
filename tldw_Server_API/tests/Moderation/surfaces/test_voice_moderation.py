@@ -311,19 +311,73 @@ def test_realtime_pipeline_block_is_a_refusal_the_provider_never_saw(realtime_ch
 
 @pytest.mark.parametrize("module", ["router.py", "intent_parser.py"])
 def test_voice_assistant_calls_name_their_surface(module):
-    """R8: the voice assistant stays dead; its LLM calls only carry the surface label."""
+    """R8: live canonical Voice calls and legacy calls carry the trusted surface label."""
     tree = ast.parse((_APP_ROOT / "core" / "VoiceAssistant" / module).read_text())
     calls = [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "chat_api_call_async"
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", getattr(node.func, "attr", None))
+        in {"chat_api_call_async", "perform_chat_api_call_async"}
     ]
     assert calls
     for call in calls:
+        assert (isinstance(call.func, ast.Name) and call.func.id == "chat_api_call_async") or (
+            isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == "llm_gateway"
+            and call.func.attr == "perform_chat_api_call_async"
+        )
         assert any(
             kw.arg == "llm_surface" and isinstance(kw.value, ast.Constant) and kw.value.value == "voice.assistant"
             for kw in call.keywords
         )
+
+
+@pytest.mark.parametrize("module", ["router.py", "intent_parser.py"])
+@pytest.mark.parametrize(
+    "mutation", ["missing", "wrong", "dynamic", "empty", "lookalike", "legacy_wrong", "legacy_valid"]
+)
+def test_voice_assistant_surface_guard_checks_actual_calls(module, mutation, tmp_path, monkeypatch):
+    """The real guard rejects lost labels/coverage and lookalikes, retaining legacy coverage."""
+    tree = ast.parse((_APP_ROOT / "core" / "VoiceAssistant" / module).read_text())
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "llm_gateway"
+        and node.func.attr == "perform_chat_api_call_async"
+    ]
+    assert calls
+    for call in calls:
+        if mutation == "empty":
+            call.func = ast.Name(id="not_a_provider_call", ctx=ast.Load())
+        elif mutation == "lookalike":
+            call.func.value = ast.Name(id="other_gateway", ctx=ast.Load())
+        elif mutation.startswith("legacy_"):
+            call.func = ast.Name(id="chat_api_call_async", ctx=ast.Load())
+        if mutation == "missing":
+            call.keywords = [keyword for keyword in call.keywords if keyword.arg != "llm_surface"]
+        else:
+            for keyword in call.keywords:
+                if keyword.arg == "llm_surface":
+                    if mutation in {"wrong", "legacy_wrong"}:
+                        keyword.value = ast.Constant(value="chat.completions")
+                    elif mutation == "dynamic":
+                        keyword.value = ast.Name(id="surface", ctx=ast.Load())
+    copied_root = tmp_path / "source-copy"
+    copied = copied_root / "core" / "VoiceAssistant" / module
+    copied.parent.mkdir(parents=True)
+    copied.write_text(ast.unparse(tree), encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setitem(globals(), "_APP_ROOT", copied_root)
+        if mutation == "legacy_valid":
+            test_voice_assistant_calls_name_their_surface(module)
+        else:
+            with pytest.raises(AssertionError):
+                test_voice_assistant_calls_name_their_surface(module)
 
 
 def test_client_extra_params_cannot_name_the_surface():
