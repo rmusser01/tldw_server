@@ -10,12 +10,16 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints.media import item, listing
+from tldw_Server_API.app.api.v1.utils import rag_cache
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.media_db import legacy_maintenance
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_repository import (
+    MediaLookupRepository,
+)
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 
 pytestmark = pytest.mark.integration
@@ -74,24 +78,24 @@ def test_single_trash_purge_after_restore_returns_conflict(stores, client, monke
     db, other = stores
     restored = _trash(db, "survives")
     trashed = _trash(db, "purged")
-    read = item.get_media_by_id
+    read = MediaLookupRepository.by_id
     candidate_reads = []
 
-    def restore_after_read(handle, media_id, **kwargs):
-        row = read(handle, media_id, **kwargs)
+    def restore_after_read(repo, media_id, **kwargs):
+        row = read(repo, media_id, **kwargs)
         if media_id == restored and not candidate_reads:
             assert row["is_trash"]
-            assert other.restore_from_trash(media_id)
             candidate_reads.append(media_id)
+            assert other.restore_from_trash(media_id)
         return row
 
-    monkeypatch.setattr(item, "get_media_by_id", restore_after_read)
+    monkeypatch.setattr(MediaLookupRepository, "by_id", restore_after_read)
     vectors = []
 
     async def delete_vectors(_user, *, media_id):
         vectors.append(media_id)
 
-    monkeypatch.setattr(item._rag_cache, "delete_media_vectors", delete_vectors)
+    monkeypatch.setattr(rag_cache, "delete_media_vectors", delete_vectors)
     assert client.delete(f"/api/v1/media/{restored}/permanent").status_code == 409
     assert candidate_reads == [restored]
     assert db.get_media_by_id(restored) and _links(db, restored) == 1
@@ -111,15 +115,14 @@ def test_bulk_trash_purge_reports_only_actual_deletions(stores, client, monkeypa
     db, other = stores
     restored = _trash(db, "restored during bulk")
     trashed = _trash(db, "deleted during bulk")
-    discover = listing.list_trashed_media_ids
+    purge = legacy_maintenance.permanently_delete_items
 
-    def restore_after_discovery(handle):
-        found = discover(handle)
-        assert set(found) == {restored, trashed}
+    def restore_before_purge(db_instance, media_ids, **kwargs):
+        assert set(media_ids) == {restored, trashed}
         assert other.restore_from_trash(restored)
-        return found
+        return purge(db_instance, media_ids, **kwargs)
 
-    monkeypatch.setattr(listing, "list_trashed_media_ids", restore_after_discovery)
+    monkeypatch.setattr(legacy_maintenance, "permanently_delete_items", restore_before_purge)
     response = client.post("/api/v1/media/trash/empty")
     assert response.status_code == 200
     assert response.json() == {"deleted_count": 1, "failed_count": 1, "failed_ids": [restored], "remaining_count": 0}
