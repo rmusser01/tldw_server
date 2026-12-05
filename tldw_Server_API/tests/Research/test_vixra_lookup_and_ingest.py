@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import paper_search
+from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.Third_Party import Vixra
 
 VID = "1901.0001"
@@ -30,6 +31,13 @@ class ProbeBody(httpx.SyncByteStream):
 
     def close(self):
         self.closed = True
+
+
+def _static_fetch(status: int, text: str = ""):
+    def _fetch(**kwargs):
+        return httpx.Response(status, text=text)
+
+    return _fetch
 
 
 @pytest.mark.parametrize("route", ["by-id", "ingest"])
@@ -57,16 +65,28 @@ async def test_vixra_checks_declared_pdf_with_bounded_read(route, has_pdf, monke
         finally:
             with_body.close()
 
-    download = AsyncMock(return_value=b"%PDF-offline")
+    downloads = []
+
+    class _FakeDownloadClient:
+        def __init__(self):
+            self.headers = {}
+
+        def get(self, url, timeout=None):
+            downloads.append(url)
+            return httpx.Response(200, content=b"%PDF-offline")
+
+    class _FakeMediaWriter:
+        def add_media_with_keywords(self, **kwargs):
+            return 3, "paper-uuid", "stored"
+
     process = AsyncMock(return_value={"content": "paper"})
     from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib
 
     monkeypatch.setattr(Vixra, "fetch", fetch)
     monkeypatch.setattr(Vixra, "stream_response", stream, raising=False)
-    monkeypatch.setattr(paper_search, "_download_pdf_bytes", download)
+    monkeypatch.setattr(http_client, "_instantiate_client", lambda _factory, _kwargs: _FakeDownloadClient())
     monkeypatch.setattr(PDF_Processing_Lib, "process_pdf_task", process)
-    monkeypatch.setattr(paper_search, "_ingest_paper_search_media", lambda **kw: (3, "paper-uuid", "stored"))
-    paper_search_app.dependency_overrides[paper_search.get_media_db_for_user] = lambda: object()
+    paper_search_app.dependency_overrides[paper_search.get_media_db_for_user] = _FakeMediaWriter
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=paper_search_app), base_url="http://test") as client:
         method = client.post if route == "ingest" else client.get
         reply = await method(f"/api/v1/paper-search/vixra/{route}", params={"vid": VID, "perform_chunking": False})
@@ -77,28 +97,49 @@ async def test_vixra_checks_declared_pdf_with_bounded_read(route, has_pdf, monke
         assert probes == [DECLARED]
     if route == "ingest":
         assert reply.status_code == (200 if has_pdf else 404)
-        assert download.await_count == process.await_count == int(has_pdf)
+        assert len(downloads) == process.await_count == int(has_pdf)
         if has_pdf:
-            assert download.await_args.args == (DECLARED,)
+            assert downloads == [DECLARED]
+            assert reply.json() == {"message": "stored", "media_id": 3, "media_uuid": "paper-uuid"}
+        else:
+            assert reply.json()["detail"] == "viXra PDF not found for ID"
     else:
         assert reply.status_code == 200
         assert reply.json()["title"]
         assert reply.json()["pdf_url"] == (DECLARED if has_pdf else None)
 
 
-@pytest.mark.parametrize("status,expected", [(404, 404), (410, 404), (503, 503)])
+@pytest.mark.parametrize(
+    "status,expected,expected_detail,expect_probes",
+    [
+        (404, 404, "viXra item not found", True),
+        (410, 404, "viXra item not found", True),
+        (503, 503, "Upstream provider request failed", False),
+    ],
+)
 @pytest.mark.asyncio
-async def test_vixra_reports_absent_or_unavailable_provider(status, expected, monkeypatch, paper_search_app):
-    monkeypatch.setattr(Vixra, "fetch", lambda **kw: httpx.Response(status))
+async def test_vixra_reports_absent_or_unavailable_provider(
+    status, expected, expected_detail, expect_probes, monkeypatch, paper_search_app
+):
+    probes = []
+    monkeypatch.setattr(Vixra, "fetch", _static_fetch(status))
 
     @contextmanager
     def absent(**kwargs):
+        probes.append(kwargs["url"])
         yield httpx.Response(404)
 
     monkeypatch.setattr(Vixra, "stream_response", absent, raising=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=paper_search_app), base_url="http://test") as client:
         reply = await client.get("/api/v1/paper-search/vixra/by-id", params={"vid": VID})
     assert reply.status_code == expected
+    assert reply.json()["detail"] == expected_detail
+    expected_probes = (
+        [f"https://vixra.org/pdf/{VID}.pdf", *(f"https://vixra.org/pdf/{VID}v{n}.pdf" for n in range(1, 6))]
+        if expect_probes
+        else []
+    )
+    assert probes == expected_probes
 
 
 def test_vixra_uses_citation_metadata_and_closes_redirects(monkeypatch):
@@ -106,7 +147,7 @@ def test_vixra_uses_citation_metadata_and_closes_redirects(monkeypatch):
               <meta content="Ana" name="citation_author"><meta name="citation_date" content="2019">
               <meta content="https://vixra.org/pdf/declared.pdf" name="citation_pdf_url">
               <a href="/pdf/other.pdf">Mirror</a>"""
-    monkeypatch.setattr(Vixra, "fetch", lambda **kw: httpx.Response(200, text=page))
+    monkeypatch.setattr(Vixra, "fetch", _static_fetch(200, page))
     hops = []
     body = ProbeBody(b"%PDF-")
 
@@ -137,7 +178,7 @@ def test_vixra_uses_citation_metadata_and_closes_redirects(monkeypatch):
 
 
 def test_vixra_verifies_legacy_versioned_pdf_when_abstract_is_missing(monkeypatch):
-    monkeypatch.setattr(Vixra, "fetch", lambda **kw: httpx.Response(404))
+    monkeypatch.setattr(Vixra, "fetch", _static_fetch(404))
     checked = []
     expected = f"https://vixra.org/pdf/{VID}v1.pdf"
 
@@ -157,7 +198,7 @@ def test_vixra_verifies_legacy_versioned_pdf_when_abstract_is_missing(monkeypatc
 
 
 def test_vixra_distinguishes_pdf_provider_outage_from_a_missing_pdf(monkeypatch):
-    monkeypatch.setattr(Vixra, "fetch", lambda **kw: httpx.Response(200, text="<h1>Known</h1>"))
+    monkeypatch.setattr(Vixra, "fetch", _static_fetch(200, "<h1>Known</h1>"))
 
     @contextmanager
     def unavailable(**kwargs):
@@ -174,7 +215,7 @@ def test_vixra_does_not_ingest_a_cited_paper_before_the_requested_download(has_s
     stale = "https://vixra.org/pdf/outdated.pdf"
     meta = f'<meta name="citation_pdf_url" content="{stale}">' if has_stale_meta else ""
     page = f'{meta}<h1>Requested paper</h1><a href="{other}">Related paper</a><a href="{own}">PDF</a>'
-    monkeypatch.setattr(Vixra, "fetch", lambda **kw: httpx.Response(200, text=page))
+    monkeypatch.setattr(Vixra, "fetch", _static_fetch(200, page))
     observed = []
 
     @contextmanager
@@ -239,7 +280,7 @@ def test_vixra_redirect_chain_checks_only_recognizable_provider_ids(vid, redirec
     target = urljoin(hop, redirect_target)
     own = f"https://vixra.org/pdf/{vid}.pdf"
     html = f'<meta name="citation_pdf_url" content="{declared}"><a href="{own}">PDF</a>'
-    monkeypatch.setattr(Vixra, "fetch", lambda **kwargs: httpx.Response(200, text=html))
+    monkeypatch.setattr(Vixra, "fetch", _static_fetch(200, html))
     seen = []
     closed = []
 
