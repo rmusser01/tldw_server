@@ -6644,10 +6644,15 @@ export const PlaygroundForm = ({
                             onClick={openFollowUpResearchModal}
                             disabled={followUpResearchPending}
                           >
-                            {t(
-                              "playground:actions.followUpResearch",
-                              "Follow-up Research",
-                            )}
+                            {attachedResearchContext
+                              ? t(
+                                  "playground:actions.followUpResearch",
+                                  "Follow-up Research",
+                                )
+                              : t(
+                                  "playground:actions.launchResearch",
+                                  "Launch Research",
+                                )}
                           </Button>
                         </div>
                       ) : null}
@@ -7619,7 +7624,11 @@ export const PlaygroundForm = ({
           open={followUpResearchModalOpen}
           onCancel={closeFollowUpResearchModal}
           destroyOnHidden
-          title={t("playground:actions.followUpResearch", "Follow-up Research")}
+          title={
+            attachedResearchContext
+              ? t("playground:actions.followUpResearch", "Follow-up Research")
+              : t("playground:actions.launchResearch", "Launch Research")
+          }
           footer={
             <div className="flex flex-wrap justify-end gap-2">
               <Button
