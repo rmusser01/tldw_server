@@ -80,6 +80,28 @@ async def _one_phase(tmp_path, monkeypatch, manager, session, *, fail=False, sto
     return calls
 
 
+async def test_old_delivery_cannot_acknowledge_a_claimed_successors_cancellation(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Research.jobs import handle_research_phase_job
+    from tldw_Server_API.app.core.Research.phase_jobs import dispatch_pending_phase
+
+    manager, db, run = _fixture(tmp_path, monkeypatch)
+    old = manager.acquire_next_job(domain="research", queue="default", worker_id="old", lease_seconds=60)
+    await handle_research_phase_job(old, research_db_path=tmp_path / "research.db", outputs_dir=tmp_path / "outputs")
+    dispatch_pending_phase(manager, db, db.get_session(run.id))
+    current = manager.acquire_next_job(domain="research", queue="default", worker_id="current", lease_seconds=60)
+    service = ResearchService(research_db_path=tmp_path / "research.db", outputs_dir=tmp_path / "outputs", job_manager=manager)
+    service.cancel_run(owner_user_id="1", session_id=run.id)
+
+    manager.release_job(old["id"], worker_id="old", lease_id=old["lease_id"], enforce=True)
+    await _one_phase(tmp_path, monkeypatch, manager, run)
+
+    observed = db.get_session(run.id)
+    assert (observed.control_state, observed.active_job_id) == ("cancel_requested", str(current["id"]))
+    assert manager.get_job(current["id"])["lease_id"] == current["lease_id"]
+    events = db.list_run_events_after(owner_user_id="1", session_id=run.id, after_id=0)
+    assert all(event.event_type != "terminal" for event in events)
+
+
 async def test_autonomous_phase_queues_bound_successor_before_parent_completion(tmp_path, monkeypatch):
     manager, db, session = _fixture(tmp_path, monkeypatch)
     completion_receipts = []
