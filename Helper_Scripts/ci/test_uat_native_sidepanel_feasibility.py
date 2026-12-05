@@ -549,6 +549,7 @@ def capability_observation():
             "sessionDetached": True,
             "queryEntered": True,
             "rejection": "none",
+            "targetFacts": target_facts("missing"),
         },
         "views": {
             "status": "observed",
@@ -592,6 +593,30 @@ let now = 0, resolveSession, resolveQuery, resolveWindow
 const target = { type: 'other', url: owned, targetId: privateValue, title: privateValue }
 const foreign = { type: privateValue, url: 'chrome-extension://' + 'b'.repeat(32) + '/sidepanel.html', title: privateValue }
 let targets = [foreign, target]
+if (mode.startsWith('target-facts-')) {
+  Object.assign(target, { browserContextId: privateValue, attached: true, subtype: 'prerender' })
+  const reference = { type: 'page', url: `chrome-extension://${extensionId}/options.html#/settings`, browserContextId: privateValue }
+  targets.push(reference)
+  if (mode === 'target-facts-missing-options') targets.pop()
+  if (mode === 'target-facts-ambiguous-options') targets.push({ ...reference })
+  if (mode === 'target-facts-invalid-reference') reference.browserContextId = ''
+  if (mode === 'target-facts-nonpage-reference') reference.type = 'iframe'
+  if (mode === 'target-facts-missing-context') delete target.browserContextId
+  if (mode === 'target-facts-invalid-context') target.browserContextId = false
+  if (mode === 'target-facts-different-context') target.browserContextId += '-different'
+  if (mode === 'target-facts-unknown-attached') target.attached = 1
+  if (mode === 'target-facts-detached') target.attached = false
+  if (mode === 'target-facts-invalid-subtype') target.subtype = { privateValue }
+  if (mode === 'target-facts-absent-subtype') delete target.subtype
+  if (mode === 'target-facts-options-capacity') targets.push(...Array(8).fill(reference))
+  if (mode === 'target-facts-options-first') targets.reverse()
+  if (mode === 'target-facts-throwing-context') Object.defineProperty(target, 'browserContextId', {
+    get() { throw new Error(privateValue) },
+  })
+  if (mode === 'target-facts-foreign-getters') for (const key of ['browserContextId', 'attached', 'subtype']) {
+    Object.defineProperty(foreign, key, { get() { throw new Error(privateValue) } })
+  }
+}
 if (mode === 'foreign') targets = [foreign, { ...target, url: owned.replace('/sidepanel.html', '/sidepanel.htmlx') }]
 if (mode === 'unknown-type') targets = [{ ...target, type: privateValue }]
 if (mode === 'target-shape') targets = [null]
@@ -1030,6 +1055,386 @@ class NativeCapabilityObservationTests(unittest.TestCase):
                 self.assertEqual(gate.public_native_capability_observation(data), {"availability": "invalid"})
                 with self.assertRaises(ValueError):
                     gate.validate_native(data)
+
+
+def target_facts(reference="unique"):
+    """Literal closed oracle for one native target and one same-context reference."""
+    value = {
+        "optionsTargets": 1,
+        "optionsReference": "unique",
+        "contextValid": 1,
+        "contextMissing": 0,
+        "contextInvalid": 0,
+        "attachedTrue": 1,
+        "attachedFalse": 0,
+        "attachedUnknown": 0,
+        "subtypePresent": 1,
+        "subtypeAbsent": 0,
+        "subtypeInvalid": 0,
+        "sameContext": 1,
+        "differentContext": 0,
+        "unknownContext": 0,
+    }
+    if reference == "missing":
+        value.update(
+            optionsTargets=0,
+            optionsReference="missing",
+            contextValid=0,
+            contextMissing=1,
+            attachedTrue=0,
+            attachedUnknown=1,
+            subtypePresent=0,
+            subtypeAbsent=1,
+            sameContext=0,
+            unknownContext=1,
+        )
+    return value
+
+
+def public_page_observation():
+    """Literal public-Page snapshot; no Page/target identity substitute."""
+    return {
+        "status": "observed",
+        "total": 3,
+        "sidepanel": 0,
+        "options": 1,
+        "empty": 1,
+        "other": 1,
+        "pageEvents": 1,
+        "closedPages": 1,
+        "sidepanelSeenPages": 1,
+        "listenerCleanup": True,
+    }
+
+
+def run_actual_public_page_observation(scenario="owned"):
+    """Execute only the actual synchronous helper in a fixed owned Node VM."""
+    source = DRIVER.with_suffix(".spec.cjs").read_text(encoding="utf-8")
+    start = source.index("const NATIVE_CAPABILITY_TYPES")
+    helpers = source[start : source.index("\ntest(title,", start)]
+    node = shutil.which("node")
+    if node is None:
+        raise RuntimeError("The existing Node executable is required for pure Page controls")
+    script = r"""
+const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const vm = require('node:vm')
+const input = JSON.parse(readFileSync(0, 'utf8'))
+const extensionId = 'a'.repeat(32)
+const privateValue = 'PRIVATE-url-id-title-document-error'
+const mode = input.scenario
+let waits = 0
+class Events {
+  constructor() { this.listeners = new Map() }
+  on(name, listener) {
+    const rows = this.listeners.get(name) || new Set()
+    rows.add(listener); this.listeners.set(name, rows); return this
+  }
+  off(name, listener) { this.listeners.get(name)?.delete(listener); return this }
+  emit(name, ...args) { for (const listener of [...(this.listeners.get(name) || [])]) listener(...args) }
+  count() { return [...this.listeners.values()].reduce((sum, rows) => sum + rows.size, 0) }
+}
+const allPages = []
+class OwnedPage extends Events {
+  constructor(value) { super(); this.value = value; this.frame = {}; allPages.push(this) }
+  url() { return this.value }
+  mainFrame() { return this.frame }
+  navigate(value) { this.value = value; this.emit('framenavigated', this.frame) }
+  title() { throw new Error('Title inspection is forbidden') }
+  evaluate() { throw new Error('Page evaluation is forbidden') }
+  bringToFront() { throw new Error('Page activation is forbidden') }
+}
+const options = new OwnedPage(`chrome-extension://${extensionId}/options.html#/settings`)
+const empty = new OwnedPage('about:blank')
+const foreign = new OwnedPage(`https://private.invalid/${privateValue}`)
+const panel = new OwnedPage(`chrome-extension://${extensionId}/sidepanel.html#/`)
+const context = new Events()
+let pages = [options, empty, foreign]
+context.pages = () => [...pages]
+if (mode === 'initial-capacity') pages = Array.from({ length: 17 }, () => new OwnedPage('about:blank'))
+if (mode === 'duplicate-pages') pages.push(empty)
+if (mode === 'invalid-url') foreign.value = 'not a URL'
+if (mode === 'colon-url') foreign.value = ':'
+if (mode === 'url-throws') foreign.url = () => { throw new Error(privateValue) }
+if (mode === 'partial-on-throws') {
+  const on = empty.on
+  empty.on = function(name, listener) {
+    on.call(this, name, listener)
+    if (name === 'framenavigated') throw new Error(privateValue)
+    return this
+  }
+}
+if (mode === 'off-throws') {
+  const off = empty.off
+  empty.off = function(name, listener) {
+    off.call(this, name, listener)
+    if (name === 'close') throw new Error(privateValue)
+    return this
+  }
+}
+let foreignCalls = 0
+const foreignListener = () => { foreignCalls += 1 }
+context.on('page', foreignListener)
+const sandbox = { context, extensionId, URL, result: null,
+  setTimeout() { waits += 1; throw new Error('No timer is permitted') },
+  performance: { now() { throw new Error('No clock is needed') } } }
+vm.runInNewContext(input.helpers + '\nresult = typeof observePublicPages === "function" ? observePublicPages(context, extensionId) : null', sandbox, { timeout: 1000 })
+if (sandbox.result) {
+  if (mode === 'subframe') panel.value = 'about:blank'
+  pages.push(panel); context.emit('page', panel)
+  if (mode === 'duplicate-events') context.emit('page', panel)
+  if (mode === 'event-capacity') for (let index = 0; index < 16; index += 1) {
+    context.emit('page', new OwnedPage('about:blank'))
+  }
+  if (mode === 'subframe') {
+    panel.value = 'about:blank'
+    const subframe = { url() { throw new Error('Subframe URL inspection is forbidden') } }
+    panel.emit('framenavigated', subframe)
+  } else {
+    panel.navigate('about:blank')
+    panel.navigate(`chrome-extension://${extensionId}/sidepanel.html#/`)
+  }
+  if (mode === 'late-url') empty.value = `chrome-extension://${extensionId}/sidepanel.html#/`
+  panel.emit('close'); panel.emit('close'); pages = pages.filter(page => page !== panel)
+  const observation = sandbox.result.finish()
+  const afterFinish = JSON.stringify(observation)
+  context.emit('page', new OwnedPage(privateValue))
+  panel.emit('close')
+  process.stdout.write(JSON.stringify({ observation, waits, foreignCalls,
+    ownedListenersRemaining: allPages.reduce((sum, page) => sum + page.count(), 0),
+    contextListenersRemaining: context.count(), stableAfterFinish: afterFinish === JSON.stringify(observation),
+    sameFinishObject: sandbox.result.finish() === observation }))
+} else process.stdout.write(JSON.stringify({ observation: null, waits }))
+"""
+    result = subprocess.run(
+        [node, "--input-type=commonjs", "--eval", script],
+        input=json.dumps({"helpers": helpers, "scenario": scenario}),
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=5,
+        env={key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "WINDIR") if key in os.environ},
+    )
+    return json.loads(result.stdout)
+
+
+class NativeTargetAndPublicPageCountsTests(unittest.TestCase):
+    def test_actual_cdp_response_reports_closed_context_attachment_and_subtype_facts(self):
+        result = run_actual_native_page_failure("target-facts-owned")
+        self.assertEqual(result["observation"]["cdp"].get("targetFacts"), target_facts())
+        self.assertIs(result["sameOriginalError"], True)
+        self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_actual_public_page_helper_partitions_and_retires_only_owned_listeners(self):
+        result = run_actual_public_page_observation()
+        self.assertEqual(result["observation"], public_page_observation())
+        self.assertEqual((result["ownedListenersRemaining"], result["contextListenersRemaining"]), (0, 1))
+        self.assertEqual((result["waits"], result["foreignCalls"]), (0, 2))
+        self.assertIs(result["stableAfterFinish"], True)
+        self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_extended_closed_schema_keeps_original_matching_page_failure(self):
+        observed = capability_observation()
+        observed["cdp"]["targetFacts"] = target_facts()
+        observed["views"]["focused"] = True
+        self.assertEqual(
+            gate.public_native_capability_observation({"nativeCapabilityObservation": observed}),
+            {"availability": "present", **observed},
+        )
+        data = native_receipt()
+        pages = public_page_observation()
+        pages.update(sidepanel=1, empty=0)
+        data.update(nativeCapabilityObservation=observed, publicPageObservation=pages)
+        gate.validate_native(data)
+        data["nativePageCount"] = 0
+        with self.assertRaises(ValueError):
+            gate.validate_native(data)
+
+    def test_missing_ambiguous_and_invalid_options_never_prove_context_equality(self):
+        for scenario, count, reference in (
+            ("missing-options", 0, "missing"),
+            ("ambiguous-options", 2, "ambiguous"),
+            ("invalid-reference", 1, "invalid"),
+            ("nonpage-reference", 1, "invalid"),
+        ):
+            with self.subTest(scenario=scenario):
+                result = run_actual_native_page_failure("target-facts-" + scenario)
+                expected = target_facts()
+                expected.update(optionsTargets=count, optionsReference=reference, sameContext=0, unknownContext=1)
+                self.assertEqual(result["observation"]["cdp"]["targetFacts"], expected)
+                self.assertIs(result["sameOriginalError"], True)
+                self.assertEqual(result["events"].count("query"), 1)
+
+    def test_actual_target_metadata_is_strict_and_order_independent(self):
+        changes = {
+            "missing-context": {"contextValid": 0, "contextMissing": 1, "sameContext": 0, "unknownContext": 1},
+            "invalid-context": {"contextValid": 0, "contextInvalid": 1, "sameContext": 0, "unknownContext": 1},
+            "different-context": {"sameContext": 0, "differentContext": 1},
+            "unknown-attached": {"attachedTrue": 0, "attachedUnknown": 1},
+            "detached": {"attachedTrue": 0, "attachedFalse": 1},
+            "invalid-subtype": {"subtypePresent": 0, "subtypeInvalid": 1},
+            "absent-subtype": {"subtypePresent": 0, "subtypeAbsent": 1},
+            "options-first": {},
+            "foreign-getters": {},
+        }
+        for scenario, change in changes.items():
+            with self.subTest(scenario=scenario):
+                result = run_actual_native_page_failure("target-facts-" + scenario)
+                expected = target_facts()
+                expected.update(change)
+                self.assertEqual(result["observation"]["cdp"]["targetFacts"], expected)
+                self.assertEqual(result["events"].count("query"), 1)
+                self.assertEqual(result["events"].count("detach"), 1)
+                self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_target_metadata_faults_and_capacity_remain_unknown_and_preserve_primary_failure(self):
+        for scenario in ("throwing-context", "options-capacity"):
+            with self.subTest(scenario=scenario):
+                result = run_actual_native_page_failure("target-facts-" + scenario)
+                self.assertEqual(result["observation"]["cdp"]["status"], "invalid")
+                self.assertIsNone(result["observation"]["cdp"]["targetFacts"])
+                self.assertIsNone(result["observation"]["cdp"]["targetCounts"])
+                self.assertIs(result["sameOriginalError"], True)
+                self.assertEqual(result["events"].count("detach"), 1)
+                self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_target_schema_rejects_missing_raw_bool_overflow_and_inconsistent_facts(self):
+        variants = []
+        for field, value in (
+            ("optionsTargets", True),
+            ("optionsTargets", 9),
+            ("optionsTargets", -1),
+            ("optionsReference", []),
+            ("optionsReference", "PRIVATE"),
+            ("contextValid", 1.0),
+            ("contextValid", 2),
+            ("sameContext", 0),
+            ("optionsReference", "missing"),
+            ("optionsReference", "ambiguous"),
+            ("optionsReference", "invalid"),
+        ):
+            value_copy = target_facts()
+            value_copy[field] = value
+            variants.append(value_copy)
+        missing = target_facts()
+        del missing["attachedUnknown"]
+        variants.extend((missing, {**target_facts(), "browserContextId": "PRIVATE"}, None, [], False))
+        for facts in variants:
+            with self.subTest(facts=facts):
+                observed = capability_observation()
+                observed["cdp"]["targetFacts"] = facts
+                data = native_receipt()
+                data["nativeCapabilityObservation"] = observed
+                self.assertEqual(gate.public_native_capability_observation(data), {"availability": "invalid"})
+                with self.assertRaises(ValueError):
+                    gate.validate_native(data)
+
+    def test_duplicate_notifications_are_bounded_unique_lifecycle_facts(self):
+        result = run_actual_public_page_observation("duplicate-events")
+        expected = public_page_observation()
+        expected["pageEvents"] = 2
+        self.assertEqual(result["observation"], expected)
+        self.assertEqual(result["foreignCalls"], 3)
+        self.assertEqual((result["ownedListenersRemaining"], result["contextListenersRemaining"]), (0, 1))
+        self.assertIs(result["sameFinishObject"], True)
+
+    def test_subframes_do_not_count_as_mainframe_navigation_and_final_snapshot_sees_late_url(self):
+        for scenario, changes in (
+            ("subframe", {"sidepanelSeenPages": 0}),
+            ("late-url", {"sidepanel": 1, "empty": 0, "sidepanelSeenPages": 2}),
+        ):
+            with self.subTest(scenario=scenario):
+                result = run_actual_public_page_observation(scenario)
+                expected = public_page_observation()
+                expected.update(changes)
+                self.assertEqual(result["observation"], expected)
+                self.assertEqual((result["ownedListenersRemaining"], result["contextListenersRemaining"]), (0, 1))
+                self.assertEqual(result["waits"], 0)
+
+    def test_public_page_faults_and_bounds_are_invalid_and_attempt_all_owned_listener_cleanup(self):
+        for scenario in (
+            "initial-capacity",
+            "event-capacity",
+            "duplicate-pages",
+            "invalid-url",
+            "url-throws",
+            "partial-on-throws",
+            "off-throws",
+        ):
+            with self.subTest(scenario=scenario):
+                result = run_actual_public_page_observation(scenario)
+                expected = dict.fromkeys(gate.PUBLIC_PAGE_COUNTS)
+                expected.update(status="invalid", listenerCleanup=scenario != "off-throws")
+                self.assertEqual(result["observation"], expected)
+                self.assertEqual((result["ownedListenersRemaining"], result["contextListenersRemaining"]), (0, 1))
+                self.assertEqual(result["waits"], 0)
+                self.assertIs(result["stableAfterFinish"], True)
+                self.assertNotIn("PRIVATE", json.dumps(result))
+                data = native_receipt()
+                data["publicPageObservation"] = result["observation"]
+                self.assertEqual(gate.public_page_observation(data), {"availability": "present", **expected})
+                with self.assertRaises(ValueError):
+                    gate.validate_native(data)
+
+    def test_public_page_schema_rejects_open_fields_noninteger_counts_and_false_cleanup(self):
+        variants = []
+        for field, value in (
+            ("total", True),
+            ("total", 3.0),
+            ("total", -1),
+            ("total", 17),
+            ("total", 2),
+            ("sidepanelSeenPages", -1),
+            ("sidepanel", 1),
+            ("status", []),
+            ("status", "PRIVATE"),
+            ("listenerCleanup", False),
+            ("listenerCleanup", 1),
+        ):
+            value_copy = public_page_observation()
+            value_copy[field] = value
+            variants.append(value_copy)
+        missing = public_page_observation()
+        del missing["closedPages"]
+        unobserved_seen = public_page_observation()
+        unobserved_seen.update(sidepanel=1, empty=0, sidepanelSeenPages=0)
+        false_invalid = public_page_observation()
+        false_invalid["status"] = "invalid"
+        variants.extend(
+            (missing, unobserved_seen, false_invalid, {**public_page_observation(), "url": "PRIVATE"}, None, [], False)
+        )
+        for value in variants:
+            with self.subTest(value=value):
+                data = native_receipt()
+                data["publicPageObservation"] = value
+                self.assertEqual(gate.public_page_observation(data), {"availability": "invalid"})
+                with self.assertRaises(ValueError):
+                    gate.validate_native(data)
+
+    def test_observation_is_stopped_before_original_context_cleanup_without_new_waits(self):
+        source = DRIVER.with_suffix(".spec.cjs").read_text(encoding="utf-8")
+        self.assertLess(source.index("publicPageObserver.finish()"), source.index("await context.close()"))
+        self.assertIn("receipt.publicPageObservation = publicPageObserver.finish()", source)
+        wrapper = DRIVER.read_text(encoding="utf-8")
+        self.assertLess(
+            wrapper.index('capsule["publicPageObservation"] = public_page_observation(raw)'),
+            wrapper.index("if exitcode != 0:"),
+        )
+
+    def test_colon_url_is_invalid_and_listener_cleanup_cannot_qualify_it(self):
+        result = run_actual_public_page_observation("colon-url")
+        expected = dict.fromkeys(gate.PUBLIC_PAGE_COUNTS)
+        expected.update(status="invalid", listenerCleanup=True)
+        self.assertEqual(result["observation"], expected)
+        self.assertEqual((result["ownedListenersRemaining"], result["contextListenersRemaining"]), (0, 1))
+        self.assertEqual((result["waits"], result["foreignCalls"]), (0, 2))
+        self.assertIs(result["stableAfterFinish"], True)
+        self.assertIs(result["sameFinishObject"], True)
+        self.assertNotIn("PRIVATE", json.dumps(result))
+        data = native_receipt()
+        data["publicPageObservation"] = result["observation"]
+        with self.assertRaises(ValueError):
+            gate.validate_native(data)
 
 
 if __name__ == "__main__":

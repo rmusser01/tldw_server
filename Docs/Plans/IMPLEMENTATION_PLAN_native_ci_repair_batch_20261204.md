@@ -90,13 +90,13 @@ Read-only Windows checkpoint review confirms Task15472 remains Done with its Win
 **Goal**: Bind source, canonical tracking and normal configured checks.
 **Success Criteria**: Quality5735/no new offenses, cached hooks, actual nonempty AC/DoD exact and independent final-index review CLEAR.
 **Tests**: Existing per-unit static evidence, Python3.12 compile without imports, full quality ratchet and normal configured hooks.
-**Status**: In Progress
+**Status**: Complete
 
 ### Next-batch Stage 3: Publish reviewed source
 **Goal**: Normal commit/exact4d lease to the same Native PR, then only Task155's changed five-file unit to the existing TEMP branch.
 **Success Criteria**: Source/index/commit patch exact, fresh remote/REST/GQL/body guards, protected objects and clean Native worktree restored after TEMP publication.
 **Tests**: Full publication guards, independent final index, normal commit/push and protected-window restoration receipts. TEMP path filters exclude unchanged sidepanel execution.
-**Status**: Not Started
+**Status**: Complete
 
 ### Next-batch Stage 4: Obtain actual hosted evidence
 **Goal**: Qualify the changed source without old-head or local-control substitution.
@@ -104,6 +104,58 @@ Read-only Windows checkpoint review confirms Task15472 remains Done with its Win
 **Tests**: Complete metadata pagination, actual successful admitted steps, and one bound content read per genuinely new adverse artifact/log.
 **Status**: In Progress
 
+Verified Native next-batch publication: `d9ef818b64b44c385f14d9fbf3f876fd9607c843`, parent4d/tree `fca3a0eabbe6b95f7a02efd4f7eb83b8f7760212`. All20files/12sourcefiles match independent final-index review and staged=committed patch148987B/SHA256 `74ea9cb50d9de0d511a6a2165fa94da6a87d3f71a1c01eaabec5799a1e0f57aa`. Normal applicable pre-commit stage checks pass in1.737s with zero initializations/installs; normal commit0.376s/exact4d fast-forward lease push0/3.909s. A subsequent helper check incorrectly assumed a configured upstream and exited1; the push itself succeeded. No push retry or tracking configuration change occurred. Direct remote plus independent REST/GQL verifyD9, OPEN/ready/unarmed/unmerged. The first complete new-head census has14checks (6success/3in_progress/4skip/1neutral), seven successful endpoints once/zero retries; new-head actual scopes remain OPEN. Body SHA256 `7029642f61b85cb53029d8e1a4ccf2e8ad9a79f4d55388d020e55691aab474d8`, authored outsideCubic remains `34904a703e510fb42026a850bca1d18ee81dd168e27a73028037e6b66fcbc152`. CodeRabbit's changed comment is directly observed skipped-review/configuration metadata, not code approval. No body rewrite/merge/arming occurred.
+
+The15 cached configured entries being healthy is separate from the14 applicable pre-commit stage outcomes (including configured path skips). The configured pre-push `local-ci-fast` tier was NOT run or passed: it broadly selects actual application/SDK pytest/xdist against origin/dev and may re-exec the primary3.11 environment, beyond the current local runtime scope. No skip/no-pytest flag, hook/configuration bypass or environment reconstruction was used; normal installed push hooks remained active. Supported pure controls, syntax/scoped static/security and actual hosted evidence retain their precise limits.
+
+Verified TEMP155-only publication: `e5cc5804206c121287e01ce2190ca2bd58dcf633`, parentdda/tree `60c5d1bc2ee21363fa9d497dea01ffeb0ab7438b`. Five files/three source files; independent final index CLEAR and exact staged=committed patch19245B/SHA256 `99bcd600c0312b0e93bedabf9fe976603edd65f11cc84d04986b8c806dec905d`; cached applicable pre-commit checks PASS1.725s/zero initialization/install, normal commit0.530s/exactdda fast-forward push0/3.546s. The protected window returned to NativeD9 with all131owned bytes/modes exact, empty index/tracked clean, zero stash operations and the protected lock unread. Individual original objects remain exact; no aggregate-ref reconciliation/equality is asserted. Direct remote verifies both heads. The new E5 head creates only Windows prerequisite run47498710101/push1, completedFAIL by08:22:33UTC; unchanged Task127 was not triggered. Root's one complete run inventory has one endpoint/one page and no run/job/content reads; Workflow now binds the genuinely new completed actual step/capsule before diagnosis. No phase/signature/cap cause or native success is inferred from run status.
+
+The Task127 observer's next bounded metadata unit is associated through official backlog-py before edits and now released after restoration. It will preserve the frozen original scenario and budgets while distinguishing optional target-context/attachment and public Page URL/lifecycle observations. Separately, parent83 associates a DESIGN-ONLY secure Windows service-checkpoint adapter specification and staged plan before those documentation edits; Task15472 stays Done with its original limitation, ADR105 immutable, no new code/native policy or weaker fallback is approved by that design work. All original provider/native/cold/release acceptance remains open.
+
+The original fcab run47438334852 is now independently observed completedFAIL at08:38:42UTC. The same fully paginated jobs collection contains all1210 configured Native names, with no missing name:1158conclusion-success/41failure/11cancel. The unchanged strict actual-step encoder binds1153 successful executions; five success labels are not promoted without that proof. Non-Native helpers are10success/6skip/6failure. This is completed old-head execution with failures, not current-head qualification or all-case success; reuse the completed run/bindings without another run/jobs GET. The late macOS313 integrations145413563336 log was consumed once after two complete annotations:335206B/3626lines/SHA256 `53869ecddcf6b358de2bccfe8a0a555c01a331a781fef48a8ca2e7fb13cdd941`, binding `f3839d1ba233033a516c053db343e3ae3de87cbe0026cbcd3524e25a3b85b5ad`. Its observed summary has2fail/4704pass/31skip; the failed nodes are the same two Task3499 document-generation methods already causally repaired in Native4d/D9. Their repaired full owner remains unqualified. The aggregate release-verdict failure145607365503 is classified from that same jobs collection without annotations/log GET. Fifty-one executable logs are consumed; the disputed Windows integrations145413563512 read is still blocked pending its explicit scoped exception.
+
+CurrentD9 E2E actual scope is qualified once and cached: run47498023915/pull_request/attempt1/e2e-smoke.yml completedSUCCESS. macOS145605504237/runner1000992720 executed critical08:16:04–08:18:00 and multi-user excludingJobs08:18:00–08:18:27; Ubuntu145605504252/runner1000992719 critical08:17:44–08:20:50 and multi-user08:20:50–08:21:46, all named steps SUCCESS and all19 steps completeSUCCESS/SKIP each. WorkflowSHA961fcdf6143263eb9d8e3784b6776257335f3d5ef417e22f4ff380691c17d6d6; fulljobsSHA `1be2072aaa3d077d0cd0554ff4a069b7437e4ed350be29a934403eb303118412`; binding `7b9f3a156ba3c854853bcc995d4dba862185b53e8922eddaff7fe45699c30d4c`. Two executed jobs, no individual case-count claim; no logs/artifacts. Reuse without run/jobs GET while head/run/attempt are unchanged. Current Jobs and overall Native/cold/provider/release qualification remain OPEN.
+
+The E5 prerequisite's new actual capsule isolates the exact guard: run47498710101/job145607610090/runner1000992751 failed actual step5 at08:22:12–08:22:26, with complete two annotations and one artifact15923358433 read. ZIP5370B SHA256 `9a6c257e80ed72654e894bc465f3b84cd42d8322e5a74b849a705292cd98a6a4` matches inventory digest/size; sole capsule.json22978B SHA256 `63441770d962b58cb4fe0fcdcb0f6a29323d3758e86c615908a12500189b4502`; binding `587b22a738f8b65f4904e9d31cc15281d374d586bf32c589bfb3401d42262bbb`. Both reason and primary class are `dependency_final_record_limit`;64unique validated rows comprise59public platform plus all five exact pinned NuGet6.11.2.1 entries. Dispatch attempted once, child retired and cleanup confirmed, elapsed11078ms; all signature/native acceptance flags remain false. Final source guard was not reached; projected null/default fields do not prove unattempted phases or signing success. The next assembly identity and total closure count remain unknown. No logs or content refetch occurred.
+
+After read-only review and two alternative comparisons, Root associates and approves one causal64-to128 metadata-record capacity change in the producer and consumer. Per-record dynamic/identity/name/root/reparse/size/held-hash/family/pin/duplicate checks precede the count guard and stay exact; raising evidence capacity does not load additional assemblies. Graph512/reference128/input16384/output65536/100MiB per file and174/177/180second limits, crypto/policy/telemetry/negative controls/admission and native holds remain unchanged.128records do not guarantee byte fit: both independent byte refusals remain, with no truncation into success. Actual consumer65/128 RED,128 acceptance/129 refusal below the byte cap, last-record corruption and exact byte boundaries are required before review. The existing managed plan and Task155 track this new unit; no new ADR/trust rule. Its next genuine hosted source is the third attempt; another count/overflow failure requires stopping and reassessing rather than repeatedly increasing limits.
+
 ## Independent security dispositions
 
 Task159 and Task13583 fixed trusted test-AST execution sites are reviewed test-only non-vulnerabilities, with their raw B102 findings retained unsuppressed. Private Task13519 projection.py96 and Task111 projection.py56/71 compile only reviewed fingerprinted named source/control ASTs with exact omissions and fixed inert namespaces; full builtins remain, so these are not untrusted-code sandboxes or general execution waivers. Independent reviewers resolved the exact sites; no finding suppression or baseline growth occurred. Task111 repository scope has36LOW assertion findings and no MEDIUM/HIGH/errors; its two private B102 findings are outside the shipped code. All per-unit security/source limits and actual hosted holds remain binding.
+
+## Bounded observer and metadata-capacity follow-up — 2026-12-05 UTC
+
+### Follow-up Stage 1: Diagnose exact source boundaries
+**Goal**: Correct evidence record capacity and observe closed sidepanel facts while preserving the original oracle.
+**Success Criteria**: Genuine actual-consumer RED/GREEN, original assertions/budgets, typed refusal/privacy and independent ACTUAL/security review.
+**Tests**: Task15554 pure controls and Task12763 pure controls, including the Root-requested colon correction.
+**Status**: Complete
+
+### Follow-up Stage 2: Freeze and review combined index
+**Goal**: Publish two diagnostic units, proposal-only checkpoint documents and canonical tracking.
+**Success Criteria**: Exact hashes, original nine nonempty AC/DoD, scoped static/security, normal cached hooks and independent final-index CLEAR.
+**Tests**: Compile without imports, quality ratchet, canonical records, source/index/patch guards and configured checks.
+**Status**: In Progress
+
+### Follow-up Stage 3: Normal same-branch publication
+**Goal**: Commit/push to existing Native PR, then only changed127/155 diagnostics to existing TEMP branch.
+**Success Criteria**: Exact lease/staged-committed patch, fresh remote/REST/GQL/body guards, protected Native bytes restored.
+**Tests**: Normal hooks/commit/push and protected-window proof. Preserve useful D9 PostgreSQL execution before superseding its head.
+**Status**: Not Started
+
+### Follow-up Stage 4: Actual hosted qualification
+**Goal**: Bind new source execution with all native/provider/release holds explicit.
+**Success Criteria**: Complete actual-step proof without old-head/local substitution; third Windows count/overflow failure triggers reassessment.
+**Tests**: Completed metadata and one content read per genuinely new artifact/log; no completed fcab/consumed-evidence GET.
+**Status**: Not Started
+
+Task155 manifest2a96b947e27ecd39960094b568c7d409faa6aa7fbc86ea47c5bf8d89938f27c8: actual-consumer RED2FAIL/.021s ->54PASS/.456s, original44methods/77definitions and producer/consumer inverses exact. Only paired64->128 count literals change production; per-record trust/pins and all byte/graph/time/resource limits remain. Valid128 rows may exceed65536 bytes and must refuse. Same two unsuppressed LOW Bandit/no new findings, independent ACTUAL/security CLEAR. No local PS/SDK/native execution/signature qualification.
+
+Task127 successor98c99bd705d5a670b71e306e6f3a523cab94ca544e178a5806302584d9d11bea preserves prior65030 and all proofs. Root rejected colon-as-empty; genuine same-helper RED->GREEN removes only that exemption.63PASS/91 owned pure Node VM children; original50/prior62 methods/15expects/2polls/budgets exact, privacy/invalid metadata/owned cleanup retained. Same9LOW/no new findings; optional observations do not qualify original matching-sidepanel Page failure.
+
+Checkpoint documents remain design-only. Owner profile pending; NT root acquisition and conditional name/removal race exclusion remain unresolved. Official header resolves rendered conditional rename members, without installed ABI proof. No code, ADR/policy adoption, enabled backend, weaker fallback or Task155 P1 transfer. Missing original provider inputs and native/cold/release criteria stay OPEN.
+
+### Raw security-baseline clarification before publication
+
+Security-baseline clarification before next-batch publication: Task127 raw Bandit is8LOW at NativeD9 ->9LOW in this candidate, because one new fixed5-second NodeVM subprocess test-control call is B603. The9 count is unchanged only relative to prior65030/its colon-corrected successor. The new LOW is retained unsuppressed and independently reviewed as a test-only non-vulnerability: fixed reviewed executable/argv/source, shell=False, bounded child time/output, explicitly owned pure VM controls, no private/native/application/network inputs or sandbox claim. No MEDIUM/HIGH/errors/skips and no detector/baseline/suppression growth. Earlier same9/no-new wording refers to the correction delta and must not be read as zero new raw LOW findings versus D9. Task155 retains the exact original two LOW fingerprints. Source/unit proofs unchanged; Root metadata clarified only.

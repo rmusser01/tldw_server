@@ -264,7 +264,7 @@ def unique_fields(pairs):
 
 def assembly_rows(rows):
     """Validate bounded public dependency facts without accepting a fallback family."""
-    if type(rows) is not list or len(rows) > 64:
+    if type(rows) is not list or len(rows) > 128:
         raise Refused("dependency_unbound")
     names = set()
     pinned = set()

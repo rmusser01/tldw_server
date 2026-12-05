@@ -72,7 +72,7 @@ function Record-Assembly([Reflection.Assembly] $Assembly) {
         if ($script:assemblyPaths[$name] -ine $path -or $script:assemblyRows[$name].identity -cne $Assembly.FullName) { throw 'Ambiguous dependency refused' }
         return
     }
-    if ($script:assemblyRows.Count -ge 64) {
+    if ($script:assemblyRows.Count -ge 128) {
         $script:phase = $script:dependencyLimitReason
         throw 'Dependency count refused'
     }

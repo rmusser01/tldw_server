@@ -56,6 +56,144 @@ function ownedNativeTargetCounts(response, extensionId) {
   return counts
 }
 
+function ownedNativeTargetFacts(response, extensionId) {
+  const facts = {
+    optionsTargets: 0, optionsReference: 'missing',
+    contextValid: 0, contextMissing: 0, contextInvalid: 0,
+    attachedTrue: 0, attachedFalse: 0, attachedUnknown: 0,
+    subtypePresent: 0, subtypeAbsent: 0, subtypeInvalid: 0,
+    sameContext: 0, differentContext: 0, unknownContext: 0,
+  }
+  const validContext = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\u0000-\u001f\u007f]/.test(value)
+  try {
+    const panels = [], options = []
+    for (const row of response.targetInfos) {
+      if (!row.url.startsWith('chrome-extension://')) continue
+      const url = new URL(row.url)
+      if (url.host !== extensionId || url.username || url.password) continue
+      if (url.pathname === '/sidepanel.html') panels.push(row)
+      if (url.pathname === '/options.html') options.push(row)
+    }
+    if (panels.length > 8 || options.length > 8) return null
+    facts.optionsTargets = options.length
+    facts.optionsReference = options.length === 0 ? 'missing' : options.length > 1 ? 'ambiguous' :
+      options[0].type === 'page' && validContext(options[0].browserContextId) ? 'unique' : 'invalid'
+    for (const row of panels) {
+      const contextValid = validContext(row.browserContextId)
+      if (contextValid) facts.contextValid += 1
+      else if (!Object.hasOwn(row, 'browserContextId')) facts.contextMissing += 1
+      else facts.contextInvalid += 1
+      if (row.attached === true) facts.attachedTrue += 1
+      else if (row.attached === false) facts.attachedFalse += 1
+      else facts.attachedUnknown += 1
+      if (!Object.hasOwn(row, 'subtype')) facts.subtypeAbsent += 1
+      else if (typeof row.subtype === 'string' && row.subtype.length > 0 && row.subtype.length <= 128 && !/[\u0000-\u001f\u007f]/.test(row.subtype)) facts.subtypePresent += 1
+      else facts.subtypeInvalid += 1
+      if (!contextValid || facts.optionsReference !== 'unique') facts.unknownContext += 1
+      else if (row.browserContextId === options[0].browserContextId) facts.sameContext += 1
+      else facts.differentContext += 1
+    }
+    return facts
+  } catch { return null }
+}
+
+function observePublicPages(context, extensionId) {
+  const records = new Map()
+  let valid = typeof extensionId === 'string' && /^[a-p]{32}$/.test(extensionId)
+  let pageEvents = 0, closedPages = 0, sidepanelSeenPages = 0
+  let stopped = false, registered = false, finished
+  const classify = value => {
+    if (typeof value !== 'string' || value.length > 4096) { valid = false; return 'other' }
+    if (value === '') return 'empty'
+    try {
+      const url = new URL(value)
+      if (url.protocol === 'about:' && url.pathname === 'blank') return 'empty'
+      if (url.protocol === 'chrome-extension:' && url.host === extensionId && !url.username && !url.password) {
+        if (url.pathname === '/sidepanel.html') return 'sidepanel'
+        if (url.pathname === '/options.html') return 'options'
+      }
+      return 'other'
+    } catch { valid = false; return 'other' }
+  }
+  const observe = (page, event) => {
+    if (stopped) return
+    if (event && ++pageEvents > 16) valid = false
+    if (records.has(page)) return
+    if (!page || records.size >= 16) { valid = false; return }
+    const record = { closed: false, seen: false, closeRegistered: false, navigationRegistered: false }
+    records.set(page, record)
+    const noteURL = () => {
+      try {
+        if (classify(page.url()) === 'sidepanel' && !record.seen) {
+          record.seen = true
+          sidepanelSeenPages += 1
+        }
+      } catch { valid = false }
+    }
+    record.close = () => {
+      if (stopped) return
+      if (!record.closed) { record.closed = true; closedPages += 1 }
+      noteURL()
+    }
+    record.navigate = frame => {
+      if (stopped) return
+      try { if (frame === page.mainFrame()) noteURL() } catch { valid = false }
+    }
+    try {
+      record.closeRegistered = true
+      page.on('close', record.close)
+      record.navigationRegistered = true
+      page.on('framenavigated', record.navigate)
+      noteURL()
+    } catch { valid = false }
+  }
+  const onPage = page => observe(page, true)
+  try {
+    if (!valid) throw new Error('Invalid observation identity')
+    registered = true
+    context.on('page', onPage)
+    const initial = context.pages()
+    if (!Array.isArray(initial) || initial.length > 16 || new Set(initial).size !== initial.length) valid = false
+    else initial.forEach(page => observe(page, false))
+  } catch { valid = false }
+  return { finish() {
+    if (finished) return finished
+    const counts = { total: 0, sidepanel: 0, options: 0, empty: 0, other: 0 }
+    try {
+      const current = context.pages()
+      if (!Array.isArray(current) || current.length > 16 || new Set(current).size !== current.length) valid = false
+      else {
+        counts.total = current.length
+        for (const page of current) {
+          observe(page, false)
+          const category = classify(page.url())
+          counts[category] += 1
+          const record = records.get(page)
+          if (category === 'sidepanel' && record && !record.seen) { record.seen = true; sidepanelSeenPages += 1 }
+        }
+      }
+    } catch { valid = false }
+    stopped = true
+    let listenerCleanup = true
+    if (registered) {
+      try { context.off('page', onPage) } catch { listenerCleanup = false }
+    }
+    for (const [page, record] of records) {
+      if (record.closeRegistered) {
+        try { page.off('close', record.close) } catch { listenerCleanup = false }
+      }
+      if (record.navigationRegistered) {
+        try { page.off('framenavigated', record.navigate) } catch { listenerCleanup = false }
+      }
+    }
+    valid = valid && listenerCleanup && pageEvents <= 16 && closedPages <= 16 && sidepanelSeenPages <= 16
+    const observed = { ...counts, pageEvents, closedPages, sidepanelSeenPages }
+    finished = { status: valid ? 'observed' : 'invalid',
+      ...Object.fromEntries(Object.entries(observed).map(([key, value]) => [key, valid ? value : null])), listenerCleanup }
+    return finished
+  } }
+}
+
 async function readForegroundOptionsWindow() {
   let queryEntered = false
   const reply = (status, windowId = null) => ({ status, windowId, queryEntered })
@@ -116,7 +254,7 @@ async function observeNativeCapabilities(context, options, extensionId, windowId
     extensionIdValid: typeof extensionId === 'string' && /^[a-p]{32}$/.test(extensionId),
     nativeWindowIdValid: Number.isInteger(windowId) && windowId >= 0 && windowId <= 2147483647,
   }
-  const emptyCdp = (status, queryEntered = false, rejection = 'none') => ({ status, targetCounts: null, sessionDetached: null, queryEntered, rejection })
+  const emptyCdp = (status, queryEntered = false, rejection = 'none') => ({ status, targetCounts: null, targetFacts: null, sessionDetached: null, queryEntered, rejection })
   const emptyViews = (status, details = {}) => ({
     status, windowCount: null, visibility: 'unobserved', focused: null,
     foregroundWindow: 'unobserved', windowQueryEntered: false, queryEntered: false,
@@ -151,7 +289,8 @@ async function observeNativeCapabilities(context, options, extensionId, windowId
         const response = await session.send('Target.getTargets')
         if (expired) return emptyCdp('timed-out')
         const counts = ownedNativeTargetCounts(response, extensionId)
-        observed = counts ? { ...emptyCdp('observed', true), targetCounts: counts } : emptyCdp('invalid', true)
+        const facts = counts ? ownedNativeTargetFacts(response, extensionId) : null
+        observed = counts && facts ? { ...emptyCdp('observed', true), targetCounts: counts, targetFacts: facts } : emptyCdp('invalid', true)
       }
     } catch { observed = emptyCdp('failed', result.cdp.queryEntered) }
     finally {
@@ -229,7 +368,7 @@ test(title, async () => {
       checkpoint: 'not-started', outcome: 'pending', exceptionClass: 'none', contextReturned: false,
     },
   }
-  let context
+  let context, publicPageObserver
   try {
     receipt.launchObservation.checkpoint = 'persistent-context'
     context = await chromium.launchPersistentContext(process.env.UAT_NATIVE_PROFILE, {
@@ -254,6 +393,7 @@ test(title, async () => {
     const extensionId = new URL(worker.url()).host
     expect(extensionId).toMatch(/^[a-p]{32}$/)
     receipt.extensionId = extensionId
+    publicPageObserver = observePublicPages(context, extensionId)
     const origin = `chrome-extension://${extensionId}`
     receipt.launchObservation.checkpoint = 'manifest-file'
     const manifest = JSON.parse(readFileSync(path.join(extensionDir, 'manifest.json'), 'utf8'))
@@ -349,6 +489,7 @@ test(title, async () => {
     }
     throw error
   } finally {
+    if (publicPageObserver) receipt.publicPageObservation = publicPageObserver.finish()
     try {
       if (context) await context.close()
       receipt.contextClosed = true

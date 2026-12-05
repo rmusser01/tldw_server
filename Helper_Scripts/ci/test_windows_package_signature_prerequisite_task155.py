@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -129,6 +130,31 @@ def complete_reply(pins):
             for pin in pins
         ],
     }
+
+
+def capacity_reply(pins, count, *, maximal=False):
+    """Serialized consumer inputs only; no installed assembly or SDK is modeled."""
+    reply = complete_reply(pins)
+    for index in range(count - len(reply["assemblies"])):
+        name = f"System.CapacityRecord{index:03d}"
+        if maximal:
+            name += "N" * (128 - len(name))
+        identity = name + ", Version=1.0.0.0, Culture=neutral"
+        if maximal:
+            identity += " " * (512 - len(identity))
+        reply["assemblies"].append(
+            {
+                "name": name,
+                "identity": identity,
+                "root": "powershell",
+                "file": name + ".dll",
+                "sha256": "a" * 64,
+                "bytes": 104857600 if maximal else 1234,
+                "scope": "platform",
+                "locationBound": True,
+            }
+        )
+    return reply
 
 
 def canonical_pins():
@@ -429,6 +455,137 @@ class SignatureParentControls(unittest.TestCase):
 
     def test_zz_no_application_sdk_or_runtime_attempt(self):
         self.assertEqual(_attempts, [])
+
+
+class CapacityParentControls(unittest.TestCase):
+    """Exercise actual consumption at independent record and wire boundaries."""
+
+    def assert_inventory_accepted(self, count):
+        pins = canonical_pins()
+        raw = json.dumps(capacity_reply(pins, count), separators=(",", ":")).encode("ascii")
+        self.assertLessEqual(len(raw), 65536)
+        try:
+            result = parent.read_reply(raw, pins)
+        except parent.Refused as error:
+            self.fail("Complete bounded inventory refused: " + error.reason)
+        self.assertEqual(len(result["assemblies"]), count)
+
+    def test_consumer_accepts_65_complete_public_assembly_rows(self):
+        self.assert_inventory_accepted(65)
+
+    def test_consumer_accepts_128_complete_public_assembly_rows(self):
+        self.assert_inventory_accepted(128)
+
+    def test_consumer_refuses_129_rows_even_below_byte_limit(self):
+        pins = canonical_pins()
+        raw = json.dumps(capacity_reply(pins, 129), separators=(",", ":")).encode("ascii")
+        self.assertLessEqual(len(raw), 65536)
+        with self.assertRaises(parent.Refused) as caught:
+            parent.read_reply(raw, pins)
+        self.assertEqual(caught.exception.reason, "dependency_unbound")
+
+    def test_every_final_row_at_capacity_is_still_validated(self):
+        pins = canonical_pins()
+        changes = (
+            lambda row: row.update(root="user"),
+            lambda row: row.update(file="Other.dll"),
+            lambda row: row.update(identity="Other, Version=1.0.0.0"),
+            lambda row: row.update(sha256="not-a-hash"),
+            lambda row: row.update(bytes=True),
+            lambda row: row.update(bytes=0),
+            lambda row: row.update(bytes=104857601),
+            lambda row: row.update(scope="nuget-pinned"),
+            lambda row: row.update(locationBound=False),
+            lambda row: row.update(rawPath="not-public-metadata"),
+            lambda row: row.update(
+                name="Custom.Unreviewed", file="Custom.Unreviewed.dll", identity="Custom.Unreviewed, Version=1.0.0.0"
+            ),
+            lambda row: row.update(
+                name="NuGet.Commands", file="NuGet.Commands.dll", identity="NuGet.Commands, Version=6.11.2.1"
+            ),
+        )
+        for index, change in enumerate(changes):
+            reply = capacity_reply(pins, 128)
+            change(reply["assemblies"][-1])
+            raw = json.dumps(reply, separators=(",", ":")).encode("ascii")
+            self.assertLessEqual(len(raw), 65536)
+            with self.subTest(index=index), self.assertRaises(parent.Refused) as caught:
+                parent.read_reply(raw, pins)
+            self.assertEqual(caught.exception.reason, "dependency_unbound")
+
+    def test_duplicate_or_missing_pinned_assembly_at_capacity_refuses(self):
+        pins = canonical_pins()
+        duplicate = capacity_reply(pins, 128)
+        duplicate["assemblies"][-1] = copy.deepcopy(duplicate["assemblies"][5])
+        missing = capacity_reply(pins, 128)
+        missing["assemblies"][0] = copy.deepcopy(missing["assemblies"][-1])
+        missing["assemblies"][0].update(
+            name="System.CapacityReplacement",
+            file="System.CapacityReplacement.dll",
+            identity="System.CapacityReplacement, Version=1.0.0.0, Culture=neutral",
+        )
+        for label, reply in (("duplicate", duplicate), ("missing-pinned", missing)):
+            raw = json.dumps(reply, separators=(",", ":")).encode("ascii")
+            self.assertLessEqual(len(raw), 65536)
+            with self.subTest(case=label), self.assertRaises(parent.Refused):
+                parent.read_reply(raw, pins)
+
+    def test_capacity_does_not_bypass_mandatory_verification_proof(self):
+        pins = canonical_pins()
+        changes = (
+            lambda reply: reply["policy"].update(allowUnsigned=True),
+            lambda reply: reply["policy"].update(revocationMode="Offline"),
+            lambda reply: reply["telemetry"].update(after=False),
+            lambda reply: reply["controls"].update(unsignedRejected=False),
+            lambda reply: reply["controls"].update(integrityMismatchRejected=False),
+            lambda reply: reply["packages"][0].update(signed=False),
+            lambda reply: reply["packages"][0].update(valid=False),
+            lambda reply: reply["packages"][0]["providers"][1].update(trust="Suspect"),
+            lambda reply: reply["closure"].update(complete=False),
+            lambda reply: reply["closure"].update(unloadedReferences=513),
+            lambda reply: reply.update(cleanupConfirmed=False),
+            lambda reply: reply["assemblies"][0].update(sha256="0" * 64),
+        )
+        for index, change in enumerate(changes):
+            reply = capacity_reply(pins, 128)
+            change(reply)
+            raw = json.dumps(reply, separators=(",", ":")).encode("ascii")
+            self.assertLessEqual(len(raw), 65536)
+            with self.subTest(index=index), self.assertRaises(parent.Refused):
+                parent.read_reply(raw, pins)
+
+    def test_exact_output_byte_limit_remains_accepted(self):
+        pins = canonical_pins()
+        raw = json.dumps(complete_reply(pins), separators=(",", ":")).encode("ascii")
+        raw += b" " * (65536 - len(raw))
+        self.assertEqual(len(raw), 65536)
+        self.assertEqual(parent.read_reply(raw, pins)["status"], "verified")
+
+    def test_one_byte_over_output_limit_still_refuses(self):
+        pins = canonical_pins()
+        raw = json.dumps(complete_reply(pins), separators=(",", ":")).encode("ascii")
+        raw += b" " * (65537 - len(raw))
+        self.assertEqual(len(raw), 65537)
+        with self.assertRaises(parent.Refused) as caught:
+            parent.read_reply(raw, pins)
+        self.assertEqual(caught.exception.reason, "capture_overflow")
+
+    def test_maximal_128_row_metadata_still_refuses_output_overflow(self):
+        pins = canonical_pins()
+        reply = capacity_reply(pins, 128, maximal=True)
+        self.assertEqual(parent.assembly_rows(reply["assemblies"]), set(parent.NUGET_HASHES))
+        raw = json.dumps(reply, separators=(",", ":")).encode("ascii")
+        self.assertGreater(len(raw), 65536)
+        with self.assertRaises(parent.Refused) as caught:
+            parent.read_reply(raw, pins)
+        self.assertEqual(caught.exception.reason, "capture_overflow")
+
+    def test_source_contract_pairs_producer_and_consumer_boundary(self):
+        script = (
+            Path(__file__).with_name("windows_package_signature_prerequisite_task155.ps1").read_text(encoding="utf-8")
+        )
+        guards = re.findall(r"(?m)^\s*if \(\$script:assemblyRows\.Count -ge ([0-9]+)\) \{$", script)
+        self.assertEqual([int(value) for value in guards], [128])
 
 
 class FakeProcess:
