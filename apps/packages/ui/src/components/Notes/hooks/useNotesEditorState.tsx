@@ -1073,6 +1073,9 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
               'This note was changed in another tab or device. Your edits are still here: keep your version, use theirs, or copy your text.'
           })
         case 'validation':
+          if (failure.status === 400 && failure.message === 'Title is required unless auto_title=true') {
+            return t('option:notesSearch.saveTitleRequired', { defaultValue: 'Add a title to save.' })
+          }
           return [
             t('option:notesSearch.saveRejected', { defaultValue: 'The server did not accept this note.' }),
             failure.message

@@ -1283,6 +1283,9 @@
   "notesSearch_toolbarSave": {
     "message": "Save"
   },
+  "notesSearch_saveTitleRequired": {
+    "message": "Add a title to save."
+  },
   "notesSearch_linkedConversation": {
     "message": "Linked to conversation"
   },

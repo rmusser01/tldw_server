@@ -1587,6 +1587,7 @@
     "toolbarCopyTooltip": "Copy note content",
     "toolbarDeleteTooltip": "Delete note",
     "toolbarSave": "Save",
+    "saveTitleRequired": "Add a title to save.",
     "offlineSaveUnavailable": "Offline saving is unavailable until your account and local storage are confirmed. Your changes remain unsaved.",
     "linkedConversation": "Linked to conversation",
     "linkedChatUnresolved": "Linked chat",
