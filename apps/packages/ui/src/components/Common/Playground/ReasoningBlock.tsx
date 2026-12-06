@@ -8,6 +8,7 @@ const Markdown = React.lazy(() => import("../../Common/Markdown"))
 
 type ReasoningBlockProps = {
   content: string
+  nestHeadings?: boolean
   isStreaming: boolean
   reasoningRunning?: boolean
   openReasoning?: boolean
@@ -23,6 +24,7 @@ type ReasoningBlockProps = {
 
 export function ReasoningBlock({
   content,
+  nestHeadings,
   isStreaming,
   reasoningRunning,
   openReasoning,
@@ -84,6 +86,7 @@ export function ReasoningBlock({
                 <div>
                   <Markdown
                     message={content}
+                    nestHeadings={nestHeadings}
                     className={`${markdownBaseClasses} ${assistantTextClass}`}
                     searchQuery={searchQuery}
                     codeBlockVariant="github"

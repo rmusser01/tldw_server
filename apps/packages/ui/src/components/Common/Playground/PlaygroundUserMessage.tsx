@@ -102,6 +102,7 @@ type Props = {
   messageId?: string
   serverMessageId?: string | null
   createdAt?: number | string
+  transcriptHeading?: string
   metadataExtra?: MessageMetadataExtra
   onDelete?: () => void
   editMode?: boolean
@@ -337,6 +338,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
       data-message-id={props.messageId}
       data-server-message-id={props.serverMessageId}
       className={`group gap-2 relative flex w-full max-w-5xl flex-col ${isAlignedView ? "items-start" : "items-end"} justify-center ${props.messageView ? "pb-4" : "pb-2"} md:px-4 text-text ${checkWideMode ? "max-w-none" : props.messageView === "transcript" ? "max-w-[72ch]" : ""}`}>
+      {props.transcriptHeading && <h2 className="sr-only">{props.transcriptHeading}</h2>}
       <div className={`flex w-full flex-wrap items-center ${isAlignedView ? "justify-start" : "justify-end"} gap-2`}>
         <div className="flex flex-wrap items-center gap-2">
           {isSystemMessage ? (
@@ -419,7 +421,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
             props.message_type && !editMode ? "italic" : ""
           }`}
           style={messageBubbleStyle}>
-          <HumanMessage message={props.message} />
+          <HumanMessage message={props.message} nestHeadings={Boolean(props.transcriptHeading)} />
         </div>
       )}
 
