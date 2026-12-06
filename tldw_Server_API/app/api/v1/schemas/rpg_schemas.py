@@ -277,7 +277,7 @@ class RPGAuthoritySettingsReplaceRequest(BaseModel):
     import_auto_commit: StrictBool
     mcp_auto_commit: StrictBool
     model_auto_commit: StrictBool
-    model_auto_commit_event_types: list[Annotated[str, Field(min_length=1, max_length=120)]]
+    model_auto_commit_event_types: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(max_length=50)
     expected_version: int = Field(ge=1)
 
 

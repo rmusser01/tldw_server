@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any, cast
@@ -27,7 +28,6 @@ from tldw_Server_API.app.core.RPG.models import (
     RPGSourceType,
 )
 from tldw_Server_API.app.core.RPG.proposals import RPGProposalRecord
-from tldw_Server_API.app.core.RPG.reducer import reduce_events
 from tldw_Server_API.app.core.RPG.rules.refs import (
     RulesPackRef,
     RulesPackRefReplacementResult,
@@ -960,6 +960,7 @@ class RPGRepository:
         owner_user_id: int,
         session_id: int,
         *,
+        reduce_fn: Callable[[RPGSnapshotState, list[dict[str, Any]]], RPGSnapshotState],
         idempotency_key: str,
         request_payload_hash: str,
         source_type: str,
@@ -996,7 +997,7 @@ class RPGRepository:
                     {"event_type": e.event_type, "event_payload": e.event_payload, "source_type": e.source_type}
                     for e in events
                 ]
-                state = reduce_events(RPGSnapshotState(), reducer_events)
+                state = reduce_fn(RPGSnapshotState(), reducer_events)
                 next_version = session.current_snapshot_version + 1
                 last_sequence = events[-1].sequence_number if events else session.last_event_sequence
                 diagnostics = {

@@ -19,7 +19,7 @@
 - Status values: `active`, `archived` only. Title 1–200 chars; description ≤ 4000.
 - Events listing: `after_sequence` ≥ 0 default 0, `limit` 1–100 default 50, ascending. Entity lists: `limit` 1–100 default 25, `offset` ≥ 0; ordering `updated_at DESC, id DESC` (proposals `created_at DESC, id DESC`).
 - Idempotency-Key is a bare header; the service raises `RPGConflictError("idempotency_key_required")` when empty. No length bound.
-- Backlog task: TASK-13561 (update notes as work proceeds). ADR: none required (recorded in task).
+- Backlog task: TASK-16053 (update notes as work proceeds). ADR: none required (recorded in task).
 - Never weaken an existing test. If a test conflicts with the spec, stop and escalate.
 
 ---
@@ -269,7 +269,7 @@ Expected: PASS (all existing + new)
 
 ```bash
 git add tldw_Server_API/app/core/DB_Management/RPG_DB.py tldw_Server_API/tests/RPG/test_rpg_db.py
-git commit -m "feat(rpg): add repository list/read queries (TASK-13561)"
+git commit -m "feat(rpg): add repository list/read queries (TASK-16053)"
 ```
 
 ---
@@ -478,7 +478,7 @@ Expected: PASS
 
 ```bash
 git add tldw_Server_API/app/core/DB_Management/RPG_DB.py tldw_Server_API/tests/RPG/test_rpg_db.py
-git commit -m "feat(rpg): add campaign/session metadata CAS updates (TASK-13561)"
+git commit -m "feat(rpg): add campaign/session metadata CAS updates (TASK-16053)"
 ```
 
 ---
@@ -578,7 +578,7 @@ Expected: FAIL `AttributeError`
 
 - [ ] **Step 4: Run tests** — `python -m pytest tldw_Server_API/tests/RPG/test_rpg_db.py -v` — Expected: PASS
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): add authority-settings repository replace (TASK-13561)"` (add both files)
+- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): add authority-settings repository replace (TASK-16053)"` (add both files)
 
 ---
 
@@ -716,7 +716,7 @@ Note: `get_snapshot_by_version` opens its own transaction — inside `self.db.tr
 
 - [ ] **Step 4: Run tests** — `python -m pytest tldw_Server_API/tests/RPG/test_rpg_db.py -v` — Expected: PASS
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): add transactional snapshot rebuild (TASK-13561)"` (add both files)
+- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): add transactional snapshot rebuild (TASK-16053)"` (add both files)
 
 ---
 
@@ -815,7 +815,7 @@ class RPGCampaignUpdateRequest(BaseModel):
 
 - [ ] **Step 4: Run tests** — `python -m pytest tldw_Server_API/tests/RPG/test_rpg_schemas.py -v` — Expected: PASS
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): add Phase-1 request/response schemas (TASK-13561)"` (add both files)
+- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): add Phase-1 request/response schemas (TASK-16053)"` (add both files)
 
 ---
 
@@ -909,7 +909,7 @@ The others are one-line delegations to the Task-1 repo methods with `owner_user_
 
 - [ ] **Step 4: Run tests** — `python -m pytest tldw_Server_API/tests/RPG/test_rpg_service.py -v` — Expected: PASS
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): add service read methods (TASK-13561)"` (add both files)
+- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): add service read methods (TASK-16053)"` (add both files)
 
 ---
 
@@ -1065,7 +1065,7 @@ def test_service_rebuild_matches_incremental_snapshot():
 
 - [ ] **Step 4: Run tests** — `python -m pytest tldw_Server_API/tests/RPG/test_rpg_service.py -v` — Expected: PASS
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): add service mutation methods with authority validation (TASK-13561)"` (add both files)
+- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): add service mutation methods with authority validation (TASK-16053)"` (add both files)
 
 ---
 
@@ -1194,7 +1194,7 @@ Remaining routes follow identically: campaign detail (`session_count` from `get_
 
 - [ ] **Step 4: Run tests** — `python -m pytest tldw_Server_API/tests/RPG/test_rpg_api.py -v` — Expected: PASS (all existing + new)
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): expose list/read REST routes (TASK-13561)"` (add both files)
+- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): expose list/read REST routes (TASK-16053)"` (add both files)
 
 ---
 
@@ -1321,7 +1321,7 @@ def update_campaign(
 
 - [ ] **Step 4: Run tests** — `python -m pytest tldw_Server_API/tests/RPG/test_rpg_api.py -v` — Expected: PASS
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): expose PATCH/PUT/rebuild mutation routes (TASK-13561)"` (add both files)
+- [ ] **Step 5: Commit** — `git commit -m "feat(rpg): expose PATCH/PUT/rebuild mutation routes (TASK-16053)"` (add both files)
 
 ---
 
@@ -1329,7 +1329,7 @@ def update_campaign(
 
 **Files:**
 - Modify: `tldw_Server_API/app/core/RPG/README.md` (route tables + non-goals)
-- Modify: `backlog/tasks/task-13561 - *.md` (via backlog-py; status/notes/final summary)
+- Modify: `backlog/tasks/task-16053 - *.md` (via backlog-py; status/notes/final summary)
 
 **Interfaces:**
 - Consumes: all prior tasks.
@@ -1349,15 +1349,15 @@ Expected: both exit 0. (New routes carry `RequirePermission`/`TokenScopeGuard` a
 
 ```bash
 python -m pytest tldw_Server_API/tests/RPG/ -v
-source .venv/bin/activate && python -m bandit -r tldw_Server_API/app/core/RPG tldw_Server_API/app/core/DB_Management/RPG_DB.py tldw_Server_API/app/api/v1/endpoints/rpg.py -f json -o /tmp/bandit_task_13561.json
+source .venv/bin/activate && python -m bandit -r tldw_Server_API/app/core/RPG tldw_Server_API/app/core/DB_Management/RPG_DB.py tldw_Server_API/app/api/v1/endpoints/rpg.py -f json -o /tmp/bandit_task_16053.json
 ```
 Expected: all tests PASS; no new Bandit findings in touched files (f-strings in SQL are parameterized values only — the interpolated fragments are static `WHERE` column lists built from fixed clauses, not user input; if Bandit flags B608, add `# nosec B608` with a comment explaining the interpolation is constant).
 
 - [ ] **Step 4: Update backlog task and commit**
 
 ```bash
-PYTHONPATH=tools/backlog-py/src python -m backlog_py --cwd <repo> task edit TASK-13561 -s "Done" --final-summary "..."  # only after verification passes
-git add -A && git commit -m "docs(rpg): document Phase-1 API surface; verify CI gates (TASK-13561)"
+PYTHONPATH=tools/backlog-py/src python -m backlog_py --cwd <repo> task edit TASK-16053 -s "Done" --final-summary "..."  # only after verification passes
+git add -A && git commit -m "docs(rpg): document Phase-1 API surface; verify CI gates (TASK-16053)"
 ```
 
 ---

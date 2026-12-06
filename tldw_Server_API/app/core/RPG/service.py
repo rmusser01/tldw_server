@@ -573,12 +573,12 @@ class RPGService:
         idempotency_key: str,
     ) -> SessionUpdateResult:
         self._require_idempotency_key(idempotency_key)
-        self._validate_authority_settings(authority_settings)
+        normalized_settings = self._validate_authority_settings(authority_settings)
         request_hash = canonical_request_hash(
             {
                 "target_type": "session",
                 "session_id": session_id,
-                "authority_settings": authority_settings,
+                "authority_settings": normalized_settings,
                 "expected_version": expected_version,
                 "source_type": "user",
             }
@@ -586,15 +586,17 @@ class RPGService:
         return self.repo.update_session_authority_settings(
             owner_user_id=self.owner_user_id,
             session_id=session_id,
-            authority_settings=authority_settings,
+            authority_settings=normalized_settings,
             expected_version=expected_version,
             idempotency_key=idempotency_key,
             request_payload_hash=request_hash,
             source_type="user",
         )
 
-    @staticmethod
-    def _validate_authority_settings(settings: dict[str, Any]) -> None:
+    _MAX_MODEL_AUTO_COMMIT_EVENT_TYPES = 50
+
+    @classmethod
+    def _validate_authority_settings(cls, settings: dict[str, Any]) -> dict[str, Any]:
         expected_keys = {
             "import_auto_commit",
             "mcp_auto_commit",
@@ -609,9 +611,17 @@ class RPGService:
         event_types = settings["model_auto_commit_event_types"]
         if not isinstance(event_types, list) or not all(isinstance(item, str) for item in event_types):
             raise RPGValidationError("model_auto_commit_event_types_must_be_strings")
+        if len(event_types) > cls._MAX_MODEL_AUTO_COMMIT_EVENT_TYPES:
+            raise RPGValidationError("model_auto_commit_event_types_too_many")
         unknown = set(event_types) - set(SUPPORTED_EVENT_TYPES)
         if unknown:
             raise RPGValidationError("unknown_event_types")
+        return {
+            "import_auto_commit": settings["import_auto_commit"],
+            "mcp_auto_commit": settings["mcp_auto_commit"],
+            "model_auto_commit": settings["model_auto_commit"],
+            "model_auto_commit_event_types": list(dict.fromkeys(event_types)),
+        }
 
     def rebuild_snapshot(self, session_id: int, *, idempotency_key: str) -> SnapshotRebuildResult:
         self._require_idempotency_key(idempotency_key)
@@ -626,6 +636,7 @@ class RPGService:
         return self.repo.rebuild_session_snapshot(
             owner_user_id=self.owner_user_id,
             session_id=session_id,
+            reduce_fn=reduce_events,
             idempotency_key=idempotency_key,
             request_payload_hash=request_hash,
             source_type="user",

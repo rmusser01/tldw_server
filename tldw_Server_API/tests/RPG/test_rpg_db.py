@@ -3,6 +3,7 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGNotFoundError
+from tldw_Server_API.app.core.RPG.reducer import reduce_events
 
 pytestmark = pytest.mark.integration
 
@@ -591,7 +592,7 @@ def test_rebuild_session_snapshot_replays_full_log():
             adapter_key=session.adapter_key, adapter_version=session.adapter_version, proposal_id=None,
         )
     result = repo.rebuild_session_snapshot(
-        owner_user_id=42, session_id=session.id,
+        owner_user_id=42, session_id=session.id, reduce_fn=reduce_events,
         idempotency_key="rebuild-1", request_payload_hash="h-rebuild-1", source_type="user",
     )
     assert result.replayed is False and result.event_count == 2  # nosec B101
@@ -601,7 +602,60 @@ def test_rebuild_session_snapshot_replays_full_log():
     notes = result.snapshot.snapshot_json["notes"]
     assert len(notes) == 2  # nosec B101  (full-log fold reproduces appended notes)
     replay = repo.rebuild_session_snapshot(
-        owner_user_id=42, session_id=session.id,
+        owner_user_id=42, session_id=session.id, reduce_fn=reduce_events,
         idempotency_key="rebuild-1", request_payload_hash="h-rebuild-1", source_type="user",
     )
     assert replay.replayed is True and replay.snapshot.snapshot_version == 3  # nosec B101
+
+
+def test_rebuild_session_snapshot_advances_lagged_last_event_sequence():
+    repo = _repo()
+    campaign = _campaign(repo)
+    session = _session(repo, campaign.id)
+    for seq in (1, 2):
+        repo.commit_events_and_snapshot(
+            owner_user_id=42, session_id=session.id,
+            expected_last_event_sequence=seq - 1, base_snapshot_version=seq - 1,
+            events=[{"event_type": "note.added", "event_payload": {"note_id": f"lag-{seq}"}, "source_type": "user"}],
+            snapshot={}, diagnostics={}, idempotency_key=f"lag-evt-{seq}", request_payload_hash=f"lh{seq}",
+            adapter_key=session.adapter_key, adapter_version=session.adapter_version, proposal_id=None,
+        )
+    with repo.db.transaction() as conn:
+        conn.execute(
+            "UPDATE rpg_sessions SET last_event_sequence = 0 WHERE id = ? AND owner_user_id = ?",
+            (session.id, 42),
+        )
+    assert repo.get_session(owner_user_id=42, session_id=session.id).last_event_sequence == 0  # nosec B101
+
+    result = repo.rebuild_session_snapshot(
+        owner_user_id=42, session_id=session.id, reduce_fn=reduce_events,
+        idempotency_key="rebuild-lag-1", request_payload_hash="h-rebuild-lag-1", source_type="user",
+    )
+    repaired = repo.get_session(owner_user_id=42, session_id=session.id)
+    assert result.snapshot.last_event_sequence == 2  # nosec B101
+    assert repaired.last_event_sequence == 2  # nosec B101
+    assert repaired.current_snapshot_version == 3  # nosec B101
+
+
+def test_rebuild_session_snapshot_maps_version_collision_to_conflict():
+    repo = _repo()
+    campaign = _campaign(repo)
+    session = _session(repo, campaign.id)
+    with repo.db.transaction() as conn:
+        conn.execute(
+            """
+            INSERT INTO rpg_session_snapshots (
+                session_id, owner_user_id, snapshot_version, last_event_sequence,
+                reducer_version, snapshot_schema_version, snapshot_json, diagnostics_json, created_at
+            ) VALUES (?, ?, 1, 0, '1', '1', '{}', '{}', '2026-01-01T00:00:00+00:00')
+            """,
+            (session.id, 42),
+        )
+
+    with pytest.raises(RPGConflictError, match="snapshot_version_conflict"):
+        repo.rebuild_session_snapshot(
+            owner_user_id=42, session_id=session.id, reduce_fn=reduce_events,
+            idempotency_key="rebuild-conflict-1", request_payload_hash="h-rebuild-conflict-1", source_type="user",
+        )
+    unchanged = repo.get_session(owner_user_id=42, session_id=session.id)
+    assert unchanged.current_snapshot_version == 0  # nosec B101

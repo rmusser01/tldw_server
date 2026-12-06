@@ -811,7 +811,9 @@ def test_read_routes_scope_matrix():
         ("GET", "/api/v1/rpg/sessions/{session_id}/proposals"): {rpg_endpoint.RPG_PROPOSALS_REVIEW},
     }
     for (method, path), scopes in expected.items():
-        assert scopes <= _route_permissions(method, path), f"{method} {path} missing {scopes - _route_permissions(method, path)}"  # nosec B101
+        perms = _route_permissions(method, path)
+        assert perms == scopes, f"{method} {path} permissions {perms} != {scopes}"  # nosec B101
+        assert rpg_endpoint.MEDIA_READ not in perms, f"{method} {path} unexpectedly requires media.read"  # nosec B101
 
 
 def test_session_snapshot_events_and_foreign_404():
@@ -999,4 +1001,6 @@ def test_mutation_routes_scope_matrix():
         ("POST", "/api/v1/rpg/sessions/{session_id}/snapshot/rebuild"): {rpg_endpoint.RPG_SESSIONS_MANAGE},
     }
     for (method, path), scopes in expected.items():
-        assert scopes <= _route_permissions(method, path), f"{method} {path} missing {scopes - _route_permissions(method, path)}"  # nosec B101
+        perms = _route_permissions(method, path)
+        assert perms == scopes, f"{method} {path} permissions {perms} != {scopes}"  # nosec B101
+        assert rpg_endpoint.MEDIA_READ not in perms, f"{method} {path} unexpectedly requires media.read"  # nosec B101

@@ -660,6 +660,42 @@ def test_service_validates_authority_settings():
             expected_version=result.session.version,
             idempotency_key="svc-au-3",
         )
+    too_many = {**good, "model_auto_commit_event_types": ["note.added"] * 51}
+    with pytest.raises(RPGValidationError, match="model_auto_commit_event_types_too_many"):
+        service.replace_authority_settings(
+            session.id,
+            authority_settings=too_many,
+            expected_version=result.session.version,
+            idempotency_key="svc-au-4",
+        )
+    with_dupes = {
+        **good,
+        "model_auto_commit": True,
+        "model_auto_commit_event_types": [
+            "scene.updated",
+            "note.added",
+            "scene.updated",
+            "quest.upserted",
+            "note.added",
+        ],
+    }
+    deduped = service.replace_authority_settings(
+        session.id,
+        authority_settings=with_dupes,
+        expected_version=result.session.version,
+        idempotency_key="svc-au-5",
+    )
+    assert deduped.session.authority_settings["model_auto_commit_event_types"] == [
+        "scene.updated",
+        "note.added",
+        "quest.upserted",
+    ]  # nosec B101
+    persisted, _ = service.get_session_detail(session.id)
+    assert persisted.authority_settings["model_auto_commit_event_types"] == [
+        "scene.updated",
+        "note.added",
+        "quest.upserted",
+    ]  # nosec B101
 
 
 def test_service_rebuild_matches_incremental_snapshot():

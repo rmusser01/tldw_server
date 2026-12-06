@@ -1,7 +1,7 @@
 # RPG Core API Surface Completion — Design
 
 - **Date**: 2026-10-11
-- **Task**: TASK-13561
+- **Task**: TASK-16053
 - **Status**: Draft (pending review)
 - **Governing designs**: `Docs/superpowers/specs/2026-06-25-rpg-campaign-session-runtime-design.md`, `Docs/superpowers/specs/2026-06-25-rpg-rules-pack-attachment-retrieval-design.md`
 - **ADR check**: ADR required: **no**. This work is additive REST surface extending the RPG module's established patterns (metadata CAS + idempotency, owner-scoped queries, stable domain-error mapping). It creates no new durable cross-module architecture rule; the two governing design docs above remain authoritative for the module.

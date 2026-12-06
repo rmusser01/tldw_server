@@ -1,5 +1,5 @@
 ---
-id: TASK-13561
+id: TASK-16053
 title: 'Complete RPG core API surface: lists, reads, lifecycle, authority settings,
   snapshot rebuild'
 status: Done
@@ -35,6 +35,7 @@ Implementation plan written and committed: Docs/superpowers/plans/2026-10-13-rpg
 Task 8 (REST read routes): appended 8 GET routes to tldw_Server_API/app/api/v1/endpoints/rpg.py (campaigns list/detail, campaign sessions, flat sessions w/ foreign-campaign 404, session detail, snapshot w/ ?version=, events cursor pagination, proposals list) + 3 tests to tests/RPG/test_rpg_api.py. Scope matrix per spec table; RPGSessionListItem pending_proposal_count served per item via repo.count_pending_proposals (spec-blessed filtered COUNT). Full file 35 passed; bandit: no new findings.
 Implementation complete: 12 routes across 10 tasks (repo queries, CAS mutations, authority replace, rebuild, schemas, service, REST reads/mutations); suite green; RG lint + auth ratchet clean; Bandit no new findings. Review in progress.
 Final-review reconciliation: the spec's RG route-map regeneration requirement was satisfied as a no-op — resource_governor_policies.yaml contains no RPG route_map entries at all (pre-existing routes equally absent); the lint only flags dead/shadowed entries and exits 0. Named follow-ups before Phase 3/4: (1) service-level batched pending-proposal counts (GROUP BY) replacing the endpoint's bounded N+1 reach-through; (2) one README/client-doc line clarifying replay serves current state, not point-in-time, and PATCH cannot null out description (COALESCE semantics).
+Renumbered from TASK-13561 to avoid collision on origin/dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

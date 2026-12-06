@@ -29,15 +29,25 @@ def test_session_update_bounds():
         RPGSessionUpdateRequest(title="", expected_version=1)
     with pytest.raises(ValidationError):
         RPGSessionUpdateRequest(title="x" * 201, expected_version=1)
-    assert RPGSessionUpdateRequest(status="archived", expected_version=3).status == "archived"  # nosec B101
+    req = RPGSessionUpdateRequest(title="Act II", status="archived", expected_version=3)
+    assert req.title == "Act II"  # nosec B101
+    assert req.status == "archived"  # nosec B101
+    assert req.expected_version == 3  # nosec B101
 
 
 def test_authority_settings_request_strict_shape():
     base = {"import_auto_commit": False, "mcp_auto_commit": False, "model_auto_commit": True, "model_auto_commit_event_types": ["note.added"]}
-    assert RPGAuthoritySettingsReplaceRequest(**base, expected_version=2).model_auto_commit is True  # nosec B101
+    parsed = RPGAuthoritySettingsReplaceRequest(**base, expected_version=2)
+    assert parsed.model_auto_commit is True  # nosec B101
+    assert parsed.model_auto_commit_event_types == ["note.added"]  # nosec B101
     with pytest.raises(ValidationError):  # extra field
         RPGAuthoritySettingsReplaceRequest(**base, expected_version=2, surprise=1)
     with pytest.raises(ValidationError):  # missing field
         RPGAuthoritySettingsReplaceRequest(import_auto_commit=False, mcp_auto_commit=False, model_auto_commit=False, expected_version=2)
     with pytest.raises(ValidationError):  # integer 1 must not coerce to bool
         RPGAuthoritySettingsReplaceRequest(**{**base, "mcp_auto_commit": 1}, expected_version=2)
+    with pytest.raises(ValidationError):  # exceeds max_length bound
+        RPGAuthoritySettingsReplaceRequest(
+            **{**base, "model_auto_commit_event_types": ["note.added"] * 51},
+            expected_version=2,
+        )
