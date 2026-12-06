@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from secrets import token_urlsafe
 
 import aiosqlite
 import pytest
@@ -142,6 +143,76 @@ async def test_reconcile_created_change_creates_media_binding_and_initial_versio
     assert len(event_rows) == 1
     assert event_rows[0]["event_type"] == "created"
     assert json.loads(event_rows[0]["payload_json"])["remote_revision"] == "rev-1"
+
+
+@pytest.mark.asyncio
+async def test_zotero_imports_pdf_after_non_pdf_children(connectors_db, media_db, monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from tldw_Server_API.app.core.External_Sources import zotero
+    from tldw_Server_API.app.core.External_Sources.reference_manager_import import sync_reference_manager_source
+
+    account, source = await _create_account_and_source_for_provider(connectors_db, provider="zotero")
+    account.update(provider_user_id="123", access_token=token_urlsafe())
+    starts = []
+
+    async def fetch(*, method, url, params=None, **kwargs):
+        request = httpx.Request(method, url)
+        if url.endswith("/items/top"):
+            return httpx.Response(
+                200, request=request, json=[{"key": "paper", "data": {"itemType": "book", "title": "Book"}}]
+            )
+        if url.endswith("/paper/children"):
+            start = int((params or {}).get("start", 0))
+            starts.append(start)
+            pages = {
+                0: [
+                    {"key": "note", "data": {"itemType": "note"}},
+                    {"key": "other", "data": {"contentType": "text/html"}},
+                ],
+                2: [
+                    {
+                        "key": "pdf",
+                        "data": {
+                            "itemType": "attachment",
+                            "contentType": "application/pdf",
+                            "title": "Paper.pdf",
+                            "linkMode": "imported_file",
+                        },
+                    }
+                ],
+            }
+            return httpx.Response(200, request=request, headers={"Total-Results": "3"}, json=pages[start])
+        assert url.endswith("/items/pdf/file")
+        return httpx.Response(200, request=request, content=b"PDF body")
+
+    @asynccontextmanager
+    async def transaction():
+        yield connectors_db
+
+    monkeypatch.setattr(zotero, "afetch", fetch)
+    convert = AsyncMock(return_value="Extracted paper")
+    result = await sync_reference_manager_source(
+        connectors_pool=SimpleNamespace(transaction=transaction),
+        connector=zotero.ZoteroConnector(),
+        account=account,
+        source=source,
+        sync_state={},
+        media_db=media_db,
+        job_id="17",
+        convert_bytes_to_text=convert,
+    )
+    assert starts == [0, 2]
+    assert (result["imported"], result["metadata_only"], result["failed"]) == (1, 0, 0)
+    assert convert.await_args.args[0] == b"PDF body"
+    binding = await svc.get_reference_item_binding(
+        connectors_db, source_id=source["id"], provider="zotero", provider_item_key="paper"
+    )
+    assert media_db.get_media_by_id(binding["media_id"])["content"] == "Extracted paper"
 
 
 @pytest.mark.asyncio
