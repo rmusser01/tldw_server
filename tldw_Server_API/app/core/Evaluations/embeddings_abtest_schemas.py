@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+SignificanceMetric = Literal["ndcg", "recall_at_k", "mrr", "hit_at_k"]
+
 
 class ABTestArm(BaseModel):
     model_config = ConfigDict(extra='forbid')
