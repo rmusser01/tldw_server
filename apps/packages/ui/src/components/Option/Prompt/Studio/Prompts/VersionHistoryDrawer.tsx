@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Drawer, Timeline, Skeleton, notification, Tag, Empty } from "antd"
+import { Drawer, Timeline, Skeleton, notification, Tag, Empty, Segmented } from "antd"
 import { History, Undo2, CheckCircle2 } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
@@ -10,6 +10,12 @@ import {
   type Prompt,
   type PromptVersion
 } from "@/services/prompt-studio"
+import {
+  listPromptVersionsServer,
+  restorePromptVersionServer,
+  type ServerPromptVersion
+} from "@/services/prompts-api"
+import { PromptDiff } from "@/components/Common/PromptAssist/PromptDiff"
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
 import { Button } from "@/components/Common/Button"
 import { usePromptStudioStore } from "@/store/prompt-studio"
@@ -17,6 +23,7 @@ import { usePromptStudioStore } from "@/store/prompt-studio"
 type VersionHistoryDrawerProps = {
   open: boolean
   promptId: number | null
+  source?: "studio" | "library"
   onClose: () => void
   onRevertSuccess?: (context: {
     promptId: number
@@ -27,6 +34,7 @@ type VersionHistoryDrawerProps = {
 export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
   open,
   promptId,
+  source = "studio",
   onClose,
   onRevertSuccess
 }) => {
@@ -36,29 +44,71 @@ export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
   const [selectedVersionId, setSelectedVersionId] = React.useState<number | null>(
     null
   )
+  const [compareMode, setCompareMode] = React.useState<"diff" | "side_by_side">("diff")
 
   const selectedProjectId = usePromptStudioStore((s) => s.selectedProjectId)
+  const isLibrary = source === "library"
 
   const { data: promptResponse } = useQuery({
     queryKey: ["prompt-studio", "prompt", promptId],
     queryFn: () => getPrompt(promptId!),
-    enabled: open && promptId !== null
+    enabled: open && !isLibrary && promptId !== null
   })
 
-  const currentPrompt: Prompt | null = (promptResponse as any)?.data?.data ?? null
-  const currentVersion = currentPrompt?.version_number
+  const { data: libraryVersionsResponse, status: libraryHistoryStatus } = useQuery({
+    queryKey: ["prompts-library", "prompt-versions", promptId],
+    queryFn: () => listPromptVersionsServer(promptId!),
+    enabled: open && isLibrary && promptId !== null
+  })
 
-  const { data: historyResponse, status: historyStatus } = useQuery({
+  const libraryVersions: ServerPromptVersion[] = libraryVersionsResponse ?? []
+
+  const { data: studioHistoryResponse, status: studioHistoryStatus } = useQuery({
     queryKey: ["prompt-studio", "prompt-history", promptId],
     queryFn: () => getPromptHistory(promptId!),
-    enabled: open && promptId !== null
+    enabled: open && !isLibrary && promptId !== null
   })
 
-  const versions: PromptVersion[] = (historyResponse as any)?.data?.data ?? []
+  const historyStatus = isLibrary ? libraryHistoryStatus : studioHistoryStatus
+
+  const versions: PromptVersion[] = React.useMemo(() => {
+    if (isLibrary) {
+      return libraryVersions.map((v) => ({
+        id: v.version,
+        version_number: v.version,
+        name: v.name || `v${v.version}`,
+        change_description: v.comment || undefined,
+        created_at: v.created_at || ""
+      }))
+    }
+    return ((studioHistoryResponse as any)?.data?.data ?? []) as PromptVersion[]
+  }, [isLibrary, libraryVersions, studioHistoryResponse])
+
   const sortedVersions = React.useMemo(
     () => [...versions].sort((a, b) => b.version_number - a.version_number),
     [versions]
   )
+
+  const currentPrompt: Prompt | null = React.useMemo(() => {
+    if (isLibrary) {
+      const latest = [...libraryVersions].sort((a, b) => b.version - a.version)[0]
+      if (!latest) return null
+      return {
+        id: promptId ?? latest.version,
+        project_id: 0,
+        name: latest.name || "",
+        version_number: latest.version,
+        system_prompt: latest.system_prompt ?? "",
+        user_prompt: latest.user_prompt ?? "",
+        prompt_format: (latest.prompt_format as any) ?? "legacy",
+        prompt_definition: latest.prompt_definition ?? null,
+        change_description: latest.comment ?? undefined
+      } as Prompt
+    }
+    return (promptResponse as any)?.data?.data ?? null
+  }, [isLibrary, libraryVersions, promptId, promptResponse])
+
+  const currentVersion = currentPrompt?.version_number
 
   React.useEffect(() => {
     if (!open) {
@@ -90,7 +140,7 @@ export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
   }, [open, sortedVersions, currentVersion])
 
   const selectedVersionPromptId =
-    selectedVersionId !== null && selectedVersionId !== promptId
+    !isLibrary && selectedVersionId !== null && selectedVersionId !== promptId
       ? selectedVersionId
       : null
 
@@ -101,29 +151,61 @@ export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
   } = useQuery({
     queryKey: ["prompt-studio", "prompt-version-preview", selectedVersionPromptId],
     queryFn: () => getPrompt(selectedVersionPromptId!),
-    enabled: open && selectedVersionPromptId !== null
+    enabled: open && !isLibrary && selectedVersionPromptId !== null
   })
 
-  const selectedVersionPrompt: Prompt | null =
-    selectedVersionId === promptId
+  const selectedVersionPrompt: Prompt | null = React.useMemo(() => {
+    if (isLibrary) {
+      const found = libraryVersions.find((v) => v.version === selectedVersionId)
+      if (!found) return null
+      return {
+        id: found.version,
+        project_id: 0,
+        name: found.name || "",
+        version_number: found.version,
+        system_prompt: found.system_prompt ?? "",
+        user_prompt: found.user_prompt ?? "",
+        prompt_format: (found.prompt_format as any) ?? "legacy",
+        prompt_definition: found.prompt_definition ?? null,
+        change_description: found.comment ?? undefined
+      } as Prompt
+    }
+    return selectedVersionId === promptId
       ? currentPrompt
       : ((selectedVersionResponse as any)?.data?.data ?? null)
+  }, [
+    isLibrary,
+    libraryVersions,
+    selectedVersionId,
+    promptId,
+    currentPrompt,
+    selectedVersionResponse
+  ])
 
   const selectedVersionMeta =
     sortedVersions.find((version) => version.id === selectedVersionId) ?? null
 
-  const revertMutation = useMutation({
-    mutationFn: (version: number) => revertPrompt(promptId!, version),
+  const revertMutation = useMutation<unknown, any, number>({
+    mutationFn: async (version: number): Promise<unknown> =>
+      isLibrary
+        ? restorePromptVersionServer(promptId!, version)
+        : revertPrompt(promptId!, version),
     onSuccess: (_result, revertedVersion) => {
-      queryClient.invalidateQueries({
-        queryKey: ["prompt-studio", "prompts", selectedProjectId]
-      })
-      queryClient.invalidateQueries({
-        queryKey: ["prompt-studio", "prompt", promptId]
-      })
-      queryClient.invalidateQueries({
-        queryKey: ["prompt-studio", "prompt-history", promptId]
-      })
+      if (isLibrary) {
+        queryClient.invalidateQueries({
+          queryKey: ["prompts-library", "prompt-versions", promptId]
+        })
+      } else {
+        queryClient.invalidateQueries({
+          queryKey: ["prompt-studio", "prompts", selectedProjectId]
+        })
+        queryClient.invalidateQueries({
+          queryKey: ["prompt-studio", "prompt", promptId]
+        })
+        queryClient.invalidateQueries({
+          queryKey: ["prompt-studio", "prompt-history", promptId]
+        })
+      }
       notification.success({
         message: t("managePrompts.studio.prompts.revertSuccess", {
           defaultValue: "Prompt reverted"
@@ -353,18 +435,39 @@ export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
 
           {selectedVersionMeta && (
             <div className="space-y-3 border-t border-border pt-4">
-              <div>
-                <p className="text-sm font-medium text-text">
-                  {t("managePrompts.studio.prompts.previewTitle", {
-                    defaultValue: "Version preview"
-                  })}
-                </p>
-                <p className="text-xs text-text-muted">
-                  {t("managePrompts.studio.prompts.previewDescription", {
-                    defaultValue:
-                      "Compare the selected version with the current prompt before restoring it."
-                  })}
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-medium text-text">
+                    {t("managePrompts.studio.prompts.previewTitle", {
+                      defaultValue: "Version preview"
+                    })}
+                  </p>
+                  <p className="text-xs text-text-muted">
+                    {t("managePrompts.studio.prompts.previewDescription", {
+                      defaultValue:
+                        "Compare the selected version with the current prompt before restoring it."
+                    })}
+                  </p>
+                </div>
+                <Segmented
+                  size="small"
+                  value={compareMode}
+                  onChange={(val) => setCompareMode(val as "diff" | "side_by_side")}
+                  options={[
+                    {
+                      label: t("managePrompts.sync.inlineDiffView", {
+                        defaultValue: "Inline diff"
+                      }),
+                      value: "diff"
+                    },
+                    {
+                      label: t("managePrompts.sync.sideBySideView", {
+                        defaultValue: "Side by side"
+                      }),
+                      value: "side_by_side"
+                    }
+                  ]}
+                />
               </div>
 
               {selectedVersionStatus === "pending" &&
@@ -386,24 +489,78 @@ export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
                 )}
 
               {selectedVersionPrompt && currentPrompt && (
-                <div className="grid gap-3">
-                  {renderPromptPreviewCard(
-                    t("managePrompts.studio.prompts.previewSelectedVersion", {
-                      defaultValue: "Selected version"
-                    }),
-                    selectedVersionPrompt,
-                    `v${selectedVersionMeta.version_number}`,
-                    "border-primary/20 bg-primary/5"
-                  )}
-                  {renderPromptPreviewCard(
-                    t("managePrompts.studio.prompts.previewCurrentVersion", {
-                      defaultValue: "Current version"
-                    }),
-                    currentPrompt,
-                    `v${currentVersion ?? "-"}`,
-                    "border-border bg-surface2/50"
-                  )}
-                </div>
+                compareMode === "diff" ? (
+                  <div className="space-y-3" data-testid="version-history-inline-diff">
+                    {(selectedVersionPrompt.system_prompt || currentPrompt.system_prompt) && (
+                      <div className="space-y-1">
+                        <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                          {t("managePrompts.form.systemPrompt.shortLabel", {
+                            defaultValue: "System"
+                          })}{" "}
+                          (v{selectedVersionMeta.version_number} → v{currentVersion ?? "-"})
+                        </p>
+                        <PromptDiff
+                          original={selectedVersionPrompt.system_prompt ?? ""}
+                          candidate={currentPrompt.system_prompt ?? ""}
+                        />
+                      </div>
+                    )}
+                    {(selectedVersionPrompt.user_prompt || currentPrompt.user_prompt) && (
+                      <div className="space-y-1">
+                        <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                          {t("managePrompts.form.userPrompt.shortLabel", {
+                            defaultValue: "User"
+                          })}{" "}
+                          (v{selectedVersionMeta.version_number} → v{currentVersion ?? "-"})
+                        </p>
+                        <PromptDiff
+                          original={selectedVersionPrompt.user_prompt ?? ""}
+                          candidate={currentPrompt.user_prompt ?? ""}
+                        />
+                      </div>
+                    )}
+                    {(selectedVersionPrompt.prompt_definition || currentPrompt.prompt_definition) && (
+                      <div className="space-y-1">
+                        <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                          {t("managePrompts.studio.prompts.structuredDefinition", {
+                            defaultValue: "Structured definition"
+                          })}
+                        </p>
+                        <PromptDiff
+                          original={
+                            selectedVersionPrompt.prompt_definition
+                              ? JSON.stringify(selectedVersionPrompt.prompt_definition, null, 2)
+                              : ""
+                          }
+                          candidate={
+                            currentPrompt.prompt_definition
+                              ? JSON.stringify(currentPrompt.prompt_definition, null, 2)
+                              : ""
+                          }
+                        />
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid gap-3">
+                    {renderPromptPreviewCard(
+                      t("managePrompts.studio.prompts.previewSelectedVersion", {
+                        defaultValue: "Selected version"
+                      }),
+                      selectedVersionPrompt,
+                      `v${selectedVersionMeta.version_number}`,
+                      "border-primary/20 bg-primary/5"
+                    )}
+                    {renderPromptPreviewCard(
+                      t("managePrompts.studio.prompts.previewCurrentVersion", {
+                        defaultValue: "Current version"
+                      }),
+                      currentPrompt,
+                      `v${currentVersion ?? "-"}`,
+                      "border-border bg-surface2/50"
+                    )}
+                  </div>
+                )
               )}
             </div>
           )}

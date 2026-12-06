@@ -10,6 +10,7 @@ import {
   getLlmProviders,
   type ExecutePromptPayload
 } from "@/services/prompt-studio"
+import { getPromptStudioDefaults } from "@/services/prompt-studio-settings"
 import { Button } from "@/components/Common/Button"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 import {
@@ -92,14 +93,28 @@ export const ExecutePlayground: React.FC<ExecutePlaygroundProps> = ({
     }
   }, [selectedModel, providersCatalog, effectiveProvider, form])
 
-  // Extract variables from user_prompt template
-  const extractVariables = (template?: string | null): string[] => {
-    if (!template) return []
-    const matches = template.match(/\{\{(\w+)\}\}/g) || []
-    return matches.map((m) => m.replace(/\{\{|\}\}/g, ""))
+  // Extract variables from system_prompt, user_prompt, and structured blocks
+  const extractVariables = (p?: any): string[] => {
+    if (!p) return []
+    const sources: string[] = []
+    if (typeof p.system_prompt === "string") sources.push(p.system_prompt)
+    if (typeof p.user_prompt === "string") sources.push(p.user_prompt)
+    if (Array.isArray(p.prompt_definition?.blocks)) {
+      for (const block of p.prompt_definition.blocks) {
+        if (typeof block?.content === "string") sources.push(block.content)
+      }
+    }
+    const found = new Set<string>()
+    for (const src of sources) {
+      const matches = src.match(/\{\{\s*(\w+)\s*\}\}/g) || []
+      for (const m of matches) {
+        found.add(m.replace(/\{\{|\}\}/g, "").trim())
+      }
+    }
+    return Array.from(found)
   }
 
-  const variables = extractVariables(prompt?.user_prompt)
+  const variables = extractVariables(prompt)
 
   // Execute mutation
   const executeMutation = useMutation({
@@ -150,6 +165,7 @@ export const ExecutePlayground: React.FC<ExecutePlaygroundProps> = ({
 
   // Retire results belonging to a previous prompt, opening or mounted caller.
   useEffect(() => {
+    let cancelled = false
     executionGeneration.current += 1
     resetExecution()
     setOutput(null)
@@ -161,11 +177,41 @@ export const ExecutePlayground: React.FC<ExecutePlaygroundProps> = ({
         provider: undefined,
         model: undefined
       })
+      if (typeof getPromptStudioDefaults === "function") {
+      void getPromptStudioDefaults()
+        .then((defaults) => {
+          if (cancelled || !defaults?.hasCustomExecuteDefaults) return
+          const nextValues: Partial<FormValues> = {}
+          if (
+            defaults.executeProvider &&
+            isValidExecuteProvider(providersCatalog, defaults.executeProvider)
+          ) {
+            nextValues.provider = defaults.executeProvider
+            if (
+              defaults.executeModel &&
+              isValidExecuteModel(
+                providersCatalog,
+                defaults.executeProvider,
+                defaults.executeModel
+              )
+            ) {
+              nextValues.model = defaults.executeModel
+            }
+          }
+          if (Object.keys(nextValues).length > 0) {
+            form.setFieldsValue(nextValues)
+          }
+        })
+        .catch(() => {
+          // Ignore settings lookup errors when running in isolated contexts
+        })
+      }
     }
     return () => {
+      cancelled = true
       executionGeneration.current += 1
     }
-  }, [open, promptId, form, resetExecution])
+  }, [open, promptId, form, resetExecution, providersCatalog])
 
   const handleClose = () => {
     executionGeneration.current += 1

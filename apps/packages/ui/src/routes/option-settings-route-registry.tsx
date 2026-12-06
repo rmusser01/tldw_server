@@ -220,7 +220,7 @@ export const optionSettingsRoutes: RouteDefinition[] = [
   {
     kind: "options",
     path: "/settings/prompt-studio",
-    element: <OptionSettingsPromptStudio />,
+    element: <Navigate to="/prompts?tab=studio&settings=1" replace />,
   },
   {
     kind: "options",

@@ -2327,6 +2327,34 @@ class PromptsDatabase:
                 raise
             raise DatabaseError(f"Failed to update prompt collection: {e}") from e  # noqa: TRY003
 
+    def delete_prompt_collection(self, collection_id: int) -> bool:
+        if not isinstance(collection_id, int) or collection_id <= 0:
+            raise InputError("Collection ID must be a positive integer.")  # noqa: TRY003
+
+        try:
+            with self.transaction() as conn:
+                cursor = conn.cursor()
+                existing = cursor.execute(
+                    "SELECT id FROM PromptCollections WHERE id = ?",
+                    (collection_id,),
+                ).fetchone()
+                if not existing:
+                    return False
+                cursor.execute(
+                    "DELETE FROM PromptCollectionItems WHERE collection_id = ?",
+                    (collection_id,),
+                )
+                cursor.execute(
+                    "DELETE FROM PromptCollections WHERE id = ?",
+                    (collection_id,),
+                )
+                return True
+        except (InputError, DatabaseError, sqlite3.Error) as e:
+            logger.error(f"Error deleting prompt collection {collection_id}: {e}", exc_info=True)
+            if isinstance(e, (InputError, DatabaseError)):
+                raise
+            raise DatabaseError(f"Failed to delete prompt collection: {e}") from e  # noqa: TRY003
+
     # --- Read Methods ---
     def get_prompt_by_id(self, prompt_id: int, include_deleted: bool = False) -> Optional[dict]:
         query = "SELECT * FROM Prompts WHERE id = ?"

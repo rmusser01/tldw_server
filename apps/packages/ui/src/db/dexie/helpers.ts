@@ -977,6 +977,9 @@ export type ServerLibraryPromptCopySource = {
   details?: string | null
   system_prompt?: string | null
   user_prompt?: string | null
+  prompt_format?: "legacy" | "structured"
+  prompt_schema_version?: number | null
+  prompt_definition?: Record<string, unknown> | null
   keywords?: string[]
 }
 
@@ -1002,6 +1005,9 @@ export const upsertServerLibraryPromptCopy = async (
     is_system: isSystem,
     system_prompt: systemPrompt,
     user_prompt: userPrompt,
+    promptFormat: source.prompt_format === "structured" ? ("structured" as const) : ("legacy" as const),
+    promptSchemaVersion: source.prompt_schema_version ?? undefined,
+    structuredPromptDefinition: (source.prompt_definition as any) ?? undefined,
     author: source.author ?? undefined,
     details: source.details ?? undefined,
     keywords: source.keywords ?? []

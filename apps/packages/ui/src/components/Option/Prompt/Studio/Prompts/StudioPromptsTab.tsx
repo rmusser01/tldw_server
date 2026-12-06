@@ -28,6 +28,7 @@ import { usePromptStudioStore } from "@/store/prompt-studio"
 import {
   listPrompts,
   createPrompt,
+  deletePrompt,
   type Prompt,
   type PromptCreatePayload
 } from "@/services/prompt-studio"
@@ -163,6 +164,49 @@ export const StudioPromptsTab: React.FC = () => {
     duplicateMutation.mutate(prompt)
   }
 
+  const deleteMutation = useMutation({
+    mutationFn: async (promptId: number) => {
+      const response = await deletePrompt(promptId, false)
+      if (!response.ok || response.data?.success === false) {
+        throw new Error(response.error || "Failed to delete prompt")
+      }
+      return response
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: ["prompt-studio", "prompts", selectedProjectId]
+      })
+      notification.success({
+        message: t("managePrompts.studio.prompts.deleteSuccess", {
+          defaultValue: "Prompt deleted"
+        })
+      })
+    },
+    onError: (error: any) => {
+      notification.error({
+        message: t("common:error.label", { defaultValue: "Error" }),
+        description: error?.message || t("common:unknownError")
+      })
+    }
+  })
+
+  const handleDeletePrompt = async (prompt: Prompt) => {
+    const ok = await confirmDanger({
+      title: t("managePrompts.studio.prompts.deleteTitle", {
+        defaultValue: "Delete Studio prompt?"
+      }),
+      content: t("managePrompts.studio.prompts.deleteConfirm", {
+        defaultValue: 'Delete "{{name}}" from this project?',
+        name: prompt.name
+      }),
+      okText: t("common:delete", { defaultValue: "Delete" }),
+      cancelText: t("common:cancel", { defaultValue: "Cancel" })
+    })
+    if (ok) {
+      deleteMutation.mutate(prompt.id)
+    }
+  }
+
   const getPromptActions = (prompt: Prompt): MenuProps["items"] => [
     {
       key: "edit",
@@ -192,6 +236,13 @@ export const StudioPromptsTab: React.FC = () => {
       icon: <Copy className="size-4" />,
       label: t("common:duplicate", { defaultValue: "Duplicate" }),
       onClick: () => handleDuplicate(prompt)
+    },
+    { type: "divider" },
+    {
+      key: "delete",
+      danger: true,
+      label: t("common:delete", { defaultValue: "Delete" }),
+      onClick: () => void handleDeletePrompt(prompt)
     }
   ]
 

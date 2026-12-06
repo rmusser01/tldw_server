@@ -1180,6 +1180,13 @@ async def export_test_cases(
 ########################################################################################################################
 # Generation Endpoints
 
+async def _rl_generate(
+    user_context: dict = Depends(get_prompt_studio_user),
+    security_config: SecurityConfig = Depends(get_security_config),
+) -> bool:
+    return await check_rate_limit("generate", user_context=user_context, security_config=security_config)
+
+
 @router.post(
     "/generate",
     response_model=StandardResponse,
@@ -1218,12 +1225,6 @@ async def export_test_cases(
         }
     }
 )
-async def _rl_generate(
-    user_context: dict = Depends(get_prompt_studio_user),
-    security_config: SecurityConfig = Depends(get_security_config),
-) -> bool:
-    return await check_rate_limit("generate", user_context=user_context, security_config=security_config)
-
 async def generate_test_cases(
     generate_request: TestCaseGenerateRequest,
     _rate: bool = Depends(_rl_generate),

@@ -19,6 +19,12 @@ const toPositiveInteger = (value: unknown): number | null => {
 }
 
 export const getPromptCollectionMembershipId = (prompt: any): number | null => {
+  const libraryId = toPositiveInteger(prompt?.serverLibraryId)
+  if (libraryId) return libraryId
+  // Never leak Prompt Studio numeric IDs (PromptStudioDatabase) into Prompts_DB collections
+  if (prompt?.studioProjectId != null || prompt?.sourceSystem === "studio") {
+    return null
+  }
   const serverId = toPositiveInteger(prompt?.serverId)
   if (serverId) return serverId
   return toPositiveInteger(prompt?.id)

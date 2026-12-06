@@ -600,6 +600,19 @@ export async function executePrompt(payload: ExecutePromptPayload) {
   })
 }
 
+export async function deletePrompt(promptId: number, permanent = false) {
+  const query = permanent ? "?permanent=true" : ""
+  return await apiSend<StandardResponse<{ id: number; deleted: boolean; permanent: boolean }>>({
+    path: appendPathQuery(
+      toAllowedPath(
+        `/api/v1/prompt-studio/prompts/delete/${encodeURIComponent(promptId)}`
+      ),
+      query
+    ),
+    method: "DELETE"
+  })
+}
+
 // Test cases
 export async function listTestCases(
   projectId: number,
@@ -1027,6 +1040,24 @@ export async function getOptimizationIterations(optimizationId: number) {
     ), buildQuery({ page: 1, per_page: 50 })),
     method: "GET"
   }))
+}
+
+export type OptimizationHistoryPayload = {
+  optimization?: Optimization
+  job?: Record<string, unknown> | null
+  progress?: Record<string, unknown> | null
+  timeline?: Array<Record<string, unknown>>
+}
+
+export async function getOptimizationHistory(optimizationId: number) {
+  return requireOptimizationResponse(
+    await apiSend<StandardResponse<OptimizationHistoryPayload>>({
+      path: toAllowedPath(
+        `/api/v1/prompt-studio/optimizations/history/${encodeURIComponent(optimizationId)}`
+      ),
+      method: "GET"
+    })
+  )
 }
 
 export type StrategyInfo = {

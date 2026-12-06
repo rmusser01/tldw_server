@@ -1446,6 +1446,9 @@ class PromptStudioDatabase:
             project_id, page=page, per_page=per_page, include_deleted=include_deleted
         )
 
+    def delete_prompt(self, prompt_id: int, *, hard_delete: bool = False) -> bool:
+        return PromptsRepository(self._impl).delete(prompt_id, hard_delete=hard_delete)
+
     # Signature delegation ------------------------------------------------
 
     def create_signature(

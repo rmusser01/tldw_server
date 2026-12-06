@@ -8,6 +8,7 @@ import {
   Tooltip,
   notification,
   Modal,
+  Drawer,
   Input,
   Form,
   Segmented,
@@ -16,7 +17,7 @@ import {
   Pagination,
   type InputRef
 } from "antd"
-import { Computer, Zap, Star, StarOff, UploadCloud, Download, Trash2, Pen, Undo2, AlertTriangle, Layers, Cloud, Clipboard, Copy, Keyboard, FolderPlus, Play, LayoutGrid, List, Bookmark, BookmarkPlus, X } from "lucide-react"
+import { Computer, Zap, Star, StarOff, UploadCloud, Download, Trash2, Pen, Undo2, AlertTriangle, Layers, Cloud, Clipboard, Copy, Keyboard, FolderPlus, Play, LayoutGrid, List, Bookmark, BookmarkPlus, X, SlidersHorizontal } from "lucide-react"
 import { PromptActionsMenu } from "./PromptActionsMenu"
 import { SyncStatusBadge } from "./SyncStatusBadge"
 import { PromptBulkActionBar } from "./PromptBulkActionBar"
@@ -27,6 +28,9 @@ import {
 } from "./PromptListTable"
 import { PromptListToolbar } from "./PromptListToolbar"
 import { PromptSidebar } from "./PromptSidebar"
+import { SmartCollections } from "./SmartCollections"
+import { FacetedFilters } from "./FacetedFilters"
+import { FilterPresets } from "./FilterPresets"
 import { useContextualHints } from "./useContextualHints"
 import { useFilterPresets, type FilterPreset } from "./useFilterPresets"
 import type { PromptListQueryState, PromptRowVM, PromptSavedView } from "./prompt-workspace-types"
@@ -34,7 +38,8 @@ import type { PromptListQueryState, PromptRowVM, PromptSavedView } from "./promp
 import React, { Suspense, useMemo, useRef, useState, useEffect } from "react"
 import { useTranslation } from "react-i18next"
 import { useNavigate, useSearchParams } from "react-router-dom"
-import { getAllPrompts } from "@/db/dexie/helpers"
+import { autoCleanupTrash, getAllPrompts } from "@/db/dexie/helpers"
+import { extractTemplateVariables } from "./prompt-template-variable-utils"
 // getAllCopilotPrompts, upsertCopilotPrompts moved to usePromptInteractions hook
 import { tagColors } from "@/utils/color"
 // isFireFoxPrivateMode moved to usePromptUtilities hook
@@ -52,6 +57,7 @@ import {
 } from "@/services/prompt-sync"
 import {
   fetchPromptCapabilities,
+  searchPromptsServer,
   type PromptCollection
 } from "@/services/prompts-api"
 // prompt-studio imports moved to usePromptInteractions hook
@@ -277,9 +283,25 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
   const [tableDensity, setTableDensity] = useState<PromptTableDensity>(() =>
     readPromptTableDensity()
   )
-  const [viewMode, setViewMode] = useState<PromptViewMode>(() =>
-    readPromptViewMode()
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== "undefined"
+      ? window.innerWidth < PROMPTS_MOBILE_BREAKPOINT_PX
+      : false
   )
+  const [viewMode, setViewMode] = useState<PromptViewMode>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const stored = window.localStorage.getItem(PROMPTS_VIEW_MODE_STORAGE_KEY)
+        if (stored === "table" || stored === "gallery") return stored
+      } catch {
+        // ignore
+      }
+      if (window.innerWidth < PROMPTS_MOBILE_BREAKPOINT_PX) {
+        return "gallery"
+      }
+    }
+    return readPromptViewMode()
+  })
   const [galleryDensity, setGalleryDensity] = useState<PromptGalleryDensity>(() =>
     readPromptGalleryDensity()
   )
@@ -287,11 +309,8 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
     readPromptSortState()
   )
   const searchInputRef = useRef<InputRef | null>(null)
-  const [isCompactViewport, setIsCompactViewport] = useState(() =>
-    typeof window !== "undefined"
-      ? window.innerWidth < PROMPTS_MOBILE_BREAKPOINT_PX
-      : false
-  )
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
+  const [statusAnnouncement, setStatusAnnouncement] = useState("")
   const [trashSearchText, setTrashSearchText] = useState("")
   const [emptyTrashConfirmOpen, setEmptyTrashConfirmOpen] = useState(false)
   const [emptyTrashConfirmText, setEmptyTrashConfirmText] = useState("")
@@ -300,6 +319,9 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
   const [savedView, setSavedView] = useState<PromptSavedView>("all")
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false)
   const [historyPromptId, setHistoryPromptId] = useState<number | null>(null)
+  const [historySource, setHistorySource] = useState<"studio" | "library">("studio")
+  const [renameCollectionModalOpen, setRenameCollectionModalOpen] = useState(false)
+  const [renameCollectionValue, setRenameCollectionValue] = useState("")
   const [copilotHelpDismissed, setCopilotHelpDismissed] = useState(() => {
     if (typeof window === "undefined") return false
     try {
@@ -356,6 +378,20 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
   } = utils
 
   // --- Hooks ---
+
+  // Auto-purge expired 30-day trash items on mount (ADR-147 / C6)
+  useEffect(() => {
+    if (isFireFoxPrivateMode || typeof autoCleanupTrash !== "function") return
+    void autoCleanupTrash()
+      .then((purged) => {
+        if (purged > 0) {
+          queryClient.invalidateQueries({ queryKey: ["fetchDeletedPrompts"] })
+        }
+      })
+      .catch(() => {
+        // Ignore cleanup errors in restricted environments
+      })
+  }, [isFireFoxPrivateMode, queryClient])
 
   const sync = usePromptSync({
     expectedOwnerId: ownerId,
@@ -483,13 +519,13 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
     const expectedTab = selectedSegment === "custom" ? null : selectedSegment
 
     if (currentTab !== expectedTab) {
+      const newParams = new URLSearchParams(searchParams)
       if (expectedTab) {
-        setSearchParams({ tab: expectedTab }, { replace: true })
+        newParams.set("tab", expectedTab)
       } else {
-        const newParams = new URLSearchParams(searchParams)
         newParams.delete("tab")
-        setSearchParams(newParams, { replace: true })
       }
+      setSearchParams(newParams, { replace: true })
     }
   }, [searchParams, selectedSegment, setSearchParams])
 
@@ -612,38 +648,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
 
     const openPromptDrawer = (promptRecord: any) => {
       clearPromptParam()
-      if (classifyPromptRecipe(promptRecord).kind !== "ordinary") {
-        editor.openFullEditor(promptRecord)
-        return
-      }
-      editor.setEditId(promptRecord.id)
-      editor.setDrawerOpen(true)
-      editor.setDrawerInitialValues({
-        id: promptRecord?.id,
-        name: promptRecord?.name || promptRecord?.title,
-        author: promptRecord?.author,
-        details: promptRecord?.details,
-        system_prompt:
-          promptRecord?.system_prompt ||
-          (promptRecord?.is_system ? promptRecord?.content : undefined),
-        user_prompt:
-          promptRecord?.user_prompt ||
-          (!promptRecord?.is_system ? promptRecord?.content : undefined),
-        keywords: promptRecord?.keywords ?? promptRecord?.tags ?? [],
-        serverId: promptRecord?.serverId,
-        syncStatus: promptRecord?.syncStatus,
-        sourceSystem: promptRecord?.sourceSystem,
-        studioProjectId: promptRecord?.studioProjectId,
-        lastSyncedAt: promptRecord?.lastSyncedAt,
-        fewShotExamples: promptRecord?.fewShotExamples,
-        modulesConfig: promptRecord?.modulesConfig,
-        promptFormat: promptRecord?.promptFormat ?? "legacy",
-        promptSchemaVersion: promptRecord?.promptSchemaVersion ?? null,
-        structuredPromptDefinition:
-          promptRecord?.structuredPromptDefinition ?? null,
-        changeDescription: promptRecord?.changeDescription,
-        versionNumber: promptRecord?.versionNumber
-      })
+      editor.openFullEditor(promptRecord)
     }
 
     lastProcessedPromptIdRef.current = promptId
@@ -885,10 +890,53 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
 
   const customPromptsLoading = status === "pending"
 
+  const activeFilterCount = useMemo(() => {
+    let count = 0
+    if (savedView !== "all") count += 1
+    if (typeFilter !== "all") count += 1
+    if (syncFilter !== "all") count += 1
+    if (usageFilter !== "all") count += 1
+    if (tagFilter.length > 0) count += tagFilter.length
+    if (collections.collectionFilter !== "all") count += 1
+    return count
+  }, [
+    savedView,
+    typeFilter,
+    syncFilter,
+    usageFilter,
+    tagFilter.length,
+    collections.collectionFilter
+  ])
+
+  const resetAllFilters = React.useCallback(() => {
+    setSavedView("all")
+    setTypeFilter("all")
+    setSyncFilter("all")
+    setUsageFilter("all")
+    setTagFilter([])
+    collections.setCollectionFilter("all")
+  }, [collections])
+
+  // Announce search/filter count updates for screen readers (#prompts-status-announcer)
+  useEffect(() => {
+    if (status !== "success") return
+    if (normalizedSearchText.length > 0 || activeFilterCount > 0) {
+      setStatusAnnouncement(
+        t("managePrompts.a11y.filteredResults", {
+          defaultValue: "Showing {{count}} matching prompts",
+          count: tableTotal
+        })
+      )
+    } else {
+      setStatusAnnouncement("")
+    }
+  }, [status, normalizedSearchText, activeFilterCount, tableTotal, t])
+
+  const setSelectedRowKeysStable = bulk.setSelectedRowKeys
   React.useEffect(() => {
     // Only clear selection for items that are no longer visible
     const visibleIds = new Set(sortedFilteredData.map((p: any) => p.id))
-    bulk.setSelectedRowKeys((prev) => {
+    setSelectedRowKeysStable((prev) => {
       const stillVisible = prev.filter((key) => visibleIds.has(key as string))
       if (stillVisible.length !== prev.length) {
         if (stillVisible.length < prev.length && prev.length > 0) {
@@ -903,7 +951,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
       }
       return prev
     })
-  }, [sortedFilteredData, t, bulk])
+  }, [sortedFilteredData, t, setSelectedRowKeysStable])
 
   // --- Callbacks ---
 
@@ -922,12 +970,17 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
 
   const handleCopyCopilotToCustom = React.useCallback(
     (record: { key?: string; prompt?: string }) => {
-      interactions.copyCopilotToCustom(record, editor.openCreateDrawer)
+      interactions.copyCopilotToCustom(record, (vals) =>
+        editor.openFullEditor({
+          name: vals?.name || "",
+          user_prompt: vals?.user_prompt || ""
+        })
+      )
     },
-    [interactions.copyCopilotToCustom, editor.openCreateDrawer]
+    [interactions.copyCopilotToCustom, editor.openFullEditor]
   )
 
-  // Keyboard shortcuts: N = new prompt, / = focus search, Esc = close drawer, ? = open shortcut help
+  // Keyboard shortcuts: N = new prompt, / = focus search, Esc = close help modal, ? = open shortcut help
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const isInput = isEditableTarget(e.target)
@@ -935,9 +988,6 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
         if (shortcutsHelpOpen) {
           setShortcutsHelpOpen(false)
           return
-        }
-        if (editor.drawerOpen) {
-          editor.setDrawerOpen(false)
         }
         return
       }
@@ -952,7 +1002,14 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
         setShortcutsHelpOpen(true)
         return
       }
-      if (e.key === "n" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (
+        (e.key === "n" || e.key === "N") &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !editor.fullEditorOpen &&
+        !shortcutsHelpOpen
+      ) {
         e.preventDefault()
         editor.openFullEditor()
         return
@@ -964,7 +1021,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
     }
     document.addEventListener("keydown", handler)
     return () => document.removeEventListener("keydown", handler)
-  }, [editor.drawerOpen, shortcutsHelpOpen, editor.openFullEditor])
+  }, [editor.fullEditorOpen, shortcutsHelpOpen, editor.openFullEditor])
 
   // Clear project filter
   const clearProjectFilter = () => {
@@ -1060,7 +1117,12 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
       if (!isOnline) return null
 
       const promptRecord = getPromptRecordById(id)
-      if (!promptRecord || promptRecord.syncStatus !== "pending") return null
+      if (
+        !promptRecord ||
+        (promptRecord.syncStatus !== "pending" && promptRecord.syncStatus !== "error")
+      ) {
+        return null
+      }
 
       const plan = buildSyncBatchPlan([
         {
@@ -1085,7 +1147,10 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
   const canRetryPromptSync = React.useCallback(
     (row: PromptRowVM) => {
       if (sync.batchSyncState.running) return false
-      if (row.syncStatus !== "pending" || row.sourceSystem === "copilot") {
+      if (
+        (row.syncStatus !== "pending" && row.syncStatus !== "error") ||
+        row.sourceSystem === "copilot"
+      ) {
         return false
       }
       return buildPromptRetryTaskById(row.id) !== null
@@ -1172,7 +1237,8 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
           disabled={actionDisabled}
           syncStatus={row.syncStatus}
           serverId={row.serverId}
-          inlineUseInChat={false}
+          studioPromptId={row.serverId}
+          inlineUseInChat={true}
           isRecipe={isRecipe}
           onEdit={() => {
             if (!promptRecord) return
@@ -1198,6 +1264,21 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
                   void handleQuickTest(promptRecord)
                 }
           }
+          onPromoteToStudio={
+            isOnline && promptRecord && !isRecipe
+              ? () => {
+                  if (row.serverId && promptRecord.studioProjectId) {
+                    interactions.setStudioSelectedProjectId(promptRecord.studioProjectId)
+                    interactions.setStudioSelectedPromptId(row.serverId as number)
+                    interactions.setStudioActiveSubTab("prompts")
+                    setSelectedSegment("studio")
+                    return
+                  }
+                  sync.setPromptToSync(promptRecord.id)
+                  sync.setProjectSelectorOpen(true)
+                }
+              : undefined
+          }
           onDelete={() => {
             if (!promptRecord) return
             void editor.handleDeletePrompt(promptRecord)
@@ -1210,12 +1291,19 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
               : undefined
           }
           onViewHistory={
-            row.serverId
+            promptRecord?.serverLibraryId
               ? () => {
-                  setHistoryPromptId(row.serverId as number)
+                  setHistorySource("library")
+                  setHistoryPromptId(promptRecord.serverLibraryId as number)
                   setHistoryDrawerOpen(true)
                 }
-              : undefined
+              : row.serverId
+                ? () => {
+                    setHistorySource("studio")
+                    setHistoryPromptId(row.serverId as number)
+                    setHistoryDrawerOpen(true)
+                  }
+                : undefined
           }
           onPushToServer={
             isOnline && promptRecord
@@ -1307,10 +1395,10 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
           </Alert>
         )}
         <div className="mb-6 space-y-3">
-          {/* Bulk action bar - shown when rows are selected (table view only) */}
-          {viewMode === "table" && bulk.selectedRowKeys.length > 0 && (
+          {/* Bulk action bar - shown in BOTH Table and Gallery views (ADR-147) */}
+          {bulk.selectedRowKeys.length > 0 && (
             <PromptBulkActionBar mode="legacy">
-              <span className="text-sm text-primary">
+              <span className="text-sm text-primary-text">
                 {t("managePrompts.bulk.selected", {
                   defaultValue: "{{count}} selected",
                   count: bulk.selectedRowKeys.length
@@ -1319,14 +1407,14 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
               <button
                 onClick={() => bulk.triggerBulkExport()}
                 data-testid="prompts-bulk-export"
-                className={`inline-flex items-center gap-1 rounded border border-primary/30 text-sm text-primary hover:bg-primary/10 ${bulkActionTouchClass}`}>
+                className={`inline-flex items-center gap-1 rounded border border-primary/30 text-sm text-primary-text hover:bg-primary/10 ${bulkActionTouchClass}`}>
                 <Download className="size-3" /> {t("managePrompts.bulk.export", { defaultValue: "Export selected" })}
               </button>
               <button
                 onClick={() => bulk.setBulkKeywordModalOpen(true)}
                 disabled={bulk.isBulkAddingKeyword}
                 data-testid="prompts-bulk-add-keyword"
-                className={`inline-flex items-center gap-1 rounded border border-primary/30 text-sm text-primary hover:bg-primary/10 disabled:opacity-50 ${bulkActionTouchClass}`}>
+                className={`inline-flex items-center gap-1 rounded border border-primary/30 text-sm text-primary-text hover:bg-primary/10 disabled:opacity-50 ${bulkActionTouchClass}`}>
                 {t("managePrompts.bulk.addKeyword", { defaultValue: "Add keyword" })}
               </button>
               <button
@@ -1457,23 +1545,86 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
                   defaultValue: "New collection"
                 })}
               </button>
+              {collections.selectedCollection && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenameCollectionValue(collections.selectedCollection!.name)
+                      setRenameCollectionModalOpen(true)
+                    }}
+                    disabled={collections.isRenamingPromptCollection}
+                    data-testid="prompts-collection-rename"
+                    className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-2 text-sm text-text hover:bg-surface disabled:opacity-50"
+                  >
+                    <Pen className="size-3.5" />
+                    {t("common:rename", { defaultValue: "Rename" })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await confirmDanger({
+                        title: t("managePrompts.collections.deleteTitle", {
+                          defaultValue: "Delete prompt folder?"
+                        }),
+                        content: t("managePrompts.collections.deleteConfirm", {
+                          defaultValue:
+                            'Delete folder "{{name}}"? Prompts inside it will not be deleted.',
+                          name: collections.selectedCollection!.name
+                        }),
+                        okText: t("common:delete", { defaultValue: "Delete" }),
+                        cancelText: t("common:cancel", { defaultValue: "Cancel" })
+                      })
+                      if (ok) {
+                        collections.deletePromptCollectionMutation(
+                          collections.selectedCollection!.collection_id
+                        )
+                      }
+                    }}
+                    disabled={collections.isDeletingPromptCollection}
+                    data-testid="prompts-collection-delete"
+                    className="inline-flex items-center gap-1 rounded-md border border-danger/30 px-2 py-2 text-sm text-danger hover:bg-danger/10 disabled:opacity-50"
+                  >
+                    <Trash2 className="size-3.5" />
+                    {t("common:delete", { defaultValue: "Delete" })}
+                  </button>
+                </>
+              )}
               {collections.selectedCollection && bulk.selectedRowKeys.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    collections.addPromptsToCollectionMutation({
-                      collection: collections.selectedCollection!,
-                      prompts: bulk.selectedPromptRows
-                    })
-                  }
-                  disabled={collections.isAssigningPromptCollection}
-                  data-testid="prompts-collection-add-selected"
-                  className="inline-flex items-center gap-2 rounded-md border border-primary/40 px-2 py-2 text-sm font-medium text-primary hover:bg-primary/10 disabled:opacity-50"
-                >
-                  {t("managePrompts.collections.addSelected", {
-                    defaultValue: "Add selected to collection"
-                  })}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      collections.addPromptsToCollectionMutation({
+                        collection: collections.selectedCollection!,
+                        prompts: bulk.selectedPromptRows
+                      })
+                    }
+                    disabled={collections.isAssigningPromptCollection}
+                    data-testid="prompts-collection-add-selected"
+                    className="inline-flex items-center gap-2 rounded-md border border-primary/40 px-2 py-2 text-sm font-medium text-primary-text hover:bg-primary/10 disabled:opacity-50"
+                  >
+                    {t("managePrompts.collections.addSelected", {
+                      defaultValue: "Add selected to collection"
+                    })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      collections.removePromptsFromCollectionMutation({
+                        collection: collections.selectedCollection!,
+                        prompts: bulk.selectedPromptRows
+                      })
+                    }
+                    disabled={collections.isRemovingFromCollection}
+                    data-testid="prompts-collection-remove-selected"
+                    className="inline-flex items-center gap-2 rounded-md border border-border px-2 py-2 text-sm font-medium text-text hover:bg-surface disabled:opacity-50"
+                  >
+                    {t("managePrompts.collections.removeSelected", {
+                      defaultValue: "Remove selected"
+                    })}
+                  </button>
+                </>
               )}
             </div>
           )}
@@ -1487,7 +1638,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
               <button
                 onClick={() => editor.openFullEditor()}
                 data-testid="prompts-add"
-                className="inline-flex items-center rounded-md border border-transparent bg-primary px-2 py-2 text-md font-medium leading-4 text-white shadow-sm hover:bg-primaryStrong focus:outline-none focus:ring-2 focus:ring-focus focus:ring-offset-2 disabled:opacity-50">
+                className="inline-flex min-h-9 items-center rounded-md border border-transparent bg-primary px-3 py-2 text-sm font-medium leading-4 text-primary-foreground shadow-sm hover:bg-primaryStrong focus:outline-none focus:ring-2 focus:ring-focus focus:ring-offset-2 disabled:opacity-50">
                 {t("managePrompts.newPromptBtn", { defaultValue: "New prompt" })}
               </button>
               </Tooltip>
@@ -1505,8 +1656,8 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
                   data-testid="prompts-export-format"
                   options={[
                     { label: "JSON", value: "json" },
-                    { label: "CSV", value: "csv", disabled: !isOnline },
-                    { label: "Markdown", value: "markdown", disabled: !isOnline }
+                    { label: "CSV", value: "csv" },
+                    { label: "Markdown", value: "markdown" }
                   ]}
                   variant="borderless"
                   style={{ width: 120 }}
@@ -1608,7 +1759,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
                 }}
               />
             </div>
-            {/* Right: Filters */}
+            {/* Right: Search, Filters Drawer (compact/collapsed), View toggle & Presets */}
             <div className="flex w-full flex-wrap items-stretch gap-2 sm:w-auto sm:items-center sm:justify-end">
               <div
                 data-testid="prompts-search-control"
@@ -1626,102 +1777,24 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
                   style={{ width: isCompactViewport ? "100%" : 260 }}
                 />
               </div>
-              <div
-                data-testid="prompts-type-filter-control"
-                className="w-full sm:w-auto"
-              >
-                <Select
-                  value={typeFilter}
-                  onChange={(v) => setTypeFilter(v as any)}
-                  data-testid="prompts-type-filter"
-                  aria-label={t("managePrompts.filter.typeLabel", { defaultValue: "Filter by type" })}
-                  style={{ width: isCompactViewport ? "100%" : 130 }}
-                  options={[
-                    { label: t("managePrompts.filter.all", { defaultValue: "All types" }), value: "all" },
-                    { label: t("managePrompts.filter.system", { defaultValue: "System" }), value: "system" },
-                    { label: t("managePrompts.filter.quick", { defaultValue: "Quick" }), value: "quick" },
-                    { label: "Recipes", value: "recipe" },
-                    { label: "System recipes", value: "recipe_system" },
-                    { label: "User recipes", value: "recipe_user" }
-                  ]}
-                />
-              </div>
-              <div
-                data-testid="prompts-usage-filter-control"
-                className="w-full sm:w-auto"
-              >
-                <Select
-                  value={usageFilter}
-                  onChange={(v) => setUsageFilter(v as "all" | "used" | "unused")}
-                  data-testid="prompts-usage-filter"
-                  aria-label={t("managePrompts.filter.usageLabel", {
-                    defaultValue: "Filter by usage"
-                  })}
-                  style={{ width: isCompactViewport ? "100%" : 150 }}
-                  options={[
-                    {
-                      label: t("managePrompts.filter.usageAll", {
-                        defaultValue: "All usage"
-                      }),
-                      value: "all"
-                    },
-                    {
-                      label: t("managePrompts.filter.usageUsed", {
-                        defaultValue: "Used"
-                      }),
-                      value: "used"
-                    },
-                    {
-                      label: t("managePrompts.filter.usageUnused", {
-                        defaultValue: "Unused"
-                      }),
-                      value: "unused"
-                    }
-                  ]}
-                />
-              </div>
-              <div
-                data-testid="prompts-tag-filter-control"
-                className="w-full sm:w-auto"
-              >
-                <Select
-                  mode="multiple"
-                  allowClear
-                  placeholder={t("managePrompts.tags.placeholder", { defaultValue: "Filter keywords" })}
-                  style={{ width: isCompactViewport ? "100%" : 220 }}
-                  value={tagFilter}
-                  onChange={(v) => setTagFilter(v)}
-                  data-testid="prompts-tag-filter"
-                  aria-label={t("managePrompts.tags.filterLabel", { defaultValue: "Filter by keywords" })}
-                  options={allTags.map((t) => ({ label: t, value: t }))}
-                />
-              </div>
-              <div
-                data-testid="prompts-tag-match-mode-control"
-                className="w-full sm:w-auto"
-              >
-                <Segmented
-                  value={tagMatchMode}
-                  onChange={(value) => setTagMatchMode(value as TagMatchMode)}
-                  size="small"
-                  data-testid="prompts-tag-match-mode"
-                  style={{ width: isCompactViewport ? "100%" : undefined }}
-                  options={[
-                    {
-                      value: "any",
-                      label: t("managePrompts.tags.matchAny", {
-                        defaultValue: "Match any"
-                      })
-                    },
-                    {
-                      value: "all",
-                      label: t("managePrompts.tags.matchAll", {
-                        defaultValue: "Match all"
-                      })
-                    }
-                  ]}
-                />
-              </div>
+              {(isCompactViewport || sidebarCollapsed) && selectedSegment === "custom" && (
+                <button
+                  type="button"
+                  onClick={() => setMobileFiltersOpen(true)}
+                  data-testid="prompts-filters-drawer-trigger"
+                  className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-text hover:bg-surface2 sm:w-auto"
+                >
+                  <SlidersHorizontal className="size-4" aria-hidden="true" />
+                  <span>
+                    {t("managePrompts.filters.button", { defaultValue: "Filters" })}
+                  </span>
+                  {activeFilterCount > 0 && (
+                    <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-xs font-semibold text-primary-text">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </button>
+              )}
               {selectedSegment === "custom" && (
                 <div className="w-full sm:w-auto">
                   <Segmented
@@ -1861,6 +1934,53 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
               )}
             </div>
           </PromptListToolbar>
+          {activeFilterCount > 0 && (
+            <div
+              className="flex flex-wrap items-center gap-1.5 text-xs"
+              data-testid="prompts-active-filters"
+            >
+              <span className="font-medium text-text-muted">
+                {t("managePrompts.filters.activeLabel", { defaultValue: "Active filters:" })}
+              </span>
+              {savedView !== "all" && (
+                <Tag closable onClose={() => setSavedView("all")}>
+                  {t("managePrompts.filters.viewChip", { defaultValue: "View: {{view}}", view: savedView })}
+                </Tag>
+              )}
+              {typeFilter !== "all" && (
+                <Tag closable onClose={() => setTypeFilter("all")}>
+                  {t("managePrompts.filters.typeChip", { defaultValue: "Type: {{type}}", type: typeFilter })}
+                </Tag>
+              )}
+              {syncFilter !== "all" && (
+                <Tag closable onClose={() => setSyncFilter("all")}>
+                  {t("managePrompts.filters.syncChip", { defaultValue: "Sync: {{sync}}", sync: syncFilter })}
+                </Tag>
+              )}
+              {usageFilter !== "all" && (
+                <Tag closable onClose={() => setUsageFilter("all")}>
+                  {t("managePrompts.filters.usageChip", { defaultValue: "Usage: {{usage}}", usage: usageFilter })}
+                </Tag>
+              )}
+              {tagFilter.map((tag) => (
+                <Tag
+                  key={tag}
+                  closable
+                  onClose={() => setTagFilter((prev) => prev.filter((item) => item !== tag))}
+                >
+                  #{tag}
+                </Tag>
+              ))}
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                data-testid="prompts-clear-all-filters"
+                className="ml-1 text-xs font-medium text-primary-text hover:underline"
+              >
+                {t("managePrompts.filters.clearAll", { defaultValue: "Clear all" })}
+              </button>
+            </div>
+          )}
         </div>
 
         {filterPresets.length > 0 && (
@@ -2039,19 +2159,41 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
 
         {status === "success" && Array.isArray(data) && data.length > 0 && viewMode === "gallery" && (
           <div className="space-y-4" data-testid="prompts-gallery-view">
-            <div className={`grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 ${
+            <div className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 ${
               galleryDensity === "compact" ? "gap-3" : "gap-4"
             }`}>
               <Suspense fallback={null}>
-                {customPromptRows.map((prompt) => (
-                  <PromptGalleryCard
-                    key={prompt.id}
-                    prompt={prompt}
-                    onClick={() => handleOpenCustomPrompt(prompt.id)}
-                    density={galleryDensity}
-                    onToggleFavorite={(next) => editor.handleTogglePromptFavorite(prompt.id, next)}
-                  />
-                ))}
+                {customPromptRows.map((prompt) => {
+                  const isSelected = bulk.selectedRowKeys.includes(prompt.id)
+                  return (
+                    <PromptGalleryCard
+                      key={prompt.id}
+                      prompt={prompt}
+                      onClick={() => handleOpenCustomPrompt(prompt.id)}
+                      density={galleryDensity}
+                      selected={isSelected}
+                      selectionDisabled={isFireFoxPrivateMode}
+                      onToggleSelect={(next) => {
+                        bulk.setSelectedRowKeys((prev) =>
+                          next
+                            ? Array.from(new Set([...prev, prompt.id]))
+                            : prev.filter((k) => k !== prompt.id)
+                        )
+                      }}
+                      isOnline={isOnline}
+                      onOpenConflictResolution={() =>
+                        sync.openConflictResolution(prompt.id)
+                      }
+                      onRetrySync={
+                        canRetryPromptSync(prompt)
+                          ? () => handleRetryPromptSyncById(prompt.id)
+                          : undefined
+                      }
+                      onToggleFavorite={(next) => editor.handleTogglePromptFavorite(prompt.id, next)}
+                      renderActions={() => renderCustomPromptActions(prompt)}
+                    />
+                  )
+                })}
               </Suspense>
             </div>
             {tableTotal > resultsPerPage && (
@@ -2088,30 +2230,6 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
   }
 
   function copilotPrompts() {
-    if (!isOnline) {
-      return (
-        <ConnectFeatureBanner
-          title={t("settings:managePrompts.emptyConnectTitle", {
-            defaultValue: "Connect to use Prompts"
-          })}
-          description={t("settings:managePrompts.emptyConnectDescription", {
-            defaultValue:
-              "To manage reusable prompts, first connect to your tldw server."
-          })}
-          examples={[
-            t("settings:managePrompts.emptyConnectExample1", {
-              defaultValue:
-                "Open Settings → tldw server to add your server URL."
-            }),
-            t("settings:managePrompts.emptyConnectExample2", {
-              defaultValue:
-                "Once connected, create custom prompts you can reuse across chats."
-            })
-          ]}
-        />
-      )
-    }
-
     const dismissCopilotHelp = () => {
       setCopilotHelpDismissed(true)
       try {
@@ -2137,7 +2255,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
               <p className="mt-1 text-text-muted">
                 {t("managePrompts.copilotHelp.description", {
                   defaultValue:
-                    "Copilot prompts are server-provided prompt templates for common tasks. Use them directly, edit the server template, or copy one to Custom when you want a local version."
+                    "Copilot prompts are browser-local quick-action templates (summary, translate, explain, and custom actions). Edit them directly—even offline—or copy one to Custom."
                 })}
               </p>
             </div>
@@ -2360,28 +2478,68 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
 
               {bulk.trashSelectedRowKeys.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-md border border-primary/20 bg-primary/5">
-                  <span className="text-sm text-text-muted">
+                  <span className="text-sm font-medium text-text">
                     {t("managePrompts.bulk.selectedCount", {
                       defaultValue: "{{count}} selected",
                       count: bulk.trashSelectedRowKeys.length
                     })}
                   </span>
-                  <button
-                    type="button"
-                    data-testid="prompts-trash-bulk-restore"
-                    onClick={() =>
-                      bulk.bulkRestorePrompts(
-                        bulk.trashSelectedRowKeys.map((key) => String(key))
-                      )
-                    }
-                    disabled={bulk.isBulkRestoring}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-sm rounded border border-primary/30 text-primary hover:bg-primary/10 disabled:opacity-50"
-                  >
-                    <Undo2 className="size-3" />
-                    {t("managePrompts.trash.restoreSelected", {
-                      defaultValue: "Restore selected"
-                    })}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="prompts-trash-bulk-restore"
+                      onClick={() =>
+                        bulk.bulkRestorePrompts(
+                          bulk.trashSelectedRowKeys.map((key) => String(key))
+                        )
+                      }
+                      disabled={bulk.isBulkRestoring}
+                      className="inline-flex min-h-8 items-center gap-1 rounded border border-primary/30 px-3 py-1.5 text-sm text-primary-text hover:bg-primary/10 disabled:opacity-50"
+                    >
+                      <Undo2 className="size-3.5" />
+                      {t("managePrompts.trash.restoreSelected", {
+                        defaultValue: "Restore selected"
+                      })}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="prompts-trash-bulk-delete"
+                      onClick={async () => {
+                        const ids = bulk.trashSelectedRowKeys.map((key) => String(key))
+                        const ok = await confirmDanger({
+                          title: t("managePrompts.trash.bulkPermanentDeleteTitle", {
+                            defaultValue: "Delete selected permanently?"
+                          }),
+                          content: t("managePrompts.trash.bulkPermanentDeleteContent", {
+                            defaultValue:
+                              "Permanently delete {{count}} selected prompt(s)? This cannot be undone.",
+                            count: ids.length
+                          }),
+                          okText: t("common:delete", { defaultValue: "Delete" }),
+                          cancelText: t("common:cancel", { defaultValue: "Cancel" })
+                        })
+                        if (!ok) return
+                        for (const id of ids) {
+                          editor.permanentDeletePromptMutation(id)
+                        }
+                        bulk.setTrashSelectedRowKeys([])
+                      }}
+                      className="inline-flex min-h-8 items-center gap-1 rounded border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/10"
+                    >
+                      <Trash2 className="size-3.5" />
+                      {t("managePrompts.trash.deleteSelectedPermanently", {
+                        defaultValue: "Delete permanently"
+                      })}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="prompts-trash-clear-selection"
+                      onClick={() => bulk.setTrashSelectedRowKeys([])}
+                      className="inline-flex min-h-8 items-center rounded px-2 py-1 text-sm text-text-muted hover:text-text"
+                    >
+                      {t("common:clearSelection", { defaultValue: "Clear selection" })}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -2416,6 +2574,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
               <Table
                 className={`prompts-table prompts-table-density-${tableDensity}`}
                 size={tableDensity === "comfortable" ? "middle" : "small"}
+                scroll={{ x: "max-content" }}
                 data-testid="prompts-trash-table"
                 columns={[
                   {
@@ -2424,11 +2583,11 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
                     key: "title",
                     render: (_: any, record: any) => (
                       <div className="flex max-w-64 flex-col">
-                        <span className="line-clamp-1 font-medium text-text-muted">
+                        <span className="line-clamp-1 font-medium text-text">
                           {record?.name || record?.title}
                         </span>
                         {record?.author && (
-                          <span className="text-xs text-text-muted opacity-70">
+                          <span className="text-xs text-text-muted">
                             {t("managePrompts.form.author.label", { defaultValue: "Author" })}: {record.author}
                           </span>
                         )}
@@ -2450,7 +2609,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
 
                       if (!preview) {
                         return (
-                          <span className="text-xs text-text-muted opacity-70">
+                          <span className="text-xs text-text-muted">
                             {t("managePrompts.trash.noPreview", {
                               defaultValue: "No content preview"
                             })}
@@ -2543,7 +2702,8 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
                               if (!ok) return
                               editor.permanentDeletePromptMutation(record.id)
                             }}
-                            className="text-text-muted hover:text-danger">
+                            aria-label={t("managePrompts.trash.deletePermanently", { defaultValue: "Delete permanently" })}
+                            className="inline-flex min-h-8 min-w-8 items-center justify-center rounded text-text-muted hover:bg-danger/10 hover:text-danger">
                             <Trash2 className="size-4" />
                           </button>
                         </Tooltip>
@@ -2614,6 +2774,33 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
         }}
         onSaveRecipeAsNew={editor.handleSaveRecipeAsNew}
         onUpdateRecipe={editor.handleUpdateRecipe}
+        onQuickTest={
+          editor.fullEditorInitialValues?.id
+            ? () => {
+                const promptRecord = getPromptRecordById(
+                  String(editor.fullEditorInitialValues.id)
+                )
+                if (promptRecord) {
+                  void handleQuickTest(promptRecord)
+                }
+              }
+            : undefined
+        }
+        onViewHistory={
+          editor.fullEditorInitialValues?.serverLibraryId
+            ? () => {
+                setHistorySource("library")
+                setHistoryPromptId(editor.fullEditorInitialValues.serverLibraryId as number)
+                setHistoryDrawerOpen(true)
+              }
+            : editor.fullEditorInitialValues?.serverId
+              ? () => {
+                  setHistorySource("studio")
+                  setHistoryPromptId(editor.fullEditorInitialValues.serverId as number)
+                  setHistoryDrawerOpen(true)
+                }
+              : undefined
+        }
       />
     </Suspense>
   )
@@ -2636,6 +2823,73 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
           closeInspector()
           void handleUsePromptInChat(promptRecord)
         }}
+        onToggleFavorite={(promptId, next) => {
+          editor.handleTogglePromptFavorite(promptId, next)
+        }}
+        onQuickTest={(promptId) => {
+          const promptRecord = getPromptRecordById(promptId)
+          if (!promptRecord) return
+          closeInspector()
+          void handleQuickTest(promptRecord)
+        }}
+        onShareLink={
+          inspectorPrompt?.serverId
+            ? (promptId) => {
+                const promptRecord = getPromptRecordById(promptId)
+                if (promptRecord) {
+                  void copyPromptShareLink(promptRecord)
+                }
+              }
+            : undefined
+        }
+        onViewHistory={
+          (() => {
+            const promptRecord = inspectorPrompt?.id
+              ? getPromptRecordById(inspectorPrompt.id)
+              : null
+            if (promptRecord?.serverLibraryId) {
+              return () => {
+                setHistorySource("library")
+                setHistoryPromptId(promptRecord.serverLibraryId as number)
+                setHistoryDrawerOpen(true)
+              }
+            }
+            if (inspectorPrompt?.serverId) {
+              return () => {
+                setHistorySource("studio")
+                setHistoryPromptId(inspectorPrompt.serverId as number)
+                setHistoryDrawerOpen(true)
+              }
+            }
+            return undefined
+          })()
+        }
+        onPromoteToStudio={
+          isOnline
+            ? (promptId) => {
+                const promptRecord = getPromptRecordById(promptId)
+                if (!promptRecord) return
+                closeInspector()
+                if (promptRecord.serverId && promptRecord.studioProjectId) {
+                  interactions.setStudioSelectedProjectId(promptRecord.studioProjectId)
+                  interactions.setStudioSelectedPromptId(promptRecord.serverId as number)
+                  interactions.setStudioActiveSubTab("prompts")
+                  setSelectedSegment("studio")
+                  return
+                }
+                sync.setPromptToSync(promptRecord.id)
+                sync.setProjectSelectorOpen(true)
+              }
+            : undefined
+        }
+        onOpenConflictResolution={
+          isOnline ? (promptId) => sync.openConflictResolution(promptId) : undefined
+        }
+        onRetrySync={
+          inspectorPrompt && canRetryPromptSync(inspectorPrompt as unknown as PromptRowVM)
+            ? (promptId) => handleRetryPromptSyncById(promptId)
+            : undefined
+        }
         onDuplicate={(promptId) => {
           const promptRecord = getPromptRecordById(promptId)
           if (!promptRecord) return
@@ -2693,7 +2947,9 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
         aria-atomic="true"
         className="sr-only"
         id="prompts-status-announcer"
-      />
+      >
+        {statusAnnouncement}
+      </div>
 
       {/* Firefox Private Mode Warning */}
       {isFireFoxPrivateMode && (
@@ -2735,6 +2991,9 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
             selectedSegment={selectedSegment}
             onSegmentChange={(s) => setSelectedSegment(s as SegmentType)}
             trashCount={trashData?.length}
+            isOnline={isOnline}
+            hasStudio={hasStudio}
+            pendingSyncCount={pendingSyncCount}
             savedView={savedView}
             onSavedViewChange={setSavedView}
             smartCounts={sidebarCounts.smartCounts}
@@ -2744,6 +3003,8 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
             syncFilter={syncFilter}
             onSyncFilterChange={setSyncFilter}
             syncCounts={sidebarCounts.syncCounts}
+            usageFilter={usageFilter}
+            onUsageFilterChange={setUsageFilter}
             tagFilter={tagFilter}
             onTagFilterChange={setTagFilter}
             tagMatchMode={tagMatchMode}
@@ -2761,15 +3022,15 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
 
       {/* Mobile segment tabs */}
       {isCompactViewport && (
-      <div className="flex w-full max-w-full flex-col items-start gap-1 overflow-x-auto px-4 pb-1 mb-6">
+      <div className="flex w-full max-w-full flex-col items-start gap-1 overflow-x-auto px-4 pb-1 mb-4">
         <Segmented
-          size="large"
+          size="middle"
           options={[
             {
               label: (
                 <span className="flex items-center gap-1">
-                  {t("managePrompts.segmented.custom", {
-                    defaultValue: "Custom prompts"
+                  {t("managePrompts.segmented.customShort", {
+                    defaultValue: "Custom"
                   })}
                   {pendingSyncCount > 0 && (
                     <Tooltip
@@ -2781,7 +3042,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
                     >
                       <span
                         data-testid="prompts-pending-sync-count"
-                        className="text-xs bg-warn/20 text-warn px-1.5 py-0.5 rounded-full"
+                        className="rounded-full bg-warn/20 px-1.5 py-0.5 text-xs text-warn-text"
                       >
                         {pendingSyncCount}
                       </span>
@@ -2794,13 +3055,12 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
             {
               label: (
                 <Tooltip title={t("managePrompts.segmented.copilotTooltip", {
-                  defaultValue: "Predefined prompts from your tldw server that help with common tasks"
+                  defaultValue: "Browser-local Copilot prompt templates for quick actions"
                 })}>
-                  <span>{t("managePrompts.segmented.copilot", { defaultValue: "Copilot prompts" })}</span>
+                  <span>{t("managePrompts.segmented.copilotShort", { defaultValue: "Copilot" })}</span>
                 </Tooltip>
               ),
-              value: "copilot",
-              disabled: !isOnline
+              value: "copilot"
             },
             {
               label: (
@@ -2822,7 +3082,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
                   <Trash2 className="size-3" />
                   {t("managePrompts.segmented.trash", { defaultValue: "Trash" })}
                   {(trashData?.length || 0) > 0 && (
-                    <span className="text-xs bg-text-muted/20 px-1.5 py-0.5 rounded-full">
+                    <span className="rounded-full bg-text-muted/20 px-1.5 py-0.5 text-xs">
                       {trashData?.length}
                     </span>
                   )}
@@ -2846,7 +3106,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
             : selectedSegment === "copilot"
             ? t("managePrompts.segmented.helpCopilot", {
                 defaultValue:
-                  "View and tweak predefined Copilot prompts provided by your server."
+                  "View and tweak browser-local Copilot quick-action prompts."
               })
             : selectedSegment === "studio"
             ? t("managePrompts.segmented.helpStudio", {
@@ -2880,9 +3140,112 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
         <VersionHistoryDrawer
           open={historyDrawerOpen}
           promptId={historyPromptId}
+          source={historySource}
           onClose={() => setHistoryDrawerOpen(false)}
         />
       </Suspense>
+
+      <Drawer
+        title={t("managePrompts.filters.drawerTitle", { defaultValue: "Filters & Quick Views" })}
+        placement="left"
+        open={mobileFiltersOpen}
+        onClose={() => setMobileFiltersOpen(false)}
+        size={isCompactViewport ? "90%" : 320}
+        data-testid="prompts-filters-drawer"
+      >
+        <div className="space-y-4">
+          <SmartCollections
+            activeView={savedView}
+            onViewChange={(next) => {
+              setSavedView(next)
+              setMobileFiltersOpen(false)
+            }}
+            counts={sidebarCounts.smartCounts}
+          />
+          <FacetedFilters
+            typeFilter={typeFilter}
+            onTypeFilterChange={(v) => setTypeFilter(v as any)}
+            typeCounts={sidebarCounts.typeCounts}
+            syncFilter={syncFilter}
+            onSyncFilterChange={setSyncFilter}
+            syncCounts={sidebarCounts.syncCounts}
+            usageFilter={usageFilter}
+            onUsageFilterChange={setUsageFilter}
+            tagFilter={tagFilter}
+            onTagFilterChange={setTagFilter}
+            tagMatchMode={tagMatchMode}
+            onTagMatchModeChange={setTagMatchMode}
+            tagCounts={sidebarCounts.tagCounts}
+          />
+          <FilterPresets
+            presets={filterPresets}
+            onLoad={(preset) => {
+              handleLoadFilterPreset(preset)
+              setMobileFiltersOpen(false)
+            }}
+            onSave={handleSaveFilterPreset}
+            onDelete={deleteFilterPreset}
+          />
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                resetAllFilters()
+                setMobileFiltersOpen(false)
+              }}
+              className="w-full rounded-md border border-border px-3 py-2 text-sm font-medium text-text hover:bg-surface2"
+            >
+              {t("managePrompts.filters.clearAll", { defaultValue: "Clear all filters" })}
+            </button>
+          )}
+        </div>
+      </Drawer>
+
+      <Modal
+        title={t("managePrompts.collections.renameTitle", {
+          defaultValue: "Rename collection"
+        })}
+        open={renameCollectionModalOpen}
+        onCancel={() => {
+          setRenameCollectionModalOpen(false)
+          setRenameCollectionValue("")
+        }}
+        onOk={() => {
+          if (!collections.selectedCollection || !renameCollectionValue.trim()) return
+          collections.renamePromptCollectionMutation({
+            collectionId: collections.selectedCollection.collection_id,
+            name: renameCollectionValue.trim()
+          })
+          setRenameCollectionModalOpen(false)
+          setRenameCollectionValue("")
+        }}
+        okText={t("common:save", { defaultValue: "Save" })}
+        cancelText={t("common:cancel", { defaultValue: "Cancel" })}
+        okButtonProps={{
+          loading: collections.isRenamingPromptCollection,
+          disabled: renameCollectionValue.trim().length === 0
+        }}
+        data-testid="prompts-collection-rename-modal"
+      >
+        <Input
+          autoFocus
+          value={renameCollectionValue}
+          onChange={(e) => setRenameCollectionValue(e.target.value)}
+          onPressEnter={() => {
+            if (!collections.selectedCollection || !renameCollectionValue.trim()) return
+            collections.renamePromptCollectionMutation({
+              collectionId: collections.selectedCollection.collection_id,
+              name: renameCollectionValue.trim()
+            })
+            setRenameCollectionModalOpen(false)
+            setRenameCollectionValue("")
+          }}
+          placeholder={t("managePrompts.collections.namePlaceholder", {
+            defaultValue: "Collection name"
+          })}
+          data-testid="prompts-collection-rename-input"
+        />
+      </Modal>
 
       <Modal
         title={t("managePrompts.modal.editTitle")}
@@ -2958,7 +3321,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
             <button
               data-testid="copilot-edit-save"
               disabled={isUpdatingCopilotPrompt}
-              className="inline-flex justify-center w-full text-center mt-4 items-center rounded-md border border-transparent bg-primary px-2 py-2 text-sm font-medium leading-4 text-white shadow-sm hover:bg-primaryStrong focus:outline-none focus:ring-2 focus:ring-focus focus:ring-offset-2 disabled:opacity-50">
+              className="inline-flex justify-center w-full text-center mt-4 items-center rounded-md border border-transparent bg-primary px-2 py-2 text-sm font-medium leading-4 text-primary-foreground shadow-sm hover:bg-primaryStrong focus:outline-none focus:ring-2 focus:ring-focus focus:ring-offset-2 disabled:opacity-50">
               {isUpdatingCopilotPrompt
                 ? t("managePrompts.form.btnEdit.saving")
                 : t("managePrompts.form.btnEdit.save")}
@@ -3088,7 +3451,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
             key="run"
             type="button"
             data-testid="prompts-local-quick-test-run"
-            className="inline-flex items-center justify-center rounded-md border border-transparent bg-primary px-3 py-2 text-sm text-white hover:bg-primaryStrong disabled:opacity-50"
+            className="inline-flex items-center justify-center rounded-md border border-transparent bg-primary px-3 py-2 text-sm text-primary-foreground hover:bg-primaryStrong disabled:opacity-50"
             onClick={() => {
               void runLocalQuickTest()
             }}
@@ -3133,12 +3496,16 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
             </div>
 
             <div className="space-y-1">
-              <label className="text-sm font-medium text-text">
+              <label
+                htmlFor="prompts-local-quick-test-input"
+                className="text-sm font-medium text-text"
+              >
                 {t("managePrompts.quickTest.inputLabel", {
                   defaultValue: "Sample input"
                 })}
               </label>
               <Input.TextArea
+                id="prompts-local-quick-test-input"
                 value={localQuickTestInput}
                 onChange={(event) => setLocalQuickTestInput(event.target.value)}
                 placeholder={t("managePrompts.quickTest.inputPlaceholder", {
@@ -3258,6 +3625,46 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
           </div>
           <div className="flex items-center justify-between rounded border border-border p-2">
             <span>
+              {t("managePrompts.shortcuts.inspectPrompt", {
+                defaultValue: "Inspect focused prompt row"
+              })}
+            </span>
+            <kbd className="rounded border border-border px-1.5 py-0.5 text-xs">Enter</kbd>
+          </div>
+          <div className="flex items-center justify-between rounded border border-border p-2">
+            <span>
+              {t("managePrompts.shortcuts.toggleSelectRow", {
+                defaultValue: "Select / deselect focused row"
+              })}
+            </span>
+            <kbd className="rounded border border-border px-1.5 py-0.5 text-xs">Space</kbd>
+          </div>
+          <div className="flex items-center justify-between rounded border border-border p-2">
+            <span>
+              {t("managePrompts.shortcuts.editFocusedRow", {
+                defaultValue: "Edit focused prompt row"
+              })}
+            </span>
+            <kbd className="rounded border border-border px-1.5 py-0.5 text-xs">E</kbd>
+          </div>
+          <div className="flex items-center justify-between rounded border border-border p-2">
+            <span>
+              {t("managePrompts.shortcuts.saveEditor", {
+                defaultValue: "Save in prompt editor"
+              })}
+            </span>
+            <kbd className="rounded border border-border px-1.5 py-0.5 text-xs">Cmd/Ctrl + S</kbd>
+          </div>
+          <div className="flex items-center justify-between rounded border border-border p-2">
+            <span>
+              {t("managePrompts.shortcuts.studioSubTabs", {
+                defaultValue: "Switch Prompt Studio sub-tabs"
+              })}
+            </span>
+            <kbd className="rounded border border-border px-1.5 py-0.5 text-xs">Cmd/Ctrl + 1–5</kbd>
+          </div>
+          <div className="flex items-center justify-between rounded border border-border p-2">
+            <span>
               {t("managePrompts.shortcuts.closeDrawer", {
                 defaultValue: "Close drawer / modal"
               })}
@@ -3280,91 +3687,159 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
           defaultValue: "Use prompt in chat?"
         })}
         open={!!insertPrompt}
-        onCancel={() => setInsertPrompt(null)}
+        onCancel={() => {
+          setInsertPrompt(null)
+          interactions.setInsertVariableValues({})
+        }}
         footer={null}
-        width={520}>
-        <div className="space-y-3">
-          {/* System option */}
-          {insertPrompt?.systemText && (
-            <button
-              type="button"
-              onClick={() => {
-                void handleInsertChoice("system")
-              }}
-              data-testid="prompt-insert-system"
-              className="w-full text-left p-4 rounded-lg border border-border hover:border-primary hover:bg-primary/5 transition-colors">
-              <div className="flex items-center gap-2 mb-2">
-                <Computer className="size-5 text-warn" />
-                <span className="font-medium">
-                  {t("option:promptInsert.useAsSystem", {
-                    defaultValue: "Use as System Instruction"
-                  })}
-                </span>
-              </div>
-              <p className="text-xs text-text-muted mb-2">
-                {t("option:promptInsert.systemDescription", {
-                  defaultValue: "Sets the AI's behavior and persona for the conversation."
-                })}
-              </p>
-              <div className="bg-surface2 rounded p-2 text-xs line-clamp-3 font-mono text-text-muted">
-                {insertPrompt.systemText}
-              </div>
-            </button>
-          )}
+        width={560}>
+        {(() => {
+          const detectedVars = insertPrompt
+            ? Array.from(
+                new Set([
+                  ...extractTemplateVariables(insertPrompt.systemText || ""),
+                  ...extractTemplateVariables(insertPrompt.userText || "")
+                ])
+              )
+            : []
+          const previewSubstitute = (text?: string) => {
+            if (!text) return text
+            return text.replace(
+              /\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g,
+              (match, key: string) => {
+                const val = interactions.insertVariableValues[key]
+                return val && val.trim().length > 0 ? val : match
+              }
+            )
+          }
+          const resolvedSystemPreview = previewSubstitute(insertPrompt?.systemText)
+          const resolvedUserPreview = previewSubstitute(insertPrompt?.userText)
+          return (
+            <div className="space-y-3">
+              {detectedVars.length > 0 && (
+                <div
+                  className="space-y-2 rounded-lg border border-border bg-surface2 p-3"
+                  data-testid="prompt-insert-variables"
+                >
+                  <div className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+                    {t("option:promptInsert.fillVariablesTitle", {
+                      defaultValue: "Fill template variables (optional)"
+                    })}
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {detectedVars.map((varName) => (
+                      <div key={varName} className="space-y-1">
+                        <label
+                          htmlFor={`prompt-insert-var-${varName}`}
+                          className="block font-mono text-xs text-text-muted"
+                        >
+                          {`{{${varName}}}`}
+                        </label>
+                        <Input
+                          id={`prompt-insert-var-${varName}`}
+                          size="small"
+                          value={interactions.insertVariableValues[varName] || ""}
+                          onChange={(event) =>
+                            interactions.setInsertVariableValues((prev) => ({
+                              ...prev,
+                              [varName]: event.target.value
+                            }))
+                          }
+                          placeholder={t("option:promptInsert.variablePlaceholder", {
+                            defaultValue: "Value for {{name}}",
+                            name: varName
+                          })}
+                          data-testid={`prompt-insert-var-${varName}`}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
-          {/* Quick/User option */}
-          {insertPrompt?.userText && (
-            <button
-              type="button"
-              onClick={() => {
-                void handleInsertChoice("quick")
-              }}
-              data-testid="prompt-insert-quick"
-              className="w-full text-left p-4 rounded-lg border border-border hover:border-primary hover:bg-primary/5 transition-colors">
-              <div className="flex items-center gap-2 mb-2">
-                <Zap className="size-5 text-primary" />
-                <span className="font-medium">
-                  {t("option:promptInsert.useAsTemplate", {
-                    defaultValue: "Insert as Message Template"
-                  })}
-                </span>
-              </div>
-              <p className="text-xs text-text-muted mb-2">
-                {t("option:promptInsert.templateDescription", {
-                  defaultValue: "Adds this text to your message composer."
-                })}
-              </p>
-              <div className="bg-surface2 rounded p-2 text-xs line-clamp-3 font-mono text-text-muted">
-                {insertPrompt.userText}
-              </div>
-            </button>
-          )}
+              {/* System option */}
+              {insertPrompt?.systemText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleInsertChoice("system")
+                  }}
+                  data-testid="prompt-insert-system"
+                  className="w-full rounded-lg border border-border p-4 text-left transition-colors hover:border-primary hover:bg-primary/5">
+                  <div className="mb-2 flex items-center gap-2">
+                    <Computer className="size-5 text-warn" />
+                    <span className="font-medium">
+                      {t("option:promptInsert.useAsSystem", {
+                        defaultValue: "Use as System Instruction"
+                      })}
+                    </span>
+                  </div>
+                  <p className="mb-2 text-xs text-text-muted">
+                    {t("option:promptInsert.systemDescription", {
+                      defaultValue: "Sets the AI's behavior and persona for the conversation."
+                    })}
+                  </p>
+                  <div className="line-clamp-3 rounded bg-surface2 p-2 font-mono text-xs text-text-muted">
+                    {resolvedSystemPreview}
+                  </div>
+                </button>
+              )}
 
-          {/* Use Both option - shown when prompt has both system and user */}
-          {insertPrompt?.systemText && insertPrompt?.userText && (
-            <button
-              type="button"
-              onClick={() => {
-                void handleInsertChoice("both")
-              }}
-              data-testid="prompt-insert-both"
-              className="w-full text-left p-4 rounded-lg border-2 border-primary/50 bg-primary/5 hover:border-primary hover:bg-primary/10 transition-colors">
-              <div className="flex items-center gap-2 mb-2">
-                <Layers className="size-5 text-primary" />
-                <span className="font-medium text-primary">
-                  {t("option:promptInsert.useBoth", {
-                    defaultValue: "Use Both (Recommended)"
-                  })}
-                </span>
-              </div>
-              <p className="text-xs text-text-muted mb-2">
-                {t("option:promptInsert.bothDescription", {
-                  defaultValue: "Sets the system instruction AND inserts the message template. Best for prompts designed to work together."
-                })}
-              </p>
-            </button>
-          )}
-        </div>
+              {/* Quick/User option */}
+              {insertPrompt?.userText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleInsertChoice("quick")
+                  }}
+                  data-testid="prompt-insert-quick"
+                  className="w-full rounded-lg border border-border p-4 text-left transition-colors hover:border-primary hover:bg-primary/5">
+                  <div className="mb-2 flex items-center gap-2">
+                    <Zap className="size-5 text-primary" />
+                    <span className="font-medium">
+                      {t("option:promptInsert.useAsTemplate", {
+                        defaultValue: "Insert as Message Template"
+                      })}
+                    </span>
+                  </div>
+                  <p className="mb-2 text-xs text-text-muted">
+                    {t("option:promptInsert.templateDescription", {
+                      defaultValue: "Adds this text to your message composer."
+                    })}
+                  </p>
+                  <div className="line-clamp-3 rounded bg-surface2 p-2 font-mono text-xs text-text-muted">
+                    {resolvedUserPreview}
+                  </div>
+                </button>
+              )}
+
+              {/* Use Both option - shown when prompt has both system and user */}
+              {insertPrompt?.systemText && insertPrompt?.userText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleInsertChoice("both")
+                  }}
+                  data-testid="prompt-insert-both"
+                  className="w-full rounded-lg border-2 border-primary/50 bg-primary/5 p-4 text-left transition-colors hover:border-primary hover:bg-primary/10">
+                  <div className="mb-2 flex items-center gap-2">
+                    <Layers className="size-5 text-primary" />
+                    <span className="font-medium text-primary-text">
+                      {t("option:promptInsert.useBoth", {
+                        defaultValue: "Use Both (Recommended)"
+                      })}
+                    </span>
+                  </div>
+                  <p className="mb-2 text-xs text-text-muted">
+                    {t("option:promptInsert.bothDescription", {
+                      defaultValue: "Sets the system instruction AND inserts the message template. Best for prompts designed to work together."
+                    })}
+                  </p>
+                </button>
+              )}
+            </div>
+          )
+        })()}
       </Modal>
 
       {/* Project Selector for Push to Server */}

@@ -3,7 +3,9 @@ import {
   Badge,
   Select,
   Tooltip,
-  Popover,
+  Drawer,
+  Input,
+  InputNumber,
   Switch,
   notification
 } from "antd"
@@ -14,6 +16,7 @@ import {
   BarChart3,
   Sparkles,
   Settings,
+  RefreshCw,
   X
 } from "lucide-react"
 import React, { Suspense, useEffect, useRef, useState } from "react"
@@ -28,11 +31,13 @@ import {
 import {
   hasPromptStudio,
   getPromptStudioStatus,
+  getProjectStats,
   listProjects
 } from "@/services/prompt-studio"
 import {
   getPromptStudioDefaultsForOwner,
-  setPromptStudioDefaults
+  setPromptStudioDefaults,
+  type PromptStudioDefaults
 } from "@/services/prompt-studio-settings"
 import {
   buildPromptStudioWebSocketUrl,
@@ -148,6 +153,10 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
   const selectedProjectId = usePromptStudioStore((s) => s.selectedProjectId)
   const setSelectedProjectId = usePromptStudioStore((s) => s.setSelectedProjectId)
   const [wsConnected, setWsConnected] = useState(true)
+  const [wsReconnectNonce, setWsReconnectNonce] = useState(0)
+  const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(
+    () => searchParams.get("settings") === "1"
+  )
   const studioContainerRef = useRef<HTMLDivElement | null>(null)
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
     if (typeof window === "undefined") return false
@@ -188,22 +197,36 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
     enabled: isOnline && hasStudio === true
   })
 
-  const settingsDefaults = {
+  const settingsDefaults: PromptStudioDefaults = {
     defaultProjectId:
       typeof settingsDefaultsResponse?.defaultProjectId === "number"
         ? settingsDefaultsResponse.defaultProjectId
         : null,
     autoSyncWorkspacePrompts:
-      settingsDefaultsResponse?.autoSyncWorkspacePrompts !== false
+      settingsDefaultsResponse?.autoSyncWorkspacePrompts !== false,
+    pageSize: settingsDefaultsResponse?.pageSize ?? 10,
+    warnSeconds: settingsDefaultsResponse?.warnSeconds ?? 30,
+    executeProvider: settingsDefaultsResponse?.executeProvider ?? "openai",
+    executeModel: settingsDefaultsResponse?.executeModel ?? "gpt-3.5-turbo",
+    executeTemperature: settingsDefaultsResponse?.executeTemperature ?? 0.2,
+    executeMaxTokens: settingsDefaultsResponse?.executeMaxTokens ?? 256,
+    evalModelName: settingsDefaultsResponse?.evalModelName ?? "gpt-3.5-turbo",
+    evalTemperature: settingsDefaultsResponse?.evalTemperature ?? 0.2,
+    evalMaxTokens: settingsDefaultsResponse?.evalMaxTokens ?? 512
   }
+
+  const { data: projectStatsResponse } = useQuery({
+    queryKey: ["prompt-studio", "project-stats", selectedProjectId],
+    queryFn: () => getProjectStats(selectedProjectId!),
+    enabled: isOnline && hasStudio === true && selectedProjectId !== null
+  })
+  const projectStats = (projectStatsResponse as any)?.data?.data ?? null
 
   const settingsProjects = normalizeSettingsProjects(settingsProjectsResponse)
 
   const updateSettingsMutation = useMutation({
-    mutationFn: (updates: {
-      defaultProjectId?: number | null
-      autoSyncWorkspacePrompts?: boolean
-    }) => setPromptStudioDefaults(updates, ownerId),
+    mutationFn: (updates: Partial<PromptStudioDefaults>) =>
+      setPromptStudioDefaults(updates, ownerId),
     onSuccess: (nextDefaults, updates) => {
       queryClient.setQueryData(["prompt-studio", "settings-defaults"], nextDefaults)
       if (
@@ -288,12 +311,29 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
   ])
 
   useEffect(() => {
+    if (searchParams.get("settings") === "1") {
+      setSettingsDrawerOpen(true)
+    }
+  }, [searchParams])
+
+  useEffect(() => {
     if (!isOnline || hasStudio !== true || typeof window === "undefined") {
       return
     }
 
     let ws: WebSocket | null = null
     let disposed = false
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    let attempt = 0
+
+    const scheduleReconnect = () => {
+      if (disposed || attempt >= 5) return
+      const delayMs = Math.min(30_000, 1500 * 2 ** attempt)
+      attempt += 1
+      reconnectTimer = setTimeout(() => {
+        if (!disposed) void openStatusStream()
+      }, delayMs)
+    }
 
     const openStatusStream = async () => {
       try {
@@ -305,6 +345,7 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
 
         ws.onopen = () => {
           if (!ws || ws.readyState !== WebSocket.OPEN) return
+          attempt = 0
           setWsConnected(true)
           const subscribePayload = selectedProjectId
             ? { type: "subscribe", project_id: selectedProjectId }
@@ -320,6 +361,17 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
               void queryClient.invalidateQueries({
                 queryKey: ["prompt-studio", "status"]
               })
+              const eventType = String(payload?.type || payload?.event_type || "").toLowerCase()
+              if (eventType.includes("eval")) {
+                void queryClient.invalidateQueries({
+                  queryKey: ["prompt-studio", "evaluations"]
+                })
+              }
+              if (eventType.includes("optim")) {
+                void queryClient.invalidateQueries({
+                  queryKey: ["prompt-studio", "optimizations"]
+                })
+              }
             }
           } catch {
             // Ignore non-JSON websocket frames.
@@ -328,15 +380,15 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
 
         ws.onerror = () => {
           setWsConnected(false)
-          // Polling remains active as fallback when websocket errors.
         }
 
         ws.onclose = () => {
           setWsConnected(false)
+          scheduleReconnect()
         }
       } catch {
         setWsConnected(false)
-        // Polling remains active as fallback when websocket setup fails.
+        scheduleReconnect()
       }
     }
 
@@ -344,14 +396,12 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
 
     return () => {
       disposed = true
+      if (reconnectTimer) clearTimeout(reconnectTimer)
       if (ws && ws.readyState < WebSocket.CLOSING) {
         ws.close()
       }
-      // Don't reset wsConnected here — let onopen set it when the next
-      // connection attempt succeeds. Resetting to true in cleanup would
-      // flash-hide the disconnected banner between effect re-runs.
     }
-  }, [isOnline, hasStudio, selectedProjectId, queryClient])
+  }, [isOnline, hasStudio, selectedProjectId, queryClient, wsReconnectNonce])
 
   // Keyboard shortcuts: Cmd/Ctrl+1-5 for tab switching
   useEffect(() => {
@@ -675,67 +725,183 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
         )}
 
         <div className="flex items-center gap-2">
-          <Popover
-            trigger="click"
-            placement="bottomRight"
-            content={
-              <div className="w-72 space-y-4" data-testid="studio-settings-popover">
-                <div className="space-y-1">
-                  <p className="text-xs font-medium text-text-muted">
-                    {t("managePrompts.studio.settings.defaultProjectLabel", {
-                      defaultValue: "Default project"
-                    })}
-                  </p>
-                  <Select
-                    value={defaultProjectValue}
-                    options={settingsProjectOptions}
-                    onChange={handleDefaultProjectChange}
-                    loading={updateSettingsMutation.isPending}
-                    data-testid="studio-settings-default-project"
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-medium text-text">
-                      {t("managePrompts.studio.settings.autoSyncLabel", {
-                        defaultValue: "Auto-sync workspace prompts"
-                      })}
-                    </p>
-                    <p className="text-xs text-text-muted">
-                      {t("managePrompts.studio.settings.autoSyncHint", {
-                        defaultValue:
-                          "When enabled, local prompt saves will auto-push to Studio when possible."
-                      })}
-                    </p>
-                  </div>
-                  <Switch
-                    checked={settingsDefaults.autoSyncWorkspacePrompts}
-                    loading={updateSettingsMutation.isPending}
-                    onChange={handleAutoSyncChange}
-                    data-testid="studio-settings-auto-sync"
-                  />
-                </div>
-              </div>
-            }
+          <button
+            type="button"
+            onClick={() => setSettingsDrawerOpen(true)}
+            className="inline-flex min-h-8 items-center gap-1 rounded border border-border bg-bg px-2.5 py-1 text-xs text-text-muted hover:text-text hover:bg-surface2"
+            data-testid="studio-settings-button"
           >
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 rounded border border-border bg-bg px-2 py-1 text-xs text-text-muted hover:text-text hover:bg-surface2"
-              data-testid="studio-settings-button"
-            >
-              <Settings className="size-4" />
-              {!isMobile && (
-                <span>
-                  {t("managePrompts.studio.settings.button", {
-                    defaultValue: "Settings"
-                  })}
-                </span>
-              )}
-            </button>
-          </Popover>
+            <Settings className="size-4" />
+            {!isMobile && (
+              <span>
+                {t("managePrompts.studio.settings.button", {
+                  defaultValue: "Settings"
+                })}
+              </span>
+            )}
+          </button>
           <QueueHealthWidget status={status} />
         </div>
       </div>
+
+      <Drawer
+        open={settingsDrawerOpen}
+        onClose={() => {
+          setSettingsDrawerOpen(false)
+          if (typeof window !== "undefined") {
+            try {
+              const params = new URLSearchParams(window.location.search)
+              if (params.get("settings") === "1") {
+                params.delete("settings")
+                const qs = params.toString()
+                const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`
+                window.history.replaceState(null, "", nextUrl)
+              }
+            } catch {
+              // ignore history errors
+            }
+          }
+        }}
+        title={t("managePrompts.studio.settings.drawerTitle", {
+          defaultValue: "Prompt Studio Settings"
+        })}
+        size={isMobile ? "100%" : 420}
+      >
+        <div className="space-y-5" data-testid="studio-settings-popover">
+          <div className="space-y-1">
+            <p className="text-xs font-medium text-text-muted">
+              {t("managePrompts.studio.settings.defaultProjectLabel", {
+                defaultValue: "Default project"
+              })}
+            </p>
+            <Select
+              className="w-full"
+              value={defaultProjectValue}
+              options={settingsProjectOptions}
+              onChange={handleDefaultProjectChange}
+              loading={updateSettingsMutation.isPending}
+              data-testid="studio-settings-default-project"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-medium text-text">
+                {t("managePrompts.studio.settings.autoSyncLabel", {
+                  defaultValue: "Auto-sync workspace prompts"
+                })}
+              </p>
+              <p className="text-xs text-text-muted">
+                {t("managePrompts.studio.settings.autoSyncHint", {
+                  defaultValue:
+                    "When enabled, local prompt saves sync automatically to the server library."
+                })}
+              </p>
+            </div>
+            <Switch
+              checked={settingsDefaults.autoSyncWorkspacePrompts}
+              loading={updateSettingsMutation.isPending}
+              onChange={handleAutoSyncChange}
+              data-testid="studio-settings-auto-sync"
+            />
+          </div>
+
+          <div className="border-t border-border pt-4 space-y-3">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+              Execute Playground Defaults
+            </h4>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="text-xs text-text-muted">Provider</span>
+                <Input
+                  size="small"
+                  defaultValue={settingsDefaults.executeProvider}
+                  onBlur={(e) =>
+                    updateSettingsMutation.mutate({
+                      executeProvider: e.target.value.trim() || "openai"
+                    })
+                  }
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs text-text-muted">Model</span>
+                <Input
+                  size="small"
+                  defaultValue={settingsDefaults.executeModel}
+                  onBlur={(e) =>
+                    updateSettingsMutation.mutate({
+                      executeModel: e.target.value.trim() || "gpt-3.5-turbo"
+                    })
+                  }
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs text-text-muted">Temperature</span>
+                <InputNumber
+                  size="small"
+                  className="w-full"
+                  min={0}
+                  max={2}
+                  step={0.1}
+                  value={settingsDefaults.executeTemperature}
+                  onChange={(v) =>
+                    typeof v === "number" &&
+                    updateSettingsMutation.mutate({ executeTemperature: v })
+                  }
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs text-text-muted">Max tokens</span>
+                <InputNumber
+                  size="small"
+                  className="w-full"
+                  min={16}
+                  max={32768}
+                  value={settingsDefaults.executeMaxTokens}
+                  onChange={(v) =>
+                    typeof v === "number" &&
+                    updateSettingsMutation.mutate({ executeMaxTokens: v })
+                  }
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="border-t border-border pt-4 space-y-3">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+              Evaluation &amp; Table Defaults
+            </h4>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="text-xs text-text-muted">Eval Model</span>
+                <Input
+                  size="small"
+                  defaultValue={settingsDefaults.evalModelName}
+                  onBlur={(e) =>
+                    updateSettingsMutation.mutate({
+                      evalModelName: e.target.value.trim() || "gpt-3.5-turbo"
+                    })
+                  }
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs text-text-muted">Rows per page</span>
+                <InputNumber
+                  size="small"
+                  className="w-full"
+                  min={5}
+                  max={100}
+                  value={settingsDefaults.pageSize}
+                  onChange={(v) =>
+                    typeof v === "number" &&
+                    updateSettingsMutation.mutate({ pageSize: v })
+                  }
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      </Drawer>
 
       {/* Getting-started onboarding or project context reminder */}
       {!selectedProjectId && !onboardingDismissed && (
@@ -850,16 +1016,27 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
       {/* WebSocket disconnected banner */}
       {!wsConnected && isOnline && (
         <div
-          className="bg-warn/10 border border-warn/20 text-warn text-xs p-2 rounded"
+          className="flex flex-wrap items-center justify-between gap-2 bg-warn/10 border border-warn/20 text-warn-text text-xs p-2 rounded"
           data-testid="studio-ws-disconnected-banner"
         >
-          {t("managePrompts.studio.wsDisconnected", {
-            defaultValue: "Real-time updates unavailable. Status refreshes automatically."
-          })}
+          <span>
+            {t("managePrompts.studio.wsDisconnected", {
+              defaultValue: "Real-time updates unavailable. Status refreshes automatically."
+            })}
+          </span>
+          <button
+            type="button"
+            onClick={() => setWsReconnectNonce((n) => n + 1)}
+            className="inline-flex items-center gap-1 rounded border border-warn/30 px-2 py-0.5 text-xs font-medium hover:bg-warn/15"
+            data-testid="studio-ws-reconnect-btn"
+          >
+            <RefreshCw className="size-3" />
+            {t("common:reconnect", { defaultValue: "Reconnect" })}
+          </button>
         </div>
       )}
 
-      {/* Breadcrumb — shows selected project context on non-projects tabs */}
+      {/* Breadcrumb — shows selected project context + project stats on non-projects tabs */}
       {selectedProjectId && activeSubTab !== "projects" && (() => {
         const projectName = settingsProjects.find((p) => p.id === selectedProjectId)?.name
         const tabLabel = activeSubTab === "prompts" ? promptsLabel
@@ -867,12 +1044,32 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
           : activeSubTab === "evaluations" ? evaluationsLabel
           : optimizationsLabel
         return (
-          <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm text-text-muted" data-testid="studio-breadcrumb">
-            <button type="button" onClick={() => setActiveSubTab("projects")} className="hover:text-primary hover:underline">
-              {projectName || `Project #${selectedProjectId}`}
-            </button>
-            <span aria-hidden="true">/</span>
-            <span className="font-medium text-text">{tabLabel}</span>
+          <nav
+            aria-label="Breadcrumb"
+            className="flex flex-wrap items-center justify-between gap-2 text-sm text-text-muted"
+            data-testid="studio-breadcrumb"
+          >
+            <div className="flex items-center gap-1.5">
+              <button type="button" onClick={() => setActiveSubTab("projects")} className="hover:text-primary-text hover:underline">
+                {projectName || `Project #${selectedProjectId}`}
+              </button>
+              <span aria-hidden="true">/</span>
+              <span className="font-medium text-text">{tabLabel}</span>
+            </div>
+            {projectStats && (
+              <div
+                className="flex flex-wrap items-center gap-3 text-xs text-text-muted"
+                data-testid="studio-project-stats"
+              >
+                <span>{projectStats.prompt_count ?? 0} prompts</span>
+                <span>{projectStats.test_case_count ?? 0} test cases</span>
+                <span>{projectStats.evaluation_count ?? 0} evals</span>
+                <span>{projectStats.optimization_count ?? 0} optimizations</span>
+                {typeof projectStats.total_cost === "number" && projectStats.total_cost > 0 && (
+                  <span>${projectStats.total_cost.toFixed(4)}</span>
+                )}
+              </div>
+            )}
           </nav>
         )
       })()}

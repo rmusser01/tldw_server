@@ -47,6 +47,10 @@ import {
   readRecipePersistenceUncertainty,
   reconcileRecipePersistenceExact
 } from "@/services/recipe-persistence-uncertainty"
+import {
+  createLibraryPromptServer,
+  updateLibraryPromptServer
+} from "@/services/prompts-api"
 import { unwrapApiResponseData } from "@/services/response-envelope"
 import {
   type ParsedStructuredPromptDefinition,
@@ -1691,4 +1695,89 @@ export async function getAvailableProjectsForOwner(expectedOwnerId?: string): Pr
 
 export async function getAvailableProjects(): Promise<Project[]> {
   return await getAvailableProjectsForOwner()
+}
+
+/**
+ * Sync a local Personal Library prompt to canonical Prompts_DB (/api/v1/prompts),
+ * persisting serverLibraryId + serverLibraryUuid so Collections, FTS5 search,
+ * usage telemetry (/use), versioning (/versions), and /chat PromptSelect stay aligned.
+ */
+export async function syncPromptToLibraryDb(
+  localId: string,
+  expectedOwnerId?: string
+): Promise<{
+  success: boolean
+  serverLibraryId?: number
+  serverLibraryUuid?: string
+  error?: string
+}> {
+  try {
+    const ownerId = await resolvePromptOwnerId(expectedOwnerId)
+    const dbInstance = new PageAssistDatabase()
+    const local = await dbInstance.getPromptById(localId, ownerId)
+    if (!local) {
+      return { success: false, error: "Prompt not found" }
+    }
+    assertPromptOwnedBy(local, ownerId)
+
+    const systemPrompt =
+      local.system_prompt || (local.is_system ? local.content : "") || ""
+    const userPrompt =
+      local.user_prompt || (!local.is_system ? local.content : "") || ""
+    const payload = {
+      name: (local.name || local.title || "Untitled Prompt").trim(),
+      author: local.author || undefined,
+      details: local.details || undefined,
+      system_prompt: systemPrompt || undefined,
+      user_prompt: userPrompt || undefined,
+      keywords: Array.isArray(local.keywords) ? local.keywords : [],
+      prompt_format:
+        local.promptFormat === "structured"
+          ? ("structured" as const)
+          : ("legacy" as const),
+      prompt_schema_version:
+        local.promptFormat === "structured"
+          ? (local.promptSchemaVersion ?? 1)
+          : null,
+      prompt_definition:
+        local.promptFormat === "structured"
+          ? ((local.structuredPromptDefinition as Record<string, unknown>) ?? null)
+          : null
+    }
+
+    const record =
+      typeof local.serverLibraryId === "number" && local.serverLibraryId > 0
+        ? await updateLibraryPromptServer(local.serverLibraryId, payload)
+        : await createLibraryPromptServer(payload)
+
+    await db.prompts.update(localId, {
+      serverLibraryId: record.id,
+      serverLibraryUuid: record.uuid || local.serverLibraryUuid,
+      syncStatus: "synced",
+      lastSyncedAt: Date.now()
+    })
+
+    return {
+      success: true,
+      serverLibraryId: record.id,
+      serverLibraryUuid: record.uuid
+    }
+  } catch (error: any) {
+    return {
+      success: false,
+      error: error?.message || "Failed to sync prompt to library"
+    }
+  }
+}
+
+/**
+ * Explicit 1-click handoff promoting a Personal Library prompt into a Prompt Studio
+ * project for versioning, golden test cases, evaluations, and optimizations (ADR-147).
+ */
+export async function promotePromptToStudioProject(
+  localId: string,
+  projectId: number,
+  expectedOwnerId?: string
+): Promise<SyncResult> {
+  return await pushToStudio(localId, projectId, { expectedOwnerId })
 }

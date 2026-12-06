@@ -396,6 +396,24 @@ const getPartLabel = (
     : fallback
 }
 
+const SERVICE_PROMPT_DOMAIN_ORDER = [
+  { prefix: "chat.", label: "Chat" },
+  { prefix: "media.", label: "Media & Summarization" },
+  { prefix: "writing.", label: "Writing" },
+  { prefix: "study.", label: "Study Assistant" },
+  { prefix: "image.", label: "Image" },
+  { prefix: "notes.", label: "Notes" }
+] as const
+
+const getServicePromptDomainLabel = (definitionId: string): string => {
+  for (const domain of SERVICE_PROMPT_DOMAIN_ORDER) {
+    if (definitionId.startsWith(domain.prefix)) {
+      return domain.label
+    }
+  }
+  return "Other"
+}
+
 const getPromptSearchId = (searchParams: URLSearchParams): string | null => {
   const value = searchParams.get("prompt")?.trim()
   return value || null
@@ -542,6 +560,8 @@ export const ServicePromptsSettings = () => {
   const activeKind = activeOperation?.kind ?? null
   const isSaving = activeKind === "save"
   const isResetting = activeKind === "reset"
+  const [catalogSearch, setCatalogSearch] = React.useState("")
+  const [onlyCustomized, setOnlyCustomized] = React.useState(false)
 
   const replaceHistoryForwardEntryToken = React.useCallback(
     (token: string | null) => {
@@ -1867,36 +1887,127 @@ export const ServicePromptsSettings = () => {
             </RecoveryCallout>
           ) : null}
 
-          <div className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)]">
-            <nav aria-label={t("servicePrompts.listLabel", {
-              defaultValue: "Workflow prompt definitions"
-            })}>
-              <ul className="divide-y divide-border rounded-lg border border-border bg-surface">
-                {(catalogQuery.data ?? []).map((definition) => {
-                  const label = definitionLabel(definition)
-                  const selected = definition.id === selectedId
+          <div className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-[minmax(15rem,19rem)_minmax(0,1fr)]">
+            <nav
+              className="space-y-3"
+              aria-label={t("servicePrompts.listLabel", {
+                defaultValue: "Workflow prompt definitions"
+              })}
+            >
+              {(() => {
+                const allDefs = catalogQuery.data ?? []
+                const customizedCount = allDefs.filter(
+                  (d) => (d as any)?.is_customized || (d as any)?.has_override
+                ).length
+                const normalizedSearch = catalogSearch.trim().toLowerCase()
+                const filteredDefs = allDefs.filter((definition) => {
+                  if (
+                    onlyCustomized &&
+                    !((definition as any)?.is_customized || (definition as any)?.has_override)
+                  ) {
+                    return false
+                  }
+                  if (!normalizedSearch) return true
+                  const label = definitionLabel(definition).toLowerCase()
+                  const desc = getDefinitionText(definition, "description", t).toLowerCase()
                   return (
-                    <li key={definition.id} data-testid="service-prompt-list-item">
-                      <button
-                        type="button"
-                        aria-label={label}
-                        aria-current={selected ? "page" : undefined}
-                        onClick={() => selectDefinition(definition.id)}
-                        className={`w-full px-3 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus ${
-                          selected
-                            ? "bg-primary/10 font-semibold text-primary"
-                            : "text-text hover:bg-surface2"
-                        }`}
-                      >
-                        <span className="block text-sm">{label}</span>
-                        <span className="mt-0.5 block line-clamp-2 text-xs font-normal text-text-muted">
-                          {getDefinitionText(definition, "description", t)}
-                        </span>
-                      </button>
-                    </li>
+                    label.includes(normalizedSearch) ||
+                    desc.includes(normalizedSearch) ||
+                    definition.id.toLowerCase().includes(normalizedSearch)
                   )
-                })}
-              </ul>
+                })
+                const grouped = new Map<string, typeof filteredDefs>()
+                for (const def of filteredDefs) {
+                  const domain = getServicePromptDomainLabel(def.id)
+                  const list = grouped.get(domain) ?? []
+                  list.push(def)
+                  grouped.set(domain, list)
+                }
+                const domainEntries = Array.from(grouped.entries())
+
+                return (
+                  <>
+                    <div className="space-y-2">
+                      <Input
+                        type="search"
+                        allowClear
+                        size="small"
+                        value={catalogSearch}
+                        onChange={(e) => setCatalogSearch(e.target.value)}
+                        placeholder={t("servicePrompts.searchPlaceholder", {
+                          defaultValue: "Search workflow prompts..."
+                        })}
+                        data-testid="service-prompt-search"
+                      />
+                      <div className="flex items-center justify-between gap-2 text-xs text-text-muted">
+                        <span>
+                          {filteredDefs.length} / {allDefs.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setOnlyCustomized((prev) => !prev)}
+                          aria-pressed={onlyCustomized}
+                          data-testid="service-prompt-customized-filter"
+                          className={`rounded-full border px-2 py-0.5 text-xs transition-colors ${
+                            onlyCustomized
+                              ? "border-primary/40 bg-primary/10 font-medium text-primary-text"
+                              : "border-border bg-surface text-text-muted hover:text-text"
+                          }`}
+                        >
+                          {t("servicePrompts.customizedFilter", {
+                            defaultValue: "Customized ({{count}})",
+                            count: customizedCount
+                          })}
+                        </button>
+                      </div>
+                    </div>
+
+                    {domainEntries.length === 0 ? (
+                      <div className="rounded-lg border border-border bg-surface p-4 text-xs text-text-muted">
+                        {t("servicePrompts.noMatches", {
+                          defaultValue: "No workflow prompts match your filter."
+                        })}
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {domainEntries.map(([domainLabel, items]) => (
+                          <div key={domainLabel} className="space-y-1">
+                            <h3 className="px-1 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                              {domainLabel} ({items.length})
+                            </h3>
+                            <ul className="divide-y divide-border rounded-lg border border-border bg-surface">
+                              {items.map((definition) => {
+                                const label = definitionLabel(definition)
+                                const selected = definition.id === selectedId
+                                return (
+                                  <li key={definition.id} data-testid="service-prompt-list-item">
+                                    <button
+                                      type="button"
+                                      aria-label={label}
+                                      aria-current={selected ? "page" : undefined}
+                                      onClick={() => selectDefinition(definition.id)}
+                                      className={`w-full px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus ${
+                                        selected
+                                          ? "bg-primary/10 font-semibold text-primary-text"
+                                          : "text-text hover:bg-surface2"
+                                      }`}
+                                    >
+                                      <span className="block text-sm">{label}</span>
+                                      <span className="mt-0.5 block line-clamp-2 text-xs font-normal text-text-muted">
+                                        {getDefinitionText(definition, "description", t)}
+                                      </span>
+                                    </button>
+                                  </li>
+                                )
+                              })}
+                            </ul>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )
+              })()}
             </nav>
 
             {!selectedDefinition ? (

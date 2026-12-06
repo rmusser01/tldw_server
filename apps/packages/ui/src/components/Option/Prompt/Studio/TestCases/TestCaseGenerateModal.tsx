@@ -10,6 +10,10 @@ import {
   type Prompt
 } from "@/services/prompt-studio"
 import { Button } from "@/components/Common/Button"
+import {
+  StudioModelTargetFields,
+  useStudioModelTarget
+} from "../StudioModelTargetFields"
 import { Alert as DsAlert } from "@/components/ui/primitives"
 
 type TestCaseGenerateModalProps = {
@@ -22,7 +26,7 @@ type FormValues = {
   prompt_id?: number
   count: number
   provider?: string
-  model?: string
+  model_name?: string
 }
 
 export const TestCaseGenerateModal: React.FC<TestCaseGenerateModalProps> = ({
@@ -33,6 +37,7 @@ export const TestCaseGenerateModal: React.FC<TestCaseGenerateModalProps> = ({
   const { t } = useTranslation(["settings", "common"])
   const [form] = Form.useForm<FormValues>()
   const queryClient = useQueryClient()
+  const modelTarget = useStudioModelTarget(open, form)
 
   // Fetch prompts for selection
   const { data: promptsResponse } = useQuery({
@@ -73,8 +78,8 @@ export const TestCaseGenerateModal: React.FC<TestCaseGenerateModalProps> = ({
       project_id: projectId,
       prompt_id: values.prompt_id,
       count: values.count,
-      provider: values.provider,
-      model: values.model
+      provider: values.provider || modelTarget.provider,
+      model: values.model_name || modelTarget.model
     }
     generateMutation.mutate(payload)
   }
@@ -167,51 +172,7 @@ export const TestCaseGenerateModal: React.FC<TestCaseGenerateModalProps> = ({
               <InputNumber min={1} max={50} style={{ width: "100%" }} />
             </Form.Item>
 
-            <div className="grid grid-cols-2 gap-4">
-              <Form.Item
-                name="provider"
-                label={t("managePrompts.studio.testCases.form.provider", {
-                  defaultValue: "Provider (optional)"
-                })}
-              >
-                <Select
-                  placeholder={t(
-                    "managePrompts.studio.testCases.form.providerPlaceholder",
-                    {
-                      defaultValue: "Use default"
-                    }
-                  )}
-                  allowClear
-                  options={[
-                    { label: "OpenAI", value: "openai" },
-                    { label: "Anthropic", value: "anthropic" },
-                    { label: "Ollama", value: "ollama" }
-                  ]}
-                />
-              </Form.Item>
-
-              <Form.Item
-                name="model"
-                label={t("managePrompts.studio.testCases.form.model", {
-                  defaultValue: "Model (optional)"
-                })}
-              >
-                <Select
-                  placeholder={t(
-                    "managePrompts.studio.testCases.form.modelPlaceholder",
-                    {
-                      defaultValue: "Use default"
-                    }
-                  )}
-                  allowClear
-                  options={[
-                    { label: "GPT-4o", value: "gpt-4o" },
-                    { label: "GPT-4o mini", value: "gpt-4o-mini" },
-                    { label: "Claude 3.5 Sonnet", value: "claude-3-5-sonnet-latest" }
-                  ]}
-                />
-              </Form.Item>
-            </div>
+            <StudioModelTargetFields target={modelTarget} />
 
             <div className="flex justify-end gap-2 mt-6">
               <Button type="secondary" onClick={onClose}>

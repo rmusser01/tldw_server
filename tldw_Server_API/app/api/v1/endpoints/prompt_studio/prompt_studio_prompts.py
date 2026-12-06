@@ -1334,3 +1334,44 @@ async def revert_prompt(
             default_detail="Failed to revert prompt",
             input_detail_attr="safe_message",
         ) from e
+
+
+@router.delete("/delete/{prompt_id}", response_model=StandardResponse)
+async def delete_prompt(
+    prompt_id: int = Path(..., description="Prompt ID"),
+    permanent: bool = Query(False, description="Permanently delete instead of soft delete"),
+    db: PromptStudioDatabase = Depends(get_prompt_studio_db),
+    user_context: dict = Depends(get_prompt_studio_user),
+) -> StandardResponse:
+    """Soft-delete or permanently delete a Prompt Studio prompt."""
+    try:
+        current_prompt = db.get_prompt_with_project(prompt_id, include_deleted=permanent)
+        if not current_prompt:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Prompt {prompt_id} not found",
+            )
+        if current_prompt.get("project_user_id") != user_context["user_id"] and not user_context["is_admin"]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied to this prompt",
+            )
+        deleted = db.delete_prompt(prompt_id, hard_delete=permanent)
+        if not deleted:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Prompt {prompt_id} not found",
+            )
+        return StandardResponse(
+            success=True,
+            data={"id": prompt_id, "deleted": True, "permanent": permanent},
+        )
+    except HTTPException:
+        raise
+    except (DatabaseError, InputError) as e:
+        logger.error("Prompt studio storage error deleting prompt {}", prompt_id)
+        raise map_db_error_to_http(
+            e,
+            default_detail="Failed to delete prompt",
+            input_detail_attr="safe_message",
+        ) from e

@@ -1495,12 +1495,16 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/settings/prompt-studio",
+    canonicalPath: "/prompts",
     label: "Prompt Studio Settings",
     group: "settings",
-    surface: "default_self_hosted",
+    surface: "legacy_alias",
+    redirectsTo: "/prompts?tab=studio&settings=1",
+    commandPalette: "alias_only",
+    nav: "hidden",
     requiresH1: false,
-    h1ExceptionReason: "Pre-governance page pending heading audit.",
-    rationale: "Prompt studio settings route."
+    h1ExceptionReason: "Legacy alias redirecting to in-context Studio Settings drawer (ADR-147).",
+    rationale: "Retired standalone prompt studio settings route redirecting to /prompts?tab=studio&settings=1."
   }),
   defineRoute({
     path: "/settings/mcp-hub",
