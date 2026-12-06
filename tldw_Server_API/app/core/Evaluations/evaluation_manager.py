@@ -17,9 +17,11 @@ import os
 import sqlite3
 import uuid
 from collections.abc import Callable
+from configparser import ConfigParser
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Any, Optional, Union
 
 import numpy as np
@@ -45,8 +47,15 @@ _SQLITE_BUSY_TIMEOUT_MS = 10_000
 class EvaluationManager:
     """Manages evaluation operations and persistence."""
 
-    def __init__(self, db_path: Optional[Union[str, Path]] = None, *, user_id: Optional[int | str] = None) -> None:
-        self.config = load_comprehensive_config()
+    def __init__(
+        self,
+        db_path: Optional[Union[str, Path]] = None,
+        *,
+        user_id: Optional[int | str] = None,
+        defer_storage: bool = False,
+    ) -> None:
+        """Create a manager, optionally postponing storage until its first database operation."""
+        self._explicit_db_path = db_path
         if user_id is None:
             self._user_id = canonical_evaluations_user_scope(
                 user_id,
@@ -56,12 +65,24 @@ class EvaluationManager:
             raise ValueError("Evaluations user scope is required")
         else:
             self._user_id = canonical_evaluations_user_scope(user_id)
-        self.db_path = self._get_db_path(explicit_path=db_path)
-        self._init_database()
+        self._deferred_init = Lock() if defer_storage else None
+        if not defer_storage:
+            self.config = load_comprehensive_config()
+            self._init_database()
         # Session identifier to isolate list operations within the lifetime of this manager
         self._session_id = uuid.uuid4().hex
         # Track evaluations created since last listing (for property tests)
         self._recent_created_ids: list[str] = []
+
+    @cached_property
+    def config(self) -> ConfigParser:
+        """Load storage configuration on first access for a deferred manager."""
+        return load_comprehensive_config()
+
+    @cached_property
+    def db_path(self) -> Path:
+        """Resolve the database path within this manager's user scope."""
+        return self._get_db_path(explicit_path=self._explicit_db_path)
 
     def _connect(self, *, row_factory: bool = False) -> sqlite3.Connection:
         """Open a policy-configured connection to the evaluations database.
@@ -70,6 +91,14 @@ class EvaluationManager:
         timeout). Without a busy timeout SQLite fails a contended statement
         immediately with "database is locked" rather than waiting.
         """
+        init_lock = self._deferred_init
+        if init_lock is not None:
+            # _run_db opens this connection in a worker. Concurrent first uses
+            # share initialization, and a failed migration remains retryable.
+            with init_lock:
+                if self._deferred_init is not None:
+                    self._init_database()
+                    self._deferred_init = None
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         configure_sqlite_connection(conn, busy_timeout_ms=_SQLITE_BUSY_TIMEOUT_MS)
         if row_factory:
@@ -172,14 +201,15 @@ class EvaluationManager:
 
     def _init_database(self):
         """Initialize evaluation database using migration system"""
+        db_path = self.db_path
         try:
             # Apply all pending migrations
-            migrate_evaluations_database(self.db_path)
+            migrate_evaluations_database(db_path)
             logger.info("Database migrations applied successfully")
         except Exception as e:
             # In production, database migration failures should be fatal
             # This ensures consistency and prevents silent data corruption
-            error_msg = f"CRITICAL: Failed to apply database migrations to {self.db_path}: {e}"
+            error_msg = f"CRITICAL: Failed to apply database migrations to {db_path}: {e}"
             logger.critical(error_msg)
 
             # Production (runtime_environment) or an ENVIRONMENT=staging tier

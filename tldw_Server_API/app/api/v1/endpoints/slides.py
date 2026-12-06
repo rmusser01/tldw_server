@@ -138,6 +138,7 @@ from tldw_Server_API.app.core.Slides.standalone_html_validation_pool import (
     StandaloneHtmlValidationPool,
     get_app_standalone_html_validation_pool,
 )
+from tldw_Server_API.app.core.Slides.visual_style_generation import slide_body_with_visuals, visual_blocks
 from tldw_Server_API.app.core.Slides.visual_style_resolver import (
     ResolvedBuiltinVisualStyle,
 )
@@ -497,8 +498,9 @@ def _flatten_slides_text(slides: list[Slide]) -> str:
     for slide in slides:
         if slide.title:
             parts.append(slide.title)
-        if slide.content:
-            parts.append(slide.content)
+        body = slide_body_with_visuals(slide.content, visual_blocks(slide.metadata))
+        if body:
+            parts.append(body)
         if slide.speaker_notes:
             parts.append(slide.speaker_notes)
         metadata = slide.metadata if isinstance(slide.metadata, dict) else None

@@ -12,9 +12,17 @@ from xml.etree.ElementTree import Element, SubElement, tostring  # nosec B405 - 
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError, PromptStudioDatabase
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.prompt_fields import (
+    _prepare_prompt_record_fields as prepare_prompt_record_fields,
+)
+from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
+    ConflictError,
+    DatabaseError,
+    PromptStudioDatabase,
+)
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.gateway_call import call_prompt_studio_llm
+from tldw_Server_API.app.core.Prompt_Management.structured_prompts.assembler import _TEMPLATE_VARIABLE_PATTERN
 
 ########################################################################################################################
 # Enums and Data Classes
@@ -632,83 +640,41 @@ class PromptImprover:
             Improved prompt data
         """
         try:
-            with self.db.transaction() as conn:
-                cursor = conn.cursor()
+            source = self.db.get_prompt_version_snapshot(prompt_id)
+            strategies = strategies or ["clarity", "structure", "specificity"]
+            if source.get("prompt_format") == "structured":
+                changes = {"prompt_definition": self._improve_definition(source["prompt_definition"], strategies, model_name)}
+            else:
+                changes = {
+                    field: self._improve_text(source[field], strategies, role, model_name) if source[field] else source[field]
+                    for field, role in (("system_prompt", "system prompt"), ("user_prompt", "user prompt"))
+                }
 
-                # Get existing prompt
-                cursor.execute("""
-                    SELECT id, project_id, signature_id, name, system_prompt,
-                           user_prompt, few_shot_examples
-                    FROM prompt_studio_prompts
-                    WHERE id = ? AND deleted = 0
-                """, (prompt_id,))
-
-                prompt_data = cursor.fetchone()
-                if not prompt_data:
-                    raise ValueError(f"Prompt {prompt_id} not found")
-
-                # Default strategies if none specified
-                if not strategies:
-                    strategies = ["clarity", "structure", "specificity"]
-
-                # Apply improvements
-                improved_system = self._improve_text(
-                    prompt_data[4],  # system_prompt
-                    strategies,
-                    "system prompt",
-                    model_name
-                )
-
-                improved_user = self._improve_text(
-                    prompt_data[5],  # user_prompt
-                    strategies,
-                    "user prompt",
-                    model_name
-                )
-
-                # Create new version
-                cursor.execute("""
-                    INSERT INTO prompt_studio_prompts (
-                        uuid, project_id, signature_id, name, system_prompt,
-                        user_prompt, parent_version_id, change_description,
-                        version_number, client_id
-                    ) VALUES (
-                        lower(hex(randomblob(16))), ?, ?, ?, ?, ?, ?, ?,
-                        (SELECT COALESCE(MAX(version_number), 0) + 1
-                         FROM prompt_studio_prompts
-                         WHERE project_id = ? AND name = ?),
-                        ?
-                    )
-                """, (
-                    prompt_data[1],  # project_id
-                    prompt_data[2],  # signature_id
-                    prompt_data[3],  # name
-                    improved_system,
-                    improved_user,
-                    prompt_id,
-                    f"Improved using strategies: {', '.join(strategies)}",
-                    prompt_data[1], prompt_data[3],  # for version subquery
-                    self.client_id
-                ))
-
-                new_prompt_id = cursor.lastrowid
-
-            logger.info(f"Created improved version {new_prompt_id} of prompt {prompt_id}")
-
-            return {
-                "id": new_prompt_id,
+            # Use the same projections as the version writer, including recipe
+            # headings and role separators. Validate and calculate before committing.
+            fields = prepare_prompt_record_fields(
+                prompt_format=source.get("prompt_format"), prompt_schema_version=source.get("prompt_schema_version"),
+                prompt_definition=changes.get("prompt_definition"), system_prompt=changes.get("system_prompt"),
+                user_prompt=changes.get("user_prompt"), current_prompt=source,
+            )
+            result = {
                 "parent_id": prompt_id,
-                "system_prompt": improved_system,
-                "user_prompt": improved_user,
+                "system_prompt": fields["system_prompt"],
+                "user_prompt": fields["user_prompt"],
                 "strategies_applied": strategies,
                 "improvements": self._analyze_improvements(
-                    prompt_data[4], improved_system,
-                    prompt_data[5], improved_user
-                )
+                    source["system_prompt"] or "", fields["system_prompt"] or "",
+                    source["user_prompt"] or "", fields["user_prompt"] or "",
+                ),
             }
+            child = self.db.create_prompt_version(
+                prompt_id, expected_version=source["version_number"], client_id=self.client_id,
+                change_description=f"Improved using strategies: {', '.join(strategies)}", **changes,
+            )
+            return {**result, "id": child["id"]}
 
-        except LLMPolicyRefusal:
-            raise  # moderation refusals reach the caller as 400, not as a database error
+        except (LLMPolicyRefusal, ConflictError):
+            raise
         except Exception as e:
             logger.error(f"Failed to improve prompt: {e}")
             raise DatabaseError(f"Failed to improve prompt: {e}") from e
@@ -831,6 +797,27 @@ Format as JSON.
     ####################################################################################################################
     # Helper Methods
 
+    def _improve_definition(self, definition: dict, strategies: list[str], model_name: str) -> dict:
+        """Improve authored block text while retaining assembly, examples and variable bindings."""
+        assembly = definition["assembly_config"]
+        target = assembly.get("target_role") if definition["schema_version"] == 2 else None
+        roles = set(assembly.get("legacy_system_roles", [])) | set(assembly.get("legacy_user_roles", []))
+        blocks = []
+        for block in definition["blocks"]:
+            original = block["content"]
+            if block["enabled"] and original and (target or block["role"] in roles):
+                kind = f"{target or block['role']} prompt block"
+                if block["is_template"]:
+                    kind += " (keep all {{variable}} placeholders)"
+                text = self._improve_text(original, strategies, kind, model_name)
+                if block["is_template"] and set(_TEMPLATE_VARIABLE_PATTERN.findall(text)) != set(
+                    _TEMPLATE_VARIABLE_PATTERN.findall(original)
+                ):
+                    raise ValueError("Improvement changed the block's template variables.")
+                block = {**block, "content": text}
+            blocks.append(block)
+        return {**definition, "blocks": blocks}
+
     def _improve_text(self, text: str, strategies: list[str],
                            text_type: str, model_name: str) -> str:
         """
@@ -872,8 +859,10 @@ Provide only the improved text, no explanations.
             }
         )
 
-        improved_text = self._extract_llm_content(response)
-        return improved_text.strip()
+        improved_text = self._extract_llm_content(response).strip()
+        if not improved_text:
+            raise ValueError("The provider returned empty improved text.")
+        return improved_text
 
     def _extract_llm_content(self, response: Any) -> str:
         """

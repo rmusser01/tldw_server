@@ -23,6 +23,19 @@ flashcards endpoint and DB adapters; this package holds portable card logic.
 - Compute review scheduling metadata for SM-2 and FSRS-style flows.
 - Resolve card asset references without coupling card logic to storage internals.
 
+## Review scheduling
+
+FSRS decks use the FSRS-6 default weights in py-fsrs 6.3.3. A review updates
+stability and difficulty using the rating and time since the previous review.
+The deck's target retention determines the interval, bounded by its maximum.
+Optional fuzz spreads due dates deterministically by card UUID and interval.
+The due queue, cram list, and saved rating use the same calculation.
+
+Existing cards keep their stored stability and difficulty. Cards without memory
+bootstrap from their scheduling snapshot on first review. The saved state includes
+the model version and predicted retrievability on the scheduled due date.
+New, learning, and relearning cards continue to use the deck's shared steps.
+
 ## Module Map
 
 - `apkg_exporter.py` creates Anki collection SQLite files and ZIP packages.
@@ -53,6 +66,24 @@ Both response routes generate the reply before opening the turn's write transact
 - Add scheduler variants behind explicit scheduler names and deterministic tests.
 - Add APKG media support by extending `asset_refs.py` and the APKG pack/unpack
   paths together.
+
+## Text import limits
+
+`POST /api/v1/flashcards/import` accepts delimited text. Its optional header
+and blank lines do not count toward `FLASHCARDS_IMPORT_MAX_LINES`. The JSON
+upload endpoint at `/api/v1/flashcards/import/json` accepts an array, an object
+with an `items` array, or one JSON record per nonblank line. Both endpoints
+count each attempted record, including invalid records, and return one
+truncation error when more records are present. TSV errors use physical line
+numbers. JSON errors use one-based record indices.
+
+`FLASHCARDS_IMPORT_MAX_BODY_BYTES` limits each complete HTTP body to 64 MiB
+by default, including multipart framing. Exceeding it returns HTTP 413. The
+effective value is available as `max_body_bytes` from
+`GET /api/v1/config/flashcards-import-limits`. JSON uploads must use UTF-8.
+Invalid card fields yield a row error while other valid cards can import.
+`FLASHCARDS_IMPORT_MAX_FIELD_LENGTH` measures UTF-8 bytes. For a list of
+tags, the budget includes one space between adjacent tags.
 
 ## Testing
 
