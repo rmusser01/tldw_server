@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import pytest
 
@@ -42,15 +43,19 @@ def _runtime_env(tmp_path, database_url, *, backend=None, mode="single_user"):
 
 
 def _run_runtime(tmp_path, env, script):
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+    # Large fixture scripts can exceed the Windows CreateProcess command-line limit.
+    with NamedTemporaryFile(mode="w", suffix=".py", dir=tmp_path, encoding="utf-8", delete_on_close=False) as source:
+        source.write(script)
+        source.close()
+        result = subprocess.run(
+            [sys.executable, Path(source.name).name],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
     # Never include raw subprocess output: startup diagnostics may contain DSNs.
     returncode = result.returncode
     assert returncode == 0, "Runtime subprocess failed (diagnostics withheld)"
@@ -58,6 +63,24 @@ def _run_runtime(tmp_path, env, script):
                if line.startswith(RESULT_PREFIX)]
     assert len(records) == 1, "Runtime subprocess did not return its safe result"
     return json.loads(records[0])
+
+
+@pytest.mark.integration
+def test_runtime_script_can_exceed_windows_command_line_limit(tmp_path, monkeypatch):
+    run = subprocess.run
+
+    def run_with_windows_command_line_limit(args, **kwargs):
+        command_line = subprocess.list2cmdline(args)
+        if len(command_line.encode("utf-16-le")) // 2 + 1 > 32_767:
+            raise OSError(206, "Fixture exceeds the Windows command-line limit")
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_with_windows_command_line_limit)
+    env = _runtime_env(tmp_path, "sqlite:///:memory:")
+    script = "#" + "x" * 32_767
+    script += "\nimport json\nprint('RUNTIME_RESULT=' + json.dumps({'value': 'caf\u00e9'}))\n"
+
+    assert _run_runtime(tmp_path, env, script) == {"value": "caf\u00e9"}
 
 
 SELECTION_SCRIPT = """
