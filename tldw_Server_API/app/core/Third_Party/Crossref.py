@@ -5,10 +5,10 @@ standardized return signatures expected by the API layer.
 """
 from __future__ import annotations
 
-import contextlib
 from typing import Any
 
-from tldw_Server_API.app.core.http_client import fetch, fetch_json
+from tldw_Server_API.app.core.exceptions import ThirdPartyHTTPStatusError
+from tldw_Server_API.app.core.Third_Party._http_helpers import fetch_json_checked
 
 BASE_URL = "https://api.crossref.org"
 
@@ -100,12 +100,14 @@ def search_crossref(
         if filter_venue:
             params["query.container-title"] = filter_venue
 
-        data = fetch_json(method="GET", url=url, params=params, timeout=20)
+        data = fetch_json_checked(method="GET", url=url, params=params, timeout=20)
         message = data.get("message") or {}
         items_raw = message.get("items") or []
         total = int(message.get("total-results") or 0)
         items = [_normalize_item(it) for it in items_raw]
         return items, total, None
+    except ThirdPartyHTTPStatusError as exc:
+        return None, 0, f"Crossref HTTP Error: {exc.status_code}"
     except TimeoutError:
         return None, 0, "Crossref request timed out."
     except Exception:
@@ -116,14 +118,13 @@ def get_crossref_by_doi(doi: str) -> tuple[dict | None, str | None]:
     try:
         doi_clean = doi.strip()
         url = f"{BASE_URL}/works/{doi_clean}"
-        r = fetch(method="GET", url=url, timeout=20)
-        if r.status_code == 404:
-            with contextlib.suppress(Exception):
-                r.close()
-            return None, None
-        data = r.json() or {}
+        data = fetch_json_checked(method="GET", url=url, timeout=20, require_json_ct=False) or {}
         msg = (data.get("message") or {})
         return _normalize_item(msg), None
+    except ThirdPartyHTTPStatusError as exc:
+        if exc.status_code == 404:
+            return None, None
+        return None, f"Crossref HTTP Error: {exc.status_code}"
     except TimeoutError:
         return None, "Crossref request timed out."
     except Exception:

@@ -63,6 +63,10 @@ class QueueBackend(ABC):
         """
         pass
 
+    async def existing_task_ids(self, task_ids: list[str]) -> set[str]:
+        """Find durable IDs when recovering a batch with an unknown commit outcome."""
+        return {task_id for task_id in task_ids if await self.get_task(task_id) is not None}
+
     @abstractmethod
     async def dequeue_atomic(self, queue_name: str, worker_id: str) -> Optional[Task]:
         """

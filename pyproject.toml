@@ -66,6 +66,8 @@ dependencies = [
   "cssselect>=1.2.0",
   "numpy>=1.24.0",
   "icalendar>=5.0.0",
+  # Keep review dates reproducible across FSRS model and default-weight updates.
+  "fsrs==6.3.3",
   "openpyxl>=3.1.2",
   "pandas>=2.0.0",
   "passlib>=1.7.0",
@@ -523,6 +525,7 @@ tldw_Server_API = [
   "Config_Files/**/*",
   "app/static/**/*",
   "app/Setup_UI/*.html",
+  "app/core/Evaluations/configs/*.yaml",
   "app/core/Evaluations/data/*.json",
   "app/core/Evaluations/data/**/*.json",
   "app/core/DB_Management/migrations/*.sql",

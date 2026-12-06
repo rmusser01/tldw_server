@@ -381,7 +381,7 @@ class GoogleDriveConnector(BaseConnector):
         headers = {"Authorization": f"Bearer {token}"}
         params = {
             "q": f"'{parent_remote_id}' in parents and trashed=false",
-            "fields": "nextPageToken, files(id,name,mimeType,modifiedTime,md5Checksum,size,parents)",
+            "fields": "nextPageToken, files(id,name,mimeType,modifiedTime,md5Checksum,size,parents,version)",
             "pageSize": int(page_size),
             # Support shared drives and items from shared drives
             "supportsAllDrives": True,
@@ -412,6 +412,8 @@ class GoogleDriveConnector(BaseConnector):
                 "mimeType": f.get("mimeType"),
                 "modifiedTime": f.get("modifiedTime"),
                 "md5Checksum": f.get("md5Checksum"),
+                "remote_revision": str(f.get("version") or "") or None,
+                "remote_parent_id": ((f.get("parents") or [None])[0]),
                 "size": int(f.get("size") or 0),
                 "is_folder": str(f.get("mimeType") or "").startswith("application/vnd.google-apps.folder"),
             })

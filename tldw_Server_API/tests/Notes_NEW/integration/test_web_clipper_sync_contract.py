@@ -333,3 +333,24 @@ def test_active_not_ready_states_write_nothing(
     assert db.get_note_by_id(stable_note_id("web-clipper", "user-1\0clip-123")) is None
     assert db.get_keyword_by_text("must-not-write") is None
     assert _clip_envelopes(sync_store) == []
+
+
+def test_historical_sync_retry_projects_current_keywords_to_existing_workspace(tmp_path, monkeypatch):
+    db, _store, sync_service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, sync_service)
+    db.workspace_store.upsert_workspace("desk", "Desk")
+    service = WebClipperService(db=db, user_id="user-1")
+    first = _request(keywords=["old"])
+    first.destination_mode = "both"
+    first.workspace = WebClipperSaveRequest.WorkspacePayload(workspace_id="desk")
+    newer = first.model_copy(deep=True)
+    newer.note.title = "Updated title"
+    newer.note.keywords = ["zulu", "current"]
+
+    assert service.save_clip(first).status == "saved"
+    updated = service.save_clip(newer)
+    before = db.workspace_store.list_workspace_notes("desk")
+    retried = service.save_clip(first)
+
+    assert retried.workspace_placement == updated.workspace_placement
+    assert db.workspace_store.list_workspace_notes("desk") == before

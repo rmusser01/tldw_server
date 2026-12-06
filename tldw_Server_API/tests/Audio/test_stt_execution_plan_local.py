@@ -186,7 +186,7 @@ def _write_whisper_artifact(path):
 def _write_onnx_artifact(path):
     path.mkdir()
     (path / "model.onnx").write_bytes(b"graph")
-    (path / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (path / "vocab.json").write_text('{"▁token": 0}', encoding="utf-8")
 
 
 @pytest.fixture(autouse=True)
@@ -961,7 +961,10 @@ def test_planned_parakeet_onnx_never_calls_snapshot_download(
             providers_seen.append(self.providers)
 
         def get_inputs(self):
-            return []
+            return [types.SimpleNamespace(name="waveforms", shape=[1, None], type="tensor(float)")]
+
+        def get_outputs(self):
+            return [types.SimpleNamespace(name="token_ids", shape=[1, None], type="tensor(int64)")]
 
         def get_providers(self):
             return self.providers
@@ -1011,16 +1014,17 @@ def test_planned_parakeet_onnx_ignores_live_revision_environment(
     tmp_path,
 ):
     model_dir = tmp_path / "onnx"
-    model_dir.mkdir()
-    (model_dir / "model.onnx").write_bytes(b"graph")
-    (model_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    _write_onnx_artifact(model_dir)
 
     class FakeSession:
         def __init__(self, *_args, **_kwargs):
             pass
 
         def get_inputs(self):
-            return []
+            return [types.SimpleNamespace(name="waveforms", shape=[1, None], type="tensor(float)")]
+
+        def get_outputs(self):
+            return [types.SimpleNamespace(name="token_ids", shape=[1, None], type="tensor(int64)")]
 
         def get_providers(self):
             return ["CPUExecutionProvider"]
