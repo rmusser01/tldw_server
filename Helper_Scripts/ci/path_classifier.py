@@ -103,6 +103,7 @@ _RAG_NEW_UNIT = [
     "test_post_verifier",
     "test_pre_retrieval_clarification_metrics",
     "test_pre_retrieval_clarification_pipeline",
+    "test_query_classifier",
     "test_quick_wins_spell_check_compat",
     "test_rag_endpoint_contract_cleanup",
     "test_rag_pipeline_types",
@@ -114,6 +115,7 @@ _RAG_NEW_UNIT = [
     "test_rag_transport_helpers",
     "test_rag_unified_response_mapping",
     "test_rag_unified_search_agent_defaults",
+    "test_research_dispatch_and_results",
     "test_retrieval_plan_usage",
     "test_retrieval",
     "test_search_depth_explicit_overrides",
@@ -151,6 +153,7 @@ _RAG_OLD = [
     "test_knowledge_qa_live_regressions",
     "test_restricted_postgres_media_retrieval",
     "test_sql_retriever_integration",
+    "test_document_table_processing",
 ]
 # The `rag-pipeline` job runs exactly these files, serially (the workflow lists the same paths literally).
 RAG_PIPELINE_GATE_TESTS: tuple[str, ...] = (

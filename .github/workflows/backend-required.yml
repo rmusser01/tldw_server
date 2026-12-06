@@ -375,6 +375,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_post_verifier.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_metrics.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_pipeline.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_query_classifier.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_quick_wins_spell_check_compat.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_endpoint_contract_cleanup.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_pipeline_types.py \
@@ -386,6 +387,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_transport_helpers.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_unified_response_mapping.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_unified_search_agent_defaults.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_research_dispatch_and_results.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_retrieval_plan_usage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_retrieval.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py \
@@ -409,6 +411,7 @@ jobs:
             tldw_Server_API/tests/RAG/test_knowledge_qa_live_regressions.py \
             tldw_Server_API/tests/RAG/test_restricted_postgres_media_retrieval.py \
             tldw_Server_API/tests/RAG/test_sql_retriever_integration.py \
+            tldw_Server_API/tests/RAG/test_document_table_processing.py \
             tldw_Server_API/tests/Sharing/test_shared_workspace_chat_retrieval.py
           # The skip hook cannot see collection-time skips: fail unless every listed file
           # contributed a passing case and nothing at all was skipped.
@@ -439,6 +442,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_post_verifier.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_metrics.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_pipeline.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_query_classifier.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_quick_wins_spell_check_compat.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_endpoint_contract_cleanup.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_pipeline_types.py \
@@ -450,6 +454,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_transport_helpers.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_unified_response_mapping.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_unified_search_agent_defaults.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_research_dispatch_and_results.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_retrieval_plan_usage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_retrieval.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py \
@@ -473,6 +478,7 @@ jobs:
             tldw_Server_API/tests/RAG/test_knowledge_qa_live_regressions.py \
             tldw_Server_API/tests/RAG/test_restricted_postgres_media_retrieval.py \
             tldw_Server_API/tests/RAG/test_sql_retriever_integration.py \
+            tldw_Server_API/tests/RAG/test_document_table_processing.py \
             tldw_Server_API/tests/Sharing/test_shared_workspace_chat_retrieval.py <<'PY'
           import sys
           import xml.etree.ElementTree as ET
