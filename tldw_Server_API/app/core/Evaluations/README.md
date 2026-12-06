@@ -11,6 +11,7 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
   - Persona dialogue-tree robustness recipe for defensive persona/character red-team suites
   - Datasets and runs: CRUD, pagination, idempotent create/run, run cancellation, history
   - Embeddings A/B testing: create/run tests, status/results, significance, reranker toggles
+  - Embeddings recipe launch accepts `top_k` from 1 to 1000 (default 10) and requires at least one candidate. Supply `provider` and `model`, or a `provider:model` string in `model`. Colons after the provider belong to the model name. Guided dataset validation can run before candidate selection.
   - Webhooks: registration, status, test helpers; delivery metrics
   - Rate limits and admin tools: per-user guards; idempotency key cleanup
 
@@ -181,6 +182,12 @@ The unified evaluation API supports multiple evaluation modes beyond benchmarks.
 - label_choice: Multi-class single-label selection where the model must return one label from an allowed set. Structured JSON output is supported by setting `eval_spec.structured_output=true` (returns `{ "label": "..." }`).
 - nli_factcheck: Factual claims checking using NLI-style labels (e.g., SUPPORTED, REFUTED, NEI). Also supports structured JSON output with the same mechanism.
 
+#### Fixed-context RAG answer-quality datasets
+
+The `rag_answer_quality` recipe validates and runs each row with the first nonblank prompt in `query`, `input`, `question`, then `prompt`. For fixed-context runs, the first sample field with usable evidence wins, in the order `retrieved_contexts`, `inline_contexts`, `contexts`, `source_contexts`, `context`. The worker uses `run_config.inline_contexts` when the sample supplies no evidence.
+
+Each context field accepts a string, an object with `text`, `content`, or `body`, or a list of these. An object may identify its source with `source` or `origin`.
+
 #### OCR (Text Extraction Quality)
 
 Evaluate OCR effectiveness for designated documents by comparing OCR-extracted text to ground-truth.
@@ -343,9 +350,12 @@ name: my_knowledge_test
 description: Personal knowledge benchmark
 evaluation_type: qa_evaluation
 dataset_source: ./data/my_questions.json
+dataset_format: json
 evaluation_params:
   scoring_method: llm_judge
 ```
+
+Run the saved file with `tldw-evals benchmark run --config-file my_benchmark.yaml`.
 
 #### Method 3: Direct JSON
 ```json

@@ -32,6 +32,14 @@ describe("useLinkToken", () => {
     expect(routerMock.replace).toHaveBeenCalledWith("/auth/magic-link", undefined, { shallow: true })
   })
 
+  it("removes a repeated token parameter from the address bar and returns no token", async () => {
+    routerMock.isReady = true
+    routerMock.query = { token: ["t1", "t2"] }
+    const { result } = renderHook(() => useLinkToken("/auth/magic-link"))
+    await waitFor(() => expect(result.current).toEqual({ ready: true, token: null }))
+    expect(routerMock.replace).toHaveBeenCalledWith("/auth/magic-link", undefined, { shallow: true })
+  })
+
   it("returns no token and leaves the address bar alone when the link has none", async () => {
     routerMock.isReady = true
     routerMock.query = {}

@@ -105,6 +105,24 @@ describe("useNotesGraphAuthorityScope", () => {
     expect(result.current).toBeNull()
   })
 
+  it.each([
+    ["a principal change", () => new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "logout" } })],
+    ["a config change", () => new CustomEvent("tldw:config-updated", { detail: { authorityChanged: true } })]
+  ])("lets only its first check reuse a principal verified moments earlier, not the recheck after %s (decision 25)", async (_label, event) => {
+    mocks.getCurrentUser.mockResolvedValue(activeUser(7))
+    const canonicalConfig = config("https://notes.example.test", { accessToken: "token-a" })
+    const { result } = renderHook(() =>
+      useNotesGraphAuthorityScope({ config: canonicalConfig, loading: false })
+    )
+    await waitFor(() => expect(result.current).not.toBeNull())
+    expect(mocks.getCurrentUser).toHaveBeenLastCalledWith({ reuseRecentVerification: true })
+
+    act(() => window.dispatchEvent(event()))
+
+    await waitFor(() => expect(mocks.getCurrentUser).toHaveBeenCalledTimes(2))
+    expect(mocks.getCurrentUser).toHaveBeenLastCalledWith({ reuseRecentVerification: false })
+  })
+
   it("becomes ready for a verified cookie session without credential material in the scope", async () => {
     mocks.getCurrentUser.mockResolvedValue(activeUser(42))
     const credentialFreeConfig = cookieConfig(

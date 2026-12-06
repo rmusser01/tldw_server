@@ -3,13 +3,14 @@ import Head from "next/head"
 import Link from "next/link"
 import { useRouter } from "next/router"
 
-import { EmailLinkForm } from "@web/components/auth/EmailLinkForm"
+import { EMAIL_SHAPE, EmailLinkForm } from "@web/components/auth/EmailLinkForm"
 import { HostedOnlyRoutePlaceholder } from "@web/components/navigation/HostedOnlyRoutePlaceholder"
 import { linkConnection } from "@web/routes/link-connection"
 import { useLinkToken } from "@web/routes/use-link-token"
 import { isServerUnreachableError, serverDetail } from "@/services/auth-errors"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { isAccountLockedError } from "@/services/tldw/session-identity"
+import { decodeJwtPayload } from "@/utils/media-navigation-scope"
 
 const PAGE_PATH = "/auth/reset-password"
 const MIN_LENGTH = 8
@@ -38,7 +39,8 @@ const refusalFor = (error: unknown): Refusal => {
   if (status === 400) {
     const detail = serverDetail(error)
     if (detail.includes("reset token")) return { text: BAD_TOKEN_LINE, form: true }
-    return { text: `Choose a different password. ${detail}`.trim() }
+    // A 400 without a readable reason still says what a password needs.
+    return { text: `Choose a different password. ${detail || RULES}` }
   }
   if (isAccountLockedError(error)) return { text: LOCKED_LINE, signIn: true }
   if (status === 429) return { text: "Too many attempts. Wait a minute and try again." }
@@ -65,7 +67,14 @@ const ResetPasswordLanding = () => {
   const { ready, token } = useLinkToken(PAGE_PATH)
   const [password, setPassword] = React.useState("")
   const [confirm, setConfirm] = React.useState("")
-  const [error, setError] = React.useState<string | null>(null)
+  // A mismatch is the confirmation's error, a short password the first field's.
+  const [error, setError] = React.useState<{ text: string; field: "password" | "confirm" } | null>(null)
+  const lineId = React.useId()
+  // The link's address, read unverified, only to offer it to a password manager as the account name.
+  const accountEmail = React.useMemo(() => {
+    const email = token ? decodeJwtPayload(token)?.email : undefined
+    return typeof email === "string" && email.length <= 254 && EMAIL_SHAPE.test(email) ? email : null
+  }, [token])
   const [refusal, setRefusal] = React.useState<Refusal | null>(null)
   const [pending, setPending] = React.useState(false)
   const busy = React.useRef(false)
@@ -75,11 +84,11 @@ const ResetPasswordLanding = () => {
     if (!token || busy.current) return
     setRefusal(null)
     if (password !== confirm) {
-      setError("The two passwords do not match. Type the same password in both fields.")
+      setError({ text: "The two passwords do not match. Type the same password in both fields.", field: "confirm" })
       return
     }
     if (password.length < MIN_LENGTH) {
-      setError("Use at least 8 characters.")
+      setError({ text: "Use at least 8 characters.", field: "password" })
       return
     }
     busy.current = true
@@ -94,6 +103,9 @@ const ResetPasswordLanding = () => {
       setPending(false)
       return
     }
+    // The password does not stay in the page while it navigates away.
+    setPassword("")
+    setConfirm("")
     // The server ended every session; the button stays disabled while the page navigates.
     void router.replace("/login?password_reset=done")
   }
@@ -114,6 +126,19 @@ const ResetPasswordLanding = () => {
             </p>
             <p className="text-sm text-text-muted">{RULES}</p>
             <form className="space-y-3" onSubmit={handleSubmit} noValidate>
+              {accountEmail ? (
+                <label className="block">
+                  <span className="text-sm font-medium text-text">Account email</span>
+                  <input
+                    name="username"
+                    type="email"
+                    autoComplete="username"
+                    value={accountEmail}
+                    readOnly
+                    className={inputClass}
+                  />
+                </label>
+              ) : null}
               <label className="block">
                 <span className="text-sm font-medium text-text">New password</span>
                 <input
@@ -122,6 +147,8 @@ const ResetPasswordLanding = () => {
                   autoComplete="new-password"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
+                  aria-invalid={error?.field === "password" ? true : undefined}
+                  aria-describedby={error?.field === "password" ? lineId : undefined}
                   className={inputClass}
                 />
               </label>
@@ -133,12 +160,14 @@ const ResetPasswordLanding = () => {
                   autoComplete="new-password"
                   value={confirm}
                   onChange={(event) => setConfirm(event.target.value)}
+                  aria-invalid={error?.field === "confirm" ? true : undefined}
+                  aria-describedby={error?.field === "confirm" ? lineId : undefined}
                   className={inputClass}
                 />
               </label>
               {error || refusal ? (
-                <p role="alert" className="text-sm text-danger">
-                  {error ?? refusal?.text}
+                <p id={lineId} role="alert" className="text-sm text-danger">
+                  {error?.text ?? refusal?.text}
                 </p>
               ) : null}
               {refusal?.signIn ? (

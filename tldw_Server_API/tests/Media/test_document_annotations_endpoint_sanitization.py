@@ -157,6 +157,10 @@ class _FailingAnnotationsDb:
 
 
 class _MediaOnlyAnnotationsDb:
+    @contextmanager
+    def transaction(self):
+        yield
+
     def get_media_by_id(
         self,
         media_id: int,

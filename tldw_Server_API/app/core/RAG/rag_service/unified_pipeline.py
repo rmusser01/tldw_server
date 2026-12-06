@@ -1523,8 +1523,8 @@ async def retrieve_slides_source_documents_v1(
     if reranking_strategy != "none":
         if create_preinstalled_local_reranker is None:
             raise RAGConfigurationError("Local reranking support is unavailable.")
-        local_reranker = create_preinstalled_local_reranker(
-            reranking_strategy,
+        local_reranker = await asyncio.to_thread(
+            create_preinstalled_local_reranker, reranking_strategy,
             top_k=top_k,
         )
 

@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.StudySuggestions import snapshot_service
 from tldw_Server_API.app.core.StudySuggestions.actions import (
+    ambiguous_legacy_topic_keys,
     build_flashcard_generation_payload,
     build_follow_up_flashcard_deck_name,
     build_follow_up_flashcard_source_text,
@@ -154,10 +155,12 @@ def _find_live_generation_link_in_refreshed_lineage(
     if not requested_identity_groups:
         return None
 
+    ambiguous_v2_keys = ambiguous_legacy_topic_keys(snapshot_row)
     for ancestor_snapshot in _iter_refreshed_ancestor_snapshots(note_db, snapshot_row):
         lineage_selection = resolve_lineage_equivalent_topic_selection(
             ancestor_snapshot,
             requested_identity_groups=requested_identity_groups,
+            ambiguous_v2_keys=ambiguous_v2_keys,
         )
         if lineage_selection is None:
             continue
