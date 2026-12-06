@@ -1318,9 +1318,9 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
     const { container } = renderExpandedStudioPane()
     const paneRoot = container.firstElementChild as HTMLElement | null
     expect(paneRoot).not.toBeNull()
-    expect(paneRoot?.className).toContain("overflow-y-auto")
-    const outputContainer = container.querySelector(".custom-scrollbar")
-    expect(outputContainer).toHaveStyle({ maxHeight: "40vh" })
+    expect(screen.getByRole("tab", { name: /Outputs/i })).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: /Notes/i })).toBeInTheDocument()
+    expect(container.querySelector("#studio-generated-outputs-section")).toBeTruthy()
 
     expect(estimateGenerationSeconds("summary", 1)).toBe(8)
     expect(estimateGenerationSeconds("audio_overview", 3)).toBe(34)
@@ -1354,14 +1354,15 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
     expect(speedSlider?.className).toContain("[&_.ant-slider-handle]:!h-5")
   })
 
-  it("opens collapsed Quick Notes when the workspace requests note focus", async () => {
+  it("selects the Notes tab when the workspace requests note focus", async () => {
     const view = render(<StudioPane />)
-    expect(screen.getByRole("button", { name: "Quick Notes" })).toHaveAttribute("aria-expanded", "false")
+    expect(screen.getByTestId("studio-tab-notes")).toHaveAttribute("aria-selected", "false")
 
     workspaceStoreState.noteFocusTarget = { field: "content", token: 1 }
     view.rerender(<StudioPane />)
 
     expect(await screen.findByTestId("quick-notes")).toBeVisible()
+    expect(screen.getByTestId("studio-tab-notes")).toHaveAttribute("aria-selected", "true")
   })
 
   it("offers source recovery and setup while creation is unavailable", () => {
@@ -1511,7 +1512,7 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
     expect(mockSetAudioSettings).not.toHaveBeenCalled()
   })
 
-  it("wires Studio Options controls to model and RAG stores", async () => {
+  it("wires Studio Options controls to model store without dead Studio RAG settings (ADR-145)", async () => {
     const { container } = renderExpandedStudioPane()
 
     await waitFor(() => {
@@ -1520,7 +1521,7 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
 
     expect(screen.getByText("API Provider")).toBeInTheDocument()
     expect(screen.getByText("Model Runtime")).toBeInTheDocument()
-    expect(screen.getByText("RAG Settings")).toBeInTheDocument()
+    expect(screen.queryByText("RAG Settings")).not.toBeInTheDocument()
 
     const maxTokensLabel = screen.getByText("Max Tokens")
     const maxTokensInput = maxTokensLabel.parentElement?.querySelector(
@@ -1531,33 +1532,10 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
       fireEvent.change(maxTokensInput, { target: { value: "1234" } })
     }
     expect(mockSetNumPredict).toHaveBeenCalledWith(1234)
-
-    const enableCitationsRow = screen.getByText("Enable citations").closest("div")
-    const citationsSwitch = enableCitationsRow?.querySelector(
-      "button[role='switch']"
-    ) as HTMLButtonElement | null
-    expect(citationsSwitch).toBeTruthy()
-    if (citationsSwitch) {
-      fireEvent.click(citationsSwitch)
-    }
-    expect(mockSetRagEnableCitations).toHaveBeenCalledWith(false)
-
-    const rerankingRow = screen.getByText("Enable reranking").closest("div")
-    const rerankingSwitch = rerankingRow?.querySelector(
-      "button[role='switch']"
-    ) as HTMLButtonElement | null
-    expect(rerankingSwitch).toBeTruthy()
-    if (rerankingSwitch) {
-      fireEvent.click(rerankingSwitch)
-    }
-    expect(mockSetRagAdvancedOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ enable_reranking: false })
-    )
-
     expect(container.querySelector("[data-testid='studio-options-accordion']")).toBeTruthy()
   })
 
-  it("disables retrieval-oriented RAG controls when summary is the active output type", async () => {
+  it("keeps dead retrieval RAG controls out of Studio regardless of hovered output type", async () => {
     renderExpandedStudioPane()
 
     await waitFor(() => {
@@ -1565,49 +1543,9 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
     })
 
     fireEvent.mouseEnter(screen.getByRole("button", { name: "Summary" }))
-
-    expect(
-      screen.getByText(
-        "Summary uses the workspace summary prompt and selected source content directly. Retrieval settings below do not apply."
-      )
-    ).toBeInTheDocument()
-
-    const searchModeLabel = screen.getByText("Search Mode")
-    const searchModeInput = searchModeLabel.parentElement?.querySelector(
-      "input[role='combobox']"
-    ) as HTMLInputElement | null
-    expect(searchModeInput).toBeTruthy()
-    if (!searchModeInput) {
-      throw new Error("Expected Search Mode combobox to be rendered")
-    }
-    expect(searchModeInput).toBeDisabled()
-
+    expect(screen.queryByText("Search Mode")).not.toBeInTheDocument()
     expect(screen.queryByText("Enable generation")).not.toBeInTheDocument()
-    expect(
-      screen.getByText(
-        "Studio outputs generate an answer using the selected model and generation settings."
-      )
-    ).toBeInTheDocument()
-
-    const enableCitationsRow = screen.getByText("Enable citations").closest("div")
-    const citationsSwitch = enableCitationsRow?.querySelector(
-      "button[role='switch']"
-    ) as HTMLButtonElement | null
-    expect(citationsSwitch).toBeTruthy()
-    expect(citationsSwitch).toBeDisabled()
-
-    const rerankingRow = screen.getByText("Enable reranking").closest("div")
-    const rerankingSwitch = rerankingRow?.querySelector(
-      "button[role='switch']"
-    ) as HTMLButtonElement | null
-    expect(rerankingSwitch).toBeTruthy()
-    expect(rerankingSwitch).toBeDisabled()
-
-    fireEvent.click(searchModeInput)
-    expect(mockSetRagSearchMode).not.toHaveBeenCalled()
-    expect(mockSetRagEnableGeneration).not.toHaveBeenCalled()
-    expect(mockSetRagEnableCitations).not.toHaveBeenCalled()
-    expect(mockSetRagAdvancedOptions).not.toHaveBeenCalled()
+    expect(screen.queryByText("Enable citations")).not.toBeInTheDocument()
   })
 
   it("ensures icon-only action buttons include aria-labels", () => {

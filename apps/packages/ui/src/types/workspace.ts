@@ -559,7 +559,13 @@ export interface WorkspaceConfig {
 // Add Source Modal Types
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type AddSourceTab = "upload" | "url" | "paste" | "search" | "existing"
+export type AddSourceTab =
+  | "upload"
+  | "url"
+  | "paste"
+  | "search"
+  | "discover"
+  | "existing"
 
 export interface AddSourceModalState {
   open: boolean

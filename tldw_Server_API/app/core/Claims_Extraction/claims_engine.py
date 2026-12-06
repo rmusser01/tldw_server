@@ -492,13 +492,10 @@ def determine_verification_status(
         elif quote_match is False:
             return VerificationStatus.MISQUOTED, 0.9, "Quote does not match source text"
 
-    # Numeric verification
-    if claim.claim_type == ClaimType.STATISTIC:
-        if numeric_match is False:
-            return VerificationStatus.NUMERICAL_ERROR, 0.85, "Numeric values do not match source"
-        elif numeric_match is True:
-            # Continue to check NLI for context
-            pass
+    # Numeric verification — enforce failed numeric checks for any numeric claim,
+    # not only percentage/growth statistics, so wrong counts (e.g. 999 vs 42) never pass.
+    if numeric_match is False:
+        return VerificationStatus.NUMERICAL_ERROR, 0.85, "Numeric values do not match source"
 
     # Retrieval selects evidence for a judge. Its similarity and authority
     # cannot establish whether that evidence entails or contradicts a claim.
@@ -1173,6 +1170,44 @@ class HybridClaimVerifier:
             raise ClaimsOutputSchemaError("Verifier confidence must be between zero and one.")
         return lab, score, data.get("rationale"), cls._extract_cited_passages(data)
 
+    @staticmethod
+    def _run_deterministic_checks(
+        claim: Claim,
+        claim_text: str,
+        nums_dates: dict[str, list[str]],
+        candidate_docs: list[Document],
+        evidence_snips: list[Evidence],
+        numeric_precision_mode: str,
+    ) -> tuple[bool | None, bool | None]:
+        numeric_match: bool | None = None
+        should_check_numbers = bool(
+            (claim.claim_type == ClaimType.STATISTIC and claim.extracted_values.get("numbers"))
+            or (nums_dates["numbers"] and numeric_precision_mode in {"strict", "academic"})
+        )
+        if should_check_numbers:
+            try:
+                from tldw_Server_API.app.core.RAG.rag_service.guardrails import check_numeric_precision
+                num_result = check_numeric_precision(
+                    claim_text,
+                    candidate_docs,
+                    mode=numeric_precision_mode,
+                )
+                numeric_match = num_result.all_within_tolerance
+            except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
+                pass
+
+        quote_match: bool | None = None
+        if claim.claim_type == ClaimType.QUOTE:
+            quotes = claim.extracted_values.get("quotes", [])
+            if quotes:
+                quote_match = False
+                combined_evidence = " ".join(ev.snippet for ev in evidence_snips)
+                for q in quotes:
+                    if q.lower() in combined_evidence.lower():
+                        quote_match = True
+                        break
+        return numeric_match, quote_match
+
     async def _verify_with_nli(
         self,
         claim: Claim,
@@ -1332,6 +1367,17 @@ class HybridClaimVerifier:
             ):
                 target = claim_text if (claim_text and claim_text in ev.snippet) else ev.snippet
                 citations.extend(_source_citation(full, target, replace(ev, snippet=target)))
+            elif (
+                cited_passages is None
+                and polarity_matches
+                and claim_text.rstrip(".")
+                and ev.snippet.startswith(claim_text.rstrip(".") + " ")
+                and ev.snippet not in full
+                and any(other is not ev and other.doc_id == ev.doc_id for other in evidence_snips)
+            ):
+                # A later chunk overwrote the text mapped to this ID. Preserve the
+                # matching source without inventing offsets into the other chunk.
+                citations.append({"doc_id": ev.doc_id, "start": None, "end": None})
         return citations
 
     async def verify(
@@ -1357,7 +1403,8 @@ class HybridClaimVerifier:
 
         candidate_docs: list[Document] = []
         try:
-            if retrieve_fn is not None:
+            # A retrieved chunk can share an ID with a different selected passage.
+            if retrieve_fn is not None and not doc_only_mode:
                 candidate_docs = await retrieve_fn(claim_text, top_k=top_k)
             else:
                 candidate_docs = base_documents[:top_k] if base_documents else []
@@ -1393,6 +1440,17 @@ class HybridClaimVerifier:
             status, confidence, reason = determine_verification_status(claim, [], doc_only_mode=doc_only_mode)
             return ClaimVerification(claim=claim, status=status, confidence=confidence, rationale=reason)
 
+        # Deterministic numeric & quote checks run before both NLI and LLM judge
+        # verdicts so precision or misquote failures take precedence in all modes.
+        numeric_match, quote_match = self._run_deterministic_checks(
+            claim=claim,
+            claim_text=claim_text,
+            nums_dates=nums_dates,
+            candidate_docs=candidate_docs,
+            evidence_snips=evidence_snips,
+            numeric_precision_mode=numeric_precision_mode,
+        )
+
         # NLI verification path (optional depending on mode)
         check_refutation_against_full_evidence = False
         if mode in ("hybrid", "nli"):
@@ -1406,6 +1464,14 @@ class HybridClaimVerifier:
                 doc_only_mode=doc_only_mode,
             )
             if early_result is not None:
+                if early_result.status in {VerificationStatus.VERIFIED, VerificationStatus.REFUTED}:
+                    status, confidence, reason = determine_verification_status(
+                        claim, evidence_snips, nli_label=early_result.label,
+                        nli_confidence=early_result.confidence, numeric_match=numeric_match,
+                        quote_match=quote_match, doc_only_mode=doc_only_mode,
+                        conf_threshold=conf_threshold, judge_rationale=early_result.rationale,
+                    )
+                    return replace(early_result, status=status, confidence=confidence, rationale=reason)
                 return early_result
 
         system = "You are a precise fact-checking judge. Output strict JSON only."
@@ -1563,32 +1629,6 @@ class HybridClaimVerifier:
                 reason="provider_error",
             )
             logger.warning(f"LLM judge failed; defaulting to NEI: {e}")
-        # Check numeric precision for statistic claims
-        numeric_match: bool | None = None
-        if claim.claim_type == ClaimType.STATISTIC and claim.extracted_values.get("numbers"):
-            try:
-                from tldw_Server_API.app.core.RAG.rag_service.guardrails import check_numeric_precision
-                num_result = check_numeric_precision(
-                    claim_text,
-                    candidate_docs,
-                    mode=numeric_precision_mode,
-                )
-                numeric_match = num_result.all_within_tolerance
-            except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
-                pass
-
-        # Check quote match for quote claims
-        quote_match: bool | None = None
-        if claim.claim_type == ClaimType.QUOTE:
-            quotes = claim.extracted_values.get("quotes", [])
-            if quotes:
-                quote_match = False
-                combined_evidence = " ".join(ev.snippet for ev in evidence_snips)
-                for q in quotes:
-                    if q.lower() in combined_evidence.lower():
-                        quote_match = True
-                        break
-
         # Use decision tree to determine final status
         status, decision_conf, decision_rationale = determine_verification_status(
             claim=claim,
@@ -1913,6 +1953,8 @@ class ClaimsEngine:
         claims_concurrency: int = 8,
         job_budget: ClaimsJobBudget | None = None,
         job_context: ClaimsJobContext | None = None,
+        doc_only_mode: bool = False,
+        numeric_precision_mode: str = "standard",
     ) -> dict[str, Any]:
         if not answer or not isinstance(answer, str):
             return {"claims": [], "summary": {}}
@@ -1950,6 +1992,8 @@ class ClaimsEngine:
                 mode=(claim_verifier or "hybrid").strip().lower(),
                 budget=budget,
                 job_context=job_context,
+                doc_only_mode=doc_only_mode,
+                numeric_precision_mode=numeric_precision_mode,
             )
 
         # Concurrency cap to avoid over-parallelization of verifications

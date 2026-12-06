@@ -3,7 +3,6 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PublicShare } from "../PublicShare"
-import { usePrototypeWorkspaceStore } from "@/store/prototype-workspace"
 
 const hookMocks = vi.hoisted(() => ({
   usePublicPreview: vi.fn(),
@@ -35,7 +34,6 @@ vi.mock("@/hooks/useSharing", () => ({
 describe("PublicShare", () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    usePrototypeWorkspaceStore.getState().reset()
     hookMocks.useVerifySharePassword.mockReturnValue({
       isPending: false,
       mutateAsync: vi.fn()
@@ -46,7 +44,7 @@ describe("PublicShare", () => {
     })
   })
 
-  it("routes prototype workspace tokens into the prototype collaboration flow", () => {
+  it("shows a retired notice for prototype workspace shares instead of navigating to an invalid shared token route", () => {
     hookMocks.usePublicPreview.mockReturnValue({
       data: {
         resource_type: "prototype_workspace",
@@ -62,16 +60,18 @@ describe("PublicShare", () => {
 
     render(<PublicShare token="prototype-token" />)
 
+    expect(
+      screen.getByText(/Prototype workspace shares have been retired/i)
+    ).toBeInTheDocument()
+
     fireEvent.click(
-      screen.getByRole("button", { name: "Open Prototype Collaboration" })
+      screen.getByRole("button", { name: "Open Research Workspace" })
     )
 
-    expect(routerMocks.navigate).toHaveBeenCalledWith(
-      "/prototype-workspaces?share_token=prototype-token"
-    )
+    expect(routerMocks.navigate).toHaveBeenCalledWith("/research-workspace")
   })
 
-  it("passes the verified prototype share password in memory for the receiving route", async () => {
+  it("shows the retired notice after password verification without sending an opaque prototype token to ?shared=", async () => {
     const sharingBase = "http://localhost/api/v1/sharing"
     const verifyPassword = vi.fn().mockResolvedValue({ verified: true, sharingBase })
     hookMocks.usePublicPreview.mockReturnValue({
@@ -105,13 +105,14 @@ describe("PublicShare", () => {
       })
     })
 
+    expect(
+      screen.getByText(/Prototype workspace shares have been retired/i)
+    ).toBeInTheDocument()
+
     fireEvent.click(
-      screen.getByRole("button", { name: "Open Prototype Collaboration" })
+      screen.getByRole("button", { name: "Open Research Workspace" })
     )
 
-    expect(routerMocks.navigate).toHaveBeenCalledWith("/prototype-workspaces?share_token=prototype-token")
-    expect(usePrototypeWorkspaceStore.getState().sharePasswordHandoff).toEqual({
-      token: "prototype-token", password: "demo-pass", sharingBase
-    })
+    expect(routerMocks.navigate).toHaveBeenCalledWith("/research-workspace")
   })
 })

@@ -111,6 +111,7 @@ const buildSanitizedRagSearchError = (
 }
 
 const RAG_REQUEST_ONLY_OPTION_KEYS = [
+  "answer_override",
   "chat_history",
   "clarification_timeout_sec",
   "classifier_model",

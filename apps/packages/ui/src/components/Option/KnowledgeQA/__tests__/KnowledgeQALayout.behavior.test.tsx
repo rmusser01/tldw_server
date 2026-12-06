@@ -1,7 +1,8 @@
 import "./dialogTestSetup"
 import React from "react"
+import { MemoryRouter } from "react-router-dom"
 import userEvent from "@testing-library/user-event"
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render as renderView, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { KnowledgeQALayout } from "../layout/KnowledgeQALayout"
 import {
@@ -10,7 +11,20 @@ import {
 } from "./knowledgeQaStateFixtures"
 import type { CitationRef, RagResult } from "../types"
 
+const render = (view: React.ReactElement) => renderView(view, { wrapper: MemoryRouter })
+const queuePrefill = vi.fn()
+vi.mock("@/hooks/useHomeMilestoneScope", () => ({
+  useHomeMilestoneScope: () => "owner-a",
+}))
+vi.mock("@/utils/research-workspace-prefill", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/utils/research-workspace-prefill")>(),
+  queueResearchWorkspacePrefill: (...args: unknown[]) => queuePrefill(...args),
+}))
+
 const state = {
+  query: "Unsaved next question",
+  resultQuery: "Original question",
+  isAuthorityCurrent: () => true,
   settingsPanelOpen: false,
   results: [] as RagResult[],
   answer: null as string | null,
@@ -266,6 +280,17 @@ vi.mock("../evidence/EvidenceRail", () => ({
 }))
 
 describe("KnowledgeQALayout evidence-rail transitions", () => {
+  it("saves the answered question under the owner who requested it", async () => {
+    state.hasSearched = true
+    state.answer = "Original answer."
+    renderLayout()
+    fireEvent.click(await screen.findByRole("button", { name: "Save as Research Workspace" }))
+    await waitFor(() => expect(queuePrefill).toHaveBeenCalledWith(
+      expect.objectContaining({ query: "Original question", answer: "Original answer." }),
+      "owner-a",
+    ))
+  })
+
   it("opens source selection separately from retrieval depth", async () => {
     state.hasSearched = true
     state.results = []
