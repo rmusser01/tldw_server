@@ -2891,34 +2891,140 @@ class NoteStore:
                 (table_name, column_name),
             ).fetchone()
             return row is not None
-        if table_name == "task_events":
-            rows = conn.execute("PRAGMA table_info(task_events)").fetchall()
-            return any(str(r["name"] if isinstance(r, dict) or hasattr(r, "keys") else r[1]) == column_name for r in rows)
-        return False
+        sqlite_pragmas = {
+            "task_events": "PRAGMA table_info(task_events)",
+            "note_tasks": "PRAGMA table_info(note_tasks)",
+            "note_studio_documents": "PRAGMA table_info(note_studio_documents)",
+        }
+        pragma = sqlite_pragmas.get(table_name)
+        if pragma is None:
+            return False
+        rows = conn.execute(pragma).fetchall()
+        return any(str(r["name"] if isinstance(r, dict) or hasattr(r, "keys") else r[1]) == column_name for r in rows)
 
-    def _purge_note_restricted_dependents(self, note_id: str, *, conn: Any) -> None:
-        """Delete ON DELETE RESTRICT / NO ACTION child records before hard-deleting a trashed note."""
-        if self._table_exists(conn, "task_events"):
-            if self._column_exists(conn, "task_events", "corrects_activity_id"):
+    def _resolve_purge_dependent_schema(self, conn: Any) -> dict[str, bool]:
+        """Inspect optional dependent tables/columns once per purge transaction."""
+        has_task_events = self._table_exists(conn, "task_events")
+        has_note_tasks = self._table_exists(conn, "note_tasks")
+        has_note_studio_documents = self._table_exists(conn, "note_studio_documents")
+        return {
+            "has_task_events": has_task_events,
+            "task_events_has_owner_user_id": (
+                has_task_events and self._column_exists(conn, "task_events", "owner_user_id")
+            ),
+            "task_events_has_corrects_activity_id": (
+                has_task_events and self._column_exists(conn, "task_events", "corrects_activity_id")
+            ),
+            "has_note_tasks": has_note_tasks,
+            "note_tasks_has_owner_user_id": (
+                has_note_tasks and self._column_exists(conn, "note_tasks", "owner_user_id")
+            ),
+            "has_note_attachments": self._table_exists(conn, "note_attachments"),
+            "has_note_graph_suggestions": self._table_exists(conn, "note_graph_suggestions"),
+            "has_note_graph_suggestion_runs": self._table_exists(conn, "note_graph_suggestion_runs"),
+            "has_note_studio_documents": has_note_studio_documents,
+            "note_studio_documents_has_owner_user_id": (
+                has_note_studio_documents and self._column_exists(conn, "note_studio_documents", "owner_user_id")
+            ),
+        }
+
+    def _purge_note_restricted_dependents(
+        self,
+        note_id: str,
+        *,
+        conn: Any,
+        schema_info: dict[str, bool] | None = None,
+    ) -> None:
+        """Delete tenant-scoped ON DELETE RESTRICT / NO ACTION child records before hard-deleting a trashed note."""
+        info = schema_info if schema_info is not None else self._resolve_purge_dependent_schema(conn)
+        tenant_id = str(self._ctx.client_id)
+        if info["has_task_events"]:
+            if info["task_events_has_owner_user_id"]:
+                if info["task_events_has_corrects_activity_id"]:
+                    if info["has_note_tasks"] and info["note_tasks_has_owner_user_id"]:
+                        conn.execute(
+                            "UPDATE task_events SET corrects_activity_id = NULL "
+                            "WHERE owner_user_id = ? AND ("
+                            "  note_id = ? "
+                            "  OR corrects_activity_id IN ("
+                            "    SELECT id FROM task_events WHERE owner_user_id = ? AND ("
+                            "      note_id = ? OR task_id IN ("
+                            "        SELECT id FROM note_tasks WHERE note_id = ? AND owner_user_id = ?"
+                            "      )"
+                            "    )"
+                            "  )"
+                            ")",
+                            (tenant_id, note_id, tenant_id, note_id, note_id, tenant_id),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE task_events SET corrects_activity_id = NULL "
+                            "WHERE owner_user_id = ? AND ("
+                            "  note_id = ? "
+                            "  OR corrects_activity_id IN ("
+                            "    SELECT id FROM task_events WHERE note_id = ? AND owner_user_id = ?"
+                            "  )"
+                            ")",
+                            (tenant_id, note_id, note_id, tenant_id),
+                        )
+                if info["has_note_tasks"] and info["note_tasks_has_owner_user_id"]:
+                    conn.execute(
+                        "DELETE FROM task_events WHERE owner_user_id = ? AND ("
+                        "  note_id = ? OR task_id IN ("
+                        "    SELECT id FROM note_tasks WHERE note_id = ? AND owner_user_id = ?"
+                        "  )"
+                        ")",
+                        (tenant_id, note_id, note_id, tenant_id),
+                    )
+                else:
+                    conn.execute(
+                        "DELETE FROM task_events WHERE note_id = ? AND owner_user_id = ?",
+                        (note_id, tenant_id),
+                    )
+            else:
+                if info["task_events_has_corrects_activity_id"]:
+                    conn.execute(
+                        "UPDATE task_events SET corrects_activity_id = NULL "
+                        "WHERE client_id = ? AND ("
+                        "  note_id = ? "
+                        "  OR corrects_activity_id IN ("
+                        "    SELECT id FROM task_events WHERE note_id = ? AND client_id = ?"
+                        "  )"
+                        ")",
+                        (tenant_id, note_id, note_id, tenant_id),
+                    )
                 conn.execute(
-                    "UPDATE task_events SET corrects_activity_id = NULL WHERE note_id = ?",
-                    (note_id,),
+                    "DELETE FROM task_events WHERE note_id = ? AND client_id = ?",
+                    (note_id, tenant_id),
                 )
-            conn.execute("DELETE FROM task_events WHERE note_id = ?", (note_id,))
-        if self._table_exists(conn, "note_attachments"):
-            conn.execute("DELETE FROM note_attachments WHERE note_id = ?", (note_id,))
-        if self._table_exists(conn, "note_graph_suggestions"):
+        if info["has_note_attachments"]:
             conn.execute(
-                "DELETE FROM note_graph_suggestions WHERE source_note_id = ? OR target_note_id = ?",
-                (note_id, note_id),
+                "DELETE FROM note_attachments WHERE note_id = ? AND client_id = ?",
+                (note_id, tenant_id),
             )
-        if self._table_exists(conn, "note_graph_suggestion_runs"):
+        if info["has_note_graph_suggestions"]:
             conn.execute(
-                "DELETE FROM note_graph_suggestion_runs WHERE source_note_id = ?",
-                (note_id,),
+                "DELETE FROM note_graph_suggestions WHERE owner_user_id = ? AND (source_note_id = ? OR target_note_id = ?)",
+                (tenant_id, note_id, note_id),
             )
-        if self._table_exists(conn, "note_studio_documents"):
-            conn.execute("DELETE FROM note_studio_documents WHERE note_id = ?", (note_id,))
+        if info["has_note_graph_suggestion_runs"]:
+            conn.execute(
+                "DELETE FROM note_graph_suggestion_runs WHERE source_note_id = ? AND owner_user_id = ?",
+                (note_id, tenant_id),
+            )
+        if info["has_note_studio_documents"]:
+            if info["note_studio_documents_has_owner_user_id"]:
+                conn.execute(
+                    "DELETE FROM note_studio_documents WHERE note_id = ? AND owner_user_id = ?",
+                    (note_id, tenant_id),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM note_studio_documents WHERE note_id = ? AND EXISTS ("
+                    "  SELECT 1 FROM notes WHERE id = ? AND client_id = ?"
+                    ")",
+                    (note_id, note_id, tenant_id),
+                )
 
     def purge_deleted_note(
         self,
@@ -2951,6 +3057,7 @@ class NoteStore:
                         entity="notes",
                         entity_id=note_id,
                     )
+                schema_info = self._resolve_purge_dependent_schema(conn)
                 projection_store = self._ctx.db.note_graph_projection_store
                 deleted_title = projection_store.get_note_title(note_id, conn=conn)
                 self._mark_note_semantic_tombstone(
@@ -2963,7 +3070,7 @@ class NoteStore:
                     hard_delete=True,
                 )
                 self._delete_note_clipper_sidecars(note_id, conn=conn)
-                self._purge_note_restricted_dependents(note_id, conn=conn)
+                self._purge_note_restricted_dependents(note_id, conn=conn, schema_info=schema_info)
                 conn.execute(
                     f"DELETE FROM notes WHERE id = ?{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
                     (note_id,) + owner_params,
@@ -2980,6 +3087,8 @@ class NoteStore:
     def empty_notes_trash(
         self,
         semantic_dataset_id: str | None = None,
+        *,
+        purged_ids_out: list[str] | None = None,
     ) -> int:
         """Permanently purge all soft-deleted notes owned by the current client."""
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
@@ -2993,8 +3102,10 @@ class NoteStore:
                 ).fetchall()
                 if not rows:
                     return 0
+                schema_info = self._resolve_purge_dependent_schema(conn)
                 projection_store = self._ctx.db.note_graph_projection_store
                 deleted_titles: list[str] = []
+                purged_ids: list[str] = []
                 for row in rows:
                     nid = str(row["id"])
                     cur_ver = int(row["version"])
@@ -3011,13 +3122,16 @@ class NoteStore:
                         hard_delete=True,
                     )
                     self._delete_note_clipper_sidecars(nid, conn=conn)
-                    self._purge_note_restricted_dependents(nid, conn=conn)
+                    self._purge_note_restricted_dependents(nid, conn=conn, schema_info=schema_info)
                     conn.execute(
                         f"DELETE FROM notes WHERE id = ?{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
                         (nid,) + owner_params,
                     )
+                    purged_ids.append(nid)
                 if deleted_titles:
                     projection_store.refresh_title_referrers(tuple(deleted_titles), conn=conn)
+                if purged_ids_out is not None:
+                    purged_ids_out.extend(purged_ids)
                 return len(rows)
         except BackendDatabaseError as e:
             raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003

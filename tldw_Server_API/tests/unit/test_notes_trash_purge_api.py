@@ -47,7 +47,7 @@ def test_db_purge_deleted_note_requires_trash_and_matching_version(tmp_path):
 
     # Active note cannot be permanently purged directly
     with pytest.raises(ConflictError):
-        db.purge_deleted_note(note_id=note_id, expected_version=int(active_note["version"]))
+        db.note_store.purge_deleted_note(note_id=note_id, expected_version=int(active_note["version"]))
 
     # Move to Trash first
     assert db.soft_delete_note(note_id=note_id, expected_version=int(active_note["version"])) is True
@@ -56,10 +56,10 @@ def test_db_purge_deleted_note_requires_trash_and_matching_version(tmp_path):
 
     # Stale expected_version is rejected
     with pytest.raises(ConflictError):
-        db.purge_deleted_note(note_id=note_id, expected_version=int(trashed["version"]) + 99)
+        db.note_store.purge_deleted_note(note_id=note_id, expected_version=int(trashed["version"]) + 99)
 
     # Matching expected_version permanently deletes it
-    assert db.purge_deleted_note(note_id=note_id, expected_version=int(trashed["version"])) is True
+    assert db.note_store.purge_deleted_note(note_id=note_id, expected_version=int(trashed["version"])) is True
     assert db.get_note_by_id(note_id, include_deleted=True) is None
 
 
@@ -72,12 +72,12 @@ def test_db_empty_notes_trash_purges_only_deleted_notes(tmp_path):
     db.soft_delete_note(note_id=trash_a, expected_version=1)
     db.soft_delete_note(note_id=trash_b, expected_version=1)
 
-    purged_count = db.empty_notes_trash()
+    purged_count = db.note_store.empty_notes_trash()
     assert purged_count == 2
     assert db.get_note_by_id(keep_id) is not None
     assert db.get_note_by_id(trash_a, include_deleted=True) is None
     assert db.get_note_by_id(trash_b, include_deleted=True) is None
-    assert db.empty_notes_trash() == 0
+    assert db.note_store.empty_notes_trash() == 0
 
 
 def test_api_purge_and_empty_trash_sync_aware_messages(tmp_path, monkeypatch):
@@ -93,7 +93,10 @@ def test_api_purge_and_empty_trash_sync_aware_messages(tmp_path, monkeypatch):
                     app.dependency_overrides[dep.call] = lambda: None
 
     # 1. Sync inactive
-    monkeypatch.setattr(notes_endpoint, "_active_notes_sync_service", lambda _user: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda _user_id: None,
+    )
     n1 = db.add_note(title="Trashed 1", content="Body 1")
     db.soft_delete_note(note_id=n1, expected_version=1)
     v1 = int(db.get_note_by_id(n1, include_deleted=True)["version"])
@@ -106,7 +109,10 @@ def test_api_purge_and_empty_trash_sync_aware_messages(tmp_path, monkeypatch):
     assert "permanently deleted" in body["message"].lower()
 
     # 2. Sync active reports cloud backup retention policy clearly (ADR-142 Decision #5)
-    monkeypatch.setattr(notes_endpoint, "_active_notes_sync_service", lambda _user: object())
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda _user_id: object(),
+    )
     n2 = db.add_note(title="Trashed 2", content="Body 2")
     n3 = db.add_note(title="Trashed 3", content="Body 3")
     db.soft_delete_note(note_id=n2, expected_version=1)
@@ -169,9 +175,137 @@ def test_db_purge_note_with_tasks_and_task_events_succeeds(tmp_path):
 
     trashed_a = db.get_note_by_id(note_a, include_deleted=True)
     assert trashed_a is not None
-    assert db.purge_deleted_note(note_id=note_a, expected_version=int(trashed_a["version"])) is True
+    assert db.note_store.purge_deleted_note(note_id=note_a, expected_version=int(trashed_a["version"])) is True
     assert db.get_note_by_id(note_a, include_deleted=True) is None
 
     # Empty trash also succeeds cleanly when trashed note has task_events
-    assert db.empty_notes_trash() == 1
+    assert db.note_store.empty_notes_trash() == 1
     assert db.get_note_by_id(note_b, include_deleted=True) is None
+
+
+def test_db_purge_clears_cross_note_corrects_activity_id_and_preserves_other_tenants(tmp_path):
+    """Cross-note corrects_activity_id links clear cleanly and other tenants' rows stay intact."""
+    from tldw_Server_API.app.core.Notes_Tasks import NotesTaskService, TaskActor
+
+    db_path = tmp_path / "shared_purge_test.db"
+    db_a = CharactersRAGDB(db_path=str(db_path), client_id="tenant_a")
+    db_b = CharactersRAGDB(db_path=str(db_path), client_id="tenant_b")
+    task_service = NotesTaskService()
+
+    note_a1 = db_a.add_note(title="Tenant A Note 1", content="- [ ] A1")
+    note_a2 = db_a.add_note(title="Tenant A Note 2", content="- [ ] A2")
+    note_b1 = db_b.add_note(title="Tenant B Note 1", content="- [ ] B1")
+
+    task_service.create_task_for_note(
+        db=db_a,
+        owner_user_id="tenant_a",
+        note_id=note_a1,
+        text="Task A1",
+        status="open",
+        metadata={},
+        expected_note_version=1,
+        actor=TaskActor(actor_type="user", actor_id="tenant_a"),
+    )
+    task_service.create_task_for_note(
+        db=db_a,
+        owner_user_id="tenant_a",
+        note_id=note_a2,
+        text="Task A2",
+        status="open",
+        metadata={},
+        expected_note_version=1,
+        actor=TaskActor(actor_type="user", actor_id="tenant_a"),
+    )
+    task_service.create_task_for_note(
+        db=db_b,
+        owner_user_id="tenant_b",
+        note_id=note_b1,
+        text="Task B1",
+        status="open",
+        metadata={},
+        expected_note_version=1,
+        actor=TaskActor(actor_type="user", actor_id="tenant_b"),
+    )
+
+    # Link note_a2's task_event.corrects_activity_id -> note_a1's task_event.id
+    with db_a.transaction() as conn:
+        ev_a1 = conn.execute(
+            "SELECT id, dataset_id FROM task_events WHERE note_id = ? AND owner_user_id = ? LIMIT 1",
+            (note_a1, "tenant_a"),
+        ).fetchone()
+        ev_a2 = conn.execute(
+            "SELECT id FROM task_events WHERE note_id = ? AND owner_user_id = ? LIMIT 1",
+            (note_a2, "tenant_a"),
+        ).fetchone()
+        assert ev_a1 is not None and ev_a2 is not None
+        conn.execute(
+            "UPDATE task_events SET corrects_activity_id = ? WHERE id = ? AND owner_user_id = ?",
+            (str(ev_a1["id"]), str(ev_a2["id"]), "tenant_a"),
+        )
+
+    row_a1 = db_a.get_note_by_id(note_a1)
+    assert row_a1 is not None
+    db_a.soft_delete_note(note_id=note_a1, expected_version=int(row_a1["version"]))
+    trashed_a1 = db_a.get_note_by_id(note_a1, include_deleted=True)
+    assert trashed_a1 is not None
+
+    assert db_a.note_store.purge_deleted_note(note_id=note_a1, expected_version=int(trashed_a1["version"])) is True
+    assert db_a.get_note_by_id(note_a1, include_deleted=True) is None
+
+    # note_a2's event survived with corrects_activity_id cleared to NULL; tenant_b's rows are untouched
+    with db_a.transaction() as conn:
+        updated_a2 = conn.execute(
+            "SELECT corrects_activity_id FROM task_events WHERE id = ? AND owner_user_id = ?",
+            (str(ev_a2["id"]), "tenant_a"),
+        ).fetchone()
+        assert updated_a2 is not None
+        assert updated_a2["corrects_activity_id"] is None
+
+        b_events = conn.execute(
+            "SELECT COUNT(*) AS c FROM task_events WHERE note_id = ? AND owner_user_id = ?",
+            (note_b1, "tenant_b"),
+        ).fetchone()
+        assert int(b_events["c"]) >= 1
+    assert db_b.get_note_by_id(note_b1) is not None
+
+
+def test_api_purge_and_empty_trash_clean_up_local_legacy_attachment_dirs(tmp_path, monkeypatch):
+    """Purging trashed notes removes their local legacy attachment directories."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda _user_id: None,
+    )
+    user_root = tmp_path / "user_1"
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _uid: user_root)
+
+    db = _make_notes_db(tmp_path)
+    app = _make_test_app(db)
+    client = TestClient(app)
+    for route in app.routes:
+        if hasattr(route, "dependant"):
+            for dep in list(route.dependant.dependencies):
+                if getattr(dep.call, "__name__", "") == "_enforce" or "rbac" in str(dep.call):
+                    app.dependency_overrides[dep.call] = lambda: None
+
+    n1 = db.add_note(title="Single Purge", content="Body")
+    n2 = db.add_note(title="Trash Empty", content="Body")
+    dir1 = notes_endpoint._get_note_attachments_dir(1, n1, create=True)
+    dir2 = notes_endpoint._get_note_attachments_dir(1, n2, create=True)
+    (dir1 / "diagram.png").write_bytes(b"png-bytes")
+    (dir2 / "sheet.pdf").write_bytes(b"pdf-bytes")
+    assert dir1.exists() and dir2.exists()
+
+    db.soft_delete_note(note_id=n1, expected_version=1)
+    db.soft_delete_note(note_id=n2, expected_version=1)
+    v1 = int(db.get_note_by_id(n1, include_deleted=True)["version"])
+
+    resp1 = client.delete(f"/api/v1/notes/{n1}/purge", headers={"expected-version": str(v1)})
+    assert resp1.status_code == 200
+    assert not dir1.exists()
+    assert dir2.exists()
+
+    resp2 = client.post("/api/v1/notes/trash/empty")
+    assert resp2.status_code == 200
+    assert not dir2.exists()

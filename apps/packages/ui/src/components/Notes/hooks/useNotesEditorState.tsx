@@ -7,10 +7,6 @@ import {
   retainKnowledgeNoteProvenance,
   stripKnowledgeNoteProvenance
 } from '@/utils/knowledge-note-provenance'
-import {
-  getKnowledgeAnswerTrustLabel,
-  isKnowledgeAnswerTrustState,
-} from '@/components/Option/KnowledgeQA/trustState'
 import React from 'react'
 import type { InputRef } from 'antd'
 import { Button, Modal } from 'antd'

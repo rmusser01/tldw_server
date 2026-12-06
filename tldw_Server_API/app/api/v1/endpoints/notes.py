@@ -9,7 +9,8 @@ import hmac
 import json
 import mimetypes
 import re
-from collections.abc import Mapping
+import shutil
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Callable, Literal, NoReturn, Optional, TypeVar, cast, get_args
@@ -1304,6 +1305,38 @@ def _get_note_attachments_dir(user_id: int | str, note_id: str, *, create: bool 
     if create:
         note_dir.mkdir(parents=True, exist_ok=True)
     return note_dir
+
+
+def _cleanup_local_note_attachments(user_id: int | str, note_ids: Sequence[str]) -> None:
+    """Remove local legacy on-disk attachment directories for purged notes.
+
+    Sync v2 content-addressed blob storage is never deleted here and remains
+    governed by Sync v2 retention and GC policy (ADR-038, ADR-142).
+    """
+    if not note_ids:
+        return
+    try:
+        user_root = DatabasePaths.get_user_base_directory(user_id)
+        base_dir = legacy_attachment_base_directory(user_id, user_root=user_root)
+        user_root_resolved = user_root.resolve()
+        base_dir_resolved = base_dir.resolve()
+        base_dir_resolved.relative_to(user_root_resolved)
+    except (OSError, ValueError):
+        return
+    if not base_dir_resolved.exists():
+        return
+    for note_id in note_ids:
+        try:
+            note_dir = legacy_attachment_note_directory(
+                user_id,
+                note_id,
+                user_root=base_dir_resolved.parent,
+            ).resolve()
+            note_dir.relative_to(base_dir_resolved)
+            if note_dir != base_dir_resolved and note_dir.is_dir():
+                shutil.rmtree(note_dir)
+        except (OSError, ValueError) as exc:
+            logger.debug(f"Skipping local attachment cleanup for purged note '{note_id}': {exc}")
 
 
 def _sanitize_attachment_file_name(raw_name: str) -> str:
@@ -2847,7 +2880,10 @@ async def empty_notes_trash(
                 headers={"Retry-After": str(meta.get("retry_after", 60))},
             )
         sync_retention_active = _active_notes_sync_service(current_user) is not None
-        purged_count = db.empty_notes_trash()
+        purged_ids: list[str] = []
+        purged_count = db.note_store.empty_notes_trash(purged_ids_out=purged_ids)
+        if purged_ids:
+            _cleanup_local_note_attachments(current_user.id, purged_ids)
         if purged_count == 0:
             msg = "Trash is already empty."
         elif sync_retention_active:
@@ -7706,9 +7742,10 @@ async def purge_note(
                 headers={"Retry-After": str(meta.get("retry_after", 60))},
             )
         sync_retention_active = _active_notes_sync_service(current_user) is not None
-        purged = db.purge_deleted_note(note_id=note_id, expected_version=expected_version)
+        purged = db.note_store.purge_deleted_note(note_id=note_id, expected_version=expected_version)
         if not purged:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
+        _cleanup_local_note_attachments(current_user.id, (note_id,))
         msg = (
             "Removed from device; cloud backup retained per sync policy."
             if sync_retention_active

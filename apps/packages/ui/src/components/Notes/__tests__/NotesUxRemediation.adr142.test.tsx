@@ -12,6 +12,7 @@ import {
   withNoteRouteViewMode,
 } from "@/routes/hooks/useNotesRouteAddress"
 import { getFlashcardSourceMeta } from "@/components/Flashcards/utils/source-reference"
+import { useNotesDockStore } from "@/store/notes-dock"
 
 const { mockBgRequest } = vi.hoisted(() => ({
   mockBgRequest: vi.fn(),
@@ -295,5 +296,109 @@ describe("ADR-142 Notes UX Remediation", () => {
       href: "/notes?note=note-99",
       unavailable: false,
     })
+  })
+
+  it("treats HTTP 403 in NotesAttachmentsPanel as permission denied rather than Sync unavailable", async () => {
+    mockBgRequest.mockRejectedValueOnce({ status: 403, message: "Forbidden" })
+
+    renderWithQuery(<NotesAttachmentsPanel noteId="n-403" isOnline />)
+
+    expect(await screen.findByTestId("notes-attachments-permission-denied")).toBeInTheDocument()
+    expect(screen.queryByTestId("notes-attachments-sync-readonly")).not.toBeInTheDocument()
+  })
+
+  it("exposes aria-pressed on NotesTasksWorkspace status and link filter buttons", async () => {
+    mockBgRequest.mockResolvedValue({ tasks: [], reconciliation: { status: "clean" } })
+
+    renderWithQuery(
+      <NotesTasksWorkspace
+        isOnline
+        notes={[{ id: "note-1", title: "Roadmap", version: 1 }]}
+        selectedNoteId="note-1"
+        onSelectNote={vi.fn()}
+        onBackToNotes={vi.fn()}
+      />
+    )
+
+    const statusAll = await screen.findByTestId("notes-tasks-status-all")
+    const statusOpen = screen.getByTestId("notes-tasks-status-open")
+    expect(statusOpen).toHaveAttribute("aria-pressed", "true")
+    expect(statusAll).toHaveAttribute("aria-pressed", "false")
+
+    fireEvent.click(statusAll)
+    expect(statusAll).toHaveAttribute("aria-pressed", "true")
+    expect(statusOpen).toHaveAttribute("aria-pressed", "false")
+
+    const linkAll = screen.getByTestId("notes-tasks-projection-all")
+    const linkLive = screen.getByTestId("notes-tasks-projection-live")
+    expect(linkAll).toHaveAttribute("aria-pressed", "true")
+    expect(linkLive).toHaveAttribute("aria-pressed", "false")
+
+    fireEvent.click(linkLive)
+    expect(linkAll).toHaveAttribute("aria-pressed", "false")
+    expect(linkLive).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("scopes NotesDock drafts to the active account, drops server notes on hydrate, and preserves originalNote", async () => {
+    const makeConfig = (sub: string) =>
+      JSON.stringify({
+        serverUrl: "http://localhost:8000",
+        authMode: "multi-user",
+        authSource: "manual",
+        accessToken: `hdr.${btoa(JSON.stringify({ sub }))}.sig`,
+      })
+
+    localStorage.clear()
+    localStorage.setItem("tldwConfig", makeConfig("alice"))
+    useNotesDockStore.setState({ notes: [], activeNoteId: null })
+
+    // Server note opened into dock preserves originalNote across openNote and markSaved, and is never persisted
+    const opened = useNotesDockStore.getState().openNote({
+      id: 77,
+      title: "Server Note",
+      content: "Original body",
+      keywords: ["k1"],
+      version: 1,
+      originalNote: { id: 77, provenance: "keep-me" },
+    })
+    expect(opened.originalNote).toEqual({ id: 77, provenance: "keep-me" })
+
+    const saved = useNotesDockStore.getState().markSaved(opened.localId, {
+      id: 77,
+      title: "Server Note v2",
+      content: "Updated body",
+      keywords: ["k1"],
+      version: 2,
+      originalNote: { id: 77, provenance: "keep-me-v2" },
+    })
+    expect(saved?.originalNote).toEqual({ id: 77, provenance: "keep-me-v2" })
+
+    // Local unsaved draft IS persisted with Alice's draftScope; server note is excluded
+    const draft = useNotesDockStore.getState().createDraft()
+    useNotesDockStore.getState().updateNote(draft.localId, { title: "Alice Draft", content: "Secret" })
+
+    const rawPersisted = localStorage.getItem("tldw-notes-dock")
+    expect(rawPersisted).toBeTruthy()
+    const parsedPersisted = JSON.parse(rawPersisted as string)
+    expect(parsedPersisted.state.notes).toHaveLength(1)
+    expect(parsedPersisted.state.notes[0].title).toBe("Alice Draft")
+    expect(parsedPersisted.state.notes[0].id).toBeUndefined()
+    expect(parsedPersisted.state.draftScope).toBeTruthy()
+
+    // Rehydrating under Bob's account drops Alice's persisted draft
+    localStorage.setItem("tldwConfig", makeConfig("bob"))
+    await useNotesDockStore.persist.rehydrate()
+    expect(useNotesDockStore.getState().notes).toEqual([])
+    expect(useNotesDockStore.getState().activeNoteId).toBeNull()
+
+    // Account boundary events clear live notes
+    const bobDraft = useNotesDockStore.getState().createDraft()
+    useNotesDockStore.getState().updateNote(bobDraft.localId, { title: "Bob Draft", content: "Private" })
+    expect(useNotesDockStore.getState().notes).toHaveLength(1)
+
+    window.dispatchEvent(new Event("tldw:auth-credentials-changed"))
+    expect(useNotesDockStore.getState().notes).toEqual([])
+    expect(useNotesDockStore.getState().activeNoteId).toBeNull()
+    localStorage.clear()
   })
 })

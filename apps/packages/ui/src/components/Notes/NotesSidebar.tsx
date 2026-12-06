@@ -1357,79 +1357,74 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               ? t('option:notesSearch.moodboardMembershipSmart', { defaultValue: 'Auto-matched' })
                               : t('option:notesSearch.moodboardMembershipManual', { defaultValue: 'Added' })
                         return (
-                          <button
+                          <div
                             key={noteId}
-                            type="button"
-                            data-testid={`notes-moodboard-card-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
-                            onClick={() => {
-                              void handleSelectNote(note.id)
-                            }}
                             className={`mb-3 w-full break-inside-avoid overflow-hidden rounded-lg border text-left transition-colors ${
                               isSelected
                                 ? 'border-primary bg-primary/10'
                                 : 'border-border bg-surface hover:bg-surface2'
                             }`}
                           >
-                            {note.cover_image_url ? (
-                              <img
-                                src={note.cover_image_url}
-                                alt={String(note.title || `Note ${noteId}`)}
-                                className="h-32 w-full object-cover"
-                              />
-                            ) : (
-                              <div className="flex h-20 w-full items-center justify-center bg-elevated text-xl font-semibold text-text-muted">
-                                {String(note.title || '').trim().slice(0, 1).toUpperCase() || '#'}
-                              </div>
-                            )}
-                            <div className="space-y-2 p-3">
-                              <div className="line-clamp-2 text-sm font-medium text-text">
-                                {String(note.title || `Note ${noteId}`)}
-                              </div>
-                              {preview ? (
-                                <div className="line-clamp-4 text-xs text-text-muted">{preview}</div>
-                              ) : null}
-                              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="rounded-full bg-elevated px-2 py-0.5 text-[10px] uppercase tracking-[0.04em] text-text-muted">
-                                    {membershipLabel}
-                                  </span>
-                                  {(note.keywords || []).slice(0, 2).map((keyword) => (
-                                    <span
-                                      key={`${noteId}-${keyword}`}
-                                      className="rounded-full border border-border px-2 py-0.5 text-[10px] text-text-muted"
-                                    >
-                                      {keyword}
-                                    </span>
-                                  ))}
+                            <button
+                              type="button"
+                              data-testid={`notes-moodboard-card-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
+                              onClick={() => {
+                                void handleSelectNote(note.id)
+                              }}
+                              className="block w-full text-left"
+                            >
+                              {note.cover_image_url ? (
+                                <img
+                                  src={note.cover_image_url}
+                                  alt={String(note.title || `Note ${noteId}`)}
+                                  className="h-32 w-full object-cover"
+                                />
+                              ) : (
+                                <div className="flex h-20 w-full items-center justify-center bg-elevated text-xl font-semibold text-text-muted">
+                                  {String(note.title || '').trim().slice(0, 1).toUpperCase() || '#'}
                                 </div>
-                                {removeNoteFromMoodboard && membership !== 'smart' ? (
-                                  <span
-                                    role="button"
-                                    tabIndex={0}
-                                    className="rounded px-1.5 py-0.5 text-[11px] text-danger hover:bg-danger/10"
-                                    data-testid={`notes-moodboard-remove-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
-                                    aria-label={t('option:notesSearch.moodboardRemoveNoteAria', {
-                                      defaultValue: 'Remove {{title}} from collection',
-                                      title: String(note.title || `Note ${noteId}`)
-                                    })}
-                                    onClick={(event) => {
-                                      event.stopPropagation()
-                                      void removeNoteFromMoodboard(note.id)
-                                    }}
-                                    onKeyDown={(event) => {
-                                      if (event.key === 'Enter' || event.key === ' ') {
-                                        event.preventDefault()
-                                        event.stopPropagation()
-                                        void removeNoteFromMoodboard(note.id)
-                                      }
-                                    }}
-                                  >
-                                    {t('option:notesSearch.moodboardRemoveAction', { defaultValue: 'Remove' })}
-                                  </span>
+                              )}
+                              <div className="space-y-2 p-3 pb-2">
+                                <div className="line-clamp-2 text-sm font-medium text-text">
+                                  {String(note.title || `Note ${noteId}`)}
+                                </div>
+                                {preview ? (
+                                  <div className="line-clamp-4 text-xs text-text-muted">{preview}</div>
                                 ) : null}
                               </div>
+                            </button>
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 pb-3">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="rounded-full bg-elevated px-2 py-0.5 text-[10px] uppercase tracking-[0.04em] text-text-muted">
+                                  {membershipLabel}
+                                </span>
+                                {(note.keywords || []).slice(0, 2).map((keyword) => (
+                                  <span
+                                    key={`${noteId}-${keyword}`}
+                                    className="rounded-full border border-border px-2 py-0.5 text-[10px] text-text-muted"
+                                  >
+                                    {keyword}
+                                  </span>
+                                ))}
+                              </div>
+                              {removeNoteFromMoodboard && membership !== 'smart' ? (
+                                <button
+                                  type="button"
+                                  className="rounded px-1.5 py-0.5 text-[11px] text-danger hover:bg-danger/10"
+                                  data-testid={`notes-moodboard-remove-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
+                                  aria-label={t('option:notesSearch.moodboardRemoveNoteAria', {
+                                    defaultValue: 'Remove {{title}} from collection',
+                                    title: String(note.title || `Note ${noteId}`)
+                                  })}
+                                  onClick={() => {
+                                    void removeNoteFromMoodboard(note.id)
+                                  }}
+                                >
+                                  {t('option:notesSearch.moodboardRemoveAction', { defaultValue: 'Remove' })}
+                                </button>
+                              ) : null}
                             </div>
-                          </button>
+                          </div>
                         )
                       })}
                     </div>

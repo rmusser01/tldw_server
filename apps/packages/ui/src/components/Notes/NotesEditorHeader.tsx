@@ -266,7 +266,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         {
           key: 'notes-studio',
           label: t('option:notesSearch.notesStudioAction', {
-            defaultValue: 'Printable Study Sheet'
+            defaultValue: 'Notes Studio'
           }),
           icon: (<SparklesIcon className="w-4 h-4" />),
           disabled: !canOpenNotesStudio

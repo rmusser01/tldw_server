@@ -686,7 +686,8 @@ export const NotesDockPanel: React.FC = () => {
         content: saved.content ?? note.content,
         keywords: extractedKeywords.length > 0 ? extractedKeywords : note.keywords,
         version: saved.version ?? note.version ?? null,
-        requestScope: snapshot.requestScope
+        requestScope: snapshot.requestScope,
+        originalNote: saved
       }))
       if (!accepted) return false
 
@@ -779,7 +780,8 @@ export const NotesDockPanel: React.FC = () => {
           content: detail.content ?? activeNote.content,
           keywords,
           version: detail.version ?? activeNote.version ?? null,
-          requestScope: snapshot.requestScope
+          requestScope: snapshot.requestScope,
+          originalNote: detail
         }))
         if (!accepted) return
         await refreshTaskStateForNote(activeNote.id, operation)

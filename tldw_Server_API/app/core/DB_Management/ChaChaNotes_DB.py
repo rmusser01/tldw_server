@@ -1234,14 +1234,6 @@ class CharactersRAGDB:
             self, note_id: str, expected_version: int, semantic_dataset_id: str | None = None
         ) -> bool | None: ...
 
-        def purge_deleted_note(
-            self, note_id: str, expected_version: int, semantic_dataset_id: str | None = None
-        ) -> bool: ...
-
-        def empty_notes_trash(
-            self, semantic_dataset_id: str | None = None
-        ) -> int: ...
-
         def tombstone_note_from_sync(
             self,
             *,
@@ -12248,8 +12240,6 @@ for _note_store_method in (
     "update_note",
     "soft_delete_note",
     "delete_note",
-    "purge_deleted_note",
-    "empty_notes_trash",
     "restore_note",
     "search_notes",
     "search_note_titles",

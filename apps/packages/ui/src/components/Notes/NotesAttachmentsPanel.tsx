@@ -77,10 +77,11 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
   ]
     .filter(Boolean)
     .join(" ")
+  const permissionDenied = Boolean(error && errorStatus === 403)
   const syncUnavailable = Boolean(
     error &&
+      !permissionDenied &&
       (errorStatus === 404 ||
-        errorStatus === 403 ||
         errorStatus === 409 ||
         errorStatus === 501 ||
         errorStatus === 503 ||
@@ -219,6 +220,7 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
           <button
             key={filter}
             type="button"
+            aria-pressed={stateFilter === filter}
             onClick={() => setStateFilter(filter)}
             className={`rounded px-2 py-0.5 text-[11px] font-medium ${
               stateFilter === filter
@@ -261,6 +263,14 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
               "Canonical attachment registry requires Sync-backed attachment storage. Inline file uploads still work from the editor toolbar.",
           })}
         </Typography.Text>
+      ) : permissionDenied ? (
+        <div className="text-xs text-danger" role="alert" data-testid="notes-attachments-permission-denied">
+          <span>
+            {t("option:notesSearch.attachmentsPermissionDenied", {
+              defaultValue: "You do not have permission to view attachments for this note.",
+            })}
+          </span>
+        </div>
       ) : error ? (
         <div className="text-xs text-danger">
           <span>

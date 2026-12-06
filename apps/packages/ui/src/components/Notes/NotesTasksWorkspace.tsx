@@ -355,6 +355,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
               <button
                 key={status}
                 type="button"
+                aria-pressed={statusFilter === status}
                 onClick={() => setStatusFilter(status)}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium ${
                   statusFilter === status
@@ -377,6 +378,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
               <button
                 key={proj}
                 type="button"
+                aria-pressed={projectionFilter === proj}
                 onClick={() => setProjectionFilter(proj)}
                 className={`rounded-md px-2 py-1 text-xs font-medium ${
                   projectionFilter === proj
