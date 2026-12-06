@@ -9,6 +9,7 @@ import {
 } from "@/hooks/chat/server-chat-route"
 import { buildNotePath } from "@/routes/hooks/useNotesRouteAddress"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { toChatMatchPreview } from "@/utils/plain-text-preview"
 
 import type { CommandItem } from "./CommandPalette"
 import {
@@ -78,7 +79,7 @@ export const useCommandPaletteContentProviders = (): CommandPaletteContentProvid
                 label:
                   text(chat.title) ||
                   translateRef.current("common:commandPalette.untitledChat", "Untitled chat"),
-                description: text(chat.match_snippet) || undefined,
+                description: toChatMatchPreview(chat.match_snippet) || undefined,
                 icon: <MessageSquare className="size-4" />,
                 targetPath: buildServerChatPath(chat.id),
                 category: "chat",

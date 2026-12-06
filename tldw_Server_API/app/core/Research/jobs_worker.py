@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import os
 import re
-from datetime import UTC, datetime
 from pathlib import Path
 
 from loguru import logger
@@ -147,31 +146,26 @@ async def run_research_jobs_worker(
             dispatch = read_phase_dispatch(session.phase_dispatch_json)
             if dispatch["phase"] != session.phase:
                 return {"obsolete": True}
+            bound = (
+                session.active_job_id == str(job["id"]) and dispatch["job_uuid"] == job["uuid"]
+                and dispatch_matches_job(dispatch, job)
+            )
             if session.control_state in {"cancel_requested", "cancelled"} or session.status in {
                 "completed",
                 "failed",
                 "cancelled",
             }:
-                if session.status not in {"completed", "failed", "cancelled"}:
-                    db.compare_and_set_phase(
-                        session,
-                        phase=session.phase,
-                        status="cancelled",
-                        control_state="cancelled",
-                        active_job_id=None,
-                        phase_dispatch_json={},
-                        completed_at=datetime.now(UTC).isoformat(),
-                    )
-                manager.finalize_cancelled(
+                finalized = manager.finalize_cancelled(
                     int(job["id"]),
                     expected_uuid=str(job["uuid"]),
                     worker_id=worker_id,
                     lease_id=str(job["lease_id"]),
                     reason="research_not_executable",
                 )
+                if bound and finalized:
+                    reconcile_terminal_job(manager, db, session, job)
                 return {"obsolete": True}
-            bound = session.active_job_id == str(job["id"]) and dispatch["job_uuid"] == job["uuid"]
-            if not bound or not dispatch_matches_job(dispatch, job):
+            if not bound:
                 if predecessor_authorizes_continuation(dispatch, job) and dispatch["job_uuid"] is None:
                     current = dispatch_pending_phase(manager, db, session)
                     return {"session_id": current.id, "phase": current.phase, "handoff_reconciled": True}

@@ -13,7 +13,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse
+from uuid import uuid4
 
 import aiosqlite
 
@@ -31,6 +32,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     DatabaseError,
     DatabaseLockError,
     RollbackSignal,
+    TransactionCleanupAfterCommitError,
     TransactionError,
     UserRegistrationException,
 )
@@ -95,7 +97,7 @@ _AUTHNZ_TRANSACTION_PASSTHROUGH_EXCEPTIONS = (
     TransactionPassthroughError,
 )
 
-_AUTHNZ_TRANSACTION_BOUNDARY_EXCEPTIONS = (DatabaseConcurrencyConflict,)
+_AUTHNZ_TRANSACTION_BOUNDARY_EXCEPTIONS = (DatabaseConcurrencyConflict, TransactionCleanupAfterCommitError)
 
 OPENAI_CREDENTIAL_LOCK_POOL_MAX_SIZE = 4
 _POSTGRES_CONCURRENCY_SQLSTATES = frozenset({"40P01", "40001"})
@@ -900,6 +902,7 @@ class DatabasePool:
         self.db_path: str | None = None
         self._sqlite_fs_path: str | None = None
         self._sqlite_uri: bool = False
+        self._sqlite_memory_anchor: sqlite3.Connection | None = None
         self._initialized = False
         self._lock = asyncio.Lock()
         # Track the event loop this pool is attached to (Postgres only)
@@ -964,19 +967,24 @@ class DatabasePool:
 
                     self.db_path, self._sqlite_uri, self._sqlite_fs_path = self._resolve_sqlite_paths(_raw_url)
 
-                    # Ensure directory exists
-                    if self._sqlite_fs_path and self._sqlite_fs_path != ":memory:":
+                    in_memory = self._sqlite_fs_path == ":memory:"
+                    if self._sqlite_fs_path and not in_memory:
                         db_dir = Path(self._sqlite_fs_path).parent
                         db_dir.mkdir(parents=True, exist_ok=True)
 
-                    logger.bind(
-                        database_kind=(
-                            "memory" if self.db_path == ":memory:" else "file"
-                        )
-                    ).info("Using SQLite database")
-
-                    # Initialize SQLite schema
-                    await self._create_sqlite_schema()
+                    logger.bind(database_kind="memory" if in_memory else "file").info("Using SQLite database")
+                    if in_memory:
+                        # Keep the database alive across short-lived checkouts.
+                        # The idle anchor never executes application queries.
+                        anchor = sqlite3.connect(self.db_path, uri=True, check_same_thread=False)
+                        try:
+                            await self._create_sqlite_schema()
+                        except BaseException:
+                            anchor.close()
+                            raise
+                        self._sqlite_memory_anchor = anchor
+                    else:
+                        await self._create_sqlite_schema()
 
                 self._initialized = True
                 logger.info("Database pool initialized successfully")
@@ -1045,6 +1053,20 @@ class DatabasePool:
 
     @staticmethod
     def _resolve_sqlite_paths(url: str) -> tuple[str, bool, str | None]:
+        """Give transient databases a shareable connection target for this pool."""
+        target, uri, fs_path = DatabasePool._parse_sqlite_paths(url)
+        options = dict(parse_qsl(urlparse(target).query, keep_blank_values=True)) if uri else {}
+        if fs_path != ":memory:" and options.get("mode") != "memory":
+            return target, uri, fs_path
+        if options.get("cache", "private") == "private":
+            # Plain :memory: and private URI names must remain isolated from
+            # other pools, even though this pool opens per-operation connections.
+            options.update(mode="memory", cache="shared")
+            target = f"file:authnz-{uuid4().hex}?{urlencode(options)}"
+        return target, True, ":memory:"
+
+    @staticmethod
+    def _parse_sqlite_paths(url: str) -> tuple[str, bool, str | None]:
         """Resolve sqlite connection string, uri flag, and filesystem path.
 
         The provided URL is assumed to have already passed through any
@@ -1194,6 +1216,8 @@ class DatabasePool:
                     await conn.executescript(schema_sql)
                     await conn.commit()
                     logger.info("SQLite schema created successfully")
+                elif not exists and self._sqlite_fs_path == ":memory:":
+                    raise DatabaseError("Packaged SQLite users schema is unavailable")
                 else:
                     logger.debug("SQLite schema already exists")
                 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
@@ -1226,7 +1250,7 @@ class DatabasePool:
                 operation="sqlite_schema_readiness",
                 exception_type=type(e).__name__,
             ).error("Failed to create SQLite schema")
-            if should_enforce_sqlite_schema_strictness(self._sqlite_fs_path):
+            if self._sqlite_fs_path == ":memory:" or should_enforce_sqlite_schema_strictness(self._sqlite_fs_path):
                 raise
             # Don't raise in permissive contexts - schema might already exist
 
@@ -1241,16 +1265,18 @@ class DatabasePool:
         self,
         *,
         acquire_timeout_seconds: float | None = None,
+        read_only: bool = False,
     ):
-        """Open the configured backend's transaction context."""
+        """Open a write transaction or a stable, read-only snapshot."""
         if not self._initialized:
             await self.initialize()
-        async with self._transaction_context(acquire_timeout_seconds) as conn:
+        async with self._transaction_context(acquire_timeout_seconds, read_only=read_only) as conn:
             yield conn
 
     @asynccontextmanager
-    async def _transaction_context(self, acquire_timeout_seconds: float | None):
+    async def _transaction_context(self, acquire_timeout_seconds: float | None, *, read_only: bool):
         """Implement backend-specific transaction lifecycle and translation."""
+        committed = False
         postgres_pool = self.pool
         if postgres_pool is not None:
             primary_failure: BaseException | None = None
@@ -1273,7 +1299,9 @@ class DatabasePool:
             transaction_entered = False
             if acquired and primary_failure is None:
                 try:
-                    transaction_context = conn.transaction()
+                    transaction_context = (
+                        conn.transaction(isolation="repeatable_read", readonly=True) if read_only else conn.transaction()
+                    )
                     await transaction_context.__aenter__()
                     transaction_entered = True
                 except BaseException as exc:  # noqa: BLE001 - release must still run
@@ -1292,6 +1320,7 @@ class DatabasePool:
                         await await_cancellation_safe_cleanup(
                             transaction_context.__aexit__(None, None, None)
                         )
+                        committed = True
                     else:
                         await await_cancellation_safe_cleanup(
                             transaction_context.__aexit__(
@@ -1372,6 +1401,8 @@ class DatabasePool:
                     "PostgreSQL transaction failed: cause={}",
                     exception_type_chain(primary_failure),
                 )
+                if committed:
+                    raise TransactionCleanupAfterCommitError("PostgreSQL connection release after commit") from None
                 # Readiness reasons are fixed text; any other message may carry row data.
                 reason = (
                     str(primary_failure)
@@ -1389,11 +1420,16 @@ class DatabasePool:
             conn = await aiosqlite.connect(self.db_path, uri=self._sqlite_uri)
             await configure_sqlite_connection_async(conn)
             conn.row_factory = aiosqlite.Row
-            await conn.execute("BEGIN IMMEDIATE")
+            if read_only:
+                await conn.execute("PRAGMA query_only=ON")
+                await conn.execute("BEGIN")
+            else:
+                await conn.execute("BEGIN IMMEDIATE")
             transaction_started = True
 
             yield _GuardedSQLiteConnection(conn)
             await conn.commit()
+            committed = True
         except BaseException as exc:  # noqa: BLE001 - cleanup must cover cancellation/control flow
             failure = exc
             if conn is not None and transaction_started:
@@ -1450,6 +1486,8 @@ class DatabasePool:
                 operation=failure_operation,
                 error_type=type(failure).__name__,
             ).error("SQLite transaction failed: cause={}", exception_type_chain(failure))
+            if committed:
+                raise TransactionCleanupAfterCommitError("SQLite connection close after commit") from None
             raise TransactionError("SQLite transaction") from None
         raise failure from None
 
@@ -1738,8 +1776,12 @@ class DatabasePool:
 
     async def close(self):
         """Close database connections"""
-        cancelled = await self._close_postgres_pools()
-        self._initialized = False
+        async with self._lock:
+            cancelled = await self._close_postgres_pools()
+            if self._sqlite_memory_anchor is not None:
+                self._sqlite_memory_anchor.close()
+                self._sqlite_memory_anchor = None
+            self._initialized = False
         logger.info("Database pool closed")
         if cancelled:
             raise asyncio.CancelledError

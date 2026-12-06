@@ -4333,6 +4333,45 @@ def test_zero_work_fanout_completes_and_allows_later_lazy_depth(
     assert json.loads(lazy_batch["options_json"])["slot_ids"] == [depth.id]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "include_background, override, background_count, depth_count",
+    [
+        pytest.param(False, 2, 0, 2, id="depth-override"),
+        pytest.param(True, None, 1, 0, id="mixed-defaults"),
+        pytest.param(True, 2, 2, 2, id="mixed-override"),
+    ],
+)
+async def test_selected_lazy_and_mixed_slots_complete(
+    service: VNAssetPackService, pack_with_slots: SimpleNamespace, fake_jobs: FakeJobs,
+    include_background: bool, override: int | None, background_count: int, depth_count: int,
+) -> None:
+    """A selected lazy slot generates the requested variants and settles its batch."""
+    from tldw_Server_API.app.core.VN_Assets.worker import VNAssetGenerationWorker
+
+    depth = next(slot for slot in pack_with_slots.slots if slot.asset_type == "depth_companion")
+    background_id = depth.depends_on_slot_id
+    selected = [background_id, depth.id] if include_background else [depth.id]
+    admitted = service.start_generation(
+        pack_with_slots.id, VNAssetGenerationRequest(slot_ids=selected, variant_count=override),
+    )
+    worker = VNAssetGenerationWorker(
+        repo=service.repo, jobs_manager=fake_jobs, image_registry=FakeImageRegistry(FakeImageAdapter()),
+        backend_gate=FakeGenerationGate(), save_vn_asset_image=RecordingVNSaver(),
+    )
+    worker.handle_enqueue_batch(fake_jobs.created[0]["payload"])
+    children = [job["payload"] for job in fake_jobs.created if job["job_type"] == "vn_asset_generate_variant"]
+    expected = [(background_id, index) for index in range(background_count)]
+    expected.extend((depth.id, index) for index in range(depth_count))
+    assert sorted((child["slot_id"], child["variant_index"]) for child in children) == sorted(expected)
+    for payload in children:
+        await worker.handle_generate_variant(payload)
+    status = service.get_generation_status(pack_with_slots.id)
+    assert status.status == "completed"
+    assert status.batch_id == admitted.batch_id
+    assert admitted.planned_count == status.completed_count == len(expected)
+
+
 def test_lazy_depth_generation_does_not_duplicate_active_depth_batch(
     service: VNAssetPackService,
     character_id: int,

@@ -109,9 +109,13 @@ def improved_chunking_process(text: str,
     }
     if tokenizer_name_or_path and not (filtered_options.get('tokenizer_name_or_path') or filtered_options.get('tokenizer_name')):
         filtered_options['tokenizer_name_or_path'] = tokenizer_name_or_path
+    is_xml = chunker._normalize_method_argument(method) == ChunkingMethod.XML.value
+    if is_xml:
+        filtered_options.setdefault('include_paths', False)
     align_text_to_source = options.get('align_text_to_source')
     if align_text_to_source is None:
-        align_text_to_source = True
+        # An XML text range can contain tags between its selected fields.
+        align_text_to_source = not is_xml
     chunks = chunker.chunk_text_with_metadata(
         text=text,
         method=method,

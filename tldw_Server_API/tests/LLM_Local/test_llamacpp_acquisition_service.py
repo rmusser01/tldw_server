@@ -372,3 +372,152 @@ def test_register_completed_download_delegates_to_inventory_registration(monkeyp
 
     assert asset.asset_id == "gguf:registered"
     assert registered == [model_path]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode", ["connect", "status", "cancel-open", "cancel-status", "exit", "redirect-exit", "success"]
+)
+async def test_download_closes_each_acquired_resource(monkeypatch, tmp_path, mode):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_acquisition_service as service
+
+    events = []
+
+    class Response:
+        status_code = 302 if mode == "redirect-exit" else 200
+        headers = {"location": "/other.gguf", "content-length": "4"}
+
+        def raise_for_status(self):
+            if mode == "status":
+                raise httpx.HTTPStatusError(
+                    "status", request=httpx.Request("GET", "https://example.com"), response=self
+                )
+            if mode == "cancel-status":
+                raise asyncio.CancelledError
+
+        async def aiter_bytes(self):
+            assert events == ["client", "enter"]  # nosec B101 - pytest assertion
+            yield b"GGUF"
+
+    class Client:
+        @asynccontextmanager
+        async def stream(self, method, url):
+            events.append("enter")
+            if mode == "connect":
+                raise httpx.ConnectError("connect")
+            if mode == "cancel-open":
+                raise asyncio.CancelledError
+            try:
+                yield Response()
+            finally:
+                events.append("exit")
+                if mode in {"exit", "redirect-exit"}:
+                    raise OSError("exit")
+
+        async def aclose(self):
+            events.append("close")
+
+    def make_client(**kwargs):
+        events.append("client")
+        return Client()
+
+    monkeypatch.setattr(service.http_client, "create_async_client", make_client)
+    monkeypatch.setattr(service, "_read_saved_config", lambda: {})
+    monkeypatch.setattr(service, "_validate_source_url", lambda url, config, warnings: url)
+    final = tmp_path / "model.gguf"
+    validated = service.LlamaCppValidatedDownload("https://example.com/model.gguf", "model", final)
+    partial = tmp_path / "test.partial"
+    if mode == "success":
+        assert await service.download_to_partial(validated, partial) == 4  # nosec B101 - pytest assertion
+        assert partial.read_bytes() == b"GGUF"  # nosec B101 - pytest assertion
+    else:
+        error = asyncio.CancelledError if mode.startswith("cancel") else service.LlamaCppDownloadError
+        with pytest.raises(error):
+            await service.download_to_partial(validated, partial)
+    assert events == (  # nosec B101 - pytest assertion
+        ["client", "enter", "close"] if mode in {"connect", "cancel-open"} else ["client", "enter", "exit", "close"]
+    )
+
+
+@pytest.mark.parametrize("links", [True, False])
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_competing_publishers_preserve_the_winner(monkeypatch, tmp_path, overwrite, links):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_acquisition_service as service
+    from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import ServerError
+
+    if not links:
+
+        def unsupported(*args, **kwargs):
+            import errno
+
+            raise OSError(errno.EOPNOTSUPP, "fixture volume lacks hard links")
+
+        monkeypatch.setattr(service.os, "link", unsupported)
+    final = tmp_path / "model.gguf"
+    unrelated = tmp_path / "unrelated.partial"
+    unrelated.write_bytes(b"another job")
+    barrier = threading.Barrier(2, timeout=5)
+    old_exists = Path.exists
+
+    # Make both dev publishers observe the absent destination before either renames.
+    def synchronized_exists(path):
+        exists = old_exists(path)
+        if path == final:
+            barrier.wait()
+        return exists
+
+    monkeypatch.setattr(Path, "exists", synchronized_exists)
+    start = threading.Barrier(2, timeout=5)
+
+    def publish(payload):
+        source = tmp_path / f"{payload[-1]}.partial"
+        source.write_bytes(payload)
+        start.wait()
+        try:
+            service.promote_partial_download(source, final, overwrite=overwrite)
+        except ServerError as exc:
+            return "conflict", payload, str(exc)
+        return "published", payload, ""
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        outcomes = list(workers.map(publish, (b"GGUF-one", b"GGUF-two")))
+    winners = [payload for status, payload, _ in outcomes if status == "published"]
+    assert len(winners) == (2 if overwrite else 1)  # nosec B101 - pytest assertion
+    assert final.read_bytes() in winners  # nosec B101 - pytest assertion
+    assert unrelated.read_bytes() == b"another job"  # nosec B101 - pytest assertion
+    if not overwrite:
+        assert "already exists" in next(message for status, _, message in outcomes if status == "conflict").lower()  # nosec B101 - pytest assertion
+
+
+def test_missing_native_no_replace_preserves_existing_target(monkeypatch, tmp_path):
+    import errno
+
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_acquisition_service as service
+
+    # Some POSIX mounts reject the exclusive-rename flag even when libc has it.
+    if service.os.name == "nt":
+        pytest.skip("Windows uses os.rename for no-replace")
+
+    class NoRename:
+        def renamex_np(self, *args):
+            service.ctypes.set_errno(errno.ENOTSUP)
+            return -1
+
+        renameat2 = renamex_np
+
+    monkeypatch.setattr(service.ctypes, "CDLL", lambda *a, **kw: NoRename())
+    monkeypatch.setattr(service, "link_if_supported", lambda *args: False)
+    stage = tmp_path / "one.partial"
+    final = tmp_path / "model.gguf"
+    stage.write_bytes(b"GGUF-new")
+    final.write_bytes(b"GGUF-original")
+    with pytest.raises(service.PublicationUnsupported) as exc:
+        service.promote_partial_download(stage, final)
+    assert exc.value.failure_code == "atomic_publication_unavailable"  # nosec B101 - pytest assertion
+    assert final.read_bytes() == b"GGUF-original" and stage.read_bytes() == b"GGUF-new"  # nosec B101 - pytest assertion

@@ -10,6 +10,7 @@ This module provides robust, extensible text chunking for ingestion, RAG, embedd
 - Streaming chunking helpers for large inputs with overlap semantics per method
 - Language autodetection with script hints; explicit language override supported per call
 - Exact span metadata: start/end offsets, indices, relative position; token mapping where available
+- Ebook chapter chunking includes nonblank text before the first chapter as `Front matter` (chapter number 0). It uses the configured word limit and overlap. Detected chapters keep their original numbering starting at 1.
 - Safe regex handling: compile guards and ambiguity warnings for user-provided patterns
 - Metrics hooks and cache with tunable thresholds; graceful no-op when Metrics is unavailable
 
@@ -161,6 +162,9 @@ Add a simple classifier (top-level or under `chunking.config`) for `/chunking/te
 - Structure: `hierarchical` (bool), `hierarchical_template` (dict of `boundaries`), `multi_level` (paragraph-aware mode for words/sentences).
 - Output: `align_text_to_source` (bool) to force `chunk_text_with_metadata` (and `process_text` multi_level) to return source-aligned slices; `sanitize_output` (bool, default `true`) to emit sanitized text for hierarchical outputs (set `false` for raw text fidelity).
 - Code: `code_mode` (`auto|ast|heuristic`), `language` (e.g., `python`, `typescript`).
+- Code chunks are source slices. With zero overlap, joining the strings from `chunk_text` or `chunk_text_generator` reconstructs the source after the chunker's standard input sanitization, including line endings, indentation and trailing spaces. For example, two adjacent JavaScript declarations `function f() {}\r\nfunction g() {}\r\n` with `max_size=18` occupy the ranges `[0, 17)` and `[17, 34)`. `chunk_text_with_metadata` returns those same slices. Whitespace-only input still produces an empty result.
+- For code, `max_size` bounds the new characters contributed by each chunk. A nonzero `overlap` prepends up to that many characters from the preceding chunk's new content, so returned text can contain up to `max_size + overlap` characters. A symbol larger than the budget is split into bounded parts. Supported grapheme clusters stay together when they fit in a part.
+- Code metadata uses half-open character offsets and one-based inclusive line ranges. Each block describes the full declaration (including Python decorators), header or surrounding module code contributing new content. On partial chunks the declaration retains its original line range. The chunk's own line range includes any prefixed overlap.
 - JSON/XML: method-specific knobs (see strategies files).
 - Media: `timecode_map` → list of `{start_offset,end_offset,start_time,end_time}` to project times onto chunks.
 - LLM: `tokenizer_name_or_path`, `llm_call_func`, `llm_config` (for strategies like `rolling_summarize`/`propositions`).
@@ -198,20 +202,14 @@ Add a simple classifier (top-level or under `chunking.config`) for `/chunking/te
 
 ### Streaming Overlap Semantics
 
-The streaming helpers emit chunks incrementally and carry context across read buffers:
+The synchronous `Chunker.chunk_file_stream`, asynchronous `AsyncChunker.chunk_stream`, and `stream_chunks_from_file` use the same source windows. A file read or an async yield can end inside a word, a paragraph separator or a sentence.
 
-- `chunk_file_stream(file_path, method=None, max_size=None, overlap=None, ...) -> Generator[str]`
-- `AsyncChunker.chunk_stream(text_stream, method=None, max_size=None, overlap=None, ...) -> AsyncGenerator[str]`
+- `fixed_size` emits exact character windows as soon as they fill. At zero overlap, joining the strings reproduces the decoded input, including whitespace and CRLF. At EOF, a partial window contains new characters beyond any retained overlap.
+- Ordinary whitespace-delimited `words` and `paragraphs` emit when a full window of complete units is available. Words use a space between units. Paragraphs use two newlines. At EOF, they emit the same trailing overlap windows as their whole-input strategies. If Unicode normalization of a unit depends on the length of the rest of the input, the stream retains the undecided suffix until EOF.
+- Sentence tokenizers, language-specific word tokenizers, word options such as `preserve_sentences` or `min_chunk_size`, and other document-dependent strategies receive the complete source once at EOF. Later text can change an earlier boundary, as happens in PySBD with numbered sentences.
+- For incremental methods, memory scales with the current window and unfinished unit. The complete-context methods retain at most `ChunkerConfig.max_text_size` UTF-8 bytes per stream. An input that exceeds that limit raises `InvalidInputError` before any contextual results are emitted. The same limit protects an individual incremental window or unfinished unit. A stream of complete incremental windows can exceed the limit in total.
 
-Behavior by method and overlap:
-- words
-  - overlap > 0: emits all chunks for each buffer, then carries the trailing `overlap` tokens from the last chunk forward. The first chunk of the next buffer may repeat those tokens. When reconstructing, drop a matching prefix (up to `overlap` tokens) from the first chunk after each boundary.
-  - overlap == 0: emits all chunks except the last during a buffer read and carries the full last chunk into the next buffer.
-- sentences and other methods
-  - overlap > 0: emits all but the last chunk for each buffer and carries that last chunk forward so the overlap happens at the buffer boundary (deduplicate by removing a matching prefix on boundary). Note: the carried overlap is the full last chunk (not capped to the configured overlap size).
-  - overlap == 0: same withholding of the final chunk per buffer as above.
-
-In both cases, the boundary join uses a method-aware separator to avoid token fragmentation (a space for `words`, newlines for structure-heavy kinds). If you need exact source fidelity, prefer `chunk_text_with_metadata` or `process_text`, which normalize returned text to original spans by `start_offset`/`end_offset`.
+Closing the async stream closes its input iterator when the iterator supports `aclose`. For source offsets, use `chunk_text_with_metadata` or `process_text`.
 
 ### Language Autodetection
 
@@ -220,10 +218,12 @@ In both cases, the boundary join uses a method-aware separator to avoid token fr
 
 These hints choose sensible tokenizers/splitters for strategies. You can always set `language` explicitly per call.
 
+Sentence chunking uses PyThaiNLP for Thai and PySBD when available for other languages. If the tokenizer is unavailable, fails, or returns sentences that cannot be matched to the complete source in order, the strategy splits on the configured punctuation and keeps those marks. In the fallback, `|` ends a Hindi sentence and stays inside an English sentence. Metadata offsets refer to the original source.
+
 ### Configuration (config.txt)
 Add these optional keys under a new `[Chunking]` section. Environment variables with the same names in UPPERCASE override file values.
 
-- max_streaming_flush_threshold_chars: Cap for streaming buffer size when chunking very large files.
+- max_streaming_flush_threshold_chars: Cap for individual reads processed by the streaming chunkers.
   - Default: no cap beyond internal heuristic; minimum enforced is 2048 chars.
   - Env: `CHUNKING_MAX_STREAMING_FLUSH_CHARS`
   - Example: `max_streaming_flush_threshold_chars = 1000000`
@@ -247,6 +247,10 @@ Behavior (JSON):
   - Subsequent chunks include `{ "data": [...], "__meta_ref__": "<id>" }` (for a list) or the analogous dict form.
   - When `output_format = 'text'`, these objects are rendered via `_json_to_text`.
 - `JSONChunkingStrategy.chunk_with_metadata(...)` always returns chunk text sliced from the original JSON string to preserve offsets; `output_format` is recorded in metadata but does not change the returned chunk text.
+
+XML text chunks contain decoded element text and tails in document order. The character offsets cover the lexical range from the first selected content through the last. For example, the text `A&B` in `<p>A&amp;B</p>` occupies the range `[3, 10)`. A range covering several elements can include intervening markup. `improved_chunking_process` returns decoded XML text without path labels by default. Pass `include_paths=True` for labels, `output_format="xml"` for a rooted XML fragment, or `align_text_to_source=True` for the exact source slice. Fragments retain original namespace bindings and the attributes of each selected element and its ancestors.
+
+JSON and XML offsets index the Unicode string passed to the strategy. The `Chunker` facade and ingestion wrapper both apply the existing input sanitizer first. It uses NFC when normalization preserves total string length. Explicitly aligned text and its offsets use that same buffer, whose indices can differ from the uploaded text even when their total lengths agree.
 
 ### Strategies (Built-in)
 - `words`, `sentences`, `paragraphs`, `fixed_size`, `tokens`, `semantic`, `json`, `xml`, `ebook_chapters`, `propositions`, `rolling_summarize`, `structure_aware`, `code` (Python AST / heuristic based on `code_mode`), `code_ast` (force AST).

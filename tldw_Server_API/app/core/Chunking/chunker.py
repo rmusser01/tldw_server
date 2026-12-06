@@ -7,7 +7,6 @@ This is the primary entry point for the chunking module.
 import copy
 import hashlib
 import json
-import re
 import threading
 import unicodedata
 from collections import OrderedDict
@@ -34,6 +33,7 @@ from .strategies.sentences import SentenceChunkingStrategy
 from .strategies.structure_aware import StructureAwareChunkingStrategy
 from .strategies.tokens import TokenChunkingStrategy
 from .strategies.words import WordChunkingStrategy
+from .streaming import SourceChunkStream
 
 # Metrics / Telemetry (graceful on import failures)
 try:
@@ -1229,131 +1229,6 @@ class Chunker:
             options_str = str(sorted((options or {}).items()))
         return f"{text_hash}:{method}:{max_size}:{overlap}:{language}:{options_str}:{llm_signature}"
 
-    def _compute_overlap_buffer_text(
-        self,
-        text: str,
-        method: str,
-        overlap: int,
-        language: str,
-        options: Optional[dict[str, Any]] = None,
-    ) -> str:
-        """Compute textual overlap buffer aligned with strategy semantics."""
-        if overlap <= 0 or not text:
-            return ""
-        options = options or {}
-        method_norm = (method or "").lower()
-        effective_llm_call, effective_llm_cfg = self._get_effective_llm_hooks()
-        strategy_lock = self._strategy_lock if self._strategy_cache_mode == "shared" else nullcontext()
-        try:
-            if method_norm == ChunkingMethod.WORDS.value:
-                with strategy_lock:
-                    strategy = self._get_strategy_for_call(ChunkingMethod.WORDS.value)
-                    self._sync_strategy_llm(strategy, llm_call_func=effective_llm_call, llm_config=effective_llm_cfg)
-                    if language and strategy.language != language:
-                        self._apply_strategy_language(strategy, language)
-                    tokens, spans = strategy._tokenize_with_spans(text)  # noqa: SLF001
-                if not spans:
-                    return ""
-                count = min(len(spans), max(0, overlap))
-                start_idx = spans[-count][0]
-                end_idx = spans[-1][1]
-                while end_idx < len(text) and text[end_idx].isspace():
-                    end_idx += 1
-                return text[start_idx:end_idx]
-            if method_norm == ChunkingMethod.SENTENCES.value:
-                with strategy_lock:
-                    strategy = self._get_strategy_for_call(ChunkingMethod.SENTENCES.value)
-                    self._sync_strategy_llm(strategy, llm_call_func=effective_llm_call, llm_config=effective_llm_cfg)
-                    if language and strategy.language != language:
-                        self._apply_strategy_language(strategy, language)
-                    sentence_spans = strategy._split_sentences_with_spans(text)  # noqa: SLF001
-                if not sentence_spans:
-                    return ""
-                count = min(len(sentence_spans), max(0, overlap))
-                tail = sentence_spans[-count:]
-                start_idx = tail[0][1]
-                end_idx = tail[-1][2]
-                while end_idx < len(text) and text[end_idx].isspace():
-                    end_idx += 1
-                return text[start_idx:end_idx]
-            if method_norm == ChunkingMethod.PARAGRAPHS.value:
-                # Match paragraph strategy semantics: split on two+ newlines
-                spans: list[tuple[int, int]] = []
-                sep = re.compile(r"\n{2,}")
-                pos = 0
-                n = len(text)
-                for m in sep.finditer(text):
-                    seg_start = pos
-                    seg_end = m.start()
-                    if seg_end > seg_start:
-                        raw_segment = text[seg_start:seg_end]
-                        ltrim = len(raw_segment) - len(raw_segment.lstrip())
-                        rtrim = len(raw_segment) - len(raw_segment.rstrip())
-                        p_start = seg_start + ltrim
-                        p_end = seg_end - rtrim if rtrim else seg_end
-                        if p_end > p_start:
-                            spans.append((p_start, p_end))
-                    pos = m.end()
-                if pos < n:
-                    raw_segment = text[pos:n]
-                    ltrim = len(raw_segment) - len(raw_segment.lstrip())
-                    rtrim = len(raw_segment) - len(raw_segment.rstrip())
-                    p_start = pos + ltrim
-                    p_end = n - rtrim if rtrim else n
-                    if p_end > p_start:
-                        spans.append((p_start, p_end))
-                if not spans:
-                    ltrim = len(text) - len(text.lstrip())
-                    rtrim = len(text) - len(text.rstrip())
-                    p_start = ltrim
-                    p_end = n - rtrim if rtrim else n
-                    if p_end > p_start:
-                        spans.append((p_start, p_end))
-                if not spans:
-                    return ""
-                count = min(len(spans), max(0, overlap))
-                start_idx = spans[-count][0]
-                end_idx = spans[-1][1]
-                while end_idx < len(text) and text[end_idx].isspace():
-                    end_idx += 1
-                return text[start_idx:end_idx]
-            if method_norm == ChunkingMethod.TOKENS.value:
-                with strategy_lock:
-                    strategy = self._get_strategy_for_call(ChunkingMethod.TOKENS.value)
-                    self._sync_strategy_llm(strategy, llm_call_func=effective_llm_call, llm_config=effective_llm_cfg)
-                    if language and strategy.language != language:
-                        self._apply_strategy_language(strategy, language)
-                    tokenizer = strategy.tokenizer
-                try:
-                    add_special = bool(options.get("add_special_tokens", False))
-                    if hasattr(tokenizer, "tokenizer"):
-                        token_ids = tokenizer.tokenizer.encode(text, add_special_tokens=add_special)
-                    else:
-                        token_ids = tokenizer.encode(text)
-                except _CHUNKER_NONCRITICAL_EXCEPTIONS:
-                    token_ids = []
-                if not token_ids:
-                    return ""
-                count = min(len(token_ids), max(0, overlap))
-                tail_ids = token_ids[-count:]
-                try:
-                    overlap_text = tokenizer.decode(tail_ids)
-                except _CHUNKER_NONCRITICAL_EXCEPTIONS:
-                    overlap_text = ""
-                if overlap_text:
-                    return overlap_text
-                # Fallback approximation when tokenizer cannot decode (e.g., fallback tokenizer)
-                words = text.split()
-                if not words:
-                    return ""
-                count_words = min(len(words), max(0, overlap))
-                return " ".join(words[-count_words:])
-        except _CHUNKER_NONCRITICAL_EXCEPTIONS:
-            logger.debug("Structured overlap extraction failed; using character fallback", exc_info=True)
-        # Conservative fallback: character-based slice
-        usable = min(len(text), max(0, overlap))
-        return text[-usable:]
-
     def clear_cache(self):
         """Clear the chunk cache."""
         if self._cache is not None:
@@ -1415,7 +1290,7 @@ class Chunker:
             max_size: Maximum size per chunk
             overlap: Number of units to overlap between chunks
             language: Language code for text processing
-            buffer_size: Size of read buffer in bytes
+            buffer_size: Maximum decoded characters per read
             encoding: File encoding used for reading
             **options: Additional method-specific options
 
@@ -1423,10 +1298,9 @@ class Chunker:
             Text chunks one at a time
 
         Notes:
-            Streaming overlap and boundary behavior differs slightly by method
-            (e.g., words vs sentences). For guidance on reassembly and
-            deduplicating overlap at buffer boundaries, see “Streaming Overlap
-            Semantics” in tldw_Server_API/app/core/Chunking/README.md.
+            Fixed characters, ordinary words and paragraphs stream complete windows.
+            Context-sensitive methods use the complete input within max_text_size.
+            See the Chunking README for limits and final-window behavior.
         """
         file_path = Path(file_path)
 
@@ -1454,145 +1328,28 @@ class Chunker:
             logger.warning(f"Overlap ({overlap}) >= max_size ({max_size}); adjusting to max_size - 1")
             overlap = max_size - 1
 
-        # Check file size
-        file_size = file_path.stat().st_size
-        if file_size > self.config.max_text_size:
-            logger.warning(f"File size ({file_size} bytes) exceeds max size "
-                         f"({self.config.max_text_size} bytes), will process in streaming mode")
-
-        logger.info(f"Stream processing file: {file_path} ({file_size} bytes)")
-
-        # Read file in chunks and accumulate until we have enough for chunking
-        buffer = ""
-        overlap_buffer: Any = ""
-        method_lower = str(method).lower()
-        flush_threshold = self._estimate_stream_flush_threshold(method_lower, max_size)
-        language_lower = (language or "").lower()
-        languages_no_space = {'zh', 'zh-cn', 'zh-tw', 'ja', 'th'}
-
-        def _should_withhold_last_chunk() -> bool:
-            """Whether to carry the final chunk forward instead of emitting it immediately."""
-            if overlap <= 0:
-                return False
-            # For non-word methods, carry the full last chunk to preserve cross-buffer overlap.
-            return method_lower != ChunkingMethod.WORDS.value
-
-        withhold_last = _should_withhold_last_chunk()
-
-        def _coerce_overlap_value(value: Any) -> str:
-            """Normalize overlap carry-over into a textual buffer."""
-            if isinstance(value, str):
-                return value
-            if isinstance(value, dict):
-                txt = value.get('text') or value.get('content')
-                if isinstance(txt, str):
-                    return txt
-            try:
-                return str(value) if value is not None else ""
-            except _CHUNKER_NONCRITICAL_EXCEPTIONS:
-                return ""
-
-        def _compose_with_overlap(overlap_text: str, segment: str) -> str:
-            """Join overlap text and the next segment with method-aware spacing."""
-            if not overlap_text:
-                return segment
-            if not segment:
-                return overlap_text
-            sep = ''
-            if overlap_text and not segment[0].isspace():
-                if language_lower not in languages_no_space and not overlap_text[-1].isspace():
-                    # Preserve a boundary for space-delimited languages to avoid fused tokens
-                    sep = ' '
-            return overlap_text + sep + segment
-
-        options_dict = dict(options)
+        if buffer_size <= 0:
+            raise InvalidInputError("buffer_size must be positive")
+        read_size = min(buffer_size, self._estimate_stream_flush_threshold(method, max_size))
+        stream = SourceChunkStream(
+            method, max_size, overlap, language, options, self.config.max_text_size, self._sanitize_input
+        )
         encoding_name = encoding or 'utf-8'
         try:
-            with open(file_path, encoding=encoding_name) as f:
-                while True:
-                    # Read next buffer
-                    chunk = f.read(buffer_size)
-                    if not chunk:
-                        # Process remaining buffer
-                        if buffer:
-                            overlap_text = _coerce_overlap_value(overlap_buffer)
-                            combined_tail = _compose_with_overlap(overlap_text, buffer)
-                            last_chunk = None
-                            for text_chunk in self.chunk_text_generator(
-                                combined_tail, method, max_size, overlap, language, **options_dict
-                            ):
-                                if withhold_last:
-                                    if last_chunk is not None:
-                                        yield last_chunk
-                                    last_chunk = text_chunk
-                                else:
-                                    yield text_chunk
-                            if withhold_last:
-                                overlap_buffer = _coerce_overlap_value(last_chunk)
-                            else:
-                                overlap_buffer = self._compute_overlap_buffer_text(
-                                    combined_tail, method, overlap, language, options_dict
-                                )
-                        break
-
-                    buffer += chunk
-
-                    # Process buffer when it's large enough
-                    if len(buffer) >= flush_threshold:
-                        # Find a good split point (end of sentence/paragraph)
-                        split_point = self._find_split_point(buffer, flush_threshold)
-                        # For text-like streaming (words, sentences), avoid cutting in the
-                        # middle of a token when the split lands at the end of the current
-                        # buffer. Prefer the last whitespace before the end, and leave the
-                        # trailing partial token for the next iteration so it joins correctly
-                        # with the next segment.
-                        if method_lower in ('words', 'sentences') and split_point >= len(buffer):
-                            k = len(buffer) - 1
-                            # Walk back to the previous whitespace boundary, if any
-                            while k > 0 and not buffer[k - 1].isspace():
-                                k -= 1
-                            if 0 < k < len(buffer):
-                                split_point = k
-
-                        # Process the first part
-                        to_process = buffer[:split_point]
-                        overlap_text = _coerce_overlap_value(overlap_buffer)
-                        combined = _compose_with_overlap(overlap_text, to_process)
-                        last_chunk = None
-                        for text_chunk in self.chunk_text_generator(
-                            combined,
-                            method, max_size, overlap, language, **options_dict
-                        ):
-                            if withhold_last:
-                                if last_chunk is not None:
-                                    yield last_chunk
-                                last_chunk = text_chunk
-                            else:
-                                yield text_chunk
-
-                        if withhold_last:
-                            overlap_buffer = _coerce_overlap_value(last_chunk)
-                        else:
-                            # Keep overlap for next iteration using strategy-aware logic
-                            overlap_buffer = self._compute_overlap_buffer_text(
-                                combined, method, overlap, language, options_dict
-                            )
-
-                        # Keep the rest in buffer
-                        buffer = buffer[split_point:]
-
-        except UnicodeDecodeError as e:
-            logger.error(f"File stream decoding failed for {file_path}: {e}")
-            raise InvalidInputError(
-                f"Failed to decode file {file_path} using encoding '{encoding_name}'"
-            ) from e
-        except _CHUNKER_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"File stream processing failed: {e}")
-            raise ChunkingError(f"Failed to process file stream: {str(e)}") from e
-
-        # Flush any withheld tail chunk at end-of-stream.
-        if withhold_last and overlap_buffer:
-            yield _coerce_overlap_value(overlap_buffer)
+            with open(file_path, encoding=encoding_name, newline="") as source:
+                while piece := source.read(read_size):
+                    yield from stream.feed(piece)
+            for tail in stream.finish():
+                if stream.needs_context:
+                    yield from self.chunk_text_generator(tail, method, max_size, overlap, language, **options)
+                else:
+                    yield tail
+        except UnicodeDecodeError as exc:
+            raise InvalidInputError(f"Failed to decode file {file_path} using encoding '{encoding_name}'") from exc
+        except InvalidInputError:
+            raise
+        except _CHUNKER_NONCRITICAL_EXCEPTIONS as exc:
+            raise ChunkingError(f"Failed to process file stream: {exc}") from exc
 
     def _estimate_stream_flush_threshold(self, method: str, max_size: int) -> int:
         """Estimate a character-based flush threshold for streaming chunking."""
@@ -1642,50 +1399,6 @@ class Chunker:
             estimated = min(estimated, cap)
         return max(estimated, 2048)
 
-    def _find_split_point(self, text: str, target: int) -> int:
-        """
-        Find a good split point in text near the target character position.
-        Prefers to split at paragraph or sentence boundaries.
-
-        Args:
-            text: Text to find split point in
-            target: Target position (in characters) for split
-
-        Returns:
-            Best split position
-        """
-        if len(text) <= target:
-            return len(text)
-
-        # Look for paragraph break near target
-        for i in range(target, min(target + 500, len(text))):
-            if text[i:i+2] == '\n\n':
-                return i + 2
-
-        # Look for sentence end near target
-        for i in range(target, min(target + 200, len(text))):
-            if text[i] in '.!?' and i + 1 < len(text) and text[i + 1].isspace():
-                return i + 1
-
-        # Look for any newline
-        for i in range(target, min(target + 100, len(text))):
-            if text[i] == '\n':
-                return i + 1
-
-        # Prefer breaking on whitespace to avoid splitting tokens
-        if text:
-            pivot = min(target, len(text) - 1)
-            forward_limit = min(len(text), pivot + 200)
-            for i in range(pivot, forward_limit):
-                if text[i].isspace():
-                    return i + 1
-            back_limit = max(0, pivot - 200)
-            for i in range(pivot, back_limit - 1, -1):
-                if text[i].isspace():
-                    return i + 1
-
-        # Default to target position
-        return target
 
 
 # Convenience function for backward compatibility

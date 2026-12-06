@@ -1,8 +1,9 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from pydantic import TypeAdapter
 
-from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc, utc_now_iso
+from tldw_Server_API.app.core.Utils.iso_datetime import UtcDatetime, parse_iso_utc, utc_now_iso
 
 _EXPECTED = datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 
@@ -66,3 +67,31 @@ def test_chat_dictionary_entry_timestamps_are_aware_utc_for_sqlite_format():
     assert response.created_at.utcoffset() == timedelta(0)
     assert response.updated_at == _EXPECTED
     assert response.last_used_at == _EXPECTED
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2026-11-29 08:02:58",  # SQLite datetime('now')
+        "2026-11-29T08:02:58.123456",
+        "2026-11-29T08:02:58+00:00",
+        "2026-11-29T10:02:58+02:00",
+        datetime(2026, 11, 29, 8, 2, 58),
+    ],
+)
+def test_utc_datetime_reads_space_separated_and_fractional_times(value):
+    adapter = TypeAdapter(UtcDatetime)
+    parsed = adapter.validate_python(value)
+    assert parsed.tzinfo is not None and parsed.utcoffset() == timedelta(0)
+    assert (parsed.hour, parsed.minute, parsed.second) == (8, 2, 58)
+    assert adapter.dump_json(parsed).decode().endswith('Z"')
+
+
+@pytest.mark.unit
+def test_api_key_audit_entries_carry_their_zone():
+    from tldw_Server_API.app.api.v1.schemas.api_key_schemas import APIKeyAuditEntry
+
+    entry = APIKeyAuditEntry(id=1, api_key_id=2, action="created", created_at="2026-11-29 08:02:58")
+    assert '"created_at":"2026-11-29T08:02:58Z"' in entry.model_dump_json()
+    assert APIKeyAuditEntry(id=1, api_key_id=2, action="created").created_at is None

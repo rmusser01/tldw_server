@@ -76,3 +76,54 @@ async def test_arm_status_failed_on_build_error(tmp_path, monkeypatch):
     else:
         stats = {}
     assert "error" in stats
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_an_admin_denied_arm_is_refused_without_running_the_model(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
+    import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    model = "sentence-transformers/all-MiniLM-L6-v2"
+    stored: list[dict] = []
+
+    class _RecordingChroma(_DummyChroma):
+        def store_in_chroma(self, **kwargs):
+            stored.append(kwargs)
+
+    async def _engine(*_args, **_kwargs):
+        raise AssertionError("denied model ran")
+
+    monkeypatch.setenv("TESTING", "true")
+    monkeypatch.setattr(engine_execution, "run_engine_embeddings", _engine)
+    monkeypatch.setattr(service, "ChromaDBManager", _RecordingChroma)
+    set_llm_provider_overrides_cache_for_tests(
+        {"huggingface": LLMProviderOverride(provider="huggingface", denied_models=[model])}
+    )
+    db = EvaluationsDatabase(str(tmp_path / "evals.db"))
+    config = EmbeddingsABTestConfig(
+        arms=[ABTestArm(provider="huggingface", model=model)],
+        media_ids=[],
+        chunking=ABTestChunking(method="sentences", size=200, overlap=20, language="en"),
+        retrieval=ABTestRetrieval(k=3, search_mode="vector"),
+        queries=[ABTestQuery(text="hello", expected_ids=[1])],
+        metric_level="media",
+        reuse_existing=False,
+    )
+    test_id = db.create_abtest(name="denied-arm", config=config.model_dump(), created_by="tester")
+
+    with pytest.raises(HTTPException) as excinfo:
+        await build_collections_vector_only(db, config, test_id, "1", _StubMediaDB())
+
+    assert excinfo.value.status_code == 403
+    assert excinfo.value.detail == {
+        "error_code": "model_denied",
+        "message": "The selected model is disabled by administrator policy.",
+    }
+    assert stored == []
