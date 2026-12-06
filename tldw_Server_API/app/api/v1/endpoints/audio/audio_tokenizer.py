@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.Audio.tokenizer_service import (
     _decode_base64_payload,
     _enforce_payload_limit,
     _enforce_payload_size,
+    _first_adapter_value,
     _normalize_tokens,
     _read_audio_from_bytes,
     _resolve_tokenizer_frame_rate,
@@ -234,7 +235,7 @@ async def decode_audio_tokenizer(
     if isinstance(decoded, tuple) and len(decoded) == 2:
         audio, sample_rate = decoded
     elif isinstance(decoded, dict):
-        audio = decoded.get("audio") or decoded.get("samples") or decoded.get("pcm")
+        audio = _first_adapter_value(decoded, "audio", "samples", "pcm")
         sample_rate = int(decoded.get("sample_rate") or sample_rate)
 
     audio_bytes = _serialize_audio_output(audio, sample_rate, payload.response_format)
