@@ -1533,7 +1533,7 @@ def test_cancel_run_requests_active_work_and_terminalizes_idle_sessions(tmp_path
 
     assert [event.event_type for event in cancel_requested_events] == ["status"]
     assert cancel_requested_events[0].event_payload["control_state"] == "cancel_requested"
-    assert [event.event_type for event in cancelled_events] == ["status"]
+    assert [event.event_type for event in cancelled_events] == ["status", "terminal"]
     assert cancelled_events[0].event_payload["status"] == "cancelled"
 
 
