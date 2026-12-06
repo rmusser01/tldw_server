@@ -331,3 +331,23 @@ describe("default palette text tokens", () => {
     expect(values.get("--color-warn")).toBe(tokens.warn)
   })
 })
+
+describe("antd control heights", () => {
+  it.each([
+    { density: undefined, expected: [28, 32, 40] },
+    { density: "default", expected: [28, 32, 40] },
+    { density: "comfortable", expected: [28, 32, 40] },
+    { density: "compact", expected: [21, 28, 35] },
+  ] as const)("uses the expected control heights for $density density", ({ density, expected }) => {
+    const preset = getDefaultTheme()
+    const layout = density ? { ...preset.layout, density } : undefined
+
+    for (const mode of MODES) {
+      const config = buildAntdThemeConfig(
+        preset.palette[mode], mode === "dark", preset.typography, preset.shape, layout
+      )
+      const tokens = theme.getDesignToken(config)
+      expect([tokens.controlHeightSM, tokens.controlHeight, tokens.controlHeightLG], mode).toEqual(expected)
+    }
+  })
+})
