@@ -121,9 +121,9 @@ FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases
 ---
 
 ## Prompt Templates
-- Templates reside under `prompt_templates/*.json` and are loaded via `load_template`. The path is sandboxed to prevent traversal.
+- Place custom templates under `prompt_templates/*.json`. The directory is optional and the server reads it without creating it at startup. The loader restricts reads to that directory.
 - Models: `PromptTemplate`, `PromptTemplatePlaceholders` (Pydantic). Sandboxed Jinja environment (`safe_render`) prevents template injection.
-- Defaults: `DEFAULT_RAW_PASSTHROUGH_TEMPLATE` ensures there is always a no-op template when none is selected.
+- The built-in `raw_passthrough` sends literal prompt text to the model, including punctuation and line breaks. A custom template that omits a role's expression passes that role's text through. Explicit Jinja expressions retain their configured escaping.
 - `apply_template_to_string` is used when constructing final system/user messages just before sending to providers.
 
 ---
