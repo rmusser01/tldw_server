@@ -82,7 +82,7 @@ async def test_org_bootstrap_uses_atomic_owner_creation(monkeypatch):
         def __init__(self, *, db_pool):
             observed["pool"] = db_pool
 
-        async def create_organization_with_owner_membership(self, **kwargs):
+        async def create_personal_organization_if_needed(self, **kwargs):
             observed["kwargs"] = kwargs
             return {"id": 11}
 
@@ -132,13 +132,16 @@ async def test_reset_password_weak_and_success(monkeypatch):
         async def fetchval(self, *args, **kwargs):
             return None
 
-        async def execute(self, *args, **kwargs):
+        async def execute(self, query, *args, **kwargs):
+            # The account-lock read (security_locked_at, credentials_valid_after): not locked.
+            row = (None, None) if "security_locked_at" in str(query) else (1, None)
+
             class _C:
                 lastrowid = 1
 
                 async def fetchone(self):
                     # Simulate existing reset token record
-                    return (1, None)
+                    return row
 
             return _C()
 
@@ -170,8 +173,11 @@ async def test_reset_password_weak_and_success(monkeypatch):
     async def _fake_is_pg() -> bool:
         return False
 
+    revoked: list[tuple] = []
+
     class _StubBlacklist:
-        async def revoke_all_user_tokens(self, *_args, **_kwargs):
+        async def revoke_all_user_tokens(self, *args, **_kwargs):
+            revoked.append(args)
             return 0
 
     monkeypatch.setattr(_auth, "is_postgres_backend", _fake_is_pg)
@@ -208,6 +214,8 @@ async def test_reset_password_weak_and_success(monkeypatch):
         password_service=_StubPwd(weak=False),
     )
     assert "success" in out.get("message", "").lower()
+    # No request transaction owns an after-commit scope here, so the revoke runs inside the call.
+    assert revoked == [(42, "Password reset")]
 
 
 @pytest.mark.asyncio
@@ -1012,6 +1020,7 @@ async def test_login_returns_mfa_challenge_when_enabled(monkeypatch):
     response = Response()
     form_data = SimpleNamespace(username="mfa_user", password="password")
     session_manager = _StubSessionManager()
+    started = int(time.time())
 
     result = await auth.login(
         request=request,
@@ -1031,6 +1040,8 @@ async def test_login_returns_mfa_challenge_when_enabled(monkeypatch):
     assert result.session_token
     assert session_manager.cached
     cached = json.loads(session_manager.stored_value)
+    # issued_at: an unlock refuses a challenge started before it (TASK-15679).
+    assert started <= cached.pop("issued_at") <= int(time.time())
     assert cached == {"user_id": 5, "login_lockout_key": build_login_client_lockout_key("203.0.113.9", "mfa_user")}
     assert "203.0.113.9" not in session_manager.stored_value
     assert "mfa_user" not in session_manager.stored_value
@@ -1376,79 +1387,9 @@ async def test_setup_mfa_accepts_dict_current_user(monkeypatch):
     assert auth._mfa_setup_cache_key(7) in sm.cached
 
 
-@pytest.mark.asyncio
-async def test_verify_mfa_setup_succeeds_when_email_send_fails(monkeypatch):
-    monkeypatch.setenv("AUTH_MODE", "multi_user")
-    monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
-    reset_settings()
-
-    import tldw_Server_API.app.api.v1.endpoints.auth as auth
-
-    async def _fake_mfa_supported() -> bool:
-        return True
-
-    class _StubMFA:
-        def verify_totp(self, _secret: str, _token: str) -> bool:
-            return True
-
-        async def enable_mfa(self, user_id: int, secret: str, backup_codes: list[str]) -> bool:
-            return bool(user_id and secret and backup_codes)
-
-    class _StubSessionManager:
-        def __init__(self):
-            self.redis_client = object()
-            self.deleted = []
-            self.values = {
-                auth._mfa_setup_cache_key(9): json.dumps(
-                    {"secret": "SECRET", "backup_codes": ["b1", "b2"]}
-                )
-            }
-
-        async def initialize(self):
-            return None
-
-        async def get_ephemeral_value(self, key: str):
-            return self.values.get(key)
-
-        async def delete_ephemeral_value(self, key: str):
-            self.deleted.append(key)
-
-    class _FailingEmail:
-        async def send_mfa_enabled_email(self, **kwargs):
-            raise RuntimeError("mail provider unavailable")
-
-    monkeypatch.setattr(auth, "_is_mfa_backend_supported", _fake_mfa_supported)
-    monkeypatch.setattr(auth, "_get_mfa_service", lambda: _StubMFA())
-    monkeypatch.setattr(auth, "_get_email_service", lambda: _FailingEmail())
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/v1/auth/mfa/verify",
-        "headers": [],
-        "client": ("203.0.113.10", 1234),
-        "scheme": "http",
-        "query_string": b"",
-        "server": ("testserver", 80),
-    }
-    request = Request(scope)
-    sm = _StubSessionManager()
-    out = await auth.verify_mfa_setup(
-        data=auth.MFAVerifyRequest(token="123456"),
-        request=request,
-        current_user={
-            "id": 9,
-            "username": "dictmfa",
-            "email": "dictmfa@example.com",
-            "is_active": True,
-            "is_verified": True,
-        },
-        session_manager=sm,
-    )
-
-    assert "enabled" in out.get("message", "").lower()
-    assert out.get("backup_codes") == ["b1", "b2"]
-    assert auth._mfa_setup_cache_key(9) in sm.deleted
+# The mail-failure case of /auth/mfa/verify is tested over HTTP on a real database since the route checks the
+# password on a transaction (TASK-15680): tests/AuthNZ_SQLite/test_mfa_login_sqlite.py,
+# test_turning_mfa_on_succeeds_when_the_mail_fails.
 
 
 @pytest.mark.asyncio

@@ -755,6 +755,7 @@ def test_operation_owned_clone_ordinary_mutation_contract_cannot_touch_staged_ro
     ).fetchone())
 
     legacy_state.mark_media_as_processed(media_db, created.media_id)
+    assert not media_db.soft_delete_media(created.media_id)  # nosec B101 -- The ordinary lifecycle excludes staged clones.
     assert media_db_api.permanently_delete_item(media_db, created.media_id) is False
     with pytest.raises(InputError):
         media_db_api.update_keywords_for_media(
@@ -3649,6 +3650,7 @@ def test_postgres_non_admin_owner_can_reconcile_soft_deleted_owned_clone(
                 source_identity=source_identity,
                 expected_content_hash=expected_hash,
             )
+            assert not owner_db.soft_delete_media(created.media_id)  # nosec B101 -- Preserve the active staged clone.
             assert owner_db.execute_query(
                 "SELECT COUNT(*) AS count FROM OperationOwnedCloneKeywords "
                 "WHERE media_id = ?",
@@ -3656,6 +3658,7 @@ def test_postgres_non_admin_owner_can_reconcile_soft_deleted_owned_clone(
             ).fetchone()["count"] == len(snapshot.media["keywords"])
 
         with scoped_context(user_id=901, org_ids=[], team_ids=[], is_admin=True):
+            assert not owner_db.soft_delete_media(created.media_id)  # nosec B101 -- Admin cleanup also respects operation ownership.
             owner_db.execute_query(
                 "UPDATE Media SET deleted = TRUE, version = version + 1 "
                 "WHERE id = ?",

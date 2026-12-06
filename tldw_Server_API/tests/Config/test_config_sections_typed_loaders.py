@@ -9,6 +9,7 @@ import tldw_Server_API.app.core.config_sections as config_sections_mod
 from tldw_Server_API.app.core.config_sections import load_config_sections
 from tldw_Server_API.app.core.config_sections.audio import load_audio_config
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.config_sections.chat import load_chat_queued_execution
 from tldw_Server_API.app.core.config_sections.chunking import load_chunking_config
 from tldw_Server_API.app.core.config_sections.database import load_database_config
 from tldw_Server_API.app.core.config_sections.embeddings import load_embeddings_config
@@ -22,6 +23,26 @@ from tldw_Server_API.app.core.config_sections.slides import load_slides_config
 from tldw_Server_API.app.core.config_sections.stt import load_stt_config
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize(
+    ("file_value", "environment", "expected"),
+    [
+        (None, {}, False),
+        ("yes", {}, True),
+        ("no", {"CHAT_QUEUED_EXECUTION": "enabled"}, True),
+        ("yes", {"CHAT_QUEUED_EXECUTION": ""}, False),
+        ("yes", {"CHAT_QUEUED_EXECUTION": "off"}, False),
+    ],
+)
+def test_chat_queue_setting_preserves_environment_precedence(
+    file_value: str | None, environment: dict[str, str], expected: bool
+) -> None:
+    parser = ConfigParser()
+    if file_value is not None:
+        parser["Chat-Module"] = {"queued_execution": file_value}
+
+    assert load_chat_queued_execution(parser, env=environment) is expected
 
 
 def _build_parser_with_required_sections() -> ConfigParser:

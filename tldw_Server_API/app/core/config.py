@@ -6,9 +6,11 @@ from __future__ import annotations
 # Imports
 import configparser
 import contextlib
+import copy
 import json
 import os
 import platform
+import threading
 from collections.abc import Mapping, MutableMapping
 from dataclasses import asdict
 from functools import lru_cache
@@ -32,14 +34,18 @@ from tldw_Server_API.app.core.config_sections.auth import (
     resolve_single_user_api_key,
     resolve_single_user_fixed_id,
 )
+from tldw_Server_API.app.core.config_sections.chat import load_chat_queued_execution
 from tldw_Server_API.app.core.config_sections.database import database_url_env
 from tldw_Server_API.app.core.config_sections.precedence import resolve
+from tldw_Server_API.app.core.config_sections.providers import local_provider_api_key
 from tldw_Server_API.app.core.config_sections.rag import (
     contextual_defaults,
     resolve_default_llm_model,
     resolve_default_llm_provider,
+    resolve_rag_llm_settings,
 )
 from tldw_Server_API.app.core.config_sections.redis import resolve_redis_url
+from tldw_Server_API.app.core.config_sections.types import ConfigParserLike
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_api_key_env_keys,
     custom_openai_config_option_names,
@@ -55,7 +61,6 @@ from tldw_Server_API.app.core.testing import (
     is_test_mode,
     is_truthy,
 )
-from tldw_Server_API.app.core.Utils.provider_identity import canonical_provider_name
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.config_sections import ConfigSections
@@ -147,6 +152,13 @@ def _env_or_config_value(
     return str(resolved.value).strip() if resolved.source == "env" else resolved.value
 
 
+def _unquote_ini_token(value: str) -> str:
+    """Accept a matching pair of literal quotes around a legacy provider token."""
+    if len(value) >= 2 and value[0] in {"'", '"'} and value[-1] == value[0]:
+        return value[1:-1]
+    return value
+
+
 def _first_config_option_value(
     config_parser_object: configparser.ConfigParser,
     section: str,
@@ -206,6 +218,18 @@ _CONFIG_SOURCE_METADATA: dict[str, Any] = {
     "path": None,
     "loaded": False,
 }
+
+# Snapshot cache for load_and_log_configs(): the ~2000-line assembled dict is
+# rebuilt per call otherwise, which lands on every chat call and provider
+# fallback. The snapshot is shared (no deepcopy): a 2026-10 AST audit of every
+# app call site found no caller mutates the returned dict. Cleared by
+# refresh_config_cache(); an error build (None) is never cached so broken
+# configs keep retrying as before.
+_LOAD_AND_LOG_SNAPSHOT: Optional[dict[str, Any]] = None
+_LOAD_AND_LOG_SIGNATURE: Optional[tuple[Any, Any, tuple[tuple[str, str], ...]]] = None
+_LOAD_AND_LOG_GENERATION: int = 0
+_LOAD_AND_LOG_LOCK = threading.RLock()
+_THREAD_CONFIG_INVALIDATIONS = threading.local()
 
 # Guard logging during module import so Loguru does not enqueue records before
 # the import lock is released. Messages emitted before `_LOGGER_READY` flips to
@@ -421,6 +445,12 @@ def get_config_value(
         refresh_config_cache()
     parser = _load_config_parser()
     return parser.get(section, key, fallback=default)
+
+
+def chat_queued_execution_enabled(config_parser: ConfigParserLike | None = None) -> bool:
+    """Return whether chat expects a request queue, honoring the environment override."""
+    parser = _load_config_parser() if config_parser is None else config_parser
+    return load_chat_queued_execution(parser)
 
 
 ACTUAL_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
@@ -740,7 +770,7 @@ DIARIZATION_CONFIG = {
     "onnx_model_path": "models/silero_vad/silero_vad_v6.onnx",
 
     # Segmentation settings
-    "segment_duration": 30.0,  # Maximum segment duration in seconds
+    "segment_duration": 2.0,  # Target embedding window in seconds
     "segment_overlap": 0.5,
     "min_segment_duration": 1.0,
     "max_segment_duration": 3.0,
@@ -1745,7 +1775,7 @@ def load_settings():
                         ),
                         "CLAIMS_EMBED_MODEL_ID": (
                             _env.get("CLAIMS_EMBED_MODEL_ID") if _env.get("CLAIMS_EMBED_MODEL_ID") is not None else (
-                                _cp.get('Claims', 'CLAIMS_EMBED_MODEL_ID', fallback='') if _cp else ''
+                                _unquote_ini_token(_cp.get('Claims', 'CLAIMS_EMBED_MODEL_ID', fallback='')) if _cp else ''
                             )
                         ),
                         "CLAIMS_CLUSTER_METHOD": (
@@ -3723,6 +3753,7 @@ def route_enabled(route_key: str, *, default_stable: bool = True) -> bool:
     return bool(default_stable)
 
 
+
 def _load_media_upload_limits(config: configparser.ConfigParser) -> dict[str, int]:
     section = "Media-Processing"
     defaults = dict.fromkeys(("audio", "pdf", "video", "epub", "document"), MAX_STANDARD_MEDIA_UPLOAD_MIB)
@@ -3735,11 +3766,29 @@ def _load_media_upload_limits(config: configparser.ConfigParser) -> dict[str, in
     }
 
 
-def load_and_log_configs(
+def _load_qwen3_asr_settings(
+    get_str: Any,
+) -> dict[str, str]:
+    """Read raw Qwen3-ASR STT settings; backends coerce their own setting types."""
+    return {
+        key: value
+        for key in (
+            "qwen3_asr_enabled", "qwen3_asr_model_path", "qwen3_asr_model_revision",
+            "qwen3_asr_device", "qwen3_asr_dtype", "qwen3_asr_max_batch_size",
+            "qwen3_asr_max_new_tokens", "qwen3_asr_allow_download", "qwen3_asr_sample_rate",
+            "qwen3_asr_aligner_enabled", "qwen3_asr_aligner_path", "qwen3_asr_aligner_revision",
+            "qwen3_asr_backend", "qwen3_asr_vllm_gpu_memory_utilization",
+            "qwen3_asr_vllm_base_url", "qwen3_asr_vllm_model_id",
+        )
+        if (value := get_str("STT-Settings", key, None)) is not None
+    }
+
+
+def _build_and_log_configs(
     *,
     environment: Mapping[str, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Load configuration, optionally using one immutable environment view."""
+    """Assemble the full logged configuration dict (uncached build)."""
     _log_debug("load_and_log_configs(): Loading and logging configurations...")
     try:
         env = os.environ if environment is None else environment
@@ -3962,7 +4011,7 @@ def load_and_log_configs(
         # Local-Models
         kobold_api_ip = config_parser_object.get('Local-API', 'kobold_api_IP', fallback='http://127.0.0.1:5000/api/v1/generate')
         kobold_openai_api_IP = config_parser_object.get('Local-API', 'kobold_openai_api_IP', fallback='http://127.0.0.1:5001/v1/chat/completions')
-        kobold_api_key = config_parser_object.get('Local-API', 'kobold_api_key', fallback='')
+        kobold_api_key = local_provider_api_key(config_parser_object, 'kobold_api_key', env=env, fallback='')
         kobold_streaming = config_parser_object.get('Local-API', 'kobold_streaming', fallback='False')
         kobold_temperature = config_parser_object.get('Local-API', 'kobold_temperature', fallback='0.7')
         kobold_top_p = config_parser_object.get('Local-API', 'kobold_top_p', fallback='0.95')
@@ -3973,7 +4022,7 @@ def load_and_log_configs(
         kobold_api_retry_delay = config_parser_object.get('Local-API', 'kobold_api_retry_delay', fallback='5')
 
         llama_api_IP = config_parser_object.get('Local-API', 'llama_api_IP', fallback='http://127.0.0.1:8080/v1/chat/completions')
-        llama_api_key = config_parser_object.get('Local-API', 'llama_api_key', fallback='')
+        llama_api_key = local_provider_api_key(config_parser_object, 'llama_api_key', env=env, fallback='')
         llama_model = config_parser_object.get('Local-API', 'llama_model', fallback=None)
         llama_streaming = config_parser_object.get('Local-API', 'llama_streaming', fallback='False')
         llama_temperature = config_parser_object.get('Local-API', 'llama_temperature', fallback='0.7')
@@ -3986,7 +4035,7 @@ def load_and_log_configs(
         llama_api_retry_delay = config_parser_object.get('Local-API', 'llama_api_retry_delay', fallback='5')
 
         ooba_api_IP = config_parser_object.get('Local-API', 'ooba_api_IP', fallback='http://127.0.0.1:5000/v1/chat/completions')
-        ooba_api_key = config_parser_object.get('Local-API', 'ooba_api_key', fallback='')
+        ooba_api_key = local_provider_api_key(config_parser_object, 'ooba_api_key', env=env, fallback='')
         ooba_streaming = config_parser_object.get('Local-API', 'ooba_streaming', fallback='False')
         ooba_temperature = config_parser_object.get('Local-API', 'ooba_temperature', fallback='0.7')
         ooba_top_p = config_parser_object.get('Local-API', 'ooba_top_p', fallback='0.95')
@@ -3998,7 +4047,7 @@ def load_and_log_configs(
         ooba_api_retry_delay = config_parser_object.get('Local-API', 'ooba_api_retry_delay', fallback='5')
 
         tabby_api_IP = config_parser_object.get('Local-API', 'tabby_api_IP', fallback='http://127.0.0.1:5000/api/v1/generate')
-        tabby_api_key = config_parser_object.get('Local-API', 'tabby_api_key', fallback=None)
+        tabby_api_key = local_provider_api_key(config_parser_object, 'tabby_api_key', env=env, fallback=None)
         tabby_model = config_parser_object.get(
             'Local-API',
             'tabby_model',
@@ -4015,7 +4064,7 @@ def load_and_log_configs(
         tabby_api_retry_delay = config_parser_object.get('Local-API', 'tabby_api_retry_delay', fallback='5')
 
         vllm_api_url = config_parser_object.get('Local-API', 'vllm_api_IP', fallback='http://127.0.0.1:500/api/v1/chat/completions')
-        vllm_api_key = config_parser_object.get('Local-API', 'vllm_api_key', fallback=None)
+        vllm_api_key = local_provider_api_key(config_parser_object, 'vllm_api_key', env=env, fallback=None)
         vllm_model = config_parser_object.get('Local-API', 'vllm_model', fallback=None)
         vllm_streaming = config_parser_object.get('Local-API', 'vllm_streaming', fallback='False')
         vllm_temperature = config_parser_object.get('Local-API', 'vllm_temperature', fallback='0.7')
@@ -4028,7 +4077,7 @@ def load_and_log_configs(
         vllm_api_retry_delay = config_parser_object.get('Local-API', 'vllm_api_retry_delay', fallback='5')
 
         ollama_api_url = config_parser_object.get('Local-API', 'ollama_api_IP', fallback='http://127.0.0.1:11434/api/generate')
-        ollama_api_key = config_parser_object.get('Local-API', 'ollama_api_key', fallback=None)
+        ollama_api_key = local_provider_api_key(config_parser_object, 'ollama_api_key', env=env, fallback=None)
         ollama_model = config_parser_object.get('Local-API', 'ollama_model', fallback=None)
         ollama_streaming = config_parser_object.get('Local-API', 'ollama_streaming', fallback='False')
         ollama_temperature = config_parser_object.get('Local-API', 'ollama_temperature', fallback='0.7')
@@ -4039,7 +4088,7 @@ def load_and_log_configs(
         ollama_api_retry_delay = config_parser_object.get('Local-API', 'ollama_api_retry_delay', fallback='5')
 
         aphrodite_api_url = config_parser_object.get('Local-API', 'aphrodite_api_IP', fallback='http://127.0.0.1:8080/v1/chat/completions')
-        aphrodite_api_key = config_parser_object.get('Local-API', 'aphrodite_api_key', fallback='')
+        aphrodite_api_key = local_provider_api_key(config_parser_object, 'aphrodite_api_key', env=env, fallback='')
         aphrodite_model = config_parser_object.get('Local-API', 'aphrodite_model', fallback='')
         aphrodite_max_tokens = config_parser_object.get('Local-API', 'aphrodite_max_tokens', fallback='4096')
         aphrodite_streaming = config_parser_object.get('Local-API', 'aphrodite_streaming', fallback='False')
@@ -4314,23 +4363,6 @@ def load_and_log_configs(
         chat_dict_replacement_strategy = config_parser_object.get('Chat-Dictionaries', 'chat_dictionary_replacement_strategy', fallback='character_lore_first')
         chat_dict_max_tokens = config_parser_object.get('Chat-Dictionaries', 'chat_dictionary_max_tokens', fallback='1000')
         default_rag_prompt = config_parser_object.get('Chat-Dictionaries', 'default_rag_prompt', fallback='')
-        configured_rag_provider = (
-            config_parser_object.get('RAG', 'default_llm_provider', fallback=None)
-            if config_parser_object.has_section('RAG') else None
-        )
-        resolved_rag_provider = resolve_default_llm_provider(config_parser_object, env=env)
-        rag_default_llm_provider = resolved_rag_provider.value
-        resolved_rag_model = resolve_default_llm_model(config_parser_object, env=env)
-        rag_default_llm_model = resolved_rag_model.value
-        if (
-            resolved_rag_provider.source == "env"
-            and resolved_rag_model.source != "env"
-            and canonical_provider_name(str(configured_rag_provider or "").strip() or default_api)
-            != canonical_provider_name(rag_default_llm_provider)
-        ):
-            # Preserve model/provider provenance before environment merging loses it.
-            # Generation resolves the selected provider's own configured model.
-            rag_default_llm_model = None
 
         # Auto-Save Values
         save_character_chats = config_parser_object.get('Auto-Save', 'save_character_chats', fallback='False')
@@ -4513,6 +4545,8 @@ def load_and_log_configs(
             except _CONFIG_NONCRITICAL_EXCEPTIONS:
                 return None
 
+        qwen3_asr_settings = _load_qwen3_asr_settings(_get_str)
+
         # Parakeet MLX settings
         mlx_model_id = _get_str('STT-Settings', 'mlx_model_id', 'mlx-community/parakeet-tdt-0.6b-v3')
         mlx_cache_dir = _get_str('STT-Settings', 'mlx_cache_dir', '') or ''
@@ -4607,7 +4641,7 @@ def load_and_log_configs(
             diarization_config['nemo_multitalk_disable_cuda_graphs'] = _get_bool('Diarization', 'nemo_multitalk_disable_cuda_graphs', diarization_config.get('nemo_multitalk_disable_cuda_graphs', True))
 
             # Segmentation
-            diarization_config['segment_duration'] = _get_float('Diarization', 'segment_duration', diarization_config.get('segment_duration', 30.0))
+            diarization_config['segment_duration'] = _get_float('Diarization', 'segment_duration', diarization_config['segment_duration'])
             diarization_config['segment_overlap'] = _get_float('Diarization', 'segment_overlap', diarization_config.get('segment_overlap', 0.5))
             diarization_config['min_segment_duration'] = _get_float('Diarization', 'min_segment_duration', diarization_config.get('min_segment_duration', 1.0))
             diarization_config['max_segment_duration'] = _get_float('Diarization', 'max_segment_duration', diarization_config.get('max_segment_duration', 3.0))
@@ -4750,7 +4784,9 @@ def load_and_log_configs(
         google_ui_language = config_parser_object.get('Search-Engines', 'google_ui_language', fallback='en')
         google_limit_search_results_to_language = config_parser_object.get('Search-Engines', 'google_limit_search_results_to_language', fallback='')
         google_default_search_results = config_parser_object.get('Search-Engines', 'google_default_search_results', fallback='10')
-        google_safe_search = config_parser_object.get('Search-Engines', 'google_safe_search', fallback='active')
+        google_safe_search = _unquote_ini_token(
+            config_parser_object.get('Search-Engines', 'google_safe_search', fallback='active')
+        )
         google_enable_site_search = config_parser_object.get('Search-Engines', 'google_enable_site_search', fallback='0')
         google_site_search_include = config_parser_object.get('Search-Engines', 'google_site_search_include', fallback='')
         google_site_search_exclude = config_parser_object.get('Search-Engines', 'google_site_search_exclude', fallback='')
@@ -4967,6 +5003,66 @@ def load_and_log_configs(
                     fallback=custom_openai_api_retry_delay,
                 ),
             }
+
+        stt_settings_dict = {
+            **qwen3_asr_settings,
+            'default_stt_provider': default_stt_provider,
+            'default_transcriber': default_transcriber,
+            'default_batch_transcription_model': default_batch_transcription_model,
+            'default_streaming_transcription_model': default_streaming_transcription_model,
+            'nemo_model_variant': nemo_model_variant,
+            'nemo_device': nemo_device,
+            'nemo_cache_dir': nemo_cache_dir,
+            'nemo_chunk_duration': nemo_chunk_duration,
+            'nemo_overlap_duration': nemo_overlap_duration,
+            'streaming_fallback_to_whisper': streaming_fallback_to_whisper,
+            'parakeet_onnx_model_id': parakeet_onnx_model_id,
+            'parakeet_onnx_revision': parakeet_onnx_revision,
+            'mlx_model_id': mlx_model_id,
+            'mlx_cache_dir': mlx_cache_dir,
+            'mlx_chunk_duration': mlx_chunk_duration,
+            'mlx_overlap_duration': mlx_overlap_duration,
+            'buffered_chunk_duration': buffered_chunk_duration,
+            'buffered_total_buffer': buffered_total_buffer,
+            'buffered_merge_algo': buffered_merge_algo,
+            'mlx_decoding_mode': mlx_decoding_mode,
+            'mlx_beam_size': mlx_beam_size,
+            'mlx_length_penalty': mlx_length_penalty,
+            'mlx_patience': mlx_patience,
+            'mlx_duration_reward': mlx_duration_reward,
+            'mlx_sentence_max_words': mlx_sentence_max_words,
+            'mlx_sentence_silence_gap': mlx_sentence_silence_gap,
+            'mlx_sentence_max_duration': mlx_sentence_max_duration,
+            'mlx_stream_context_left': mlx_stream_context_left,
+            'mlx_stream_context_right': mlx_stream_context_right,
+            'mlx_stream_depth': mlx_stream_depth,
+            'mlx_stream_keep_original_attention': mlx_stream_keep_original_attention,
+            # VibeVoice-ASR settings
+            'vibevoice_enabled': vibevoice_enabled,
+            'vibevoice_model_id': vibevoice_model_id,
+            'vibevoice_device': vibevoice_device,
+            'vibevoice_dtype': vibevoice_dtype,
+            'vibevoice_cache_dir': vibevoice_cache_dir,
+            'vibevoice_allow_download': vibevoice_allow_download,
+            # Optional vLLM HTTP path for VibeVoice-ASR
+            'vibevoice_vllm_enabled': vibevoice_vllm_enabled,
+            'vibevoice_vllm_base_url': vibevoice_vllm_base_url,
+            'vibevoice_vllm_model_id': vibevoice_vllm_model_id,
+            'vibevoice_vllm_api_key': vibevoice_vllm_api_key,
+            'vibevoice_vllm_timeout_seconds': vibevoice_vllm_timeout_seconds,
+            # Custom vocabulary settings
+            'custom_vocab_terms_file': stt_custom_vocab_terms_file,
+            'custom_vocab_replacements_file': stt_custom_vocab_replacements_file,
+            'custom_vocab_initial_prompt_enable': stt_custom_vocab_initial_prompt_enable,
+            'custom_vocab_postprocess_enable': stt_custom_vocab_postprocess_enable,
+            'custom_vocab_prompt_template': stt_custom_vocab_prompt_template,
+            'custom_vocab_case_sensitive': stt_custom_vocab_case_sensitive,
+            'audio_cpp_enabled': audio_cpp_enabled,
+            'audio_cpp_base_url': audio_cpp_base_url,
+            'audio_cpp_default_model': audio_cpp_default_model,
+            'audio_cpp_timeout_seconds': audio_cpp_timeout_seconds,
+            **stt_vnext_items,
+        }
 
         return_dict = {
             'anthropic_api': {
@@ -5393,126 +5489,11 @@ def load_and_log_configs(
                 'save_rag_chats': save_rag_chats,
             },
             'default_api': default_api,
-            'RAG_DEFAULT_LLM_PROVIDER': rag_default_llm_provider,
-            'RAG_DEFAULT_LLM_MODEL': rag_default_llm_model,
+            **resolve_rag_llm_settings(config_parser_object, env, default_api),
             'local_api_timeout': local_api_timeout,
-            'STT_Settings': {
-                'default_stt_provider': default_stt_provider,
-                'default_transcriber': default_transcriber,
-                'default_batch_transcription_model': default_batch_transcription_model,
-                'default_streaming_transcription_model': default_streaming_transcription_model,
-                'nemo_model_variant': nemo_model_variant,
-                'nemo_device': nemo_device,
-                'nemo_cache_dir': nemo_cache_dir,
-                'nemo_chunk_duration': nemo_chunk_duration,
-                'nemo_overlap_duration': nemo_overlap_duration,
-                'streaming_fallback_to_whisper': streaming_fallback_to_whisper,
-                'parakeet_onnx_model_id': parakeet_onnx_model_id,
-                'parakeet_onnx_revision': parakeet_onnx_revision,
-                'mlx_model_id': mlx_model_id,
-                'mlx_cache_dir': mlx_cache_dir,
-                'mlx_chunk_duration': mlx_chunk_duration,
-                'mlx_overlap_duration': mlx_overlap_duration,
-                'buffered_chunk_duration': buffered_chunk_duration,
-                'buffered_total_buffer': buffered_total_buffer,
-                'buffered_merge_algo': buffered_merge_algo,
-                'mlx_decoding_mode': mlx_decoding_mode,
-                'mlx_beam_size': mlx_beam_size,
-                'mlx_length_penalty': mlx_length_penalty,
-                'mlx_patience': mlx_patience,
-                'mlx_duration_reward': mlx_duration_reward,
-                'mlx_sentence_max_words': mlx_sentence_max_words,
-                'mlx_sentence_silence_gap': mlx_sentence_silence_gap,
-                'mlx_sentence_max_duration': mlx_sentence_max_duration,
-                'mlx_stream_context_left': mlx_stream_context_left,
-                'mlx_stream_context_right': mlx_stream_context_right,
-                'mlx_stream_depth': mlx_stream_depth,
-                'mlx_stream_keep_original_attention': mlx_stream_keep_original_attention,
-                # VibeVoice-ASR settings
-                'vibevoice_enabled': vibevoice_enabled,
-                'vibevoice_model_id': vibevoice_model_id,
-                'vibevoice_device': vibevoice_device,
-                'vibevoice_dtype': vibevoice_dtype,
-                'vibevoice_cache_dir': vibevoice_cache_dir,
-                'vibevoice_allow_download': vibevoice_allow_download,
-                # Optional vLLM HTTP path for VibeVoice-ASR
-                'vibevoice_vllm_enabled': vibevoice_vllm_enabled,
-                'vibevoice_vllm_base_url': vibevoice_vllm_base_url,
-                'vibevoice_vllm_model_id': vibevoice_vllm_model_id,
-                'vibevoice_vllm_api_key': vibevoice_vllm_api_key,
-                'vibevoice_vllm_timeout_seconds': vibevoice_vllm_timeout_seconds,
-                # Custom vocabulary settings
-                'custom_vocab_terms_file': stt_custom_vocab_terms_file,
-                'custom_vocab_replacements_file': stt_custom_vocab_replacements_file,
-                'custom_vocab_initial_prompt_enable': stt_custom_vocab_initial_prompt_enable,
-                'custom_vocab_postprocess_enable': stt_custom_vocab_postprocess_enable,
-                'custom_vocab_prompt_template': stt_custom_vocab_prompt_template,
-                'custom_vocab_case_sensitive': stt_custom_vocab_case_sensitive,
-                'audio_cpp_enabled': audio_cpp_enabled,
-                'audio_cpp_base_url': audio_cpp_base_url,
-                'audio_cpp_default_model': audio_cpp_default_model,
-                'audio_cpp_timeout_seconds': audio_cpp_timeout_seconds,
-                **stt_vnext_items,
-            },
+            'STT_Settings': stt_settings_dict,
             # Also provide with hyphen for backward compatibility
-            'STT-Settings': {
-                'default_stt_provider': default_stt_provider,
-                'default_transcriber': default_transcriber,
-                'default_batch_transcription_model': default_batch_transcription_model,
-                'default_streaming_transcription_model': default_streaming_transcription_model,
-                'nemo_model_variant': nemo_model_variant,
-                'nemo_device': nemo_device,
-                'nemo_cache_dir': nemo_cache_dir,
-                'nemo_chunk_duration': nemo_chunk_duration,
-                'nemo_overlap_duration': nemo_overlap_duration,
-                'streaming_fallback_to_whisper': streaming_fallback_to_whisper,
-                'parakeet_onnx_model_id': parakeet_onnx_model_id,
-                'parakeet_onnx_revision': parakeet_onnx_revision,
-                'mlx_model_id': mlx_model_id,
-                'mlx_cache_dir': mlx_cache_dir,
-                'mlx_chunk_duration': mlx_chunk_duration,
-                'mlx_overlap_duration': mlx_overlap_duration,
-                'buffered_chunk_duration': buffered_chunk_duration,
-                'buffered_total_buffer': buffered_total_buffer,
-                'buffered_merge_algo': buffered_merge_algo,
-                'mlx_decoding_mode': mlx_decoding_mode,
-                'mlx_beam_size': mlx_beam_size,
-                'mlx_length_penalty': mlx_length_penalty,
-                'mlx_patience': mlx_patience,
-                'mlx_duration_reward': mlx_duration_reward,
-                'mlx_sentence_max_words': mlx_sentence_max_words,
-                'mlx_sentence_silence_gap': mlx_sentence_silence_gap,
-                'mlx_sentence_max_duration': mlx_sentence_max_duration,
-                'mlx_stream_context_left': mlx_stream_context_left,
-                'mlx_stream_context_right': mlx_stream_context_right,
-                'mlx_stream_depth': mlx_stream_depth,
-                'mlx_stream_keep_original_attention': mlx_stream_keep_original_attention,
-                # VibeVoice-ASR settings
-                'vibevoice_enabled': vibevoice_enabled,
-                'vibevoice_model_id': vibevoice_model_id,
-                'vibevoice_device': vibevoice_device,
-                'vibevoice_dtype': vibevoice_dtype,
-                'vibevoice_cache_dir': vibevoice_cache_dir,
-                'vibevoice_allow_download': vibevoice_allow_download,
-                # Optional vLLM HTTP path for VibeVoice-ASR
-                'vibevoice_vllm_enabled': vibevoice_vllm_enabled,
-                'vibevoice_vllm_base_url': vibevoice_vllm_base_url,
-                'vibevoice_vllm_model_id': vibevoice_vllm_model_id,
-                'vibevoice_vllm_api_key': vibevoice_vllm_api_key,
-                'vibevoice_vllm_timeout_seconds': vibevoice_vllm_timeout_seconds,
-                # Custom vocabulary settings
-                'custom_vocab_terms_file': stt_custom_vocab_terms_file,
-                'custom_vocab_replacements_file': stt_custom_vocab_replacements_file,
-                'custom_vocab_initial_prompt_enable': stt_custom_vocab_initial_prompt_enable,
-                'custom_vocab_postprocess_enable': stt_custom_vocab_postprocess_enable,
-                'custom_vocab_prompt_template': stt_custom_vocab_prompt_template,
-                'custom_vocab_case_sensitive': stt_custom_vocab_case_sensitive,
-                'audio_cpp_enabled': audio_cpp_enabled,
-                'audio_cpp_base_url': audio_cpp_base_url,
-                'audio_cpp_default_model': audio_cpp_default_model,
-                'audio_cpp_timeout_seconds': audio_cpp_timeout_seconds,
-                **stt_vnext_items,
-            },
+            'STT-Settings': dict(stt_settings_dict),
             'diarization': diarization_config,
             'tts_settings': {
                 'default_tts_provider': default_tts_provider,
@@ -5718,7 +5699,59 @@ def load_and_log_configs(
         return None
 
 
+def _current_load_and_log_signature() -> tuple[Any, Any, tuple[tuple[str, str], ...]]:
+    """Return a cache validation key covering builder, loader, and process env."""
+    return (
+        _build_and_log_configs,
+        load_comprehensive_config,
+        tuple(sorted(os.environ.items())),
+    )
+
+
+def load_and_log_configs(
+    *,
+    environment: Mapping[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Return the assembled configuration, cached as a shared snapshot.
+
+    The default (process-environment) view is built once and shared across
+    calls; the 2026-10 mutation audit found no caller writes into the returned
+    dict, so sharing is safe and avoids rebuilding the ~2000-line dict on every
+    chat call and provider fallback. ``refresh_config_cache()`` drops the
+    snapshot and bumps a generation counter so in-flight builds cannot
+    overwrite a newer invalidation. Snapshot validity is also keyed against
+    ``(_build_and_log_configs, load_comprehensive_config, os.environ)`` so
+    runtime or test env/loader changes never return stale data. Passing an
+    explicit ``environment`` view (BYOK snapshots) always builds fresh because
+    the snapshot is only valid for the process env. An error build (``None``)
+    is never cached, preserving retry-on-next-call behavior for broken configs.
+    """
+    global _LOAD_AND_LOG_SNAPSHOT, _LOAD_AND_LOG_SIGNATURE
+    if environment is not None:
+        return _build_and_log_configs(environment=environment)
+    sig = _current_load_and_log_signature()
+    with _LOAD_AND_LOG_LOCK:
+        if _LOAD_AND_LOG_SNAPSHOT is not None and sig == _LOAD_AND_LOG_SIGNATURE:
+            return _LOAD_AND_LOG_SNAPSHOT
+        start_generation = _LOAD_AND_LOG_GENERATION
+    built = _build_and_log_configs()
+    if built is None:
+        return None
+    post_sig = _current_load_and_log_signature()
+    with _LOAD_AND_LOG_LOCK:
+        if start_generation == _LOAD_AND_LOG_GENERATION:
+            _LOAD_AND_LOG_SNAPSHOT = built
+            _LOAD_AND_LOG_SIGNATURE = post_sig
+            return _LOAD_AND_LOG_SNAPSHOT
+    return built
+
+
 # --- Lazy Configuration Proxies ---
+
+def _other_threads_config_generation() -> int:
+    """Count invalidations outside this thread; a loader may itself refresh config."""
+    return _LOAD_AND_LOG_GENERATION - getattr(_THREAD_CONFIG_INVALIDATIONS, "count", 0)
+
 
 class _LazyMapping(MutableMapping[str, Any]):
     """MutableMapping proxy that materializes its data on first access."""
@@ -5729,65 +5762,75 @@ class _LazyMapping(MutableMapping[str, Any]):
         object.__setattr__(self, "_loader", loader)
         object.__setattr__(self, "_data", None)
 
-    def _ensure(self):
-        if object.__getattribute__(self, "_data") is None:
-            loader = object.__getattribute__(self, "_loader")
-            data = loader()
+    def _ensure(self) -> MutableMapping[str, Any]:
+        """Return the published mapping, including runtime overrides made by other readers."""
+        global default_api_endpoint
+        data = self._data
+        while data is None:
+            # Capture generation under the publication lock so a cold reader
+            # cannot observe a bumped generation before cache invalidation finishes.
+            with _LOAD_AND_LOG_LOCK:
+                published = self._data
+                if published is not None:
+                    return published
+                generation = _other_threads_config_generation()
+            # Load outside the publication lock: loaders can import other modules,
+            # read another proxy, or refresh the underlying configuration.
+            data = self._loader()
             if data is None:
                 data = {}
-            object.__setattr__(self, "_data", data)
+            with _LOAD_AND_LOG_LOCK:
+                published = self._data
+                if published is not None:
+                    return published
+                if generation == _other_threads_config_generation():
+                    if self is loaded_config_data:
+                        default_api_endpoint = data.get("default_api", "openai")
+                    object.__setattr__(self, "_data", data)
+                else:
+                    # A caller may mutate the returned mapping or its contents.
+                    # Retry instead of handing out an unpublished snapshot.
+                    data = None
+        return data
 
     def __getitem__(self, key):
-        self._ensure()
-        return object.__getattribute__(self, "_data")[key]
+        return self._ensure()[key]
 
     def __setitem__(self, key, value):
-        self._ensure()
-        object.__getattribute__(self, "_data")[key] = value
+        self._ensure()[key] = value
 
     def __delitem__(self, key):
-        self._ensure()
-        del object.__getattribute__(self, "_data")[key]
+        del self._ensure()[key]
 
     def __iter__(self):
-        self._ensure()
-        return iter(object.__getattribute__(self, "_data"))
+        return iter(self._ensure())
 
     def __len__(self):
-        self._ensure()
-        return len(object.__getattribute__(self, "_data"))
+        return len(self._ensure())
 
     def get(self, key, default=None):
-        self._ensure()
-        return object.__getattribute__(self, "_data").get(key, default)
+        return self._ensure().get(key, default)
 
     def keys(self):
-        self._ensure()
-        return object.__getattribute__(self, "_data").keys()
+        return self._ensure().keys()
 
     def values(self):
-        self._ensure()
-        return object.__getattribute__(self, "_data").values()
+        return self._ensure().values()
 
     def items(self):
-        self._ensure()
-        return object.__getattribute__(self, "_data").items()
+        return self._ensure().items()
 
     def pop(self, key, default=None):
-        self._ensure()
-        return object.__getattribute__(self, "_data").pop(key, default)
+        return self._ensure().pop(key, default)
 
     def update(self, *args, **kwargs):
-        self._ensure()
-        object.__getattribute__(self, "_data").update(*args, **kwargs)
+        self._ensure().update(*args, **kwargs)
 
     def clear(self):
-        self._ensure()
-        object.__getattribute__(self, "_data").clear()
+        self._ensure().clear()
 
     def __contains__(self, item):
-        self._ensure()
-        return item in object.__getattribute__(self, "_data")
+        return item in self._ensure()
 
 
 class LazySettings(_LazyMapping):
@@ -5796,8 +5839,7 @@ class LazySettings(_LazyMapping):
     def __getattr__(self, name):
         if name in {"_loader", "_data"}:
             return object.__getattribute__(self, name)
-        self._ensure()
-        data = object.__getattribute__(self, "_data")
+        data = self._ensure()
         if hasattr(data, name):
             return getattr(data, name)
         try:
@@ -5809,22 +5851,19 @@ class LazySettings(_LazyMapping):
         if name in {"_loader", "_data"}:
             object.__setattr__(self, name, value)
             return
-        self._ensure()
-        object.__getattribute__(self, "_data")[name] = value
+        self._ensure()[name] = value
 
     def __delattr__(self, name):
         if name in {"_loader", "_data"}:
             raise AttributeError("Cannot delete internal attribute")
-        self._ensure()
-        data = object.__getattribute__(self, "_data")
+        data = self._ensure()
         try:
             del data[name]
         except KeyError as exc:
             raise AttributeError(name) from exc
 
     def __dir__(self):
-        self._ensure()
-        data = object.__getattribute__(self, "_data")
+        data = self._ensure()
         return sorted(set(super().__dir__()) | set(data.keys()))
 
 
@@ -5843,11 +5882,7 @@ def _settings_loader():
 
 def _config_loader():
     data = load_and_log_configs()
-    if data is None:
-        data = {}
-    global default_api_endpoint
-    default_api_endpoint = data.get('default_api', 'openai')
-    return data
+    return {} if data is None else copy.deepcopy(data)
 
 
 settings = LazySettings(_settings_loader)
@@ -5920,24 +5955,37 @@ _LOGGER_READY = True
 _flush_startup_logs()
 
 
+def _invalidate_config_cache(*, clear_proxies: bool) -> None:
+    """Invalidate loader snapshots and, on an explicit clear, the mutable proxies."""
+    global default_api_endpoint
+    global _CONFIG_PARSER_CACHE, _LOAD_AND_LOG_SNAPSHOT, _LOAD_AND_LOG_SIGNATURE, _LOAD_AND_LOG_GENERATION
+    with _LOAD_AND_LOG_LOCK:
+        _CONFIG_PARSER_CACHE = None
+        _LOAD_AND_LOG_SNAPSHOT = None
+        _LOAD_AND_LOG_SIGNATURE = None
+        _LOAD_AND_LOG_GENERATION += 1
+        _THREAD_CONFIG_INVALIDATIONS.count = getattr(_THREAD_CONFIG_INVALIDATIONS, "count", 0) + 1
+        if clear_proxies:
+            default_api_endpoint = "openai"
+            object.__setattr__(settings, "_data", None)
+            object.__setattr__(loaded_config_data, "_data", None)
+        _CONFIG_SOURCE_METADATA.update({"path": None, "loaded": False})
+        if hasattr(load_comprehensive_config, "cache_clear"):
+            load_comprehensive_config.cache_clear()
+        _route_toggle_policy.cache_clear()
+        should_disable_cors.cache_clear()
+        should_allow_cors_credentials.cache_clear()
+
+
 def refresh_config_cache() -> None:
     """Refresh cached config.txt data (for tests or dynamic reloads)."""
-    global _CONFIG_PARSER_CACHE
-    _CONFIG_PARSER_CACHE = None
-    _CONFIG_SOURCE_METADATA.update({"path": None, "loaded": False})
-    load_comprehensive_config.cache_clear()
-    _route_toggle_policy.cache_clear()
-    should_disable_cors.cache_clear()
-    should_allow_cors_credentials.cache_clear()
+    _invalidate_config_cache(clear_proxies=False)
 
 
 def clear_config_cache() -> None:
     """Clear cached configuration loaders (for tests or dynamic reloads)."""
-    refresh_config_cache()
-    global default_api_endpoint
-    default_api_endpoint = "openai"
-    object.__setattr__(settings, "_data", None)
-    object.__setattr__(loaded_config_data, "_data", None)
+    _invalidate_config_cache(clear_proxies=True)
+
 # ---------------------------------------------------------------------------
 # Startup config validation
 # ---------------------------------------------------------------------------

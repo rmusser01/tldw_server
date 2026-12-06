@@ -1,0 +1,314 @@
+{
+  "controls": {
+    "back": "Tilbage",
+    "close": "Luk",
+    "finish": "Afslut",
+    "next": "Næste",
+    "skip": "Spring rundvisningen over",
+    "open": "Åbn dialogen"
+  },
+  "status": {
+    "completed": "Gennemført",
+    "inProgress": "I gang",
+    "notStarted": "Ikke startet"
+  },
+  "actions": {
+    "start": "Start",
+    "replay": "Afspil igen",
+    "locked": "Låst",
+    "resetProgress": "Nulstil fremskridt",
+    "resetProgressConfirm": "Dette rydder gennemførelsesstatus for alle vejledninger. Du vil se introduktionerne ved første besøg igen."
+  },
+  "steps": "{count, plural, one {# trin} other {# trin}}",
+  "empty": {
+    "noTutorials": "Ingen vejledninger tilgængelige for denne side.",
+    "noTutorialsDescription": "Vejledninger vises her, når du går til sider med guidede rundvisninger."
+  },
+  "prompt": {
+    "title": "Ny på denne side?",
+    "description": "Tag en hurtig rundvisning for at lære de vigtigste funktioner at kende.",
+    "dismiss": "Ikke nu",
+    "startTour": "Start rundvisning"
+  },
+  "playground": {
+    "basics": {
+      "label": "Grundlæggende om chat",
+      "description": "Lær at vælge modeller og sende din første besked",
+      "modelTitle": "Vælg en model",
+      "modelContent": "Vælg en AI-model at chatte med. Forskellige modeller har forskellige egenskaber – kig efter mærker som \"Vision\" eller \"Hurtig\". Stjernemarkér dine favoritter for hurtig adgang.",
+      "inputTitle": "Start en samtale",
+      "inputContent": "Skriv din besked her, og tryk på Enter for at sende. Du kan stille spørgsmål, bede om hjælp til opgaver eller bare føre en samtale.",
+      "slashTitle": "Skråstregskommandoer",
+      "slashContent": "Skriv / for at se de tilgængelige kommandoer. Prøv /search for at finde indhold i din vidensbase eller /web for at søge på internettet.",
+      "promptTitle": "Systemprompter",
+      "promptContent": "Vælg en systemprompt for at styre, hvordan AI'en svarer. Du kan oprette brugerdefinerede prompter i arbejdsområdet Prompter.",
+      "newChatTitle": "Start forfra",
+      "newChatContent": "Klik her for at starte en ny samtale. Dine tidligere chats gemmes i sidepanelet, så de er lette at finde.",
+      "customizeTitle": "Tilpas svar",
+      "customizeContent": "En systemprompt styrer, hvordan assistenten svarer. Brug chattens tilpasningsfunktioner til at vælge en eller justere svaret; opret genbrugelige prompter i arbejdsområdet Prompter.",
+      "newChatContentV2": "Start en ny samtale fra sidepanelet eller med genvejen Ny chat, som står i tastaturhjælpen. Gemte samtaler kan genåbnes med Find samtaler. En midlertidig samtale spørger, før du kasserer den."
+    },
+    "tools": {
+      "label": "Værktøjer og vedhæftninger",
+      "description": "Opdag Søgning og kontekst, filupload og avancerede værktøjer",
+      "toolsButtonTitle": "Værktøjer og vedhæftninger",
+      "toolsButtonContent": "Åbn Søgning og kontekst, upload filer, konfigurer MCP-værktøjer og meget mere her.",
+      "knowledgeTitle": "Søgning og kontekst",
+      "knowledgeContent": "Søg i dine dokumenter, noter og medier, og føj det, du finder, til chatten som kontekst. God til research og faktatjek.",
+      "webSearchTitle": "Websøgning",
+      "webSearchContent": "Slå websøgning til, så AI'en kan søge efter aktuelle oplysninger på internettet. Perfekt til seneste nyt eller emner, der ikke findes i din vidensbase.",
+      "uploadTitle": "Vedhæft filer",
+      "uploadContent": "Upload billeder eller dokumenter for at drøfte dem med AI'en. Modeller med billedforståelse kan analysere billeder direkte.",
+      "ingestTitle": "Hurtig import",
+      "ingestContent": "Brug Hurtig import til at føje websider, PDF-filer eller andet indhold til din vidensbase, så du kan slå op i det senere.",
+      "mcpTitle": "MCP-værktøjer",
+      "mcpContent": "MCP-værktøjer (Model Context Protocol) lader AI'en interagere med eksterne tjenester og udføre handlinger på dine vegne."
+    },
+    "voice": {
+      "label": "Stemmechat",
+      "description": "Lær at bruge stemmeinput og føre talte samtaler",
+      "voiceChatTitle": "Stemmechat",
+      "voiceChatContent": "Start en håndfri stemmesamtale. Tal naturligt, og hør AI'ens svar læst højt.",
+      "dictationTitle": "Diktering",
+      "dictationContent": "Brug diktering til at indtale dine beskeder i stedet for at skrive dem. God til længere input, eller når du har hænderne fulde.",
+      "ttsTitle": "Tekst til tale",
+      "ttsContent": "Klik på et hvilket som helst AI-svar for at få det læst op. Tilpas stemme og hastighed under Indstillinger.",
+      "settingsTitle": "Stemmeindstillinger",
+      "settingsContent": "Konfigurer indstillinger for stemmechat, herunder stemmemodel, timing for automatisk afsendelse og aktiveringsfraser."
+    }
+  },
+  "researchWorkspace": {
+    "basics": {
+      "label": "Grundlæggende om researcharbejdsområdet",
+      "description": "Lær arbejdsgangen i det tredelte arbejdsområde: kilder, chat og Studio-output",
+      "headerTitle": "Arbejdsområdets overskrift",
+      "headerContent": "Brug overskriften til at omdøbe, skifte, importere og administrere arbejdsområder, mens du holder øje med systemstatus.",
+      "sourcesTitle": "Kildepanel",
+      "sourcesContent": "Tilføj og vælg kilder her. De valgte kilder bestemmer, hvad chatten og Studio bruger.",
+      "chatTitle": "Chatarbejdsområde",
+      "chatContent": "Stil spørgsmål til dine valgte kilder, og gennemgå underbyggede svar, før du genererer output.",
+      "studioTitle": "Studio-output",
+      "studioContent": "Gør kildekontekst til resuméer, rapporter, quizzer, huskekort og andre artefakter.",
+      "switcherTitle": "Skift arbejdsområde",
+      "switcherContent": "Åbn arbejdsområdevælgeren for at skifte mellem gemte arbejdsområder og fortsætte forskellige projekter."
+    }
+  },
+  "media": {
+    "basics": {
+      "label": "Grundlæggende om Medier",
+      "description": "Åbn et gemt element, og undersøg dets indhold.",
+      "searchTitle": "Søg i medier",
+      "searchContent": "Start med en forespørgsel her for at finde elementer efter titel eller indhold.",
+      "filtersTitle": "Filtrér og afgræns",
+      "filtersContent": "Afgræns efter medietyper, metadata, nøgleord og samlingsfiltre, før du søger.",
+      "submitTitle": "Kør søgning",
+      "submitContent": "Send din forespørgsel, når du har justeret filtrene, for at opdatere resultaterne.",
+      "resultsTitle": "Resultatliste",
+      "resultsContent": "Vælg et element for at undersøge det. Hvis listen er tom, kan du tilføje en fil eller URL med Tilføj medier.",
+      "viewerTitle": "Indholdsfremviser",
+      "viewerContent": "Undersøg det valgte indhold, metadata og navigationsdetaljer i hovedfremviserens panel.",
+      "toolsTitle": "Biblioteksværktøjer",
+      "toolsContent": "Åbn biblioteksværktøjerne for at overvåge importjob og se statistik over lager og forbrug."
+    }
+  },
+  "knowledge": {
+    "basics": {
+      "label": "Grundlæggende om Viden",
+      "description": "Søg i dine indekserede kilder, og gennemgå underbyggede svar med kildehenvisninger",
+      "searchTitle": "Stil et spørgsmål",
+      "searchContent": "Stil et spørgsmål, som dine gemte kilder kan besvare, f.eks. \"Hvilke beslutninger blev truffet på det seneste møde?\"",
+      "sourcesTitle": "Vælg kilder",
+      "sourcesContent": "Vælg, hvilke kildegrupper der skal søges i, så svarene holder sig til det, du interesserer dig for.",
+      "contextTitle": "Søgekontekstlinje",
+      "contextContent": "Justér forudindstillingen for hentning og kontekstindstillingerne, før du søger.",
+      "historyTitle": "Historik og gendannelse",
+      "historyContent": "Genbrug tidligere tråde og forespørgsler fra historikken, så du hurtigt kan fortsætte dine undersøgelser.",
+      "resultsTitle": "Resultatområde",
+      "resultsContent": "Gennemgå svaret, de citerede kilder og dokumentationen, når en søgning er færdig."
+    }
+  },
+  "characters": {
+    "basics": {
+      "label": "Grundlæggende om Karakterer",
+      "description": "Opret, filtrér og administrer genbrugelige karakterassistenter til dine chatarbejdsgange",
+      "newTitle": "Opret karakter",
+      "newContent": "Start her for at oprette en ny karakter med persona, prompt, hilsen og metadata.",
+      "searchTitle": "Søg i karakterer",
+      "searchContent": "Filtrér dit karakterbibliotek efter navn, beskrivelse, tags eller promptindhold.",
+      "scopeTitle": "Aktive og slettede",
+      "scopeContent": "Skift mellem aktive og slettede karakterer for at gendanne eller permanent fjerne poster.",
+      "viewTitle": "Tabel- og gallerivisning",
+      "viewContent": "Skift mellem tabel- og gallerilayout, alt efter om du har brug for kompakte kontroller eller visuel gennemsyn.",
+      "libraryTitle": "Karakterbibliotek",
+      "libraryContent": "Åbn karakterhandlinger for at chatte, bruge hurtig chat, redigere, duplikere, eksportere eller gennemgå versionshistorik."
+    }
+  },
+  "prompts": {
+    "basics": {
+      "label": "Grundlæggende om Prompter",
+      "description": "Gem instruktioner, du kan genbruge i chatten.",
+      "segmentedTitle": "Promptområder",
+      "segmentedContent": "Skift mellem Brugerdefinerede, Copilot, Studio og Papirkurv for at administrere forskellige promptkilder.",
+      "createTitle": "Opret prompt",
+      "createContent": "Vælg Ny prompt, og gem et sæt instruktioner, du bruger ofte. Indsæt den gemte prompt i chatten, når du har brug for den.",
+      "searchTitle": "Søg i prompter",
+      "searchContent": "Søg i promptnavne, indhold og nøgleord for hurtigt at finde den rigtige skabelon.",
+      "filtersTitle": "Filtrér og afgræns",
+      "filtersContent": "Brug type- og tagfiltre til at indsnævre din promptliste, før du redigerer eller kører prompter.",
+      "transferTitle": "Import og eksport",
+      "transferContent": "Eksportér prompter til sikkerhedskopiering eller deling, og importér promptsæt for at komme i gang med nye arbejdsgange."
+    }
+  },
+  "evaluations": {
+    "basics": {
+      "label": "Grundlæggende om Evalueringer",
+      "description": "Opret evalueringer, undersøg seneste kørsler, og navigér mellem evalueringsfanerne",
+      "headerTitle": "Evalueringsarbejdsområde",
+      "headerContent": "Brug dette arbejdsområde til at definere evalueringsspecifikationer og overvåge kvaliteten over tid.",
+      "tabsTitle": "Fanenavigation",
+      "tabsContent": "Skift mellem Evalueringer, Kørsler, Datasæt, Webhooks og Historik afhængigt af, hvor du er i din arbejdsgang.",
+      "createTitle": "Opret evaluering",
+      "createContent": "Start her for at definere en ny evaluering og tilknytte et datasæt eller indlejrede eksempler.",
+      "listTitle": "Seneste evalueringer",
+      "listContent": "Vælg en evaluering på listen for at se detaljer, redigere eller køre den.",
+      "detailTitle": "Evalueringsdetaljer",
+      "detailContent": "Gennemgå metadata for den valgte evaluering, og kopiér de id'er, der skal bruges til automatisering og fejlfinding."
+    }
+  },
+  "notes": {
+    "basics": {
+      "label": "Grundlæggende om Noter",
+      "quickStartDescription": "Lær at oprette, redigere og gemme en note.",
+      "createTitle": "Opret en note",
+      "quickStartCreate": "Vælg + eller Opret note. Hvis notelisten er lukket, skal du åbne den først. Tilføj en titel og tekst, og vælg derefter Gem.",
+      "quickStartEditTitle": "Tilføj en titel og tekst",
+      "quickStartEdit": "Giv din note en titel, du kan genkende senere, og tilføj derefter din tekst i editoren nedenfor.",
+      "quickStartSaveTitle": "Gem din note",
+      "quickStartSave": "Vælg Gem for at beholde din note. Du kan også bruge Ctrl+S eller ⌘S."
+    }
+  },
+  "flashcards": {
+    "basics": {
+      "label": "Grundlæggende om Huskekort",
+      "description": "Brug forløbene til at studere, administrere og overføre for at vedligeholde kortsæt med spaced repetition",
+      "tabsTitle": "Studér, Administrer, Overfør",
+      "tabsContent": "Skift faner for at studere kort, administrere indholdet af kortsæt og importere eller eksportere kortdata.",
+      "reviewTitle": "Fanen Studér",
+      "reviewContent": "Kør repetitionssessioner her, og vurdér, hvor godt du huskede, for at opdatere tidsplanerne for spaced repetition.",
+      "manageTitle": "Fanen Administrer",
+      "manageContent": "Åbn fanen Administrer for at søge i kort, filtrere efter kortsæt/tags og foretage masseopdateringer.",
+      "transferTitle": "Fanen Overfør",
+      "transferContent": "Brug Overfør til import og eksport i CSV/JSON/APKG.",
+      "quizTitle": "Videre til Quiz",
+      "quizContent": "Hop til Quiz-tilstand fra dit valgte kortsæt for at teste, hvor meget du husker."
+    }
+  },
+  "moderation": {
+    "basics": {
+      "label": "Grundlæggende om Indholdsregler",
+      "description": "Lær at opsætte moderationspolitikker, blokeringslister, undtagelser og test.",
+      "heroTitle": "Indholdsregler",
+      "heroContent": "Dette er dit centrale sted til konfiguration af regler. Statusmærket viser, om din server er forbundet.",
+      "policyTitle": "Politik og indstillinger",
+      "policyContent": "Start her. Angiv din grundlæggende politik for indholdssikkerhed – hvilke kategorier der skal filtreres, og hvor strengt.",
+      "blocklistTitle": "Blokeringslistestudie",
+      "blocklistContent": "Tilføj bestemte ord, sætninger eller mønstre, som du altid vil blokere eller markere.",
+      "testTitle": "Testsandkasse",
+      "testContent": "Afprøv dine regler i realtid. Skriv en besked, og se, om den ville blive tilladt eller blokeret."
+    }
+  },
+  "worldBooks": {
+    "basics": {
+      "label": "Grundlæggende om Verdensbøger",
+      "description": "Opret verdensbøger, filtrér efter tilstand, og administrer genbrugelige baggrundsposter",
+      "headerTitle": "Arbejdsområde for verdensbøger",
+      "headerContent": "Verdensbøger indeholder genbrugelig baggrundsviden og struktureret kontekst, som kan knyttes til karakterer og chatsessioner.",
+      "searchTitle": "Søg i verdensbøger",
+      "searchContent": "Søg efter titel, metadata og indhold for hurtigt at finde den rigtige verdensbog.",
+      "filtersTitle": "Statusfiltre",
+      "filtersContent": "Filtrér efter status og tilknytning, før du redigerer eller eksporterer. På mindre skærme skal du åbne Filtre for at vise disse kontroller.",
+      "tableTitle": "Verdensbogsbibliotek",
+      "tableContent": "Vælg en gemt verdensbog for at administrere poster og tilknytninger. Hvis biblioteket er tomt, kan du oprette eller importere din første verdensbog.",
+      "actionsTitle": "Opret og importér",
+      "actionsContent": "Opret en ny verdensbog, eller importér en eksisterende JSON-pakke for at fylde din vidensbase."
+    }
+  },
+  "mcpHub": {
+    "basics": {
+      "label": "Grundlæggende om MCP Hub",
+      "description": "Lær at gennemse værktøjer, forbinde servere og administrere tilladelser.",
+      "welcomeTitle": "Velkommen til MCP Hub",
+      "welcomeContent": "MCP Hub administrerer eksterne AI-værktøjer. Start her for at se, hvilke værktøjer der er tilgængelige, og forbinde nye servere.",
+      "catalogTitle": "Værktøjskatalog",
+      "catalogContent": "Gennemse alle registrerede værktøjer her. Hvert værktøj viser sine egenskaber og sit risikoniveau.",
+      "credentialsTitle": "Servere og legitimationsoplysninger",
+      "credentialsContent": "Forbind eksterne MCP-servere her. Hver server giver din AI-assistent ekstra værktøjer.",
+      "profilesTitle": "Adgangsforløb",
+      "profilesContent": "Brug Adgang til at oprette profiler og bestemme, hvilke værktøjer hver bruger eller persona kan få adgang til.",
+      "auditTitle": "Styringsrevision",
+      "auditContent": "Gennemgå politikfund og konfigurationsproblemer på tværs af alle dine MCP Hub-indstillinger."
+    }
+  },
+  "quiz": {
+    "basics": {
+      "label": "Grundlæggende om Quiz",
+      "description": "Lær at generere, tage og gennemgå quizzer ud fra dit medieindhold.",
+      "tabsTitle": "Quiz-legeplads",
+      "tabsContent": "Quiz-legepladsen har fem faner. Generér quizzer ud fra dine medier, opret dem manuelt, tag quizzer, administrer dit bibliotek, og gennemgå resultater.",
+      "generateTitle": "Generér ud fra medier",
+      "generateContent": "Start her. Vælg en video, en artikel eller et dokument fra dit mediebibliotek, så genererer AI'en quizspørgsmål til dig.",
+      "createTitle": "Opret manuelt",
+      "createContent": "Vil du hellere skrive dine egne? Opret quizzer med multiple choice-, sandt/falsk-, udfyld hullet- og parringsspørgsmål.",
+      "takeTitle": "Tag en quiz",
+      "takeContent": "Når du har quizzer, kan du tage dem her. Dine svar gemmes og pointgives automatisk.",
+      "resultsTitle": "Gennemgå resultater",
+      "resultsContent": "Se dine point, gennemgå forkerte svar, og følg dine fremskridt over tid."
+    }
+  },
+  "watchlists": {
+    "basics": {
+      "label": "Grundlæggende om Overvågningslister",
+      "description": "Lær at tilføje feeds, oprette overvågninger og gennemgå indsamlede opdateringer",
+      "setupTitle": "Din overvågningsliste",
+      "setupContent": "Vælg en overvågningsliste her. Opret overvågningsliste guider dig gennem kilder, tidsplan, format og levering.",
+      "feedsTitle": "Tilføj feeds",
+      "feedsContent": "Feeds er kilder som RSS-feeds eller websteder, som dine overvågninger tjekker for nyt indhold.",
+      "monitorsTitle": "Opret overvågninger",
+      "monitorsContent": "Overvågninger kører efter en tidsplan for at hente og behandle indhold fra dine feeds. Du finder dem ved siden af dine feeds; vælg en forudindstillet tidsplan som dagligt eller hver time.",
+      "articlesTitle": "Gennemgå opdateringer",
+      "articlesContent": "Opdateringer er det, dine overvågninger har indsamlet. Åbn Opdateringer for at læse og sortere dem."
+    }
+  },
+  "monitoring": {
+    "basics": {
+      "label": "Grundlæggende om Overvågning",
+      "description": "Lær at overvåge serverens tilstand og opsætte alarmregler",
+      "overviewTitle": "Systemoversigt",
+      "overviewContent": "Dette afsnit viser din servers aktuelle tilstandsmålinger og sikkerhedsstatus. Brug opdateringsknappen, eller slå automatisk opdatering til for at holde den ajour.",
+      "createRuleTitle": "Opret alarmregler",
+      "createRuleContent": "Opsæt regler, så du får besked, når målinger overskrider tærskler. Vælg et målingsnavn, angiv en tærskel og en varighed, og vælg derefter et alvorlighedsniveau.",
+      "historyTitle": "Alarmhistorik",
+      "historyContent": "Når alarmer udløses, vises de her. Du kan tildele alarmer til dig selv, udsætte dem eller eskalere dem til kritiske."
+    }
+  },
+  "settings": {
+    "basics": {
+      "label": "Grundlæggende om Indstillinger",
+      "description": "Find de indstillinger, du har brug for, og se, hvad hvert afsnit styrer.",
+      "overviewTitle": "Indstillinger efter afsnit",
+      "overviewContent": "Tjek overskriften, når du skifter afsnit, så du ved, hvilke indstillinger dine ændringer påvirker.",
+      "navigationTitle": "Find en indstilling",
+      "navigationContent": "Søg efter et afsnit på computeren, eller vælg et afsnit i menuen Indstillinger på mobilen."
+    }
+  },
+  "collections": {
+    "basics": {
+      "label": "Grundlæggende om Samlinger",
+      "description": "Organiser gemte artikler, markeringer og læseoversigter.",
+      "overviewTitle": "Din gemte læsning",
+      "overviewContent": "Samlinger holder din læseliste, markeringer, skabeloner og tidsplaner for læseoversigter samlet.",
+      "tabsTitle": "Vælg et værktøj",
+      "tabsContent": "Brug Læseliste til at administrere artikler, Markeringer til at genbesøge passager eller Import/Eksport til at flytte din læseliste."
+    }
+  }
+}

@@ -12,11 +12,13 @@ import numpy as np
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Logging.log_context import log_context
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
 )
 
+from .optimization_budget import OptimizationBudgetExhausted
 from .prompt_executor import PromptExecutor
 from .test_runner import TestRunner
 
@@ -408,7 +410,7 @@ Suggest specific refinements to fix these errors:"""
             parameters = dict(model_config.get("parameters") or {})
             parameters.update({"temperature": 0.7, "max_tokens": 500})
             result = await self.executor._call_llm(
-                provider=str(model_config.get("provider") or "openai"),
+                provider=str(model_config.get("provider") or model_config.get("api_name") or "openai"),
                 model=str(model_config.get("model") or "gpt-3.5-turbo"),
                 prompt=refinement_prompt,
                 parameters=parameters,
@@ -422,6 +424,8 @@ Suggest specific refinements to fix these errors:"""
                 on_provider_success=on_provider_success,
             )
             return result["content"].strip()
+        except (LLMPolicyRefusal, OptimizationBudgetExhausted):
+            raise
         except Exception as e:
             if on_provider_success is not None:
                 raise
@@ -656,6 +660,8 @@ Variation:"""
                 "user_prompt": result["content"].strip(),
                 "system_prompt": prompt.get("system_prompt", "")
             }
+        except LLMPolicyRefusal:
+            raise  # a refusal is not a fallback prompt or a score
         except Exception as e:
             # Fallback to original with minor changes
             logger.debug(f"_generate_variation failed to call LLM; using fallback variation. error={e}")
@@ -719,6 +725,8 @@ Combined user prompt:"""
                 "user_prompt": result["content"].strip(),
                 "system_prompt": parent1.get("system_prompt", "")
             }
+        except LLMPolicyRefusal:
+            raise  # a refusal is not a fallback prompt or a score
         except Exception as e:
             # Fallback: return parent1
             logger.debug(f"_crossover failed to call LLM; returning parent1. error={e}")
@@ -744,6 +752,8 @@ Mutated user prompt:"""
                 "user_prompt": result["content"].strip(),
                 "system_prompt": individual.get("system_prompt", "")
             }
+        except LLMPolicyRefusal:
+            raise  # a refusal is not a fallback prompt or a score
         except Exception as e:
             # Fallback: add random instruction
             logger.debug(f"_mutate failed to call LLM; using random instruction. error={e}")

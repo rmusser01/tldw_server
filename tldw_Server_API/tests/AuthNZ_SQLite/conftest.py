@@ -18,6 +18,9 @@ except Exception:
 
 import pytest  # noqa: E402
 
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: E402,F401 - autouse fixture
+    take_back_stores_in_tmp,
+)
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import SessionsCtx  # noqa: E402
 
 _SESSIONS_PASSWORD = "Kq7#vLm2$Zp9wRt"
@@ -72,3 +75,23 @@ async def two_user_client(tmp_path, monkeypatch, fresh_services):
         reset_settings()
         if prev_base_dir is not None:
             app_settings.USER_DB_BASE_DIR = prev_base_dir
+
+
+@pytest.fixture
+async def stop_own_audit_services(two_user_client):
+    """For a test that writes an audit event itself (a take-back, the console reset), not through the client.
+
+    Such a call creates the audit service on the test's event loop. The app's shutdown runs on the app's loop and
+    can stop that service only by asking the test's loop, which is blocked in the client's exit at that moment:
+    two 10-second timeouts per test. This runs the same shutdown from the test's loop while the app is still up;
+    it stops every cached audit service in the process, the app's own included.
+
+    It is asked for by name and is not part of ``two_user_client``: built into that fixture, other tests'
+    teardowns took 3.0 s where the slowest had taken 1.9 s (45 were measured, in a run that had also taken up
+    to a second of worker wait out of each; why was not established), a net loss over the directory. List it
+    last, so that it does not start the app ahead of the fixtures listed before it.
+    """
+    from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import shutdown_all_audit_services
+
+    yield
+    await shutdown_all_audit_services(raise_on_error=False)

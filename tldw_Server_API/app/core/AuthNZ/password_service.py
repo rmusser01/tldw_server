@@ -545,6 +545,24 @@ async def fetch_email_and_password_hash(
             return None, None
     return (str(email) if email else None), (str(password_hash) if password_hash else None)
 
+
+async def current_password_refusal(
+    db_connection: Any, user_id: int, current_password: str | None, *, is_postgres: bool
+) -> str | None:
+    """Why ``current_password`` does not prove the user is at the keyboard, or None when it does.
+
+    ``"current_password_required"`` for a missing or blank password; ``"current_password_invalid"`` for a wrong
+    one and for an account that has no password. Reads on the caller's connection only, so a caller that holds the
+    user's row sees the hash a take-back committed before it and blocks one that starts after (TASK-15680).
+    """
+    if not current_password or not current_password.strip():
+        return "current_password_required"
+    stored = await fetch_password_hash(db_connection, user_id, is_postgres=is_postgres)
+    if not stored or not verify_password(current_password, stored)[0]:
+        return "current_password_invalid"
+    return None
+
+
 # Global instance with thread-safe initialization
 _password_service: Optional[PasswordService] = None
 _password_service_lock = threading.Lock()

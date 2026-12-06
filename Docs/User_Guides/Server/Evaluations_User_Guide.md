@@ -5,6 +5,7 @@ See also: [Benchmark Creation and Runs (API + WebUI/Extension)](Benchmark_Creati
 ## Table of Contents
 - [Overview](#overview)
 - [Getting Started](#getting-started)
+- [Maintaining the local evaluation database](#maintaining-the-local-evaluation-database)
 - [Built-in Evaluation Types](#built-in-evaluation-types)
 - [Creating Custom Evaluations](#creating-custom-evaluations)
 - [Uploading Vendor Evaluations](#uploading-vendor-evaluations)
@@ -57,6 +58,22 @@ curl -X POST http://localhost:8000/api/v1/evaluations \
     ]
   }'
 ```
+
+## Maintaining the local evaluation database
+
+Use `--db-path` before `db` to select the SQLite file. Set `EVAL_DB` to the evaluation database used by your installation.
+
+```bash
+tldw-evals --db-path "$EVAL_DB" db status --format json
+tldw-evals --db-path "$EVAL_DB" db backup ./backups/evaluations.db
+tldw-evals --db-path "$EVAL_DB" db cleanup --days 90 --dry-run
+```
+
+`status` checks the evaluation schema through a read-only connection. The connection counts describe the CLI while it performs the check. An unreadable or uninitialized store returns an unhealthy status and a nonzero exit code.
+
+`backup` includes committed transactions from a live SQLite writer. The previous backup stays in place until the new file is ready. Close clients using the destination before replacing it.
+
+`cleanup` counts evaluation audit events older than the retention window in the selected file. Run the same command without `--dry-run` to delete those events. The minimum window is one day. Evaluation results and definitions are retained.
 
 ## Built-in Evaluation Types
 
@@ -351,6 +368,17 @@ while True:
 ```
 
 ## Interpreting Results
+
+### Recipe evidence and summarization timing
+
+Recipe run and report responses include candidate results and the evidence used
+to build the report. The database stores a single copy of shared sample and trace
+collections. The API restores the report arguments when it reads the run.
+
+For new summarization samples, `latency_ms` measures candidate generation and
+breaks ties between equally scored summaries. `total_latency_ms` includes
+generation and judging. Older samples retain their recorded `latency_ms`, which
+included judging, and have no separate total.
 
 ### Understanding Metrics
 ```python

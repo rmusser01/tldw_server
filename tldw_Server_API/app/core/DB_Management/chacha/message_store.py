@@ -5,8 +5,8 @@ import hashlib
 import json
 import sqlite3
 import threading
-from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -1413,6 +1413,34 @@ class MessageStore:
                 f"Cannot mutate message history: Conversation ID '{conversation_id}' not found or deleted."
             )
 
+    @contextmanager
+    def attachment_metadata_edit(self, message_id: str) -> Iterator[tuple[Any, dict[str, Any]]]:
+        """Keep attachment lookup, slot allocation and metadata publication on the same history fence."""
+        with ExitStack() as edit:
+            try:
+                state = edit.enter_context(self._locked_attachment_metadata(message_id))
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+                # The failed read has rolled back. Preserve metadata's existing create-on-access contract.
+                if not self._heal_message_metadata_table_if_missing(exc):
+                    raise
+                state = edit.enter_context(self._locked_attachment_metadata(message_id))
+            yield state
+
+    @contextmanager
+    def _locked_attachment_metadata(self, message_id: str) -> Iterator[tuple[Any, dict[str, Any]]]:
+        with self._ctx.transaction(preserve_existing=True) as conn:
+            conn.execute("SAVEPOINT attachment_metadata_edit")
+            try:
+                if self._lock_message_conversation(conn, message_id) is None:
+                    raise InputError("Attachment message does not exist")
+                current = self._get_message_metadata_for_merge(message_id, conn) or {}
+                yield conn, current
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT attachment_metadata_edit")
+                raise
+            finally:
+                conn.execute("RELEASE SAVEPOINT attachment_metadata_edit")
+
     def lock_message_for_edit(self, message_id: str, *, conn: Any) -> None:
         """Lock a live PostgreSQL message after its conversation fence."""
         if self._ctx.backend_type != BackendType.POSTGRESQL:
@@ -1763,6 +1791,38 @@ class MessageStore:
                 raise
             logger.error(f"Failed to fetch images for message {message_id}: {e}")
             return []
+
+    def get_message_images_map(self, message_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """Fetch ordered images for many messages in batched queries (non-strict).
+
+        Non-strict per-message semantics: a failed read contributes an empty
+        list rather than raising. Mirrors ``get_message_images`` row shape.
+        """
+        unique_ids = list(dict.fromkeys(message_ids))
+        images_by_message: dict[str, list[dict[str, Any]]] = {message_id: [] for message_id in unique_ids}
+        if not unique_ids:
+            return images_by_message
+        try:
+            for chunk_start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[chunk_start:chunk_start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                cursor = self._ctx.execute_query(
+                    "SELECT message_id, position, image_data, image_mime_type FROM message_images "
+                    f"WHERE message_id IN ({placeholders}) ORDER BY message_id, position ASC",  # nosec B608 - placeholders only; values bound
+                    tuple(chunk),
+                )
+                rows = cursor.fetchall()
+                columns = [col[0] for col in cursor.description] if cursor.description else []
+                for row in rows:
+                    record = dict(row) if isinstance(row, dict) else {columns[idx]: row[idx] for idx in range(len(columns))}
+                    img_bytes = record.get("image_data")
+                    if isinstance(img_bytes, memoryview):
+                        record["image_data"] = img_bytes.tobytes()
+                    images_by_message.setdefault(str(record.get("message_id")), []).append(record)
+            return images_by_message  # noqa: TRY300
+        except CharactersRAGDBError as e:
+            logger.error(f"Failed to fetch images for message batch: {e}")
+            return images_by_message
 
     # ------------------------------------------------------------------
     # Message retrieval
@@ -2493,6 +2553,24 @@ class MessageStore:
     # Message listing / querying
     # ------------------------------------------------------------------
 
+    def get_recent_conversation_text(self, conversation_id: str, limit: int) -> list[dict[str, Any]]:
+        """Read recent active messages for a text prompt without fetching attachment bytes."""
+        if limit <= 0:
+            return []
+        query = """
+            SELECT m.sender, m.content, m.timestamp,
+                   (m.image_mime_type IS NOT NULL OR EXISTS (
+                       SELECT 1 FROM message_images mi WHERE mi.message_id = m.id
+                   )) AS has_image
+            FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+        """
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
+        query += owner_filter + " ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?"
+        cursor = self._ctx.execute_query(query, (conversation_id, *owner_params, limit), read_only=True)
+        columns = [column[0] for column in cursor.description]
+        return [dict(row) if isinstance(row, dict) else dict(zip(columns, row)) for row in cursor.fetchall()]
+
     def get_messages_for_conversation(self, conversation_id: str, limit: int = 100, offset: int = 0,
                                       order_by_timestamp: str = "ASC", include_deleted: bool = False, *,
                                       strict_images: bool = False,
@@ -2589,12 +2667,27 @@ class MessageStore:
                 image_blob = record.get("image_data")
                 if isinstance(image_blob, memoryview):
                     record["image_data"] = image_blob.tobytes()
-                record["images"] = self.get_message_images(record["id"])
                 results.append(record)
+            page_images = self.get_message_images_map([str(record["id"]) for record in results])
+            for record in results:
+                record["images"] = page_images.get(str(record["id"]), [])
             return results  # noqa: TRY300
         except CharactersRAGDBError as e:
             logger.error(f"Database error fetching messages for conversation ID {conversation_id}: {e}")
             raise
+
+    def get_recent_memory_messages(
+        self, conversation_id: str, limit: int, *, conversation_client_id: str,
+    ) -> list[dict[str, Any]]:
+        """Read only the text of the latest live turns and return them in transcript order."""
+        query = """
+            SELECT m.sender, m.content FROM messages m
+            JOIN conversations c ON m.conversation_id = c.id
+            WHERE m.conversation_id = ? AND c.client_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+            ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?
+        """
+        rows = self._ctx.execute_query(query, (conversation_id, conversation_client_id, limit), read_only=True).fetchall()
+        return [dict(row) for row in reversed(rows)]
 
     def count_root_messages_for_conversation(self, conversation_id: str) -> int:
         """Count root (parentless) messages for a conversation."""
@@ -3291,20 +3384,49 @@ class MessageStore:
         try:
             self._ctx.db.ensure_message_metadata_table()
             transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
-            with transaction as transaction_conn:
-                if self._lock_message_conversation(transaction_conn, message_id) is None:
-                    return False
-                return self._add_message_metadata_with_conn(
-                    message_id,
-                    tool_calls,
-                    extra,
-                    transaction_conn,
-                )
+            try:
+                with transaction as transaction_conn:
+                    if self._lock_message_conversation(transaction_conn, message_id) is None:
+                        return False
+                    return self._add_message_metadata_with_conn(
+                        message_id,
+                        tool_calls,
+                        extra,
+                        transaction_conn,
+                    )
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as write_exc:
+                if conn is not None or not self._heal_message_metadata_table_if_missing(write_exc):
+                    raise
+                with self._ctx.transaction() as transaction_conn:
+                    if self._lock_message_conversation(transaction_conn, message_id) is None:
+                        return False
+                    return self._add_message_metadata_with_conn(
+                        message_id,
+                        tool_calls,
+                        extra,
+                        transaction_conn,
+                    )
         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
             if conn is not None:
                 raise
             logger.warning(f"add_message_metadata failed for message {message_id}: {e}")
             return False
+
+    def _heal_message_metadata_table_if_missing(self, exc: Exception) -> bool:
+        """Recreate message_metadata once when a read or write finds it dropped post-init.
+
+        The once-per-instance guard in ``_ensure_message_metadata_table`` keeps
+        the hot path free of per-call CREATE TABLE statements; this heal
+        preserves the documented auto-create-on-access contract when the table
+        disappears later in the instance's lifetime.
+        """
+        message = str(exc).lower()
+        if "message_metadata" not in message:
+            return False
+        if not any(marker in message for marker in ("no such table", "does not exist", "undefined table", "doesn't exist")):
+            return False
+        self._ctx.db.ensure_message_metadata_table(force=True)
+        return True
 
     def get_message_metadata(
         self,
@@ -3314,20 +3436,24 @@ class MessageStore:
         strict: bool = False,
     ) -> dict[str, Any] | None:
         """Fetch metadata; strict reads distinguish unavailable data from legacy rows."""
+        select_sql = (
+            "SELECT tool_calls_json, extra_json, last_modified "
+            "FROM message_metadata WHERE message_id = ?"
+        )
         try:
             self._ctx.db.ensure_message_metadata_table()
-            if conn is not None:
-                cursor = conn.execute(
-                    "SELECT tool_calls_json, extra_json, last_modified "
-                    "FROM message_metadata WHERE message_id = ?",
-                    (message_id,),
-                )
-            else:
-                cursor = self._ctx.execute_query(
-                    "SELECT tool_calls_json, extra_json, last_modified "
-                    "FROM message_metadata WHERE message_id = ?",
-                    (message_id,),
-                )
+
+            def _fetch() -> Any:
+                if conn is not None:
+                    return conn.execute(select_sql, (message_id,))
+                return self._ctx.execute_query(select_sql, (message_id,))
+
+            try:
+                cursor = _fetch()
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as fetch_exc:
+                if conn is not None or not self._heal_message_metadata_table_if_missing(fetch_exc):
+                    raise
+                cursor = _fetch()
             row = cursor.fetchone()
             if not row:
                 return None
@@ -3345,44 +3471,44 @@ class MessageStore:
             return None
 
     def get_message_metadata_map(self, message_ids: list[str]) -> dict[str, dict[str, Any]]:
-        """Fetch metadata for multiple messages in a single query."""
-        if not message_ids:
+        """Fetch metadata for multiple messages in batched queries."""
+        unique_ids = list(dict.fromkeys(message_ids))
+        if not unique_ids:
             return {}
 
         try:
             self._ctx.db.ensure_message_metadata_table()
-            if self._ctx.backend_type == BackendType.SQLITE:
-                placeholders = ",".join(["?"] * len(message_ids))
+
+            def _fetch_chunk(chunk: list[str]) -> list[Any]:
+                placeholders = ",".join("?" * len(chunk))
                 query = (
                     "SELECT message_id, tool_calls_json, extra_json, last_modified "
-                    f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608
+                    f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608 - placeholders only; values bound
                 )
-                cursor = self._ctx.execute_query(query, tuple(message_ids))
-                rows = cursor.fetchall()
-            else:
-                placeholders = ",".join(["%s"] * len(message_ids))
-                query = (
-                    "SELECT message_id, tool_calls_json, extra_json, last_modified "
-                    f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608
-                )
-                result = self._ctx.backend.execute(query, tuple(message_ids))
-                rows = result.fetchall()
+                cursor = self._ctx.execute_query(query, tuple(chunk))
+                return cursor.fetchall()
+
+            rows: list[Any] = []
+            healed = False
+            for chunk_start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[chunk_start:chunk_start + 500]
+                try:
+                    rows.extend(_fetch_chunk(chunk))
+                except _CHACHA_NONCRITICAL_EXCEPTIONS as fetch_exc:
+                    if healed or not self._heal_message_metadata_table_if_missing(fetch_exc):
+                        raise
+                    healed = True
+                    rows.extend(_fetch_chunk(chunk))
 
             metadata_by_message_id: dict[str, dict[str, Any]] = {}
             for row in rows:
-                try:
-                    message_id = str(row["message_id"])
-                    tc = row["tool_calls_json"]
-                    ex = row["extra_json"]
-                    lm = row["last_modified"]
-                except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                    message_id = str(row[0])
-                    tc = row[1]
-                    ex = row[2]
-                    lm = row[3]
+                message_id = str(self._row_value(row, "message_id", 0))
+                tc = self._row_value(row, "tool_calls_json", 1)
+                ex = self._row_value(row, "extra_json", 2)
+                lm = self._row_value(row, "last_modified", 3)
                 metadata_by_message_id[message_id] = {
-                    "tool_calls": json.loads(tc) if tc else None,
-                    "extra": json.loads(ex) if ex else None,
+                    "tool_calls": self._metadata_json_value(tc) if tc is not None else None,
+                    "extra": self._metadata_json_value(ex) if ex is not None else None,
                     "last_modified": lm,
                 }
             return metadata_by_message_id
@@ -3442,40 +3568,63 @@ class MessageStore:
         try:
             self._ctx.db.ensure_message_metadata_table()
             transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
-            with transaction as transaction_conn:
-                if self._lock_message_conversation(transaction_conn, message_id) is None:
-                    return False
-                current = self._get_message_metadata_for_merge(message_id, transaction_conn)
-                if current is None:
-                    return False
-                current_extra = current.get('extra') or {}
-                if merge and isinstance(current_extra, dict) and isinstance(extra, dict):
-                    merged = dict(current_extra)
-                    # Merge tool_results specially
-                    tr_existing = merged.get('tool_results') if isinstance(merged.get('tool_results'), dict) else {}
-                    tr_incoming = extra.get('tool_results') if isinstance(extra.get('tool_results'), dict) else {}
-                    if tr_existing or tr_incoming:
-                        merged['tool_results'] = {**tr_existing, **tr_incoming}
-                    # Merge top-level keys (favor incoming)
-                    for k, v in extra.items():
-                        if k == 'tool_results':
-                            continue
-                        merged[k] = v
-                    new_extra = merged
-                else:
-                    new_extra = extra
-                return self._add_message_metadata_with_conn(
-                    message_id,
-                    current.get('tool_calls'),
-                    new_extra,
-                    transaction_conn,
-                    advance_history=_advance_history,
-                )
+            try:
+                with transaction as transaction_conn:
+                    if self._lock_message_conversation(transaction_conn, message_id) is None:
+                        return False
+                    return self._set_message_metadata_extra_with_conn(
+                        message_id, extra, merge, transaction_conn, _advance_history
+                    )
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as write_exc:
+                if conn is not None or not self._heal_message_metadata_table_if_missing(write_exc):
+                    raise
+                with self._ctx.transaction() as transaction_conn:
+                    if self._lock_message_conversation(transaction_conn, message_id) is None:
+                        return False
+                    return self._set_message_metadata_extra_with_conn(
+                        message_id, extra, merge, transaction_conn, _advance_history
+                    )
         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
             if conn is not None:
                 raise
             logger.warning(f"set_message_metadata_extra failed for {message_id}: {e}")
             return False
+
+    def _set_message_metadata_extra_with_conn(
+        self,
+        message_id: str,
+        extra: dict[str, Any],
+        merge: bool,
+        transaction_conn: Any,
+        _advance_history: bool,
+    ) -> bool:
+        with nullcontext(transaction_conn):
+            current = self._get_message_metadata_for_merge(message_id, transaction_conn)
+            if current is None:
+                return False
+            current_extra = current.get('extra') or {}
+            if merge and isinstance(current_extra, dict) and isinstance(extra, dict):
+                merged = dict(current_extra)
+                # Merge tool_results specially
+                tr_existing = merged.get('tool_results') if isinstance(merged.get('tool_results'), dict) else {}
+                tr_incoming = extra.get('tool_results') if isinstance(extra.get('tool_results'), dict) else {}
+                if tr_existing or tr_incoming:
+                    merged['tool_results'] = {**tr_existing, **tr_incoming}
+                # Merge top-level keys (favor incoming)
+                for k, v in extra.items():
+                    if k == 'tool_results':
+                        continue
+                    merged[k] = v
+                new_extra = merged
+            else:
+                new_extra = extra
+            return self._add_message_metadata_with_conn(
+                message_id,
+                current.get('tool_calls'),
+                new_extra,
+                transaction_conn,
+                advance_history=_advance_history,
+            )
 
     def set_message_rag_context(
         self,
@@ -3563,11 +3712,22 @@ class MessageStore:
             if not include_rag_context:
                 return messages
 
-            # Attach RAG context to each message
-            for msg in messages:
-                msg_id = msg.get('id')
-                if msg_id:
-                    rag_context = self.get_message_rag_context(msg_id)
+            # Attach RAG context via one batched metadata query (was one
+            # round-trip per message).
+            message_ids = [msg.get('id') for msg in messages if msg.get('id')]
+            if message_ids:
+                metadata_map = self.get_message_metadata_map(message_ids)
+                for msg in messages:
+                    msg_id = msg.get('id')
+                    if not msg_id:
+                        continue
+                    metadata = metadata_map.get(msg_id)
+                    if not metadata:
+                        continue
+                    extra = metadata.get('extra')
+                    if not isinstance(extra, dict):
+                        continue
+                    rag_context = extra.get('rag_context')
                     if rag_context:
                         msg['rag_context'] = rag_context
 
@@ -3660,6 +3820,16 @@ class MessageStore:
         except CharactersRAGDBError as e:
             logger.error("Database error counting messages for conversations: {}", e)
             raise
+
+    def get_recent_tagging_messages(self, conversation_id: str, limit: int) -> list[dict[str, str]]:
+        """Read the newest live message IDs and text in deterministic newest-first order."""
+        rows = self._ctx.execute_query(
+            "SELECT m.id, m.content FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+            "WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE "
+            "ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?",
+            (conversation_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def get_latest_message_for_conversation(self, conversation_id: str) -> dict[str, Any] | None:
         """Fetch the most recent non-deleted message for a conversation."""

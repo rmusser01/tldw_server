@@ -115,7 +115,7 @@ const DEFAULT_READINESS_LABELS: Record<WatchlistReportReadinessState, string> = 
   ready: READY_STATE_LABEL,
   warning: "Needs review",
   blocked: BLOCKED_STATE_LABEL,
-  legacy_live_only: "Live provenance only"
+  legacy_live_only: "No saved evidence"
 }
 const DEFAULT_AUDIO_STATUS_LABELS: Record<AudioStatusLabelKey, string> = {
   completed: "Completed",

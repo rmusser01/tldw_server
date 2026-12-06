@@ -85,7 +85,7 @@ export const CollectionsPlaygroundPage: React.FC = () => {
           {t("collections:tabs.importExport", "Import/Export")}
         </span>
       ),
-      children: <ImportExportPanel />
+      children: <ImportExportPanel active={activeTab === "import-export"} />
     }
   ]
 

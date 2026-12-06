@@ -205,7 +205,7 @@ describe("PrototypeWorkspacePage", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("passes prototype share passwords from navigation state into collaborator entry", () => {
+  it("requires a fresh password when revisiting a legacy browser history entry", () => {
     searchParamsState.value = new URLSearchParams({
       share_token: "share-token-1"
     })
@@ -217,6 +217,6 @@ describe("PrototypeWorkspacePage", () => {
 
     expect(
       screen.getByTestId("prototype-workspace-session-view")
-    ).toHaveTextContent("Password:demo-pass")
+    ).toHaveTextContent("Password:none")
   })
 })

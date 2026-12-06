@@ -187,6 +187,13 @@ class APIKeyRotationRejected(ValueError, TransactionPassthroughError):
         super().__init__("API key not found or unauthorized")
 
 
+class APIKeySuspendedError(APIKeyRotationRejected):
+    """The source key is suspended after an account lock; the owner must restore it first."""
+
+    def __init__(self) -> None:
+        ValueError.__init__(self, "API key is suspended")
+
+
 # AuthNZ re-exports these bases so foundation code need not import AuthNZ.
 class UserRegistrationException(Exception):
     """Base exception for user registration system."""
@@ -711,6 +718,10 @@ class NetworkError(Exception):
         self.status_code = status_code
         self.classification = classification
         super().__init__(message)
+
+
+class ResponseTooLargeError(NetworkError):
+    """A response body exceeded the caller's byte limit during download."""
 
 
 HTTPHopErrorCode = Literal[
@@ -1385,6 +1396,10 @@ class EmbeddingWorkflowTraceError(ValueError):
     """Workflow trace data violated its safety or boundedness contract."""
 
 
+class RecipeLaunchConfigError(ValueError):
+    """A public field-level validation message from a recipe launch contract."""
+
+
 class RecipeEnqueueError(RuntimeError):
     """Raised when a recipe run cannot be enqueued into Jobs."""
 
@@ -1411,6 +1426,10 @@ class WritingAnnotationReviewEnqueueError(RuntimeError):
         self.error_code = error_code
 
 
+class OCRThresholdError(ValueError):
+    """An OCR threshold cannot be applied to the requested metrics."""
+
+
 class ExplainerValidationError(ValueError):
     """Raised when an Explainer API request violates workspace rules."""
 
@@ -1427,7 +1446,7 @@ class CodeGraphJobError(RuntimeError):
         self.retryable = retryable
 
 
-class PrototypeJobError(RuntimeError):
+class PrototypeJobError(RuntimeError, TransactionPassthroughError):
     """Worker-visible prototype job failure with explicit retry metadata."""
 
     def __init__(
@@ -1547,6 +1566,14 @@ class ResearchDiscoveryUpstreamError(ResearchDiscoveryError):
 
 class IngestionSourceValidationError(ValidationError):
     """Raised when an ingestion source payload fails validation."""
+
+
+# The scraper preserves the original asyncio cancellation and attaches its verified persistence state.
+WEB_CRAWL_CANCELLED_BEFORE_SAVE = "web_crawl_cancelled_before_save"
+
+
+class WebCrawlFailedBeforeSave(HTTPException):
+    """The crawl ended with no successful article before Media persistence began."""
 
 
 class IngestionSourceSchemaError(RuntimeError):
@@ -2272,3 +2299,11 @@ class LLMPolicyRefusal(HTTPException):
 
     def __init__(self, detail: str) -> None:
         super().__init__(status_code=400, detail=detail)
+
+
+class WebAnalysisRefusedBeforeSave(LLMPolicyRefusal):
+    """Web analysis was refused before the persistent scraper attempted a Media write."""
+
+    def __init__(self, refusal: LLMPolicyRefusal) -> None:
+        super().__init__(refusal.detail)
+        self.headers = refusal.headers

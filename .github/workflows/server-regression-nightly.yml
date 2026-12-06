@@ -35,3 +35,13 @@ jobs:
           fi
           gh workflow run ci.yml --ref dev --field nightly=true
           echo "Requested nightly after observing dev at $head. Verify the regression run's actual head SHA."
+
+      # Heavy browser E2E left required dev-PR CI (TASK-15788) and runs on dev only here, nightly,
+      # every tier; push to dev runs none (owner decision, 2026-11-30). frontend-e2e-tiers.yml
+      # exists on main, so it can be dispatched; the dispatch runs dev's copy against dev's head.
+      - name: Dispatch every E2E tier for dev
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh workflow run frontend-e2e-tiers.yml --ref dev --field tier=all-tiers
+          echo "Requested the nightly E2E tiers on dev."

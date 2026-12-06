@@ -32,6 +32,7 @@ export type EvaluationListResponse = {
   object?: "list"
   data: EvaluationSummary[]
   has_more?: boolean
+  next_cursor?: string | null
   first_id?: string | null
   last_id?: string | null
 }
@@ -110,6 +111,10 @@ export type CreateEvaluationPayload = {
   dataset_id?: string
   dataset?: DatasetSample[]
   metadata?: Record<string, any>
+}
+
+export type UpdateEvaluationPayload = Partial<Omit<CreateEvaluationPayload, "dataset_id">> & {
+  dataset_id?: string | null
 }
 
 export type CreateRunPayload = {
@@ -414,7 +419,7 @@ export async function getEvaluation(evalId: string) {
 
 export async function updateEvaluation(
   evalId: string,
-  payload: Partial<CreateEvaluationPayload>
+  payload: UpdateEvaluationPayload
 ) {
   return await apiSend<EvaluationDetail>({
     path: `/api/v1/evaluations/${encodeURIComponent(evalId)}` as any,

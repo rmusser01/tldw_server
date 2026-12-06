@@ -13,6 +13,7 @@ import { useCopyFeedback } from "@/components/Common/useCopyFeedback"
 
 interface CopyButtonProps {
   text: string
+  ariaLabel?: string
   className?: string
   size?: "small" | "middle" | "large"
   showTooltip?: boolean
@@ -20,6 +21,7 @@ interface CopyButtonProps {
 
 export const CopyButton: React.FC<CopyButtonProps> = ({
   text,
+  ariaLabel,
   className = "",
   size = "small",
   showTooltip = true
@@ -29,7 +31,8 @@ export const CopyButton: React.FC<CopyButtonProps> = ({
   const failedHint = useCopyFailedHint()
 
   // A refused write is shown next to the button, never left uncaught (G17).
-  const handleCopy = useCallback(() => {
+  const handleCopy = useCallback((event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
     void run(() => copyToClipboard({ text }))
   }, [run, text])
 
@@ -38,6 +41,7 @@ export const CopyButton: React.FC<CopyButtonProps> = ({
       type="text"
       size={size}
       className={className}
+      aria-label={ariaLabel ?? t("common:copyToClipboard", { defaultValue: "Copy to clipboard" })}
       onClick={handleCopy}
       icon={
         copied ? (

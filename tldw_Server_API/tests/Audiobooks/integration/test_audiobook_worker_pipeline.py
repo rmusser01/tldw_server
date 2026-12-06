@@ -5,6 +5,7 @@ import os
 import shutil
 import wave
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from fastapi import FastAPI
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.audio import audiobooks as audiobooks_endpoints
 from tldw_Server_API.app.api.v1.endpoints.audio.audiobooks import router as audiobooks_router
+from tldw_Server_API.app.api.v1.endpoints.outputs import router as outputs_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -180,6 +182,45 @@ def _build_job_payload(project_id: str) -> dict:
         "metadata": {"tts_model": "kokoro"},
         "project_id": project_id,
     }
+
+
+def test_worker_synthesizes_with_valid_markers_and_persists_adjusted_alignment(
+    user_base_dir, jobs_db_path, monkeypatch,
+):
+    speeds = []
+
+    async def generate(**kwargs):
+        speeds.append(kwargs["speed"])
+        text = kwargs["text"]
+        alignment = _alignment_payload_for(text)
+        for word in alignment["words"]:
+            start = text.index(word["word"])
+            word.update(char_start=start, char_end=start + len(word["word"]))
+        return b"FAKEAUDIO", alignment
+
+    monkeypatch.setattr(audiobook_jobs_worker, "_generate_tts_audio", generate)
+    payload = _build_job_payload("abk_inline_markers")
+    del payload["chapters"]
+    payload["source"]["raw_text"] = (
+        "[[chapter:id=ch_001]]\n[[speed=1]]\n[[speed=nan]]\nFirst.\n"
+        "[[ts=0:00:05.0]]\nSecond.\n[[ts=0:00:03.0]]\n[[ts=0:62:00.0]]\nThird."
+    )
+    manager = JobManager()
+    job = manager.create_job(
+        domain="audiobooks", queue="default", job_type="audiobook_generate", payload=payload, owner_user_id="1",
+    )
+    acquired = manager.acquire_next_job(
+        domain="audiobooks", queue="default", lease_seconds=60, worker_id="markers",
+    )
+    asyncio.run(audiobook_jobs_worker.process_audiobook_job(acquired, job_manager=manager, worker_id="markers"))
+
+    assert manager.get_job(job["id"])["status"] == "completed"
+    assert speeds == [1.0]
+    artifacts, _ = CollectionsDatabase(1).list_output_artifacts(job_id=job["id"], limit=20, offset=0)
+    alignment, = [row for row in artifacts if row.type == "audiobook_alignment"]
+    output = DatabasePaths.get_user_outputs_dir(1) / alignment.storage_path
+    words = json.loads(output.read_text())["words"]
+    assert [(w["start_ms"], w["end_ms"]) for w in words] == [(0, 500), (5000, 5500), (5500, 6000)]
 
 
 def _build_batch_payload(project_id: str) -> dict:
@@ -798,6 +839,7 @@ def client_user_only(monkeypatch, user_base_dir):
 
     app = FastAPI()
     app.include_router(audiobooks_router, prefix="/api/v1")
+    app.include_router(outputs_router, prefix="/api/v1")
 
     async def override_user():
         return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
@@ -806,6 +848,236 @@ def client_user_only(monkeypatch, user_base_dir):
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def run_owned_book(client_user_only, jobs_db_path, monkeypatch):
+    """Submit and execute genuine Jobs while returning the narrated text as the audio bytes."""
+
+    async def narrate(*, text, **kwargs):
+        return text.encode(), _alignment_payload_for(text)
+
+    monkeypatch.setattr(audiobook_jobs_worker, "_generate_tts_audio", narrate)
+    manager = JobManager()
+
+    def run(title, items, *, chapters=None, output=None, status="completed"):
+        payload = {
+            "project_title": title,
+            "items": [
+                {
+                    "source": {"input_type": "txt", "raw_text": content},
+                    "metadata": {"title": "Same Item"},
+                    "chapters": chapters,
+                }
+                for content in items
+            ],
+            "output": output or {"merge": False, "per_chapter": True, "formats": ["mp3"]},
+            "subtitles": {"formats": ["srt"], "mode": "sentence", "variant": "wide"},
+        }
+        response = client_user_only.post("/api/v1/audiobooks/jobs", json=payload)
+        assert response.status_code == 200, response.text
+        record = response.json()
+        acquired = manager.acquire_next_job(domain="audiobooks", queue="default", lease_seconds=60, worker_id="reader")
+        assert acquired and acquired["id"] == record["job_id"]
+        asyncio.run(audiobook_jobs_worker.process_audiobook_job(acquired, job_manager=manager, worker_id="reader"))
+        actual = manager.get_job(record["job_id"])
+        assert actual["status"] == status, actual.get("error_message")
+        return record
+
+    return run
+
+
+@pytest.mark.parametrize(("first_title", "second_title"), [
+    ("Repeated Title", "Repeated Title"), ("Same?Title", "Same!Title"),
+    ("A" * 190 + "first", "A" * 190 + "second"), ("界" * 195, "界" * 195),
+])
+def test_books_and_items_own_their_downloads(run_owned_book, client_user_only, first_title, second_title):
+    books = [(run_owned_book(t, [word + " one.", word + " two."]), word)
+             for t, word in ((first_title, "First"), (second_title, "Second"))]
+    db = CollectionsDatabase(1)
+    names = set()
+    for book, word in books:
+        records, total = db.list_output_artifacts(job_id=book["job_id"])
+        assert total == 6
+        for row in records:
+            assert row.storage_path not in names
+            names.add(row.storage_path)
+            assert row.storage_path.isascii() and len(row.storage_path.encode()) <= 255
+            metadata = json.loads(row.metadata_json)
+            item = metadata["item_index"]
+            expected = f"{word} {('one', 'two')[item]}."
+            download = client_user_only.get(f"/api/v1/outputs/{row.id}/download")
+            assert download.status_code == 200
+            header = unquote(download.headers["content-disposition"])
+            assert metadata["download_filename"] in header
+            assert len(metadata["download_filename"].encode()) <= 255
+            by_name = client_user_only.get("/api/v1/outputs/download/by-name",
+                                           params={"title": row.title, "format": row.format})
+            assert (by_name.status_code, by_name.content) == (200, download.content)
+            if row.type == "audiobook_alignment":
+                assert [w["word"] for w in download.json()["words"]] == expected.split()
+            elif row.type == "audiobook_audio":
+                assert download.content == expected.encode()
+                if first_title == "Repeated Title":
+                    assert f'Repeated_Title_item_{item + 1}_Same_Item_ch_001_audio.mp3' in download.headers["content-disposition"]
+            else:
+                assert expected in download.text
+
+
+def test_failed_audiobook_quota_keeps_previous_audio(run_owned_book, client_user_only, monkeypatch):
+    first = run_owned_book("Repeat", ["First manuscript."])
+    db = CollectionsDatabase(1)
+    audio = next(row for row in db.list_output_artifacts(job_id=first["job_id"])[0] if row.type == "audiobook_audio")
+    monkeypatch.setenv("AUDIOBOOK_ARTIFACT_QUOTA_MB", "0.000001")
+    run_owned_book("Repeat", ["Later manuscript."], status="failed")
+    delivery = client_user_only.get(f"/api/v1/outputs/{audio.id}/download")
+    assert (delivery.status_code, delivery.content) == (200, b"First manuscript.")
+
+
+@pytest.fixture
+def capture_merged_audio_paths(monkeypatch):
+    """Patch AudioConverter merge/convert/package helpers to record touched paths."""
+    paths = set()
+
+    async def concatenate(inputs, output_path, *args, **kwargs):
+        paths.update((*inputs, output_path))
+        output_path.write_bytes(b" ".join(p.read_bytes().strip() for p in inputs))
+        return True
+
+    async def convert(source, target, *args, **kwargs):
+        return await concatenate([source], target)
+
+    monkeypatch.setenv("AUDIOBOOK_CHAPTER_MAX_CHARS", "9")
+    monkeypatch.setattr(AudioConverter, "concat_audio_files", concatenate)
+    monkeypatch.setattr(AudioConverter, "convert_format", convert)
+    monkeypatch.setattr(AudioConverter, "package_m4b_with_chapters", concatenate)
+    return paths
+
+
+def test_merge_package_and_temporary_segments_belong_to_each_job(
+    run_owned_book,
+    client_user_only,
+    capture_merged_audio_paths,
+):
+    paths = capture_merged_audio_paths
+    temp_paths = DatabasePaths.get_user_temp_outputs_dir(1)
+    output = {"merge": True, "per_chapter": False, "formats": ["wav", "mp3", "m4b"]}
+    files = {}
+    previous_paths = set()
+    for word in ("First", "Other"):
+        paths.clear()
+        source = f"[[chapter:id=merged]]\n{word} dog. {word} cat."
+        book = run_owned_book("Repeated book", [source], output=output)
+        assert paths.isdisjoint(previous_paths)
+        previous_paths.update(paths)
+        assert len([p for p in paths if p.parent == temp_paths]) >= 3
+        rows, _ = CollectionsDatabase(1).list_output_artifacts(job_id=book["job_id"])
+        audio = [r for r in rows if r.format in {"wav", "mp3", "m4b"}]
+        assert {r.format for r in audio} == {"wav", "mp3", "m4b"}
+        files.update({r.id: f"{word} dog. {word} cat." for r in audio})
+    for output_id, expected in files.items():
+        response = client_user_only.get(f"/api/v1/outputs/{output_id}/download")
+        assert (response.status_code, response.text) == (200, expected)
+
+
+def test_preview_chapter_ids_download_the_selected_source_ranges(run_owned_book, client_user_only):
+    source = ("[[chapter:title=Generated]]\nFirst.\n[[chapter:id=ch_001]]\nSecond.\n"
+              "[[chapter:id=part]]\nThird.\n[[chapter:id=part]]\nFourth.\n[[chapter:id=part_2]]\nFifth.")
+    parse_input = {"source": {"input_type": "txt", "raw_text": source}, "detect_chapters": True}
+    preview = client_user_only.post("/api/v1/audiobooks/parse", json=parse_input).json()
+    chapters = preview["chapters"]
+    assert [c["chapter_id"] for c in chapters] == ["ch_002", "ch_001", "part", "part_3", "part_2"]
+    assert client_user_only.post("/api/v1/audiobooks/parse", json=parse_input).json()["chapters"] == chapters
+    selection = [{"chapter_id": c["chapter_id"], "include": True} for c in reversed(chapters)]
+    book = run_owned_book("Selections", [source], chapters=selection)
+    artifacts = client_user_only.get(f"/api/v1/audiobooks/jobs/{book['job_id']}/artifacts").json()["artifacts"]
+    by_chapter = {a["chapter_id"]: a for a in artifacts if a["artifact_type"] == "audio"}
+    assert len(by_chapter) == len(chapters)
+    for chapter in chapters:
+        expected = preview["normalized_text"][chapter["start_offset"]:chapter["end_offset"]].strip()
+        assert client_user_only.get(by_chapter[chapter["chapter_id"]]["download_url"]).text.strip() == expected
+
+
+def test_audiobook_legacy_storage_and_download_labels(client_user_only, run_owned_book):
+    old_name = "Historical_book_item_1_ch_001_audio.mp3"
+    db = CollectionsDatabase(1)
+    outputs = DatabasePaths.get_user_outputs_dir(1)
+    outputs.mkdir(parents=True, exist_ok=True)
+    (outputs / old_name).write_bytes(b"historical")
+    old = db.create_output_artifact(type_="audiobook_audio", title="Old chapter", format_="mp3", storage_path=old_name)
+    for url in (f"/api/v1/outputs/{old.id}/download", "/api/v1/outputs/download/by-name?title=Old+chapter"):
+        response = client_user_only.get(url)
+        assert response.content == b"historical"
+        assert old_name in response.headers["content-disposition"]
+    book = run_owned_book("Historical book", ["New content."])
+    row = next(r for r in db.list_output_artifacts(job_id=book["job_id"])[0] if r.type == "audiobook_audio")
+    renamed = client_user_only.patch(f"/api/v1/outputs/{row.id}", json={"title": "Friendly new title"})
+    assert renamed.status_code == 200
+    assert db.get_output_artifact(row.id).storage_path == row.storage_path
+    downloaded = client_user_only.get("/api/v1/outputs/download/by-name", params={"title": "Friendly new title"})
+    assert downloaded.content == b"New content."
+    assert "Friendly_new_title.mp3" in downloaded.headers["content-disposition"]
+
+
+def test_persisted_subtitle_from_worker_alignment_downloads_with_subtitle_extension(
+    client_user_only,
+    run_owned_book,
+):
+    book = run_owned_book("Subtitle Book", ["Hello subtitle world."])
+    db = CollectionsDatabase(1)
+    alignment = next(
+        row
+        for row in db.list_output_artifacts(job_id=book["job_id"])[0]
+        if row.type == "audiobook_alignment"
+    )
+    alignment_meta = json.loads(alignment.metadata_json)
+    assert alignment_meta["download_filename"].endswith(".json")
+
+    for fmt in ("srt", "vtt"):
+        exported = client_user_only.post(
+            "/api/v1/audiobooks/subtitles",
+            json={
+                "format": fmt,
+                "mode": "sentence",
+                "variant": "wide",
+                "alignment_output_id": alignment.id,
+                "persist": True,
+            },
+        )
+        assert exported.status_code == 200, exported.text
+        subtitle_id = int(exported.headers["X-Subtitle-Output-Id"])
+        subtitle_row = db.get_output_artifact(subtitle_id)
+        subtitle_meta = json.loads(subtitle_row.metadata_json)
+        assert "download_filename" not in subtitle_meta
+        assert "original_title" not in subtitle_meta
+
+        download = client_user_only.get(exported.headers["X-Subtitle-Download-Url"])
+        assert download.status_code == 200
+        disposition = unquote(download.headers["content-disposition"])
+        assert f".{fmt}" in disposition
+        assert ".json" not in disposition
+        assert "Hello subtitle world." in download.text
+
+    outputs_dir = DatabasePaths.get_user_outputs_dir(1)
+    mismatched_name = "subtitle_mismatched.vtt"
+    (outputs_dir / mismatched_name).write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n", encoding="utf-8")
+    mismatched = db.create_output_artifact(
+        type_="audiobook_subtitle",
+        title="Mismatched Subtitle",
+        format_="vtt",
+        storage_path=mismatched_name,
+        metadata_json=json.dumps(
+            {
+                "download_filename": "Subtitle_Book_ch_001_alignment.json",
+                "original_title": "Mismatched Subtitle",
+            }
+        ),
+    )
+    fallback_download = client_user_only.get(f"/api/v1/outputs/{mismatched.id}/download")
+    assert fallback_download.status_code == 200
+    fallback_disposition = unquote(fallback_download.headers["content-disposition"])
+    assert mismatched_name in fallback_disposition
+    assert ".json" not in fallback_disposition
 
 
 def test_audiobook_artifacts_endpoint_lists_outputs(

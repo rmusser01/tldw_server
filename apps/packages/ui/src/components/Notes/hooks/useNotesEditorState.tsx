@@ -160,8 +160,13 @@ const toNoteTitle = (note: unknown): string | null => {
   return typeof value === 'string' ? value : null
 }
 
-const offlineDraftKeyFor = (noteId: string | number | null | undefined) =>
-  noteId == null ? NOTES_OFFLINE_NEW_DRAFT_KEY : `note:${String(noteId)}`
+const newOfflineDraftKey = () => {
+  const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`
+  return `${NOTES_OFFLINE_NEW_DRAFT_KEY}:${id}`
+}
+
+const offlineDraftKeyFor = (noteId: string | number | null | undefined, newDraftKey: string) =>
+  noteId == null ? newDraftKey : `note:${String(noteId)}`
 
 /** How often the offline queue retries once it owns a draft (NS-05). */
 const NOTES_OFFLINE_QUEUE_RETRY_MS = 60_000
@@ -230,7 +235,6 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     setKeywordSuggestionSelection,
     editorDisabled,
   } = deps
-  const saveOwnerReady = Boolean(authorityScope && connectionConfig)
   const syncSavedNoteToList = useNotesListSaveRefresh(deps.queryClient, refetch)
   const callerCapabilities = useCallerCapabilities()
   const callerCapabilitiesRef = React.useRef(callerCapabilities)
@@ -451,13 +455,26 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   const [openingLinkedChat, setOpeningLinkedChat] = React.useState(false)
 
   // ---- offline draft state ----
-  const [offlineDraftQueue, setOfflineDraftQueue] = useNotesAuthorityState<Record<string, OfflineDraftEntry>>(authorityScope, {})
+  const [offlineDraftQueue, setScopedQueue] = useNotesAuthorityState<Record<string, OfflineDraftEntry>>(authorityScope, {})
   const [offlineDraftQueueHydrated, setOfflineDraftQueueHydrated] = useNotesAuthorityState(authorityScope, false)
   const offlineDraftStorageKey = authorityScope ? `${NOTES_OFFLINE_DRAFT_QUEUE_STORAGE_KEY}:${authorityScope}` : null
-  const offlineDraftQueueRef = React.useRef<Record<string, OfflineDraftEntry>>({})
-  offlineDraftQueueRef.current = offlineDraftQueue
+  const offlineDraftQueueRef = React.useRef(offlineDraftQueue)
+  // Each verified owner generation receives a distinct setter, even when returning to an earlier account.
+  const currentQueueSetterRef = React.useRef(setScopedQueue)
+  if (currentQueueSetterRef.current !== setScopedQueue) {
+    currentQueueSetterRef.current = setScopedQueue
+    offlineDraftQueueRef.current = offlineDraftQueue
+  }
+  // The next replay can start before React renders the previous acknowledgement.
+  const setOfflineDraftQueue = React.useCallback((update: React.SetStateAction<typeof offlineDraftQueue>) => {
+    if (!authorityScope || currentQueueSetterRef.current !== setScopedQueue) return
+    const next = typeof update === 'function' ? update(offlineDraftQueueRef.current) : update
+    offlineDraftQueueRef.current = next
+    setScopedQueue(next)
+  }, [authorityScope, setScopedQueue])
   const offlineSyncInFlightRef = React.useRef<number | null>(null)
   const restoredInitialOfflineDraftRef = React.useRef(false)
+  const newDraftKeyRef = React.useRef(NOTES_OFFLINE_NEW_DRAFT_KEY)
 
   // ---- refs ----
   const autosaveTimeoutRef = React.useRef<number | null>(null)
@@ -543,10 +560,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   }, [])
 
   // ---- offline draft helpers ----
-  const currentOfflineDraftKey = React.useMemo(() => {
-    if (selectedId == null) return NOTES_OFFLINE_NEW_DRAFT_KEY
-    return `note:${String(selectedId)}`
-  }, [selectedId])
+  const currentOfflineDraftKey = offlineDraftKeyFor(selectedId, newDraftKeyRef.current)
 
   // Reads the latest editor snapshot from refs, so the unmount and pagehide
   // backstops and a chained leave flush never persist a stale render.
@@ -557,7 +571,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       const nowIso = overrides?.updatedAt || new Date().toISOString()
       const noteId = selectedIdRef.current
       const snapshot = editRevisionRef.current
-      const key = offlineDraftKeyFor(noteId)
+      const key = offlineDraftKeyFor(noteId, newDraftKeyRef.current)
       const pending = pendingWriteRef.current
       // Retain the exact operation as well as the immutable key/body during teardown.
       const request = pending?.authority === authorityEpochRef.current && pending.selection === noteSelectionEpochRef.current &&
@@ -593,6 +607,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   )
 
   const applyOfflineDraftToEditor = React.useCallback((draft: OfflineDraftEntry) => {
+    if (draft.noteId == null) newDraftKeyRef.current = draft.key
     const title = String(draft.title || '')
     const content = stripKnowledgeNoteProvenance(String(draft.content || ''))
     const keywords = Array.isArray(draft.keywords) ? [...draft.keywords] : []
@@ -650,7 +665,6 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       } catch {
         return false
       }
-      offlineDraftQueueRef.current = nextQueue
       setOfflineDraftQueue(nextQueue)
       return true
     },
@@ -669,7 +683,6 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     if (!current[key]) return
     const next = { ...current }
     delete next[key]
-    offlineDraftQueueRef.current = next
     setOfflineDraftQueue(next)
   }, [setOfflineDraftQueue])
 
@@ -1009,7 +1022,14 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     void refreshTaskStateForNote(selectedId)
   }, [refreshTaskStateForNote, selectedId])
 
-  const resetEditor = React.useCallback(() => {
+  const resetEditor = React.useCallback(({ startNewDraft = false } = {}) => {
+    const queue = offlineDraftQueueRef.current
+    const previous = queue[newDraftKeyRef.current]
+    if (startNewDraft && previous) {
+      // A deliberate new editor stays blank on reopen while the previous create awaits sync.
+      setOfflineDraftQueue({ ...queue, [previous.key]: { ...previous, editorClosed: true } })
+    }
+    newDraftKeyRef.current = newOfflineDraftKey()
     noteSelectionEpochRef.current += 1
     pendingSelectionEpochRef.current = null
     activeSaveRef.current?.abort()
@@ -1041,7 +1061,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     replaceWysiwygHtml(EMPTY_WYSIWYG_HTML)
     setWysiwygSessionDirty(false)
     markdownBeforeWysiwygRef.current = null
-  }, [assignSelectedVersion, clearAssistUndoState, clearTaskState, dispatchSave, replaceWysiwygHtml, setDirtyFlag, setEditorKeywords, setMonitoringNotice, setOriginalMetadata])
+  }, [assignSelectedVersion, clearAssistUndoState, clearTaskState, dispatchSave, replaceWysiwygHtml, setDirtyFlag, setEditorKeywords, setMonitoringNotice, setOfflineDraftQueue, setOriginalMetadata])
 
   /** User-facing reason a save did not reach the server (NS-02, NS-03). */
   const describeSaveFailure = React.useCallback(
@@ -1093,7 +1113,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   /** True when the offline queue holds exactly what the editor shows. */
   const isDraftKeptOnDevice = React.useCallback(() => {
     const snapshot = editRevisionRef.current
-    const queued = offlineDraftQueueRef.current[offlineDraftKeyFor(selectedIdRef.current)]
+    const queued = offlineDraftQueueRef.current[offlineDraftKeyFor(selectedIdRef.current, newDraftKeyRef.current)]
     return Boolean(
       queued &&
         queued.syncState !== 'conflict' &&
@@ -1137,7 +1157,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
 
   const markEditsDiscarded = React.useCallback(() => {
     discardedRevisionRef.current = editRevisionRef.current.revision
-    dropOfflineDraftNow(offlineDraftKeyFor(selectedIdRef.current))
+    dropOfflineDraftNow(offlineDraftKeyFor(selectedIdRef.current, newDraftKeyRef.current))
   }, [dropOfflineDraftNow])
 
   /** Ask what to do with edits that could not be saved (cause-specific, NS-02/NS-03). */
@@ -1415,7 +1435,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         headers: { 'X-TLDW-Expected-User-ID': String(user.id) },
         abortSignal: controller.signal
       }
-      dropOfflineDraftNow(offlineDraftKeyFor(noteId))
+      dropOfflineDraftNow(offlineDraftKeyFor(noteId, newDraftKeyRef.current))
       selectionEpoch += 1
       const loaded = await loadDetail(noteId, ownedRequest, local.revision)
       if (!loaded || !isCurrent()) return false
@@ -1700,15 +1720,15 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         }
         return false
       }
-      if (
-        offlineSyncInFlightRef.current != null &&
-        offlineDraftQueueRef.current[offlineDraftKeyFor(selectedIdRef.current)]?.syncState === 'syncing'
-      ) {
+      // A chained leave flush must use the current identity and queued request.
+      const noteId = selectedIdRef.current
+      const draftKey = offlineDraftKeyFor(noteId, newDraftKeyRef.current)
+      const queuedDraft = offlineDraftQueueRef.current[draftKey]
+      if (offlineSyncInFlightRef.current != null && queuedDraft?.syncState === 'syncing') {
         // The offline queue is sending this note's draft right now; its result
         // re-arms autosave, and saving in parallel would race it into a 409.
         return false
       }
-      const queuedDraft = offlineDraftQueueRef.current[offlineDraftKeyFor(selectedIdRef.current)]
       const onlinePending = pendingWriteRef.current
       if (isOnline && !browserReportsOffline() && queuedDraft?.pendingWrite &&
           !(onlinePending?.authority === authorityEpochRef.current && onlinePending.selection === noteSelectionEpochRef.current &&
@@ -1722,9 +1742,6 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         const sync = await syncOfflineDraftQueueRef.current(queuedDraft.key)
         return Boolean(sync?.synced) && authorityEpochRef.current === epoch && noteSelectionEpochRef.current === sync?.selectionEpoch
       }
-      // Read identity and version from refs: a save chained right after
-      // another (the leave flush) must not use a stale render's values.
-      const noteId = selectedIdRef.current
       const baseVersion = expectedVersionOverride ?? selectedVersionRef.current
       const snapshot = editRevisionRef.current
       const saveEpoch = ++saveEpochRef.current
@@ -1875,7 +1892,6 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           return response
         }
         const monitoringContext = { isCurrent, ownerId: user.id, request: ownedRequest, capability }
-        const draftKey = offlineDraftKeyFor(noteId)
         const acknowledgeOfflineDraft = (savedNoteId: string | number, version: number | null, head: KnowledgeNoteHead) => {
           if (!hasNewerEdits()) {
             dropOfflineDraftNow(draftKey)
@@ -1894,7 +1910,6 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             metadata: { ...latest.originalMetadata, ...head }, backlinkConversationId: latest.backlinkConversationId,
             backlinkMessageId: latest.backlinkMessageId
           }
-          offlineDraftQueueRef.current = next
           setOfflineDraftQueue(next)
         }
         if (restoreProvenance) {
@@ -2067,21 +2082,17 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           : classifyNoteSaveError(e)
         if (failure?.kind === 'conflict' && !isVersionConflictError(e)) failure.kind = 'server'
         if (isDefinitiveWriteRejection(e)) {
-          const key = offlineDraftKeyFor(noteId)
-          const queued = offlineDraftQueueRef.current[key]
+          const queued = offlineDraftQueueRef.current[draftKey]
           if (queued?.pendingWrite) {
-            const next = { ...offlineDraftQueueRef.current, [key]: { ...queued, pendingWrite: undefined } }
-            offlineDraftQueueRef.current = next
+            const next = { ...offlineDraftQueueRef.current, [draftKey]: { ...queued, pendingWrite: undefined } }
             setOfflineDraftQueue(next)
           }
         }
         if (failure?.kind === 'conflict') {
           pendingWriteRef.current = null
-          const draftKey = offlineDraftKeyFor(noteId)
           const queued = offlineDraftQueueRef.current[draftKey]
           if (queued) {
             const next = { ...offlineDraftQueueRef.current, [draftKey]: { ...queued, pendingWrite: undefined, syncState: 'conflict' as const } }
-            offlineDraftQueueRef.current = next
             setOfflineDraftQueue(next)
           }
           if (noteId != null && ownedSaveRequest) {
@@ -2238,7 +2249,6 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           const queue = { ...offlineDraftQueueRef.current, [draft.key]: { ...draft, pendingWrite: pending } }
           if (!offlineDraftStorageKey) return cancelledResult
           writeNotesEditorOfflineDraftQueue(offlineDraftStorageKey, queue)
-          offlineDraftQueueRef.current = queue
           setOfflineDraftQueue(queue)
         }
         const saved = await bgRequest<NotesWriteResponse>({
@@ -2294,7 +2304,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     const requestEpoch = authorityEpochRef.current
     if (offlineSyncInFlightRef.current === requestEpoch) return
     // The editor's own save in flight already carries the open note's draft.
-    const editorDraftKey = savingInFlightRef.current ? offlineDraftKeyFor(selectedIdRef.current) : null
+    const editorDraftKey = savingInFlightRef.current ? offlineDraftKeyFor(selectedIdRef.current, newDraftKeyRef.current) : null
     const queuedEntries = Object.values(offlineDraftQueueRef.current)
       .filter((entry) => entry.syncState !== 'conflict' && entry.key !== editorDraftKey && (onlyKey == null || entry.key === onlyKey))
       .sort((a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime())
@@ -2322,6 +2332,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         const latestEntry = offlineDraftQueueRef.current[queuedEntry.key] || queuedEntry
         const editorSelectionEpoch = noteSelectionEpochRef.current
         const editorNoteId = selectedIdRef.current
+        const selectedDraftKey = offlineDraftKeyFor(editorNoteId, newDraftKeyRef.current)
         const editorEditRevision = editRevisionRef.current.revision
         const editorStillSelected = () => noteSelectionEpochRef.current === editorSelectionEpoch && selectedIdRef.current === editorNoteId
         const syncResult = await syncOfflineDraftEntry(latestEntry)
@@ -2344,7 +2355,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             }
             return next
           })
-          if (editorStillSelected() && ((editorNoteId == null && syncResult.key === NOTES_OFFLINE_NEW_DRAFT_KEY) || String(editorNoteId) === syncResult.noteId)) {
+          if (editorStillSelected() && syncResult.key === selectedDraftKey) {
             const latest = editRevisionRef.current
             const dirty = isDirtyRef.current || Boolean(differs({ title: latest.title, content: latest.content, keywords: latest.editorKeywords }))
             savedTitleRef.current = { noteId: syncResult.noteId, title: syncResult.savedTitle ?? String(submitted?.title || '') }
@@ -2389,7 +2400,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
               }
             }
           })
-          if (editorStillSelected() && syncResult.key === offlineDraftKeyFor(selectedIdRef.current)) {
+          if (editorStillSelected() && syncResult.key === selectedDraftKey) {
             dispatchSave({
               type: 'save-failed',
               failure: { kind: 'conflict', status: 409, message: syncResult.message },
@@ -2461,7 +2472,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       try {
         // This policy endpoint is administrator-only; ordinary note editing and
         // heuristic title suggestions work without reading server admin settings.
-        const user = await tldwAuth.getCurrentUser()
+        // The role is only a hint (the server enforces it), so it may come from
+        // the principal the authority check verified moments earlier for the
+        // same token (XP-16; extends decision 25).
+        const user = await tldwAuth.getCurrentUser({ reuseRecentVerification: true })
         if (
           authorityScopeRef.current !== requestAuthorityScope ||
           !user?.is_active || user.role?.trim().toLowerCase() !== 'admin'
@@ -2759,12 +2773,12 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       if (!hasModifier || lowered !== 's' || event.altKey || event.shiftKey) return
       if (!isEditorSaveShortcutContext(event.target)) return
       event.preventDefault()
-      if (editorDisabled || !saveOwnerReady) return
+      if (editorDisabled) return
       void saveNote()
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [editorDisabled, saveNote, saveOwnerReady])
+  }, [editorDisabled, saveNote])
 
   // Autosave: debounce (with a max wait) while dirty, back off after transient
   // failures, and never run during a conflict, a fatal error or while the
@@ -2772,7 +2786,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   const offlineSyncStateForEditor = currentOfflineDraft?.syncState
   React.useEffect(() => {
     clearAutosaveTimeout()
-    if (editorDisabled || !saveOwnerReady || saving) return
+    if (editorDisabled || saving) return
     if (!content.trim() && !title.trim()) return
     const delay = nextAutosaveDelayMs(saveState, {
       now: Date.now(),
@@ -2786,7 +2800,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       void saveNoteRef.current?.({ showSuccessMessage: false, trigger: 'auto' })
     }, delay)
     return clearAutosaveTimeout
-  }, [clearAutosaveTimeout, content, editorDisabled, isDirty, offlineSyncStateForEditor, saveOwnerReady, saveState, saving, title])
+  }, [clearAutosaveTimeout, content, editorDisabled, isDirty, offlineSyncStateForEditor, saveState, saving, title])
 
   // A newer server version while local edits are pending is a conflict now,
   // not a modal at the next autosave (NS-N2, NS-03).
@@ -2930,6 +2944,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   // Offline draft persistence
   React.useEffect(() => {
     restoredInitialOfflineDraftRef.current = false
+    newDraftKeyRef.current = newOfflineDraftKey()
     if (!offlineDraftStorageKey) return
     if (typeof window === 'undefined') {
       setOfflineDraftQueueHydrated(true)
@@ -2964,12 +2979,14 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   React.useEffect(() => {
     if (!offlineDraftQueueHydrated) return
     if (restoredInitialOfflineDraftRef.current) return
+    restoredInitialOfflineDraftRef.current = true
     if (selectedId != null) return
     if (title.trim().length > 0 || content.trim().length > 0 || editorKeywords.length > 0) return
-    const draft = offlineDraftQueue[NOTES_OFFLINE_NEW_DRAFT_KEY]
-    if (!draft) return
-    restoredInitialOfflineDraftRef.current = true
-    applyOfflineDraftToEditor(draft)
+    const draft = Object.values(offlineDraftQueue)
+      .filter(entry => entry.noteId == null && !entry.editorClosed &&
+        (entry.key === NOTES_OFFLINE_NEW_DRAFT_KEY || entry.key.startsWith(`${NOTES_OFFLINE_NEW_DRAFT_KEY}:`)))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+    if (draft) applyOfflineDraftToEditor(draft)
   }, [
     applyOfflineDraftToEditor,
     content,
@@ -3344,7 +3361,6 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     saving,
     saveIndicator, setSaveIndicator,
     saveStatus: saveState.status,
-    saveOwnerReady,
     saveIssue,
     saveStatusDetail,
     leaveGuard,

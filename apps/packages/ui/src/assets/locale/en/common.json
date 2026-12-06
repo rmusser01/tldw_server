@@ -422,6 +422,15 @@
     "friendlyGenericHint": "Try again in a moment, or open Health & diagnostics to inspect server health.",
     "providerUnavailableSummary": "Couldn't reach {{model}}.",
     "providerUnavailableSummaryGeneric": "Couldn't reach this model's provider.",
+    "selectedModel": "the selected model",
+    "providerKeySummary": "The provider rejected the credentials for {{model}}.",
+    "providerKeyHint": "Check the provider key and its access to this model, then retry.",
+    "openModelSettings": "Open model settings",
+    "providerQuotaSummary": "The provider reached a rate limit or quota for {{model}}.",
+    "configuredProviderEndpoint": "Configured provider endpoint",
+    "providerQuotaHint": "Check the provider's quota or billing. For a temporary rate limit, retry later or switch models.",
+    "unattributedKeySummary": "An API key was rejected.",
+    "unattributedKeyHint": "Check the key used for this request, then retry.",
     "providerUnavailableHint": "Your tldw server is fine, but this model's provider didn't respond. Start the provider or switch models.",
     "gatewayUnavailableHint": "The model's provider, or a proxy in front of your tldw server, didn't respond. Check that both are running, or switch models.",
     "switchModel": "Switch model",
@@ -767,7 +776,22 @@
     "agoShort": "ago",
     "minutesAgoShort": "{{count}}m ago",
     "hoursAgoShort": "{{count}}h ago",
-    "daysAgoShort": "{{count}}d ago"
+    "daysAgoShort": "{{count}}d ago",
+    "inMinutesShort": "in {{count}}m",
+    "inHoursShort": "in {{count}}h",
+    "inDaysShort": "in {{count}}d",
+    "minutesAgo_one": "{{count}} minute ago",
+    "minutesAgo_other": "{{count}} minutes ago",
+    "hoursAgo_one": "{{count}} hour ago",
+    "hoursAgo_other": "{{count}} hours ago",
+    "daysAgo_one": "{{count}} day ago",
+    "daysAgo_other": "{{count}} days ago",
+    "inMinutes_one": "in {{count}} minute",
+    "inMinutes_other": "in {{count}} minutes",
+    "inHours_one": "in {{count}} hour",
+    "inHours_other": "in {{count}} hours",
+    "inDays_one": "in {{count}} day",
+    "inDays_other": "in {{count}} days"
   },
   "help": {
     "loadFailed": "Help could not be loaded. Reconnect, save any edits, then reload the page.",
@@ -777,6 +801,45 @@
     "pageHelp": "Page Help",
     "tutorials": "Tutorials",
     "shortcuts": "Shortcuts",
+    "glossary": "Glossary",
+    "glossaryTerms": {
+      "chat": {
+        "label": "Chat",
+        "definition": "A series of messages between you and a model."
+      },
+      "temporaryChat": {
+        "label": "Temporary chat",
+        "definition": "A chat that stays out of your chat history."
+      },
+      "saved": {
+        "label": "Saved",
+        "definition": "The app stored your latest changes on this device or on the server."
+      },
+      "tag": {
+        "label": "Tag",
+        "definition": "A label you add to make related notes or chats easier to find."
+      },
+      "character": {
+        "label": "Character",
+        "definition": "A role with instructions that shape how the model replies."
+      },
+      "avatar": {
+        "label": "Avatar",
+        "definition": "The artwork shown for a character."
+      },
+      "knowledge": {
+        "label": "Knowledge",
+        "definition": "Sources you can search and use to support answers."
+      },
+      "searchContext": {
+        "label": "Search & Context",
+        "definition": "The panel where you find sources and choose what the model can read in a chat."
+      },
+      "compareModels": {
+        "label": "Compare models",
+        "definition": "On the full chat page, send the same message to several models and compare their replies."
+      }
+    },
     "tutorialsHint": "Complete tutorials to learn the interface",
     "tutorialList": "Tutorial list",
     "shortcutList": "Shortcut list"
@@ -943,5 +1006,14 @@
     "failed": "We could not confirm the continued reply. Your original exchange and draft are kept. Reload this chat and check for the saved reply before trying again."
   },
   "saveToNotesUnavailable": "Notes isn't available on this server.",
-  "openNote": "Open note"
+  "openNote": "Open note",
+  "back": "Back",
+  "clear": "Clear",
+  "disabled": "Disabled",
+  "enabled": "Enabled",
+  "no": "No",
+  "yes": "Yes",
+  "pagination": {
+    "itemsPerPage": "{{count}} / page"
+  }
 }

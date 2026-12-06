@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from math import ceil
 from typing import Any, NoReturn
 
@@ -23,6 +24,25 @@ def _reject_non_json_constant(token: str) -> NoReturn:
     """Reject nonstandard numeric constants accepted by the Python JSON decoder."""
     message = f"Invalid JSON constant: {token}"
     raise ValueError(message)
+
+
+MAX_MEDIA_LIST_PAGE_SIZE = 100
+
+
+def bounded_media_page_size(requested: int) -> int:
+    """Return the effective page size for both active and trashed media reads."""
+    if requested < 1:
+        raise ValueError("Results per page must be 1 or greater.")
+    return min(requested, MAX_MEDIA_LIST_PAGE_SIZE)
+
+
+def visible_trash_filter(db: MediaDbLike) -> tuple[str, tuple[str, ...]]:
+    """Limit personal trash listings and empty-trash operations to the same rows."""
+    where = "deleted = 0 AND is_trash = 1 AND system_operation_id IS NULL"
+    if getattr(db, "backend_type", None) == BackendType.POSTGRESQL:
+        where += " AND COALESCE(CAST(owner_user_id AS TEXT), client_id) = ?"
+        return where, (media_owner_identity(db.client_id),)
+    return where, ()
 
 
 class MediaLookupRepository:
@@ -117,6 +137,52 @@ class MediaLookupRepository:
             page_filter = " AND dv.id > ?"
             page_params = (*params, page[-1]["version_id"])
 
+    def _reference_media_filter(self) -> tuple[str, tuple[str, ...]]:
+        """Scope a connector lookup to active media in its owner's catalog."""
+        where = "m.deleted = 0 AND m.is_trash = 0 AND m.system_operation_id IS NULL"
+        if self.session.backend_type == BackendType.POSTGRESQL:
+            where += " AND COALESCE(CAST(m.owner_user_id AS TEXT), m.client_id) = ?"
+            return where, (media_owner_identity(self.session.client_id),)
+        return where, ()
+
+    def reference_id_by_doi(self, doi: str) -> int | None:
+        """Read one matching active media ID through the existing identifier index."""
+        where, params = self._reference_media_filter()
+        row = self.session.execute_query(
+            f"""SELECT m.id FROM DocumentVersionIdentifiers ids
+                JOIN DocumentVersions dv ON dv.id = ids.dv_id JOIN Media m ON m.id = dv.media_id
+                WHERE ids.doi = ? AND dv.deleted = 0 AND {where}
+                ORDER BY m.last_modified DESC, m.id DESC LIMIT 1""",  # nosec B608 - fixed visibility predicate
+            (doi, *params),
+        ).fetchone()
+        return row["id"] if row else None
+
+    def reference_metadata_candidates(self) -> Iterator[dict[str, Any]]:
+        """Yield the latest active version per media item, newest ID first in bounded pages."""
+        db = self.session
+        is_postgres = db.backend_type == BackendType.POSTGRESQL
+        metadata = "dv.safe_metadata" if is_postgres else "CAST(dv.safe_metadata AS BLOB)"
+        where, params = self._reference_media_filter()
+        query = f"""SELECT m.id AS media_id, m.title, {metadata} AS safe_metadata FROM Media m
+            JOIN DocumentVersions dv ON dv.id = (
+                SELECT v.id FROM DocumentVersions v WHERE v.media_id = m.id AND v.deleted = 0
+                ORDER BY v.version_number DESC, v.id DESC LIMIT 1)
+            WHERE dv.safe_metadata IS NOT NULL AND {where}"""  # nosec B608 - fixed projection and visibility
+
+        page_size = 64
+        page_filter = ""
+        page_params = params
+        while True:
+            rows = db.execute_query(
+                query + page_filter + " ORDER BY m.id DESC LIMIT ?", (*page_params, page_size)
+            ).fetchall()
+            for row in rows:
+                yield dict(row)
+            if len(rows) < page_size:
+                return
+            page_filter = " AND m.id < ?"
+            page_params = (*params, rows[-1]["media_id"])
+
     def by_id(
         self,
         media_id: int,
@@ -196,14 +262,18 @@ class MediaLookupRepository:
         *,
         max_chars: int,
         owner_user_id: str | None = None,
+        current_content_only: bool = False,
+        for_update: bool = False,
     ) -> dict[str, Any] | None:
-        """Return bounded text-only fields for standalone Slides generation."""
+        """Return bounded text with the source precedence requested by the caller."""
         if isinstance(media_id, bool) or not isinstance(media_id, int) or not 1 <= media_id <= 2**63 - 1:
             raise InputError("media_id must be a positive 64-bit integer.")  # noqa: TRY003
         if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
             raise InputError("max_chars must be a positive integer.")  # noqa: TRY003
         if owner_user_id is not None and (not isinstance(owner_user_id, str) or not owner_user_id.strip()):
             raise InputError("owner_user_id must be a non-empty string.")  # noqa: TRY003
+        if for_update and not current_content_only:
+            raise InputError("Only current media content can be locked by the source projection.")  # noqa: TRY003
 
         prefix_chars = max_chars + 1
         backend_name = getattr(getattr(self.session, "backend_type", None), "name", None)
@@ -260,18 +330,13 @@ class MediaLookupRepository:
                 NULLIF(TRIM(m.content), '')
             )
         """
+        source_type_column = ""
+        if current_content_only:
+            resolved_text = "m.content"
+            source_type_column = "m.type AS media_type,"
         invalid_expression = "FALSE" if is_postgres else f"COALESCE(INSTR({resolved_text}, CHAR(0)), 0) > 0"
 
-        query = f"""
-            SELECT
-                m.id AS id,
-                SUBSTR(
-                    {resolved_text},
-                    1,
-                    ?
-                ) AS source_text,
-                {invalid_expression} AS source_invalid
-            FROM Media m
+        source_joins = "" if current_content_only else f"""
             LEFT JOIN Transcripts t
               ON t.id = COALESCE(
                     (
@@ -307,12 +372,27 @@ class MediaLookupRepository:
                     LIMIT 1
                 )
              AND dv.deleted = {false_literal}
+        """  # nosec B608
+        row_lock = "FOR NO KEY UPDATE OF m" if for_update and is_postgres else ""
+        query = f"""
+            SELECT
+                m.id AS id,
+                {source_type_column}
+                SUBSTR(
+                    {resolved_text},
+                    1,
+                    ?
+                ) AS source_text,
+                {invalid_expression} AS source_invalid
+            FROM Media m
+            {source_joins}
             WHERE m.id = ?
               AND m.system_operation_id IS NULL
               AND m.deleted = {false_literal}
               AND m.is_trash = {false_literal}
               {owner_clause}
             LIMIT 1
+            {row_lock}
         """  # nosec B608
         params = (
             prefix_chars,
@@ -505,6 +585,7 @@ class MediaLookupRepository:
         *,
         include_deleted: bool = False,
         include_trash: bool = False,
+        limit: int | None = None,
     ) -> list[str]:
         conditions = ["system_operation_id IS NULL", "type IS NOT NULL AND type != ''"]
         if not include_deleted:
@@ -513,10 +594,14 @@ class MediaLookupRepository:
             conditions.append("is_trash = 0")
 
         query = f"SELECT DISTINCT type FROM Media WHERE {' AND '.join(conditions)} ORDER BY type ASC"  # nosec B608
+        if limit is not None:
+            if limit < 1:
+                raise InputError("Media type limit must be positive.")
+            query += " LIMIT ?"
 
         db = self.session
         try:
-            cursor = db.execute_query(query)
+            cursor = db.execute_query(query, (limit,) if limit is not None else ())
             return [row["type"] for row in cursor.fetchall() if row["type"]]
         except (DatabaseError, sqlite3.Error) as exc:
             logger.error("Error fetching distinct media types: {}", exc, exc_info=True)
@@ -537,8 +622,7 @@ class MediaLookupRepository:
     ) -> tuple[list[dict[str, Any]], int, int, int]:
         if page < 1:
             raise ValueError("Page number must be 1 or greater.")  # noqa: TRY003
-        if results_per_page < 1:
-            raise ValueError("Results per page must be 1 or greater.")  # noqa: TRY003
+        results_per_page = bounded_media_page_size(results_per_page)
 
         offset = (page - 1) * results_per_page
         db = self.session
@@ -608,18 +692,28 @@ class MediaLookupRepository:
         *,
         page: int = 1,
         results_per_page: int = 10,
+        search: str | None = None,
     ) -> tuple[list[dict[str, Any]], int, int, int]:
         if page < 1:
             raise ValueError("Page number must be 1 or greater.")  # noqa: TRY003
-        if results_per_page < 1:
-            raise ValueError("Results per page must be 1 or greater.")  # noqa: TRY003
+        results_per_page = bounded_media_page_size(results_per_page)
 
         offset = (page - 1) * results_per_page
         db = self.session
+        where, params = visible_trash_filter(db)
+        term = (search or "").strip()
+        if term:
+            is_postgres = getattr(db, "backend_type", None) == BackendType.POSTGRESQL
+            lower = "lower" if is_postgres else "media_unicode_lower"
+            position = "strpos" if is_postgres else "instr"
+            columns = ("title", "type", "CAST(id AS TEXT)", "url")
+            matches = " OR ".join(f"{position}({lower}({column}), {lower}(?)) > 0" for column in columns)
+            where += f" AND ({matches})"
+            params += (term,) * len(columns)
         try:
             count_cursor = db.execute_query(
-                "SELECT COUNT(*) AS total_items FROM Media WHERE deleted = 0 "
-                "AND is_trash = 1 AND system_operation_id IS NULL"
+                f"SELECT COUNT(*) AS total_items FROM Media WHERE {where}",  # nosec B608 -- Fixed predicates.
+                params,
             )
             count_row = count_cursor.fetchone()
             total_items = count_row["total_items"] if count_row else 0
@@ -627,16 +721,9 @@ class MediaLookupRepository:
             results: list[dict[str, Any]] = []
             if total_items > 0:
                 items_cursor = db.execute_query(
-                    """
-                    SELECT id, title, type, uuid, trash_date
-                    FROM Media
-                    WHERE deleted = 0
-                      AND is_trash = 1
-                      AND system_operation_id IS NULL
-                    ORDER BY trash_date DESC, last_modified DESC, id DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    (results_per_page, offset),
+                    f"SELECT id, title, type, uuid, trash_date FROM Media WHERE {where} "  # nosec B608 -- Fixed predicates.
+                    "ORDER BY trash_date DESC, last_modified DESC, id DESC LIMIT ? OFFSET ?",
+                    (*params, results_per_page, offset),
                 )
                 results = [dict(row) for row in items_cursor.fetchall()]
 
@@ -652,4 +739,4 @@ class MediaLookupRepository:
             raise DatabaseError(f"Unexpected error during trash pagination: {exc}") from exc  # noqa: TRY003
 
 
-__all__ = ["MediaLookupRepository"]
+__all__ = ["MediaLookupRepository", "visible_trash_filter"]

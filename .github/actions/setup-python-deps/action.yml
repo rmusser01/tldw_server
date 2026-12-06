@@ -1,5 +1,5 @@
 name: "Setup Python and install deps"
-description: "Setup Python with pip cache and install project deps (optionally via uv)."
+description: "Setup Python, restore the pip cache and install project deps (optionally via uv)."
 inputs:
   python-version:
     description: "Python version to use"
@@ -15,7 +15,7 @@ inputs:
     required: false
     default: 'true'
   enable-pip-cache:
-    description: "Enable actions/setup-python pip cache"
+    description: "Restore the pip cache (saved only on push to dev or main)"
     required: false
     default: 'true'
   requirements-files:
@@ -56,19 +56,41 @@ runs:
           echo 'EOF'
         } >> "$GITHUB_OUTPUT"
 
-    - name: Setup Python with pip cache
-      if: inputs.enable-pip-cache == 'true'
+    - name: Setup Python
       uses: actions/setup-python@v6
       with:
         python-version: ${{ inputs.python-version }}
-        cache: pip
-        cache-dependency-path: ${{ steps.resolve-cache-paths.outputs.paths }}
 
-    - name: Setup Python without pip cache
-      if: inputs.enable-pip-cache != 'true'
-      uses: actions/setup-python@v6
+    # The pip cache is restored on every event and saved (at the end of this action) only on push
+    # to dev or main (TASK-15788). setup-python's own `cache: pip` saved from every pull request
+    # too, into that PR's ref scope, which no other PR can read: it only evicted useful entries.
+    - name: Key the pip cache
+      id: pip-cache-key
+      if: inputs.enable-pip-cache == 'true'
+      shell: bash
+      env:
+        CACHE_PATHS: ${{ steps.resolve-cache-paths.outputs.paths }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
+      run: |
+        set -euo pipefail
+        digest="$(python -c 'import hashlib, os, sys
+        h = hashlib.sha256()
+        for path in os.environ["CACHE_PATHS"].splitlines():
+            if os.path.isfile(path.strip()):
+                h.update(open(path.strip(), "rb").read())
+        print(h.hexdigest()[:32])')"
+        prefix="pip-${RUNNER_OS}-${RUNNER_ARCH}-py${PYTHON_VERSION}-"
+        echo "prefix=${prefix}" >> "$GITHUB_OUTPUT"
+        echo "key=${prefix}${digest}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the pip cache
+      id: pip-cache
+      if: inputs.enable-pip-cache == 'true'
+      uses: actions/cache/restore@v5
       with:
-        python-version: ${{ inputs.python-version }}
+        path: ~/.cache/pip
+        key: ${{ steps.pip-cache-key.outputs.key }}
+        restore-keys: ${{ steps.pip-cache-key.outputs.prefix }}
 
     - name: Ensure pip cache directory exists
       shell: bash
@@ -122,6 +144,13 @@ runs:
         done << 'REQS'
         ${{ inputs.requirements-files }}
         REQS
+
+    - name: Save the pip cache
+      if: inputs.enable-pip-cache == 'true' && github.event_name == 'push' && steps.pip-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: ~/.cache/pip
+        key: ${{ steps.pip-cache-key.outputs.key }}
 
     - name: Enforce pytest plugin isolation
       shell: bash

@@ -58,11 +58,13 @@ const hostedOnlyRoutes = [
     path: '/auth/magic-link',
     title: 'Magic Link Sign-In Is Not Active Here',
     Component: MagicLinkPage,
+    realPageInSelfHost: true,
   },
   {
     path: '/auth/reset-password',
     title: 'Password Reset Is Not Active Here',
     Component: ResetPasswordPage,
+    realPageInSelfHost: true,
   },
   {
     path: '/auth/verify-email',
@@ -82,7 +84,7 @@ describe('hosted-only placeholder pages', () => {
     vi.unstubAllEnvs();
   });
 
-  it.each(hostedOnlyRoutes)(
+  it.each(hostedOnlyRoutes.filter((route) => !route.realPageInSelfHost))(
     '$path points self-host users directly to local auth settings',
     ({ path, title, Component }) => {
       vi.stubEnv('NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE', 'self_host');

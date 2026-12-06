@@ -843,6 +843,59 @@ class TestMediaListDetailEndpoints:
         else:
             assert len(data_p2["items"]) == 0 # Should be empty if only one page
 
+    def test_trash_search_filters_before_counting_and_paging(self):
+        """An older item is restorable by its title, type, ID, or source URL."""
+        target, _, _ = self.db.add_media_with_keywords(
+            title="ÉCHO Needle %_", media_type="ebook",
+            url="https://fixture.invalid/retired-source", content="Original text",
+        )
+        assert self.db.mark_as_trash(target)
+        for index in range(20):
+            media_id, _, _ = self.db.add_media_with_keywords(
+                title=f"Filler {index}", media_type="video", content=f"Entry {index}",
+                url=f"https://fixture.invalid/filler-{index}",
+            )
+            assert self.db.mark_as_trash(media_id)
+
+        def page(search=None, number=1, size=20):
+            params = {"page": number, "results_per_page": size}
+            if search is not None:
+                params["search"] = search
+            response = self.client.get("/api/v1/media/trash", params=params)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        assert target not in [item["id"] for item in page()["items"]]
+        assert [item["id"] for item in page(number=2)["items"]] == [target]
+        for search in ("  nEEdle  ", "écho", "%_", "ebOoK", "retired-source"):
+            result = page(search)
+            assert [item["id"] for item in result["items"]] == [target], search
+            assert result["pagination"]["total_items"] == result["pagination"]["total_pages"] == 1
+        first, second = (page("Filler", number, 10) for number in (1, 2))
+        assert first["pagination"]["total_items"] == second["pagination"]["total_items"] == 20
+        assert first["pagination"]["total_pages"] == second["pagination"]["total_pages"] == 2
+        assert len({item["id"] for item in first["items"] + second["items"]}) == 20
+        assert target in [item["id"] for item in page(str(target))["items"]]
+        assert page("Multi Test Doc")["pagination"]["total_items"] == 0
+        assert page("needle", 2)["items"] == []
+        requested = {"search": "écho", "include_keywords": "true"}
+        initial = self.client.get("/api/v1/media/trash", params=requested)
+        assert initial.is_success
+        assert initial.json()["items"][0]["url"] == f"/api/v1/media/{target}"
+        assert "keywords" in initial.json()["items"][0]
+        cached = {"If-None-Match": initial.headers["ETag"]}
+        assert self.client.get("/api/v1/media/trash", params=requested, headers=cached).status_code == 304
+        assert self.client.post(f"/api/v1/media/{target}/restore").is_success
+        updated = self.client.get("/api/v1/media/trash", params=requested, headers=cached)
+        assert updated.status_code == 200 and updated.headers["ETag"] != initial.headers["ETag"]
+        assert page("needle")["pagination"]["total_items"] == 0
+        assert page()["pagination"]["total_items"] == 20
+        cleared = self.client.post("/api/v1/media/trash/empty")
+        assert cleared.is_success, cleared.text
+        assert cleared.json()["deleted_count"] == 20
+        assert page()["pagination"]["total_items"] == 0
+        assert self.client.get(f"/api/v1/media/{target}").is_success
+
     def test_get_media_trash_pagination_includes_canonical_page_metadata(self):
         doc_id = self.media_ids["document"]
         trash_response = self.client.delete(f"/api/v1/media/{doc_id}")

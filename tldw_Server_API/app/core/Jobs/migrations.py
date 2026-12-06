@@ -416,7 +416,6 @@ CREATE INDEX IF NOT EXISTS idx_jobs_lookup ON jobs(domain, queue, status, availa
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_lease ON jobs(leased_until);
 CREATE INDEX IF NOT EXISTS idx_jobs_owner_status ON jobs(owner_user_id, status, created_at);
-CREATE INDEX IF NOT EXISTS idx_jobs_batch_group ON jobs(batch_group);
 -- Cover ready vs scheduled scans
 CREATE INDEX IF NOT EXISTS idx_jobs_status_available_at ON jobs(status, available_at);
 
@@ -503,6 +502,15 @@ CREATE INDEX IF NOT EXISTS idx_jobs_archive_migration
     id,
     COALESCE(uuid, '')
   );
+
+CREATE TABLE IF NOT EXISTS media_ingest_upload_cancellations (
+  owner_user_id TEXT NOT NULL,
+  batch_group TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  PRIMARY KEY (owner_user_id, batch_group)
+);
+CREATE INDEX IF NOT EXISTS idx_media_ingest_upload_cancellations_expiry
+  ON media_ingest_upload_cancellations(owner_user_id, expires_at);
 
 -- Immutable correlation for user-facing idempotent operations. Job state,
 -- progress, result, and errors remain exclusively in jobs/jobs_archive.
@@ -1398,12 +1406,13 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
             ensure_retry_admission_index(conn, backend="sqlite")
-            with contextlib.suppress(_JOBS_DB_EXCEPTIONS):
-                conn.execute("ALTER TABLE jobs ADD COLUMN batch_group TEXT")
             columns = {
                 str(row[1])
                 for row in conn.execute("PRAGMA table_info(jobs)").fetchall()
             }
+            if "batch_group" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN batch_group TEXT")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_batch_group ON jobs(batch_group)")
             if "expired_lease_policy" not in columns:
                 conn.execute(
                     "ALTER TABLE jobs ADD COLUMN expired_lease_policy TEXT "
@@ -1462,7 +1471,7 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
                     "(LENGTH(no_attempt_recovery_fingerprint) = 64 AND "
                     "no_attempt_recovery_fingerprint NOT GLOB '*[^0-9a-f]*'))"
                 )
-            with contextlib.suppress(_JOBS_DB_EXCEPTIONS):
+            if "batch_group" not in archive_columns:
                 conn.execute("ALTER TABLE jobs_archive ADD COLUMN batch_group TEXT")
             with contextlib.suppress(_JOBS_DB_EXCEPTIONS):
                 conn.execute(

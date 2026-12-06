@@ -10,7 +10,7 @@ import pytest
 from tldw_Server_API.app.core.Embeddings.request_batching import (
     BatchRequest,
     RequestBatcher,
-    create_embeddings_batch_async,
+    submit_texts,
 )
 from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import HFModelCfg
 from tldw_Server_API.app.core.Embeddings.simplified_config import (
@@ -50,7 +50,7 @@ async def test_batched_requests_include_provider_credentials(monkeypatch):
         return [[0.1] for _ in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         fake_create_embeddings_batch_async,
         raising=True,
     )
@@ -107,7 +107,7 @@ async def test_process_batch_skips_cancelled_futures(monkeypatch):
         return [[0.1] for _ in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         fake_create_embeddings_batch_async,
         raising=True,
     )
@@ -190,7 +190,7 @@ async def test_override_config_passthrough(monkeypatch, tmp_path):
         return [[0.42] for _ in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         fake_create_embeddings_batch_async,
         raising=True,
     )
@@ -636,7 +636,7 @@ async def test_global_batch_helper_passes_metadata(monkeypatch):
         raising=True,
     )
 
-    result = await create_embeddings_batch_async(
+    result = await submit_texts(
         texts=["hello"],
         config={},
         model_id_override="openai:text-embedding-3-small",
@@ -679,7 +679,7 @@ async def test_global_batch_helper_uses_default_model_id(monkeypatch):
         }
     }
 
-    result = await create_embeddings_batch_async(
+    result = await submit_texts(
         texts=["hello"],
         config=config,
     )
@@ -696,7 +696,7 @@ async def test_config_override_creates_distinct_queues(monkeypatch):
         return [[float(len(text))] for text in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         fake_create_embeddings_batch_async,
         raising=True,
     )
@@ -829,7 +829,7 @@ async def test_shutdown_cancels_processing_tasks(monkeypatch):
         return [[0.1] for _ in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         fake_create_embeddings_batch_async,
         raising=True,
     )
@@ -876,7 +876,7 @@ async def test_submit_request_restarts_cancelled_processing_task(monkeypatch):
         return [[float(call_counter["count"])] for _ in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         fake_create_embeddings_batch_async,
         raising=True,
     )
@@ -1052,7 +1052,7 @@ async def test_provider_failure_settles_all_submitters_and_keeps_queue_usable(mo
         return [[0.25, 0.5] for _ in texts]
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch_async",
+        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
         provider,
     )
     submitters = [
@@ -1075,3 +1075,138 @@ async def test_provider_failure_settles_all_submitters_and_keeps_queue_usable(mo
         await asyncio.gather(*submitters, return_exceptions=True)
         await batcher.shutdown()
         await asyncio.gather(*owners, return_exceptions=True)
+
+
+def _failing_batcher():
+    config = EmbeddingsConfig(
+        providers=[ProviderConfig(name="openai", api_key="sk-test", models=["text-embedding-3-small"])],
+        batching=BatchingConfig(enabled=True, max_batch_size=4, batch_timeout_ms=10, adaptive_batching=False),
+        security=SecurityConfig(enable_rate_limiting=False),
+        default_provider="openai",
+        default_model="text-embedding-3-small",
+    )
+    return RequestBatcher(config=config)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["process_batch", "process_queue"])
+async def test_batch_failure_logs_type_not_text(monkeypatch, path):
+    from loguru import logger as loguru_logger
+
+    secret = "sk-LEAKED-key and the user's input text"
+    batcher = _failing_batcher()
+    loop = asyncio.get_running_loop()
+    batch = [
+        BatchRequest(
+            request_id="req-1",
+            text="the user's input text",
+            model="text-embedding-3-small",
+            provider="openai",
+            metadata={},
+            future=loop.create_future(),
+            timestamp=time.time(),
+        )
+    ]
+    lines: list[str] = []
+    sink = loguru_logger.add(
+        lambda message: lines.append(str(message)),
+        level=0,
+        filter="tldw_Server_API.app.core.Embeddings.request_batching",
+    )
+    try:
+        if path == "process_batch":
+
+            async def failing_run(texts, user_app_config, model_id_override=None):
+                raise RuntimeError(secret)
+
+            monkeypatch.setattr(
+                "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
+                failing_run,
+                raising=True,
+            )
+            await batcher._process_batch(batch, "openai", "text-embedding-3-small")
+            # the caller gets the exception through its future
+            assert isinstance(batch[0].future.exception(), RuntimeError)
+        else:
+            key = ("openai", "text-embedding-3-small", "fp")
+            batcher.queues[key] = deque()
+            calls = {"n": 0}
+
+            async def collect(self, queue):
+                calls["n"] += 1
+                if calls["n"] > 1:
+                    raise asyncio.CancelledError
+                return batch
+
+            async def failing_process(self, items, provider, model):
+                raise RuntimeError(secret)
+
+            batcher._collect_batch = MethodType(collect, batcher)
+            batcher._process_batch = MethodType(failing_process, batcher)
+            with pytest.raises(asyncio.CancelledError):
+                await batcher._process_queue(key)
+    finally:
+        loguru_logger.remove(sink)
+        with suppress(Exception):
+            await batcher.shutdown()
+    text = "".join(lines)
+    assert "RuntimeError" in text
+    assert "sk-LEAKED" not in text and "input text" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["dead_queue_task", "provider_fallback", "fingerprint"])
+async def test_debug_logs_type_not_text(monkeypatch, path):
+    from loguru import logger as loguru_logger
+
+    secret = "sk-LEAKED-key"
+    batcher = _failing_batcher()
+    lines: list[str] = []
+    sink = loguru_logger.add(
+        lambda message: lines.append(str(message)),
+        level=0,
+        filter="tldw_Server_API.app.core.Embeddings.request_batching",
+    )
+    try:
+        if path == "dead_queue_task":
+            key = batcher._queue_key("openai", "text-embedding-3-small", None)
+            dead = asyncio.get_running_loop().create_future()
+            dead.set_exception(KeyError(secret))
+            dead.exception()  # retrieve it so asyncio does not log the text itself
+            batcher.processing_tasks[key] = dead
+            monkeypatch.setattr(batcher, "_start_processing_task", lambda queue_key: None)
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(batcher.submit_request("t", "text-embedding-3-small", "openai"), 0.05)
+            batcher.queues[key].clear()  # shutdown would otherwise process the queued request
+        elif path == "provider_fallback":
+
+            class Service:
+                async def create_embedding(self, **kwargs):
+                    raise ValueError(secret)
+
+            monkeypatch.setattr(
+                "tldw_Server_API.app.core.Embeddings.async_embeddings.get_async_embedding_service",
+                lambda: Service(),
+                raising=True,
+            )
+            monkeypatch.setattr(batcher, "_build_user_app_config", lambda provider, model: {}, raising=True)
+            monkeypatch.setattr(
+                "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embedding",
+                lambda text, config, model_id_override=None: [0.0],
+                raising=True,
+            )
+            await batcher._process_single("t", "text-embedding-3-small", "openai")
+        else:
+
+            class Bad:
+                def __str__(self):
+                    raise RuntimeError(secret)
+
+            batcher._fingerprint_config({"k": Bad()})
+    finally:
+        loguru_logger.remove(sink)
+        with suppress(Exception):
+            await batcher.shutdown()
+    text = "".join(lines)
+    assert "sk-LEAKED" not in text
+    assert any(name in text for name in ("KeyError", "ValueError", "RuntimeError"))

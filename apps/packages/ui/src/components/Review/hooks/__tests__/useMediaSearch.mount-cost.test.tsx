@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { bgRequest } from "@/services/background-proxy"
 import { useMediaSearch } from "../useMediaSearch"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useConnectionStore } from "@/store/connection"
 
 // W4 Stage 3 (WP-43) pins: one media + one notes request per search, facets
@@ -17,7 +18,7 @@ vi.mock("@plasmohq/storage", () => ({
   }
 }))
 
-const MEDIA_LISTING_PATH = "/api/v1/media/?page=1&results_per_page=20&include_keywords=true"
+const MEDIA_LISTING_PATH = "/api/v1/media/?page=1&results_per_page=20&include_keywords=true&include_media_types=true"
 // Notes ride the notes API's own contract (#3149): limit/offset paging with
 // include_keywords, built by buildReviewNotesRequestPath.
 const NOTES_LISTING_PATH = "/api/v1/notes/?limit=20&offset=0&include_keywords=true"
@@ -28,8 +29,7 @@ const DISCOVERY_PATH = "/api/v1/media/?page=1&results_per_page=50"
 const t = (key: string, options?: Record<string, unknown>) =>
   String(options?.defaultValue ?? key)
 
-const mountSearch = () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+const mountSearch = (client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) => {
   const feedback: string[] = []
   const message = {
     error: (text: string) => feedback.push(text),
@@ -45,6 +45,14 @@ const mountSearch = () => {
 
 const callPaths = () =>
   vi.mocked(bgRequest).mock.calls.map((call) => String(call?.[0]?.path || ""))
+
+const verifiedAccountRevision = () => {
+  vi.spyOn(tldwClient, "getDomainCacheConfigSnapshot").mockReturnValue({
+    serverUrl: "http://fixture.invalid", authMode: "multi-user"
+  })
+  vi.spyOn(tldwClient, "assertDomainCacheRevision").mockImplementation(() => {})
+  return vi.spyOn(tldwClient, "getDomainCacheRevision").mockResolvedValue(1)
+}
 
 beforeEach(() => {
   useConnectionStore.setState(({ state }) => ({ state: { ...state, isConnected: true, serverUrl: "http://fixture.invalid" } }))
@@ -94,6 +102,103 @@ describe("Media search mount cost (WP-43)", () => {
     await waitFor(() => expect(result.current.results).toHaveLength(2))
     await act(async () => {})
     expect(result.current.availableMediaTypes).toEqual(["pdf"])
+  })
+
+  it("offers and filters by a type beyond the first page using a single listing", async () => {
+    vi.mocked(bgRequest).mockResolvedValueOnce({
+      items: [{ id: 1, title: "First page", type: "pdf" }],
+      media_types: ["audio", "pdf"],
+      pagination: { total_items: 50, total_pages: 3 }
+    }).mockResolvedValue({ results: [], pagination: { total: 0 } })
+    const { result } = mountSearch()
+    await waitFor(() => expect(result.current.availableMediaTypes).toEqual(["audio", "pdf"]))
+    expect(callPaths()).toEqual([MEDIA_LISTING_PATH])
+
+    await act(async () => { result.current.setMediaTypes(["audio"]) })
+    await waitFor(() => expect(vi.mocked(bgRequest).mock.calls.at(-1)?.[0]).toMatchObject({
+      path: expect.stringContaining("/api/v1/media/search?"),
+      body: expect.objectContaining({ media_types: ["audio"] })
+    }))
+  })
+
+  it("reuses fresh types for the same account and retrieves new ones after an account switch", async () => {
+    const revision = verifiedAccountRevision()
+    const page = { items: [{ id: 1, title: "First page", type: "pdf" }] }
+    vi.mocked(bgRequest).mockResolvedValueOnce({ ...page, media_types: ["audio", "pdf"] })
+    const first = mountSearch()
+    await waitFor(() => expect(first.result.current.availableMediaTypes).toEqual(["audio", "pdf"]))
+    first.unmount()
+
+    vi.mocked(bgRequest).mockResolvedValueOnce(page)
+    const returning = mountSearch(first.client)
+    await waitFor(() => expect(returning.result.current.results).toHaveLength(1))
+    expect(returning.result.current.availableMediaTypes).toEqual(["audio", "pdf"])
+    expect(callPaths().at(-1)).not.toContain("include_media_types")
+    returning.unmount()
+
+    revision.mockResolvedValue(2)
+    vi.mocked(bgRequest).mockResolvedValueOnce({ ...page, media_types: ["pdf", "video"] })
+    const next = mountSearch(first.client)
+    await waitFor(() => expect(next.result.current.availableMediaTypes).toEqual(["pdf", "video"]))
+    expect(callPaths().at(-1)).toBe(MEDIA_LISTING_PATH)
+
+    vi.mocked(bgRequest).mockResolvedValueOnce({ ...page, media_types: ["html", "pdf", "video"] })
+    await act(async () => { await next.result.current.refetch() })
+    expect(next.result.current.availableMediaTypes).toEqual(["html", "pdf", "video"])
+    expect(callPaths().at(-1)).toBe(MEDIA_LISTING_PATH)
+  })
+
+  it("keeps same-account suggestions during a listing outage for this session only", async () => {
+    verifiedAccountRevision()
+    vi.mocked(bgRequest).mockResolvedValueOnce({
+      items: [{ id: 1, title: "First page", type: "pdf" }], media_types: ["audio", "pdf"]
+    })
+    const first = mountSearch()
+    await waitFor(() => expect(first.result.current.availableMediaTypes).toEqual(["audio", "pdf"]))
+    first.unmount()
+
+    vi.mocked(bgRequest).mockRejectedValue(new TypeError("Failed to fetch"))
+    const returning = mountSearch(first.client)
+    await waitFor(() => expect(returning.feedback).toHaveLength(1))
+    expect(returning.result.current.availableMediaTypes).toEqual(["audio", "pdf"])
+    expect(callPaths().at(-1)).not.toContain("include_media_types")
+    returning.unmount()
+
+    const restarted = mountSearch()
+    await waitFor(() => expect(restarted.feedback).toHaveLength(1))
+    expect(restarted.result.current.availableMediaTypes).toEqual([])
+    expect(callPaths().at(-1)).toBe(MEDIA_LISTING_PATH)
+  })
+
+  it("discovers types again after the 24-hour cache expires", async () => {
+    verifiedAccountRevision()
+    const now = Date.now()
+    vi.mocked(bgRequest).mockResolvedValueOnce({ items: [], media_types: ["audio"] })
+    const first = mountSearch()
+    await waitFor(() => expect(first.result.current.availableMediaTypes).toEqual(["audio"]))
+    first.unmount()
+
+    vi.spyOn(Date, "now").mockReturnValue(now + 24 * 60 * 60 * 1000 + 1000)
+    vi.mocked(bgRequest).mockResolvedValueOnce({ items: [], media_types: ["html"] })
+    const returning = mountSearch(first.client)
+    await waitFor(() => expect(returning.result.current.availableMediaTypes).toEqual(["html"]))
+    expect(callPaths()).toEqual([MEDIA_LISTING_PATH, MEDIA_LISTING_PATH])
+  })
+
+  it("clears earlier suggestions when a successful listing confirms an empty library", async () => {
+    verifiedAccountRevision()
+    vi.mocked(bgRequest).mockResolvedValueOnce({
+      items: [{ id: 1, type: "pdf" }], media_types: ["audio", "pdf"], pagination: { total_items: 2 }
+    })
+    const first = mountSearch()
+    await waitFor(() => expect(first.result.current.availableMediaTypes).toEqual(["audio", "pdf"]))
+    first.unmount()
+
+    vi.mocked(bgRequest).mockResolvedValueOnce({ items: [], pagination: { total_items: 0 } })
+    const returning = mountSearch(first.client)
+    await waitFor(() => expect(callPaths()).toHaveLength(2))
+    await waitFor(() => expect(returning.result.current.isFetching).toBe(false))
+    expect(returning.result.current.availableMediaTypes).toEqual([])
   })
 
   it("keeps the facet list empty when the first search response has no items", async () => {

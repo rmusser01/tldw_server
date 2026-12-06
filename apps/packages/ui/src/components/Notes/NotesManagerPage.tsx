@@ -443,7 +443,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   }, [resetEditorToEmptyState, retireDraftTransition])
   const startDraftSession = React.useCallback(() => {
     setHasActiveDraft(true)
-    ed.resetEditor()
+    ed.resetEditor({ startNewDraft: true })
   }, [ed.resetEditor])
   const focusSearchInput = React.useCallback(() => {
     revealNotesListAndFocusSearch({ isMobileViewport, mobileSidebarOpen, sidebarCollapsed, setMobileSidebarOpen, setSidebarCollapsed, focusSearch: () => searchInputRef.current?.focus() })
@@ -3044,7 +3044,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         title={ed.title}
         content={ed.content}
         editorDisabled={editorDisabled || ed.loadingSelection || preparingDraft}
-        saveUnavailableReason={!ed.saveOwnerReady
+        saveUnavailableReason={!notesGraphAuthorityScope || !canonicalConnectionConfig
           ? t('option:notesSearch.saveOwnerUnverified', {
               defaultValue: 'Saving is unavailable until your account is verified'
             })

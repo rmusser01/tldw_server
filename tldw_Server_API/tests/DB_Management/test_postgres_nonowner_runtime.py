@@ -10,7 +10,7 @@ from psycopg import sql
 
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id, search_media
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_distinct_media_types, get_media_by_id, search_media
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import factory
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
@@ -141,6 +141,36 @@ def test_migrated_media_supports_nonowner_runtime_reads_search_and_writes(migrat
         db.close_connection()
 
 
+def test_nonowner_login_can_tombstone_its_owned_source(migrated_runtime):
+    db = MediaDatabase(":memory:", client_id="101", backend=migrated_runtime.backend)
+    try:
+        assert db.soft_delete_media(migrated_runtime.source_id)  # nosec B101
+        assert get_media_by_id(db, migrated_runtime.source_id, include_deleted=True) is None  # nosec B101
+        assert not db.soft_delete_media(migrated_runtime.source_id)  # nosec B101
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.parametrize("migrated_runtime", [False], indirect=True)
+def test_media_type_facets_follow_each_ordinary_readers_library(migrated_runtime):
+    with scoped_context(user_id=202, org_ids=[], team_ids=[], is_admin=False):
+        media = MediaDatabase(":memory:", client_id="202", backend=migrated_runtime.backend)
+        try:
+            media.add_media_with_keywords(
+                title="Music lesson", content="Recording for the second reader", media_type="audio",
+                owner_user_id=202, visibility="personal",
+            )
+            assert get_distinct_media_types(media, limit=500) == ["audio"]
+        finally:
+            media.close_connection()
+    with scoped_context(user_id=101, org_ids=[], team_ids=[], is_admin=False):
+        media = MediaDatabase(":memory:", client_id="101", backend=migrated_runtime.backend)
+        try:
+            assert get_distinct_media_types(media, limit=500) == ["document"]
+        finally:
+            media.close_connection()
+
+
 def test_migrated_media_passes_actual_startup_validation_as_nonowner(migrated_runtime):
     """Startup must validate the migrated schema without requiring its owner."""
     backend = migrated_runtime.backend
@@ -222,6 +252,8 @@ def test_nonowner_chacha_reopen_rejects_catalog_drift(migrated_runtime, drift):
         "DROP INDEX idx_media_media_fts_tsv",
         "DROP INDEX idx_keywords_keyword_identity",
         "DROP INDEX idx_keywords_lower_keyword",
+        "DROP INDEX ux_data_table_columns_table_column_live",
+        "CREATE UNIQUE INDEX ux_data_table_rows_table_row ON data_table_rows(table_id, row_id)",
         "DROP INDEX idx_keywords_non_ascii",
         "ALTER TABLE media DROP COLUMN source_hash CASCADE",
         "DROP TABLE audio_presets",
@@ -230,6 +262,9 @@ def test_nonowner_chacha_reopen_rejects_catalog_drift(migrated_runtime, drift):
         "CREATE POLICY media_open ON media USING (true) WITH CHECK (true)",
         "ALTER POLICY media_visibility_access ON media USING (true)",
         "ALTER POLICY media_visibility_access ON media WITH CHECK (true)",
+        "DROP POLICY media_tombstone_update ON media",
+        "ALTER POLICY media_tombstone_update ON media USING (true)",
+        "ALTER POLICY media_tombstone_update ON media WITH CHECK (true)",
         "GRANT UPDATE(version) ON schema_version TO {runtime}",
         "ALTER TABLE document_reading_progress DROP COLUMN cfi",
         "ALTER TABLE document_annotations DROP COLUMN client_id CASCADE",
@@ -269,6 +304,8 @@ def test_nonowner_chacha_reopen_rejects_catalog_drift(migrated_runtime, drift):
         "missing-index",
         "missing-keyword-identity",
         "missing-keyword-lower",
+        "missing-data-table-live-id",
+        "obsolete-data-table-global-id",
         "missing-keyword-non-ascii",
         "missing-column",
         "missing-addon",
@@ -277,6 +314,9 @@ def test_nonowner_chacha_reopen_rejects_catalog_drift(migrated_runtime, drift):
         "extra-policy",
         "weakened-read",
         "weakened-write",
+        "missing-tombstone-policy",
+        "tombstone-old-row-scope",
+        "tombstone-new-row-scope",
         "version-column-grant",
         "document-column",
         "annotation-client-column",

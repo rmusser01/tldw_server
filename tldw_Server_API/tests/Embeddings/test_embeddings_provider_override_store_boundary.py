@@ -14,6 +14,8 @@ from starlette.requests import Request
 from tldw_Server_API.app.api.v1.endpoints import (
     embeddings_v5_production_enhanced as embeddings_endpoint,
 )
+import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
+import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
 from tldw_Server_API.app.api.v1.schemas.embeddings_models import CreateEmbeddingRequest
 from tldw_Server_API.app.core.AuthNZ import byok_runtime
 from tldw_Server_API.app.core.AuthNZ import llm_provider_overrides as overrides_module
@@ -50,7 +52,7 @@ async def test_public_embeddings_store_outage_is_503_before_static_or_provider_d
         return {"openai_api": {"api_key": "must-not-be-used"}}
 
     async def engine_boundary(**kwargs):
-        await embeddings_endpoint._resolve_embeddings_byok(
+        await emb_execution._resolve_embeddings_byok(
             "openai",
             kwargs["current_user"],
             kwargs["request"],
@@ -69,8 +71,8 @@ async def test_public_embeddings_store_outage_is_503_before_static_or_provider_d
         "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot",
         static_snapshot,
     )
-    monkeypatch.setattr(embeddings_endpoint, "_create_embedding_with_orchestrator", engine_boundary)
-    monkeypatch.setattr(embeddings_endpoint, "_create_embedding_legacy", engine_boundary)
+    monkeypatch.setattr(emb_requests, "_create_embedding_with_orchestrator", engine_boundary)
+    monkeypatch.setattr(emb_requests, "_create_embedding_legacy", engine_boundary)
     overrides_module.set_llm_provider_overrides_cache_for_tests(
         {"openai": LLMProviderOverride(provider="openai", api_key="last-good-key")},
         healthy=False,
@@ -120,7 +122,7 @@ async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
     orchestrator_enabled: bool,
 ) -> None:
     """Concurrent adapter refreshes fail closed without a second provider call."""
-    real_resolve = embeddings_endpoint._resolve_embeddings_byok
+    real_resolve = emb_execution._resolve_embeddings_byok
     initial_credentials = ResolvedByokCredentials(
         provider="openai",
         api_key="oauth-old-key",
@@ -180,7 +182,7 @@ async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
             return ExpiredOAuthAdapter()
 
     async def engine_boundary(**kwargs):
-        executor = embeddings_endpoint._EndpointEmbeddingExecutor(
+        executor = emb_execution._EndpointEmbeddingExecutor(
             request=kwargs["request"],
             current_user=kwargs["current_user"],
             user_metadata=None,
@@ -203,10 +205,10 @@ async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
         "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot",
         static_snapshot,
     )
-    monkeypatch.setattr(embeddings_endpoint, "_resolve_embeddings_byok", resolve_credentials)
+    monkeypatch.setattr(emb_execution, "_resolve_embeddings_byok", resolve_credentials)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: AdapterRegistry())
-    monkeypatch.setattr(embeddings_endpoint, "_create_embedding_with_orchestrator", engine_boundary)
-    monkeypatch.setattr(embeddings_endpoint, "_create_embedding_legacy", engine_boundary)
+    monkeypatch.setattr(emb_requests, "_create_embedding_with_orchestrator", engine_boundary)
+    monkeypatch.setattr(emb_requests, "_create_embedding_legacy", engine_boundary)
     overrides_module.set_llm_provider_overrides_cache_for_tests(
         {"openai": LLMProviderOverride(provider="openai", api_key="last-good-key")},
         healthy=False,
@@ -297,7 +299,7 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
             return CapturingAdapter()
 
     async def engine_adapter_boundary(**kwargs: Any):
-        executor = embeddings_endpoint._EndpointEmbeddingExecutor(
+        executor = emb_execution._EndpointEmbeddingExecutor(
             request=kwargs["request"],
             current_user=kwargs["current_user"],
             user_metadata=None,
@@ -317,7 +319,7 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_execution,
         "capture_provider_override_call_snapshot",
         capture_snapshot,
     )
@@ -327,11 +329,11 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
     )
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: AdapterRegistry())
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_requests,
         "_create_embedding_with_orchestrator",
         engine_adapter_boundary,
     )
-    monkeypatch.setattr(embeddings_endpoint, "_create_embedding_legacy", engine_adapter_boundary)
+    monkeypatch.setattr(emb_requests, "_create_embedding_legacy", engine_adapter_boundary)
     overrides_module.set_llm_provider_overrides_cache_for_tests({})
 
     user = User(
@@ -474,7 +476,7 @@ async def test_embeddings_static_fallback_freezes_one_config_generation_at_adapt
             return CapturingAdapter()
 
     async def engine_adapter_boundary(**kwargs: Any):
-        executor = embeddings_endpoint._EndpointEmbeddingExecutor(
+        executor = emb_execution._EndpointEmbeddingExecutor(
             request=kwargs["request"],
             current_user=kwargs["current_user"],
             user_metadata=None,
@@ -510,12 +512,12 @@ async def test_embeddings_static_fallback_freezes_one_config_generation_at_adapt
     monkeypatch.setattr(byok_runtime, "loaded_config_data", initial_config)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: AdapterRegistry())
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_requests,
         "_create_embedding_with_orchestrator",
         engine_adapter_boundary,
     )
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_requests,
         "_create_embedding_legacy",
         engine_adapter_boundary,
     )
@@ -630,7 +632,7 @@ async def test_embedding_override_merges_one_frozen_static_config_at_adapter_bou
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_execution,
         "capture_provider_override_call_snapshot",
         lambda _provider: GatedSnapshot(),
     )
@@ -660,7 +662,7 @@ async def test_embedding_override_merges_one_frozen_static_config_at_adapter_bou
     )
 
     def invoke_adapter() -> object:
-        executor = embeddings_endpoint._EndpointEmbeddingExecutor(
+        executor = emb_execution._EndpointEmbeddingExecutor(
             request=request,
             current_user=user,
             user_metadata=None,
@@ -798,7 +800,7 @@ async def test_embeddings_adapter_uses_captured_environment_or_immutable_default
     from tldw_Server_API.app.core.AuthNZ import byok_helpers
 
     adapter_calls: list[dict[str, Any]] = []
-    original_resolver = embeddings_endpoint._resolve_embeddings_byok
+    original_resolver = emb_execution._resolve_embeddings_byok
 
     class CapturingAdapter:
         def embed(self, adapter_request: dict[str, Any]) -> dict[str, Any]:
@@ -816,7 +818,7 @@ async def test_embeddings_adapter_uses_captured_environment_or_immutable_default
         return credentials
 
     async def engine_adapter_boundary(**kwargs: Any):
-        executor = embeddings_endpoint._EndpointEmbeddingExecutor(
+        executor = emb_execution._EndpointEmbeddingExecutor(
             request=kwargs["request"],
             current_user=kwargs["current_user"],
             user_metadata=None,
@@ -856,18 +858,18 @@ async def test_embeddings_adapter_uses_captured_environment_or_immutable_default
     monkeypatch.setattr(byok_helpers, "load_and_log_configs", lambda **_kwargs: {})
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_execution,
         "_resolve_embeddings_byok",
         resolve_then_rotate_environment,
     )
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: AdapterRegistry())
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_requests,
         "_create_embedding_with_orchestrator",
         engine_adapter_boundary,
     )
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_requests,
         "_create_embedding_legacy",
         engine_adapter_boundary,
     )
@@ -952,7 +954,7 @@ async def test_late_embedding_override_policy_change_blocks_adapter_dispatch(
         adapter_ready.set()
         await release_adapter.wait()
         resolve_kwargs = {"model": "text-embedding-3-small"} if pass_model else {}
-        await embeddings_endpoint._resolve_embeddings_byok(
+        await emb_execution._resolve_embeddings_byok(
             "openai",
             user,
             request,
@@ -1055,12 +1057,12 @@ async def test_sequential_embedding_executors_coalesce_oauth_refresh_generation(
         is_active=True,
         is_admin=False,
     )
-    executor_a = embeddings_endpoint._EndpointEmbeddingExecutor(
+    executor_a = emb_execution._EndpointEmbeddingExecutor(
         request=request,
         current_user=user,
         user_metadata=None,
     )
-    executor_b = embeddings_endpoint._EndpointEmbeddingExecutor(
+    executor_b = emb_execution._EndpointEmbeddingExecutor(
         request=request,
         current_user=user,
         user_metadata=None,
@@ -1154,7 +1156,7 @@ async def test_embedding_executor_rechecks_policy_for_each_adapter_model(
 
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_execution,
         "_resolve_embeddings_byok",
         resolve_credentials,
     )
@@ -1162,7 +1164,7 @@ async def test_embedding_executor_rechecks_policy_for_each_adapter_model(
         "tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry",
         lambda: AdapterRegistry(),
     )
-    executor = embeddings_endpoint._EndpointEmbeddingExecutor(
+    executor = emb_execution._EndpointEmbeddingExecutor(
         request=Request(
             {
                 "type": "http",

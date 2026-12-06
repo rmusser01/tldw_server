@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MemoryDexie } from "@/components/Option/Playground/__tests__/harness/memory-dexie"
 
 /**
@@ -29,8 +29,8 @@ vi.mock("@/services/recipe-persistence-uncertainty", () => ({
   clearRecipePersistenceScoped: vi.fn()
 }))
 
-import { importPageAssistData } from "../export-import"
-import { pageAssistDatabase } from "@/db/dexie/chat"
+import { exportPageAssistData, importPageAssistData } from "../export-import"
+import { PageAssistDatabase, pageAssistDatabase } from "@/db/dexie/chat"
 
 const db = () => memory.db as MemoryDexie
 const BASE_TS = 1_700_000_000_000
@@ -86,8 +86,87 @@ const importFile = (data: unknown) =>
     new File([JSON.stringify(data)], "backup.json", { type: "application/json" })
   )
 
+const sessionFiles = (sessionId: string, retrievalEnabled = true) => ({
+  sessionId,
+  retrievalEnabled,
+  createdAt: BASE_TS,
+  files: [{
+    id: `${sessionId}-file`, filename: "notes.txt", type: "text/plain", content: "My notes",
+    size: 8, uploadedAt: BASE_TS, processed: true
+  }]
+})
+
+function captureDownload() {
+  const create = vi.fn((_blob: Blob) => "blob:backup")
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = create
+    static revokeObjectURL = vi.fn()
+  })
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+  return create
+}
+
 describe("Import Data restores local chats in one transaction", () => {
   beforeEach(() => db().resetAll())
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it("downloads an empty chat collection when there are no histories", async () => {
+    const download = captureDownload()
+    await exportPageAssistData()
+    const archive = JSON.parse(await download.mock.calls[0][0].text())
+    expect(archive.chat).toEqual([])
+  })
+
+  it("round-trips attachments and retrieval choices and merges a repeated import", async () => {
+    const download = captureDownload()
+    const first = chatBackup("first", [message("first", 0, "Question")])
+    const second = chatBackup("second", [message("second", 0, "Another question")])
+    await importFile({ chat: [first, second] })
+    const firstFiles = sessionFiles("first")
+    const secondFiles = sessionFiles("second", false)
+    await db().sessionFiles.bulkPut([firstFiles, secondFiles, sessionFiles("orphan")])
+    await exportPageAssistData()
+    const archive = JSON.parse(await download.mock.calls[0][0].text())
+
+    db().resetAll()
+    await importFile(archive)
+    await importFile(archive)
+    expect(await db().sessionFiles.get("first")).toEqual(firstFiles)
+    expect(await db().sessionFiles.get("second")).toEqual(secondFiles)
+    expect(await db().sessionFiles.count()).toBe(2)
+    expect(await db().messages.count()).toBe(2)
+  })
+
+  it.each(["messages", "attachments"] as const)(
+    "refuses a partial download when reading %s fails and recovers on retry", async (read) => {
+      const download = captureDownload()
+      await importFile({ chat: [longChat("first"), chatBackup("second", [message("second", 0, "Hello")])] })
+      if (read === "messages") {
+        vi.spyOn(PageAssistDatabase.prototype, "getChatHistory").mockRejectedValueOnce(new Error("Read failed"))
+      } else {
+        vi.spyOn(db().sessionFiles, "bulkGet").mockRejectedValueOnce(new Error("Read failed"))
+      }
+      await expect(exportPageAssistData()).rejects.toThrow("Read failed")
+      expect(download).not.toHaveBeenCalled()
+      await exportPageAssistData()
+      const archive = JSON.parse(await download.mock.calls[0][0].text())
+      expect(archive.chat.map(row => [row.history.id, row.messages.length]).sort()).toEqual([
+        ["first", 120], ["second", 1]
+      ])
+    }
+  )
+
+  it("rejects attachment records naming a different conversation and rolls back the restore", async () => {
+    const old = sessionFiles("unrelated")
+    await db().sessionFiles.put(old)
+    const chat = { ...chatBackup("first", [message("first", 0, "Question")]), sessionFiles: old }
+    await expect(importFile({ chat: [chat] })).rejects.toThrow(/attachment/i)
+    expect(await db().chatHistories.count()).toBe(0)
+    expect(await db().sessionFiles.get("unrelated")).toEqual(old)
+  })
 
   it("imports the one-message backup the e2e spec uses", async () => {
     await importFile({
@@ -113,14 +192,15 @@ describe("Import Data restores local chats in one transaction", () => {
   it("rolls back indexed chats when a later section of the backup fails", async () => {
     // Prompts import after chats are written and indexed; a prompt without an
     // id fails there, so only the enclosing transaction can undo the chats.
-    const backup = { chat: [longChat("long")], prompts: [{ title: "no id", content: "x" }] }
+    const backup = { chat: [{ ...longChat("long"), sessionFiles: sessionFiles("long") }], prompts: [{ title: "no id", content: "x" }] }
 
     await expect(importFile(backup)).rejects.toThrow(/DataError/)
 
     expect({
       histories: await db().chatHistories.count(),
       messages: await db().messages.count(),
-      tokens: await db().searchTokens.count()
-    }).toEqual({ histories: 0, messages: 0, tokens: 0 })
+      tokens: await db().searchTokens.count(),
+      files: await db().sessionFiles.count()
+    }).toEqual({ histories: 0, messages: 0, tokens: 0, files: 0 })
   })
 })

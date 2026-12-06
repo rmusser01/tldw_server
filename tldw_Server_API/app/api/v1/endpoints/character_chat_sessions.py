@@ -245,7 +245,6 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
@@ -255,13 +254,9 @@ from tldw_Server_API.app.core.LLM_Calls.routing import (
     RoutingPolicy,
     RoutingUsageContext,
     extract_router_choice,
-    flatten_provider_listing_for_routing,
-    resolve_routing_policy,
     route_model,
 )
-from tldw_Server_API.app.core.LLM_Calls.routing.candidate_pool import (
-    build_candidate_pool,
-)
+from tldw_Server_API.app.core.LLM_Calls.routing import auto_select as _auto_select
 from tldw_Server_API.app.core.LLM_Calls.sse import (
     ensure_sse_line,
     is_done_line,
@@ -1237,74 +1232,39 @@ async def _resolve_auto_character_chat_routing_decision(
     default_provider = str(
         provider_listing.get("default_provider") or _get_default_provider()
     ).strip().lower() or _get_default_provider()
-    policy = resolve_routing_policy(
+    return await _auto_select.select_auto_route(
+        surface="character_chat",
         request_model=str(body.model or ""),
         explicit_provider=raw_provider,
         routing_override=body.routing,
+        provider_listing=provider_listing,
         server_default_provider=default_provider,
-    )
-    requested_capabilities = _extract_character_routing_requested_capabilities(
-        body=body,
-        formatted_messages=formatted_messages,
-    )
-    candidates = build_candidate_pool(
-        boundary_mode=policy.boundary_mode,
-        pinned_provider=policy.pinned_provider,
-        server_default_provider=policy.server_default_provider,
-        requested_capabilities=requested_capabilities,
-        catalog=flatten_provider_listing_for_routing(provider_listing),
-    )
-    router_request = RouterRequest(
-        model="auto",
-        surface="character_chat",
+        priority_resolver=partial(
+            get_override_model_priority,
+            overrides=provider_overrides,
+        ),
+        requested_capabilities=_extract_character_routing_requested_capabilities(
+            body=body,
+            formatted_messages=formatted_messages,
+        ),
         latest_user_turn=_extract_character_latest_user_turn_text(
             formatted_messages,
             appended_user_message=body.append_user_message,
         ),
         scope=chat_id,
-        requested_capabilities=requested_capabilities,
         routing_context={
             "stream": bool(body.stream),
             "include_character_context": bool(body.include_character_context),
             "directed_character_id": body.directed_character_id,
         },
-    )
-    llm_router_choice, llm_router_debug = await _select_auto_character_llm_router_choice(
-        router_request=router_request,
-        policy=policy,
-        candidates=candidates,
-        provider_listing=provider_listing,
-        current_user=current_user,
-        credential_runtime=credential_runtime,
-    )
-    decision = route_model(
-        request=router_request,
-        policy=policy,
-        candidates=candidates,
         sticky_store=sticky_store,
-        llm_router_choice=llm_router_choice,
-        provider_order=_routing.build_provider_order_for_routing(
-            provider_listing,
-            objective=policy.objective,
-            priority_resolver=partial(
-                get_override_model_priority,
-                overrides=provider_overrides,
-            ),
+        select_choice=partial(
+            _select_auto_character_llm_router_choice,
+            current_user=current_user,
+            credential_runtime=credential_runtime,
         ),
+        route_model_fn=route_model,
     )
-    return decision, {
-        "policy": {
-            "boundary_mode": policy.boundary_mode,
-            "pinned_provider": policy.pinned_provider,
-            "server_default_provider": policy.server_default_provider,
-            "objective": policy.objective,
-            "mode": policy.mode,
-            "strategy": policy.strategy,
-            "failure_mode": policy.failure_mode,
-        },
-        "candidate_count": len(candidates),
-        "llm_router": llm_router_debug,
-    }
 
 
 def _validate_and_truncate_tool_calls(tool_calls: Any) -> Optional[list]:
@@ -2556,7 +2516,7 @@ def _load_owned_research_attachment_run(
     run_id: str,
 ) -> Any | None:
     try:
-        db = ResearchSessionsDB(DatabasePaths.get_research_sessions_db_path(owner_user_id))
+        db = ResearchSessionsDB.for_user(owner_user_id)
         session = db.get_session(run_id)
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
         return None
@@ -3869,12 +3829,16 @@ def _maybe_trigger_character_memory_extraction(
     provider = extraction_cfg.get("provider") or "openai"
     model = extraction_cfg.get("model")
 
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
+
+    @owns_chacha_checkouts(independent=True)
     def _run_extraction() -> None:
         from tldw_Server_API.app.api.v1.endpoints.character_memory import (
             get_or_create_character_persona_profile,
         )
         from tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction import (
             extract_character_memories,
+            persist_extracted_memories,
         )
 
         try:
@@ -3882,8 +3846,7 @@ def _maybe_trigger_character_memory_extraction(
             existing = db.list_persona_memory_entries(
                 user_id=user_id, persona_id=persona_id, include_archived=True, include_deleted=False, limit=1000,
             )
-            messages = db.get_messages_for_conversation(chat_id, limit=50, offset=0) or []
-            messages = [m for m in messages if not m.get("deleted")]
+            messages = db.get_recent_memory_messages(chat_id, 50, conversation_client_id=conversation["client_id"])
             if not messages:
                 return
 
@@ -3895,25 +3858,13 @@ def _maybe_trigger_character_memory_extraction(
                 api_endpoint=provider,
                 model=model,
             )
-            for mem in extraction.unique:
-                try:
-                    db.add_persona_memory_entry({
-                        "persona_id": persona_id,
-                        "user_id": user_id,
-                        "memory_type": mem["category"],
-                        "content": mem["content"],
-                        "salience": mem["salience"],
-                        "source_conversation_id": chat_id,
-                    })
-                except Exception as exc:
-                    logger.debug("Failed to persist auto-extracted memory: {}", exc)
-            if extraction.unique:
-                logger.info(
-                    "Auto-extracted {} character memories for chat {} (char={})",
-                    len(extraction.unique), chat_id, char_name,
-                )
+            saved = persist_extracted_memories(
+                db, extraction.unique, user_id=user_id, persona_id=persona_id, chat_id=chat_id,
+            )
+            if saved:
+                logger.info("Auto-extracted {} character memories for chat {} (char={})", len(saved), chat_id, char_name)
         except Exception as exc:
-            logger.warning("Background character memory extraction failed: {}", exc)
+            logger.warning("Background character memory extraction failed ({})", type(exc).__name__)
 
     background_tasks.add_task(_run_extraction)
 
@@ -5527,6 +5478,7 @@ async def list_presets(
     response_model=PresetDetail,
     status_code=status.HTTP_201_CREATED,
     summary="Create a custom prompt preset",
+    responses={409: {"description": "An active or deleted custom preset already uses this ID."}},
     tags=["Presets"],
 )
 async def create_preset(
@@ -5534,13 +5486,17 @@ async def create_preset(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
-    """Create a new user-defined prompt preset."""
-    created = db.upsert_prompt_preset(
-        preset_id=body.preset_id,
-        name=body.name,
-        section_order=body.section_order,
-        section_templates=body.section_templates,
-    )
+    """Create a custom preset. Deleted preset IDs remain reserved."""
+    try:
+        created = db.upsert_prompt_preset(
+            preset_id=body.preset_id,
+            name=body.name,
+            section_order=body.section_order,
+            section_templates=body.section_templates,
+            create_only=True,
+        )
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Preset ID is already in use") from exc
     if not created:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -8248,8 +8204,12 @@ async def list_chat_sessions(
                     conv["message_count"] = message_counts.get(conv_id, 0)
                     continue
 
-                messages = db.get_messages_for_conversation(conv["id"], limit=1000)
-                conv["message_count"] = len(messages) if messages else 0
+                # Bounded fallback: a per-conversation COUNT(*) — never
+                # materialize message rows just to count them.
+                try:
+                    conv["message_count"] = db.count_messages_for_conversation(conv_id)
+                except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+                    conv["message_count"] = 0
         else:
             for conv in user_conversations:
                 conv["message_count"] = None
@@ -8261,10 +8221,24 @@ async def list_chat_sessions(
         )
         chats: list[ChatSessionListItem] = []
         workspace_visibility_cache: dict[str, bool] = {}
+        settings_map: dict[str, dict[str, Any]] = {}
+        if include_settings:
+            settings_ids = [str(conv["id"]) for conv in user_conversations if conv.get("id")]
+            if settings_ids:
+                if hasattr(db, "get_conversation_settings_for_ids"):
+                    settings_map = db.get_conversation_settings_for_ids(settings_ids)
+                else:
+                    # Compatibility fallback for DB objects exposing only the
+                    # per-conversation API.
+                    settings_map = {
+                        conv_id: row
+                        for conv_id in settings_ids
+                        if (row := db.get_conversation_settings(conv_id)) is not None
+                    }
         for conv in user_conversations:
             settings_payload: Optional[dict[str, Any]] = None
             if include_settings:
-                settings_row = db.get_conversation_settings(conv['id'])
+                settings_row = settings_map.get(str(conv['id']))
                 stored_settings = (settings_row or {}).get("settings")
                 settings_payload = _public_chat_settings(stored_settings)
             chats.append(
@@ -8418,6 +8392,17 @@ async def get_chat_settings(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
+    return await run_in_threadpool(_get_chat_settings_sync, chat_id, scope_type, workspace_id, db, current_user)
+
+
+def _get_chat_settings_sync(
+    chat_id: str,
+    scope_type: Literal["global", "workspace"] | None,
+    workspace_id: str | None,
+    db: CharactersRAGDB,
+    current_user: User,
+) -> ChatSettingsResponse:
+    """Keep attachment lookups and the settings operation on one worker thread."""
     try:
         scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)
@@ -8498,6 +8483,18 @@ async def update_chat_settings(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
+    return await run_in_threadpool(_update_chat_settings_sync, payload, chat_id, scope_type, workspace_id, db, current_user)
+
+
+def _update_chat_settings_sync(
+    payload: ChatSettingsUpdate,
+    chat_id: str,
+    scope_type: Literal["global", "workspace"] | None,
+    workspace_id: str | None,
+    db: CharactersRAGDB,
+    current_user: User,
+) -> ChatSettingsResponse:
+    """Keep attachment lookups and the settings operation on one worker thread."""
     try:
         scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)

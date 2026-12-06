@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
+import httpx
 from fastapi import BackgroundTasks, HTTPException, Request, UploadFile, status
 from loguru import logger
 from starlette.responses import JSONResponse
@@ -56,8 +57,15 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_r
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_persisted_content import (
     read_persisted_email_content,
 )
+from tldw_Server_API.app.core.DB_Management.retry_policy import is_retryable_contention
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, scoped_context
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import (
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+    NetworkError,
+    RetryExhaustedError,
+)
+from tldw_Server_API.app.core.http_client import RetryPolicy
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
     async_resolve_chunking_options_and_plan,
     prepare_chunking_options_dict,
@@ -78,6 +86,10 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
     open_safe_local_path_async,
     resolve_safe_local_path,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import (
+    PDF_SAVE_PROGRESS_PERCENT,
+    pdf_job_step_allowed,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
     DEFAULT_MEDIA_TYPE_CONFIG,
@@ -122,6 +134,20 @@ _PERSISTENCE_NONCRITICAL_EXCEPTIONS = (
     DatabaseError,
     InputError,
 )
+
+
+def is_retryable_ingest_failure(exc: Exception) -> bool:
+    """Carry typed failures across the per-item result boundary without parsing messages."""
+    explicit = getattr(exc, "retryable", None)
+    if isinstance(explicit, bool):
+        return explicit
+    status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code in RetryPolicy().retry_on_status
+    return isinstance(exc, (TimeoutError, ConnectionError, httpx.TransportError, NetworkError, RetryExhaustedError)) or (
+        is_retryable_contention(exc)
+    )
+
 
 _MEDIA_INGESTION_BYTES_CATEGORY = "ingestion_bytes"
 
@@ -1772,7 +1798,7 @@ def _synthesize_reused_transcript_analysis_sync(
                 None,
                 system_message=system_prompt,
             )
-        except LLMQuotaExceededError:
+        except (LLMQuotaExceededError, LLMPolicyRefusal):
             raise  # stop at the first refusal; the caller records it and keeps the transcript
         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
             warnings.append(f"Chunk summarization failed during dedupe reuse for chunk {index}: {exc}")
@@ -1805,7 +1831,9 @@ def _synthesize_reused_transcript_analysis_sync(
     return "\n\n---\n\n".join(chunk_summaries), warnings, chunked_texts_list
 
 
-def _record_reused_summary_refusal(process_result: dict[str, Any], refusal: LLMQuotaExceededError) -> None:
+def _record_reused_summary_refusal(
+    process_result: dict[str, Any], refusal: LLMQuotaExceededError | LLMPolicyRefusal
+) -> None:
     """Keep the reused transcript; record why there is no summary (TASK-13638 Decision 3)."""
     _ensure_warnings_list(process_result).append(f"Summary generation failed during dedupe reuse: {refusal}")
     process_result["video_lite_summary_status"] = "failed"
@@ -1859,7 +1887,7 @@ async def _populate_reused_transcript_summary(
             process_result["video_lite_summary_status"] = "ready"
         else:
             process_result["video_lite_summary_status"] = "failed"
-    except LLMQuotaExceededError as refusal:
+    except (LLMQuotaExceededError, LLMPolicyRefusal) as refusal:
         _record_reused_summary_refusal(process_result, refusal)
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
         _ensure_warnings_list(process_result).append(f"Summary generation failed during dedupe reuse: {exc}")
@@ -3002,6 +3030,7 @@ async def add_media_orchestrate(
                 "video": [
                     ".mp4",
                     ".mkv",
+                    ".ogm",
                     ".avi",
                     ".mov",
                     ".flv",
@@ -4161,6 +4190,7 @@ async def persist_primary_av_item(
             exc_info=True,
         )
         process_result["status"] = "Warning"
+        process_result["retryable"] = is_retryable_ingest_failure(db_err)
         process_result["error"] = (process_result.get("error") or "") + f" | DB Error: {db_err}"
         _ensure_warnings_list(process_result).append(
             f"Database operation failed: {db_err}",
@@ -4189,6 +4219,7 @@ async def persist_primary_av_item(
         _ensure_warnings_list(process_result).append(
             f"Unexpected persistence error: {exc}",
         )
+        process_result["retryable"] = is_retryable_ingest_failure(exc)
         process_result["db_message"] = f"Persistence Error: {type(exc).__name__}"
         process_result["db_id"] = None
         process_result["media_uuid"] = None
@@ -4704,6 +4735,7 @@ async def process_batch_media(
                     "processing_source": item,
                     "media_type": media_type,
                     "error": f"Failed to call processor: {type(call_e).__name__}",
+                    "retryable": is_retryable_ingest_failure(call_e),
                     "metadata": None,
                     "content": None,
                     "transcript": None,
@@ -4907,12 +4939,39 @@ async def process_batch_media(
             "message": res.get("message"),
             "media_uuid": res.get("media_uuid"),
         }
+        if isinstance(res.get("retryable"), bool):
+            standardized["retryable"] = res["retryable"]
         if isinstance(standardized.get("warnings"), list) and not standardized["warnings"]:
             standardized["warnings"] = None
 
         final_standardized_results.append(standardized)
 
     return final_standardized_results
+
+
+_PDF_SAVE_CANCELLED = object()
+
+
+def _document_processing_cancelled(
+    result: dict[str, Any], cancel_check: Callable[[], bool] | None
+) -> bool:
+    if result.get("status") == "Cancelled":
+        return True
+    if cancel_check is not None:
+        with contextlib.suppress(_PERSISTENCE_NONCRITICAL_EXCEPTIONS):
+            return bool(cancel_check())
+    return False
+
+
+def _mark_document_processing_cancelled(result: dict[str, Any]) -> None:
+    result.update(
+        status="Cancelled",
+        error="Cancelled by user",
+        db_message="DB operation skipped (cancelled).",
+        db_id=None,
+        media_uuid=None,
+        warnings=result.get("warnings") or None,
+    )
 
 
 async def process_document_like_item(
@@ -5225,6 +5284,7 @@ async def process_document_like_item(
         final_result.update(
             {
                 "status": "Error",
+                "retryable": is_retryable_ingest_failure(prep_err),
                 "error": (
                     "File preparation/download failed."
                     if media_type == "email"
@@ -5593,6 +5653,7 @@ async def process_document_like_item(
         final_result.update(
             {
                 "status": "Error",
+                "retryable": is_retryable_ingest_failure(proc_err),
                 "error": ("Processing error: " f"{type(proc_err).__name__}: {proc_err}"),
             },
         )
@@ -5602,23 +5663,9 @@ async def process_document_like_item(
     final_result["input_ref"] = item_input_ref
     final_result["media_type"] = media_type
 
-    if cancel_check is not None:
-        try:
-            if cancel_check():
-                final_result.update(
-                    {
-                        "status": "Cancelled",
-                        "error": "Cancelled by user",
-                        "db_message": "DB operation skipped (cancelled).",
-                        "db_id": None,
-                        "media_uuid": None,
-                    },
-                )
-                if not final_result.get("warnings"):
-                    final_result["warnings"] = None
-                return final_result
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-            pass
+    if _document_processing_cancelled(final_result, cancel_check):
+        _mark_document_processing_cancelled(final_result)
+        return final_result
 
     _enforce_metadata_contract_on_result(
         result=final_result,
@@ -5653,6 +5700,9 @@ async def process_document_like_item(
                 f"Claim extraction failed: {claims_err}",
             )
             claims_context = None
+        if _document_processing_cancelled(final_result, cancel_check):
+            _mark_document_processing_cancelled(final_result)
+            return final_result
         await persist_doc_item_and_children(
             final_result=final_result,
             form_data=form_data,
@@ -5928,6 +5978,8 @@ async def persist_doc_item_and_children(
             def _db_worker() -> Any:
                 def _persist_document(worker_db: MediaDatabase) -> Any:
                     media_writer = _resolve_media_writer(worker_db)
+                    if not pdf_job_step_allowed(PDF_SAVE_PROGRESS_PERCENT, "Saving media"):
+                        return _PDF_SAVE_CANCELLED
                     media_id_local, media_uuid_local, db_message_local = media_writer.add_media_with_keywords(
                         **db_add_kwargs
                     )
@@ -5989,6 +6041,9 @@ async def persist_doc_item_and_children(
                 contextvars.copy_context().run,
                 _db_worker,
             )
+            if db_worker_result is _PDF_SAVE_CANCELLED:
+                _mark_document_processing_cancelled(final_result)
+                return
             if isinstance(db_worker_result, tuple) and len(db_worker_result) == 4:
                 (
                     media_id_result,
@@ -6284,6 +6339,7 @@ async def persist_doc_item_and_children(
                     exc_info=True,
                 )
             final_result["status"] = "Warning"
+            final_result["retryable"] = is_retryable_ingest_failure(db_err)
             final_result["error"] = (final_result.get("error") or "") + f" | DB Error: {db_err}"
             if not isinstance(final_result.get("warnings"), list):
                 final_result["warnings"] = []
@@ -6306,6 +6362,7 @@ async def persist_doc_item_and_children(
             if not isinstance(final_result.get("warnings"), list):
                 final_result["warnings"] = []
             final_result["warnings"].append(f"Unexpected persistence error: {exc}")
+            final_result["retryable"] = is_retryable_ingest_failure(exc)
             final_result["db_message"] = f"Persistence Error: {type(exc).__name__}"
             final_result["db_id"] = None
             final_result["media_uuid"] = None

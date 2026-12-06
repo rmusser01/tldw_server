@@ -713,6 +713,33 @@
   "error_providerUnavailableSummaryGeneric": {
     "message": "Couldn't reach this model's provider."
   },
+  "error_selectedModel": {
+    "message": "the selected model"
+  },
+  "error_providerKeySummary": {
+    "message": "The provider rejected the credentials for {{model}}."
+  },
+  "error_providerKeyHint": {
+    "message": "Check the provider key and its access to this model, then retry."
+  },
+  "error_openModelSettings": {
+    "message": "Open model settings"
+  },
+  "error_providerQuotaSummary": {
+    "message": "The provider reached a rate limit or quota for {{model}}."
+  },
+  "error_configuredProviderEndpoint": {
+    "message": "Configured provider endpoint"
+  },
+  "error_providerQuotaHint": {
+    "message": "Check the provider's quota or billing. For a temporary rate limit, retry later or switch models."
+  },
+  "error_unattributedKeySummary": {
+    "message": "An API key was rejected."
+  },
+  "error_unattributedKeyHint": {
+    "message": "Check the key used for this request, then retry."
+  },
   "error_providerUnavailableHint": {
     "message": "Your tldw server is fine, but this model's provider didn't respond. Start the provider or switch models."
   },
@@ -1486,6 +1513,63 @@
   },
   "help_tutorialsHint": {
     "message": "Complete tutorials to learn the interface"
+  },
+  "help_glossary": {
+    "message": "Glossary"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "A series of messages between you and a model."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Temporary chat"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "A chat that stays out of your chat history."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Saved"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "The app stored your latest changes on this device or on the server."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Tag"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "A label you add to make related notes or chats easier to find."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Character"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "A role with instructions that shape how the model replies."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Avatar"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "The artwork shown for a character."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Knowledge"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Sources you can search and use to support answers."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Search & Context"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "The panel where you find sources and choose what the model can read in a chat."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Compare models"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "On the full chat page, send the same message to several models and compare their replies."
   },
   "shortcuts_title": {
     "message": "Keyboard Shortcuts"
@@ -2314,5 +2398,77 @@
   },
   "openNote": {
     "message": "Open note"
+  },
+  "back": {
+    "message": "Back"
+  },
+  "clear": {
+    "message": "Clear"
+  },
+  "disabled": {
+    "message": "Disabled"
+  },
+  "enabled": {
+    "message": "Enabled"
+  },
+  "no": {
+    "message": "No"
+  },
+  "yes": {
+    "message": "Yes"
+  },
+  "pagination_itemsPerPage": {
+    "message": "{{count}} / page"
+  },
+  "relativeTime_inMinutesShort": {
+    "message": "in {{count}}m"
+  },
+  "relativeTime_inHoursShort": {
+    "message": "in {{count}}h"
+  },
+  "relativeTime_inDaysShort": {
+    "message": "in {{count}}d"
+  },
+  "relativeTime_minutesAgo_one": {
+    "message": "{{count}} minute ago"
+  },
+  "relativeTime_minutesAgo_other": {
+    "message": "{{count}} minutes ago"
+  },
+  "relativeTime_hoursAgo_one": {
+    "message": "{{count}} hour ago"
+  },
+  "relativeTime_hoursAgo_other": {
+    "message": "{{count}} hours ago"
+  },
+  "relativeTime_daysAgo_one": {
+    "message": "{{count}} day ago"
+  },
+  "relativeTime_daysAgo_other": {
+    "message": "{{count}} days ago"
+  },
+  "relativeTime_inMinutes_one": {
+    "message": "in {{count}} minute"
+  },
+  "relativeTime_inMinutes_other": {
+    "message": "in {{count}} minutes"
+  },
+  "relativeTime_inHours_one": {
+    "message": "in {{count}} hour"
+  },
+  "relativeTime_inHours_other": {
+    "message": "in {{count}} hours"
+  },
+  "relativeTime_inDays_one": {
+    "message": "in {{count}} day"
+  },
+  "relativeTime_inDays_other": {
+    "message": "in {{count}} days"
+  },
+  "reasoning_edit": {
+    "message": "Edit thinking"
+  },
+  "reasoning_invalidEdit": {
+    "message": "Enter thinking text and keep any thinking tags balanced."
   }
 }

@@ -95,8 +95,9 @@ def test_real_failed_image_turn_reuses_user_after_opt_in_listing(persona_chat_cl
     assert {p["tldw_user_message_id"] for p in payloads if p.get("tldw_user_message_id")} == {user["id"]}
     assert len([row for row in persona_chat_db.get_messages_for_conversation(chat_id) if row["sender"] == "user"]) == 1
     payload = provider.call_args.kwargs["messages_payload"]
-    assert len([row for row in payload if row["role"] == "user"]) == 1
-    assert "<Image attachment" not in str(payload)
+    user_message, = [row for row in payload if row["role"] == "user"]
+    # A user can type the same words as the display-only attachment placeholder.
+    assert [part["text"] for part in user_message["content"] if part["type"] == "text"] == ([text] if text else [])
 
 
 def test_retry_with_prior_successful_image_turn_matches_entire_overlap(persona_chat_client, persona_chat_db):

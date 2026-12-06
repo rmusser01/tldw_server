@@ -52,12 +52,18 @@ The Chat module powers the `/api/v1/chat/completions` endpoint, orchestrating re
 - `call_state.py`: the `NonStreamCall` / `StreamCall` state objects.
 - `command_authorization.py`: slash-command authorization decisions for dispatch and command listing.
 - `chat_logging.py`: safe summaries for prompt, content, tool, and exception logs.
+- `call_state.py` also holds `ChatCompletionCall`, the state `create_chat_completion` threads through the use cases below. The endpoint passes them its deps proxy (`_CHAT_COMPLETION_DEPS`), which reads the endpoint module's names at call time so test patches land.
+- `completion_admission.py`: request validation, target resolution, moderation and admission for `POST /chat/completions`; called by `create_chat_completion`.
+- `completion_preparation.py`: builds the context, messages and call arguments for an admitted request; called by `create_chat_completion`.
+- `completion_execution.py`: provider selection, queue admission, the LLM call (streaming and not) and persistence; called by `create_chat_completion`.
+- `api/v1/utils/chat_http_errors.py`: maps exceptions from those use cases to HTTP responses (`chat_completion_error_response`) and the credential-error helpers; called by `create_chat_completion`.
 
 ---
 
 ## Request Lifecycle
 ```
-FastAPI endpoint (app/api/v1/endpoints/chat.py)
+FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases in
+ core/Chat/completion_admission.py, completion_preparation.py and completion_execution.py)
       │
       ├─► `chat_helpers.validate_request_payload`
       │       (size, multimedia, schema)
@@ -115,9 +121,9 @@ FastAPI endpoint (app/api/v1/endpoints/chat.py)
 ---
 
 ## Prompt Templates
-- Templates reside under `prompt_templates/*.json` and are loaded via `load_template`. The path is sandboxed to prevent traversal.
+- Place custom templates under `prompt_templates/*.json`. The directory is optional and the server reads it without creating it at startup. The loader restricts reads to that directory.
 - Models: `PromptTemplate`, `PromptTemplatePlaceholders` (Pydantic). Sandboxed Jinja environment (`safe_render`) prevents template injection.
-- Defaults: `DEFAULT_RAW_PASSTHROUGH_TEMPLATE` ensures there is always a no-op template when none is selected.
+- The built-in `raw_passthrough` sends literal prompt text to the model, including punctuation and line breaks. A custom template that omits a role's expression passes that role's text through. Explicit Jinja expressions retain their configured escaping.
 - `apply_template_to_string` is used when constructing final system/user messages just before sending to providers.
 
 ---
@@ -132,7 +138,7 @@ FastAPI endpoint (app/api/v1/endpoints/chat.py)
 ## Persistence & Document Generation
 - `chat_helpers.get_or_create_conversation` stores transcript metadata in `ChaChaNotes_DB`.
 - `chat_service.save_conversation_message` (see file) persists message payloads, with placeholder resolution and per-message metadata.
-- `document_generator.DocumentGeneratorService` uses chat history to produce timeline, study guide, briefing, summary, Q&A, and meeting notes documents, delegating to `chat_orchestrator.chat_api_call`.
+- `document_generator.DocumentGeneratorService` uses chat history to produce timeline, study guide, briefing, summary, Q&A, and meeting notes documents, through `chat_service.perform_chat_api_call`. The provider receives a text timeline with source timestamps. Image-only messages appear as attachment markers. The 8,000-character conversation budget includes any requested focus and prioritizes recent messages.
 - `Workflows.py` calls into `chat_orchestrator.chat` to execute legacy scripted flows without relying on deprecated `App_Function_Libraries` paths (sync context only).
 
 ---

@@ -73,8 +73,9 @@ def test_starlette_dependency_floor_excludes_badhost_cve_versions():
     _expect_project_dependency("starlette", "starlette>=1.0.1")
 
 
-def test_fastapi_dependency_floor_supports_starlette_1_series():
-    _expect_project_dependency("fastapi", "fastapi>=0.142.1,<0.143.0")
+def test_fastapi_dependency_floor_supports_starlette_1_series_and_form_defaults():
+    """Require a Starlette 1-compatible FastAPI that preserves omitted form boolean defaults."""
+    _expect_project_dependency("fastapi", "fastapi>=0.162.0,<0.166.0")
 
 
 def test_httpcore_dependency_floor_supports_validated_network_backend():

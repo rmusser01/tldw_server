@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.Personalization.personal_context_service import (
     PersonalContextService,
 )
 from tldw_Server_API.tests.Personalization.personal_context_test_support import (
+    FIXTURE_DAY,
     encoded_master_key,
 )
 
@@ -47,7 +48,7 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setenv("TLDW_PERSONAL_CONTEXT_MASTER_KEY", encoded_master_key())
     service = PersonalContextService(
         PersonalContextRepository(PersonalizationDB(str(tmp_path / "personalization.db"))),
-        clock=lambda: datetime(2026, 8, 30, 19, 0, tzinfo=UTC),
+        clock=lambda: FIXTURE_DAY + timedelta(hours=19),
         id_factory=_ids(),
         workspace_access=lambda workspace_id: workspace_id == "workspace-owned",
     )
@@ -231,7 +232,7 @@ def test_proposal_conflicts_and_pagination_are_bounded(api) -> None:
     client.post("/api/v1/personal-context/manifest", json={"runtime_enabled": False})
     manifest = service.get_manifest()
     scope = service.list_scopes()[0]
-    created_at = datetime(2026, 8, 30, 19, 0, tzinfo=UTC)
+    created_at = FIXTURE_DAY + timedelta(hours=19)
     proposed = service.build_manual_record(**_record_body(scope.scope_id, "proposal one"))
     first = ProfileProposal(
         proposal_id="proposal-api-a",

@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     resolve_provider_model,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import PROVIDER_CAPABILITIES
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.StudyPacks.media_sections import (
     MAX_STUDY_PACK_PASSES,
     bounded_spans,
@@ -52,7 +53,7 @@ from tldw_Server_API.app.core.StudyPacks.types import (
 try:
     from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
 except ImportError:  # pragma: no cover - covered by existing adapter tests elsewhere
-    async def perform_chat_api_call_async(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    async def perform_chat_api_call_async(*args: Any, llm_surface: str | None = None, **kwargs: Any) -> dict[str, Any]:
         raise ImportError("chat_service_unavailable")
 
 if TYPE_CHECKING:
@@ -64,6 +65,7 @@ _MIN_SPLITTABLE_EVIDENCE_CHARS = 512
 _CITATION_INSTRUCTIONS = (
     "Each card must have at least one citation. Use the exact source_type and source_id from the bundle. "
     "Copy a short verbatim quote from that source's evidence_text that directly supports the answer. "
+    "When that source is selected more than once, copy the matching selection's locator. "
     "Use no outside sources. Omit cards that have no supporting quote."
 )
 _MAX_DECK_NAME_ATTEMPTS = 1000
@@ -140,19 +142,18 @@ def _citation_text_matches_evidence(citation_text: str, evidence_text: str) -> b
     return bool(normalized_citation and normalized_citation in normalized_evidence)
 
 
-def _locator_names_passage(raw_locator: Any, item: StudySourceBundleItem) -> bool:
-    """Whether a model-supplied locator points at this bundle item's passage or chapter."""
-
-    if not isinstance(raw_locator, Mapping):
-        return False
-    chapter = raw_locator.get(CHAPTER_LOCATOR_KEY)
-    wanted = chapter.get("section_index") if isinstance(chapter, Mapping) else None
-    item_chapter = item.locator.get(CHAPTER_LOCATOR_KEY)
-    have = item_chapter.get("section_index") if isinstance(item_chapter, Mapping) else None
-    span = (raw_locator.get("start_char"), raw_locator.get("end_char"))
-    return (wanted is not None and wanted == have) or (
-        None not in span and span == (item.locator.get("start_char"), item.locator.get("end_char"))
-    )
+def _matches_locator_hints(canonical: Mapping[str, Any], hints: Mapping[str, Any]) -> bool:
+    """Check every supplied canonical field, including partial chapter locators."""
+    for key, value in hints.items():
+        if key not in canonical:
+            return False
+        actual = canonical[key]
+        if isinstance(value, Mapping) and isinstance(actual, Mapping):
+            if not _matches_locator_hints(actual, value):
+                return False
+        elif isinstance(actual, bool) != isinstance(value, bool) or actual != value:
+            return False
+    return True
 
 
 def _bundle_item_key(source_type: Any, source_id: Any) -> tuple[str, str]:
@@ -602,7 +603,9 @@ class StudyPackGenerationService:
             system_message=system_prompt,
             max_tokens=max_tokens,
             temperature=0.2,
+            llm_surface="study.packs",
         )
+        raise_if_content_filtered(response)  # moderation replaced the answer: never parsed, repaired or retried
         choices = response.get("choices") if isinstance(response, Mapping) else None
         first_choice = choices[0] if isinstance(choices, (list, tuple)) and choices else None
         finish_reason = _clean_text(first_choice.get("finish_reason")).casefold() if isinstance(first_choice, Mapping) else ""
@@ -771,15 +774,18 @@ class StudyPackGenerationService:
         else:
             raise StudyPackMalformedResponseError("tags must be an array when provided")
 
-        return StudyPackCardDraft(
-            front=raw_card.get("front"),
-            back=raw_card.get("back"),
-            citations=citations,
-            model_type=_clean_text(raw_card.get("model_type")).lower() or "basic",
-            notes=_clean_text(raw_card.get("notes")) or None,
-            extra=_clean_text(raw_card.get("extra")) or None,
-            tags=normalized_tags,
-        )
+        try:
+            return StudyPackCardDraft(
+                front=raw_card.get("front"),
+                back=raw_card.get("back"),
+                citations=citations,
+                model_type=_clean_text(raw_card.get("model_type")).lower() or "basic",
+                notes=_clean_text(raw_card.get("notes")) or None,
+                extra=_clean_text(raw_card.get("extra")) or None,
+                tags=normalized_tags,
+            )
+        except ValueError as exc:
+            raise StudyPackValidationError(str(exc)) from exc
 
     def _validate_citation_payload(
         self,
@@ -801,19 +807,30 @@ class StudyPackGenerationService:
         citation_text = raw_citation.get("citation_text")
         if not isinstance(citation_text, str) or not citation_text.strip():
             raise StudyPackCitationError("Study-pack citations must include citation_text")
-        # Packed passes hold several passages of one source; the quote picks its passage.
         matches = [item for item in candidates if _citation_text_matches_evidence(citation_text, item.evidence_text)]
         if not matches:
             raise StudyPackCitationError("Study-pack citation_text must match source evidence")
-        if len({json.dumps(item.locator.get(CHAPTER_LOCATOR_KEY), sort_keys=True) for item in matches}) > 1:
-            # The same quote sits in passages of different chapters: only the model's own
-            # locator can settle which one, otherwise the card could get the wrong chapter.
-            matches = [item for item in matches if _locator_names_passage(raw_citation.get("locator"), item)]
-            if len(matches) != 1:
-                raise StudyPackCitationError("Study-pack citation_text is ambiguous between chapters")
+        if len(candidates) > 1:
+            raw_locator = raw_citation.get("locator")
+            if isinstance(raw_locator, Mapping):
+                known_keys = {key for item in candidates for key in item.locator}
+                hints = {
+                    key: value for key, value in raw_locator.items()
+                    if key in known_keys and value not in (None, "", [], {})
+                }
+                matches = [item for item in matches if _matches_locator_hints(item.locator, hints)]
+            if not matches:
+                raise StudyPackCitationError("Study-pack citation locator conflicts with the selected evidence")
+            first = matches[0]
+            if any(
+                item.locator != first.locator or item.evidence_text != first.evidence_text
+                for item in matches[1:]
+            ):
+                raise StudyPackCitationError("Study-pack citation_text is ambiguous between source selections")
+            locator = dict(first.locator)
+        else:
+            locator = self._merge_citation_locator(matches[0], raw_citation.get("locator"))
         bundle_item = matches[0]
-
-        locator = self._merge_citation_locator(bundle_item, raw_citation.get("locator"))
         return {
             "source_type": bundle_item.source_type,
             "source_id": bundle_item.source_id,

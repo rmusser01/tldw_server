@@ -11,24 +11,33 @@ from tldw_Server_API.tests.helpers.app_main_state import reload_app_main
 pytestmark = pytest.mark.integration
 
 
+@pytest.fixture
+def stub_mfa_module(monkeypatch):
+    """A stub ``mfa_service`` in ``sys.modules`` for one test, removed at teardown.
+
+    Left in place it makes every later test's MFA lookup fail, so MFA sign-in never asks for a second
+    factor (TASK-15679).
+    """
+
+    class _StubMFA:
+        def generate_secret(self) -> str:
+            return "IGNORED"
+
+    mfa_stub_mod = types.ModuleType("mfa_service")
+    mfa_stub_mod.get_mfa_service = lambda: _StubMFA()
+    monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.AuthNZ.mfa_service", mfa_stub_mod)
+
+
 @pytest.mark.asyncio
-async def test_reset_password_integration_success(monkeypatch):
+async def test_reset_password_integration_success(monkeypatch, stub_mfa_module):
     """End-to-end reset-password via dependency overrides of JWT and DB.
 
     - Uses the real JWTService to mint/verify a reset token
     - Overrides DB transaction to accept queries
     - Forces Postgres code path in the endpoint for simpler branches
     - Overrides password service to accept and hash new password
+    - The MFA import path is stubbed (stub_mfa_module) before the app reload
     """
-    # Ensure MFA import path is stubbed prior to auth import
-    class _StubMFA:
-        def generate_secret(self) -> str:
-            return "IGNORED"
-
-    mfa_stub_mod = types.ModuleType("mfa_service")
-    setattr(mfa_stub_mod, "get_mfa_service", lambda: _StubMFA())
-    sys.modules['tldw_Server_API.app.core.AuthNZ.mfa_service'] = mfa_stub_mod
-
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-for-testing-only-needs-32-chars-minimum")
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
@@ -47,7 +56,8 @@ async def test_reset_password_integration_success(monkeypatch):
     async def _is_pg() -> bool:
         return True
 
-    auth.is_postgres_backend = _is_pg  # type: ignore
+    # Restored after the test: left in place it sends later SQLite requests down PostgreSQL paths.
+    monkeypatch.setattr(auth, "is_postgres_backend", _is_pg)
 
     # Override DB transaction dep with a stub
     class _StubDB:
@@ -55,7 +65,10 @@ async def test_reset_password_integration_success(monkeypatch):
             # No previous use of token
             return None
 
-        async def fetchrow(self, *args, **kwargs):
+        async def fetchrow(self, query, *args, **kwargs):
+            if "FROM users" in query:
+                # The token's user: reset-password compares the token's email with it (TASK-15679).
+                return {"id": 777, "email": "user@example.com", "is_active": True}
             return {"id": 1, "used_at": None}
 
         async def execute(self, *args, **kwargs):
@@ -141,7 +154,7 @@ async def test_mfa_setup_verify_disable_integration(isolated_test_environment, t
         async def get_user_mfa_status(self, user_id: int):
             return {"enabled": False}
 
-        async def enable_mfa(self, user_id: int, secret: str, backup_codes: list[str]) -> bool:
+        async def enable_mfa(self, user_id: int, secret: str, backup_codes: list[str], *, conn=None) -> bool:
             self.last_backup_codes = list(backup_codes)
             return True
 
@@ -212,12 +225,17 @@ async def test_mfa_setup_verify_disable_integration(isolated_test_environment, t
         assert len(data["backup_codes"]) >= 2
         setup_codes = data["backup_codes"]
 
-        # Verify using header-secret and token
+        # Verify using header-secret and token; the route asks for the password (TASK-15680)
         secret = data["secret"]
+        no_password = client.post(
+            "/api/v1/auth/mfa/verify", headers={"X-MFA-Secret": secret}, json={"token": "000000"}
+        )
+        assert (no_password.status_code, no_password.json()["detail"]["code"]) == (403, "current_password_required")
+        assert stub_mfa_instance.last_backup_codes is None
         r2 = client.post(
             "/api/v1/auth/mfa/verify",
             headers={"X-MFA-Secret": secret},
-            json={"token": "000000"},
+            json={"token": "000000", "current_password": test_user["password"]},
         )
         assert r2.status_code == 200, r2.text
         out = r2.json()

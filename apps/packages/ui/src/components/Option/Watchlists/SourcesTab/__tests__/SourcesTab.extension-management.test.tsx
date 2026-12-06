@@ -33,12 +33,7 @@ const mocks = vi.hoisted(() => ({
   restoreWatchlistSourceMock: vi.fn(),
   updateWatchlistSourceMock: vi.fn(),
   modalConfirmMock: vi.fn(),
-  storeStateRef: { current: {} as Record<string, any> },
-  tMock: (key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-    if (typeof defaultValue !== "string") return key
-    if (!options) return defaultValue
-    return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options[token] ?? ""))
-  }
+  storeStateRef: { current: {} as Record<string, any> }
 }))
 
 const setViewport = (width: number) => {
@@ -61,11 +56,10 @@ const setViewport = (width: number) => {
   })
 }
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: mocks.tMock
-  })
-}))
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return { useTranslation: () => ({ t: watchlistsT }) }
+})
 
 vi.mock("antd", () => {
   const Button = ({ children, icon, onClick, loading, disabled, danger: _danger, ...rest }: any) => (
@@ -313,7 +307,7 @@ describe("SourcesTab constrained management", () => {
     expect(within(card).getByText("CISA KEV RSS")).toBeInTheDocument()
     expect(
       within(card).getByRole("link", {
-        name: "Open source website: CISA KEV RSS"
+        name: "Open feed website: CISA KEV RSS"
       })
     ).toHaveAttribute(
       "href",
@@ -325,9 +319,9 @@ describe("SourcesTab constrained management", () => {
     expect(within(card).getByText("Healthy")).toBeInTheDocument()
     expect(within(card).getByRole("button", { name: "Toggle active: CISA KEV RSS" })).toBeInTheDocument()
     expect(within(card).getByRole("button", { name: "Check now: CISA KEV RSS" })).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Open source health: CISA KEV RSS" })).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Edit source: CISA KEV RSS" })).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Delete source: CISA KEV RSS" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Open feed health: CISA KEV RSS" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Edit feed: CISA KEV RSS" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Delete feed: CISA KEV RSS" })).toBeInTheDocument()
   })
 
   it("keeps constrained source selection and bulk actions reachable without a table", async () => {
@@ -338,7 +332,7 @@ describe("SourcesTab constrained management", () => {
 
     expect(screen.getByText("1 selected")).toBeInTheDocument()
     expect(
-      screen.getByRole("button", { name: "Check now for 1 selected sources" })
+      screen.getByRole("button", { name: "Check now for 1 selected source" })
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Enable" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Disable" })).toBeInTheDocument()

@@ -107,6 +107,8 @@ curl -H "Authorization: Bearer sk-..." https://api.example.com/api/v1/evaluation
 Unified evaluation endpoints include standard response headers that surface current limits and remaining allowances:
 
 - X-RateLimit-Tier
+- `X-RateLimit-Source` identifies the evaluation admission path on successful runs. `resource_governor` means the governor admitted the request. `legacy_local` means the local daily evaluation and token quota checks ran without a governor decision.
+- `X-RateLimit-Fallback-Reason: rg_decision_unavailable` is present when an enabled governor could not provide a decision. Disabled-governor and custom-tier requests omit this header.
 - X-RateLimit-PerMinute-Limit
 - X-RateLimit-PerMinute-Remaining
 - X-RateLimit-Daily-Limit
@@ -833,6 +835,24 @@ Stream events for a running A/B test:
 ```bash
 curl "$BASE/embeddings/abtest/abtest_123/events" -H "X-API-KEY: $API_KEY"
 ```
+
+### Human judgments for retrieval tuning
+
+An unlabeled `rag_retrieval_tuning` run can report latency and recorded cost immediately. Quality scores use the reserved queries that have matching human judgments. To submit one, use an owned retrieval draft with the same unique `sample_id` as the tuning query. Send `POST /synthetic/queue/{sample_id}/review` with the exact query and explicit target grades.
+
+```json
+{
+  "action": "edit_and_approve",
+  "action_payload": {
+    "query": "Where is the transit plan?",
+    "targets": {"relevant_media_ids": [{"id": 10, "grade": 3}]}
+  }
+}
+```
+
+Include the returned `action_id` as `review_action_id` on that query in the dataset submitted to `POST /recipes/rag_retrieval_tuning/runs`. Grades range from 0 through 3. Note and chunk targets use `id`. Spans use the usual `source`, `record_id`, `start` and `end`. Ordinary labeled datasets continue to use `targets` directly.
+
+The run snapshots approvals from the first reserved queries under `weak_supervision_budget`. A zero `max_review_samples` disables review lookups. `GET /recipe-runs/{run_id}/report` exposes the sample IDs, accepted action and reviewer IDs, and the minimum reviewed count under `run.metadata.review_sample`. Its status is `pending_review`, `budget_exhausted` when the cap prevents reaching the minimum, or `reviewed`. A partial review reports only measured queries and withholds quality recommendations until the minimum is reached. Submitting the run again after a changed approval produces a new snapshot.
 
 ## Best Practices
 

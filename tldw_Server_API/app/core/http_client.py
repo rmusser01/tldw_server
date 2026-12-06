@@ -38,6 +38,7 @@ from collections.abc import (  # noqa: E402
     Sequence,
 )
 from contextlib import (  # noqa: E402
+    AbstractContextManager,
     AsyncExitStack,
     ExitStack,
     asynccontextmanager,
@@ -124,6 +125,7 @@ from tldw_Server_API.app.core.exceptions import (  # noqa: E402
     EgressPolicyError,
     JSONDecodeError,
     NetworkError,
+    ResponseTooLargeError,
     RetryExhaustedError,
     StreamingProtocolError,
     raise_detached_error,
@@ -884,7 +886,9 @@ class TransportAdapter(Protocol):
         configured_endpoint: ConfiguredEndpointScope | None = None,
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
+        on_response_chunk: Callable[[int], None] | None = None,
         deadline: float | None = None,
+        request_slot: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> SyncResponseLike: ...
 
     async def arequest(
@@ -909,6 +913,7 @@ class TransportAdapter(Protocol):
         configured_endpoint: ConfiguredEndpointScope | None = None,
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
+        on_response_chunk: Callable[[int], None] | None = None,
     ) -> AsyncResponseLike: ...
 
     def stream_bytes(
@@ -980,7 +985,9 @@ class HttpxAdapter:
         configured_endpoint: ConfiguredEndpointScope | None = None,
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
+        on_response_chunk: Callable[[int], None] | None = None,
         deadline: float | None = None,
+        request_slot: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> httpx.Response:
         response_limit_kwargs: dict[str, Any] = (
             {"max_response_bytes": max_response_bytes}
@@ -989,6 +996,10 @@ class HttpxAdapter:
         )
         if deadline is not None:
             response_limit_kwargs["deadline"] = deadline
+        if request_slot is not None:
+            response_limit_kwargs["request_slot"] = request_slot
+        if on_response_chunk is not None:
+            response_limit_kwargs["on_response_chunk"] = on_response_chunk
         return _fetch_httpx_response(
             method=method,
             url=url,
@@ -1032,6 +1043,7 @@ class HttpxAdapter:
         configured_endpoint: ConfiguredEndpointScope | None = None,
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
+        on_response_chunk: Callable[[int], None] | None = None,
     ) -> httpx.Response:
         return await _afetch_httpx(
             method=method,
@@ -1053,6 +1065,7 @@ class HttpxAdapter:
             configured_endpoint=configured_endpoint,
             sensitive_observability=sensitive_observability,
             max_response_bytes=max_response_bytes,
+            **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
         )
 
     async def stream_bytes(
@@ -1188,6 +1201,7 @@ class AiohttpAdapter:
         configured_endpoint: ConfiguredEndpointScope | None = None,
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
+        on_response_chunk: Callable[[int], None] | None = None,
     ) -> AsyncResponseLike:
         return await _afetch_aiohttp(
             method=method,
@@ -1209,6 +1223,7 @@ class AiohttpAdapter:
             configured_endpoint=configured_endpoint,
             sensitive_observability=sensitive_observability,
             max_response_bytes=max_response_bytes,
+            **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
         )
 
     async def stream_bytes(
@@ -1336,6 +1351,7 @@ _SENSITIVE_HEADER_KEYS = {
     "x-api-key",
     "api-key",
     "x-auth-token",
+    "zotero-api-key",
 }
 _TELEGRAM_BOT_PATH_PATTERN = re.compile(r"^/bot[^/]+(?P<suffix>/.*)?$")
 
@@ -1437,10 +1453,29 @@ def _uses_compressed_content_encoding(headers: Any) -> bool:
     )
 
 
-def _read_bounded_chunks(chunks: Iterable[bytes], max_response_bytes: int) -> bytes:
+class ResponseObserverAborted(Exception):
+    """Opaque observer failure; the cause is private to the composing adapter."""
+
+    def __init__(self, cause: BaseException) -> None:
+        super().__init__("Response observer aborted")
+        self._cause = cause
+
+
+def _observe_response_chunk(observer: Callable[[int], None] | None, amount: int) -> None:
+    if observer is not None and amount:
+        try:
+            observer(amount)
+        except BaseException as exc:  # noqa: BLE001 - isolate private callback errors, including cancellation
+            raise ResponseObserverAborted(exc) from None
+
+
+def _read_bounded_chunks(
+    chunks: Iterable[bytes], max_response_bytes: int, *, on_response_chunk: Callable[[int], None] | None = None
+) -> bytes:
     """Read an iterator without retaining more than the configured byte limit."""
     body = bytearray()
     for chunk in chunks:
+        _observe_response_chunk(on_response_chunk, len(chunk))
         if len(body) + len(chunk) > max_response_bytes:
             raise ValueError("Response exceeds max_response_bytes limit")
         body.extend(chunk)
@@ -1450,8 +1485,10 @@ def _read_bounded_chunks(chunks: Iterable[bytes], max_response_bytes: int) -> by
 class _BoundedBodyCollector:
     """Collect callback-delivered bytes without retaining data past the limit."""
 
-    def __init__(self, max_response_bytes: int) -> None:
+    def __init__(self, max_response_bytes: int, *, on_response_chunk: Callable[[int], None] | None = None) -> None:
         self._max_response_bytes = max_response_bytes
+        self._observer = on_response_chunk
+        self._aborted: ResponseObserverAborted | None = None
         self._body = bytearray()
         self.overflow = False
 
@@ -1460,6 +1497,13 @@ class _BoundedBodyCollector:
         return bytes(self._body)
 
     def __call__(self, chunk: bytes) -> int:
+        if self._aborted is not None:
+            return 0
+        try:
+            _observe_response_chunk(self._observer, len(chunk))
+        except ResponseObserverAborted as exc:
+            self._aborted = exc
+            return 0
         remaining = self._max_response_bytes - len(self._body)
         if len(chunk) > remaining:
             if remaining > 0:
@@ -1468,6 +1512,11 @@ class _BoundedBodyCollector:
         else:
             self._body.extend(chunk)
         return len(chunk)
+
+    def raise_if_aborted(self) -> None:
+        """Rethrow after a native callback has returned its abort signal."""
+        if self._aborted is not None:
+            raise self._aborted from None
 
 
 def _decode_bounded_response_body(response: Any, body: bytes) -> str:
@@ -1509,7 +1558,7 @@ def _sanitize_url_for_logs(u: str | Any) -> str:
         scheme = (parsed.scheme or "").lower()
         host = (parsed.hostname or "").lower()
         if not scheme or not host:
-            return "" if _effective_sensitive_observability() else s
+            return ""
         if _effective_sensitive_observability():
             try:
                 host = host.encode("idna").decode("ascii")
@@ -1523,12 +1572,33 @@ def _sanitize_url_for_logs(u: str | Any) -> str:
             return f"{scheme}://{authority}"
         port = parsed.port
         path = _redact_path_for_logging(host, parsed.path or "/")
-        authority = host
+        authority = f"[{host}]" if ":" in host else host
         if port is not None:
-            authority = f"{host}:{port}"
+            authority = f"{authority}:{port}"
         return f"{scheme}://{authority}{path}"
     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-        return "" if _effective_sensitive_observability() else s
+        return ""
+
+
+class _HTTPXRequestSummaryFilter(logging.Filter):
+    """Sanitize the native HTTPX destination before any handler formats or queues the record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if record.msg == 'HTTP Request: %s %s "%s %d %s"' and isinstance(args, tuple) and len(args) == 5:
+            method, url, version, status, reason = args
+            record.args = (method, _sanitize_url_for_logs(url), version, status, reason)
+        return True
+
+
+def _install_httpx_request_summary_filter() -> None:
+    source = logging.getLogger("httpx")
+    name = "tldw.httpx.request-summary"
+    if not any(getattr(item, "name", None) == name for item in source.filters):
+        source.addFilter(_HTTPXRequestSummaryFilter(name))
+
+
+_install_httpx_request_summary_filter()
 
 
 def _raise_if_json_response_exceeds_limit(
@@ -1567,6 +1637,8 @@ def _url_parts(u: str | Any) -> tuple[str, str, str]:
         p = urlparse(s)
         scheme = (p.scheme or "").lower()
         host = (p.hostname or "").lower()
+        if not scheme or not host:
+            return "", "", ""
         if _effective_sensitive_observability():
             try:
                 host = host.encode("idna").decode("ascii")
@@ -1577,6 +1649,22 @@ def _url_parts(u: str | Any) -> tuple[str, str, str]:
         return scheme, host, path  # noqa: TRY300
     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
         return "", "", ""
+
+
+def _log_http_retry(operation: str, url: str, attempt: int, reason: str, delay_s: float) -> None:
+    """Log the retry decision using only the destination allowed by this context."""
+    endpoint_id = _opaque_stt_endpoint_id()
+    if endpoint_id is not None:
+        logger.bind(endpoint_id=endpoint_id).debug("planned STT HTTP retry")
+        return
+    scheme, host, path = _url_parts(url)
+    logger.bind(scheme=scheme, host=host, path=path).debug(
+        "{operation} retry attempt={attempt} reason={reason} delay={delay_s:.3f}s",
+        operation=operation,
+        attempt=attempt,
+        reason=reason,
+        delay_s=delay_s,
+    )
 
 
 def _log_outbound_request(
@@ -2111,6 +2199,7 @@ SENSITIVE_REDIRECT_HEADERS: frozenset[str] = frozenset({
     "x-api-key",
     "api-key",
     "x-auth-token",
+    "zotero-api-key",
 })
 
 
@@ -2150,12 +2239,16 @@ def _refuse_cross_origin_hop(original_url: str, hop_url: str, allowed: bool) -> 
 
 
 @overload
+
+
 def _strip_sensitive_headers_for_cross_origin(
     headers: dict[str, str], *, original_url: str, target_url: str
 ) -> dict[str, str]: ...
 
 
 @overload
+
+
 def _strip_sensitive_headers_for_cross_origin(headers: None, *, original_url: str, target_url: str) -> None: ...
 
 
@@ -3049,6 +3142,7 @@ def _httpx_request_io(
     follow_redirects: bool = False,
     accepted_resolved_ips: tuple[str, ...] = (),
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
 ) -> httpx.Response:
     method_upper = str(method).upper()
     request_timeout = _timeout_or_client_default(timeout)
@@ -3086,7 +3180,8 @@ def _httpx_request_io(
                             "Compressed responses are not allowed with max_response_bytes"
                         )
                     try:
-                        body = _read_bounded_chunks(streamed.iter_raw(), bound)
+                        chunks = streamed.iter_raw(chunk_size=65_536) if on_response_chunk else streamed.iter_raw()
+                        body = _read_bounded_chunks(chunks, bound, on_response_chunk=on_response_chunk)
                     except ValueError as exc:
                         raise NetworkError("Response exceeds max_response_bytes limit") from exc
                 copied_headers = httpx.Headers(streamed.headers)
@@ -3181,6 +3276,7 @@ async def _httpx_arequest_io(
     verify: bool | str | ssl.SSLContext | None = None,
     accepted_resolved_ips: tuple[str, ...] = (),
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
 ) -> httpx.Response:
     method_upper = str(method).upper()
     # Only sent when set, so client stubs that predate ``content`` keep working.
@@ -3227,9 +3323,11 @@ async def _httpx_arequest_io(
                             "Compressed responses are not allowed with "
                             "max_response_bytes"
                         )
-                    async for chunk in streamed.aiter_raw():
+                    chunks = streamed.aiter_raw(chunk_size=65_536) if on_response_chunk else streamed.aiter_raw()
+                    async for chunk in chunks:
+                        _observe_response_chunk(on_response_chunk, len(chunk))
                         if len(body) + len(chunk) > bound:
-                            raise NetworkError(
+                            raise ResponseTooLargeError(
                                 "Response exceeds max_response_bytes limit"
                             )
                         body.extend(chunk)
@@ -3334,6 +3432,7 @@ async def _aiohttp_request_io(
     ssl_override: Any | None = None,
     accepted_resolved_ips: tuple[str, ...] = (),
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
 ) -> _AiohttpResponse:
     original_url = url
     targets = _pinned_transport_targets(url, headers, accepted_resolved_ips)
@@ -3390,11 +3489,12 @@ async def _aiohttp_request_io(
                         )
                     while True:
                         remaining = max_response_bytes - len(bounded_body)
-                        chunk = await resp.content.read(remaining + 1)
+                        chunk = await resp.content.read(min(65_536, remaining + 1))
                         if not chunk:
                             break
+                        _observe_response_chunk(on_response_chunk, len(chunk))
                         if len(bounded_body) + len(chunk) > max_response_bytes:
-                            raise NetworkError(
+                            raise ResponseTooLargeError(
                                 "Response exceeds max_response_bytes limit"
                             )
                         bounded_body.extend(chunk)
@@ -3662,6 +3762,7 @@ def _sse_network_error(exc: BaseException, *, sensitive_observability: bool) -> 
 # Core request helpers (sync/async) with retries + redirects + egress checks
 # --------------------------------------------------------------------------------------
 
+
 async def _afetch_httpx(
     *,
     method: str,
@@ -3683,6 +3784,7 @@ async def _afetch_httpx(
     configured_endpoint: ConfiguredEndpointScope | None = None,
     sensitive_observability: bool = False,
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
 ) -> httpx.Response:
     """Async httpx request with retries and egress enforcement.
 
@@ -3783,9 +3885,10 @@ async def _afetch_httpx(
                     target_url,
                 ),
                 max_response_bytes=max_response_bytes,
+                **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
             )
             return r, "ok", None  # noqa: TRY300
-        except EgressPolicyError:
+        except (EgressPolicyError, ResponseTooLargeError):
             raise
         except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
             # Let callers see HTTPStatusError directly so that adapters/tests
@@ -3910,6 +4013,11 @@ async def _afetch_httpx(
                                             cur_url,
                                         ),
                                         max_response_bytes=max_response_bytes,
+                                        **(
+                                            {"on_response_chunk": on_response_chunk}
+                                            if on_response_chunk is not None
+                                            else {}
+                                        ),
                                     )
                                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                         tm.set_attributes({"http.status_code": int(r2.status_code)})
@@ -4030,10 +4138,7 @@ async def _afetch_httpx(
                                 delay = _parse_retry_after_delay_seconds(resp.headers.get("retry-after")) or 0.0
                             if delay <= 0:
                                 delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                            logger.debug(
-                                f"afetch retry attempt={attempt} reason={reason} delay={delay:.3f}s "
-                                f"url={_sanitize_url_for_logs(observability_url)}"
-                            )
+                            _log_http_retry("afetch", observability_url, attempt, reason, delay)
                             with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                 tm.add_event("http.retry", {"attempt": attempt, "reason": reason})
                             await asyncio.sleep(delay)
@@ -4058,10 +4163,7 @@ async def _afetch_httpx(
                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                         get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
                     delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                    logger.debug(
-                        f"afetch network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                        f"url={_sanitize_url_for_logs(observability_url)}"
-                    )
+                    _log_http_retry("afetch", observability_url, attempt, rsn, delay)
                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                         tm.add_event("http.retry", {"attempt": attempt, "reason": rsn})
                     await asyncio.sleep(delay)
@@ -4106,6 +4208,7 @@ async def _afetch_aiohttp(
     configured_endpoint: ConfiguredEndpointScope | None = None,
     sensitive_observability: bool = False,
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
 ) -> _AiohttpResponse:
     """Async aiohttp request with retries and egress enforcement.
 
@@ -4206,9 +4309,10 @@ async def _afetch_aiohttp(
                     target_url,
                 ),
                 max_response_bytes=max_response_bytes,
+                **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
             )
             return resp, "ok", None  # noqa: TRY300
-        except EgressPolicyError:
+        except (EgressPolicyError, ResponseTooLargeError):
             raise
         except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
             with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
@@ -4287,6 +4391,7 @@ async def _afetch_aiohttp(
                                     cur_url,
                                 ),
                                 max_response_bytes=max_response_bytes,
+                                **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
                             )
                             with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                 tm.set_attributes({"http.status_code": int(r2_wrap.status_code)})
@@ -4393,10 +4498,7 @@ async def _afetch_aiohttp(
                     delay = _parse_retry_after_delay_seconds(resp.headers.get("retry-after")) or 0.0
                 if delay <= 0:
                     delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                logger.debug(
-                    f"afetch retry attempt={attempt} reason={reason} delay={delay:.3f}s "
-                    f"url={_sanitize_url_for_logs(observability_url)}"
-                )
+                _log_http_retry("afetch", observability_url, attempt, reason, delay)
                 with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                     tm.add_event("http.retry", {"attempt": attempt, "reason": reason})
                 await asyncio.sleep(delay)
@@ -4419,10 +4521,7 @@ async def _afetch_aiohttp(
                 with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                     get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
                 delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                logger.debug(
-                    f"afetch network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                    f"url={_sanitize_url_for_logs(observability_url)}"
-                )
+                _log_http_retry("afetch", observability_url, attempt, rsn, delay)
                 with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                     tm.add_event("http.retry", {"attempt": attempt, "reason": rsn})
                 await asyncio.sleep(delay)
@@ -4485,6 +4584,7 @@ async def afetch(
     sensitive_observability: bool = False,
     transport: str | None = None,
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
 ) -> Any:
     """Issue one async request, optionally bounding the decoded success body.
 
@@ -4525,6 +4625,7 @@ async def afetch(
         configured_endpoint=configured_endpoint,
         sensitive_observability=sensitive_observability,
         max_response_bytes=max_response_bytes,
+        **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
     )
 
 
@@ -4606,9 +4707,13 @@ def _fetch_httpx_response(
     configured_endpoint: ConfiguredEndpointScope | None = None,
     sensitive_observability: bool = False,
     max_response_bytes: int | None = None,
+    on_response_chunk: Callable[[int], None] | None = None,
     deadline: float | None = None,
+    request_slot: Callable[[], AbstractContextManager[None]] | None = None,
 ) -> httpx.Response:
     """Sync httpx request with retries and egress enforcement.
+
+    A provider may supply a request slot to pace each transport attempt, including retries.
 
     ``max_response_bytes`` bounds successful raw bodies, requests identity
     encoding, and skips non-success bodies, matching the async response API.
@@ -4655,6 +4760,8 @@ def _fetch_httpx_response(
         else {}
     )
     request_io: Callable[..., httpx.Response] = _httpx_request_io
+    if on_response_chunk is not None:
+        response_limit_kwargs["on_response_chunk"] = on_response_chunk
     if deadline is not None:
         request_io = _httpx_request_with_deadline
         response_limit_kwargs.update(deadline=deadline, proxies=proxies)
@@ -4704,24 +4811,25 @@ def _fetch_httpx_response(
                 raise
             except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as e:
                 return None, e.__class__.__name__
-            r = request_io(
-                client=sc,
-                method=method_upper,
-                url=target_url,
-                headers=req_headers,
-                cookies=req_cookies,
-                params=params,
-                json=json,
-                data=data,
-                files=files,
-                timeout=timeout,
-                follow_redirects=False,
-                accepted_resolved_ips=_accepted_ips_for_url(
-                    dns_pin_cache,
-                    target_url,
-                ),
-                **response_limit_kwargs,
-            )
+            with request_slot() if request_slot is not None else nullcontext():
+                r = request_io(
+                    client=sc,
+                    method=method_upper,
+                    url=target_url,
+                    headers=req_headers,
+                    cookies=req_cookies,
+                    params=params,
+                    json=json,
+                    data=data,
+                    files=files,
+                    timeout=timeout,
+                    follow_redirects=False,
+                    accepted_resolved_ips=_accepted_ips_for_url(
+                        dns_pin_cache,
+                        target_url,
+                    ),
+                    **response_limit_kwargs,
+                )
             return r, "ok"  # noqa: TRY300
         except (EgressPolicyError, NetworkError):
             raise
@@ -4845,10 +4953,7 @@ def _fetch_httpx_response(
                         with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                             get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
                         delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                        logger.debug(
-                            f"fetch network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                            f"url={_sanitize_url_for_logs(observability_url)}"
-                        )
+                        _log_http_retry("fetch", observability_url, attempt, rsn, delay)
                         _retry_sleep(delay)
                         sleep_s = delay
                         break
@@ -4937,10 +5042,7 @@ def _fetch_httpx_response(
                         delay = _parse_retry_after_delay_seconds(resp.headers.get("retry-after")) or 0.0
                     if delay <= 0:
                         delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                    logger.debug(
-                        f"fetch retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                        f"url={_sanitize_url_for_logs(observability_url)}"
-                    )
+                    _log_http_retry("fetch", observability_url, attempt, rsn, delay)
                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                         tm.add_event("http.retry", {"attempt": attempt, "reason": rsn})
                     _retry_sleep(delay)
@@ -5120,6 +5222,7 @@ def fetch(*args, **kwargs):
     proxies = kwargs.get("proxies")
     timeout = kwargs.get("timeout")
     max_response_bytes = kwargs.get("max_response_bytes")
+    on_response_chunk = kwargs.get("on_response_chunk")
 
     if max_response_bytes is not None:
         if type(max_response_bytes) is not int or max_response_bytes <= 0:
@@ -5310,7 +5413,7 @@ def fetch(*args, **kwargs):
                     request_stream = getattr(curl_session, "get", None)
                     if not callable(request_stream):
                         raise RuntimeError("Selected backend does not support bounded response streaming")
-                    body_collector = _BoundedBodyCollector(max_response_bytes)
+                    body_collector = _BoundedBodyCollector(max_response_bytes, on_response_chunk=on_response_chunk)
 
                     req_kwargs: dict[str, Any] = {
                         "headers": hop_headers,
@@ -5323,8 +5426,13 @@ def fetch(*args, **kwargs):
                         req_kwargs["timeout"] = timeout
                     if proxies:
                         req_kwargs["proxies"] = proxies
-                    streamed = request_stream(cur_url, **req_kwargs)
                     try:
+                        streamed = request_stream(cur_url, **req_kwargs)
+                    except BaseException:
+                        body_collector.raise_if_aborted()
+                        raise
+                    try:
+                        body_collector.raise_if_aborted()
                         response_headers = dict(getattr(streamed, "headers", {}) or {})
                         status_code = int(getattr(streamed, "status_code", 0))
                         response_url = str(getattr(streamed, "url", cur_url))
@@ -5417,7 +5525,8 @@ def fetch(*args, **kwargs):
                         iter_raw = getattr(streamed, "iter_raw", None)
                         if not callable(iter_raw):
                             raise RuntimeError("Selected backend does not support bounded response streaming")
-                        body = _read_bounded_chunks(iter_raw(), max_response_bytes)
+                        chunks = iter_raw(chunk_size=65_536) if on_response_chunk else iter_raw()
+                        body = _read_bounded_chunks(chunks, max_response_bytes, on_response_chunk=on_response_chunk)
                         return HttpResponse(
                             status=status,
                             headers=response_headers,
@@ -5916,10 +6025,7 @@ async def _astream_bytes_httpx(
                                     retry.backoff_base_ms,
                                     retry.backoff_cap_s,
                                 )
-                            logger.debug(
-                                f"astream_bytes retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                                f"url={observability_url}"
-                            )
+                            _log_http_retry("astream_bytes", observability_url, attempt, rsn, delay)
                             await asyncio.sleep(delay)
                             sleep_s = delay
                             continue
@@ -6019,10 +6125,7 @@ async def _astream_bytes_httpx(
                     retry.backoff_base_ms,
                     retry.backoff_cap_s,
                 )
-                logger.debug(
-                    f"astream_bytes network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                    f"url={observability_url}"
-                )
+                _log_http_retry("astream_bytes", observability_url, attempt, rsn, delay)
                 await asyncio.sleep(delay)
                 sleep_s = delay
             except NetworkError as e:
@@ -6064,10 +6167,7 @@ async def _astream_bytes_httpx(
                     retry.backoff_base_ms,
                     retry.backoff_cap_s,
                 )
-                logger.debug(
-                    f"astream_bytes network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                    f"url={observability_url}"
-                )
+                _log_http_retry("astream_bytes", observability_url, attempt, rsn, delay)
                 await asyncio.sleep(delay)
                 sleep_s = delay
     finally:
@@ -6203,10 +6303,7 @@ async def _astream_bytes_aiohttp(
                                 retry.backoff_base_ms,
                                 retry.backoff_cap_s,
                             )
-                        logger.debug(
-                            f"astream_bytes retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                            f"url={observability_url}"
-                        )
+                        _log_http_retry("astream_bytes", observability_url, attempt, rsn, delay)
                         await asyncio.sleep(delay)
                         sleep_s = delay
                         continue
@@ -6295,10 +6392,7 @@ async def _astream_bytes_aiohttp(
                 retry.backoff_base_ms,
                 retry.backoff_cap_s,
             )
-            logger.debug(
-                f"astream_bytes network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                f"url={observability_url}"
-            )
+            _log_http_retry("astream_bytes", observability_url, attempt, rsn, delay)
             await asyncio.sleep(delay)
             sleep_s = delay
         except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
@@ -6345,10 +6439,7 @@ async def _astream_bytes_aiohttp(
                 retry.backoff_base_ms,
                 retry.backoff_cap_s,
             )
-            logger.debug(
-                f"astream_bytes network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                f"url={observability_url}"
-            )
+            _log_http_retry("astream_bytes", observability_url, attempt, rsn, delay)
             await asyncio.sleep(delay)
             sleep_s = delay
 
@@ -7106,10 +7197,7 @@ def download(
                         with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                             get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
                         delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                        logger.debug(
-                            f"download retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                            f"url={_sanitize_url_for_logs(observability_url)}"
-                        )
+                        _log_http_retry("download", observability_url, attempt, rsn, delay)
                         time.sleep(delay)
                         sleep_s = delay
                         if not resume:
@@ -7146,10 +7234,7 @@ def download(
                 with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                     get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
                 delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                logger.debug(
-                    f"download network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
-                    f"url={_sanitize_url_for_logs(observability_url)}"
-                )
+                _log_http_retry("download", observability_url, attempt, rsn, delay)
                 time.sleep(delay)
                 sleep_s = delay
                 continue

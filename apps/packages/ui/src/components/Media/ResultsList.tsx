@@ -287,6 +287,7 @@ interface ResultsListProps {
   totalCount: number
   loadedCount: number
   isLoading?: boolean
+  showFirstIngestTutorial?: boolean
   hasActiveFilters?: boolean
   searchQuery?: string
   onClearSearch?: () => void
@@ -310,6 +311,7 @@ export function ResultsList({
   totalCount,
   loadedCount,
   isLoading = false,
+  showFirstIngestTutorial = true,
   hasActiveFilters = false,
   searchQuery = '',
   onClearSearch,
@@ -443,7 +445,7 @@ export function ResultsList({
                   )}
                 </div>
               </>
-            ) : !hasSearchQuery && !tutorialDismissed && onOpenQuickIngest ? (
+            ) : showFirstIngestTutorial && !hasSearchQuery && !tutorialDismissed && onOpenQuickIngest ? (
               <div data-testid="first-ingest-tutorial" className="px-4 py-8 flex flex-col items-center gap-3">
                 <Upload className="w-8 h-8 text-primary" />
                 <h2 className="text-base font-semibold text-text">

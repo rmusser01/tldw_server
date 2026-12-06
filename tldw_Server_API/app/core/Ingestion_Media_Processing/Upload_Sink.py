@@ -184,9 +184,9 @@ DEFAULT_MEDIA_TYPE_CONFIG = {
         "max_size_mb": media_config.get('max_audio_file_size_mb', MAX_STANDARD_MEDIA_UPLOAD_MIB),
     },
     "video": {
-        "allowed_extensions": {'.mp4', '.avi', '.mov', '.mkv', '.webm', '.flv'},
+        "allowed_extensions": {'.mp4', '.avi', '.mov', '.mkv', '.ogm', '.webm', '.flv'},
         "allowed_mimetypes": {'video/mp4', 'video/x-msvideo', 'video/quicktime', 'video/x-matroska', 'video/webm',
-                              'video/x-flv', 'video/avi'},
+                              'video/x-flv', 'video/avi', 'video/x-ogm+ogg'},
         "max_size_mb": media_config.get('max_video_file_size_mb', MAX_STANDARD_MEDIA_UPLOAD_MIB),
     },
     "image": {
@@ -279,7 +279,7 @@ DEFAULT_MEDIA_TYPE_CONFIG = {
 # This can be auto-generated or manually maintained for clarity.
 EXT_TO_MEDIA_TYPE_KEY = {
     '.mp3': 'audio', '.wav': 'audio', '.flac': 'audio', '.aac': 'audio', '.ogg': 'audio', '.m4a': 'audio',
-    '.mp4': 'video', '.avi': 'video', '.mov': 'video', '.mkv': 'video', '.webm': 'video', '.flv': 'video',
+    '.mp4': 'video', '.avi': 'video', '.mov': 'video', '.mkv': 'video', '.ogm': 'video', '.webm': 'video', '.flv': 'video',
     '.jpg': 'image', '.jpeg': 'image', '.png': 'image', '.gif': 'image', '.webp': 'image', '.bmp': 'image',
     # Route SVG to XML pipeline so sanitizer applies
     '.svg': 'xml',
@@ -711,6 +711,14 @@ class FileValidator:
                 mime_detection_source = "fallback"
 
         if normalized_allowed_mimetypes:
+            if (
+                media_type_key == "video"
+                and ".ogm" in claimed_candidates
+                and allowed_mimetypes_override is None
+                and "video/x-ogm+ogg" in normalized_allowed_mimetypes
+            ):
+                # OGM shares the Ogg signature and a valid video can lead with an audio stream.
+                normalized_allowed_mimetypes.update({"application/ogg", "audio/ogg", "video/ogg"})
             fallback_lower = (fallback_mime_type or '').lower() or None
             if detected_mime_type:
                 detected_lower = detected_mime_type.lower()
@@ -1138,6 +1146,23 @@ class FileValidator:
                     preprocessed = html_content
 
             import bleach
+            from bleach.html5lib_shim import Filter as _BleachTokenFilter
+
+            class _AnchorTargetRelFilter(_BleachTokenFilter):
+                """Enforce rel="noopener noreferrer" on <a ... target=...> in a single pass."""
+
+                def __iter__(self):
+                    for token in super().__iter__():
+                        if token.get("type") in ("StartTag", "EmptyTag") and token.get("name") == "a":
+                            attrs = token.get("data") or {}
+                            if (None, "target") in attrs:
+                                existing = attrs.get((None, "rel"), "")
+                                rel_tokens = set(str(existing).split())
+                                rel_tokens.update({"noopener", "noreferrer"})
+                                attrs[(None, "rel")] = " ".join(sorted(rel_tokens))
+                                token["data"] = attrs
+                        yield token
+
             allowed_tags = (config or {}).get("allowed_tags") or [
                 'p', 'br', 'ul', 'ol', 'li', 'strong', 'em', 'b', 'i', 'u', 'a',
                 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'code', 'pre'
@@ -1147,23 +1172,14 @@ class FileValidator:
             }
             strip = bool((config or {}).get("strip", True))
             allowed_protocols = (config or {}).get("allowed_protocols") or ['http', 'https', 'mailto']
-            cleaner = bleach.Cleaner(tags=allowed_tags, attributes=allowed_attrs, protocols=allowed_protocols, strip=strip)
-            cleaned_html: str = cleaner.clean(preprocessed)
-            # Enforce rel="noopener noreferrer" on anchors with target attribute to prevent tab-nabbing
-            try:
-                from bs4 import BeautifulSoup
-                soup2 = BeautifulSoup(cleaned_html, 'html.parser')
-                for a in soup2.find_all('a'):
-                    if a.has_attr('target'):
-                        raw_rel: str | list[str] | None = a.get("rel")
-                        rel_vals: list[str] = raw_rel.split() if isinstance(raw_rel, str) else list(raw_rel or [])
-                        rel_set = set(rel_vals)
-                        rel_set.update({'noopener', 'noreferrer'})
-                        a['rel'] = ' '.join(sorted(rel_set))
-                cleaned_html = str(soup2)
-            except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS:
-                # If BeautifulSoup is unavailable, keep cleaned_html as-is.
-                pass
+            cleaner = bleach.Cleaner(
+                tags=allowed_tags,
+                attributes=allowed_attrs,
+                protocols=allowed_protocols,
+                strip=strip,
+                filters=[_AnchorTargetRelFilter],
+            )
+            cleaned_html = cleaner.clean(preprocessed)
             logging.info("HTML content sanitized")
             return cleaned_html
         except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS as e:

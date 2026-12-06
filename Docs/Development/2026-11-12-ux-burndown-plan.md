@@ -202,10 +202,49 @@ are the decision numbers.
 - NO-03, NL-06, NL-10 and the G08 Notes side: after #3226 (Notes structured
   editing) lands or is rebased.
 - Finishing P5 (CM-03 (a), CM-04 model info) and CM-14: they change the send
-  files that #3071/#3159 rewrite; needs the owner's call on those PRs.
+  files that #3071/#3159 rewrite. **Unblocked 2026-11-23:** the owner parked
+  those PRs [21], so these are Wave 8's first lanes.
 - XP-18 tab pins: D7 P7.
-- #3182: the Sync outbox (backend, L), after the owner approves the
-  migration.
+- #3182: the Sync outbox (backend, L). The migration is approved [20]; it is
+  sequenced after #3226.
+
+The scope, evidence and tests for the lanes below are in
+`2026-11-12-ux-burndown/wave8-p5-cm14-scope.md`. The lanes run in parallel;
+merge order is 8A, 8B, 8C.
+
+**Lane 8A — P5 Edit and send (S)**
+- Edit and send is settled on the server (`tldw_history_edit_v1` on
+  completions; the server already supports it).
+- A wrapped 409 edit or branch refusal is classified as refused.
+
+**Lane 8B — P5 saved-question Retry in plain chats (M) [22]**
+- A plain server chat can retry an unanswered saved question. Today only
+  character chats can.
+- The retry is server-settled, with the System and Prompt instructions.
+- Backend: existing-input requests accept system-only messages, behind a
+  capability sub-flag.
+- Docs: the turns that stay client-settled [23], and sync-v2 Q2.
+
+**Lane 8C — CM-14 first-send bubble (M)**
+- The user bubble shows on Enter.
+- A new chat's first load no longer flashes "Loading selected history";
+  other loads show it after 300 ms.
+
+### Waves 9–12: after Wave 8
+
+Wave 8 landed P5 and CM-14 (#3611). Its other items were waiting on #3435,
+#3226 and D7 P7. #3435 merged on 2026-11-16, and #3226 is parked [24], so
+they run in this order, one wave at a time:
+
+- **Wave 9:** XP-16 duplicate reads (the rest after #3435), using the
+  bootstrap's verified principal [25], plus the four KnowledgeQA and
+  ResearchWorkspace smooth-scroll files.
+- **Wave 10:** Notes: NO-03, NL-06 [17], NL-10 [18], the G08 Notes side,
+  XP-03, XS-13 slice 1, the XP-04 note side and the backlink resolving state.
+  NL-10 and XP-18 share one server-side pin field [13].
+- **Wave 11:** D7 P7 (side-panel tabs become views, snapshot v3) plus the
+  XP-18 tab pins.
+- **Wave 12:** #3182, the Sync v2 outbox (backend, L) [20].
 
 ## Owner decisions
 
@@ -247,7 +286,37 @@ question below ("go with your recommendations"):
 20. #3182: the outbox migration is approved. The current save behaviour stays
     until it lands.
 21. #3071/#3159: the recommendation was to leave this to the owner, so it
-    stays open. Finishing P5 and CM-14 still waits on it.
+    stayed open until 2026-11-23, when the owner parked both PRs. They stay
+    open but no longer hold anything up, so finishing P5 and CM-14 goes ahead
+    on dev. If they come back, they rebase onto that work.
+
+**Answered 2026-11-23** (Wave 8 scoping, both as recommended):
+
+22. Plain-chat saved-question Retry: the existing-input request may also carry
+    system-only messages. This amends B02's contract, so Retry keeps the
+    System and Prompt instructions. An older server refuses Retry while an
+    instruction is active.
+23. Replies that stay client-settled keep losing the output-limit marker and
+    model after a reload. This is accepted and documented; the client does not
+    write generation metadata (D7 §4.2(d)). Revisit with #3182.
+
+**Answered 2026-11-29** (sequencing after Wave 8, both as recommended):
+
+24. #3226 (Notes structured editing): the owner's draft has been untouched
+    since 11-02, conflicts with dev, and uses migrations 78 and 82, which dev
+    has long since taken (dev is at 86/92). It is parked like #3071/#3159
+    [21]: it stays open but holds nothing up. NO-03, NL-06, NL-10, the G08
+    Notes side and #3182 go ahead on dev.
+25. XP-16: the Notes graph-authority check may reuse the principal that the
+    bootstrap verified, for the same token generation.
+
+**Answered 2026-11-30** (Wave 9, both as recommended):
+
+26. XP-16: the Notes title-settings admin gate may reuse the verified
+    principal as well. Its role is only a hint; the server enforces admin.
+27. XP-16: `resolveServicePromptScope()` may reuse it too. Without this, the
+    shared profile read would add an auth/me on multi-user /chat. The read it
+    guards carries `X-TLDW-Expected-User-ID`, which the server enforces.
 
 The original questions:
 
@@ -588,11 +657,241 @@ review fixes went on top. The lanes were then merged into
   (`e2e:chat-cockpit:real:focused`) wasn't run locally. It needs a live
   server.
 
+## Wave 8 log
+
+The three lanes were built in their own worktrees (`.worktrees/bd8-lane-a`,
+`-b`, `-c`) from the Wave 8 plan commit. 8A was reviewed by one reviewer, 8B
+in two halves (backend and docs, then frontend), and 8C by one reviewer. Their
+review fixes went on the lanes. The lanes were merged into
+`ux/burndown-wave8` in the order 8A, 8C, 8B, with no conflicts.
+
+**Review fixes:**
+- **8C:** a question that was never sent could stay in the transcript. This
+  happened when the turn ended (a Stop, or a failed first load) between the
+  start of the new chat's quiet load and the draft bind, because the turn's
+  view setters retire in that window. The question is now removed from the
+  message store by identity. The early question and the quiet load apply only
+  to a new server chat or a ready chat; a local create and an unloaded
+  existing chat behave as before.
+- **8B, server side:**
+  - Instructions go only on a plain chat's Retry; a character Retry with
+    instructions gets 409.
+  - Blank instructions get 422.
+  - The check after moderation also compares the instructions' content.
+  - ADR-068 says the capability flag is the fail-closed guard, and B02 points
+    at the amendment.
+- **8B, frontend:**
+  - "Review saved question" shows only where the server can answer it.
+  - A Stop after whitespace-only output counts as before any text.
+  - Plain chats get plain wording for settings refusals, and the side panel
+    gets a specific reason.
+  - Selections with saved system rows, error rows, or reasoning the server
+    can't keep stay client-settled.
+  - Smaller changes: a double-click guard, accessibility fixes, and a leaf
+    module for the store-free rules.
+
+**Choices made during review and integration:**
+- **A failed first-send create:** the question leaves the transcript. Its
+  text stays in D7 P4's "Server save unconfirmed" recovery, not the composer,
+  as on dev. Sending again from the same draft is refused, and a new chat
+  could duplicate the server chat. The scope's "restores the composer text"
+  was wrong.
+- **The 300 ms delay:** only the plain "Loading selected history" panel waits.
+  Error, pending, unsupported and recovery panels still show at once.
+- **Plain Retry instructions:** the same set the client-managed recovery Retry
+  reviews, in the same order. That is the default non-RAG prompt when no
+  prompt is selected, then the temporary system prompt or the selected prompt;
+  the full page adds the output-formatting appendix. Overlay, actor and
+  web-search contexts are refused.
+- **The side panel:** tested at hook level only; there is no side-panel
+  harness.
+- **8C in the side panel:** the side panel's plain first send in a new chat
+  also gets 8C's early question, quiet first load and 300 ms loading delay.
+  It shares `normalChatMode` and `HistorySelectionReview`, and `useMessage`
+  sets `createServerChat`. A hook test covers it.
+
+**Integration:**
+- **An edited question stopped before its reply (8A with 8B):** after a Stop,
+  `recover` followed the edit's capture, a selection revision that is never
+  mounted. The page fell back to the original question, and only a reload
+  showed the edited one. It now follows from the mounted view, as the turn's
+  own follow does. Tests cover a Stop with no output, two whitespace-only
+  first chunks, and a provider failure after admission. Each keeps the edited
+  question and retries it through existing input.
+- **The early question and a server-settled Stop (8B with 8C):** there is no
+  flash. `recover` starts the follow before the pipeline's cleanup, and that
+  cleanup is fenced off. A test records every published transcript and checks
+  the question never drops out.
+- **The test server's refusals:** they now have the server's real shape (an
+  edit-target refusal, and a new stale-tip refusal on completions).
+  Playground tests drive both through the real bgStream → TldwChat wrapping.
+- **Side panel:** hook tests show a side-panel edit is server-settled, and a
+  wrapped 409 is refused with the edit kept.
+- **The model after a reload:** an edited reply keeps its model badge (CM-04
+  (1)).
+- **Native refusals:** a refusal is read only from the response the request
+  got. The cause walk stops at the first error with an HTTP status.
+- **The wave-level review:** it found that a plain Retry sent its instructions
+  without filling in placeholders such as `{model}` and `{current_year}`. They
+  now go through `systemPromptFormatter`, as an ordinary send does. It also
+  polished the refusal wording per surface, with one alert at a time, and
+  documented ADR-068's 422 and 403.
+- **Dev merge (2026-11-23):** dev @ 4ebcd9ea64 (#3569, #3512) is merged in.
+  The only conflict was the OpenAPI fingerprint, which was regenerated.
+
+### Follow-ups from Wave 8
+- **Plain native Retry, Regenerate and Continue:** they go through the
+  character settings validator, which refuses settings an ordinary plain send
+  accepts (topK, seed, minP, numCtx, thinking, historyMessageLimit, Auto model,
+  client tools). Plain Regenerate and Continue also drop the default non-RAG
+  prompt. Filed as #3608.
+- **"Server save unconfirmed" during a slow first send:**
+  `createChatWithRecovery` writes the recovery record before the create, so
+  `ChatDraftRecovery` shows it while a live turn owns the create. This
+  contradicts CM-14's calm first send and touches frozen P4 files. Filed as
+  #3609.
+- **Stopping a Retry before its first token:** it shows an "Aborted" error
+  bubble and "Could not retry…". This is pre-existing in the shared send.
+  Filed as #3610.
+- **A Stop during the turn's selection read:** it shows a raw
+  `request_config_scope_changed` notification.
+- **After a successful Retry:** the earlier "Reply not confirmed" card keeps
+  its reload wording.
+- **CM-04 (3):** sources at server settlement (size M, needs a design note).
+- **Saved system and error rows in the server's model context.**
+- **The test harness:** make `nativeCompletion: true` the default.
+- **Side panel, plain Retry refusals:** the side panel shows only the review's
+  inline alert, with no toast. Character Retry did the same before Wave 8.
+- **Side panel, switching tabs during a first send:** a tab snapshot might keep
+  the early question after it is withdrawn. Not verified.
+
+## Wave 9 log
+
+Lane 9A (XP-16) and lane 9B (AX-19) were built in `.worktrees/bd8-lane-b`
+and `-c`. 9B is the last four scripted smooth scrolls (KnowledgeQA and
+Research Workspace), which Wave 5 left for #3435 and #3071; the guard has no
+allow-list any more. Both lanes were rebased straight onto dev, with no merge
+commits, so the queue's rebase keeps them as they are.
+
+**XP-16 rows** (G20 in `retriage-ext-perf-a11y.md`):
+- **auth/me on /notes: fixed.** The ratchet runs single-user, where the
+  bootstrap makes no auth/me, so the measured pair was the graph check and
+  the title-settings gate, not the bootstrap and the graph check.
+  `verified-principal-reuse.ts` keeps the last auth/me result for 10 s and
+  hands it back only to a caller that opts in [25–27], for the same server,
+  auth mode, org and credential and the same stored-auth generation (#3435's
+  signals, now counted in `authStorage.ts`). A logout, even one during the
+  request, a failed auth/me and `tldw:auth-principal-changed` forget it.
+  Cookie sessions, hosted mode and the extension never reuse. The bootstrap
+  and the 401 logout decision stay uncached.
+- **users/me/profile on /chat: fixed.** The composer and the default
+  Character share one pending read per verified owner scope
+  (`profile-preferences-read.ts`). Reads are never merged across owners or
+  scopes, and a profile write drops pending reads before and after it.
+- **config/providers on /chat: already fixed on dev.** The provider-status
+  cache (TASK-13511) leaves only one way to a second request, an account
+  change during load. It didn't happen in any measured load, dev included.
+- **persona/profiles: StrictMode only.** It is gone in a production build.
+- **buddies and buddies/attachment:** an attached Buddy was read twice on
+  mount because the poll effect depended on `loadedScope`; it is a ref now.
+  The ratchet's entries are StrictMode only (no attachment in its seed).
+
+**Review fixes** (first review, "with fixes", no cross-user leak found):
+the logout-in-flight epoch, forgetting on a failed check or a principal
+change, dropping pending reads after a write, org, server and runtime-key
+tests, and `structuredClone` for the kept principal. Its other finding, an
+extra auth/me on multi-user /chat, became decision 27.
+
+**Second review:** media-reader navigation jumps (`applyMediaNavigationTarget`)
+now honour reduced motion. The AX-19 guard also catches a smooth literal in a
+conditional `behavior:` value or a `ScrollBehavior` helper, so ContentViewer's
+read-along scroll and the media review card jump now ask
+`smoothScrollBehavior()` too. The composer drops its shared profile read after
+a PATCH as well as before it, a verification from an older stored-auth
+generation no longer replaces a fresh one, and every caller of the shared
+preferences read gets its own copy.
+
+**Request budget** (`next dev`, single-user, 5 loads per page per side, all
+identical; production build on the branch, 3 loads):
+
+| Entry | dev | Wave 9 | Production |
+|---|---|---|---|
+| /notes total | 20 | 19 | 16 |
+| /notes duplicate auth/me | 1 | 0 | 0 |
+| /chat total | 21 | 20 | 17 |
+| /chat duplicate users/me/profile | 1 | 0 | 0 |
+| /chat duplicate config/providers | 0 | 0 | 0 |
+| persona/profiles, buddies, buddies/attachment (each page) | 1 each | 1 each | 0 |
+
+The baseline drops the two fixed entries and the stale config/providers
+entry, and lowers both totals. The StrictMode-only entries stay.
+
+**Gates:** shared lint (0 failures), web-app `tsc --noEmit`, Vitest on 243
+related files (6685 passed, 1 skipped), web `auth*` tests (26), and the
+request-budget spec on the branch (2 passed).
+
+**Queue eviction and rebase (2026-12-03):** the queue removed #3953 on
+12-01 because pre-commit's end-of-file check failed twice: the media
+navigation test ended with an extra blank line. Dev had also moved 606
+commits, and three files conflicted.
+- **TASK-15856 (8c54d1ff9b)** has the composer read the profile again
+  when its surface becomes active. The composer now asks the shared
+  owner-scoped read for a fresh read on activation, so it can't be handed a
+  read that started earlier (`readScopedProfilePreferences(scope,
+  { fresh: true })`); readers that start after it share it.
+- **TASK-15791 (2e3ba1f620)** added an explicit browser-principal check for
+  ACP. That check is always verified afresh and never reuses a recent
+  verification.
+- The enabled hook no longer reads while its own write is pending, so its
+  during-write test now starts that read from the variant hook.
+
+Gates after the rebase:
+- pre-commit over the branch range;
+- web `tsc --noEmit`;
+- shared lint (0 failures);
+- Vitest on the 14 touched directories: 850 files, 12102 passed, and 1
+  failure that fails the same way on dev (`ViewMediaPage.permalink`, "shows
+  failed permalink recovery before any record is selected");
+- web authStorage tests (17).
+
+Request budget after the rebase (one run on each side): /notes 21 on dev
+and 20 on Wave 9, /chat 22 and 21. Both pages, on dev and on the branch, now
+repeat `GET /api/v1/notifications/unread-count`. The baseline doesn't list
+it, so the ratchet fails on dev too. It comes from dev, not Wave 9 (see the
+follow-ups).
+
+### Follow-ups from Wave 9
+- **Single-user request coalescing:** `bgRequest`'s single-user coalescing
+  scope doesn't separate API keys, so two in-flight reads with different keys
+  can merge. The key write and the account-change abort close it in
+  practice. Pre-existing; reuse keeps the result for up to 10 s.
+- **The StrictMode-only baseline entries:** remove or annotate them, now
+  that a production build shows they don't happen there.
+- **Multi-user /chat auth/me:** measured by code reading only (about 3 → 1);
+  the ratchet runs single-user.
+- **Extension composer auth/me:** the extension binds no stored-auth
+  generation, so nothing is reused there, and the composer's read now
+  resolves its scope through `resolveServicePromptScope()`. A multi-user
+  composer mount adds one auth/me. The side-panel form also mounts the
+  default Character, so its total is unchanged; `ComposerStyleSettings` on
+  its own is +1.
+- **Repeated unread-count on /notes and /chat (dev, found 2026-12-03):**
+  `GET /api/v1/notifications/unread-count` now runs twice in the first
+  load, 0.2 s apart. The first call finishes before the second starts, so
+  `bgRequest` doesn't merge them. The request-budget ratchet fails on dev
+  because of it. Fix it rather than add it to the baseline. Suspects: the
+  notification subscription changes in 1c50e2b79e and f1651dbe37.
+- **`ViewMediaPage.permalink` fails on dev** (locally, Node 20): "shows
+  failed permalink recovery before any record is selected" never finds
+  `media-detail-fetch-error`.
+
 ## Status
 
 | Wave | Status |
 |---|---|
 | 5 | Landed (#3461, 2026-11-13) |
 | 6 | Landed (#3526, 2026-11-22) |
-| 7 | Integrated, PR pending |
-| 8 | Blocked |
+| 7 | Landed (#3559, 2026-11-22) |
+| 8 | Landed (#3611, 2026-11-30); the rest moved to Waves 9–12 |
+| 9 | PR #3953; rebased 2026-12-03 after a queue eviction |
+| 10–12 | Planned (see "Waves 9–12") |

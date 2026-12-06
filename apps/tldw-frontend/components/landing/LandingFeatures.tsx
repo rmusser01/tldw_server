@@ -14,7 +14,7 @@ interface LandingFeaturesProps {
 
 export function LandingFeatures({ headline, features }: LandingFeaturesProps) {
   return (
-    <section className="py-24 px-6 bg-surface">
+    <section id="features" className="py-24 px-6 bg-surface">
       <div className="max-w-6xl mx-auto">
         <h2 className="text-3xl font-bold text-center mb-16">{headline}</h2>
 
