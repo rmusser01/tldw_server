@@ -1399,11 +1399,14 @@ def permanently_delete_items(
     *,
     chunk_size: int = 500,
     deleted_ids_out: list[int] | None = None,
+    trash_only: bool = False,
 ) -> int:
     """Permanently delete many media items in chunked batch transactions; returns how many were deleted."""
     kwargs: dict[str, Any] = {"chunk_size": chunk_size}
     if deleted_ids_out is not None:
         kwargs["deleted_ids_out"] = deleted_ids_out
+    if trash_only:
+        kwargs["trash_only"] = True
     return legacy_maintenance.permanently_delete_items(
         db_instance=db,
         media_ids=media_ids,
