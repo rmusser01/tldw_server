@@ -65,7 +65,7 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
             <span>
               {t("playground:actions.attachDocument", "Attach document")}
             </span>
-            <span className="text-[10px] text-text-muted">
+            <span className="text-caption text-text-muted">
               {t(
                 "playground:actions.attachDocumentHint",
                 "PDF/DOCX/TXT/CSV/MD"
