@@ -18,6 +18,8 @@ const useInRouterContextFn = (
   }
 ).useInRouterContext
 
+const useInRouterContextSafe: () => boolean = useInRouterContextFn ?? (() => true)
+
 const DummyContext = React.createContext<null>(null)
 
 /**
@@ -64,7 +66,7 @@ export function useSafeNavigate(): (to: string) => void {
  * a Router (or Next.js shim), or a standard <a> anchor in standalone unit tests.
  */
 export const SafeLink: React.FC<SafeLinkProps> = ({ to, children, ...rest }) => {
-  const inRouter = useInRouterContextFn ? useInRouterContextFn() : true
+  const inRouter = useInRouterContextSafe()
   if (inRouter) {
     const RouterLink = RouterDom.Link
     return (

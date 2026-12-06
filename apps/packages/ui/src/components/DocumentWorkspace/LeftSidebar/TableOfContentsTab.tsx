@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next"
 import { useQuery } from "@tanstack/react-query"
 import { Empty, Skeleton } from "antd"
 import { ChevronRight, ChevronDown, FileText } from "lucide-react"
-import { bgRequest } from "@/services/background-proxy"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useConnectionStore } from "@/store/connection"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import { usePdfOutline } from "@/hooks/document-workspace"
@@ -332,12 +332,13 @@ export const TableOfContentsTab: React.FC = () => {
     queryFn: async ({ signal }) => {
       if (!activeDocumentId) return []
       try {
-        const res = await bgRequest<{ nodes?: NavigationNode[]; items?: NavigationNode[]; tree?: NavigationNode[] }>({
-          path: `/api/v1/media/${activeDocumentId}/navigation?include_generated_fallback=true&max_depth=4&max_nodes=200` as any,
-          method: "GET",
-          abortSignal: signal
+        const res = await tldwClient.getDocumentNavigation(activeDocumentId, {
+          includeGeneratedFallback: true,
+          maxDepth: 4,
+          maxNodes: 200,
+          signal
         })
-        const nodes = res?.nodes ?? res?.tree ?? res?.items ?? []
+        const nodes = (res?.nodes ?? res?.tree ?? res?.items ?? []) as NavigationNode[]
         return Array.isArray(nodes) ? mapNavigationNodesToToc(nodes) : []
       } catch {
         return []

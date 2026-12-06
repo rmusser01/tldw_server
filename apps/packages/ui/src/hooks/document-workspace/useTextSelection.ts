@@ -1,5 +1,11 @@
 import { useState, useEffect, useCallback } from "react"
-import type { AnnotationRect } from "@/components/DocumentWorkspace/types"
+
+export interface AnnotationRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
 
 export interface TextSelection {
   text: string

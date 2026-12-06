@@ -10,7 +10,7 @@ import {
   FilePlus2,
   BookOpen
 } from "lucide-react"
-import { bgRequest } from "@/services/background-proxy"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { buildNotePath } from "@/routes/hooks/useNotesRouteAddress"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import {
@@ -334,14 +334,8 @@ export const QuickInsightsTab: React.FC = () => {
     if (savingNote || !isServerAvailable) return
     setSavingNote(true)
     try {
-      const created = await bgRequest<{ id?: string; note_id?: string }>({
-        path: "/api/v1/notes/" as any,
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: {
-          title: `Insights: ${activeDocumentTitle || `Document #${activeDocumentId}`}`,
-          content: formatInsightsMarkdown()
-        }
+      const created = await tldwClient.createNote(formatInsightsMarkdown(), {
+        title: `Insights: ${activeDocumentTitle || `Document #${activeDocumentId}`}`
       })
       const noteId = created?.id ?? created?.note_id
       message.success(t("option:documentWorkspace.savedToNotes", "Saved to Notes"))

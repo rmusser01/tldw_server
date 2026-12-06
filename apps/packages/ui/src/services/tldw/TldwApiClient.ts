@@ -3601,6 +3601,13 @@ export class TldwApiClientBase {
     })
   }
 
+  async getDocumentNavigation(
+    mediaId: string | number,
+    options?: Parameters<typeof mediaMethods.getDocumentNavigation>[1]
+  ) {
+    return await mediaMethods.getDocumentNavigation(mediaId, options)
+  }
+
   async generateDocumentInsights(
     mediaId: string | number,
     options?: {

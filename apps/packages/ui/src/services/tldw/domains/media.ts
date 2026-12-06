@@ -834,6 +834,56 @@ export const mediaMethods = {
     })
   },
 
+  async getDocumentNavigation(
+    mediaId: string | number,
+    options?: {
+      includeGeneratedFallback?: boolean
+      maxDepth?: number
+      maxNodes?: number
+      signal?: AbortSignal
+    }
+  ): Promise<{
+    nodes?: Array<{
+      id?: string
+      title?: string
+      label?: string
+      page?: number
+      start_page?: number
+      level?: number
+      children?: unknown[]
+    }>
+    items?: Array<{
+      id?: string
+      title?: string
+      label?: string
+      page?: number
+      start_page?: number
+      level?: number
+      children?: unknown[]
+    }>
+    tree?: Array<{
+      id?: string
+      title?: string
+      label?: string
+      page?: number
+      start_page?: number
+      level?: number
+      children?: unknown[]
+    }>
+  }> {
+    const id = encodeURIComponent(String(mediaId))
+    const query = buildQuery({
+      include_generated_fallback: options?.includeGeneratedFallback ?? true,
+      max_depth: options?.maxDepth ?? 4,
+      max_nodes: options?.maxNodes ?? 200
+    })
+    return await bgRequest({
+      path: `/api/v1/media/${id}/navigation${query}` as AllowedPath,
+      method: "GET",
+      abortSignal: options?.signal
+    })
+  },
+
   async generateDocumentInsights(
     mediaId: string | number,
     options?: {
