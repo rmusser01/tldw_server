@@ -6,12 +6,14 @@ import os
 import secrets
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import httpx
 from loguru import logger
 
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Local_LLM.handler_utils import build_base_url, is_port_free, resolve_client_host
 
 from .omnivoice_sidecar_protocol import X_TLDW_SIDECAR_TOKEN_HEADER, build_sidecar_auth_headers
@@ -67,6 +69,11 @@ class OmniVoiceSidecarSupervisor:
         self._last_failure_at: float | None = None
         self._last_activity_at: float | None = None
         self._lock = asyncio.Lock()
+        self._startup: asyncio.Task[str] | None = None
+        self._readiness: asyncio.Task[None] | None = None
+        self._shutdown: asyncio.Task[None] | None = None
+        self._idle_task: asyncio.Task[None] | None = None
+        self._active_syntheses = 0
 
     def _coalesce_extra_param(self, key: str, default: Any) -> Any:
         value = self._extra_params.get(key)
@@ -112,47 +119,108 @@ class OmniVoiceSidecarSupervisor:
         return self._last_failure_at
 
     def mark_closing(self) -> None:
+        if self._closing:
+            return
         self._closing = True
+        self._cancel_idle_timer()
+        # Let an in-flight spawn hand us its child. Only interrupt health polling,
+        # where the supervisor already owns the handle and can safely reap it.
+        if self._readiness is not None:
+            self._readiness.cancel()
 
-    async def ensure_started(self) -> str:
+    @contextlib.contextmanager
+    def active_synthesis(self) -> Iterator[None]:
+        """Keep the child available until the last admitted synthesis leaves."""
         if self._closing:
             raise RuntimeError("OmniVoice sidecar supervisor is closing")
+        self._active_syntheses += 1
+        self._cancel_idle_timer()
+        try:
+            yield
+        finally:
+            self._active_syntheses -= 1
+            self._schedule_idle_retirement()
 
+    async def ensure_started(self) -> str:
         async with self._lock:
             if self._closing:
                 raise RuntimeError("OmniVoice sidecar supervisor is closing")
-            if self._is_process_running() and self._base_url:
-                if await self._shutdown_if_idle_locked():
-                    logger.debug("Restarting OmniVoice sidecar after idle timeout")
-                else:
-                    self._last_activity_at = time.time()
+            startup = self._startup
+            if startup is None:
+                if self._is_process_running() and self._base_url and not await self._shutdown_if_idle_locked():
+                    self._schedule_idle_retirement()
                     return self._base_url
-            if self._last_failure_at is not None and (time.time() - self._last_failure_at) < self._startup_backoff_seconds:
-                raise RuntimeError("OmniVoice sidecar startup is backing off after a recent failure")
+                if (
+                    self._last_failure_at is not None
+                    and time.time() - self._last_failure_at < self._startup_backoff_seconds
+                ):
+                    raise RuntimeError("OmniVoice sidecar startup is backing off after a recent failure")
+                self._clear_process_state()
+                startup = self._startup = asyncio.create_task(self._start_sidecar())
+                startup.add_done_callback(self._startup_finished)
+        base_url = await asyncio.shield(startup)
+        if self._closing:
+            raise RuntimeError("OmniVoice sidecar supervisor is closing")
+        if self._base_url == base_url and not self._is_process_running():
+            self._clear_process_state()
+        if self._base_url != base_url:
+            raise RuntimeError("OmniVoice sidecar is no longer ready")
+        return base_url
 
-            self._rotate_token()
-            selected_port = self._select_port()
-            self._process = await self._spawn_sidecar(selected_port)
-            self._port = selected_port
-            self._base_url = build_base_url(resolve_client_host(self._host), selected_port)
+    def _startup_finished(self, startup: asyncio.Task[str]) -> None:
+        if self._startup is startup:
+            self._startup = None
+        if not startup.cancelled():
+            startup.exception()  # The last waiter may already have cancelled.
 
+    async def _start_sidecar(self) -> str:
+        """Own this spawn and publish its URL only after authenticated readiness."""
+        if self._closing:
+            raise RuntimeError("OmniVoice sidecar supervisor is closing")
+        self._rotate_token()
+        port = self._select_port()
+        self._process = await self._spawn_sidecar(port)
+        self._port = port
+        base_url = build_base_url(resolve_client_host(self._host), port)
+        if not self._closing:
+            self._readiness = asyncio.create_task(self._wait_for_ready(base_url))
             try:
-                await self._wait_for_ready()
+                await self._readiness
+                if not self._is_process_running():
+                    raise RuntimeError("OmniVoice sidecar exited during startup")
+            except asyncio.CancelledError:
+                if not self._closing:
+                    await self._stop_process_locked()
+                    raise
             except Exception as exc:
                 self._record_failure()
                 await self._stop_process_locked()
                 raise RuntimeError("OmniVoice sidecar did not reach /health") from exc
-
-            self._last_activity_at = time.time()
-            return self._base_url
+            finally:
+                self._readiness = None
+        if self._closing:
+            await self._stop_process_locked()
+            raise RuntimeError("OmniVoice sidecar supervisor is closing")
+        self._base_url = base_url
+        self._schedule_idle_retirement()
+        return base_url
 
     async def get_http_client(self, *, timeout: float | None = None) -> httpx.AsyncClient:
+        if self._closing:
+            raise RuntimeError("OmniVoice sidecar supervisor is closing")
         if self._client is None or self._client_is_closed(self._client):
             self._client = create_sidecar_async_client(timeout=timeout)
         return self._client
 
     async def shutdown(self) -> None:
-        self._closing = True
+        self.mark_closing()
+        if self._shutdown is None:
+            self._shutdown = asyncio.create_task(self._finish_shutdown())
+        await asyncio.shield(self._shutdown)
+
+    async def _finish_shutdown(self) -> None:
+        if self._startup is not None:
+            await asyncio.gather(self._startup, return_exceptions=True)
         async with self._lock:
             await self._stop_process_locked()
             client = self._client
@@ -167,12 +235,28 @@ class OmniVoiceSidecarSupervisor:
     def _is_process_running(self) -> bool:
         return self._process is not None and self._process.returncode is None
 
-    def _is_idle(self) -> bool:
-        if self._idle_shutdown_seconds <= 0:
-            return False
-        if self._last_activity_at is None:
-            return False
-        return (time.time() - self._last_activity_at) >= self._idle_shutdown_seconds
+    def _cancel_idle_timer(self) -> None:
+        if self._idle_task is not None:
+            self._idle_task.cancel()
+            self._idle_task = None
+
+    def _schedule_idle_retirement(self) -> None:
+        if self._closing or self._active_syntheses or not self._base_url or not self._is_process_running():
+            return
+        self._cancel_idle_timer()
+        self._last_activity_at = asyncio.get_running_loop().time()
+        if self._idle_shutdown_seconds > 0:
+            deadline = self._last_activity_at + self._idle_shutdown_seconds
+            self._idle_task = asyncio.create_task(self._retire_at(deadline))
+
+    async def _retire_at(self, deadline: float) -> None:
+        loop = asyncio.get_running_loop()
+        while (remaining := deadline - loop.time()) > 0:
+            await asyncio.sleep(remaining)
+        async with self._lock:
+            if self._idle_task is asyncio.current_task():
+                self._idle_task = None
+                await self._shutdown_if_idle_locked()
 
     def _rotate_token(self) -> None:
         self._token = secrets.token_urlsafe(32)
@@ -214,17 +298,16 @@ class OmniVoiceSidecarSupervisor:
             return await self._shutdown_if_idle_locked()
 
     async def _shutdown_if_idle_locked(self) -> bool:
-        if self._idle_shutdown_seconds <= 0:
+        if self._active_syntheses or self._idle_shutdown_seconds <= 0:
             return False
         if self._last_activity_at is None:
             return False
-        if (time.time() - self._last_activity_at) < self._idle_shutdown_seconds:
+        if asyncio.get_running_loop().time() < self._last_activity_at + self._idle_shutdown_seconds:
             return False
         if self._process is None or self._process.returncode is not None:
-            self._last_activity_at = None
+            self._clear_process_state()
             return False
-        await self._stop_process_locked()
-        self._last_activity_at = None
+        await await_owned_worker(self._stop_process_locked())
         return True
 
     def _record_failure(self) -> None:
@@ -258,10 +341,7 @@ class OmniVoiceSidecarSupervisor:
             env=env,
         )
 
-    async def _wait_for_ready(self) -> None:
-        if not self._base_url:
-            raise RuntimeError("OmniVoice sidecar base URL is not set")
-
+    async def _wait_for_ready(self, base_url: str) -> None:
         deadline = asyncio.get_running_loop().time() + self._healthcheck_timeout_seconds
         headers = build_sidecar_auth_headers(self._token)
         client = await self.get_http_client(timeout=self._healthcheck_interval_seconds)
@@ -274,7 +354,7 @@ class OmniVoiceSidecarSupervisor:
                 )
             try:
                 response = await client.get(
-                    f"{self._base_url.rstrip('/')}/health",
+                    f"{base_url.rstrip('/')}/health",
                     headers=headers,
                     timeout=self._healthcheck_interval_seconds,
                 )
@@ -297,6 +377,7 @@ class OmniVoiceSidecarSupervisor:
     def _clear_process_state(self, process: asyncio.subprocess.Process | None = None) -> None:
         if process is not None and self._process is not None and self._process is not process:
             return
+        self._cancel_idle_timer()
         self._process = None
         self._base_url = None
         self._port = None

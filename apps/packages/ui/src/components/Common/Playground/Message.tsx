@@ -33,6 +33,7 @@ import { useStorage } from "@plasmohq/storage/hook"
 import { PlaygroundUserMessageBubble } from "./PlaygroundUserMessage"
 import { resolveAssistantDisplayName, USER_TURN_TINT_STYLE } from "./turn-presentation"
 import { DocumentProcessingTurn } from "./DocumentProcessingTurn"
+import { ChatProviderEndpoint } from "./ChatProviderEndpoint"
 import { copyToClipboard } from "@/utils/clipboard"
 import { useCopyFeedback } from "@/components/Common/useCopyFeedback"
 import { ChatDocuments } from "@/models/ChatTypes"
@@ -178,6 +179,7 @@ const ErrorBubble: React.FC<{
           {payload.hint}
         </p>
       )}
+      {payload.provider && <ChatProviderEndpoint provider={payload.provider} />}
       {payload.detail && (
         <button
           type="button"
@@ -3179,6 +3181,9 @@ const PlaygroundMessageImpl = (props: Props) => {
               </p>
               {interruptionReason && !stoppedGeneration && (
                 <p className="mt-1 opacity-90">{interruptionReason}</p>
+              )}
+              {!stoppedGeneration && typeof props.generationInfo?.failedProvider === "string" && (
+                <ChatProviderEndpoint provider={props.generationInfo.failedProvider} />
               )}
               {interruptionRecoveryActions.length > 0 && (
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">

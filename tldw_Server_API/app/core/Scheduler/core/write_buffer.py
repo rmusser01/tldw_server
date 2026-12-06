@@ -1,10 +1,6 @@
-"""
-Safe write-ahead buffer with atomic operations.
-Guarantees no data loss even under concurrent load.
-"""
+"""Batched scheduler writes with graceful draining and emergency recovery."""
 
 import asyncio
-import contextlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,17 +14,7 @@ from ..config import SchedulerConfig
 
 
 class SafeWriteBuffer:
-    """
-    Write buffer that guarantees no data loss.
-
-    CRITICAL: Buffer modifications are atomic and don't straddle awaits.
-    This prevents race conditions that could cause data loss.
-
-    Performance characteristics:
-    - Add operations may block during flush when buffer is full
-    - This is intentional to maintain absolute data safety
-    - For higher throughput with relaxed guarantees, use async flush
-    """
+    """Serialize additions and flushes, retaining accepted tasks until their write is acknowledged."""
 
     def __init__(self,
                  backend: QueueBackend,
@@ -49,6 +35,8 @@ class SafeWriteBuffer:
         self.lock = asyncio.Lock()
         self._flush_task: Optional[asyncio.Task] = None
         self._closing = False
+        self._wake_timer = asyncio.Event()
+        self._needs_reconciliation = False
         self._flush_failures = 0
         self._total_flushed = 0
 
@@ -79,6 +67,8 @@ class SafeWriteBuffer:
             raise BufferClosedError("Buffer is closing, cannot accept new tasks")
 
         async with self.lock:
+            if self._closing:
+                raise BufferClosedError("Buffer is closing, cannot accept new tasks")
             self.buffer.append(task)
 
             # Start flush timer if not running and buffer has data
@@ -99,40 +89,30 @@ class SafeWriteBuffer:
         return task.id
 
     async def _flush_internal(self):
-        """
-        Internal flush - must be called with lock held.
-
-        CRITICAL FIX: Atomic buffer modification that doesn't straddle await.
-        The buffer is cleared BEFORE the await to prevent race conditions.
-        """
+        """Flush under the caller's lock. Retain the batch until persistence is acknowledged."""
         if not self.buffer:
             return
-
-        # CRITICAL: Atomically remove tasks BEFORE the await
-        # This prevents race conditions where another coroutine could
-        # modify the buffer while we're waiting for the database
-        tasks_to_flush = self.buffer.copy()
-        self.buffer.clear()  # Clear NOW, not after await
-
+        batch = self.buffer.copy()
         try:
-            # Lock is released here during await, but buffer is already updated
-            # so no race condition is possible
-            await self.backend.bulk_enqueue(tasks_to_flush)
-
-            self._total_flushed += len(tasks_to_flush)
-            logger.debug(f"Successfully flushed {len(tasks_to_flush)} tasks")
-
-        except Exception as e:
+            if self._needs_reconciliation:
+                # A previous commit may have succeeded before the acknowledgment
+                # was interrupted. Never overwrite or re-queue an existing task.
+                persisted = await self.backend.existing_task_ids([task.id for task in batch])
+                batch = [task for task in batch if task.id not in persisted]
+            if batch:
+                await self.backend.bulk_enqueue(batch)
+        except asyncio.CancelledError:
+            self._needs_reconciliation = True
+            raise
+        except Exception as exc:
+            self._needs_reconciliation = True
             self._flush_failures += 1
-            logger.error(f"Failed to flush buffer: {e}. Re-queuing {len(tasks_to_flush)} tasks.")
+            logger.warning("Flush of {} tasks failed; retaining batch for retry", len(self.buffer))
+            raise BufferFlushError(f"Flush failed: {exc}") from exc
 
-            # CRITICAL FIX: Re-add failed tasks atomically while still holding the lock
-            # The lock is still held here from the caller, so we can safely modify buffer
-            # Add failed tasks to front so they're retried first
-            self.buffer = tasks_to_flush + self.buffer
-
-            # Re-raise to alert caller
-            raise BufferFlushError(f"Flush failed: {e}") from e
+        self._total_flushed += len(self.buffer)
+        self.buffer.clear()
+        self._needs_reconciliation = False
 
     async def _flush_timer(self):
         """
@@ -141,7 +121,11 @@ class SafeWriteBuffer:
         """
         try:
             while not self._closing:
-                await asyncio.sleep(self.flush_interval)
+                try:
+                    await asyncio.wait_for(self._wake_timer.wait(), timeout=self.flush_interval)
+                    return
+                except asyncio.TimeoutError:
+                    pass
 
                 async with self.lock:
                     if self.buffer:
@@ -179,43 +163,22 @@ class SafeWriteBuffer:
         logger.info("Closing SafeWriteBuffer...")
         self._closing = True
 
-        # Cancel timer
-        if self._flush_task:
-            self._flush_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._flush_task
+        # Wake a sleeping timer without cancelling its database operation. A
+        # caller may cancel close and retry; the timer still owns its write.
+        self._wake_timer.set()
+        if self._flush_task is not None:
+            await asyncio.shield(self._flush_task)
 
-        # Final flush with retries
-        max_retries = 3
-        for attempt in range(max_retries):
+        for attempt in range(3):
             try:
-                async with self.lock:
-                    if not self.buffer:
-                        break
-
-                    # Use the same atomic pattern
-                    tasks_to_save = self.buffer.copy()
-                    self.buffer.clear()
-
-                    try:
-                        await self.backend.bulk_enqueue(tasks_to_save)
-                        logger.info(f"Final flush completed: {len(tasks_to_save)} tasks")
-                    except Exception:
-                        # Re-add on failure
-                        self.buffer = tasks_to_save
-                        raise
-
-                break  # Success
-
-            except Exception:
-                if attempt == max_retries - 1:
-                    # Last resort: Write to emergency backup file
+                await self.flush()
+                break
+            except BufferFlushError:
+                if attempt == 2:
                     await self._emergency_backup()
-                    logger.critical(f"Failed to flush after {max_retries} attempts")
                     raise
-                else:
-                    logger.warning(f"Flush attempt {attempt + 1} failed, retrying...")
-                    await asyncio.sleep(1)
+                logger.warning("Final flush attempt {} failed, retrying", attempt + 1)
+                await asyncio.sleep(1)
 
         logger.info(
             f"SafeWriteBuffer closed. Total flushed: {self._total_flushed}, "
@@ -288,7 +251,14 @@ class SafeWriteBuffer:
             if tasks:
                 # Add recovered tasks to buffer
                 async with self.lock:
-                    self.buffer.extend(tasks)
+                    if self._closing:
+                        raise BufferClosedError("Buffer is closing, cannot recover tasks")
+                    self._needs_reconciliation = True
+                    queued_ids = {task.id for task in self.buffer}
+                    for task in tasks:
+                        if task.id not in queued_ids:
+                            self.buffer.append(task)
+                            queued_ids.add(task.id)
 
                 # Trigger flush
                 await self.flush()

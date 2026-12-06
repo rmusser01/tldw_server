@@ -12,7 +12,6 @@ Ensures proper handling of:
 import pytest
 import asyncio
 from unittest.mock import Mock, patch, AsyncMock
-import numpy as np
 import json
 from pathlib import Path
 import tempfile
@@ -103,14 +102,14 @@ class TestErrorScenarios:
         """Test handling of network timeouts."""
         evaluator = RAGEvaluator()
 
-        def slow_embed(*args):
+        def slow_embed(*args, **kwargs):
 
-                     # Simulate slow network by blocking (create_embedding is synchronous)
+            # Simulate a synchronous provider taking longer than the request timeout.
             import time
             time.sleep(0.5)  # must exceed the 0.1s wait_for timeout below; was 10s wasted wall-clock
-            return np.random.rand(1536).tolist()
+            return [[1.0, 0.0], [1.0, 0.0]]
 
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_embed:
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
             mock_embed.side_effect = slow_embed
             evaluator.embedding_available = True
 
@@ -127,7 +126,7 @@ class TestErrorScenarios:
         evaluator = RAGEvaluator()
 
         # Simulate memory error in embeddings
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_embed:
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
             mock_embed.side_effect = MemoryError("Out of memory")
             evaluator.embedding_available = True
 
@@ -320,9 +319,9 @@ class TestEdgeCases:
         evaluator = RAGEvaluator()
 
         # Create identical embeddings for perfect similarity
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_embed:
-            same_embedding = [1.0, 0.0, 0.0]  # create_embedding returns a list
-            mock_embed.return_value = same_embedding
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
+            same_embedding = [1.0, 0.0, 0.0]
+            mock_embed.return_value = [same_embedding, same_embedding]
             evaluator.embedding_available = True
 
             _, result = await evaluator._evaluate_answer_similarity(
@@ -398,8 +397,8 @@ class TestEdgeCases:
         evaluator = RAGEvaluator()
 
         # Make embeddings work but LLM fail for some metrics
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_embed:
-            mock_embed.return_value = np.random.rand(1536).tolist()
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
+            mock_embed.return_value = [[1.0, 0.0], [1.0, 0.0]]
             evaluator.embedding_available = True
 
             with patch(

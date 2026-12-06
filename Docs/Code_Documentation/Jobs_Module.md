@@ -285,7 +285,7 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 
 - `JobManager` keeps its SQL inline and connects directly via sqlite3/psycopg. This retains the tuned acquisition logic, counters, and quarantine flows without an intermediate adapter.
 - Schema includes supporting tables alongside `jobs`: `job_events` (outbox), `job_counters`, `job_queue_controls`, `job_sla_policies`, `job_attachments`, and optional `jobs_archive`. Dedicated tests cover each (`tests/Jobs/test_jobs_events_outbox_sqlite.py`, `test_jobs_admin_counters_sqlite.py`, `test_jobs_queue_controls_and_admin_sqlite.py`, `test_jobs_sla_gauges_sqlite.py`, `test_jobs_events_outbox_postgres.py`).
-- Schema creation lives in `migrations.py` / `pg_migrations.py`; `_connect()` applies the migrations and pragmas on demand.
+- During schema initialization, `JobManager` upgrades existing SQLite and PostgreSQL Jobs tables. It adds the nullable `batch_group` column to active and archived jobs before creating their batch lookup indexes. Jobs created before batch grouping retain their IDs and have a null group.
 - When we add a dedicated storage wrapper it will reside at `app/core/Jobs/storage.py` and wrap the shared database adapters (`app/core/DB_Management/backends/`). Until then, the inline approach is the supported path.
 - Both backends are exercised in the Jobs test suite (`tests/Jobs/test_jobs_manager_sqlite.py`, `tests/Jobs/test_jobs_manager_postgres.py`, `tests/Jobs/test_jobs_pg_concurrency_stress.py`), so direct SQL remains coverage-protected.
 
@@ -475,7 +475,8 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 - Forward migrations (Postgres):
   - On startup, `ensure_jobs_tables_pg()` creates tables and performs safe, idempotent forward migrations for missing columns used by the Jobs module (e.g., `completion_token`, `failure_streak_code/count`, `quarantined_at`, `progress_percent/message`, `error_code/class/stack`).
   - It also creates hot-path indexes concurrently, including the acquisition-order index: `(priority, COALESCE(available_at, created_at), id) WHERE status='queued'`.
-  - This behavior is intended for dev/test and simple upgrades. For production change control, consider gating with an environment flag and running DDL as part of a managed migration process.
+  - Application-managed startup serializes installers on one PostgreSQL session per worker. The lock covers transactional DDL and concurrent indexes. Workers wait up to the configured migration lock or statement timeout, whichever expires first.
+  - For transaction-pooling deployments or externally managed schema changes, run `ensure_jobs_tables_pg()` over a direct or session-pooled connection before starting workers with `JOBS_PG_SKIP_SCHEMA_INIT=true`.
 ### Integrity Sweep (optional)
 
 - Admin endpoint (admin-only): `POST /api/v1/jobs/integrity/sweep`

@@ -535,7 +535,7 @@ def _file_sync_skip_reason(
     allowed_file_types: list[str],
     max_bytes: int | None,
 ) -> str | None:
-    from tldw_Server_API.app.core.External_Sources.policy import is_file_type_allowed
+    from tldw_Server_API.app.core.External_Sources.policy import file_policy_skip_reason
 
     if is_folder:
         return "folder"
@@ -545,15 +545,9 @@ def _file_sync_skip_reason(
         ext = name.lower().rsplit(".", 1)[-1] if "." in name else ""
         if ext not in include_types:
             return "extension_not_included"
-    if not is_file_type_allowed(name=name, mime=mime, allowed=allowed_file_types):
-        return "disallowed_file_type"
-    if max_bytes is not None and size is not None:
-        try:
-            if int(size) > max_bytes:
-                return "file_too_large"
-        except (TypeError, ValueError):
-            return None
-    return None
+    return file_policy_skip_reason(
+        name=name, mime=mime, size=size, allowed_file_types=allowed_file_types, max_bytes=max_bytes
+    )
 
 
 class _ConnectorPDFConversionError(ValueError):
@@ -1490,6 +1484,8 @@ async def _process_import_job(
                         media_db=mdb,
                         job_id=str(jid),
                         convert_bytes_to_text=_convert_document_bytes_to_text,
+                        allowed_file_types=allowed_file_types,
+                        max_bytes=max_bytes,
                     )
                 except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
                     async with pool.transaction() as db:
@@ -1519,6 +1515,7 @@ async def _process_import_job(
                     "imported": int(reference_result.get("imported") or 0),
                     "duplicates": int(reference_result.get("duplicates") or 0),
                     "metadata_only": int(reference_result.get("metadata_only") or 0),
+                    "attachment_skips": reference_result.get("attachment_skips", {}),
                 }
                 async with pool.transaction() as db:
                     await upsert_source_sync_state(

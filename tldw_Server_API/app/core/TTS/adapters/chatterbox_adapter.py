@@ -22,10 +22,12 @@ from pathlib import Path
 from typing import Any, Optional, Union
 
 import numpy as np
+from anyio import CancelScope
 
 # Third-party Imports
 from loguru import logger
 
+from ...LLM_Calls.bounded_daemon import await_owned_worker
 from ...testing import env_flag_enabled, is_test_context
 from ..chatterbox_catalog import (
     CHATTERBOX_LANGUAGE_CODES,
@@ -1168,11 +1170,17 @@ class ChatterboxAdapter(TTSAdapter):
         """Generate a VC waveform and stream encoded audio bytes."""
         model = await self._get_vc_model()
         self.sample_rate = int(getattr(model, "sr", 24000))
-        audio_tensor = await run_tts_blocking_call(
-            model.generate,
-            audio=source_audio_path,
-            target_voice_path=target_voice_path,
+        # The native model can open either upload at any point on its worker thread.
+        # Keep the caller's file ownership until that thread exits on disconnect.
+        generation = asyncio.create_task(
+            run_tts_blocking_call(model.generate, audio=source_audio_path, target_voice_path=target_voice_path)
         )
+        try:
+            audio_tensor = await asyncio.shield(generation)
+        except asyncio.CancelledError:
+            with CancelScope(shield=True):
+                await await_owned_worker(asyncio.gather(generation, return_exceptions=True))
+            raise
 
         from tldw_Server_API.app.core.TTS.waveform_streamer import stream_encoded_waveform
 

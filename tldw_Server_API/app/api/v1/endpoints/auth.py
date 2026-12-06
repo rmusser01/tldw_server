@@ -1014,16 +1014,9 @@ async def _provision_federated_user(
 async def _ensure_user_org_membership(user_id: int, username: Optional[str] = None) -> None:
     """Ensure a user has at least one org membership; create a personal org if not."""
     try:
-        memberships = await _orgs_teams.list_memberships_for_user(int(user_id))
-    except _AUTH_NONCRITICAL_EXCEPTIONS:
-        memberships = []
-    if memberships:
-        return
-
-    base_name = f"{username or 'Personal'} Workspace"
-    base_name = base_name.strip() or "Personal Workspace"
-
-    try:
+        if await _orgs_teams.list_memberships_for_user(int(user_id)):
+            return
+        base_name = f"{username or 'Personal'} Workspace".strip() or "Personal Workspace"
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
         from tldw_Server_API.app.core.AuthNZ.membership_writer import (
             TrustedMembershipReason,
@@ -1036,21 +1029,15 @@ async def _ensure_user_org_membership(user_id: int, username: Optional[str] = No
         context = TrustedMembershipWriteContext(
             trusted_reason=TrustedMembershipReason.BOOTSTRAP,
         )
-        org = None
         for attempt in range(3):
             name = base_name if attempt == 0 else f"{base_name}-{secrets.token_hex(2)}"
             try:
-                org = await repo.create_organization_with_owner_membership(
-                    name=name,
-                    owner_user_id=int(user_id),
-                    context=context,
+                await repo.create_personal_organization_if_needed(
+                    name=name, owner_user_id=int(user_id), context=context,
                 )
-                break
+                return
             except DuplicateOrganizationError:
                 continue
-
-        if not org:
-            return
     except Exception as exc:
         # Best-effort bootstrap: org creation failures must not block login flows.
         logger.bind(error_type=type(exc).__name__).warning(
