@@ -666,7 +666,8 @@ def _collect_embeddings_candidate_results(
                     "query_id": query_lookup.get(query_id, {}).get("query_id") or query_id,
                     "ranked_ids": [str(value) for value in _parse_json_list(row.get("ranked_ids"))],
                     "expected_ids": query_lookup.get(query_id, {}).get("expected_ids") or [],
-                    "metrics": metrics_payload or {},
+                    # Historical A/B rows contain synthetic zero metrics for unjudged queries.
+                    "metrics": (metrics_payload or {}) if query_lookup.get(query_id, {}).get("expected_ids") else {},
                     "latency_ms": row.get("latency_ms"),
                 }
             )
