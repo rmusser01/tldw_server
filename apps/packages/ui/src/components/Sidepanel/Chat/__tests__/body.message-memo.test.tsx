@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 import React from "react"
-import { render, screen, within } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { fireEvent, render, screen, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PageAssistContext } from "@/context"
 import { SidePanelBody } from "../body"
 
 // Per-row render counts for the memoized row spy, keyed by messageId.
 const rowRenderCounts = vi.hoisted(() => new Map<string, number>())
+const virtualWindow = vi.hoisted(() => ({
+  indexes: null as number[] | null,
+  scrollToIndex: vi.fn()
+}))
 const sidepanelMessageState = vi.hoisted(() => ({
   value: {
     messages: [] as any[],
@@ -23,7 +27,7 @@ const sidepanelMessageState = vi.hoisted(() => ({
     historyId: "history-1",
     temporaryChat: false,
     stopStreamingRequest: vi.fn(),
-    serverChatId: null,
+    serverChatId: null as string | null,
     isEmbedding: false
   }
 }))
@@ -57,6 +61,7 @@ vi.mock("~/components/Common/Playground/Message", () => ({
     return (
       <article
         data-testid="sidepanel-row"
+        tabIndex={0}
         data-is-streaming={props.isStreaming ? "true" : "false"}
         data-is-pending={props.isPending ? "true" : "false"}
       >
@@ -70,13 +75,13 @@ vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
     getTotalSize: () => count * 120,
     getVirtualItems: () =>
-      Array.from({ length: count }, (_unused, index) => ({
+      (virtualWindow.indexes ?? Array.from({ length: count }, (_, index) => index)).map((index) => ({
         index,
         key: `row-${index}`,
         start: index * 120
       })),
     measureElement: vi.fn(),
-    scrollToIndex: vi.fn()
+    scrollToIndex: virtualWindow.scrollToIndex
   })
 }))
 
@@ -405,4 +410,109 @@ describe("SidePanelBody transcript log (AX-11)", () => {
     expect(log).not.toHaveAttribute("aria-busy")
     expect(log).not.toContainElement(screen.getByTestId("empty-sidepanel"))
   })
+})
+
+describe("SidePanelBody keyboard reading (N23)", () => {
+  const renderTranscript = () => {
+    sidepanelMessageState.value = {
+      ...sidepanelMessageState.value,
+      serverChatId: "chat-1",
+      streaming: false,
+      isProcessing: false,
+      messages: buildMessages(4)
+    }
+    const onTranscriptNavigate = vi.fn()
+    const context = {
+      controller: null,
+      setController: vi.fn(),
+      embeddingController: null,
+      setEmbeddingController: vi.fn()
+    }
+    const view = () => (
+      <PageAssistContext.Provider value={context}>
+        <SidePanelBody onTranscriptNavigate={onTranscriptNavigate} />
+        <textarea aria-label="Chat composer" />
+      </PageAssistContext.Provider>
+    )
+    const { rerender } = render(view())
+    return { onTranscriptNavigate, rerenderTranscript: () => rerender(view()) }
+  }
+
+  beforeEach(() => {
+    virtualWindow.scrollToIndex.mockClear()
+  })
+
+  afterEach(() => {
+    virtualWindow.indexes = null
+    sidepanelMessageState.value.serverChatId = null
+  })
+
+  it("advertises the shortcuts and focuses the next or previous message", () => {
+    const { onTranscriptNavigate } = renderTranscript()
+    const log = screen.getByRole("log", { name: "Chat messages" })
+    const [first, second] = within(log).getAllByRole("article")
+
+    expect(log).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
+    log.focus()
+    expect(log).toHaveFocus()
+    fireEvent.keyDown(log, { key: "ArrowDown", altKey: true })
+    expect(first).toHaveFocus()
+    fireEvent.keyDown(first, { key: "ArrowDown", altKey: true })
+    expect(second).toHaveFocus()
+    fireEvent.keyDown(second, { key: "ArrowUp", altKey: true })
+    expect(first).toHaveFocus()
+    fireEvent.keyDown(first, { key: "ArrowUp", altKey: true })
+    expect(first).toHaveFocus()
+    expect(onTranscriptNavigate).toHaveBeenCalledTimes(3)
+  })
+
+  it("leaves the shortcut available inside a message editor", () => {
+    const { onTranscriptNavigate } = renderTranscript()
+    const [first] = screen.getAllByRole("article")
+    const editor = document.createElement("textarea")
+    first.append(editor)
+    editor.focus()
+
+    expect(fireEvent.keyDown(editor, { key: "ArrowDown", altKey: true })).toBe(true)
+    expect(editor).toHaveFocus()
+    expect(onTranscriptNavigate).not.toHaveBeenCalled()
+  })
+
+  it("scrolls to an offscreen message and focuses it when the virtual window mounts it", () => {
+    virtualWindow.indexes = [1]
+    const { rerenderTranscript } = renderTranscript()
+    const origin = screen.getByRole("article")
+    origin.focus()
+
+    fireEvent.keyDown(origin, { key: "ArrowDown", altKey: true })
+    expect(virtualWindow.scrollToIndex).toHaveBeenCalledWith(2, { align: "center" })
+
+    virtualWindow.indexes = [2, 3]
+    rerenderTranscript()
+    expect(screen.getByText("message content 2")).toHaveFocus()
+  })
+
+  it.each(["the composer takes focus", "another chat opens"])(
+    "retires deferred focus when %s",
+    (destination) => {
+      virtualWindow.indexes = [0]
+      const { rerenderTranscript } = renderTranscript()
+      const origin = screen.getByRole("article")
+      origin.focus()
+      fireEvent.keyDown(origin, { key: "ArrowDown", altKey: true })
+      expect(virtualWindow.scrollToIndex).toHaveBeenCalledWith(1, { align: "center" })
+
+      const composer = screen.getByRole("textbox", { name: "Chat composer" })
+      if (destination === "the composer takes focus") {
+        composer.focus()
+      } else {
+        sidepanelMessageState.value = { ...sidepanelMessageState.value, serverChatId: "chat-2" }
+      }
+      virtualWindow.indexes = [1]
+      rerenderTranscript()
+
+      expect(screen.getByRole("article")).not.toHaveFocus()
+      if (destination === "the composer takes focus") expect(composer).toHaveFocus()
+    }
+  )
 })

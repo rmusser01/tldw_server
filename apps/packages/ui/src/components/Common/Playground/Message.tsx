@@ -2282,6 +2282,7 @@ const PlaygroundMessageImpl = (props: Props) => {
         onEditModeChange={setEditMode}
         role={resolvedRole}
         onDelete={props.onDeleteMessage ? handleDelete : undefined}
+        ariaLabel={messageAriaLabel}
       />
     )
   }
