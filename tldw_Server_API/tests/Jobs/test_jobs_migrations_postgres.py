@@ -3,6 +3,7 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import pytest
@@ -1673,6 +1674,8 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
         def __init__(self) -> None:
             """Record statements and model only this test's required catalog reads."""
             self.calls: list[tuple[str, object]] = []
+            self.in_transaction = False
+            self.transaction_states: list[bool] = []
             self.description = ()
             self.retry_index_created = False
 
@@ -1688,6 +1691,7 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
             """Record DDL and expose the created retry index to later verification."""
             statement = str(query)
             self.calls.append((statement, params))
+            self.transaction_states.append(self.in_transaction)
             if statement.startswith(
                 "CREATE INDEX CONCURRENTLY idx_job_events_retry_admissions "
             ):
@@ -1699,7 +1703,7 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
             if "FROM pg_settings" in query:
                 return (30_000,)
             if query.startswith("SELECT pg_try_advisory_lock("):
-                assert params == ("tldw.jobs.job_events.retry_admission_index.v1",)
+                assert params in {("tldw.jobs.schema_startup",), ("tldw.jobs.job_events.retry_admission_index.v1",)}
                 return (True,)
             if "idx.relname='idx_job_events_retry_admissions'" in query:
                 return (True, True, True) if self.retry_index_created else None
@@ -1728,8 +1732,14 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
         def cursor(self):
             return self.recording_cursor
 
-        def commit(self):
-            return None
+        @contextmanager
+        def transaction(self):
+            assert not self.recording_cursor.in_transaction
+            self.recording_cursor.in_transaction = True
+            try:
+                yield
+            finally:
+                self.recording_cursor.in_transaction = False
 
     def _connect(_dsn, *, autocommit=False):
         connection = _RecordingConnection(autocommit=autocommit)
@@ -1744,7 +1754,7 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
     monkeypatch.setattr(
         jobs_pg_migrations,
         "_ensure_pg_archive_locators",
-        lambda _dsn: None,
+        lambda _dsn, *, _connection: None,
     )
     monkeypatch.setattr(
         jobs_pg_migrations,
@@ -1765,49 +1775,39 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
     monkeypatch.setattr(
         jobs_pg_migrations,
         "ensure_job_events_pg",
-        lambda _dsn: None,
+        lambda _dsn, *, _connection: None,
     )
     monkeypatch.setattr(
         jobs_pg_migrations,
         "ensure_job_counters_pg",
-        lambda _dsn: None,
+        lambda _dsn, *, _connection: None,
     )
     monkeypatch.delenv("JOBS_PG_RLS_ENABLE", raising=False)
 
     jobs_pg_migrations.ensure_jobs_tables_pg("postgresql://jobs.test/jobs")
 
-    configured_connections = [
-        connection
-        for connection in connections
-        if connection.recording_cursor.calls
-        and "set_config('statement_timeout'" in connection.recording_cursor.calls[0][0]
-    ]
-    assert [connection.autocommit for connection in configured_connections] == [
-        False,
-        False,
-        True,
-        True,
-    ]
-    expected_local = (True, True, False, False)
-    for connection, local in zip(
-        configured_connections,
-        expected_local,
-        strict=True,
-    ):
-        first_calls = connection.recording_cursor.calls[:2]
-        assert first_calls == [
-            (
-                "SELECT set_config('statement_timeout', %s, %s)",
-                ("300000ms", local),
-            ),
-            (
-                "SELECT set_config('lock_timeout', %s, %s)",
-                ("30000ms", local),
-            ),
-        ]
-
-    index_calls = configured_connections[-1].recording_cursor.calls
+    (owner,) = connections
+    assert owner.autocommit
+    cursor = owner.recording_cursor
+    index_calls = cursor.calls
     index_statements = [query for query, _params in index_calls]
+    timeout_calls = [
+        (params, cursor.transaction_states[i])
+        for i, (query, params) in enumerate(index_calls)
+        if query.startswith("SELECT set_config(")
+    ]
+    assert timeout_calls == [
+        ((value, local), local)
+        for local in (False, True, True, False, False)
+        for value in ("300000ms", "30000ms")
+    ]
+    assert cursor.transaction_states[index_statements.index(jobs_pg_migrations.JOBS_POSTGRES_DDL)]
+    assert cursor.transaction_states[index_statements.index("SAVEPOINT slides_generation_audit")]
+    assert all(
+        not in_transaction
+        for query, in_transaction in zip(index_statements, cursor.transaction_states, strict=True)
+        if "INDEX CONCURRENTLY" in query
+    )
     assert sum(
         "idx.relname='idx_job_events_retry_admissions'" in query
         for query in index_statements

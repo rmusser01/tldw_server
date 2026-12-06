@@ -176,6 +176,15 @@ option to omit auxiliary tables such as large logs.
    Media, ChaChaNotes, Analytics, and Workflows. Monitor `/api/v1/workflows/status` to ensure the
    runtime heartbeat updates and that queue depth drops as pending runs are processed.
 
+### Upgrading a shared Media database
+
+When schema migration and serving use separate PostgreSQL roles, stop the old Media API and
+workers before applying this update. Open the Media database once with the updated server code
+and its content schema-owner role. This installs the `media_tombstone_update` policy alongside
+`media_visibility_access`. Then restart the API and workers with their regular serving role.
+The serving role checks the policy catalog on open. It can now soft-delete an authorized source
+while ordinary reads continue to hide deleted sources.
+
 ## Troubleshooting
 
 - **Foreign-key errors during copy** - ensure the PostgreSQL schema was created by running the API
@@ -188,6 +197,23 @@ option to omit auxiliary tables such as large logs.
 - **Workflow runtime lag** - confirm the connection pool overrides above are applied and check
   `pg_stat_activity` for sessions waiting on locks. Enable the stress suite with reduced batch size
   (set `TLDW_WORKFLOW_STRESS_BATCH=25`) to reproduce issues under controlled load.
+
+## Migrating evaluations
+
+Run the CLI with `--evaluations-sqlite /path/to/evaluations.db` and the PostgreSQL connection
+options above. Supply one complete source for the destination tables. Each run replaces the
+selected evaluation tables, so running it once per user against a shared destination would
+replace the preceding user's import. The CLI rejects `--user-id` with evaluations because
+runs, datasets, and other evaluation tables have no ownership column that scopes every row.
+
+The migration copies one SQLite snapshot, including unified parent links, soft-delete timestamps,
+rate-limit settings, and webhook delivery history. Internally generated v5 rows that lack a
+storage ID use their existing public evaluation ID. The SQLite schema-version ledger stays in
+the source. Unknown tables, columns, or newer ledger versions produce a diagnostic, and a
+failed import rolls back changes to the destination. Optional SQLite-only service tables
+such as `rate_limit_tracking` and `daily_usage` must be retained separately if present.
+Use `--skip-table` to explicitly omit a table and leave its destination rows in place.
+A referenced row must still be available to satisfy destination constraints.
 
 ## Next steps
 

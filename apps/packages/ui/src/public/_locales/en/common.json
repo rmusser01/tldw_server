@@ -2437,5 +2437,11 @@
   },
   "relativeTime_inDays_other": {
     "message": "in {{count}} days"
+  },
+  "reasoning_edit": {
+    "message": "Edit thinking"
+  },
+  "reasoning_invalidEdit": {
+    "message": "Enter thinking text and keep any thinking tags balanced."
   }
 }

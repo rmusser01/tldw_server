@@ -1031,6 +1031,11 @@ def test_import_preview_accepts_petdex_petjson_manifest_alias(tmp_path: Path) ->
     assert asset["height"] == 1872  # nosec B101
 
 
+def _fail_completed_progress(stage: str, payload: dict) -> None:
+    if stage == "completed":
+        raise OSError("completion notification unavailable")
+
+
 def test_import_commit_accepts_codex_pet_archive_as_inactive_draft(
     db_instance: CharactersRAGDB,
     tmp_path: Path,
@@ -1075,6 +1080,7 @@ def test_import_commit_accepts_codex_pet_archive_as_inactive_draft(
         preview_id=str(preview["id"]),
         target_persona_id=persona_id,
         trust_mode="untrusted_import",
+        progress=_fail_completed_progress,
     )
 
     pack = db_instance.get_persona_visual_pack(
@@ -1312,7 +1318,9 @@ def test_native_export_import_accepts_archive_without_companion_behavior(
     assert imported["pack"]["companion_behavior"] is None
 
 
-def test_import_commit_native_archive_cleans_up_failed_payload_update(
+@pytest.mark.parametrize("failure", ["second_asset", "manifest", "replacing_draft"])
+def test_native_import_can_retry_after_staging_failure(
+    failure: str,
     db_instance: CharactersRAGDB,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1330,6 +1338,11 @@ def test_import_commit_native_archive_cleans_up_failed_payload_update(
         visuals_root=tmp_path / "source-visuals",
         monkeypatch=monkeypatch,
     )
+    PersonaVisualService(db_instance).create_asset_from_upload(
+        persona_id=source_persona_id, user_id="user-1", pack_id=str(source_pack["id"]),
+        content=_png_bytes(width=3), mime_type="image/png", original_filename="second.png",
+        asset_role="frame",
+    )
     exporter = PersonaVisualPackExporter(
         db=db_instance,
         user_id="user-1",
@@ -1341,10 +1354,15 @@ def test_import_commit_native_archive_cleans_up_failed_payload_update(
         options=PersonaVisualPackExportOptions(),
     )
     target_persona_id = db_instance.create_persona_profile({"user_id": "user-1", "name": "Native Import Target"})
+    original = db_instance.create_persona_visual_pack(
+        persona_id=target_persona_id, user_id="user-1", title=str(source_pack["title"]),
+        manifest={"manifest_version": 1, "renderer_type": "sprite_frames", "states": {}, "animations": {}},
+    )
     preview_result = PersonaVisualPackImportPreviewer().create_preview(
         archive_path=export_result.archive_path,
         owner_user_id="user-1",
         target_persona_id=target_persona_id,
+        target_packs=[original],
     )
     repo = PersonaVisualPortabilityRepository.initialized(db_instance)
     preview = repo.create_import_preview(
@@ -1360,46 +1378,57 @@ def test_import_commit_native_archive_cleans_up_failed_payload_update(
         bundle_summary=preview_result["bundle_summary"],
         proposed_plan=preview_result["proposed_plan"],
         required_choices=preview_result["required_choices"],
+        conflicts=preview_result["conflicts"],
     )
-    def fail_payload_update(*args: object, **kwargs: object) -> object:
-        raise RuntimeError("injected native payload failure")
+    importer = PersonaVisualPackImporter(db=db_instance, repo=repo, user_id="user-1")
+    arguments = {
+        "preview_id": str(preview["id"]), "target_persona_id": target_persona_id,
+        "trust_mode": "untrusted_import", "target_mode": "replace_draft",
+        "target_pack_id": str(original["id"]), "conflict_choice_explicit": True,
+    }
+    uploads = 0
+    upload = importer.service.create_asset_from_upload
 
-    monkeypatch.setattr(db_instance, "update_persona_visual_pack_payload", fail_payload_update)
+    def fail_second_upload(**kwargs):
+        nonlocal uploads
+        uploads += 1
+        if uploads == 2:
+            raise OSError("second_asset")
+        return upload(**kwargs)
 
-    with pytest.raises(RuntimeError, match="injected native payload failure"):
-        PersonaVisualPackImporter(
-            db=db_instance,
-            repo=repo,
-            user_id="user-1",
-        ).import_preview(
-            preview_id=str(preview["id"]),
-            target_persona_id=target_persona_id,
-            trust_mode="untrusted_import",
-        )
+    def fail_manifest(**kwargs):
+        raise OSError("manifest")
 
-    active_packs = db_instance.list_persona_visual_packs(
-        persona_id=target_persona_id,
-        user_id="user-1",
-    )
-    deleted_packs = db_instance.list_persona_visual_packs(
-        persona_id=target_persona_id,
-        user_id="user-1",
-        include_deleted=True,
-    )
-    asset_rows = db_instance.execute_query(
-        """
-        SELECT deleted
-          FROM persona_visual_assets
-         WHERE persona_id = ?
-           AND user_id = ?
-        """,
-        (target_persona_id, "user-1"),
-    ).fetchall()
-    assert active_packs == []  # nosec B101
-    assert len(deleted_packs) == 1  # nosec B101
-    assert deleted_packs[0]["deleted"] is True  # nosec B101
-    assert len(asset_rows) == 1  # nosec B101
-    assert bool(asset_rows[0]["deleted"]) is True  # nosec B101
+    def progress(stage, payload):
+        if stage == "replacing_draft" and failure == stage:
+            raise OSError(stage)
+
+    with monkeypatch.context() as patch:
+        if failure == "second_asset":
+            patch.setattr(importer.service, "create_asset_from_upload", fail_second_upload)
+        elif failure == "manifest":
+            patch.setattr(db_instance, "update_persona_visual_pack_payload", fail_manifest)
+        with pytest.raises(OSError, match=failure):
+            importer.import_preview(**arguments, progress=progress)
+
+    def visible_packs():
+        return db_instance.list_persona_visual_packs(persona_id=target_persona_id, user_id="user-1")
+
+    assert [row["id"] for row in visible_packs()] == [original["id"]]
+    staged, = [
+        row for row in db_instance.list_persona_visual_packs(
+            persona_id=target_persona_id, user_id="user-1", include_deleted=True,
+        ) if row["id"] != original["id"]
+    ]
+    assert staged["deleted"]
+    assert db_instance.list_persona_visual_assets(
+        persona_id=target_persona_id, pack_id=staged["id"], user_id="user-1",
+    ) == []
+    result = importer.import_preview(**arguments, progress=_fail_completed_progress)
+    assert [row["id"] for row in visible_packs()] == [result["pack_id"]]
+    assert len(db_instance.list_persona_visual_assets(
+        persona_id=target_persona_id, pack_id=result["pack_id"], user_id="user-1",
+    )) == 2
 
 
 def test_import_preview_reports_v2_live2d_renderer_diagnostics_without_activation(
@@ -2029,3 +2058,27 @@ def test_postgres_artwork_snapshot_and_native_export(
         )
     finally:
         db.close_connection()
+
+
+@pytest.mark.parametrize("failure", ["validate_archive_members", "sha256_file", "completed"])
+def test_export_removes_staged_archive_on_final_failure(db_instance, tmp_path, monkeypatch, failure):
+    staging = tmp_path / "exports"
+    from tldw_Server_API.app.core.Persona.visual_portability import exporter as module
+
+    persona_id, pack, _ = _create_pack_with_asset(db_instance, visuals_root=tmp_path / "visuals", monkeypatch=monkeypatch)
+    exporter = PersonaVisualPackExporter(db=db_instance, user_id="user-1", staging_root=staging)
+
+    def fail(*args):
+        raise RuntimeError(failure)
+
+    def progress(stage, detail):
+        if stage == failure:
+            fail()
+
+    if failure != "completed":
+        monkeypatch.setattr(module, failure, fail)
+    with pytest.raises(RuntimeError, match=failure):
+        exporter.export_pack(
+            persona_id=persona_id, pack_id=str(pack["id"]), options=PersonaVisualPackExportOptions(), progress=progress,
+        )
+    assert list(staging.iterdir()) == []

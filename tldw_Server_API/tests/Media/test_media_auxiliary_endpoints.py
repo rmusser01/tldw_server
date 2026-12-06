@@ -201,7 +201,7 @@ class _FailingTrashDb:
 
 
 @contextmanager
-def _build_media_auxiliary_client(db: _FakeMediaAuxDb):
+def _build_media_auxiliary_client(db: _FakeMediaAuxDb, *, raise_server_exceptions: bool = True):
     from tldw_Server_API.app.api.v1.endpoints.media import listing as listing_endpoints
     from tldw_Server_API.app.api.v1.endpoints.media import reading_progress as reading_progress_endpoints
 
@@ -213,7 +213,7 @@ def _build_media_auxiliary_client(db: _FakeMediaAuxDb):
     app.dependency_overrides[reading_progress_endpoints.get_media_db_for_user] = lambda: db
     app.dependency_overrides[listing_endpoints.get_request_user] = lambda: type("User", (), {"id": 1})()
     app.dependency_overrides[reading_progress_endpoints.get_request_user] = lambda: type("User", (), {"id": 1})()
-    with TestClient(app) as client:
+    with TestClient(app, raise_server_exceptions=raise_server_exceptions) as client:
         yield client, db
     db.close()
 
@@ -575,6 +575,27 @@ def test_reading_progress_endpoint_delegates_to_repository(monkeypatch):
     assert payload["current_page"] == 3  # nosec B101
     assert payload["percent_complete"] == 30.0  # nosec B101
     assert repo_calls == [("from_media_db", db), ("get_reading_progress", 42, "1")]  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("extra_fields", "percent_complete"),
+    [({}, 100.0), ({"cfi": "epubcfi(/6/2)", "percentage": 37.5}, 37.5)],
+    ids=["last-pdf-page", "epub-with-independent-percentage"],
+)
+def test_reading_progress_rejects_page_beyond_total_without_replacing_position(extra_fields, percent_complete):
+    url = "/api/v1/media/42/progress"
+    position = {"current_page": 4, "total_pages": 4, "zoom_level": 125, **extra_fields}
+    with _build_media_auxiliary_client(_FakeMediaAuxDb(), raise_server_exceptions=False) as (client, _db):
+        saved = client.put(url, json=position)
+        assert saved.status_code == 200, saved.text  # nosec B101
+        before = client.get(url).json()
+        assert before["current_page"] == 4 and before["total_pages"] == 4  # nosec B101
+        assert before["cfi"] == extra_fields.get("cfi")  # nosec B101
+        assert before["percent_complete"] == percent_complete  # nosec B101
+
+        rejected = client.put(url, json={**position, "current_page": 5, "zoom_level": 200})
+        after = client.get(url)
+        assert (rejected.status_code, after.status_code, after.json()) == (422, 200, before)  # nosec B101
 
 
 def test_reading_progress_treats_corrupt_rows_as_missing_progress(media_auxiliary_client):

@@ -475,7 +475,8 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 - Forward migrations (Postgres):
   - On startup, `ensure_jobs_tables_pg()` creates tables and performs safe, idempotent forward migrations for missing columns used by the Jobs module (e.g., `completion_token`, `failure_streak_code/count`, `quarantined_at`, `progress_percent/message`, `error_code/class/stack`).
   - It also creates hot-path indexes concurrently, including the acquisition-order index: `(priority, COALESCE(available_at, created_at), id) WHERE status='queued'`.
-  - This behavior is intended for dev/test and simple upgrades. For production change control, consider gating with an environment flag and running DDL as part of a managed migration process.
+  - Application-managed startup serializes installers on one PostgreSQL session per worker. The lock covers transactional DDL and concurrent indexes. Workers wait up to the configured migration lock or statement timeout, whichever expires first.
+  - For transaction-pooling deployments or externally managed schema changes, run `ensure_jobs_tables_pg()` over a direct or session-pooled connection before starting workers with `JOBS_PG_SKIP_SCHEMA_INIT=true`.
 ### Integrity Sweep (optional)
 
 - Admin endpoint (admin-only): `POST /api/v1/jobs/integrity/sweep`

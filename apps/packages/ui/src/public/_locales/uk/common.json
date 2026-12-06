@@ -1375,5 +1375,1106 @@
   },
   "relativeTime_inDays_other": {
     "message": "через {{count}} дня"
+  },
+  "temporaryChatDiscardConfirmation": {
+    "message": "Відкинути цю тимчасову розмову?\n\n«Скасувати» залишить її на цьому пристрої, щоб ви могли скопіювати повідомлення, перш ніж продовжити. «OK» відкине її повідомлення."
+  },
+  "modelSelect_saveFailed": {
+    "message": "Цю модель вибрано для цієї вкладки. Не вдалося зберегти ваш вибір."
+  },
+  "modelSelect_retrySave": {
+    "message": "Повторити збереження моделі"
+  },
+  "modelSelect_change": {
+    "message": "Змінити модель"
+  },
+  "modelSelect_choose": {
+    "message": "Вибрати модель"
+  },
+  "modelSelect_group_default": {
+    "message": "За замовчуванням"
+  },
+  "modelSelect_group_local": {
+    "message": "Локальні"
+  },
+  "modelSelect_readiness_notChecked": {
+    "message": "Не перевірено"
+  },
+  "modelSelect_readiness_working": {
+    "message": "Працює"
+  },
+  "modelSelect_readiness_unreachable": {
+    "message": "Недоступна"
+  },
+  "requestDetails": {
+    "message": "Деталі запиту"
+  },
+  "diagnostics": {
+    "message": "Діагностика"
+  },
+  "storageQuota_exceededTitle": {
+    "message": "Сховище майже заповнене"
+  },
+  "storageQuota_exceededDescription": {
+    "message": "Сховище робочих просторів заповнене на {{pct}}% ({{usedMB}}/{{budgetMB}} МБ). Нові дані можуть не зберегтися. Заархівуйте або видаліть старі робочі простори, щоб звільнити місце."
+  },
+  "storageQuota_warningTitle": {
+    "message": "Сховище заповнюється"
+  },
+  "storageQuota_warningDescription": {
+    "message": "Сховище робочих просторів заповнене на {{pct}}% ({{usedMB}}/{{budgetMB}} МБ). Варто заархівувати старі робочі простори."
+  },
+  "copyCode": {
+    "message": "Копіювати код"
+  },
+  "codeCopied": {
+    "message": "Скопійовано"
+  },
+  "copyFailed": {
+    "message": "Не вдалося скопіювати"
+  },
+  "copyFailedHint": {
+    "message": "Виділіть текст і скопіюйте його за допомогою Ctrl+C (⌘C на Mac)."
+  },
+  "table_scrollForMore": {
+    "message": "Прокрутіть, щоб побачити більше стовпців →"
+  },
+  "table_label": {
+    "message": "Таблиця"
+  },
+  "table_labelWithColumns": {
+    "message": "Таблиця: {{columns}}"
+  },
+  "deleteMessage_failed": {
+    "message": "Не вдалося підтвердити видалення. Перезавантажте цю розмову, щоб перевірити збережене повідомлення, перш ніж спробувати знову."
+  },
+  "deleteMessage_descendants": {
+    "message": "На це повідомлення є відповіді. Спершу видаліть ці відповіді, включно з будь-якими іншими гілками, а потім спробуйте знову."
+  },
+  "deleteMessage_changed": {
+    "message": "Збережене повідомлення змінилося. Перезавантажте цю розмову й перегляньте останнє повідомлення, перш ніж видаляти його."
+  },
+  "deleteMessage_busy": {
+    "message": "Відповідь ще генерується. Дочекайтеся її завершення, перш ніж видаляти збережене повідомлення."
+  },
+  "deleteMessage_scope": {
+    "message": "Сервер або обліковий запис, у який виконано вхід, змінився. Поверніться до потрібного сервера й облікового запису, а потім перезавантажте цю розмову."
+  },
+  "deleteMessage_unsupported": {
+    "message": "Ця розмова поки не підтримує видалення збережених повідомлень із цього подання."
+  },
+  "deleteMessage_sync": {
+    "message": "Ваші налаштування синхронізації поки не підтримують видалення збережених повідомлень із цього подання."
+  },
+  "deleteMessage_unavailable": {
+    "message": "Це збережене повідомлення недоступне. Перезавантажте розмову, щоб переглянути її поточні повідомлення."
+  },
+  "deleteMessage_refreshFailed": {
+    "message": "Повідомлення видалено, але не вдалося оновити це подання або його збережену копію. Перезавантажте розмову, перш ніж продовжити."
+  },
+  "editMessage_label": {
+    "message": "Редагувати повідомлення"
+  },
+  "editMessage_failed": {
+    "message": "Не вдалося підтвердити, чи збережено ваші зміни. Ваш відредагований текст залишається. Скопіюйте його, потім скасуйте й перезавантажте цю розмову, щоб перевірити збережене повідомлення, перш ніж зберігати знову."
+  },
+  "editMessage_changed": {
+    "message": "Збережене повідомлення змінилося. Ваш відредагований текст залишається. Скопіюйте його, потім скасуйте й перезавантажте цю розмову, щоб переглянути найновішу версію."
+  },
+  "editMessage_busy": {
+    "message": "Відповідь ще генерується. Ваш відредагований текст залишається. Дочекайтеся її завершення, а потім збережіть зміни."
+  },
+  "editMessage_scope": {
+    "message": "Сервер або обліковий запис, у який виконано вхід, змінився. Ваш відредагований текст залишається. Скопіюйте його, потім поверніться до потрібного сервера й облікового запису та перезавантажте цю розмову."
+  },
+  "editMessage_unsupported": {
+    "message": "Ця розмова поки не підтримує цю дію редагування. Ваш відредагований текст залишається. Скопіюйте його, перш ніж скасувати."
+  },
+  "editMessage_payload": {
+    "message": "Тут можна зберегти лише непорожні повідомлення у вигляді простого тексту. Ваш відредагований текст залишається. Скопіюйте його, перш ніж скасувати."
+  },
+  "editMessage_sync": {
+    "message": "Ваші налаштування синхронізації поки не підтримують редагування збережених повідомлень. Ваш відредагований текст залишається. Скопіюйте його, перш ніж скасувати."
+  },
+  "editMessage_retired": {
+    "message": "Розмова або відредагований текст змінилися під час цього збереження. Ваш відредагований текст залишається. Перегляньте поточне повідомлення, перш ніж зберігати знову."
+  },
+  "editMessage_setup": {
+    "message": "Ваш відредагований текст залишається. Перевірте налаштування розмови, а потім знову спробуйте «Зберегти й надіслати»."
+  },
+  "editMessage_unavailable": {
+    "message": "Збережене повідомлення недоступне в цій розмові. Ваш відредагований текст залишається. Скопіюйте його, потім скасуйте й перезавантажте цю розмову, щоб переглянути її поточні повідомлення."
+  },
+  "editMessage_access": {
+    "message": "Цей обліковий запис або підключення не має доступу до збереженого повідомлення. Ваш відредагований текст залишається. Скопіюйте його, потім перевірте підключення до сервера та вхід і перезавантажте цю розмову."
+  },
+  "editMessage_copy": {
+    "message": "Копіювати редагування"
+  },
+  "editMessage_copied": {
+    "message": "Редагування скопійовано"
+  },
+  "editMessage_copying": {
+    "message": "Копіювання редагування..."
+  },
+  "editMessage_copyFailed": {
+    "message": "Не вдалося скопіювати. Виділіть відредагований текст і скористайтеся командою «Копіювати» у браузері."
+  },
+  "artifactsActions": {
+    "message": "Дії з артефактами"
+  },
+  "modelSettings_samplingNotSupported": {
+    "message": "Не підтримується в {{provider}}"
+  },
+  "modelSettings_samplingThisProvider": {
+    "message": "цьому провайдері"
+  },
+  "modelSettings_samplingSupportUnknown": {
+    "message": "Не надіслано: сервер не повідомляє, чи приймає ця модель цей параметр"
+  },
+  "reasoning_edit": {
+    "message": "Редагувати міркування"
+  },
+  "reasoning_invalidEdit": {
+    "message": "Введіть текст міркувань і переконайтеся, що теги міркувань збалансовані."
+  },
+  "error_providerUnavailableSummary": {
+    "message": "Не вдалося звʼязатися з {{model}}."
+  },
+  "error_providerUnavailableSummaryGeneric": {
+    "message": "Не вдалося звʼязатися з провайдером цієї моделі."
+  },
+  "error_providerUnavailableHint": {
+    "message": "Ваш сервер tldw працює нормально, але провайдер цієї моделі не відповів. Запустіть провайдера або виберіть іншу модель."
+  },
+  "error_gatewayUnavailableHint": {
+    "message": "Провайдер моделі або проксі перед вашим сервером tldw не відповів. Переконайтеся, що обидва працюють, або виберіть іншу модель."
+  },
+  "error_switchModel": {
+    "message": "Змінити модель"
+  },
+  "error_imageArtifactsUnsupportedSummary": {
+    "message": "Ваш сервер tldw поки не підтримує генерацію зображень."
+  },
+  "error_imageArtifactsUnsupportedHint": {
+    "message": "Оновіться до збірки tldw_server2 з увімкненими файловими артефактами, а потім спробуйте знову."
+  },
+  "error_imageBackendUnavailableSummary": {
+    "message": "Генерація зображень недоступна на вашому сервері."
+  },
+  "error_imageBackendUnavailableHint": {
+    "message": "Увімкніть бекенд зображень (наприклад, Flux-Klein або ZTurbo) у конфігурації сервера tldw, а потім спробуйте знову."
+  },
+  "commandPalette_loading": {
+    "message": "Завантаження команд…"
+  },
+  "commandPalette_loadFailed": {
+    "message": "Не вдалося завантажити команди. Підключіться знову, збережіть зміни, а потім перезавантажте сторінку."
+  },
+  "commandPalette_goToKnowledge": {
+    "message": "Перейти до знань"
+  },
+  "commandPalette_goToPrompts": {
+    "message": "Перейти до промптів"
+  },
+  "commandPalette_goToDocumentation": {
+    "message": "Перейти до документації"
+  },
+  "commandPalette_toggleChatWithPage": {
+    "message": "Увімкнути/вимкнути чат із поточною сторінкою"
+  },
+  "commandPalette_toggleChatWithPageDesc": {
+    "message": "Відповідати на основі сторінки, відкритої в цій вкладці браузера"
+  },
+  "commandPalette_categoryChats": {
+    "message": "Чати"
+  },
+  "commandPalette_categoryNotes": {
+    "message": "Нотатки"
+  },
+  "commandPalette_searchingContent": {
+    "message": "Пошук у чатах і нотатках…"
+  },
+  "commandPalette_contentSearchFailed": {
+    "message": "Не вдалося виконати пошук у чатах і нотатках."
+  },
+  "commandPalette_newNote": {
+    "message": "Нова нотатка"
+  },
+  "commandPalette_untitledChat": {
+    "message": "Чат без назви"
+  },
+  "commandPalette_untitledNote": {
+    "message": "Нотатка без назви"
+  },
+  "commandPalette_searchCommands": {
+    "message": "Пошук команд"
+  },
+  "commandPalette_open": {
+    "message": "Пошук команд"
+  },
+  "commandPalette_searchHistory": {
+    "message": "Знайти розмови"
+  },
+  "commandPalette_searchHistoryDesc": {
+    "message": "Перейти до пошуку в історії розмов"
+  },
+  "undo_action": {
+    "message": "Скасувати"
+  },
+  "undo_dismiss": {
+    "message": "Закрити"
+  },
+  "undo_failed": {
+    "message": "Не вдалося відновити. Спробуйте знову."
+  },
+  "undo_restoredStatus": {
+    "message": "Відновлено."
+  },
+  "chatSidebar_historyLandmark": {
+    "message": "Історія чатів"
+  },
+  "chatSidebar_menuTitle": {
+    "message": "Меню"
+  },
+  "chatSidebar_tabs_all": {
+    "message": "Усі"
+  },
+  "chatSidebar_tabs_serverTotal": {
+    "message": "Сервер (усього {{count}})"
+  },
+  "chatSidebar_tabs_foldersChats": {
+    "message": "Папки ({count, plural, one {# чат} few {# чати} many {# чатів} other {# чату}})"
+  },
+  "chatSidebar_local_search": {
+    "message": "Пошук чатів на пристрої…"
+  },
+  "chatSidebar_local_help": {
+    "message": "Чати, збережені на цьому пристрої. Чати, привʼязані до облікового запису, показуються для поточного облікового запису."
+  },
+  "chatSidebar_local_temporaryHelp": {
+    "message": "Ваш тимчасовий чат залишається відкритим. Виберіть чат, щоб переглянути його збережені повідомлення."
+  },
+  "chatSidebar_local_readError": {
+    "message": "Не вдалося завантажити чати на цьому пристрої."
+  },
+  "chatSidebar_local_noMatches": {
+    "message": "На цьому пристрої немає відповідних чатів."
+  },
+  "chatSidebar_local_empty": {
+    "message": "На цьому пристрої немає доступних чатів."
+  },
+  "chatSidebar_local_previewAction": {
+    "message": "Переглянути чат: {{title}}"
+  },
+  "chatSidebar_local_moreError": {
+    "message": "Не вдалося завантажити більше чатів. Раніше завантажені чати й далі доступні."
+  },
+  "chatSidebar_local_previewError": {
+    "message": "Попередній перегляд повідомлень недоступний. Ви все одно можете відкрити чат."
+  },
+  "chatSidebar_local_openError": {
+    "message": "Не вдалося відкрити цей чат. Виберіть його знову, щоб повторити спробу."
+  },
+  "chatSidebar_local_previewTitle": {
+    "message": "{{title}} — перегляд лише для читання"
+  },
+  "chatSidebar_local_closePreview": {
+    "message": "Закрити перегляд"
+  },
+  "chatSidebar_local_previewHelp": {
+    "message": "Ваш тимчасовий чат залишається відкритим. Це збережені повідомлення в хронологічному порядку; можуть бути включені альтернативи та результати порівняння."
+  },
+  "chatSidebar_local_previewReadError": {
+    "message": "Не вдалося прочитати цей чат."
+  },
+  "chatSidebar_local_unavailable": {
+    "message": "Цей чат більше не доступний у цьому поданні."
+  },
+  "chatSidebar_local_storedMessages": {
+    "message": "Збережені повідомлення"
+  },
+  "chatSidebar_local_noMessages": {
+    "message": "У цьому чаті немає збережених повідомлень."
+  },
+  "chatSidebar_local_alternative": {
+    "message": "Альтернативна відповідь {{index}} з {{count}}"
+  },
+  "chatSidebar_local_comparison": {
+    "message": "Результат порівняння"
+  },
+  "chatSidebar_local_comparisonPrompt": {
+    "message": "Промпт порівняння"
+  },
+  "chatSidebar_local_image": {
+    "message": "Зображення {{index}} від {{speaker}}"
+  },
+  "chatSidebar_local_roles_user": {
+    "message": "Ви"
+  },
+  "chatSidebar_local_roles_assistant": {
+    "message": "Асистент"
+  },
+  "chatSidebar_local_roles_system": {
+    "message": "Система"
+  },
+  "chatSidebar_local_roles_tool": {
+    "message": "Інструмент"
+  },
+  "chatSidebar_local_cachedPreviewAction": {
+    "message": "Переглянути кешований серверний чат: {{title}} · {{id}}"
+  },
+  "chatSidebar_local_cachedOrigin": {
+    "message": "Кешована копія з сервера · Лише читання"
+  },
+  "chatSidebar_local_cachedWorkspace": {
+    "message": "Робочий простір {{id}}"
+  },
+  "chatSidebar_local_cachedUnknownScope": {
+    "message": "Область чату невідома"
+  },
+  "chatSidebar_local_chatReference": {
+    "message": "Чат {{id}}"
+  },
+  "chatSidebar_local_cachedPreviewHelp": {
+    "message": "Це повідомлення, збережені на цьому пристрої. Копія може бути неповною або містити локальні зміни. Ваш відкритий чат залишається без змін; підключіться знову й відкрийте історію сервера, щоб продовжити."
+  },
+  "chatSidebar_local_cachedVerifyError": {
+    "message": "Не вдалося перевірити обліковий запис для кешованих копій із сервера. Чати, що належать профілю, і далі доступні."
+  },
+  "chatSidebar_local_cachedVerifying": {
+    "message": "Перевірка облікового запису для кешованих копій із сервера. Чати, що належать профілю, і далі доступні."
+  },
+  "chatSidebar_local_retryAccount": {
+    "message": "Повторити перевірку облікового запису"
+  },
+  "chatSidebar_findConversations": {
+    "message": "Знайти розмови"
+  },
+  "chatSidebar_searchScope": {
+    "message": "Пошук в історії: {{source}}."
+  },
+  "chatSidebar_searchFromFolders": {
+    "message": "Під час введення пошук виконується в історії «Сервер» і «На цьому пристрої»."
+  },
+  "chatSidebar_discovery_allScope": {
+    "message": "Пошук в історії «Сервер» і «На цьому пристрої»."
+  },
+  "chatSidebar_discovery_serverGroup": {
+    "message": "Результати із сервера"
+  },
+  "chatSidebar_discovery_deviceGroup": {
+    "message": "Результати на цьому пристрої"
+  },
+  "chatSidebar_discovery_verifyError": {
+    "message": "Не вдалося перевірити обліковий запис для історії сервера."
+  },
+  "chatSidebar_discovery_verifying": {
+    "message": "Перевірка облікового запису для історії сервера…"
+  },
+  "chatSidebar_discovery_offline": {
+    "message": "Історія сервера недоступна (офлайн). Власні кешовані копії й далі доступні в розділі «На цьому пристрої»."
+  },
+  "chatSidebar_discovery_refreshError": {
+    "message": "Не вдалося оновити історію сервера. Спробуйте знову; кешовані копії залишаються в розділі «На цьому пристрої»."
+  },
+  "chatSidebar_discovery_noServerMatches": {
+    "message": "На цій сторінці сервера немає відповідних чатів."
+  },
+  "chatSidebar_discovery_foreignScope": {
+    "message": "Деякі результати із сервера виключено, оскільки вони належать до іншої області чату."
+  },
+  "chatSidebar_discovery_page": {
+    "message": "Сторінка {{page}}"
+  },
+  "chatSidebar_folderConversationFallback": {
+    "message": "Розмова {{id}}"
+  },
+  "chatSidebar_folderAccountError": {
+    "message": "Не вдалося перевірити цей обліковий запис."
+  },
+  "chatSidebar_foldersUnavailable": {
+    "message": "Папки недоступні на цьому сервері."
+  },
+  "chatSidebar_folderLoadError": {
+    "message": "Не вдалося завантажити папки для цього облікового запису."
+  },
+  "chatSidebar_folderReadOnly": {
+    "message": "Тимчасовий чат може переглядати історію. Перейдіть до «Історії», щоб упорядкувати її."
+  },
+  "chatSidebar_folderTitlesLoading": {
+    "message": "Завантаження відомостей про розмови…"
+  },
+  "chatSidebar_folderTitlesPartial": {
+    "message": "Деякі відомості про розмови недоступні. Посилання в папках залишаються видимими."
+  },
+  "chatSidebar_foldersEmpty": {
+    "message": "Папок ще немає. Створіть папку, щоб упорядкувати свої чати."
+  },
+  "chatSidebar_folderCreated": {
+    "message": "Папку успішно створено"
+  },
+  "chatSidebar_deletedDeviceCopyRetained": {
+    "message": "Видалено з історії сервера. Кешована копія залишилася на цьому пристрої, оскільки її не вдалося видалити."
+  },
+  "chatSidebar_navigation": {
+    "message": "Навігація"
+  },
+  "chatSidebar_state_inProgress": {
+    "message": "У роботі"
+  },
+  "chatSidebar_state_resolved": {
+    "message": "Вирішено"
+  },
+  "chatSidebar_state_backlog": {
+    "message": "У черзі"
+  },
+  "chatSidebar_state_nonViable": {
+    "message": "Неперспективно"
+  },
+  "chatSidebar_groups_today": {
+    "message": "Сьогодні"
+  },
+  "chatSidebar_groups_thisWeek": {
+    "message": "Цього тижня"
+  },
+  "chatSidebar_groups_older": {
+    "message": "Старіше"
+  },
+  "chatSidebar_movedChatToTrash": {
+    "message": "«{{title}}» переміщено до кошика."
+  },
+  "chatSidebar_movedChatsToTrash_one": {
+    "message": "{{count}} чат переміщено до кошика."
+  },
+  "chatSidebar_movedChatsToTrash_few": {
+    "message": "{{count}} чати переміщено до кошика."
+  },
+  "chatSidebar_movedChatsToTrash_many": {
+    "message": "{{count}} чатів переміщено до кошика."
+  },
+  "chatSidebar_movedChatsToTrash_other": {
+    "message": "{{count}} чату переміщено до кошика."
+  },
+  "chatSidebar_undoPartialRestored": {
+    "message": "Відновлено {{restored}} з {{total}} чатів."
+  },
+  "chatSidebar_stillInTrashNamed": {
+    "message": "«{{title}}» досі в кошику."
+  },
+  "chatSidebar_stillInTrash_one": {
+    "message": "{{count}} чат досі в кошику."
+  },
+  "chatSidebar_stillInTrash_few": {
+    "message": "{{count}} чати досі в кошику."
+  },
+  "chatSidebar_stillInTrash_many": {
+    "message": "{{count}} чатів досі в кошику."
+  },
+  "chatSidebar_stillInTrash_other": {
+    "message": "{{count}} чату досі в кошику."
+  },
+  "chatSidebar_viewTrash": {
+    "message": "Переглянути кошик"
+  },
+  "chatSidebar_permanentlyDeleted": {
+    "message": "Чат остаточно видалено."
+  },
+  "chatSidebar_noSearchMatches": {
+    "message": "Немає чатів, що відповідають «{{query}}»"
+  },
+  "chatSidebar_clearSearch": {
+    "message": "Очистити пошук"
+  },
+  "chatSidebar_chatSettings": {
+    "message": "Налаштування чату"
+  },
+  "chatSidebar_addToFolder": {
+    "message": "Додати до папки…"
+  },
+  "chatSidebar_exportMarkdown": {
+    "message": "Markdown"
+  },
+  "chatSidebar_exportJson": {
+    "message": "JSON"
+  },
+  "chatSidebar_exportSuccess": {
+    "message": "Чат експортовано."
+  },
+  "chatSidebar_exportFailed": {
+    "message": "Не вдалося експортувати цей чат. Спробуйте знову."
+  },
+  "chatSidebar_exporting": {
+    "message": "Експорт чату…"
+  },
+  "chatSidebar_exportTooLarge": {
+    "message": "Цей чат завеликий для експорту тут. Скористайтеся Чатбуками, щоб експортувати його."
+  },
+  "knowledgeSidebar_title": {
+    "message": "Історія знань"
+  },
+  "contextCopilotPopup": {
+    "message": "Контекстна дія"
+  },
+  "contextCopilotPopupNoSelection": {
+    "message": "Спершу виділіть текст, щоб скористатися контекстною дією."
+  },
+  "contextCopilotPopupNoTab": {
+    "message": "Не знайдено активної вкладки для контекстної дії."
+  },
+  "contextCopilotPopupDeliveryFailed": {
+    "message": "Не вдалося відкрити контекстне спливне вікно. Переконайтеся, що tldw дозволено на цьому сайті, і спробуйте знову."
+  },
+  "popupStop": {
+    "message": "Зупинити"
+  },
+  "popupOpenSidepanel": {
+    "message": "Відкрити бічну панель"
+  },
+  "popupCopy": {
+    "message": "Копіювати"
+  },
+  "popupReplace": {
+    "message": "Замінити виділене"
+  },
+  "popupCancel": {
+    "message": "Скасувати"
+  },
+  "popupClose": {
+    "message": "Закрити"
+  },
+  "popupNoSelection": {
+    "message": "Виділення не знайдено."
+  },
+  "popupNoModel": {
+    "message": "Виберіть модель, щоб продовжити."
+  },
+  "popupStreaming": {
+    "message": "Потокова передача…"
+  },
+  "popupError": {
+    "message": "Щось пішло не так. Спробуйте ще раз."
+  },
+  "popupPreviewLabel": {
+    "message": "Попередній перегляд"
+  },
+  "popupResponseLabel": {
+    "message": "Відповідь"
+  },
+  "help_pageHelp": {
+    "message": "Довідка сторінки"
+  },
+  "help_tutorials": {
+    "message": "Посібники"
+  },
+  "help_shortcuts": {
+    "message": "Комбінації клавіш"
+  },
+  "help_tutorialsHint": {
+    "message": "Пройдіть посібники, щоб ознайомитися з інтерфейсом"
+  },
+  "help_tutorialList": {
+    "message": "Список посібників"
+  },
+  "help_shortcutList": {
+    "message": "Список комбінацій клавіш"
+  },
+  "shortcuts_title": {
+    "message": "Комбінації клавіш"
+  },
+  "shortcuts_showHelp": {
+    "message": "Показати довідку й посібники"
+  },
+  "shortcuts_groups_general": {
+    "message": "Загальні"
+  },
+  "shortcuts_groups_chat": {
+    "message": "Чат"
+  },
+  "shortcuts_groups_navigation": {
+    "message": "Навігація"
+  },
+  "shortcuts_groups_messageCards": {
+    "message": "Картки повідомлень"
+  },
+  "shortcuts_openCommandPalette": {
+    "message": "Відкрити палітру команд"
+  },
+  "shortcuts_showKeyboardShortcuts": {
+    "message": "Показати комбінації клавіш"
+  },
+  "shortcuts_focusTextarea": {
+    "message": "Перейти до поля введення повідомлення"
+  },
+  "shortcuts_newChat": {
+    "message": "Почати новий чат"
+  },
+  "shortcuts_toggleChatMode": {
+    "message": "Увімкнути/вимкнути чат із поточною сторінкою"
+  },
+  "shortcuts_toggleWebSearch": {
+    "message": "Увімкнути/вимкнути вебпошук"
+  },
+  "shortcuts_toggleQuickChat": {
+    "message": "Показати/сховати помічника швидкого чату"
+  },
+  "shortcuts_toggleSidebar": {
+    "message": "Показати/сховати бічну панель"
+  },
+  "shortcuts_goToPlayground": {
+    "message": "Перейти до майданчика"
+  },
+  "shortcuts_goToMedia": {
+    "message": "Перейти до медіа"
+  },
+  "shortcuts_goToKnowledge": {
+    "message": "Перейти до знань"
+  },
+  "shortcuts_goToNotes": {
+    "message": "Перейти до нотаток"
+  },
+  "shortcuts_goToPrompts": {
+    "message": "Перейти до промптів"
+  },
+  "shortcuts_goToFlashcards": {
+    "message": "Перейти до флеш-карток"
+  },
+  "shortcuts_customizeHint": {
+    "message": "Комбінації клавіш можна налаштувати в Налаштуваннях"
+  },
+  "shortcuts_forCommands": {
+    "message": "для команд"
+  },
+  "shortcuts_goToChat": {
+    "message": "Перейти до чату"
+  },
+  "shortcuts_goToWorldBooks": {
+    "message": "Перейти до книг світу"
+  },
+  "shortcuts_goToDictionaries": {
+    "message": "Перейти до словників"
+  },
+  "shortcuts_goToCharacters": {
+    "message": "Перейти до персонажів"
+  },
+  "shortcuts_toggleChatWithPage": {
+    "message": "Увімкнути/вимкнути чат із поточною сторінкою"
+  },
+  "shortcuts_searchThread": {
+    "message": "Пошук у цій розмові"
+  },
+  "shortcuts_switchModel": {
+    "message": "Змінити модель"
+  },
+  "shortcuts_toggleArtifacts": {
+    "message": "Показати/сховати панель артефактів (якщо доступна)"
+  },
+  "shortcuts_toggleCompare": {
+    "message": "Увімкнути/вимкнути режим порівняння (якщо дозволено)"
+  },
+  "shortcuts_toggleModes": {
+    "message": "Відкрити вибір режиму"
+  },
+  "shortcuts_variantSwitch": {
+    "message": "Попередній / наступний варіант відповіді (виберіть відповідь)"
+  },
+  "shortcuts_branchMessage": {
+    "message": "Створити гілку від вибраного повідомлення"
+  },
+  "shortcuts_regenerateLast": {
+    "message": "Згенерувати останню відповідь знову (виберіть відповідь)"
+  },
+  "promptAssist_trigger": {
+    "message": "Покращити промпт"
+  },
+  "promptAssist_label": {
+    "message": "Покращити мій промпт"
+  },
+  "promptAssist_menuLabel": {
+    "message": "Дії з покращення промпту"
+  },
+  "promptAssist_autoModel": {
+    "message": "Авто"
+  },
+  "promptAssist_activeModel": {
+    "message": "Активна модель: {{model}}"
+  },
+  "promptAssist_emptyDraft": {
+    "message": "Напишіть чернетку, щоб увімкнути покращення промпту."
+  },
+  "promptAssist_unsupported": {
+    "message": "Для покращення промпту потрібна новіша версія сервера."
+  },
+  "promptAssist_unknownCapability": {
+    "message": "Підключіться знову, щоб перевірити доступність покращення промпту."
+  },
+  "promptAssist_selectModelRecovery": {
+    "message": "Виберіть модель чату, щоб покращити цю чернетку."
+  },
+  "promptAssist_selectModel": {
+    "message": "Вибрати модель"
+  },
+  "promptAssist_improveNow": {
+    "message": "Покращити зараз"
+  },
+  "promptAssist_improveNowHelp": {
+    "message": "Замінити цю чернетку, якщо перевірки пройдено."
+  },
+  "promptAssist_reviewChanges": {
+    "message": "Переглянути зміни"
+  },
+  "promptAssist_reviewChangesHelp": {
+    "message": "Відредагуйте й порівняйте перед застосуванням."
+  },
+  "promptAssist_buildFromRecipe": {
+    "message": "Створити з рецепта"
+  },
+  "promptAssist_buildFromRecipeHelp": {
+    "message": "Локально скомпілювати структурований рецепт у цю чернетку."
+  },
+  "promptAssist_recipeRegion": {
+    "message": "Конструктор рецептів"
+  },
+  "promptAssist_recipeLoading": {
+    "message": "Завантаження конструктора рецептів…"
+  },
+  "promptAssist_recipeTitle": {
+    "message": "Створити з рецепта"
+  },
+  "promptAssist_recipeDescription": {
+    "message": "Скомпілюйте локально — під час застосування буде замінено лише поточну чернетку."
+  },
+  "promptAssist_recipeApplied": {
+    "message": "Рецепт застосовано."
+  },
+  "promptAssist_undoRecipe": {
+    "message": "Скасувати рецепт"
+  },
+  "promptAssist_untitledRecipe": {
+    "message": "Рецепт без назви"
+  },
+  "promptAssist_recipeOffline": {
+    "message": "Збереження рецептів недоступне офлайн. Ви все одно можете редагувати, переглядати й застосовувати цю локальну чернетку."
+  },
+  "promptAssist_recipeChecking": {
+    "message": "Перевіряємо, чи підтримує цей сервер збереження рецептів. Ви все одно можете редагувати, переглядати й застосовувати."
+  },
+  "promptAssist_recipeUnsupported": {
+    "message": "Цей сервер поки не підтримує збереження рецептів. Ви все одно можете редагувати, переглядати й застосовувати."
+  },
+  "promptAssist_recipeUnknown": {
+    "message": "Збереження рецептів недоступне, оскільки не вдалося підтвердити можливості сервера. Ви все одно можете редагувати, переглядати й застосовувати."
+  },
+  "promptAssist_recipePrivateMode": {
+    "message": "Збереження рецептів недоступне в приватному режимі перегляду. Ви все одно можете редагувати, переглядати й застосовувати."
+  },
+  "promptAssist_recipeAuthorizationDenied": {
+    "message": "Збереження або оновлення рецептів недоступне, оскільки цей обліковий запис не має дозволу. Ви все одно можете редагувати, переглядати й застосовувати."
+  },
+  "promptAssist_recipeAuthorizationUnavailable": {
+    "message": "Збереження або оновлення рецептів недоступне, оскільки не вдалося підтвердити авторизацію. Ви все одно можете редагувати, переглядати й застосовувати."
+  },
+  "promptAssist_recipeSaveRollbackFailed": {
+    "message": "Не вдалося зберегти рецепт, і його локальний відкат також не вдався. Оновіть бібліотеку промптів, перш ніж повторити спробу."
+  },
+  "promptAssist_recipeUpdateRollbackFailed": {
+    "message": "Не вдалося оновити рецепт, і його локальний відкат також не вдався. Оновіть бібліотеку промптів, перш ніж повторити спробу."
+  },
+  "promptAssist_recipeSaveUnverified": {
+    "message": "Рецепт збережено локально, але не вдалося перевірити результат на сервері. Узгодьте цей рецепт, перш ніж знову зберігати чи оновлювати його."
+  },
+  "promptAssist_recipeUpdateUnverified": {
+    "message": "Рецепт оновлено локально, але не вдалося перевірити результат на сервері. Узгодьте цей рецепт, перш ніж знову зберігати чи оновлювати його."
+  },
+  "promptAssist_recipePersistenceUnverified": {
+    "message": "Цей рецепт існує локально, але його результат на сервері не перевірено. Узгодьте його, перш ніж знову зберігати чи оновлювати."
+  },
+  "promptAssist_recipeOwnerUnknown": {
+    "message": "Результат на сервері та відповідальне підключення невідомі. Збереження й оновлення заблоковано для всіх підключень. Ви все одно можете редагувати, переглядати й застосовувати."
+  },
+  "promptAssist_recipeForgetOperation": {
+    "message": "Забути невирішену операцію"
+  },
+  "promptAssist_recipeForgetRisk": {
+    "message": "Можливо, сервер уже зберіг цей рецепт. Забування лише прибирає це локальне попередження; повторна спроба може створити дублікат. Жодні дані на сервері не буде видалено."
+  },
+  "promptAssist_recipeConfirmForget": {
+    "message": "Підтвердити забування"
+  },
+  "promptAssist_recipeForgotten": {
+    "message": "Невирішену операцію забуто. Дані на сервері не змінено."
+  },
+  "promptAssist_recipeForgetFailed": {
+    "message": "Не вдалося забути цю операцію. Вона залишається заблокованою; спробуйте знову."
+  },
+  "promptAssist_recipeSavedPending": {
+    "message": "Рецепт збережено локально; його буде синхронізовано, коли сервер стане доступним."
+  },
+  "promptAssist_reviewTitle": {
+    "message": "Перегляд покращеного промпту"
+  },
+  "promptAssist_appliedChanges": {
+    "message": "Застосовані зміни"
+  },
+  "promptAssist_usedModel": {
+    "message": "Використано {{model}} ({{provider}})"
+  },
+  "promptAssist_notice_draft_changed": {
+    "message": "Чернетка змінилася, поки цей результат був відкритий. Звичайне застосування її не перезапише."
+  },
+  "promptAssist_notice_route_changed": {
+    "message": "Активна модель змінилася, поки цей результат був відкритий. Перегляньте перед застосуванням."
+  },
+  "promptAssist_notice_review_required": {
+    "message": "Перегляньте попередження безпеки перед застосуванням."
+  },
+  "promptAssist_reviewSafety": {
+    "message": "Перегляньте попередження безпеки перед застосуванням."
+  },
+  "promptAssist_safetyNotices": {
+    "message": "Попередження безпеки"
+  },
+  "promptAssist_observations": {
+    "message": "Спостереження моделі"
+  },
+  "promptAssist_reviewViews": {
+    "message": "Режими перегляду"
+  },
+  "promptAssist_editTab": {
+    "message": "Редагування"
+  },
+  "promptAssist_changesTab": {
+    "message": "Зміни"
+  },
+  "promptAssist_candidateLabel": {
+    "message": "Варіант покращеного промпту"
+  },
+  "promptAssist_plainCandidateLabel": {
+    "message": "Варіант покращеного промпту (простий текст)"
+  },
+  "promptAssist_changesLabel": {
+    "message": "Зміни промпту"
+  },
+  "promptAssist_removed": {
+    "message": "Вилучено"
+  },
+  "promptAssist_added": {
+    "message": "Додано"
+  },
+  "promptAssist_diffTooLarge": {
+    "message": "Це порівняння завелике для безпечного підсвічування. Показано варіант у вигляді простого тексту."
+  },
+  "promptAssist_copy": {
+    "message": "Копіювати"
+  },
+  "promptAssist_copied": {
+    "message": "Варіант скопійовано."
+  },
+  "promptAssist_copyFailed": {
+    "message": "Не вдалося скопіювати варіант."
+  },
+  "promptAssist_apply": {
+    "message": "Застосувати до чернетки"
+  },
+  "promptAssist_replaceCurrent": {
+    "message": "Замінити поточну чернетку"
+  },
+  "promptAssist_confirmReplaceQuestion": {
+    "message": "Замінити поточну чернетку цим варіантом?"
+  },
+  "promptAssist_confirmReplace": {
+    "message": "Підтвердити заміну"
+  },
+  "promptAssist_undo": {
+    "message": "Скасувати покращення"
+  },
+  "promptAssist_viewChanges": {
+    "message": "Переглянути зміни"
+  },
+  "promptAssist_region": {
+    "message": "Покращення промпту"
+  },
+  "promptAssist_analyzing": {
+    "message": "Аналіз за допомогою {{model}}"
+  },
+  "promptAssist_analyzingHelp": {
+    "message": "Перевірка зрозумілості, структури й захищеного вмісту."
+  },
+  "promptAssist_applied": {
+    "message": "Покращення застосовано."
+  },
+  "promptAssist_undone": {
+    "message": "Покращення скасовано."
+  },
+  "promptAssist_noChange": {
+    "message": "Корисних покращень не знайдено."
+  },
+  "promptAssist_modelRecovery": {
+    "message": "Виберіть модель чату й спробуйте знову."
+  },
+  "promptAssist_retryCountdown": {
+    "message": "Повторити спробу можна через {{count}} с."
+  },
+  "promptAssist_errors_invalid_input": {
+    "message": "Перевірте чернетку й спробуйте знову."
+  },
+  "promptAssist_errors_missing_model": {
+    "message": "Виберіть модель чату й спробуйте знову."
+  },
+  "promptAssist_errors_unsupported_model": {
+    "message": "Виберіть підтримувану модель чату й спробуйте знову."
+  },
+  "promptAssist_errors_provider_not_configured": {
+    "message": "Налаштуйте вибраного провайдера й спробуйте знову."
+  },
+  "promptAssist_errors_draft_too_large": {
+    "message": "Скоротіть чернетку й спробуйте знову."
+  },
+  "promptAssist_errors_provider_rate_limited": {
+    "message": "Активний провайдер тимчасово обмежує частоту запитів."
+  },
+  "promptAssist_errors_provider_timeout": {
+    "message": "Час очікування запиту на покращення промпту минув."
+  },
+  "promptAssist_errors_provider_unavailable": {
+    "message": "Служба покращення промптів недоступна."
+  },
+  "promptAssist_errors_model_refusal": {
+    "message": "Активна модель відмовилася покращувати цей промпт."
+  },
+  "promptAssist_errors_invalid_model_output": {
+    "message": "Модель повернула недійсний результат покращення."
+  },
+  "promptAssist_errors_preservation_failed": {
+    "message": "Варіант не зміг безпечно зберегти захищений вміст."
+  },
+  "promptAssist_errors_internal_error": {
+    "message": "Не вдалося покращити промпт."
+  },
+  "promptAssist_warnings_unstructured_output": {
+    "message": "Модель повернула неструктурований варіант."
+  },
+  "promptAssist_warnings_target_mismatch": {
+    "message": "Ціль відповіді не відповідає цій чернетці."
+  },
+  "promptAssist_warnings_placeholder_mismatch": {
+    "message": "Змінився один або кілька заповнювачів."
+  },
+  "promptAssist_warnings_url_mismatch": {
+    "message": "Змінилася одна або кілька URL-адрес."
+  },
+  "promptAssist_warnings_protected_token_mismatch": {
+    "message": "Захищений вміст промпту змінився."
+  },
+  "promptAssist_warnings_code_fence_mismatch": {
+    "message": "Один або кілька блоків коду змінилися або стали незбалансованими."
+  },
+  "promptAssist_warnings_wrapper_mismatch": {
+    "message": "Змінилися межі одного або кількох структурованих розділів."
+  },
+  "promptAssist_warnings_large_rewrite": {
+    "message": "Переписування значне й потребує перегляду."
+  },
+  "promptAssist_warnings_unknown": {
+    "message": "Попередження безпеки промпту."
+  },
+  "regenerateMessage_settings": {
+    "message": "Не вдалося перевірити налаштування розмови. Нову відповідь не запитано. Перезавантажте цей збережений чат або спробуйте знову; ваш початковий обмін повідомленнями й чернетку збережено."
+  },
+  "regenerateMessage_context": {
+    "message": "Сервер відмовився генерувати відповідь знову, оскільки цей збережений чат використовує непідтримуваний контекст. Перевірте збережені налаштування або почніть сумісний чат; ваш початковий обмін повідомленнями й чернетку збережено."
+  },
+  "regenerateMessage_changed": {
+    "message": "Збережене повідомлення або розмова змінилися. Ваш початковий обмін повідомленнями й чернетку збережено. Перезавантажте потрібний чат, перш ніж знову генерувати відповідь."
+  },
+  "regenerateMessage_scope": {
+    "message": "Сервер або обліковий запис, у який виконано вхід, змінився. Ваш початковий обмін повідомленнями й чернетку збережено. Поверніться до потрібного сервера й облікового запису та перезавантажте цей чат."
+  },
+  "regenerateMessage_unsupported": {
+    "message": "Ця відповідь або її активні налаштування поки не підтримують повторну генерацію. Ваш початковий обмін повідомленнями й чернетку збережено. Перегляньте налаштування розмови й відповідей або почніть сумісний збережений чат."
+  },
+  "regenerateMessage_failed": {
+    "message": "Не вдалося підтвердити нову відповідь. Ваш початковий обмін повідомленнями й чернетку збережено. Перезавантажте цей чат і перегляньте варіанти відновлення, перш ніж знову генерувати відповідь."
+  },
+  "continueMessage_settings": {
+    "message": "Не вдалося перевірити налаштування розмови, тому відповідь не продовжено. Перезавантажте цей збережений чат або спробуйте знову; ваш початковий обмін повідомленнями й чернетку збережено."
+  },
+  "continueMessage_context": {
+    "message": "Сервер не зміг продовжити цю відповідь, оскільки цей збережений чат використовує непідтримуваний контекст. Перевірте збережені налаштування або почніть сумісний чат; ваш початковий обмін повідомленнями й чернетку збережено."
+  },
+  "continueMessage_changed": {
+    "message": "Збережене повідомлення або розмова змінилися. Ваш початковий обмін повідомленнями й чернетку збережено. Перезавантажте чат, перш ніж продовжувати відповідь."
+  },
+  "continueMessage_scope": {
+    "message": "Сервер або обліковий запис, у який виконано вхід, змінився. Ваш початковий обмін повідомленнями й чернетку збережено. Поверніться до потрібного сервера й облікового запису та перезавантажте цей чат."
+  },
+  "continueMessage_unsupported": {
+    "message": "Цю відповідь не можна продовжити тут. Ваш початковий обмін повідомленнями й чернетку збережено. Щоб продовжити, скористайтеся дією «Нова гілка» для цієї відповіді або надішліть додаткове повідомлення."
+  },
+  "continueMessage_failed": {
+    "message": "Не вдалося підтвердити продовжену відповідь. Ваш початковий обмін повідомленнями й чернетку збережено. Перезавантажте цей чат і перевірте, чи є збережена відповідь, перш ніж спробувати знову."
+  },
+  "saveToNotesUnavailable": {
+    "message": "Нотатки недоступні на цьому сервері."
+  },
+  "openNote": {
+    "message": "Відкрити нотатку"
+  },
+  "help_glossary": {
+    "message": "Глосарій"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Чат"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "Послідовність повідомлень між вами та моделлю."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Тимчасовий чат"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "Чат, який не зберігається в історії чатів."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Збережено"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "Застосунок зберіг ваші останні зміни на цьому пристрої або на сервері."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Тег"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "Мітка, яку ви додаєте, щоб пов’язані нотатки чи чати було легше знайти."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Персонаж"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "Роль з інструкціями, що визначають, як відповідає модель."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Аватар"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "Зображення, яке показується для персонажа."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Знання"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Джерела, у яких можна шукати й на які можна спиратися у відповідях."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Пошук і контекст"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "Панель, де ви знаходите джерела й вибираєте, що модель може прочитати в чаті."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Порівняти моделі"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "На повній сторінці чату надішліть те саме повідомлення кільком моделям і порівняйте їхні відповіді."
   }
 }
