@@ -649,33 +649,32 @@ def _search_character_exemplars_hybrid_best_effort(
     search_request: CharacterExemplarSearchRequest,
 ) -> tuple[list[dict[str, Any]], int]:
     """Run best-effort lexical+embedding hybrid search with safe lexical fallback."""
-    normalized_query = str(search_request.query or "").strip()
-    if not normalized_query or not search_request.use_embedding_scores:
+    def lexical_page(limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
         return db.search_character_exemplars(
             character_id,
             query=search_request.query,
             emotion=search_request.filter.emotion,
             scenario=search_request.filter.scenario,
             rhetorical=search_request.filter.rhetorical,
-            limit=search_request.limit,
-            offset=search_request.offset,
+            limit=limit,
+            offset=offset,
         )
 
-    base_window = max(1, int(search_request.limit) + int(search_request.offset))
+    limit, offset = search_request.limit, search_request.offset
+    normalized_query = str(search_request.query or "").strip()
+    if not (normalized_query and search_request.use_embedding_scores):
+        return lexical_page(limit, offset)
+    user_id = _resolve_exemplar_embedding_user_id(db)
+    if not user_id:
+        return lexical_page(limit, offset)
+
+    base_window = max(1, limit + offset)
     candidate_pool_size = min(
         _EXEMPLAR_SEARCH_HYBRID_CANDIDATE_CAP,
         max(_EXEMPLAR_SEARCH_HYBRID_MIN_POOL, base_window * 4),
     )
 
-    lexical_candidates, _ = db.search_character_exemplars(
-        character_id,
-        query=normalized_query,
-        emotion=search_request.filter.emotion,
-        scenario=search_request.filter.scenario,
-        rhetorical=search_request.filter.rhetorical,
-        limit=candidate_pool_size,
-        offset=0,
-    )
+    lexical_candidates, lexical_total = lexical_page(candidate_pool_size, 0)
     lexical_scores = _build_lexical_rank_scores(lexical_candidates)
 
     candidate_map: dict[str, dict[str, Any]] = {}
@@ -700,11 +699,6 @@ def _search_character_exemplars_hybrid_best_effort(
     if not all_candidates:
         return [], 0
 
-    user_id = _resolve_exemplar_embedding_user_id(db)
-    if not user_id:
-        total = len(lexical_candidates)
-        return lexical_candidates[search_request.offset:search_request.offset + search_request.limit], total
-
     try:
         embedding_scores = _persona_exemplar_embeddings.score_exemplars_with_embeddings(
             normalized_query,
@@ -715,11 +709,12 @@ def _search_character_exemplars_hybrid_best_effort(
         )
     except _CHARACTERS_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning("Hybrid exemplar search embedding scoring failed for character {}: {}", character_id, exc)
-        total = len(lexical_candidates)
-        return lexical_candidates[search_request.offset:search_request.offset + search_request.limit], total
+        embedding_scores = {}
     if not embedding_scores:
-        total = len(lexical_candidates)
-        return lexical_candidates[search_request.offset:search_request.offset + search_request.limit], total
+        end = min(offset + limit, lexical_total)
+        if offset < end and end > len(lexical_candidates):
+            return lexical_page(limit, offset)
+        return lexical_candidates[offset:end], lexical_total
 
     ranked: list[dict[str, Any]] = []
     for item in all_candidates:
@@ -756,7 +751,7 @@ def _search_character_exemplars_hybrid_best_effort(
 
     sorted_items = [entry["item"] for entry in ranked]
     total = len(sorted_items)
-    return sorted_items[search_request.offset:search_request.offset + search_request.limit], total
+    return sorted_items[offset:offset + limit], total
 
 
 # --- API Endpoints ---
@@ -1204,11 +1199,12 @@ async def create_character_exemplars_endpoint(
                 )
             created_items: list[CharacterExemplarResponse] = []
             created_rows_for_sync: list[dict[str, Any]] = []
-            for exemplar in exemplar_payload:
-                flattened = _flatten_character_exemplar_payload(exemplar.model_dump(exclude_none=False))
-                created = db.add_character_exemplar(character_id, flattened)
-                created_items.append(_convert_db_exemplar_to_response_model(created))
-                created_rows_for_sync.append(created)
+            with db.transaction():
+                for exemplar in exemplar_payload:
+                    flattened = _flatten_character_exemplar_payload(exemplar.model_dump(exclude_none=False))
+                    created = db.add_character_exemplar(character_id, flattened)
+                    created_items.append(_convert_db_exemplar_to_response_model(created))
+                    created_rows_for_sync.append(created)
             _sync_exemplar_embeddings_best_effort(
                 db=db,
                 character_id=character_id,
@@ -1622,23 +1618,12 @@ async def get_character_versions_diff_endpoint(
                 detail="from_version and to_version must be different.",
             )
 
-        history_entries = db.get_character_version_history(character_id, limit=500)
-        from_entry = next(
-            (
-                entry
-                for entry in history_entries
-                if int(entry.get("version") or -1) == from_version
-            ),
-            None,
-        )
-        to_entry = next(
-            (
-                entry
-                for entry in history_entries
-                if int(entry.get("version") or -1) == to_version
-            ),
-            None,
-        )
+        snapshots = {
+            int(entry["version"]): entry
+            for entry in db.get_character_version_history(character_id, versions=(from_version, to_version))
+        }
+        from_entry = snapshots.get(from_version)
+        to_entry = snapshots.get(to_version)
 
         if not from_entry:
             raise HTTPException(
@@ -1735,15 +1720,8 @@ async def revert_character_to_version_endpoint(
             )
 
         target_version = int(revert_request.target_version)
-        history_entries = db.get_character_version_history(character_id, limit=500)
-        target_entry = next(
-            (
-                entry
-                for entry in history_entries
-                if int(entry.get("version") or -1) == target_version
-            ),
-            None,
-        )
+        snapshots = db.get_character_version_history(character_id, versions=(target_version,))
+        target_entry = snapshots[0] if snapshots else None
         if not target_entry:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

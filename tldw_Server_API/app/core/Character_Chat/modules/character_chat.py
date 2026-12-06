@@ -10,6 +10,7 @@ import base64
 import re
 import threading
 import time
+import weakref
 from collections import Counter
 from collections.abc import Iterable
 from contextlib import nullcontext
@@ -232,6 +233,98 @@ def _compute_additional_char_aliases(
         filtered_char_aliases.append(alias_original)
 
     return filtered_char_aliases, inferred_user_aliases
+
+
+CONTEXT_WINDOW_MESSAGES = 400
+"""Maximum number of trailing messages loaded per chat turn for prompt assembly.
+
+Callers that legitimately need more history (e.g. exports) fetch messages
+directly instead of going through the per-turn loader."""
+
+_ALIAS_CACHE_BY_DB: "weakref.WeakKeyDictionary[CharactersRAGDB, dict[tuple[Any, ...], tuple[list[str], list[str]]]]" = (
+    weakref.WeakKeyDictionary()
+)
+_ALIAS_CACHE_LOCK = threading.Lock()
+_ALIAS_CACHE_MAX_PER_DB = 64
+
+
+def _load_recent_conversation_window(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    messages_limit: int,
+) -> list[dict[str, Any]]:
+    """Load the trailing chat window in ascending order, bounded by ``messages_limit``.
+
+    Fetches the newest rows first (DESC) and reverses in memory so the row
+    sequence matches an ASC fetch without loading the whole conversation.
+    """
+    window_limit = max(0, int(messages_limit))
+    raw_db_messages = db.get_messages_for_conversation(
+        conversation_id,
+        limit=window_limit,
+        order_by_timestamp="DESC",
+    )
+    raw_db_messages.reverse()
+    return raw_db_messages
+
+
+def _cached_additional_char_aliases(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    character_id: Optional[int],
+    char_name_from_card: str,
+    user_name: Optional[str],
+    window_messages: list[dict[str, Any]],
+) -> tuple[list[str], list[str]]:
+    """Memoize alias inference per conversation until the history changes.
+
+    The key combines conversation/character identity with a fingerprint of the
+    loaded window (row count + last message id), so the O(aliases x messages)
+    neighbour scan reruns only when a message is added or removed, not on
+    every turn.
+    """
+    last_message_id: Optional[str] = None
+    if window_messages:
+        last_message_id = str(window_messages[-1].get("id"))
+    cache_key = (
+        str(conversation_id),
+        character_id,
+        char_name_from_card,
+        user_name,
+        len(window_messages),
+        last_message_id,
+    )
+    can_cache = True
+    with _ALIAS_CACHE_LOCK:
+        try:
+            per_db_cache = _ALIAS_CACHE_BY_DB.get(db)
+        except TypeError:
+            can_cache = False
+            per_db_cache = None
+        if per_db_cache is not None:
+            cached = per_db_cache.get(cache_key)
+            if cached is not None:
+                return list(cached[0]), list(cached[1])
+    result = _compute_additional_char_aliases(
+        window_messages,
+        char_name_from_card,
+        user_name,
+        actual_user_sender_id_in_db="User",
+    )
+    if can_cache:
+        stored = (list(result[0]), list(result[1]))
+        with _ALIAS_CACHE_LOCK:
+            try:
+                per_db_cache = _ALIAS_CACHE_BY_DB.get(db)
+                if per_db_cache is None:
+                    per_db_cache = {}
+                    _ALIAS_CACHE_BY_DB[db] = per_db_cache
+                if len(per_db_cache) >= _ALIAS_CACHE_MAX_PER_DB:
+                    per_db_cache.clear()
+                per_db_cache[cache_key] = stored
+            except TypeError:
+                pass
+    return list(result[0]), list(result[1])
 
 
 def process_db_messages_to_ui_history(
@@ -627,7 +720,7 @@ def load_chat_and_character(
     db: CharactersRAGDB,
     conversation_id_str: str,
     user_name: Optional[str],
-    messages_limit: int = 2000,
+    messages_limit: int = CONTEXT_WINDOW_MESSAGES,
 ) -> tuple[
     Optional[dict[str, Any]],
     list[tuple[Optional[str], Optional[str]]],
@@ -653,16 +746,18 @@ def load_chat_and_character(
                 'Conversation {} has no character_id associated.',
                 conversation_id_str,
             )
-            raw_db_messages = db.get_messages_for_conversation(
+            raw_db_messages = _load_recent_conversation_window(
+                db,
                 conversation_id_str,
-                limit=messages_limit,
-                order_by_timestamp="ASC",
+                messages_limit,
             )
-            additional_aliases, extra_user_aliases = _compute_additional_char_aliases(
-                raw_db_messages,
+            additional_aliases, extra_user_aliases = _cached_additional_char_aliases(
+                db,
+                conversation_id_str,
+                None,
                 "Unknown Character",
                 user_name,
-                actual_user_sender_id_in_db="User",
+                raw_db_messages,
             )
             processed_ui_history = process_db_messages_to_ui_history(
                 raw_db_messages,
@@ -683,16 +778,18 @@ def load_chat_and_character(
                 character_id,
                 conversation_id_str,
             )
-            raw_db_messages = db.get_messages_for_conversation(
+            raw_db_messages = _load_recent_conversation_window(
+                db,
                 conversation_id_str,
-                limit=messages_limit,
-                order_by_timestamp="ASC",
+                messages_limit,
             )
-            additional_aliases, extra_user_aliases = _compute_additional_char_aliases(
-                raw_db_messages,
+            additional_aliases, extra_user_aliases = _cached_additional_char_aliases(
+                db,
+                conversation_id_str,
+                character_id,
                 "Unknown Character",
                 user_name,
-                actual_user_sender_id_in_db="User",
+                raw_db_messages,
             )
             processed_ui_history = process_db_messages_to_ui_history(
                 raw_db_messages,
@@ -706,16 +803,18 @@ def load_chat_and_character(
             return None, processed_ui_history, img
 
         char_name_from_card = char_data.get("name", "Character")
-        raw_db_messages = db.get_messages_for_conversation(
+        raw_db_messages = _load_recent_conversation_window(
+            db,
             conversation_id_str,
-            limit=messages_limit,
-            order_by_timestamp="ASC",
+            messages_limit,
         )
-        additional_aliases, extra_user_aliases = _compute_additional_char_aliases(
-            raw_db_messages,
+        additional_aliases, extra_user_aliases = _cached_additional_char_aliases(
+            db,
+            conversation_id_str,
+            character_id,
             char_name_from_card,
             user_name,
-            actual_user_sender_id_in_db="User",
+            raw_db_messages,
         )
         processed_ui_history = process_db_messages_to_ui_history(
             raw_db_messages,
@@ -889,6 +988,7 @@ def start_new_chat_session(
             char_name,
         )
 
+        initial_ui_history = []
         if message_to_store_in_db:
             logger.debug(
                 "Added character's first message to new conversation {}.",
@@ -897,10 +997,7 @@ def start_new_chat_session(
             # Ensure returned initial_ui_history aligns with the stored message
             try:
                 processed = replace_placeholders(message_to_store_in_db, char_name, user_name)
-                if initial_ui_history:
-                    initial_ui_history[0] = (None, processed)
-                else:
-                    initial_ui_history = [(None, processed)]
+                initial_ui_history = [(None, processed)]
             except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Failed to update initial_ui_history for conversation {conversation_id_val}: {e}")
         else:
@@ -910,8 +1007,6 @@ def start_new_chat_session(
                 character_id,
                 conversation_id_val,
             )
-            if not (initial_ui_history and initial_ui_history[0] and initial_ui_history[0][1]):
-                initial_ui_history = []
 
         return conversation_id_val, char_data, initial_ui_history, img
 
@@ -921,10 +1016,10 @@ def start_new_chat_session(
             char_name,
             exc,
         )
-        return conversation_id_val, char_data, initial_ui_history, img
+        return conversation_id_val, char_data, [], img
     except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("Unexpected error in start_new_chat_session: {}", exc, exc_info=True)
-        return conversation_id_val, char_data, initial_ui_history, img
+        return conversation_id_val, char_data, [], img
 
 
 def _public_conversation_metadata(

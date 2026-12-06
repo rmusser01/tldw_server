@@ -1,5 +1,14 @@
 {
-  "delegated_methods": {"count": 293, "reason": null},
-  "methods": {"count": 293, "reason": null},
-  "private_member_reaches": {"count": 294, "reason": null}
+  "delegated_methods": {
+    "count": 298,
+    "reason": "TASK-15186 / TASK-13514: batched ChaCha store helpers"
+  },
+  "methods": {
+    "count": 294,
+    "reason": "TASK-15186 / TASK-13514: batched ChaCha store helpers"
+  },
+  "private_member_reaches": {
+    "count": 294,
+    "reason": null
+  }
 }

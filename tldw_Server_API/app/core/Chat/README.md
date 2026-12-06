@@ -121,9 +121,9 @@ FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases
 ---
 
 ## Prompt Templates
-- Templates reside under `prompt_templates/*.json` and are loaded via `load_template`. The path is sandboxed to prevent traversal.
+- Place custom templates under `prompt_templates/*.json`. The directory is optional and the server reads it without creating it at startup. The loader restricts reads to that directory.
 - Models: `PromptTemplate`, `PromptTemplatePlaceholders` (Pydantic). Sandboxed Jinja environment (`safe_render`) prevents template injection.
-- Defaults: `DEFAULT_RAW_PASSTHROUGH_TEMPLATE` ensures there is always a no-op template when none is selected.
+- The built-in `raw_passthrough` sends literal prompt text to the model, including punctuation and line breaks. A custom template that omits a role's expression passes that role's text through. Explicit Jinja expressions retain their configured escaping.
 - `apply_template_to_string` is used when constructing final system/user messages just before sending to providers.
 
 ---
@@ -138,7 +138,7 @@ FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases
 ## Persistence & Document Generation
 - `chat_helpers.get_or_create_conversation` stores transcript metadata in `ChaChaNotes_DB`.
 - `chat_service.save_conversation_message` (see file) persists message payloads, with placeholder resolution and per-message metadata.
-- `document_generator.DocumentGeneratorService` uses chat history to produce timeline, study guide, briefing, summary, Q&A, and meeting notes documents, delegating to `chat_orchestrator.chat_api_call`.
+- `document_generator.DocumentGeneratorService` uses chat history to produce timeline, study guide, briefing, summary, Q&A, and meeting notes documents, through `chat_service.perform_chat_api_call`. The provider receives a text timeline with source timestamps. Image-only messages appear as attachment markers. The 8,000-character conversation budget includes any requested focus and prioritizes recent messages.
 - `Workflows.py` calls into `chat_orchestrator.chat` to execute legacy scripted flows without relying on deprecated `App_Function_Libraries` paths (sync context only).
 
 ---

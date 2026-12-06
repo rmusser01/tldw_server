@@ -38,6 +38,7 @@ from collections.abc import (  # noqa: E402
     Sequence,
 )
 from contextlib import (  # noqa: E402
+    AbstractContextManager,
     AsyncExitStack,
     ExitStack,
     asynccontextmanager,
@@ -124,6 +125,7 @@ from tldw_Server_API.app.core.exceptions import (  # noqa: E402
     EgressPolicyError,
     JSONDecodeError,
     NetworkError,
+    ResponseTooLargeError,
     RetryExhaustedError,
     StreamingProtocolError,
     raise_detached_error,
@@ -886,6 +888,7 @@ class TransportAdapter(Protocol):
         max_response_bytes: int | None = None,
         on_response_chunk: Callable[[int], None] | None = None,
         deadline: float | None = None,
+        request_slot: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> SyncResponseLike: ...
 
     async def arequest(
@@ -984,6 +987,7 @@ class HttpxAdapter:
         max_response_bytes: int | None = None,
         on_response_chunk: Callable[[int], None] | None = None,
         deadline: float | None = None,
+        request_slot: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> httpx.Response:
         response_limit_kwargs: dict[str, Any] = (
             {"max_response_bytes": max_response_bytes}
@@ -992,6 +996,8 @@ class HttpxAdapter:
         )
         if deadline is not None:
             response_limit_kwargs["deadline"] = deadline
+        if request_slot is not None:
+            response_limit_kwargs["request_slot"] = request_slot
         if on_response_chunk is not None:
             response_limit_kwargs["on_response_chunk"] = on_response_chunk
         return _fetch_httpx_response(
@@ -1345,6 +1351,7 @@ _SENSITIVE_HEADER_KEYS = {
     "x-api-key",
     "api-key",
     "x-auth-token",
+    "zotero-api-key",
 }
 _TELEGRAM_BOT_PATH_PATTERN = re.compile(r"^/bot[^/]+(?P<suffix>/.*)?$")
 
@@ -2153,6 +2160,7 @@ SENSITIVE_REDIRECT_HEADERS: frozenset[str] = frozenset({
     "x-api-key",
     "api-key",
     "x-auth-token",
+    "zotero-api-key",
 })
 
 
@@ -3280,7 +3288,7 @@ async def _httpx_arequest_io(
                     async for chunk in chunks:
                         _observe_response_chunk(on_response_chunk, len(chunk))
                         if len(body) + len(chunk) > bound:
-                            raise NetworkError(
+                            raise ResponseTooLargeError(
                                 "Response exceeds max_response_bytes limit"
                             )
                         body.extend(chunk)
@@ -3447,7 +3455,7 @@ async def _aiohttp_request_io(
                             break
                         _observe_response_chunk(on_response_chunk, len(chunk))
                         if len(bounded_body) + len(chunk) > max_response_bytes:
-                            raise NetworkError(
+                            raise ResponseTooLargeError(
                                 "Response exceeds max_response_bytes limit"
                             )
                         bounded_body.extend(chunk)
@@ -3841,7 +3849,7 @@ async def _afetch_httpx(
                 **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
             )
             return r, "ok", None  # noqa: TRY300
-        except EgressPolicyError:
+        except (EgressPolicyError, ResponseTooLargeError):
             raise
         except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
             # Let callers see HTTPStatusError directly so that adapters/tests
@@ -4271,7 +4279,7 @@ async def _afetch_aiohttp(
                 **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
             )
             return resp, "ok", None  # noqa: TRY300
-        except EgressPolicyError:
+        except (EgressPolicyError, ResponseTooLargeError):
             raise
         except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
             with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
@@ -4674,8 +4682,11 @@ def _fetch_httpx_response(
     max_response_bytes: int | None = None,
     on_response_chunk: Callable[[int], None] | None = None,
     deadline: float | None = None,
+    request_slot: Callable[[], AbstractContextManager[None]] | None = None,
 ) -> httpx.Response:
     """Sync httpx request with retries and egress enforcement.
+
+    A provider may supply a request slot to pace each transport attempt, including retries.
 
     ``max_response_bytes`` bounds successful raw bodies, requests identity
     encoding, and skips non-success bodies, matching the async response API.
@@ -4773,24 +4784,25 @@ def _fetch_httpx_response(
                 raise
             except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as e:
                 return None, e.__class__.__name__
-            r = request_io(
-                client=sc,
-                method=method_upper,
-                url=target_url,
-                headers=req_headers,
-                cookies=req_cookies,
-                params=params,
-                json=json,
-                data=data,
-                files=files,
-                timeout=timeout,
-                follow_redirects=False,
-                accepted_resolved_ips=_accepted_ips_for_url(
-                    dns_pin_cache,
-                    target_url,
-                ),
-                **response_limit_kwargs,
-            )
+            with request_slot() if request_slot is not None else nullcontext():
+                r = request_io(
+                    client=sc,
+                    method=method_upper,
+                    url=target_url,
+                    headers=req_headers,
+                    cookies=req_cookies,
+                    params=params,
+                    json=json,
+                    data=data,
+                    files=files,
+                    timeout=timeout,
+                    follow_redirects=False,
+                    accepted_resolved_ips=_accepted_ips_for_url(
+                        dns_pin_cache,
+                        target_url,
+                    ),
+                    **response_limit_kwargs,
+                )
             return r, "ok"  # noqa: TRY300
         except (EgressPolicyError, NetworkError):
             raise

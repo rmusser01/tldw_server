@@ -716,6 +716,11 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(data),
   }),
+  securityUnlockUser: (userId: string, data: { reason: string; admin_password?: string | null }) =>
+    requestJson<{ unlocked: boolean }>(`/admin/users/${userId}/security-unlock`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   deleteUser: (userId: string, data: { reason: string; admin_password?: string | null }) => requestJson(`/admin/users/${userId}`, {
     method: 'DELETE',
     body: JSON.stringify(data),

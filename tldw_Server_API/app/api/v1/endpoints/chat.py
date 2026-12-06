@@ -164,7 +164,7 @@ from tldw_Server_API.app.core.Chat.chat_helpers import (
 from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics
 from tldw_Server_API.app.core.Chat.chat_service import (
     build_call_params_from_request,
-    estimate_tokens_from_json,
+    estimate_tokens_from_json,  # noqa: F401 - read by tests and the completion modules
     execute_streaming_call,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     perform_chat_api_call,
     resolve_model_context_window,
@@ -182,6 +182,7 @@ from tldw_Server_API.app.core.Chat.knowledge_save import (
 )
 from tldw_Server_API.app.core.Chat.persistence_service import (
     assistant_generation_extra,
+    call_display_placeholder,
 )
 
 # Backward-compatible re-exports for legacy tests patching these symbols on the endpoint module.
@@ -2397,30 +2398,6 @@ def _jsonify_metadata_payload(value: Any) -> Any:
         return str(encoded)
 
 
-def _summarize_tool_calls(tool_calls: Any) -> str:
-    """Produce a concise placeholder string describing tool call names."""
-    try:
-        iterable = tool_calls if isinstance(tool_calls, list) else [tool_calls]
-        names: list[str] = []
-        for entry in iterable:
-            if not isinstance(entry, dict):
-                continue
-            func_section = entry.get("function")
-            name = None
-            if isinstance(func_section, dict):
-                name = func_section.get("name")
-            if not name:
-                name = entry.get("name")
-            if name:
-                names.append(str(name))
-        if not names:
-            return "[tool_call]"
-        suffix = "…" if len(names) > 5 else ""
-        return "[tool_call: {}{}]".format(", ".join(names[:5]), suffix)
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-        return "[tool_call]"
-
-
 def _normalize_message_timestamp(value: Any) -> str | None:
     if value is None:
         return None
@@ -2561,20 +2538,14 @@ async def _save_message_turn_to_db(
 
     if not "\n".join(text_parts) and not images:
         if serialized_tool_calls is not None:
-            text_parts = [_summarize_tool_calls(serialized_tool_calls)]
+            text_parts = [call_display_placeholder("tool_calls", serialized_tool_calls)]
             placeholder_reason = "tool_calls"
         elif role == "tool" and content == "" and tool_call_id_raw is not None:
             text_parts = ["[empty tool result]"]
             placeholder_reason = "empty_tool_result"
         elif function_call_raw is not None:
             placeholder_reason = "function_call"
-            function_name = None
-            try:
-                function_name = serialized_extra.get("function_call", {}).get("name")  # type: ignore[union-attr]
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                function_name = None
-            display = f"[function_call: {function_name}]" if function_name else "[function_call]"
-            text_parts = [display]
+            text_parts = [call_display_placeholder("function_call", serialized_extra["function_call"])]
         else:
             logger.warning(
                 'Message with no valid content after processing for conv={}, saving placeholder',
@@ -2845,10 +2816,12 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
     message.content = prepare_analysis_text(message.content, text)
     state.analyzed_source_sha256 = media_source_sha256(text)
     state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
+    media_estimated_tokens = estimate_tokens_from_json(state.request_json)
+    state._estimated_request_tokens = media_estimated_tokens
     context_window = resolve_model_context_window(state.selected_provider, state.selected_model)
     completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
     if isinstance(context_window, int) and context_window > 0 and (
-        estimate_tokens_from_json(state.request_json) + completion_cap > context_window
+        media_estimated_tokens + completion_cap > context_window
     ):
         raise HTTPException(413, detail={
             "code": "media_analysis_context_too_large",
@@ -3081,14 +3054,9 @@ async def create_chat_completion(
             # Slash command handling: compute, moderate, then optionally inject
             await _completion_admission.admit_chat_completion_request(state, _CHAT_COMPLETION_DEPS)
 
-            # Token estimate shared by the billing pre-check and the usage-quota
-            # check below: both need the same estimate for this request body.
-            try:
-                _estimated_request_tokens = (
-                    estimate_tokens_from_json(state.request_json) if state.request_json else 1000
-                )
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                _estimated_request_tokens = 1000
+            # Billing and the usage-quota check below size the request with the
+            # estimate admission already made for this body.
+            _estimated_request_tokens = state._estimated_request_tokens
 
             # Billing: LLM token enforcement via context manager (tracks actual usage). A request whose
             # provider runs on the user's own key is neither checked nor counted as plan usage (ADR-083),
@@ -4947,27 +4915,27 @@ async def get_chat_analytics(
                 detail=f"Date range exceeds maximum of {ANALYTICS_MAX_RANGE_DAYS} days",
             )
 
-        rows = db.search_conversations(
-            None,
+        # SQL GROUP BY aggregation (TASK-13516): the endpoint no longer
+        # materializes every conversation row in the range; bucketing keys
+        # mirror the previous Python implementation exactly.
+        grouped_rows = db.count_conversations_grouped(
             client_id=str(current_user.id),
             start_date=start_dt.isoformat(),
             end_date=end_dt.isoformat(),
-            date_field="last_modified",
+            group_expr=bucket_granularity,
         )
 
         buckets: dict[tuple[datetime, str | None, str], int] = {}
-        for row in rows:
-            dt = _coerce_datetime(row.get("last_modified")) or _coerce_datetime(row.get("created_at"))
-            if not dt:
-                continue
-            if dt < start_dt or dt > end_dt:
-                continue
-            bucket_date = (dt - timedelta(days=dt.weekday())).date() if bucket_granularity == "week" else dt.date()
-            bucket_start = datetime.combine(bucket_date, datetime.min.time(), tzinfo=timezone.utc)
+        for row in grouped_rows:
+            bucket_start = datetime.combine(
+                date.fromisoformat(str(row.get("bucket_date"))),
+                datetime.min.time(),
+                tzinfo=timezone.utc,
+            )
             state_val = row.get("state") or "in-progress"
             topic_val = row.get("topic_label")
             key = (bucket_start, topic_val, state_val)
-            buckets[key] = buckets.get(key, 0) + 1
+            buckets[key] = buckets.get(key, 0) + int(row.get("cnt") or 0)
 
         sorted_keys = sorted(
             buckets.keys(),

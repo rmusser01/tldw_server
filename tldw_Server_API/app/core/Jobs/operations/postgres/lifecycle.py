@@ -45,6 +45,8 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
     prepared_disposition_fingerprint,
 )
 
+from .admission import _read_committed_quota_transaction
+
 try:
     import psycopg as _psycopg  # type: ignore
 except ImportError:  # pragma: no cover - optional dependency path
@@ -563,17 +565,19 @@ def acquire_job(
     """Atomically acquire the next eligible Postgres job."""
 
     del now  # Postgres remains authoritative for lease and eligibility timestamps.
-    with conn:
+    quota_owner = command.owner_user_id if command.max_inflight_quota else None
+    # After waiting for the owner lock, count leases committed by the previous worker.
+    with _read_committed_quota_transaction(conn, enabled=bool(quota_owner)), conn:
         with cursor_factory(conn) as cur:
-            if command.max_inflight_quota and command.owner_user_id:
+            if quota_owner:
                 cur.execute(
                     "SELECT pg_advisory_xact_lock(%s)",
-                    (_pg_advisory_key("max-inflight", command.domain, command.owner_user_id),),
+                    (_pg_advisory_key("max-inflight", command.domain, quota_owner),),
                 )
                 cur.execute(
                     "SELECT COUNT(*) AS c FROM jobs WHERE domain=%s AND owner_user_id=%s "
                     "AND status='processing' AND leased_until IS NOT NULL AND leased_until > NOW()",
-                    (command.domain, command.owner_user_id),
+                    (command.domain, quota_owner),
                 )
                 if _count_from_row(cur.fetchone()) >= command.max_inflight_quota:
                     return LifecycleResult.no_transition(NoTransitionReason.NO_ELIGIBLE_JOB)

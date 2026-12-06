@@ -25,6 +25,16 @@ def _reject_non_json_constant(token: str) -> NoReturn:
     raise ValueError(message)
 
 
+MAX_MEDIA_LIST_PAGE_SIZE = 100
+
+
+def bounded_media_page_size(requested: int) -> int:
+    """Return the effective page size for both active and trashed media reads."""
+    if requested < 1:
+        raise ValueError("Results per page must be 1 or greater.")
+    return min(requested, MAX_MEDIA_LIST_PAGE_SIZE)
+
+
 def visible_trash_filter(db: MediaDbLike) -> tuple[str, tuple[str, ...]]:
     """Limit personal trash listings and empty-trash operations to the same rows."""
     where = "deleted = 0 AND is_trash = 1 AND system_operation_id IS NULL"
@@ -565,8 +575,7 @@ class MediaLookupRepository:
     ) -> tuple[list[dict[str, Any]], int, int, int]:
         if page < 1:
             raise ValueError("Page number must be 1 or greater.")  # noqa: TRY003
-        if results_per_page < 1:
-            raise ValueError("Results per page must be 1 or greater.")  # noqa: TRY003
+        results_per_page = bounded_media_page_size(results_per_page)
 
         offset = (page - 1) * results_per_page
         db = self.session
@@ -640,8 +649,7 @@ class MediaLookupRepository:
     ) -> tuple[list[dict[str, Any]], int, int, int]:
         if page < 1:
             raise ValueError("Page number must be 1 or greater.")  # noqa: TRY003
-        if results_per_page < 1:
-            raise ValueError("Results per page must be 1 or greater.")  # noqa: TRY003
+        results_per_page = bounded_media_page_size(results_per_page)
 
         offset = (page - 1) * results_per_page
         db = self.session

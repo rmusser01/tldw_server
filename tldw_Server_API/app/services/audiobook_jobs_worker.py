@@ -5,7 +5,9 @@ import contextlib
 import json
 import os
 import time
+from bisect import bisect_right
 from dataclasses import dataclass
+from operator import attrgetter
 from pathlib import Path
 from typing import Any
 
@@ -19,14 +21,17 @@ from tldw_Server_API.app.core.Audiobooks.alignment_utils import (
     scale_alignment_payload,
     stitch_alignment_payloads,
 )
+from tldw_Server_API.app.core.Audiobooks.chapter_detection import detect_chapters as _detect_chapters
 from tldw_Server_API.app.core.Audiobooks.subtitle_generator import generate_subtitles
 from tldw_Server_API.app.core.Audiobooks.subtitle_parser import normalize_subtitle_source
 from tldw_Server_API.app.core.Audiobooks.tag_parser import (
+    ScalarMarker,
+    SpeedMarker,
     TagParseResult,
+    TimestampMarker,
     build_chapters_from_markers,
     parse_tagged_text,
 )
-from tldw_Server_API.app.core.Chunking.strategies.ebook_chapters import EbookChapterChunkingStrategy
 from tldw_Server_API.app.core.config import get_config_value
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -614,40 +619,6 @@ def _normalize_subtitles(text: str, input_type: str) -> str:
     return normalize_subtitle_source(text, input_type)
 
 
-def _detect_chapters(
-    text: str,
-    *,
-    language: str | None = None,
-    custom_pattern: str | None = None,
-) -> list[ChapterPreview]:
-    if not text or not text.strip():
-        return []
-    lang = language or "en"
-    strategy = EbookChapterChunkingStrategy(language=lang)
-    word_count = max(1, len(text.split()))
-    results = strategy.chunk_with_metadata(
-        text,
-        max_size=word_count,
-        overlap=0,
-        custom_chapter_pattern=custom_pattern,
-    )
-    chapters: list[ChapterPreview] = []
-    for result in results:
-        options = getattr(result.metadata, "options", {}) or {}
-        title = options.get("chapter_title")
-        chapter_id = f"ch_{result.metadata.index + 1:03d}"
-        chapters.append(
-            ChapterPreview(
-                chapter_id=chapter_id,
-                title=title,
-                start_offset=result.metadata.start_char,
-                end_offset=result.metadata.end_char,
-                word_count=result.metadata.word_count,
-            )
-        )
-    return chapters
-
-
 def _load_source_text(source: dict[str, Any], user_id: int) -> tuple[str, dict[str, Any], TagParseResult]:
     input_type = source.get("input_type")
     metadata: dict[str, Any] = {"source_type": input_type}
@@ -758,6 +729,13 @@ def _build_chapter_plan(
             for chapter in detected
         ]
 
+    if not selected:
+        raise AudiobookJobError("no_chapters_selected", retryable=False)
+
+    voices = sorted(tag_result.voice_markers, key=attrgetter("offset")) if tag_result else []
+    speeds = sorted(tag_result.speed_markers, key=attrgetter("offset")) if tag_result else []
+    timestamps = _index_chapter_timestamps(detected, tag_result.ts_markers) if tag_result else {}
+
     plan: list[ChapterPlanItem] = []
     for spec in selected:
         chapter_id = spec.get("chapter_id") or "ch_001"
@@ -767,19 +745,12 @@ def _build_chapter_plan(
             title = preview.title
             start_offset = preview.start_offset
             end_offset = preview.end_offset
-            tag_voice = _resolve_marker_value(
-                tag_result.voice_markers if tag_result else [],
-                preview.start_offset,
-            )
-            tag_speed = _resolve_marker_value(
-                tag_result.speed_markers if tag_result else [],
-                preview.start_offset,
-            )
-            anchors = _extract_alignment_anchors(
-                tag_result.ts_markers if tag_result else [],
-                preview.start_offset,
-                preview.end_offset,
-            )
+            tag_voice = _resolve_marker_value(voices, start_offset)
+            tag_speed = _resolve_marker_value(speeds, start_offset)
+            anchors = [
+                AlignmentAnchor(offset=marker.offset - start_offset, time_ms=marker.time_ms)
+                for marker in timestamps.get(chapter_id, ())
+            ]
         else:
             chapter_text = text
             title = None
@@ -824,8 +795,6 @@ def _build_chapter_plan(
             )
         )
 
-    if not plan:
-        raise AudiobookJobError("no_chapters_selected", retryable=False)
     total = len(plan)
     plan = [
         ChapterPlanItem(
@@ -990,33 +959,27 @@ def _create_output_and_link(
     return row
 
 
-def _resolve_marker_value(markers: list[Any], start_offset: int) -> Any | None:
-    if not markers:
-        return None
-    value = None
-    for marker in sorted(markers, key=lambda m: m.offset):
-        if marker.offset > start_offset:
-            break
-        value = marker.value
-    return value
+def _resolve_marker_value(
+    markers: list[ScalarMarker] | list[SpeedMarker], start_offset: int,
+) -> str | float | None:
+    """Return the last marker at or before the chapter start from a stable offset sort."""
+    index = bisect_right(markers, start_offset, key=attrgetter("offset"))
+    return markers[index - 1].value if index else None
 
 
-def _extract_alignment_anchors(
-    markers: list[Any],
-    start_offset: int,
-    end_offset: int,
-) -> list[AlignmentAnchor]:
-    anchors: list[AlignmentAnchor] = []
+def _index_chapter_timestamps(
+    chapters: list[ChapterPreview],
+    markers: list[TimestampMarker],
+) -> dict[str, list[TimestampMarker]]:
+    """Group timestamps by detected chapter range, preserving their original order."""
+    by_chapter: dict[str, list[TimestampMarker]] = {}
+    # Chapter starts and ends are each in source order. Expanded grapheme ends may overlap.
     for marker in markers:
-        if marker.offset < start_offset or marker.offset >= end_offset:
-            continue
-        anchors.append(
-            AlignmentAnchor(
-                offset=marker.offset - start_offset,
-                time_ms=marker.time_ms,
-            )
-        )
-    return anchors
+        first = bisect_right(chapters, marker.offset, key=attrgetter("end_offset"))
+        stop = bisect_right(chapters, marker.offset, key=attrgetter("start_offset"))
+        for chapter in chapters[first:stop]:
+            by_chapter.setdefault(chapter.chapter_id, []).append(marker)
+    return by_chapter
 
 
 def _get_time_stretch_max_ratio() -> float | None:
@@ -2106,7 +2069,7 @@ async def run_audiobook_jobs_worker(stop_event: asyncio.Event | None = None) -> 
             return
         try:
             lease_seconds = int(os.getenv("JOBS_LEASE_SECONDS", "120") or "120")
-            job = jm.acquire_next_job(domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id)
+            job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id)
             if not job:
                 await asyncio.sleep(poll_sleep)
                 continue

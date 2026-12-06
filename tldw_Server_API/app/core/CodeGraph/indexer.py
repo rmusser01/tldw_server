@@ -55,6 +55,8 @@ class _DiscoveryResult:
 
     candidates: list[_Candidate]
     status: str | None = None
+    unavailable_paths: set[str] = field(default_factory=set)
+    errors: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -163,6 +165,7 @@ class CodeGraphIndexer:
                 counters=counters,
                 max_files=limit,
             )
+            errors.extend(discovery.errors)
             if discovery.status is not None:
                 repository.finish_index_run(
                     run_id,
@@ -191,7 +194,10 @@ class CodeGraphIndexer:
                 return IndexingResult(status=status, counters=counters, errors=tuple(errors))
 
             indexed_paths: set[str] = set()
-            discovered_paths = {candidate.relative_path for candidate in foundation_candidates}
+            discovered_paths = discovery.unavailable_paths | {
+                candidate.relative_path for candidate in foundation_candidates
+            }
+            partial = bool(discovery.errors or discovery.unavailable_paths)
             start = self._monotonic()
             status = "complete"
 
@@ -199,44 +205,36 @@ class CodeGraphIndexer:
                 if self._monotonic() - start > self._settings.max_index_seconds:
                     status = "index_timed_out_for_foreground"
                     break
+                extraction = ExtractionResult()
+                content_hash = ""
                 if candidate.size > self._settings.max_file_size_bytes:
+                    file_status = "too_large"
                     counters["files_too_large"] += 1
-                    counters["files_skipped"] += 1
-                    continue
-
-                has_extractor = candidate.language_id in self._extractors
-                try:
-                    content = self._read_candidate_content(candidate, needs_source=has_extractor)
-                except OSError as exc:
-                    message = str(exc)
-                    logger.warning(f"CodeGraph skipped unreadable path during indexing: {candidate.path} ({message})")
-                    counters["errors"] += 1
-                    counters["files_skipped"] += 1
-                    errors.append(f"{candidate.relative_path}: {message}")
-                    repository.upsert_file_and_replace_graph(
-                        path=candidate.relative_path,
-                        language=candidate.language_id,
-                        size=candidate.size,
-                        content_hash="",
-                        modified_at=candidate.modified_at,
-                        status="extraction_failed",
-                        errors=(message,),
-                        node_count=0,
-                        nodes=(),
-                        edges=(),
-                        unresolved_refs=(),
-                    )
-                    continue
-
-                if content.is_binary:
-                    counters["files_skipped"] += 1
-                    continue
-
-                if has_extractor:
-                    extraction = self._extract(workspace_root, candidate, workspace_key, content.source or b"")
                 else:
-                    extraction = ExtractionResult()
-                file_status = "indexed"
+                    has_extractor = candidate.language_id in self._extractors
+                    try:
+                        content = self._read_candidate_content(candidate, needs_source=has_extractor)
+                    except OSError as exc:
+                        partial = True
+                        message = exc.strerror or str(exc)
+                        counters["errors"] += 1
+                        counters["files_skipped"] += 1
+                        errors.append(f"{candidate.relative_path}: {message}")
+                        repository.upsert_file(
+                            path=candidate.relative_path,
+                            language=candidate.language_id,
+                            size=candidate.size,
+                            content_hash="",
+                            modified_at=candidate.modified_at,
+                            status="extraction_failed",
+                            errors=(message,),
+                            preserve_existing=True,
+                        )
+                        continue
+                    content_hash = content.content_hash
+                    file_status = "binary" if content.is_binary else "indexed"
+                    if not content.is_binary and has_extractor:
+                        extraction = self._extract(workspace_root, candidate, workspace_key, content.source or b"")
                 if extraction.errors:
                     counters["errors"] += len(extraction.errors)
                     file_status = "extraction_failed"
@@ -245,7 +243,7 @@ class CodeGraphIndexer:
                     path=candidate.relative_path,
                     language=candidate.language_id,
                     size=candidate.size,
-                    content_hash=content.content_hash,
+                    content_hash=content_hash,
                     modified_at=candidate.modified_at,
                     status=file_status,
                     errors=extraction.errors,
@@ -254,19 +252,26 @@ class CodeGraphIndexer:
                     edges=extraction.edges,
                     unresolved_refs=extraction.unresolved_refs,
                 )
-                indexed_paths.add(candidate.relative_path)
-                counters["files_indexed"] += 1
+                if file_status in {"binary", "too_large"}:
+                    counters["files_skipped"] += 1
+                else:
+                    indexed_paths.add(candidate.relative_path)
+                    counters["files_indexed"] += 1
 
-            if status == "complete" and not languages:
-                repository.delete_missing_files(discovered_paths or indexed_paths)
+            if status == "complete" and not languages and not discovery.errors:
+                repository.delete_missing_files(discovered_paths)
 
             if status == "complete":
                 resolution_limit = _resolution_item_limit(
                     max_files=limit,
                     foreground_max_bytes=self._settings.foreground_max_bytes,
                 )
+                # Replacing a readable target can invalidate incoming edges from an unreadable caller.
+                source_paths: set[str] | None = indexed_paths
+                if partial:
+                    source_paths = repository.file_paths_for_languages(languages) if languages else None
                 resolution = CodeGraphReferenceResolver(repository).resolve(
-                    source_file_paths=indexed_paths,
+                    source_file_paths=source_paths,
                     max_import_nodes=resolution_limit,
                     max_refs=resolution_limit,
                     deadline_monotonic=start + self._settings.max_index_seconds,
@@ -278,6 +283,8 @@ class CodeGraphIndexer:
                 counters["cross_file_resolution_truncated"] = int(resolution.truncated)
                 counters["cross_file_import_nodes_scanned"] = resolution.import_nodes_scanned
                 counters["cross_file_references_scanned"] = resolution.references_scanned
+                if partial:
+                    status = "partial"
 
             repository.finish_index_run(
                 run_id,
@@ -309,11 +316,20 @@ class CodeGraphIndexer:
         root = workspace_root.expanduser().resolve(strict=False)
         selected_languages = set(languages or [])
         candidates: list[_Candidate] = []
+        errors: list[str] = []
+        unavailable_paths: set[str] = set()
         foundation_count = 0
         foundation_bytes = 0
         started_at = self._monotonic()
 
-        for current_root, dir_names, file_names in os.walk(root):
+        def record_error(path: Path, exc: OSError) -> None:
+            counters["errors"] += 1
+            errors.append(f"{path.relative_to(root)}: {exc.strerror or str(exc)}")
+
+        def on_walk_error(exc: OSError) -> None:
+            record_error(Path(exc.filename or root), exc)
+
+        for current_root, dir_names, file_names in os.walk(root, onerror=on_walk_error):
             current_path = Path(current_root)
             dir_names[:] = [
                 dirname
@@ -323,7 +339,7 @@ class CodeGraphIndexer:
 
             for file_name in sorted(file_names):
                 if self._monotonic() - started_at > self._settings.max_index_seconds:
-                    return _DiscoveryResult(candidates=candidates, status="index_timed_out_for_foreground")
+                    return _DiscoveryResult(candidates=candidates, errors=errors, status="index_timed_out_for_foreground")
 
                 file_path = current_path / file_name
                 language = self._registry.language_for_path(file_path)
@@ -341,8 +357,7 @@ class CodeGraphIndexer:
                         continue
                     stat_result = resolved.stat()
                 except OSError as exc:
-                    logger.debug(f"CodeGraph skipped unreadable path during discovery: {file_path} ({exc})")
-                    counters["errors"] += 1
+                    record_error(file_path, exc)
                     continue
 
                 relative_path = resolved.relative_to(root).as_posix()
@@ -354,6 +369,7 @@ class CodeGraphIndexer:
 
                 has_extractor = language.language_id in self._extractors
                 if language.stage == "foundation" and (not language.symbol_extraction or not has_extractor):
+                    unavailable_paths.add(relative_path)
                     counters["dependency_missing_language_skipped"] += 1
                     counters["files_skipped"] += 1
                     continue
@@ -373,8 +389,8 @@ class CodeGraphIndexer:
                     foundation_count += 1
                     foundation_bytes += candidate.size
                     if foundation_count > max_files or foundation_bytes > self._settings.foreground_max_bytes:
-                        return _DiscoveryResult(candidates=candidates, status="index_too_large_for_foreground")
-        return _DiscoveryResult(candidates=candidates)
+                        return _DiscoveryResult(candidates=candidates, errors=errors, status="index_too_large_for_foreground")
+        return _DiscoveryResult(candidates=candidates, unavailable_paths=unavailable_paths, errors=errors)
 
     def _extract(self, workspace_root: Path, candidate: _Candidate, workspace_key: str, source: bytes) -> ExtractionResult:
         """Run the language extractor for a candidate when one is implemented."""

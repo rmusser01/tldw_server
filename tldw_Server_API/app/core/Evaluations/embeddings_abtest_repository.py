@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -399,6 +399,24 @@ class EmbeddingABTestRepository:
                 session.expunge(row)
             return rows
 
+    def iter_recipe_result_pages(
+        self, test_id: str, owner_ids: list[str] | None, batch_size: int,
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Stream only the report fields from a single owner-scoped query."""
+        result = EmbeddingABTestResult
+        statement = (
+            select(result.arm_id, result.query_id, result.ranked_ids, result.metrics_json, result.latency_ms)
+            .join(EmbeddingABTest, EmbeddingABTest.test_id == result.test_id)
+            .where(result.test_id == test_id)
+            .order_by(result.created_at, result.result_id)
+            .execution_options(yield_per=batch_size)
+        )
+        if owner_ids is not None:
+            statement = statement.where(EmbeddingABTest.created_by.in_(owner_ids))
+        with self._session_factory() as session:
+            for page in session.execute(statement).mappings().partitions(batch_size):
+                yield [dict(row) for row in page]
+
     def list_results(self, test_id: str, limit: int, offset: int) -> tuple[list[EmbeddingABTestResult], int]:
         with self._session_factory() as session:
             count_stmt = (
@@ -647,6 +665,11 @@ class EmbeddingsABTestStore:
         if not self._authorized(test_id, created_by):
             return []
         return [serialize_query(q) for q in self._repo.list_queries(test_id)]
+
+    def iter_abtest_recipe_result_pages(
+        self, test_id: str, owner_ids: list[str] | None, batch_size: int,
+    ) -> Iterator[list[dict[str, Any]]]:
+        return self._repo.iter_recipe_result_pages(test_id, owner_ids, batch_size)
 
     def list_abtest_results(self, test_id: str, limit: int, offset: int, *, created_by: str | None = None) -> tuple[list[dict[str, Any]], int]:
         if not self._authorized(test_id, created_by):

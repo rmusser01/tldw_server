@@ -48,12 +48,12 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_con
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
 from tldw_Server_API.app.core.testing import is_truthy
 
-# Global cache for loaded models
-_MODEL_CACHE: dict[str, tuple[Any, Any, str]] = {}
+# Each loader retains its latest successful configuration. Active requests keep their own references.
+_MODEL_CACHE: dict[tuple[str, str | None, str, str, bool], tuple[Any, Any, str]] = {}
 _MODEL_LOCK = threading.Lock()
 
 # Global cache for forced aligner
-_ALIGNER_CACHE: dict[str, tuple[Any, Any]] = {}
+_ALIGNER_CACHE: dict[tuple[str, str | None, bool], tuple[Any, Any]] = {}
 _ALIGNER_LOCK = threading.Lock()
 _QWEN3_ASR_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -268,10 +268,7 @@ def _load_qwen3_asr_model(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             "Qwen3-ASR loaded device does not match the execution plan"
         )
 
-    cache_key = (
-        f"qwen3_asr|{model_path}|{model_revision}|{device}|"
-        f"{dtype_name}|{allow_download}"
-    )
+    cache_key = (model_path, model_revision, device, dtype_name, allow_download)
     with _MODEL_LOCK:
         cached = _MODEL_CACHE.get(cache_key)
         if cached is not None:
@@ -314,6 +311,7 @@ def _load_qwen3_asr_model(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             model = model.to(device)
         model.eval()
 
+        _MODEL_CACHE.clear()
         _MODEL_CACHE[cache_key] = (processor, model, device)
         logger.info("Qwen3-ASR: successfully loaded model on device '{}'", device)
         return processor, model, device
@@ -325,7 +323,7 @@ def _load_forced_aligner(settings: dict[str, Any]) -> tuple[Any, Any]:
     allow_download = bool(settings["allow_download"])
     aligner_revision = str(settings.get("aligner_revision") or "").strip() or None
 
-    cache_key = f"qwen3_aligner|{aligner_path}"
+    cache_key = (aligner_path, aligner_revision, allow_download)
     with _ALIGNER_LOCK:
         cached = _ALIGNER_CACHE.get(cache_key)
         if cached is not None:
@@ -368,6 +366,7 @@ def _load_forced_aligner(settings: dict[str, Any]) -> tuple[Any, Any]:
         )  # nosec B615
         model.eval()
 
+        _ALIGNER_CACHE.clear()
         _ALIGNER_CACHE[cache_key] = (processor, model)
         logger.info("Qwen3-ASR: successfully loaded forced aligner")
         return processor, model
