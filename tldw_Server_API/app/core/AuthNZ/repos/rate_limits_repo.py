@@ -731,9 +731,10 @@ class AuthnzRateLimitsRepo:
         attempt_type: str = "login",
         now: datetime,
         conn: Any | None = None,
+        prune_expired: bool = True,
     ) -> datetime | None:
         """
-        Return the active lockout expiry for an identifier, pruning expired rows.
+        Return the active lockout expiry for an identifier, optionally pruning expired rows.
 
         With ``conn`` the read runs on the caller's connection, inside its transaction, and prunes nothing.
         """
@@ -742,7 +743,7 @@ class AuthnzRateLimitsRepo:
                 return await self._select_active_lockout(conn, identifier, attempt_type, now)
             async with self.db_pool.acquire() as conn:
                 locked_until = await self._select_active_lockout(conn, identifier, attempt_type, now)
-                if locked_until is not None:
+                if locked_until is not None or not prune_expired:
                     return locked_until
                 if self._is_postgres_backend():
                     await conn.execute(

@@ -42,6 +42,7 @@ from tldw_Server_API.app.core.config_sections.rag import (
     contextual_defaults,
     resolve_default_llm_model,
     resolve_default_llm_provider,
+    resolve_rag_llm_settings,
 )
 from tldw_Server_API.app.core.config_sections.redis import resolve_redis_url
 from tldw_Server_API.app.core.config_sections.types import ConfigParserLike
@@ -60,7 +61,6 @@ from tldw_Server_API.app.core.testing import (
     is_test_mode,
     is_truthy,
 )
-from tldw_Server_API.app.core.Utils.provider_identity import canonical_provider_name
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.config_sections import ConfigSections
@@ -150,6 +150,13 @@ def _env_or_config_value(
         blank_config=True,
     )
     return str(resolved.value).strip() if resolved.source == "env" else resolved.value
+
+
+def _unquote_ini_token(value: str) -> str:
+    """Accept a matching pair of literal quotes around a legacy provider token."""
+    if len(value) >= 2 and value[0] in {"'", '"'} and value[-1] == value[0]:
+        return value[1:-1]
+    return value
 
 
 def _first_config_option_value(
@@ -763,7 +770,7 @@ DIARIZATION_CONFIG = {
     "onnx_model_path": "models/silero_vad/silero_vad_v6.onnx",
 
     # Segmentation settings
-    "segment_duration": 30.0,  # Maximum segment duration in seconds
+    "segment_duration": 2.0,  # Target embedding window in seconds
     "segment_overlap": 0.5,
     "min_segment_duration": 1.0,
     "max_segment_duration": 3.0,
@@ -1768,7 +1775,7 @@ def load_settings():
                         ),
                         "CLAIMS_EMBED_MODEL_ID": (
                             _env.get("CLAIMS_EMBED_MODEL_ID") if _env.get("CLAIMS_EMBED_MODEL_ID") is not None else (
-                                _cp.get('Claims', 'CLAIMS_EMBED_MODEL_ID', fallback='') if _cp else ''
+                                _unquote_ini_token(_cp.get('Claims', 'CLAIMS_EMBED_MODEL_ID', fallback='')) if _cp else ''
                             )
                         ),
                         "CLAIMS_CLUSTER_METHOD": (
@@ -4338,23 +4345,6 @@ def _build_and_log_configs(
         chat_dict_replacement_strategy = config_parser_object.get('Chat-Dictionaries', 'chat_dictionary_replacement_strategy', fallback='character_lore_first')
         chat_dict_max_tokens = config_parser_object.get('Chat-Dictionaries', 'chat_dictionary_max_tokens', fallback='1000')
         default_rag_prompt = config_parser_object.get('Chat-Dictionaries', 'default_rag_prompt', fallback='')
-        configured_rag_provider = (
-            config_parser_object.get('RAG', 'default_llm_provider', fallback=None)
-            if config_parser_object.has_section('RAG') else None
-        )
-        resolved_rag_provider = resolve_default_llm_provider(config_parser_object, env=env)
-        rag_default_llm_provider = resolved_rag_provider.value
-        resolved_rag_model = resolve_default_llm_model(config_parser_object, env=env)
-        rag_default_llm_model = resolved_rag_model.value
-        if (
-            resolved_rag_provider.source == "env"
-            and resolved_rag_model.source != "env"
-            and canonical_provider_name(str(configured_rag_provider or "").strip() or default_api)
-            != canonical_provider_name(rag_default_llm_provider)
-        ):
-            # Preserve model/provider provenance before environment merging loses it.
-            # Generation resolves the selected provider's own configured model.
-            rag_default_llm_model = None
 
         # Auto-Save Values
         save_character_chats = config_parser_object.get('Auto-Save', 'save_character_chats', fallback='False')
@@ -4631,7 +4621,7 @@ def _build_and_log_configs(
             diarization_config['nemo_multitalk_disable_cuda_graphs'] = _get_bool('Diarization', 'nemo_multitalk_disable_cuda_graphs', diarization_config.get('nemo_multitalk_disable_cuda_graphs', True))
 
             # Segmentation
-            diarization_config['segment_duration'] = _get_float('Diarization', 'segment_duration', diarization_config.get('segment_duration', 30.0))
+            diarization_config['segment_duration'] = _get_float('Diarization', 'segment_duration', diarization_config['segment_duration'])
             diarization_config['segment_overlap'] = _get_float('Diarization', 'segment_overlap', diarization_config.get('segment_overlap', 0.5))
             diarization_config['min_segment_duration'] = _get_float('Diarization', 'min_segment_duration', diarization_config.get('min_segment_duration', 1.0))
             diarization_config['max_segment_duration'] = _get_float('Diarization', 'max_segment_duration', diarization_config.get('max_segment_duration', 3.0))
@@ -4774,7 +4764,9 @@ def _build_and_log_configs(
         google_ui_language = config_parser_object.get('Search-Engines', 'google_ui_language', fallback='en')
         google_limit_search_results_to_language = config_parser_object.get('Search-Engines', 'google_limit_search_results_to_language', fallback='')
         google_default_search_results = config_parser_object.get('Search-Engines', 'google_default_search_results', fallback='10')
-        google_safe_search = config_parser_object.get('Search-Engines', 'google_safe_search', fallback='active')
+        google_safe_search = _unquote_ini_token(
+            config_parser_object.get('Search-Engines', 'google_safe_search', fallback='active')
+        )
         google_enable_site_search = config_parser_object.get('Search-Engines', 'google_enable_site_search', fallback='0')
         google_site_search_include = config_parser_object.get('Search-Engines', 'google_site_search_include', fallback='')
         google_site_search_exclude = config_parser_object.get('Search-Engines', 'google_site_search_exclude', fallback='')
@@ -5417,8 +5409,7 @@ def _build_and_log_configs(
                 'save_rag_chats': save_rag_chats,
             },
             'default_api': default_api,
-            'RAG_DEFAULT_LLM_PROVIDER': rag_default_llm_provider,
-            'RAG_DEFAULT_LLM_MODEL': rag_default_llm_model,
+            **resolve_rag_llm_settings(config_parser_object, env, default_api),
             'local_api_timeout': local_api_timeout,
             'STT_Settings': {
                 'default_stt_provider': default_stt_provider,

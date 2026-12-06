@@ -727,6 +727,32 @@ def _false_literal(db: MediaDbLike) -> Any:
     return False if "postgres" in str(getattr(db, "backend_type", "")).lower() else 0
 
 
+def get_navigation_source_revision(db: MediaDbLike, media_id: int) -> list[list[Any]]:
+    """Read the generations of the five child collections without selecting their bodies.
+
+    Media rows are versioned on update. Structure and chunk rebuilds allocate new
+    row IDs, including when the replacement contains the same number of headings.
+    Include tombstones so a soft deletion also advances the generation.
+    """
+    rows = db.execute_query(
+        """
+        SELECT 1 AS source, COUNT(*) AS n, MAX(id) AS newest, SUM(version) AS revisions,
+               MAX(CAST(last_modified AS TEXT)) AS modified FROM Transcripts WHERE media_id = ?
+        UNION ALL
+        SELECT 2, COUNT(*), MAX(id), SUM(version), MAX(CAST(last_modified AS TEXT)) FROM DocumentVersions WHERE media_id = ?
+        UNION ALL
+        SELECT 3, COUNT(*), MAX(id), SUM(version), MAX(CAST(last_modified AS TEXT)) FROM DocumentStructureIndex WHERE media_id = ?
+        UNION ALL
+        SELECT 4, COUNT(*), MAX(id), SUM(version), MAX(CAST(last_modified AS TEXT)) FROM UnvectorizedMediaChunks WHERE media_id = ?
+        UNION ALL
+        SELECT 5, COUNT(*), MAX(id), SUM(version), MAX(CAST(last_modified AS TEXT)) FROM MediaFiles WHERE media_id = ?
+        ORDER BY source
+        """,
+        (media_id,) * 5,
+    ).fetchall()
+    return [[row[key] for key in ("source", "n", "newest", "revisions", "modified")] for row in rows]
+
+
 def list_document_structure_headings(db: MediaDbLike, media_id: int) -> list[Any]:
     """Live section/header rows of a document's structure index, in reading order."""
     return db.execute_query(
@@ -1411,6 +1437,11 @@ def permanently_delete_items(
     )
 
 
+def get_latest_transcript_row(db: MediaDbLike | MediaDbReadLike, media_id: int) -> dict[str, Any] | None:
+    """Return only the selected raw transcription, retaining structured segment fields."""
+    return legacy_reads.get_latest_transcript_row(unwrap_media_database_like(db), media_id)
+
+
 def get_latest_transcription(db: MediaDbLike, media_id: int) -> str | None:
     """Return the most recent transcript text for a media item."""
     return legacy_reads.get_latest_transcription(db_instance=db, media_id=media_id)
@@ -1521,10 +1552,12 @@ __all__ = [
     "get_all_document_versions",
     "get_full_media_details",
     "get_full_media_details_rich",
+    "get_latest_transcript_row",
     "get_latest_transcription",
     "get_distinct_media_types",
     "get_media_by_hash",
     "get_media_prompts",
+    "get_navigation_source_revision",
     "get_media_by_title",
     "get_media_transcripts",
     "get_media_by_url",
