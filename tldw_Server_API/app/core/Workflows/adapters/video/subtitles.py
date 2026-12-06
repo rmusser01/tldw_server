@@ -8,7 +8,9 @@ This module includes adapters for subtitle operations:
 
 from __future__ import annotations
 
+import re
 import subprocess
+import textwrap
 import time
 from pathlib import Path
 from typing import Any
@@ -24,9 +26,11 @@ from tldw_Server_API.app.core.Workflows.adapters._common import (
 )
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.video._config import (
+    VIDEO_FORMATS,
     SubtitleBurnConfig,
     SubtitleGenerateConfig,
     SubtitleTranslateConfig,
+    video_input_path,
 )
 from tldw_Server_API.app.core.Workflows.subprocess_utils import run_checked_async
 
@@ -52,7 +56,7 @@ async def run_subtitle_generate_adapter(config: dict[str, Any], context: dict[st
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
 
-    input_path = config.get("input_path") or ""
+    input_path = config.get("file_uri") or config.get("input_path") or ""
     if isinstance(input_path, str):
         input_path = _tmpl(input_path, context) or input_path
 
@@ -65,12 +69,14 @@ async def run_subtitle_generate_adapter(config: dict[str, Any], context: dict[st
         return {"error": "missing_input_path", "generated": False}
 
     try:
-        resolved_input = resolve_workflow_file_path(input_path, context, config)
+        resolved_input = resolve_workflow_file_path(video_input_path(input_path), context, config)
     except Exception:
         return {"error": "input_path_error", "generated": False}
 
     language = config.get("language", "en")
     sub_format = config.get("format", "srt")
+    if sub_format not in {"srt", "vtt"}:
+        return {"error": "unsupported_subtitle_format", "generated": False}
 
     step_run_id = str(context.get("step_run_id") or f"subtitle_{int(time.time() * 1000)}")
     art_dir = resolve_artifacts_dir(step_run_id)
@@ -82,9 +88,10 @@ async def run_subtitle_generate_adapter(config: dict[str, Any], context: dict[st
         from tldw_Server_API.app.core.Workflows.adapters import run_stt_transcribe_adapter
 
         stt_result = await run_stt_transcribe_adapter({
-            "audio_path": str(resolved_input),
+            "file_uri": f"file://{resolved_input}",
+            "model": config.get("model") or "large-v3",
             "language": language,
-            "word_timestamps": True,
+            "word_timestamps": config.get("word_timestamps", False),
         }, context)
 
         if stt_result.get("error"):
@@ -92,21 +99,17 @@ async def run_subtitle_generate_adapter(config: dict[str, Any], context: dict[st
 
         segments = stt_result.get("segments") or []
 
-        # Generate subtitle file
-        if sub_format == "vtt":
-            content = "WEBVTT\n\n"
-            for _i, seg in enumerate(segments):
-                start = format_time_vtt(seg.get("start", 0))
-                end = format_time_vtt(seg.get("end", 0))
-                text = seg.get("text", "").strip()
-                content += f"{start} --> {end}\n{text}\n\n"
-        else:  # srt
-            content = ""
-            for i, seg in enumerate(segments):
-                start = format_time_srt(seg.get("start", 0))
-                end = format_time_srt(seg.get("end", 0))
-                text = seg.get("text", "").strip()
-                content += f"{i + 1}\n{start} --> {end}\n{text}\n\n"
+        format_time = format_time_vtt if sub_format == "vtt" else format_time_srt
+        cues = ["WEBVTT"] if sub_format == "vtt" else []
+        for index, segment in enumerate(segments, 1):
+            start = format_time(segment.get("start_seconds", segment.get("Time_Start", segment.get("start", 0))))
+            end = format_time(segment.get("end_seconds", segment.get("Time_End", segment.get("end", 0))))
+            text = segment.get("Text", segment.get("text", "")).strip()
+            if config.get("max_line_length"):
+                text = textwrap.fill(text, width=config["max_line_length"])
+            prefix = "" if sub_format == "vtt" else f"{index}\n"
+            cues.append(f"{prefix}{start} --> {end}\n{text}")
+        content = "\n\n".join(cues) + "\n\n"
 
         Path(output_path).write_text(content, encoding="utf-8")
 
@@ -139,7 +142,7 @@ async def run_subtitle_translate_adapter(config: dict[str, Any], context: dict[s
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
 
-    input_path = config.get("input_path") or ""
+    input_path = config.get("file_uri") or config.get("input_path") or ""
     if isinstance(input_path, str):
         input_path = _tmpl(input_path, context) or input_path
 
@@ -152,7 +155,7 @@ async def run_subtitle_translate_adapter(config: dict[str, Any], context: dict[s
         return {"error": "missing_input_path", "translated": False}
 
     try:
-        resolved_input = resolve_workflow_file_path(input_path, context, config)
+        resolved_input = resolve_workflow_file_path(video_input_path(input_path), context, config)
     except Exception:
         return {"error": "input_path_error", "translated": False}
 
@@ -169,17 +172,34 @@ async def run_subtitle_translate_adapter(config: dict[str, Any], context: dict[s
         # Use translate adapter for translation
         from tldw_Server_API.app.core.Workflows.adapters import run_translate_adapter
 
-        translate_result = await run_translate_adapter({
-            "text": content,
-            "target_language": target_language,
-            "provider": config.get("provider"),
-            "model": config.get("model"),
-        }, context)
+        async def translate(text: str) -> dict[str, Any]:
+            # Supply document text as data, bypassing workflow template expansion.
+            return await run_translate_adapter({
+                "target_lang": target_language,
+                "source_language": config.get("source_language"),
+                "provider": config.get("provider"),
+                "model": config.get("model"),
+            }, {**context, "prev": {"text": text}})
 
-        if translate_result.get("error"):
-            return {"error": translate_result.get("error"), "translated": False}
-
-        translated_content = translate_result.get("translated_text") or translate_result.get("text") or ""
+        if config.get("preserve_timing", True):
+            blocks = re.split(r"(\n[ \t]*\n)", content)
+            for index in range(0, len(blocks), 2):
+                lines = blocks[index].splitlines(keepends=True)
+                timing = next((i for i, line in enumerate(lines) if "-->" in line), None)
+                if timing is None or timing + 1 == len(lines):
+                    continue
+                original = "".join(lines[timing + 1:])
+                result = await translate(original.rstrip("\n"))
+                if result.get("error"):
+                    return {"error": result["error"], "translated": False}
+                translated = (result.get("translated_text") or result.get("text") or "").rstrip("\n")
+                blocks[index] = "".join(lines[:timing + 1]) + translated + ("\n" if original.endswith("\n") else "")
+            translated_content = "".join(blocks)
+        else:
+            result = await translate(content)
+            if result.get("error"):
+                return {"error": result["error"], "translated": False}
+            translated_content = result.get("translated_text") or result.get("text") or ""
         Path(output_path).write_text(translated_content, encoding="utf-8")
 
         return {"output_path": output_path, "translated": True, "target_language": target_language}
@@ -211,8 +231,8 @@ async def run_subtitle_burn_adapter(config: dict[str, Any], context: dict[str, A
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
 
-    video_path = config.get("video_path") or ""
-    subtitle_path = config.get("subtitle_path") or ""
+    video_path = config.get("video_uri") or config.get("video_path") or ""
+    subtitle_path = config.get("subtitle_uri") or config.get("subtitle_path") or ""
 
     if isinstance(video_path, str):
         video_path = _tmpl(video_path, context) or video_path
@@ -228,25 +248,46 @@ async def run_subtitle_burn_adapter(config: dict[str, Any], context: dict[str, A
         return {"error": "missing_video_or_subtitle_path", "burned": False}
 
     try:
-        resolved_video = resolve_workflow_file_path(video_path, context, config)
-        resolved_subtitle = resolve_workflow_file_path(subtitle_path, context, config)
+        resolved_video = resolve_workflow_file_path(video_input_path(video_path), context, config)
+        resolved_subtitle = resolve_workflow_file_path(video_input_path(subtitle_path), context, config)
     except Exception:
         return {"error": "path_error", "burned": False}
 
-    font_size = int(config.get("font_size", 24))
+    font_size = int(config.get("font_size") or 24)
     position = config.get("position", "bottom")
 
     step_run_id = str(context.get("step_run_id") or f"subtitle_burn_{int(time.time() * 1000)}")
     art_dir = resolve_artifacts_dir(step_run_id)
     art_dir.mkdir(parents=True, exist_ok=True)
-    output_path = str(art_dir / f"subtitled_{resolved_video.name}")
+    fmt = config.get("output_format") or ("mp4" if config.get("video_uri") else None)
+    if fmt is not None and fmt not in VIDEO_FORMATS:
+        return {"error": "unsupported_video_format", "burned": False}
+    name = resolved_video.with_suffix(f".{fmt}").name if fmt else resolved_video.name
+    output_path = str(art_dir / f"subtitled_{name}")
 
     try:
         # Escape path for ffmpeg filter
         sub_path_escaped = str(resolved_subtitle).replace(":", r"\:").replace("'", r"\'")
 
-        margin_v = 10 if position == "bottom" else 50
-        force_style = f"FontSize={font_size},MarginV={margin_v}"
+        raw_margin_v = config.get("margin_v")
+        if raw_margin_v is None:
+            margin_v = 10 if position == "bottom" else 50
+        else:
+            if isinstance(raw_margin_v, bool):
+                return {"error": "invalid_margin_v", "burned": False}
+            try:
+                margin_v = int(raw_margin_v)
+            except (TypeError, ValueError):
+                return {"error": "invalid_margin_v", "burned": False}
+            if margin_v < 0:
+                return {"error": "invalid_margin_v", "burned": False}
+        alignment = {"bottom": 2, "center": 5, "top": 8}[position]
+        force_style = f"FontSize={font_size},MarginV={margin_v},Alignment={alignment}"
+        font = config.get("font_name")
+        if font:
+            if not re.fullmatch(r"[\w .-]+", font):
+                return {"error": "invalid_font_name", "burned": False}
+            force_style += f",FontName={font}"
 
         cmd = [
             "ffmpeg", "-y", "-i", str(resolved_video),

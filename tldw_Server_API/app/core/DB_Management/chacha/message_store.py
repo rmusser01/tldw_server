@@ -5,8 +5,8 @@ import hashlib
 import json
 import sqlite3
 import threading
-from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -1412,6 +1412,34 @@ class MessageStore:
             raise InputError(  # noqa: TRY003
                 f"Cannot mutate message history: Conversation ID '{conversation_id}' not found or deleted."
             )
+
+    @contextmanager
+    def attachment_metadata_edit(self, message_id: str) -> Iterator[tuple[Any, dict[str, Any]]]:
+        """Keep attachment lookup, slot allocation and metadata publication on the same history fence."""
+        with ExitStack() as edit:
+            try:
+                state = edit.enter_context(self._locked_attachment_metadata(message_id))
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+                # The failed read has rolled back. Preserve metadata's existing create-on-access contract.
+                if not self._heal_message_metadata_table_if_missing(exc):
+                    raise
+                state = edit.enter_context(self._locked_attachment_metadata(message_id))
+            yield state
+
+    @contextmanager
+    def _locked_attachment_metadata(self, message_id: str) -> Iterator[tuple[Any, dict[str, Any]]]:
+        with self._ctx.transaction(preserve_existing=True) as conn:
+            conn.execute("SAVEPOINT attachment_metadata_edit")
+            try:
+                if self._lock_message_conversation(conn, message_id) is None:
+                    raise InputError("Attachment message does not exist")
+                current = self._get_message_metadata_for_merge(message_id, conn) or {}
+                yield conn, current
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT attachment_metadata_edit")
+                raise
+            finally:
+                conn.execute("RELEASE SAVEPOINT attachment_metadata_edit")
 
     def lock_message_for_edit(self, message_id: str, *, conn: Any) -> None:
         """Lock a live PostgreSQL message after its conversation fence."""
@@ -3792,6 +3820,16 @@ class MessageStore:
         except CharactersRAGDBError as e:
             logger.error("Database error counting messages for conversations: {}", e)
             raise
+
+    def get_recent_tagging_messages(self, conversation_id: str, limit: int) -> list[dict[str, str]]:
+        """Read the newest live message IDs and text in deterministic newest-first order."""
+        rows = self._ctx.execute_query(
+            "SELECT m.id, m.content FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+            "WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE "
+            "ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?",
+            (conversation_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def get_latest_message_for_conversation(self, conversation_id: str) -> dict[str, Any] | None:
         """Fetch the most recent non-deleted message for a conversation."""
