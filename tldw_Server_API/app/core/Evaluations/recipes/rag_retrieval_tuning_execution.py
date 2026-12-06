@@ -111,10 +111,13 @@ def summarize_candidate_metrics(
     *,
     first_pass_hits: list[Mapping[str, Any]],
     reranked_hits: list[Mapping[str, Any]],
+    observed_rankings: bool = False,
 ) -> dict[str, Any]:
     """Summarize first-pass retrieval and post-rerank quality separately."""
     first_pass_grades = _extract_grades(first_pass_hits)
-    reranked_grades = _extract_grades(reranked_hits) or first_pass_grades
+    reranked_grades = _extract_grades(reranked_hits)
+    if not observed_rankings and not reranked_grades:
+        reranked_grades = first_pass_grades
     pre_rerank_recall_at_k = _normalized_grade_average(first_pass_grades)
     post_rerank_ndcg_at_k = _ndcg(reranked_grades)
 
