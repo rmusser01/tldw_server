@@ -13,7 +13,7 @@ test.describe('Sidepanel first-run and connection panel', () => {
 
     // First-run: shared connection card visible in Sidepanel
     await expect(
-      page.getByText(/Connect tldw Assistant to your server/i)
+      page.getByText(/Connect tldw to your server/i)
     ).toBeVisible()
 
     // Helper microcopy should set expectations about where Settings opens.
@@ -72,9 +72,9 @@ test.describe('Sidepanel first-run and connection panel', () => {
     const textarea = page.getByPlaceholder(/Type a message|Connect to tldw/i)
     await expect(textarea).toBeVisible()
 
-    // Default state: local-only persistence.
+    // Default state: saved on this device only.
     await expect(
-      page.getByText(/Saved locally in this browser only/i)
+      page.getByText(/Saved on this device/i).first()
     ).toBeVisible()
 
     // Toggle to temporary chat and confirm the label updates.

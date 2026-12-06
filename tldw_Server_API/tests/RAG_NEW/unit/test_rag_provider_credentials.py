@@ -168,8 +168,7 @@ def _result() -> UnifiedSearchResult:
 def _install_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     _RecordingRuntime.created.clear()
     monkeypatch.setattr(
-        rag_endpoint,
-        "ProviderCredentialRuntime",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
         _RecordingRuntime,
         raising=False,
     )
@@ -190,10 +189,9 @@ def _install_common_endpoint_fakes(
         return None
 
     monkeypatch.setattr(rag_endpoint, "_log_rag_queries_for_org", no_usage_log)
-    monkeypatch.setattr(rag_endpoint, "rag_result_from_unified_search_result", lambda result: result)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.response_mapping.rag_result_from_unified_search_result", lambda result: result)
     monkeypatch.setattr(
-        rag_endpoint,
-        "rag_result_to_response",
+        "tldw_Server_API.app.core.RAG.rag_service.response_mapping.rag_result_to_response",
         lambda result: {"query": result.query, "answer": result.generated_answer},
     )
 
@@ -219,11 +217,12 @@ async def test_standard_search_passes_ephemeral_runtime_and_closes_it(
     _install_runtime(monkeypatch)
     _install_common_endpoint_fakes(monkeypatch, bundle=bundle)
 
-    async def fake_pipeline(**kwargs: Any) -> UnifiedSearchResult:
+    async def fake_pipeline(rcfg) -> UnifiedSearchResult:
+        kwargs = rcfg.as_kwargs()
         captured.update(kwargs)
         return _result()
 
-    monkeypatch.setattr(rag_endpoint, "unified_rag_pipeline", fake_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", fake_pipeline)
     try:
         response = await rag_endpoint.unified_search_endpoint(
             request_raw=_request(),
@@ -259,7 +258,7 @@ async def test_knowledge_qa_routes_isolate_configured_server_credentials_at_adap
     streaming: bool,
 ) -> None:
     """Knowledge QA keeps each configured server key/model pair request-owned."""
-    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.LLM_Calls import gateway
 
     request_label: ContextVar[str] = ContextVar("rag_acceptance_request_label")
     snapshots = {
@@ -286,7 +285,7 @@ async def test_knowledge_qa_routes_isolate_configured_server_credentials_at_adap
     release_adapter_calls = asyncio.Event()
 
     class HealthyAbsentOverrideSnapshot:
-        def enforce(self, _model: str | None) -> None:
+        def enforce(self, _model: str | None, **_kwargs: object) -> None:
             return None
 
         def ensure_healthy(self) -> None:
@@ -351,7 +350,8 @@ async def test_knowledge_qa_routes_isolate_configured_server_credentials_at_adap
     async def no_usage_log(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    async def acceptance_pipeline(**kwargs: Any) -> UnifiedSearchResult:
+    async def acceptance_pipeline(rcfg) -> UnifiedSearchResult:
+        kwargs = rcfg.as_kwargs()
         query = str(kwargs.get("query") or "")
         documents = [
             {
@@ -391,8 +391,8 @@ async def test_knowledge_qa_routes_isolate_configured_server_credentials_at_adap
     )
     monkeypatch.setattr(rag_endpoint, "_resolve_kanban_db_path", lambda *_args: "kanban.db")
     monkeypatch.setattr(rag_endpoint, "_log_rag_queries_for_org", no_usage_log)
-    monkeypatch.setattr(rag_endpoint, "unified_rag_pipeline", acceptance_pipeline)
-    monkeypatch.setattr(chat_service, "_get_llm_registry", lambda: Registry())
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", acceptance_pipeline)
+    monkeypatch.setattr(gateway, "_get_llm_registry", lambda: Registry())
 
     async def invoke(label: str) -> Any:
         token = request_label.set(label)
@@ -492,7 +492,7 @@ async def test_agentic_search_passes_same_runtime_without_putting_it_in_payload(
         captured.update(kwargs)
         return _result()
 
-    monkeypatch.setattr(rag_endpoint, "agentic_rag_pipeline", fake_agentic_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.agentic_chunker.agentic_rag_pipeline", fake_agentic_pipeline)
     await rag_endpoint.unified_search_endpoint(
         request_raw=_request(),
         request=rag_endpoint.UnifiedRAGRequest(query="credential runtime", strategy="agentic"),
@@ -523,7 +523,7 @@ async def test_stream_runtime_lives_until_body_iterator_finishes(
         captured.update(kwargs)
         yield {"type": "delta", "text": "safe"}
 
-    monkeypatch.setattr(rag_endpoint, "stream_rag_events", fake_stream_rag_events)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.streaming_executor.stream_rag_events", fake_stream_rag_events)
     response = await rag_endpoint.unified_search_stream_endpoint(
         request_raw=_request("/api/v1/rag/search/stream"),
         request=rag_endpoint.UnifiedRAGRequest(query="credential runtime", enable_generation=True),
@@ -609,9 +609,9 @@ async def test_batch_passes_one_runtime_and_closes_after_all_queries(
     async def no_usage_log(*args: Any, **kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(rag_endpoint, "require_within_limit", lambda *args, **kwargs: fake_limit_checker)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.billing_deps.require_within_limit", lambda *args, **kwargs: fake_limit_checker)
     monkeypatch.setattr(rag_endpoint, "_build_batch_request_bundle", lambda *args, **kwargs: bundle)
-    monkeypatch.setattr(rag_endpoint, "unified_batch_pipeline", fake_batch_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.unified_batch_pipeline", fake_batch_pipeline)
     monkeypatch.setattr(rag_endpoint, "_log_rag_queries_for_org", no_usage_log)
 
     await rag_endpoint.unified_batch_endpoint(
@@ -723,7 +723,7 @@ async def test_resume_batch_passes_ephemeral_runtime_without_checkpoint_storage(
     monkeypatch.setattr(checkpoint_module, "CheckpointManager", FakeCheckpointManager)
     monkeypatch.setattr(rag_endpoint, "_build_resume_batch_request", lambda *args, **kwargs: object())
     monkeypatch.setattr(rag_endpoint, "_build_batch_request_bundle", lambda *args, **kwargs: bundle)
-    monkeypatch.setattr(rag_endpoint, "unified_batch_pipeline", fake_batch_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.unified_batch_pipeline", fake_batch_pipeline)
 
     await rag_endpoint.resume_batch_endpoint(
         checkpoint_id="checkpoint-1",
@@ -764,7 +764,7 @@ async def test_stream_runtime_closes_when_body_iterator_is_closed_early(
         yield {"type": "delta", "text": "first"}
         await keep_open.wait()
 
-    monkeypatch.setattr(rag_endpoint, "stream_rag_events", fake_stream_rag_events)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.streaming_executor.stream_rag_events", fake_stream_rag_events)
     response = await rag_endpoint.unified_search_stream_endpoint(
         request_raw=_request("/api/v1/rag/search/stream"),
         request=rag_endpoint.UnifiedRAGRequest(query="credential runtime", enable_generation=True),
@@ -808,9 +808,9 @@ async def test_stream_endpoint_closes_each_rag_stream_before_its_runtime(
         finally:
             lifecycle[runtime.label].append("rag_stream_close")
 
-    monkeypatch.setattr(rag_endpoint, "ProviderCredentialRuntime", OrderedRuntime)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", OrderedRuntime)
     _install_common_endpoint_fakes(monkeypatch, bundle=bundle)
-    monkeypatch.setattr(rag_endpoint, "stream_rag_events", fake_stream_rag_events)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.streaming_executor.stream_rag_events", fake_stream_rag_events)
 
     async def build_and_close() -> None:
         response = await rag_endpoint.unified_search_stream_endpoint(
@@ -870,6 +870,12 @@ def test_checkpoint_sanitizer_excludes_runtime() -> None:
             ),
             503,
             "missing_provider_credentials",
+        ),
+        (
+            # The provider base class's admin-override refusal keeps its code and 403 (TASK-15581).
+            ChatConfigurationError(_SENTINEL_SECRET, provider="openai", error_code="provider_disabled"),
+            403,
+            "provider_disabled",
         ),
         (
             ByokResolutionError("credential_store_unavailable", "openai"),
@@ -974,7 +980,7 @@ async def test_agentic_typed_failure_bypasses_raw_fallback(
     async def failing_agentic_pipeline(**kwargs: Any) -> UnifiedSearchResult:
         raise ChatAuthenticationError(_SENTINEL_SECRET, provider="openai")
 
-    monkeypatch.setattr(rag_endpoint, "agentic_rag_pipeline", failing_agentic_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.agentic_chunker.agentic_rag_pipeline", failing_agentic_pipeline)
     with pytest.raises(HTTPException) as exc_info:
         await rag_endpoint.unified_search_endpoint(
             request_raw=_request(),
@@ -1043,7 +1049,7 @@ async def test_agentic_untyped_failure_fails_closed_without_fabricated_evidence(
 
     log_records: list[Any] = []
     sink_id = logger.add(log_records.append)
-    monkeypatch.setattr(rag_endpoint, "agentic_rag_pipeline", failing_agentic_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.agentic_chunker.agentic_rag_pipeline", failing_agentic_pipeline)
     try:
         with pytest.raises(HTTPException) as exc_info:
             await rag_endpoint.unified_search_endpoint(
@@ -1102,10 +1108,10 @@ async def test_standard_untyped_failure_has_bounded_http_error_and_logs(
         "body=credential-runtime-secret-response"
     )
 
-    async def failing_standard_pipeline(**_kwargs: Any) -> UnifiedSearchResult:
+    async def failing_standard_pipeline(rcfg) -> UnifiedSearchResult:
         raise RuntimeError(raw_failure)
 
-    monkeypatch.setattr(rag_endpoint, "unified_rag_pipeline", failing_standard_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", failing_standard_pipeline)
     log_records: list[Any] = []
     sink_id = logger.add(log_records.append)
     try:
@@ -1172,3 +1178,94 @@ def test_pipeline_entry_points_expose_optional_runtime_keyword() -> None:
     assert agentic_parameter.default is None  # nosec B101
     assert rag_parameter.default is None  # nosec B101
     assert batch_parameter.default is None  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["exception", "source_error", "empty", "partial", "fallback"])
+async def test_agentic_endpoint_requires_real_scoped_retrieval(monkeypatch, outcome):
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.core.RAG.rag_service import agentic_chunker, database_retrievers, generation
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    owned = Document(
+        id="owned-hit", content="Owner's retrieved evidence.", metadata={}, source=DataSource.NOTES, score=0.9
+    )
+    seen = {}
+    fallback_selected = outcome == "fallback"
+
+    class Retriever:
+        retrievers = {DataSource.NOTES: True, DataSource.MEDIA_DB: True}
+
+        def __init__(self, *args, user_id, **kwargs):
+            seen["owner"] = user_id
+
+        async def retrieve_from_plan(self, plan, *, source_failures=None, **kwargs):
+            seen["note_scope"] = kwargs.get("allowed_note_ids")
+            if outcome in {"exception", "fallback"}:
+                raise RuntimeError("private retrieval details")
+            if outcome != "empty" and source_failures is not None:
+                source_failures.add(DataSource.MEDIA_DB if outcome == "partial" else DataSource.NOTES)
+            return [owned] if outcome == "partial" else []
+
+    class MediaFallback:
+        def __init__(self, **kwargs):
+            seen["fallback_owner"] = kwargs["user_id"]
+
+        async def retrieve(self, *, allowed_media_ids, **kwargs):
+            seen["media_scope"] = allowed_media_ids
+            return [Document(id="owned-media", content="Owner's library.", source=DataSource.MEDIA_DB, metadata={})]
+
+    _install_runtime(monkeypatch)
+    monkeypatch.setattr(agentic_chunker, "MultiDatabaseRetriever", Retriever)
+    monkeypatch.setattr(database_retrievers, "MediaDBRetriever", MediaFallback)
+    answer = owned.content if outcome == "partial" else "Answer from the returned source."
+    generate = AsyncMock(return_value={"answer": answer})
+    if outcome == "partial":
+        from tldw_Server_API.app.core.RAG.rag_service import guardrails
+        monkeypatch.setattr(guardrails, "build_hard_citations", Mock(side_effect=RuntimeError("private verifier detail")))
+    monkeypatch.setattr(generation, "AnswerGenerator", Mock(return_value=SimpleNamespace(generate=generate)))
+    monkeypatch.setattr(rag_endpoint, "_log_rag_queries_for_org", AsyncMock())
+    sources = ["notes", "media_db"] if outcome in {"partial", "fallback"} else ["notes"]
+    request = rag_endpoint.UnifiedRAGRequest(
+        query="owner evidence", strategy="agentic", sources=sources, search_mode="fts",
+        enable_generation=True, include_note_ids=["requested-note"], include_media_ids=[12],
+        agentic_enable_tools=False, agentic_cache_ttl_sec=1,
+    )
+    search = rag_endpoint.unified_search_endpoint(
+        request_raw=_request(), request=request, background_tasks=BackgroundTasks(),
+        current_user=_user(), media_db=_db("media.db"), chacha_db=_db("notes.db"),
+        prompts_db=_db("prompts.db"), collections_db=SimpleNamespace(),
+    )
+    if outcome in {"exception", "source_error"}:
+        with pytest.raises(HTTPException) as caught:
+            await search
+        assert caught.value.status_code == 503
+        assert caught.value.detail["error_code"] == "document_retrieval_failed"
+        assert "private retrieval details" not in str(caught.value.detail)
+        generate.assert_not_awaited()
+    else:
+        result = await search
+        if outcome == "empty":
+            assert result.documents == result.citations == result.chunk_citations == []
+            assert result.generated_answer is None
+            assert result.metadata["knowledge_trust"]["state"] == "no_results"
+            generate.assert_not_awaited()
+        else:
+            assert result.metadata["derived_from_document_ids"] == ["owned-media" if fallback_selected else "owned-hit"]
+            assert result.generated_answer == answer
+            if outcome == "partial":
+                assert result.metadata["source_status"]["media_db"]["status"] == "error"
+                assert result.chunk_citations[0]["doc_id"] == result.documents[0]["id"]
+                assert "hard_citations_failed" in result.errors
+                assert "private verifier detail" not in str(result)
+            else:
+                assert result.chunk_citations == []
+                assert result.metadata["source_status"]["notes"]["status"] == "error"
+            generate.assert_awaited_once()
+    assert seen["owner"] == "42"
+    assert seen["note_scope"] == ["requested-note"]
+    assert ("fallback_owner" in seen) == fallback_selected
+    if fallback_selected:
+        assert seen["fallback_owner"] == "42"
+        assert seen["media_scope"] == [12]

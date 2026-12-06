@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
@@ -44,6 +45,7 @@ _DELEGATED_NOTE_METHODS = {
     "get_note_counts_for_keywords",
     "upsert_note_from_sync",
     "tombstone_note_from_sync",
+    "tombstone_unsynced_note_from_sync",
 }
 
 
@@ -82,7 +84,7 @@ def db(tmp_path):
 
 @pytest.fixture()
 def store(db):
-    return NoteStore(db)
+    return NoteStore(db.ctx)
 
 
 def test_note_store_owns_delegated_methods_without_monolith_duplicates(db, monkeypatch):
@@ -101,6 +103,75 @@ def test_note_store_owns_delegated_methods_without_monolith_duplicates(db, monke
     assert db.add_note(title="Delegated Note", content="delegated body") == "note-from-store"
     assert captured["args"] == ()
     assert captured["kwargs"] == {"title": "Delegated Note", "content": "delegated body"}
+
+
+def test_bump_note_version_advances_a_current_note_and_keeps_its_graph_state_current(db):
+    db.add_note(title="Tagged", content="Links [[Other]]", note_id="tagged")
+
+    assert db.note_store.bump_note_version("tagged", 1) == 2
+
+    row = db.get_note_by_id("tagged")
+    assert (row["version"], row["title"], row["content"]) == (2, "Tagged", "Links [[Other]]")
+    assert db.note_graph_projection_store.get_note_state("tagged").source_version == 2
+
+
+def test_bump_note_version_refuses_a_stale_version(db):
+    db.add_note(title="Tagged", content="Body", note_id="tagged")
+    db.note_store.bump_note_version("tagged", 1)
+
+    with pytest.raises(ConflictError):
+        db.note_store.bump_note_version("tagged", 1)
+
+    assert db.get_note_by_id("tagged")["version"] == 2
+
+
+def _tombstone_unsynced(db, note_id):
+    return db.tombstone_unsynced_note_from_sync(
+        note_id=note_id,
+        sync_client_id="note-store-user",
+        object_revision=1,
+        object_hash="sha256:tombstone",
+    )
+
+
+def test_unsynced_tombstone_of_a_note_that_does_not_exist_changes_nothing(db):
+    db.add_note(title="Neighbour", content="stays", note_id="neighbour")
+
+    assert _tombstone_unsynced(db, "never-existed") == "absent"
+
+    assert db.get_note_by_id("never-existed", include_deleted=True) is None
+    assert db.get_note_by_id("neighbour") is not None
+
+
+def test_unsynced_tombstone_deletes_a_note_kept_outside_sync_and_replays(db):
+    db.add_note(title="Copy", content="kept outside Sync", note_id="outside-sync")
+    db.add_note(title="Neighbour", content="stays", note_id="neighbour")
+
+    assert _tombstone_unsynced(db, "outside-sync") == "deleted"
+
+    assert db.get_note_by_id("outside-sync") is None
+    row = db.get_note_by_id("outside-sync", include_deleted=True)
+    assert (bool(row["deleted"]), row["version"]) == (True, 1)
+    assert db.get_note_by_id("neighbour") is not None
+    # A replay finds the note already deleted and leaves it as it is.
+    assert _tombstone_unsynced(db, "outside-sync") == "deleted"
+
+
+def test_unsynced_tombstone_only_reaches_notes_the_projection_owner_holds(db):
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO notes (id, title, content, client_id) VALUES (?, ?, ?, ?)",
+            ("their-note", "Theirs", "not yours", "another-owner"),
+        )
+
+    assert _tombstone_unsynced(db, "their-note") == "absent"
+
+    assert bool(db.get_note_by_id("their-note", include_deleted=True)["deleted"]) is False
+
+
+def test_unsynced_tombstone_requires_a_note_id(db):
+    with pytest.raises(InputError):
+        _tombstone_unsynced(db, "  ")
 
 
 def test_source_note_projection_is_active_bounded_and_explicit(store, db, monkeypatch):
@@ -214,7 +285,7 @@ def test_postgres_source_note_projection_requires_owner_scope():
             raise AssertionError("unscoped PostgreSQL projection must not query")
 
     with pytest.raises(InputError, match="owner_user_id"):
-        NoteStore(_PostgresDb()).get_source_note_projection("note-1", max_chars=20)
+        NoteStore(ChaChaContext(_PostgresDb())).get_source_note_projection("note-1", max_chars=20)
 
 
 def test_source_note_projection_marks_nul_text_invalid(store, db):
@@ -249,7 +320,7 @@ def test_source_note_projection_failure_is_fixed_and_redacted():
     sink_id = logger.add(messages.append, level="DEBUG", format="{message}")
     try:
         with pytest.raises(CharactersRAGDBError) as exc_info:
-            NoteStore(_FailingDb()).get_source_note_projection(
+            NoteStore(ChaChaContext(_FailingDb())).get_source_note_projection(
                 "note-1",
                 max_chars=20,
             )
@@ -282,7 +353,7 @@ def test_source_note_projection_redacts_delayed_fetch_failure():
     sink_id = logger.add(messages.append, level="DEBUG", format="{message}")
     try:
         with pytest.raises(CharactersRAGDBError) as exc_info:
-            NoteStore(_FailingDb()).get_source_note_projection(
+            NoteStore(ChaChaContext(_FailingDb())).get_source_note_projection(
                 "note-1",
                 max_chars=20,
             )
@@ -593,6 +664,35 @@ class TestNoteStoreSoftDelete:
         assert active_id not in deleted_ids
 
 
+    def test_list_deleted_notes_filters_by_title_or_content(self, store):
+        """Trash search (NL-05): a case-insensitive substring of the title or content."""
+        trashed = {}
+        for title, content in [("Budget 2026", "numbers"), ("Groceries", "milk and BUDGET"), ("Travel", "plans")]:
+            note_id = store.add_note(title=title, content=content)
+            note = store.get_note_by_id(note_id)
+            assert store.soft_delete_note(note_id, expected_version=note["version"]) is True
+            trashed[title] = note_id
+        store.add_note(title="Budget active", content="not in trash")
+
+        matches = store.list_deleted_notes(text_query="budget")
+
+        assert {row["id"] for row in matches} == {trashed["Budget 2026"], trashed["Groceries"]}
+        assert store.count_deleted_notes(text_query="budget") == 2
+        assert store.count_deleted_notes(text_query="  ") == 3
+        assert store.count_deleted_notes() == 3
+
+    def test_list_deleted_notes_text_query_matches_like_wildcards_literally(self, store):
+        literal_id = store.add_note(title="100% done", content="x")
+        other_id = store.add_note(title="Year 2026", content="y_z")
+        for note_id in (literal_id, other_id):
+            note = store.get_note_by_id(note_id)
+            assert store.soft_delete_note(note_id, expected_version=note["version"]) is True
+
+        assert [row["id"] for row in store.list_deleted_notes(text_query="0%")] == [literal_id]
+        assert [row["id"] for row in store.list_deleted_notes(text_query="y_z")] == [other_id]
+        assert {row["id"] for row in store.list_deleted_notes(text_query="_")} == {other_id}
+
+
 class TestNoteStoreSearch:
     def test_search_notes(self, store):
         store.add_note(title="Searchable Item", content="Unique searchable content xyz123")
@@ -710,3 +810,33 @@ class TestNoteStoreGraphHelpers:
         assert {row["id"] for row in store.get_keywords_for_note(first_note_id)} == {keyword_two_id}
         assert db.unlink_note_to_keyword(first_note_id, keyword_two_id)
         assert store.get_keywords_for_note(first_note_id) == []
+
+
+@pytest.mark.parametrize("backend_message", ["PostgreSQL query execution failed", "duplicate key in graph projection"])
+def test_add_note_projection_unique_failure_is_not_note_conflict(db, monkeypatch, backend_message):
+    from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
+
+    def fail_projection(**kwargs):
+        raise UniqueConstraintError(backend_message)
+
+    monkeypatch.setattr(db.note_graph_projection_store, "replace_projection", fail_projection)
+    with pytest.raises(CharactersRAGDBError) as error:
+        db.add_note("Projection failure", "body", note_id="projection-failure")
+    assert not isinstance(error.value, ConflictError)
+    assert db.get_note_by_id("projection-failure") is None
+
+
+def test_postgres_note_insert_duplicate_reports_exact_note_conflict(db):
+    # The INSERT/ON CONFLICT statement is portable; execute it against a real
+    # SQLite transaction while exercising NoteStore's PostgreSQL branch.
+    class PostgresInsertFacade:
+        backend_type = BackendType.POSTGRESQL
+
+        def __getattr__(self, name):
+            return getattr(db, name)
+
+    store = NoteStore(ChaChaContext(PostgresInsertFacade()))
+    store.add_note("Original", "body", note_id="duplicate-id")
+    with pytest.raises(ConflictError, match="Note with ID 'duplicate-id' already exists"):
+        store.add_note("Replacement", "new body", note_id="duplicate-id")
+    assert db.get_note_by_id("duplicate-id")["title"] == "Original"

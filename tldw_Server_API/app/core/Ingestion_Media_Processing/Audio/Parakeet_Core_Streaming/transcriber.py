@@ -20,6 +20,7 @@ import base64
 import binascii
 import contextlib
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -75,7 +76,10 @@ def _variant_decode_fn(model: str, variant: str) -> DecodeFn | None:
                 Returns:
                     str: Transcribed text.
                 """
-                return _tx_onnx(audio_np, sample_rate=sr)
+                text = _tx_onnx(audio_np, sample_rate=sr)
+                # The file-oriented backend uses this status for empty recognition.
+                # It must not become spoken words in streaming frames or history.
+                return "" if text == "[No speech detected]" else text
 
             return _fn
         except _PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS as e:
@@ -198,6 +202,7 @@ class ParakeetCoreTranscriber:
         Sets up the audio buffer using configured sample rate and maximum buffer duration, initializes timing, segment and history counters, and selects a decode function based on the configured model/variant when no decode function was provided.
         """
         self.buffer = AudioBuffer(sample_rate=self.config.sample_rate, max_duration=self.config.max_buffer_duration)
+        self._retained_samples = 0
         self._last_partial_time = 0.0
         self._total_processed_seconds = 0.0
         self._segment_index = 0
@@ -214,6 +219,7 @@ class ParakeetCoreTranscriber:
         """
         self.buffer.clear()
         self._history.clear()
+        self._retained_samples = 0
         self._last_partial_time = 0.0
         self._total_processed_seconds = 0.0
         self._segment_index = 0
@@ -244,136 +250,136 @@ class ParakeetCoreTranscriber:
         return " ".join(self._history)
 
     async def process_audio_chunk(self, audio: bytes | str | np.ndarray) -> dict[str, Any] | None:
-        """
-        Process an incoming audio chunk and emit a partial or final transcription frame when available.
-
-        Accepts audio as raw float32 bytes, a base64 string encoding float32 bytes, or a numpy float32 array. Depending on streaming configuration and buffered audio duration, this may produce:
-        - a partial frame (when partials are enabled and the partial cadence has elapsed), or
-        - a final frame (when buffered audio reaches the configured chunk duration).
-
-        Returned frame structure (when produced):
-        - "type": "partial" or "final"
-        - "text": transcribed text
-        - "timestamp": UNIX time of emission
-        - "is_final": boolean indicating finality
-        - additional metadata from internal metadata helpers (segment and timing fields)
-        - for final frames only: "_audio_chunk": numpy array copy of the audio used for the final transcript
-
-        Returns:
-            dict: A partial or final frame as described above, or `None` if no frame is emitted for this chunk.
-        """
-        audio_np = self._coerce_to_np(audio)
-        if audio_np is None or audio_np.size == 0:
+        """Return one result per input packet, joining finals from a multi-window packet."""
+        samples = self._coerce_to_np(audio)
+        if samples is None or not samples.size:
             return None
-        self.buffer.add(audio_np)
+        rate = self.buffer.sample_rate
+        input_start = self._total_processed_seconds + (self.buffer.sample_count - self._retained_samples) / rate
+        first = last = None
+        texts = []
+        async for frame in self._frames_from_samples(samples):
+            if first is None:
+                first = frame
+            last = frame
+            texts.append(frame["text"])
+        if first is last:
+            return first
+
+        # Older callers expect one dictionary. Include the exact audio span, even
+        # when silent windows in the middle produced no text.
+        end_first = round((first["chunk_end"] - input_start) * rate)
+        end_last = round((last["chunk_end"] - input_start) * rate)
+        return {
+            **first,
+            "text": " ".join(texts),
+            "segment_end": last["segment_end"],
+            "chunk_end": last["chunk_end"],
+            "chunk_duration": last["chunk_end"] - first["chunk_start"],
+            "new_audio_duration": last["segment_end"] - first["segment_start"],
+            "cumulative_audio": last["cumulative_audio"],
+            "_audio_chunk": np.concatenate((first["_audio_chunk"], samples[max(0, end_first):end_last])),
+        }
+
+    async def iter_audio_frames(self, audio: bytes | str | np.ndarray) -> AsyncIterator[dict[str, Any]]:
+        """Yield each final separately so streaming consumers can publish it immediately."""
+        samples = self._coerce_to_np(audio)
+        if samples is not None and samples.size:
+            async for frame in self._frames_from_samples(samples):
+                yield frame
+
+    async def _frames_from_samples(self, samples: np.ndarray) -> AsyncIterator[dict[str, Any]]:
+        rate = self.buffer.sample_rate
+        window = int(float(self.config.chunk_duration) * rate)
+        capacity = int(float(self.buffer.max_duration) * rate)
+        overlap = max(0, int(float(self.config.overlap_duration or 0) * rate))
+        if overlap >= window:
+            overlap = 0  # Preserve the no-overlap advance of AudioBuffer.consume in this case.
+
+        if self._retained_samples > overlap:
+            # A client may reduce the overlap or window while speech is buffered.
+            self.buffer.discard_samples(self._retained_samples - overlap)
+            self._retained_samples = overlap
+
+        position = 0
+        had_full_window = False
+        if window <= 0 or 0 < capacity < window:
+            # This configuration only permits bounded partials and a commit tail.
+            self.buffer.add(samples)
+            position = samples.size
+        while position < samples.size or (window > 0 and self.buffer.sample_count >= window):
+            take = min(max(0, window - self.buffer.sample_count), samples.size - position)
+            if take:
+                # Keep a small buffered tail from retaining an entire input packet.
+                piece = samples[position:position + take]
+                self.buffer.add(piece.copy() if take < samples.size else piece)
+                position += take
+            if self.buffer.sample_count < window:
+                break
+
+            # Append only what fits before decoding. A packet larger than the
+            # bounded buffer must still reach the decoder from its first sample.
+            audio = self.buffer.get_audio(self.config.chunk_duration)
+            frame = await self._final_frame(audio)
+            self.buffer.discard_samples(window - overlap)
+            self._retained_samples = overlap
+            had_full_window = True
+            if frame:
+                yield frame
 
         now = time.time()
-        buf_dur = self.buffer.get_duration()
-
-        # Partials
+        duration = self.buffer.get_duration()
         if (
-            self.config.enable_partial
-            and (now - self._last_partial_time) >= float(self.config.partial_interval)
-            and buf_dur > float(self.config.min_partial_duration)
+            not had_full_window
+            and self.config.enable_partial
+            and now - self._last_partial_time >= float(self.config.partial_interval)
+            and duration > float(self.config.min_partial_duration)
         ):
-            audio_for_partial = self.buffer.get_audio()
-            if audio_for_partial is not None and audio_for_partial.size > 0:
-                # Offload potentially blocking decode to a worker thread
-                text = await self._decode_async(audio_for_partial)
-                # Apply custom vocabulary post-replacements if enabled
-                if text:
-                    try:  # lazy import to keep core lightweight
-                        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Custom_Vocabulary import (
-                            postprocess_text_if_enabled as _cv_post,
-                        )
-                        text = _cv_post(text) or text
-                    except _PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS as e:
-                        logger.debug("Custom vocabulary post-processing failed: {}", e)
-                self._last_partial_time = now
-                if text:
-                    frame = {
-                        "type": "partial",
-                        "text": text,
-                        "timestamp": now,
-                        "is_final": False,
-                    }
-                    frame.update(self._prepare_partial_metadata(buf_dur))
-                    return frame
+            self._last_partial_time = now
+            text = await self._decode_text(self.buffer.get_audio())
+            if text:
+                yield {
+                    "type": "partial", "text": text, "timestamp": now, "is_final": False,
+                    **self._prepare_partial_metadata(duration),
+                }
 
-        # Finals
-        if buf_dur >= float(self.config.chunk_duration):
-            audio_chunk = self.buffer.get_audio(self.config.chunk_duration)
-            if audio_chunk is not None and audio_chunk.size > 0:
-                # Offload potentially blocking decode to a worker thread
-                text = await self._decode_async(audio_chunk)
-                # Apply custom vocabulary post-replacements if enabled
-                if text:
-                    try:  # lazy import to keep core lightweight
-                        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Custom_Vocabulary import (
-                            postprocess_text_if_enabled as _cv_post,
-                        )
-                        text = _cv_post(text) or text
-                    except _PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS as e:
-                        logger.debug("Custom vocabulary post-processing failed: {}", e)
-                self.buffer.consume(self.config.chunk_duration, self.config.overlap_duration)
-                if text:
-                    self._history.append(text)
-                    chunk_seconds = float(len(audio_chunk)) / float(self.config.sample_rate or 1)
-                    frame = {
-                        "type": "final",
-                        "text": text,
-                        "timestamp": now,
-                        "is_final": True,
-                    }
-                    frame.update(self._prepare_final_metadata(chunk_seconds))
-                    # include optional audio reference for downstream (e.g., diarization)
-                    frame["_audio_chunk"] = np.array(audio_chunk, copy=True)
-                    return frame
-
-        return None
+    async def _final_frame(self, audio: np.ndarray) -> dict[str, Any] | None:
+        """Advance the sample timeline even when a final window contains silence."""
+        text = await self._decode_text(audio)
+        rate = self.buffer.sample_rate
+        duration = len(audio) / rate
+        overlap = min(self._retained_samples, len(audio)) / rate
+        if not text:
+            self._total_processed_seconds += duration - overlap
+            return None
+        self._history.append(text)
+        return {
+            "type": "final", "text": text, "timestamp": time.time(), "is_final": True,
+            **self._prepare_final_metadata(duration, overlap),
+            "_audio_chunk": audio,
+        }
 
     async def flush(self) -> dict[str, Any] | None:
-        """
-        Emit any remaining buffered audio as a final transcription frame, clear the buffer, and append the transcript to history.
-
-        If there is buffered audio, decode it to text, apply optional post-processing, append the text to the transcriber history, and return a final frame containing transcription, timestamp, is_final=True, and the segment/chunk metadata produced by _prepare_final_metadata. The buffer is cleared regardless of whether decoding yields text.
-
-        Returns:
-            dict: A final frame with keys including `"type"`, `"text"`, `"timestamp"`, `"is_final"` and segment/chunk metadata (e.g., `segment_id`, `segment_start`, `segment_end`, `chunk_duration`, `overlap`, `chunk_start`, `chunk_end`, `new_audio_duration`, `cumulative_audio`) when a transcript was produced.
-            None: If there is no buffered audio or decoding produced no text.
-        """
-        if self.buffer.get_duration() <= 0:
-            return None
-        audio_np = self.buffer.get_audio()
+        """Finalize only the pending tail, leaving the next utterance with no overlap."""
+        frame = None
+        if self.buffer.sample_count > self._retained_samples:
+            frame = await self._final_frame(self.buffer.get_audio())
         self.buffer.clear()
-        if audio_np is None or audio_np.size == 0:
-            return None
-        # Offload potentially blocking decode to a worker thread
-        text = await self._decode_async(audio_np)
-        # Apply custom vocabulary post-replacements if enabled
+        self._retained_samples = 0
+        return frame
+
+    async def _decode_text(self, audio: np.ndarray) -> str:
+        text = await self._decode_async(audio)
         if text:
-            try:  # lazy import to keep core lightweight
+            try:
                 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Custom_Vocabulary import (
-                    postprocess_text_if_enabled as _cv_post,
+                    postprocess_text_if_enabled,
                 )
-                text = _cv_post(text) or text
-            except _PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug("Custom vocabulary post-processing failed: {}", e)
-        if text:
-            self._history.append(text)
-            now = time.time()
-            chunk_seconds = float(len(audio_np)) / float(self.config.sample_rate or 1)
-            frame = {
-                "type": "final",
-                "text": text,
-                "timestamp": now,
-                "is_final": True,
-            }
-            frame.update(self._prepare_final_metadata(chunk_seconds))
-            # include optional audio reference for downstream (e.g., diarization)
-            frame["_audio_chunk"] = np.array(audio_np, copy=True)
-            return frame
-        return None
+
+                return postprocess_text_if_enabled(text) or text
+            except _PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("Custom vocabulary post-processing failed: {}", exc)
+        return text
 
     # --- Internals ---
     def _coerce_to_np(self, audio: bytes | str | np.ndarray) -> np.ndarray | None:
@@ -494,12 +500,12 @@ class ParakeetCoreTranscriber:
         return {
             "segment_id": self._segment_index + 1,
             "segment_start": start,
-            "segment_end": start + float(buffer_duration),
+            "segment_end": start + buffer_duration - self._retained_samples / self.buffer.sample_rate,
             "buffer_duration": float(buffer_duration),
             "cumulative_audio": float(self._total_processed_seconds),
         }
 
-    def _prepare_final_metadata(self, chunk_duration: float) -> dict[str, float]:
+    def _prepare_final_metadata(self, chunk_duration: float, overlap_used: float) -> dict[str, float]:
         """
         Compute metadata for a finalized audio segment including timing, overlap, and cumulative totals.
 
@@ -518,16 +524,7 @@ class ParakeetCoreTranscriber:
                 - new_audio_duration: Duration (seconds) of audio from this chunk that advances the processed timeline.
                 - cumulative_audio: Total processed audio duration (seconds) after this chunk.
         """
-        chunk_duration = max(float(chunk_duration), 0.0)
-        overlap_cfg = max(float(self.config.overlap_duration or 0.0), 0.0)
-        overlap_used = 0.0 if self._segment_index == 0 else min(overlap_cfg, chunk_duration)
-
         new_audio_duration = chunk_duration - overlap_used
-        if self._segment_index == 0:
-            new_audio_duration = chunk_duration
-        if new_audio_duration < 0:
-            new_audio_duration = 0.0
-
         segment_start = float(self._total_processed_seconds)
         segment_end = segment_start + new_audio_duration
         chunk_start = max(segment_start - overlap_used, 0.0)

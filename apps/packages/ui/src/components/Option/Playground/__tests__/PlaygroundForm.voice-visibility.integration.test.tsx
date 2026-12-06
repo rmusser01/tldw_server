@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import React from "react"
 import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const navigateMock = vi.hoisted(() => vi.fn())
 
 const createMessageOptionState = () => ({
   onSubmit: vi.fn(async () => null),
@@ -68,10 +71,10 @@ const createMessageOptionState = () => ({
 })
 
 const messageOptionOverrides = vi.hoisted(() => ({
-  value: {} as Record<string, unknown>
+  value: {} as Record<string, unknown>, base: {} as Record<string, unknown>
 }))
 
-let capturedModeLauncherProps: { voiceChatUnavailableReason?: string | null } | null =
+let capturedToolsPopoverProps: { voiceChatUnavailableReason?: string | null } | null =
   null
 
 vi.mock("react-i18next", () => ({
@@ -91,9 +94,14 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
+// Prompt Assist has its own lifecycle suites; this fixture exercises the Form flow.
+vi.mock("@/components/Chat/composer/PromptAssistComposerAction", () => ({
+  PromptAssistComposerAction: () => null
+}))
+
 vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ data: [] }),
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  useQueryClient: () => ({ invalidateQueries: vi.fn(), getQueryState: vi.fn(() => undefined) }),
   useMutation: ({
     mutationFn,
     onSuccess,
@@ -261,7 +269,7 @@ vi.mock("@plasmohq/storage/hook", () => ({
 
 vi.mock("~/hooks/useMessageOption", () => ({
   useMessageOption: () => ({
-    ...createMessageOptionState(),
+    ...messageOptionOverrides.base,
     ...messageOptionOverrides.value
   })
 }))
@@ -325,12 +333,13 @@ vi.mock("@/hooks/useCanonicalConnectionConfig", () => ({
   })
 }))
 
-vi.mock("@/hooks/useConnectionState", () => ({
-  useConnectionState: () => ({
-    phase: "connected",
-    isConnected: true
-  })
-}))
+vi.mock("@/hooks/useConnectionState", () => {
+  const state = { phase: "connected", isConnected: true }
+  return {
+    useConnectionState: (select?: (s: typeof state) => unknown) =>
+      select ? select(state) : state
+  }
+})
 
 vi.mock("@/hooks/useServerCapabilities", () => ({
   useServerCapabilities: () => ({
@@ -368,6 +377,9 @@ vi.mock("@/hooks/useMcpTools", () => ({
     hasMcp: false,
     healthState: "unavailable",
     tools: [],
+    discoveredTools: [],
+    chatTools: [],
+    toolCounts: { total: 0, enabled: 0 },
     toolsLoading: false,
     catalogs: [],
     catalogsLoading: false,
@@ -380,7 +392,9 @@ vi.mock("@/hooks/useMcpTools", () => ({
     setToolCatalog: vi.fn(),
     setToolCatalogId: vi.fn(),
     setToolModules: vi.fn(),
-    setToolCatalogStrict: vi.fn()
+    setToolCatalogStrict: vi.fn(),
+    setToolEnabled: vi.fn(),
+    resetToolFilter: vi.fn()
   })
 }))
 
@@ -419,6 +433,7 @@ vi.mock("@/hooks/playground", () => ({
   }),
   useImageBackend: () => ({}),
   useActionBarVisibility: () => ({
+    composerTextareaExpanded: false,
     handlers: {
       onMouseEnter: vi.fn(),
       onMouseLeave: vi.fn(),
@@ -495,18 +510,21 @@ vi.mock("@/store/model", () => ({
       llamaGrammarOverride: "",
       jsonMode: false,
       numCtx: 4096,
+      setActiveSettingsScope: vi.fn(),
       updateSetting: vi.fn(),
       updateSettings: vi.fn()
     })
 }))
 
-vi.mock("@/store/option", () => ({
-  useStoreMessageOption: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({
-      setRagMediaIds: vi.fn(),
-      setRagPinnedResults: vi.fn()
-    })
-}))
+vi.mock("@/store/option", async () => {
+  const actual = await vi.importActual<typeof import("@/store/option")>("@/store/option")
+  return { ...actual, useStoreMessageOption: Object.assign(
+    (selector: (state: ReturnType<typeof actual.useStoreMessageOption.getState>) => unknown, equality?: (left: unknown, right: unknown) => boolean) =>
+      actual.useStoreMessageOption(state => selector({ ...state, ...messageOptionOverrides.base, ...messageOptionOverrides.value }), equality),
+    actual.useStoreMessageOption,
+    { getState: () => ({ ...actual.useStoreMessageOption.getState(), ...messageOptionOverrides.base, ...messageOptionOverrides.value }) }
+  ) }
+})
 
 vi.mock("@/store/chat-surface-coordinator", () => ({
   shouldEnableOptionalResource: () => false,
@@ -610,7 +628,8 @@ vi.mock("../hooks", () => ({
     form: {
       values: { message: "" },
       errors: { message: null },
-      getInputProps: () => ({})
+      getInputProps: () => ({}),
+      getRevision: () => 0
     },
     typing: false,
     setMessageValue: vi.fn(),
@@ -633,6 +652,16 @@ vi.mock("../hooks", () => ({
     onComposerRenderProfile: vi.fn(),
     wrapComposerProfile: (_label: string, node: React.ReactNode) => node,
     draftSaved: false,
+    draftReady: false,
+    creationRecovery: { active: null, unavailable: false },
+    captureCompletionGuard: () => {
+      const source = messageOptionOverrides.value
+      return () => source === messageOptionOverrides.value
+    },
+    captureStopGuard: () => {
+      const source = messageOptionOverrides.value
+      return () => source === messageOptionOverrides.value
+    },
     selectedQuickPrompt: null,
     setSelectedQuickPrompt: vi.fn()
   }),
@@ -707,27 +736,31 @@ vi.mock("@/components/Common/Beta", () => ({
 vi.mock("../ComposerToolbar", () => ({
   ComposerToolbar: ({
     modeLauncherButton,
+    toolsButton,
     voiceChatButton
   }: {
     modeLauncherButton?: React.ReactNode
+    toolsButton?: React.ReactNode
     voiceChatButton: React.ReactNode
   }) => (
     <div data-testid="composer-toolbar">
       {modeLauncherButton}
+      {toolsButton}
       {voiceChatButton}
     </div>
   )
 }))
 
 vi.mock("../PlaygroundModeLauncher", () => ({
-  PlaygroundModeLauncher: (props: { voiceChatUnavailableReason?: string | null }) => {
-    capturedModeLauncherProps = props
-    return null
-  }
+  PlaygroundModeLauncher: () => null
 }))
 
+// Voice left Modes (CC-08); More tools' Voice settings carries the reason.
 vi.mock("../PlaygroundToolsPopover", () => ({
-  PlaygroundToolsPopover: () => null
+  PlaygroundToolsPopover: (props: { voiceChatUnavailableReason?: string | null }) => {
+    capturedToolsPopoverProps = props
+    return null
+  }
 }))
 
 vi.mock("../PlaygroundMcpControl", () => ({
@@ -805,27 +838,36 @@ vi.mock("react-router-dom", () => ({
       {children}
     </a>
   ),
-  useNavigate: () => vi.fn()
+  useLocation: () => ({
+    pathname: "/chat",
+    search: "",
+    hash: "",
+    state: null,
+    key: "test"
+  }),
+  useNavigate: () => navigateMock
 }))
 
 import { PlaygroundForm } from "../PlaygroundForm"
 
 describe("PlaygroundForm voice visibility", () => {
   beforeEach(() => {
+    messageOptionOverrides.base = createMessageOptionState()
     messageOptionOverrides.value = {}
+    navigateMock.mockClear()
   })
 
   it("hides the main voice button but forwards the shared unavailable reason when voice transport is missing", () => {
-    capturedModeLauncherProps = null
+    capturedToolsPopoverProps = null
     render(<PlaygroundForm droppedFiles={[]} />)
 
     expect(screen.queryByTestId("voice-chat-button")).toBeNull()
-    expect(capturedModeLauncherProps?.voiceChatUnavailableReason).toBe(
+    expect(capturedToolsPopoverProps?.voiceChatUnavailableReason).toBe(
       "This server does not advertise voice conversation streaming."
     )
   })
 
-  it("shows the most recent chat error above the composer with a diagnostics link", () => {
+  it("shows the most recent chat error above the composer with a diagnostics action", async () => {
     messageOptionOverrides.value = {
       messages: [
         {
@@ -854,8 +896,10 @@ describe("PlaygroundForm voice visibility", () => {
     expect(banner).toHaveTextContent(
       "Choose a different model or refresh the model list."
     )
-    expect(
-      screen.getByRole("link", { name: "View in Health & Diagnostics" })
-    ).toHaveAttribute("href", "/settings/health")
+    await userEvent.click(
+      screen.getByRole("button", { name: "View in Health & Diagnostics" })
+    )
+    expect(navigateMock).toHaveBeenCalledOnce()
+    expect(navigateMock).toHaveBeenCalledWith("/settings/health")
   })
 })

@@ -29,6 +29,8 @@ from dataclasses import dataclass, replace
 from loguru import logger
 
 from tldw_Server_API.app.core.config import load_and_log_configs, load_comprehensive_config
+from tldw_Server_API.app.core.config_sections.moderation import parse_surface_enabled
+from tldw_Server_API.app.core.Moderation.surfaces import KNOWN_SURFACES
 from tldw_Server_API.app.core.Moderation.models import (
     ModerationEvaluationResult,
     ModerationPolicy,
@@ -59,6 +61,8 @@ _MODERATION_NONCRITICAL_EXCEPTIONS = (
     re.error,
 )
 
+_WARNED_UNKNOWN_SURFACES: set[str] = set()
+
 
 @dataclass(frozen=True)
 class _ResolvedModerationServiceState:
@@ -73,6 +77,8 @@ class ModerationService:
     _UNCATEGORIZED_CATEGORY = PolicyEvaluator._UNCATEGORIZED_CATEGORY
     _ALLOWED_REGEX_FLAGS = set(PolicyCompiler._ALLOWED_REGEX_FLAGS)
     _ALLOWED_ACTIONS = set(PolicyCompiler._ALLOWED_ACTIONS)
+    # Replaced (never mutated) on each policy load; the class default serves instances built without __init__.
+    _surface_enabled: dict[str, bool] = {}
 
     def __init__(self) -> None:
         self._config = load_and_log_configs() or {}
@@ -119,9 +125,25 @@ class ModerationService:
                 max_replacements_per_pattern=self._max_replacements_per_pattern,
             )
 
+    @staticmethod
+    def _known_surface(surface: str) -> bool:
+        """True for a registered surface id; an unknown id warns once per process and is ignored."""
+        if surface in KNOWN_SURFACES:
+            return True
+        if surface not in _WARNED_UNKNOWN_SURFACES:
+            _WARNED_UNKNOWN_SURFACES.add(surface)
+            logger.warning("Ignoring unknown moderation surface key 'surface.{}' in [Moderation]", surface)
+        return False
+
     def _load_global_policy(self) -> ModerationPolicy:
         mod_cfg = self._load_moderation_config_section()
         resolved = self._resolve_moderation_config(mod_cfg)
+        try:
+            raw_surfaces = parse_surface_enabled(mod_cfg)
+            self._surface_enabled = {k: v for k, v in raw_surfaces.items() if self._known_surface(k)}
+        except ValueError as exc:
+            logger.warning("Ignoring [Moderation] surface keys: {}", exc)
+            self._surface_enabled = {}
         self._user_overrides_path = resolved.user_overrides_path
         self._blocklist_path = resolved.blocklist_path
         self._runtime_overrides_path = resolved.runtime_overrides_path
@@ -274,10 +296,6 @@ class ModerationService:
 
     def _parse_rule_line(self, s: str) -> tuple[str | None, str | None, str | None, set[str] | None]:
         return self._policy_compiler.parse_rule_line(s)
-
-    @staticmethod
-    def _split_action_directive(text: str) -> tuple[str, str | None]:
-        return PolicyCompiler.split_action_directive(text)
 
     @classmethod
     def _parse_regex_expr(cls, expr: str) -> tuple[str, str] | None:
@@ -517,9 +535,16 @@ class ModerationService:
         except _MODERATION_NONCRITICAL_EXCEPTIONS:
             logger.warning("Failed to save runtime overrides file")
 
-    def get_effective_policy(self, user_id: str | None) -> ModerationPolicy:
-        """Return policy after applying per-user overrides if enabled."""
+    def get_effective_policy(self, user_id: str | None, *, surface: str | None) -> ModerationPolicy:
+        """Return policy after applying per-user overrides if enabled.
+
+        ``surface`` narrows the default policy only: a ``[Moderation] surface.<id> = false`` key turns
+        the global default off for that surface. An explicit per-user ``enabled`` override still
+        coalesces over it, and the Guardian overlay still forces it on. ``None`` means no narrowing.
+        """
         policy = self._global_policy
+        if surface is not None and policy.enabled and self._surface_enabled.get(surface, True) is False:
+            policy = replace(policy, enabled=False)
         if not policy.per_user_overrides or not user_id:
             return policy
         override = self._user_overrides.get(str(user_id))
@@ -528,17 +553,6 @@ class ModerationService:
         result = self._policy_compiler.compile_user_policy(policy, override)
         self._log_compilation_report(result.report)
         return result.policy
-
-    def _resolve_categories_override(
-        self,
-        overrides: dict[str, object],
-        default_categories: set[str] | None,
-    ) -> set[str] | None:
-        return self._policy_compiler.resolve_categories_override(overrides, default_categories)
-
-    @staticmethod
-    def _parse_categories_override(v: object | None) -> set[str] | None:
-        return PolicyCompiler.parse_categories_override(v)
 
     @classmethod
     def _is_valid_action(cls, action: str) -> bool:
@@ -648,42 +662,9 @@ class ModerationService:
         out["rules"] = normalized_rules
         return out
 
-    def _compile_user_rule(self, raw_rule: object) -> PatternRule | None:
-        """Compile a per-user override rule into a PatternRule."""
-        report = PolicyCompilationReport()
-        compiled = self._policy_compiler.compile_user_rule(raw_rule, report, 0)
-        self._log_compilation_report(report)
-        return compiled
-
-    @classmethod
-    def _effective_rule_categories(cls, rule: PatternRule) -> set[str]:
-        return PolicyEvaluator.effective_rule_categories(rule)
-
-    @staticmethod
-    def _rule_applies_to_phase(
-        rule: PatternRule,
-        phase: str | None,
-    ) -> bool:
-        return PolicyEvaluator.rule_applies_to_phase(rule, phase)
-
-    @classmethod
-    def _rule_matches_enabled_categories(
-        cls,
-        rule: PatternRule,
-        categories_enabled: set[str] | None,
-    ) -> bool:
-        return PolicyEvaluator.rule_matches_enabled_categories(
-            rule,
-            categories_enabled,
-        )
-
     def effective_policy_snapshot(self, user_id: str | None) -> dict[str, object]:
         """Return a serializable dict of the effective policy for inspection."""
-        return self.get_effective_policy(user_id).to_dict()
-
-    @staticmethod
-    def _coalesce_bool(v: str | bool | None, default: bool) -> bool:
-        return PolicyCompiler.coalesce_bool(v, default)
+        return self.get_effective_policy(user_id, surface=None).to_dict()
 
     @staticmethod
     def _parse_bool_value(v: object) -> bool | None:
@@ -704,18 +685,6 @@ class ModerationService:
             include_redacted_text=False,
         )
         return result.action != "pass", result.sample
-
-    @staticmethod
-    def _build_sanitized_snippet(
-        text: str,
-        match_span: tuple[int, int],
-        replacement: str,
-    ) -> str | None:
-        return PolicyEvaluator.build_sanitized_snippet_for_replacement(
-            text,
-            match_span,
-            replacement,
-        )
 
     def build_sanitized_snippet(
         self,
@@ -821,51 +790,6 @@ class ModerationService:
         """Decide action and return the match span when available."""
         result = self.evaluate_text(text, policy, phase)
         return result.action, result.redacted_text, result.matched_pattern, result.category, result.match_span
-
-    def _iter_scan_chunks(
-        self,
-        text: str,
-    ) -> Iterator[tuple[int, int]]:
-        yield from self._policy_evaluator.iter_scan_chunks(
-            text,
-            self._evaluation_limits(),
-        )
-
-    def _find_match_span(
-        self,
-        pat: re.Pattern,
-        text: str,
-    ) -> tuple[int, int] | None:
-        return self._policy_evaluator.find_match_span(
-            pat,
-            text,
-            self._evaluation_limits(),
-        )
-
-    def _collect_rule_matches(
-        self,
-        text: str,
-        pat: re.Pattern,
-    ) -> list[re.Match]:
-        """Collect non-overlapping matches across scan chunks for soft-capped redaction."""
-        return self._policy_evaluator.collect_rule_matches(
-            text,
-            pat,
-            self._evaluation_limits(),
-        )
-
-    @staticmethod
-    def _apply_rule_redactions(
-        text: str,
-        matches: list[re.Match],
-        replacement: str,
-    ) -> str:
-        """Apply redactions using precomputed match objects."""
-        return PolicyEvaluator.apply_rule_redactions(
-            text,
-            matches,
-            replacement,
-        )
 
     # --------------- Persistence helpers ---------------
     def list_user_overrides(self) -> dict[str, dict[str, object]]:

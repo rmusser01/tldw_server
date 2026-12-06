@@ -1261,5 +1261,1172 @@
   },
   "modelSelect_sort_localFirst": {
     "message": "Local-first"
+  },
+  "help_loadFailed": {
+    "message": "راهنما بارگیری نشد. دوباره متصل شوید، تغییرات را ذخیره کنید و سپس صفحه را دوباره بارگیری کنید."
+  },
+  "help_loading": {
+    "message": "در حال بارگیری راهنما…"
+  },
+  "help_confirmReload": {
+    "message": "این صفحه دوباره بارگیری شود؟ ممکن است تغییرات ذخیره‌نشده از بین بروند."
+  },
+  "help_reload": {
+    "message": "بارگیری دوبارهٔ صفحه"
+  },
+  "back": {
+    "message": "بازگشت"
+  },
+  "clear": {
+    "message": "پاک کردن"
+  },
+  "disabled": {
+    "message": "غیرفعال"
+  },
+  "enabled": {
+    "message": "فعال"
+  },
+  "no": {
+    "message": "خیر"
+  },
+  "yes": {
+    "message": "بله"
+  },
+  "pagination_itemsPerPage": {
+    "message": "{{count}} / صفحه"
+  },
+  "relativeTime_inMinutesShort": {
+    "message": "{{count}} دقیقه دیگر"
+  },
+  "relativeTime_inHoursShort": {
+    "message": "{{count}} ساعت دیگر"
+  },
+  "relativeTime_inDaysShort": {
+    "message": "{{count}} روز دیگر"
+  },
+  "relativeTime_minutesAgo_one": {
+    "message": "{{count}} دقیقه پیش"
+  },
+  "relativeTime_minutesAgo_other": {
+    "message": "{{count}} دقیقه پیش"
+  },
+  "relativeTime_inMinutes_one": {
+    "message": "{{count}} دقیقه دیگر"
+  },
+  "relativeTime_inMinutes_other": {
+    "message": "{{count}} دقیقه دیگر"
+  },
+  "relativeTime_hoursAgo_one": {
+    "message": "{{count}} ساعت پیش"
+  },
+  "relativeTime_hoursAgo_other": {
+    "message": "{{count}} ساعت پیش"
+  },
+  "relativeTime_inHours_one": {
+    "message": "{{count}} ساعت دیگر"
+  },
+  "relativeTime_inHours_other": {
+    "message": "{{count}} ساعت دیگر"
+  },
+  "relativeTime_daysAgo_one": {
+    "message": "{{count}} روز پیش"
+  },
+  "relativeTime_daysAgo_other": {
+    "message": "{{count}} روز پیش"
+  },
+  "relativeTime_inDays_one": {
+    "message": "{{count}} روز دیگر"
+  },
+  "relativeTime_inDays_other": {
+    "message": "{{count}} روز دیگر"
+  },
+  "temporaryChatDiscardConfirmation": {
+    "message": "این گفتگوی موقت دور انداخته شود؟\n\n«لغو» آن را روی این دستگاه نگه می‌دارد تا بتوانید پیش از ادامه، پیام‌ها را کپی کنید. «تأیید» پیام‌های آن را دور می‌اندازد."
+  },
+  "modelSelect_saveFailed": {
+    "message": "این مدل برای این زبانه انتخاب شده است. ترجیح شما ذخیره نشد."
+  },
+  "modelSelect_retrySave": {
+    "message": "تلاش دوباره برای ذخیرهٔ مدل"
+  },
+  "modelSelect_change": {
+    "message": "تغییر مدل"
+  },
+  "modelSelect_choose": {
+    "message": "انتخاب مدل"
+  },
+  "modelSelect_group_default": {
+    "message": "پیش‌فرض"
+  },
+  "modelSelect_group_local": {
+    "message": "محلی"
+  },
+  "modelSelect_readiness_notChecked": {
+    "message": "بررسی‌نشده"
+  },
+  "modelSelect_readiness_working": {
+    "message": "کار می‌کند"
+  },
+  "modelSelect_readiness_unreachable": {
+    "message": "در دسترس نیست"
+  },
+  "requestDetails": {
+    "message": "جزئیات درخواست"
+  },
+  "diagnostics": {
+    "message": "عیب‌یابی"
+  },
+  "storageQuota_exceededTitle": {
+    "message": "فضای ذخیره‌سازی تقریباً پر است"
+  },
+  "storageQuota_exceededDescription": {
+    "message": "فضای ذخیره‌سازی فضای کاری {{pct}}٪ پر است ({{usedMB}}/{{budgetMB}} مگابایت). ممکن است داده‌های جدید ذخیره نشوند. برای آزاد کردن فضا، فضاهای کاری قدیمی را بایگانی یا حذف کنید."
+  },
+  "storageQuota_warningTitle": {
+    "message": "فضای ذخیره‌سازی در حال پر شدن است"
+  },
+  "storageQuota_warningDescription": {
+    "message": "فضای ذخیره‌سازی فضای کاری {{pct}}٪ پر است ({{usedMB}}/{{budgetMB}} مگابایت). بایگانی فضاهای کاری قدیمی را در نظر بگیرید."
+  },
+  "copyCode": {
+    "message": "کپی کد"
+  },
+  "codeCopied": {
+    "message": "کپی شد"
+  },
+  "copyFailed": {
+    "message": "کپی نشد"
+  },
+  "copyFailedHint": {
+    "message": "متن را انتخاب کنید و با Ctrl+C (یا ⌘C در Mac) کپی کنید."
+  },
+  "table_scrollForMore": {
+    "message": "برای ستون‌های بیشتر پیمایش کنید ←"
+  },
+  "table_label": {
+    "message": "جدول"
+  },
+  "table_labelWithColumns": {
+    "message": "جدول: {{columns}}"
+  },
+  "deleteMessage_failed": {
+    "message": "نتوانستیم حذف را تأیید کنیم. پیش از تلاش دوباره، این گفتگو را دوباره بارگذاری کنید و پیام ذخیره‌شده را بررسی کنید."
+  },
+  "deleteMessage_descendants": {
+    "message": "این پیام پاسخ‌هایی دارد. ابتدا آن پاسخ‌ها، از جمله شاخه‌های دیگر، را حذف کنید و سپس دوباره تلاش کنید."
+  },
+  "deleteMessage_changed": {
+    "message": "پیام ذخیره‌شده تغییر کرده است. این گفتگو را دوباره بارگذاری کنید و پیش از حذف، آخرین نسخهٔ پیام را بررسی کنید."
+  },
+  "deleteMessage_busy": {
+    "message": "یک پاسخ هنوز در حال تولید است. پیش از حذف پیام ذخیره‌شده، صبر کنید تا تمام شود."
+  },
+  "deleteMessage_scope": {
+    "message": "سرور یا حساب واردشده تغییر کرده است. به سرور و حساب موردنظر برگردید و سپس این گفتگو را دوباره بارگذاری کنید."
+  },
+  "deleteMessage_unsupported": {
+    "message": "این گفتگو هنوز از حذف پیام‌های ذخیره‌شده در این نما پشتیبانی نمی‌کند."
+  },
+  "deleteMessage_sync": {
+    "message": "تنظیمات همگام‌سازی شما هنوز از حذف پیام‌های ذخیره‌شده در این نما پشتیبانی نمی‌کند."
+  },
+  "deleteMessage_unavailable": {
+    "message": "این پیام ذخیره‌شده در دسترس نیست. گفتگو را دوباره بارگذاری کنید تا پیام‌های فعلی آن را ببینید."
+  },
+  "deleteMessage_refreshFailed": {
+    "message": "پیام حذف شد، اما این نما یا نسخهٔ ذخیره‌شدهٔ آن تازه‌سازی نشد. پیش از ادامه، گفتگو را دوباره بارگذاری کنید."
+  },
+  "editMessage_label": {
+    "message": "ویرایش پیام"
+  },
+  "editMessage_failed": {
+    "message": "نتوانستیم تأیید کنیم که ویرایش شما ذخیره شده است یا نه. متن ویرایش‌شدهٔ شما حفظ شده است. آن را کپی کنید، سپس لغو کنید و این گفتگو را دوباره بارگذاری کنید تا پیش از ذخیرهٔ دوباره، پیام ذخیره‌شده را بررسی کنید."
+  },
+  "editMessage_changed": {
+    "message": "پیام ذخیره‌شده تغییر کرده است. متن ویرایش‌شدهٔ شما حفظ شده است. آن را کپی کنید، سپس لغو کنید و این گفتگو را دوباره بارگذاری کنید تا آخرین نسخه را بررسی کنید."
+  },
+  "editMessage_busy": {
+    "message": "یک پاسخ هنوز در حال تولید است. متن ویرایش‌شدهٔ شما حفظ شده است. صبر کنید تا تمام شود، سپس ویرایش خود را ذخیره کنید."
+  },
+  "editMessage_scope": {
+    "message": "سرور یا حساب واردشده تغییر کرده است. متن ویرایش‌شدهٔ شما حفظ شده است. آن را کپی کنید، سپس به سرور و حساب موردنظر برگردید و این گفتگو را دوباره بارگذاری کنید."
+  },
+  "editMessage_unsupported": {
+    "message": "این گفتگو هنوز از این نوع ویرایش پشتیبانی نمی‌کند. متن ویرایش‌شدهٔ شما حفظ شده است. پیش از لغو، آن را کپی کنید."
+  },
+  "editMessage_payload": {
+    "message": "در اینجا فقط پیام‌های متنی سادهٔ غیرخالی ذخیره می‌شوند. متن ویرایش‌شدهٔ شما حفظ شده است. پیش از لغو، آن را کپی کنید."
+  },
+  "editMessage_sync": {
+    "message": "تنظیمات همگام‌سازی شما هنوز از ویرایش پیام‌های ذخیره‌شده پشتیبانی نمی‌کند. متن ویرایش‌شدهٔ شما حفظ شده است. پیش از لغو، آن را کپی کنید."
+  },
+  "editMessage_retired": {
+    "message": "گفتگو یا متن ویرایش‌شده در حین این ذخیره تغییر کرد. متن ویرایش‌شدهٔ شما حفظ شده است. پیش از ذخیرهٔ دوباره، پیام فعلی را بررسی کنید."
+  },
+  "editMessage_setup": {
+    "message": "متن ویرایش‌شدهٔ شما حفظ شده است. تنظیمات گفتگو را بررسی کنید و سپس دوباره «ذخیره و ارسال» را بزنید."
+  },
+  "editMessage_unavailable": {
+    "message": "پیام ذخیره‌شده در این گفتگو در دسترس نیست. متن ویرایش‌شدهٔ شما حفظ شده است. آن را کپی کنید، سپس لغو کنید و این گفتگو را دوباره بارگذاری کنید تا پیام‌های فعلی آن را ببینید."
+  },
+  "editMessage_access": {
+    "message": "این حساب یا اتصال به پیام ذخیره‌شده دسترسی ندارد. متن ویرایش‌شدهٔ شما حفظ شده است. آن را کپی کنید، سپس اتصال به سرور و ورود به حساب را بررسی کنید و این گفتگو را دوباره بارگذاری کنید."
+  },
+  "editMessage_copy": {
+    "message": "کپی ویرایش"
+  },
+  "editMessage_copied": {
+    "message": "ویرایش کپی شد"
+  },
+  "editMessage_copying": {
+    "message": "در حال کپی ویرایش..."
+  },
+  "editMessage_copyFailed": {
+    "message": "کپی ناموفق بود. متن ویرایش‌شدهٔ خود را انتخاب کنید و از فرمان «کپی» مرورگر استفاده کنید."
+  },
+  "artifactsActions": {
+    "message": "کنش‌های خروجی"
+  },
+  "modelSettings_samplingNotSupported": {
+    "message": "توسط {{provider}} پشتیبانی نمی‌شود"
+  },
+  "modelSettings_samplingThisProvider": {
+    "message": "این ارائه‌دهنده"
+  },
+  "modelSettings_samplingSupportUnknown": {
+    "message": "ارسال نشد: سرور مشخص نمی‌کند که این مدل آن را می‌پذیرد یا نه"
+  },
+  "reasoning_edit": {
+    "message": "ویرایش تفکر"
+  },
+  "reasoning_invalidEdit": {
+    "message": "متن تفکر را وارد کنید و برچسب‌های تفکر را متوازن نگه دارید."
+  },
+  "error_providerUnavailableSummary": {
+    "message": "دسترسی به {{model}} ممکن نشد."
+  },
+  "error_providerUnavailableSummaryGeneric": {
+    "message": "دسترسی به ارائه‌دهندهٔ این مدل ممکن نشد."
+  },
+  "error_providerUnavailableHint": {
+    "message": "سرور tldw شما سالم است، اما ارائه‌دهندهٔ این مدل پاسخ نداد. ارائه‌دهنده را راه‌اندازی کنید یا مدل را عوض کنید."
+  },
+  "error_gatewayUnavailableHint": {
+    "message": "ارائه‌دهندهٔ مدل، یا پراکسی جلوی سرور tldw شما، پاسخ نداد. بررسی کنید که هر دو در حال اجرا باشند، یا مدل را عوض کنید."
+  },
+  "error_switchModel": {
+    "message": "تغییر مدل"
+  },
+  "error_imageArtifactsUnsupportedSummary": {
+    "message": "سرور tldw شما هنوز از تولید تصویر پشتیبانی نمی‌کند."
+  },
+  "error_imageArtifactsUnsupportedHint": {
+    "message": "به نسخه‌ای از tldw_server2 که خروجی‌های فایلی در آن فعال است به‌روزرسانی کنید و سپس دوباره تلاش کنید."
+  },
+  "error_imageBackendUnavailableSummary": {
+    "message": "تولید تصویر روی سرور شما در دسترس نیست."
+  },
+  "error_imageBackendUnavailableHint": {
+    "message": "یک بک‌اند تصویر (مثلاً Flux-Klein یا ZTurbo) را در پیکربندی سرور tldw خود فعال کنید و سپس دوباره تلاش کنید."
+  },
+  "commandPalette_loading": {
+    "message": "در حال بارگذاری فرمان‌ها…"
+  },
+  "commandPalette_loadFailed": {
+    "message": "فرمان‌ها بارگذاری نشدند. دوباره متصل شوید، ویرایش‌ها را ذخیره کنید و سپس صفحه را دوباره بارگذاری کنید."
+  },
+  "commandPalette_goToKnowledge": {
+    "message": "رفتن به دانش"
+  },
+  "commandPalette_goToPrompts": {
+    "message": "رفتن به پرامپت‌ها"
+  },
+  "commandPalette_goToDocumentation": {
+    "message": "رفتن به مستندات"
+  },
+  "commandPalette_toggleChatWithPage": {
+    "message": "روشن/خاموش کردن گفتگو با صفحهٔ فعلی"
+  },
+  "commandPalette_toggleChatWithPageDesc": {
+    "message": "پاسخ با استفاده از صفحهٔ باز در این زبانهٔ مرورگر"
+  },
+  "commandPalette_categoryChats": {
+    "message": "گفتگوها"
+  },
+  "commandPalette_categoryNotes": {
+    "message": "یادداشت‌ها"
+  },
+  "commandPalette_searchingContent": {
+    "message": "در حال جستجوی گفتگوها و یادداشت‌ها…"
+  },
+  "commandPalette_contentSearchFailed": {
+    "message": "جستجوی گفتگوها و یادداشت‌ها ممکن نشد."
+  },
+  "commandPalette_newNote": {
+    "message": "یادداشت جدید"
+  },
+  "commandPalette_untitledChat": {
+    "message": "گفتگوی بدون عنوان"
+  },
+  "commandPalette_untitledNote": {
+    "message": "یادداشت بدون عنوان"
+  },
+  "commandPalette_searchCommands": {
+    "message": "جستجوی فرمان‌ها"
+  },
+  "commandPalette_open": {
+    "message": "جستجوی فرمان‌ها"
+  },
+  "commandPalette_searchHistory": {
+    "message": "یافتن گفتگوها"
+  },
+  "commandPalette_searchHistoryDesc": {
+    "message": "تمرکز روی جستجوی تاریخچهٔ گفتگوها"
+  },
+  "undo_action": {
+    "message": "واگرد"
+  },
+  "undo_dismiss": {
+    "message": "بستن"
+  },
+  "undo_failed": {
+    "message": "بازیابی ممکن نشد. دوباره تلاش کنید."
+  },
+  "undo_restoredStatus": {
+    "message": "بازیابی شد."
+  },
+  "chatSidebar_historyLandmark": {
+    "message": "تاریخچهٔ گفتگو"
+  },
+  "chatSidebar_menuTitle": {
+    "message": "منو"
+  },
+  "chatSidebar_tabs_all": {
+    "message": "همه"
+  },
+  "chatSidebar_tabs_serverTotal": {
+    "message": "سرور ({{count}} در مجموع)"
+  },
+  "chatSidebar_tabs_foldersChats": {
+    "message": "پوشه‌ها ({count, plural, one {# گفتگو} other {# گفتگو}})"
+  },
+  "chatSidebar_local_search": {
+    "message": "جستجوی گفتگوهای روی دستگاه…"
+  },
+  "chatSidebar_local_help": {
+    "message": "گفتگوهای ذخیره‌شده روی این دستگاه. گفتگوهای وابسته به حساب برای حساب فعلی نمایش داده می‌شوند."
+  },
+  "chatSidebar_local_temporaryHelp": {
+    "message": "گفتگوی موقت شما باز می‌ماند. یک گفتگو را انتخاب کنید تا پیش‌نمایش پیام‌های ذخیره‌شدهٔ آن را ببینید."
+  },
+  "chatSidebar_local_readError": {
+    "message": "بارگذاری گفتگوهای این دستگاه ممکن نشد."
+  },
+  "chatSidebar_local_noMatches": {
+    "message": "هیچ گفتگوی منطبقی روی این دستگاه نیست."
+  },
+  "chatSidebar_local_empty": {
+    "message": "هیچ گفتگوی در دسترسی روی این دستگاه نیست."
+  },
+  "chatSidebar_local_previewAction": {
+    "message": "پیش‌نمایش گفتگو: {{title}}"
+  },
+  "chatSidebar_local_moreError": {
+    "message": "بارگذاری گفتگوهای بیشتر ممکن نشد. گفتگوهایی که قبلاً بارگذاری شده‌اند همچنان در دسترس‌اند."
+  },
+  "chatSidebar_local_previewError": {
+    "message": "پیش‌نمایش پیام‌ها در دسترس نیست. همچنان می‌توانید گفتگو را باز کنید."
+  },
+  "chatSidebar_local_openError": {
+    "message": "این گفتگو باز نشد. برای تلاش دوباره، آن را دوباره انتخاب کنید."
+  },
+  "chatSidebar_local_previewTitle": {
+    "message": "{{title}} — پیش‌نمایش فقط‌خواندنی"
+  },
+  "chatSidebar_local_closePreview": {
+    "message": "بستن پیش‌نمایش"
+  },
+  "chatSidebar_local_previewHelp": {
+    "message": "گفتگوی موقت شما باز می‌ماند. این‌ها پیام‌های ذخیره‌شده به ترتیب زمانی هستند؛ ممکن است پاسخ‌های جایگزین و نتایج مقایسه نیز در میان آن‌ها باشد."
+  },
+  "chatSidebar_local_previewReadError": {
+    "message": "خواندن این گفتگو ممکن نشد."
+  },
+  "chatSidebar_local_unavailable": {
+    "message": "این گفتگو دیگر در این نما در دسترس نیست."
+  },
+  "chatSidebar_local_storedMessages": {
+    "message": "پیام‌های ذخیره‌شده"
+  },
+  "chatSidebar_local_noMessages": {
+    "message": "هیچ پیام ذخیره‌شده‌ای در این گفتگو نیست."
+  },
+  "chatSidebar_local_alternative": {
+    "message": "پاسخ جایگزین {{index}} از {{count}}"
+  },
+  "chatSidebar_local_comparison": {
+    "message": "نتیجهٔ مقایسه"
+  },
+  "chatSidebar_local_comparisonPrompt": {
+    "message": "پرامپت مقایسه"
+  },
+  "chatSidebar_local_image": {
+    "message": "تصویر {{index}} از {{speaker}}"
+  },
+  "chatSidebar_local_roles_user": {
+    "message": "شما"
+  },
+  "chatSidebar_local_roles_assistant": {
+    "message": "دستیار"
+  },
+  "chatSidebar_local_roles_system": {
+    "message": "سیستم"
+  },
+  "chatSidebar_local_roles_tool": {
+    "message": "ابزار"
+  },
+  "chatSidebar_local_cachedPreviewAction": {
+    "message": "پیش‌نمایش گفتگوی کش‌شدهٔ سرور: {{title}} · {{id}}"
+  },
+  "chatSidebar_local_cachedOrigin": {
+    "message": "نسخهٔ کش‌شدهٔ سرور · فقط‌خواندنی"
+  },
+  "chatSidebar_local_cachedWorkspace": {
+    "message": "فضای کاری {{id}}"
+  },
+  "chatSidebar_local_cachedUnknownScope": {
+    "message": "دامنهٔ گفتگو نامشخص است"
+  },
+  "chatSidebar_local_chatReference": {
+    "message": "گفتگوی {{id}}"
+  },
+  "chatSidebar_local_cachedPreviewHelp": {
+    "message": "این‌ها پیام‌های ذخیره‌شده روی این دستگاه هستند. این نسخه ممکن است ناقص باشد یا ویرایش‌های محلی داشته باشد. گفتگوی باز شما بدون تغییر می‌ماند؛ برای ادامه، دوباره متصل شوید و تاریخچهٔ سرور را باز کنید."
+  },
+  "chatSidebar_local_cachedVerifyError": {
+    "message": "تأیید حساب برای نسخه‌های کش‌شدهٔ سرور ممکن نشد. گفتگوهای متعلق به نمایه همچنان در دسترس‌اند."
+  },
+  "chatSidebar_local_cachedVerifying": {
+    "message": "در حال تأیید حساب برای نسخه‌های کش‌شدهٔ سرور. گفتگوهای متعلق به نمایه همچنان در دسترس‌اند."
+  },
+  "chatSidebar_local_retryAccount": {
+    "message": "تلاش دوباره برای تأیید حساب"
+  },
+  "chatSidebar_findConversations": {
+    "message": "یافتن گفتگوها"
+  },
+  "chatSidebar_searchScope": {
+    "message": "جستجو در تاریخچهٔ {{source}}."
+  },
+  "chatSidebar_searchFromFolders": {
+    "message": "با تایپ کردن، تاریخچهٔ «سرور» و «روی این دستگاه» جستجو می‌شود."
+  },
+  "chatSidebar_discovery_allScope": {
+    "message": "جستجو در تاریخچهٔ «سرور» و «روی این دستگاه»."
+  },
+  "chatSidebar_discovery_serverGroup": {
+    "message": "نتایج سرور"
+  },
+  "chatSidebar_discovery_deviceGroup": {
+    "message": "نتایج «روی این دستگاه»"
+  },
+  "chatSidebar_discovery_verifyError": {
+    "message": "تأیید حساب برای تاریخچهٔ سرور ممکن نشد."
+  },
+  "chatSidebar_discovery_verifying": {
+    "message": "در حال تأیید حساب برای تاریخچهٔ سرور…"
+  },
+  "chatSidebar_discovery_offline": {
+    "message": "تاریخچهٔ سرور آفلاین است. نسخه‌های کش‌شدهٔ متعلق به شما در «روی این دستگاه» در دسترس می‌مانند."
+  },
+  "chatSidebar_discovery_refreshError": {
+    "message": "تازه‌سازی تاریخچهٔ سرور ممکن نشد. دوباره تلاش کنید؛ نسخه‌های کش‌شده در «روی این دستگاه» باقی می‌مانند."
+  },
+  "chatSidebar_discovery_noServerMatches": {
+    "message": "هیچ گفتگوی منطبقی در این صفحه از سرور نیست."
+  },
+  "chatSidebar_discovery_foreignScope": {
+    "message": "برخی نتایج سرور کنار گذاشته شدند، چون به دامنهٔ گفتگوی دیگری تعلق دارند."
+  },
+  "chatSidebar_discovery_page": {
+    "message": "صفحهٔ {{page}}"
+  },
+  "chatSidebar_folderConversationFallback": {
+    "message": "گفتگوی {{id}}"
+  },
+  "chatSidebar_folderAccountError": {
+    "message": "تأیید این حساب ممکن نیست."
+  },
+  "chatSidebar_foldersUnavailable": {
+    "message": "پوشه‌ها روی این سرور در دسترس نیستند."
+  },
+  "chatSidebar_folderLoadError": {
+    "message": "بارگذاری پوشه‌های این حساب ممکن نیست."
+  },
+  "chatSidebar_folderReadOnly": {
+    "message": "گفتگوی موقت می‌تواند پیش‌نمایش تاریخچه را نشان دهد. برای سازمان‌دهی آن، به «تاریخچه» بروید."
+  },
+  "chatSidebar_folderTitlesLoading": {
+    "message": "در حال بارگذاری جزئیات گفتگوها…"
+  },
+  "chatSidebar_folderTitlesPartial": {
+    "message": "برخی جزئیات گفتگوها در دسترس نیستند. پیوندهای پوشه همچنان نمایش داده می‌شوند."
+  },
+  "chatSidebar_foldersEmpty": {
+    "message": "هنوز پوشه‌ای وجود ندارد. برای سازمان‌دهی گفتگوهایتان یک پوشه بسازید."
+  },
+  "chatSidebar_folderCreated": {
+    "message": "پوشه با موفقیت ایجاد شد"
+  },
+  "chatSidebar_deletedDeviceCopyRetained": {
+    "message": "از تاریخچهٔ سرور حذف شد. یک نسخهٔ کش‌شده روی این دستگاه باقی مانده است، چون حذف آن ممکن نشد."
+  },
+  "chatSidebar_navigation": {
+    "message": "ناوبری"
+  },
+  "chatSidebar_state_inProgress": {
+    "message": "در حال انجام"
+  },
+  "chatSidebar_state_resolved": {
+    "message": "حل‌شده"
+  },
+  "chatSidebar_state_backlog": {
+    "message": "در صف انتظار"
+  },
+  "chatSidebar_state_nonViable": {
+    "message": "غیرعملی"
+  },
+  "chatSidebar_groups_today": {
+    "message": "امروز"
+  },
+  "chatSidebar_groups_thisWeek": {
+    "message": "این هفته"
+  },
+  "chatSidebar_groups_older": {
+    "message": "قدیمی‌تر"
+  },
+  "chatSidebar_movedChatToTrash": {
+    "message": "«{{title}}» به سطل زباله منتقل شد."
+  },
+  "chatSidebar_movedChatsToTrash_one": {
+    "message": "{{count}} گفتگو به سطل زباله منتقل شد."
+  },
+  "chatSidebar_movedChatsToTrash_other": {
+    "message": "{{count}} گفتگو به سطل زباله منتقل شدند."
+  },
+  "chatSidebar_undoPartialRestored": {
+    "message": "{{restored}} از {{total}} گفتگو بازیابی شد."
+  },
+  "chatSidebar_stillInTrashNamed": {
+    "message": "«{{title}}» هنوز در سطل زباله است."
+  },
+  "chatSidebar_stillInTrash_one": {
+    "message": "{{count}} گفتگو هنوز در سطل زباله است."
+  },
+  "chatSidebar_stillInTrash_other": {
+    "message": "{{count}} گفتگو هنوز در سطل زباله هستند."
+  },
+  "chatSidebar_viewTrash": {
+    "message": "مشاهدهٔ سطل زباله"
+  },
+  "chatSidebar_permanentlyDeleted": {
+    "message": "گفتگو برای همیشه حذف شد."
+  },
+  "chatSidebar_noSearchMatches": {
+    "message": "هیچ گفتگویی با «{{query}}» مطابقت ندارد"
+  },
+  "chatSidebar_clearSearch": {
+    "message": "پاک کردن جستجو"
+  },
+  "chatSidebar_chatSettings": {
+    "message": "تنظیمات گفتگو"
+  },
+  "chatSidebar_addToFolder": {
+    "message": "افزودن به پوشه…"
+  },
+  "chatSidebar_exportMarkdown": {
+    "message": "Markdown"
+  },
+  "chatSidebar_exportJson": {
+    "message": "JSON"
+  },
+  "chatSidebar_exportSuccess": {
+    "message": "گفتگو برون‌ریزی شد."
+  },
+  "chatSidebar_exportFailed": {
+    "message": "برون‌ریزی این گفتگو ممکن نشد. دوباره تلاش کنید."
+  },
+  "chatSidebar_exporting": {
+    "message": "در حال برون‌ریزی گفتگو…"
+  },
+  "chatSidebar_exportTooLarge": {
+    "message": "این گفتگو برای برون‌ریزی در اینجا خیلی بزرگ است. برای برون‌ریزی آن از چت‌بوک‌ها استفاده کنید."
+  },
+  "knowledgeSidebar_title": {
+    "message": "تاریخچهٔ دانش"
+  },
+  "contextCopilotPopup": {
+    "message": "کنش زمینه‌ای"
+  },
+  "contextCopilotPopupNoSelection": {
+    "message": "برای استفاده از کنش زمینه‌ای، ابتدا متنی را انتخاب کنید."
+  },
+  "contextCopilotPopupNoTab": {
+    "message": "هیچ زبانهٔ فعالی برای کنش زمینه‌ای پیدا نشد."
+  },
+  "contextCopilotPopupDeliveryFailed": {
+    "message": "پنجرهٔ زمینه‌ای باز نشد. بررسی کنید که tldw در این سایت مجاز باشد و دوباره تلاش کنید."
+  },
+  "popupStop": {
+    "message": "توقف"
+  },
+  "popupOpenSidepanel": {
+    "message": "باز کردن پنل جانبی"
+  },
+  "popupCopy": {
+    "message": "کپی"
+  },
+  "popupReplace": {
+    "message": "جایگزینی متن انتخاب‌شده"
+  },
+  "popupCancel": {
+    "message": "لغو"
+  },
+  "popupClose": {
+    "message": "بستن"
+  },
+  "popupNoSelection": {
+    "message": "متنی انتخاب نشده است."
+  },
+  "popupNoModel": {
+    "message": "برای ادامه یک مدل انتخاب کنید."
+  },
+  "popupStreaming": {
+    "message": "در حال دریافت پاسخ…"
+  },
+  "popupError": {
+    "message": "مشکلی پیش آمد. لطفاً دوباره تلاش کنید."
+  },
+  "popupPreviewLabel": {
+    "message": "پیش‌نمایش"
+  },
+  "popupResponseLabel": {
+    "message": "پاسخ"
+  },
+  "help_pageHelp": {
+    "message": "راهنمای صفحه"
+  },
+  "help_tutorials": {
+    "message": "آموزش‌ها"
+  },
+  "help_shortcuts": {
+    "message": "میان‌برها"
+  },
+  "help_tutorialsHint": {
+    "message": "آموزش‌ها را کامل کنید تا با رابط کاربری آشنا شوید"
+  },
+  "help_tutorialList": {
+    "message": "فهرست آموزش‌ها"
+  },
+  "help_shortcutList": {
+    "message": "فهرست میان‌برها"
+  },
+  "shortcuts_title": {
+    "message": "میان‌برهای صفحه‌کلید"
+  },
+  "shortcuts_showHelp": {
+    "message": "نمایش راهنما و آموزش‌ها"
+  },
+  "shortcuts_groups_general": {
+    "message": "عمومی"
+  },
+  "shortcuts_groups_chat": {
+    "message": "گفتگو"
+  },
+  "shortcuts_groups_navigation": {
+    "message": "ناوبری"
+  },
+  "shortcuts_groups_messageCards": {
+    "message": "کارت‌های پیام"
+  },
+  "shortcuts_openCommandPalette": {
+    "message": "باز کردن پالت فرمان"
+  },
+  "shortcuts_showKeyboardShortcuts": {
+    "message": "نمایش میان‌برهای صفحه‌کلید"
+  },
+  "shortcuts_focusTextarea": {
+    "message": "تمرکز روی کادر پیام"
+  },
+  "shortcuts_newChat": {
+    "message": "شروع گفتگوی جدید"
+  },
+  "shortcuts_toggleChatMode": {
+    "message": "روشن/خاموش کردن گفتگو با صفحهٔ فعلی"
+  },
+  "shortcuts_toggleWebSearch": {
+    "message": "روشن/خاموش کردن جستجوی وب"
+  },
+  "shortcuts_toggleQuickChat": {
+    "message": "روشن/خاموش کردن دستیار گفتگوی سریع"
+  },
+  "shortcuts_toggleSidebar": {
+    "message": "نمایش/پنهان کردن نوار کناری"
+  },
+  "shortcuts_goToPlayground": {
+    "message": "رفتن به زمین بازی"
+  },
+  "shortcuts_goToMedia": {
+    "message": "رفتن به رسانه"
+  },
+  "shortcuts_goToKnowledge": {
+    "message": "رفتن به دانش"
+  },
+  "shortcuts_goToNotes": {
+    "message": "رفتن به یادداشت‌ها"
+  },
+  "shortcuts_goToPrompts": {
+    "message": "رفتن به پرامپت‌ها"
+  },
+  "shortcuts_goToFlashcards": {
+    "message": "رفتن به فلش‌کارت‌ها"
+  },
+  "shortcuts_customizeHint": {
+    "message": "میان‌برها را می‌توان در تنظیمات سفارشی کرد"
+  },
+  "shortcuts_forCommands": {
+    "message": "برای فرمان‌ها"
+  },
+  "shortcuts_goToChat": {
+    "message": "رفتن به گفتگو"
+  },
+  "shortcuts_goToWorldBooks": {
+    "message": "رفتن به کتاب‌های جهان"
+  },
+  "shortcuts_goToDictionaries": {
+    "message": "رفتن به واژه‌نامه‌ها"
+  },
+  "shortcuts_goToCharacters": {
+    "message": "رفتن به شخصیت‌ها"
+  },
+  "shortcuts_toggleChatWithPage": {
+    "message": "روشن/خاموش کردن گفتگو با صفحهٔ فعلی"
+  },
+  "shortcuts_searchThread": {
+    "message": "جستجو در این گفتگو"
+  },
+  "shortcuts_switchModel": {
+    "message": "تغییر مدل"
+  },
+  "shortcuts_toggleArtifacts": {
+    "message": "نمایش/پنهان کردن پنل خروجی‌ها (در صورت دسترس بودن)"
+  },
+  "shortcuts_toggleCompare": {
+    "message": "روشن/خاموش کردن حالت مقایسه (در صورت فعال بودن)"
+  },
+  "shortcuts_toggleModes": {
+    "message": "باز کردن انتخابگر حالت"
+  },
+  "shortcuts_variantSwitch": {
+    "message": "نسخهٔ قبلی / بعدی پاسخ (روی یک پاسخ تمرکز کنید)"
+  },
+  "shortcuts_branchMessage": {
+    "message": "ایجاد شاخه از پیام انتخاب‌شده"
+  },
+  "shortcuts_regenerateLast": {
+    "message": "تولید دوبارهٔ آخرین پاسخ (روی یک پاسخ تمرکز کنید)"
+  },
+  "promptAssist_trigger": {
+    "message": "بهبود پرامپت"
+  },
+  "promptAssist_label": {
+    "message": "بهبود پرامپت من"
+  },
+  "promptAssist_menuLabel": {
+    "message": "کنش‌های بهبود پرامپت"
+  },
+  "promptAssist_autoModel": {
+    "message": "خودکار"
+  },
+  "promptAssist_activeModel": {
+    "message": "مدل فعال: {{model}}"
+  },
+  "promptAssist_emptyDraft": {
+    "message": "برای فعال شدن بهبود پرامپت، یک پیش‌نویس بنویسید."
+  },
+  "promptAssist_unsupported": {
+    "message": "بهبود پرامپت به نسخهٔ جدیدتری از سرور نیاز دارد."
+  },
+  "promptAssist_unknownCapability": {
+    "message": "برای بررسی در دسترس بودن بهبود پرامپت، دوباره متصل شوید."
+  },
+  "promptAssist_selectModelRecovery": {
+    "message": "برای بهبود این پیش‌نویس، یک مدل گفتگو انتخاب کنید."
+  },
+  "promptAssist_selectModel": {
+    "message": "انتخاب مدل"
+  },
+  "promptAssist_improveNow": {
+    "message": "بهبود فوری"
+  },
+  "promptAssist_improveNowHelp": {
+    "message": "اگر بررسی‌ها موفق باشند، این پیش‌نویس جایگزین می‌شود."
+  },
+  "promptAssist_reviewChanges": {
+    "message": "بازبینی تغییرات"
+  },
+  "promptAssist_reviewChangesHelp": {
+    "message": "پیش از اعمال، ویرایش و مقایسه کنید."
+  },
+  "promptAssist_buildFromRecipe": {
+    "message": "ساخت از دستورالعمل"
+  },
+  "promptAssist_buildFromRecipeHelp": {
+    "message": "یک دستورالعمل ساختاریافته را به‌صورت محلی در این پیش‌نویس کامپایل کنید."
+  },
+  "promptAssist_recipeRegion": {
+    "message": "سازندهٔ دستورالعمل"
+  },
+  "promptAssist_recipeLoading": {
+    "message": "در حال بارگذاری سازندهٔ دستورالعمل…"
+  },
+  "promptAssist_recipeTitle": {
+    "message": "ساخت از دستورالعمل"
+  },
+  "promptAssist_recipeDescription": {
+    "message": "به‌صورت محلی کامپایل کنید؛ هنگام اعمال، فقط پیش‌نویس فعلی جایگزین می‌شود."
+  },
+  "promptAssist_recipeApplied": {
+    "message": "دستورالعمل اعمال شد."
+  },
+  "promptAssist_undoRecipe": {
+    "message": "واگرد دستورالعمل"
+  },
+  "promptAssist_untitledRecipe": {
+    "message": "دستورالعمل بدون عنوان"
+  },
+  "promptAssist_recipeOffline": {
+    "message": "ذخیرهٔ دستورالعمل در حالت آفلاین در دسترس نیست. همچنان می‌توانید این پیش‌نویس محلی را ویرایش، پیش‌نمایش و اعمال کنید."
+  },
+  "promptAssist_recipeChecking": {
+    "message": "در حال بررسی پشتیبانی این سرور از ذخیرهٔ دستورالعمل. همچنان می‌توانید ویرایش، پیش‌نمایش و اعمال کنید."
+  },
+  "promptAssist_recipeUnsupported": {
+    "message": "این سرور هنوز از ذخیرهٔ دستورالعمل پشتیبانی نمی‌کند. همچنان می‌توانید ویرایش، پیش‌نمایش و اعمال کنید."
+  },
+  "promptAssist_recipeUnknown": {
+    "message": "ذخیرهٔ دستورالعمل در دسترس نیست، چون قابلیت‌های سرور تأیید نشدند. همچنان می‌توانید ویرایش، پیش‌نمایش و اعمال کنید."
+  },
+  "promptAssist_recipePrivateMode": {
+    "message": "ذخیرهٔ دستورالعمل در مرور خصوصی در دسترس نیست. همچنان می‌توانید ویرایش، پیش‌نمایش و اعمال کنید."
+  },
+  "promptAssist_recipeAuthorizationDenied": {
+    "message": "ذخیره یا به‌روزرسانی دستورالعمل در دسترس نیست، چون این حساب مجوز ندارد. همچنان می‌توانید ویرایش، پیش‌نمایش و اعمال کنید."
+  },
+  "promptAssist_recipeAuthorizationUnavailable": {
+    "message": "ذخیره یا به‌روزرسانی دستورالعمل در دسترس نیست، چون مجوز تأیید نشد. همچنان می‌توانید ویرایش، پیش‌نمایش و اعمال کنید."
+  },
+  "promptAssist_recipeSaveRollbackFailed": {
+    "message": "ذخیرهٔ دستورالعمل ممکن نشد و بازگردانی محلی آن نیز ناموفق بود. پیش از تلاش دوباره، کتابخانهٔ پرامپت را تازه‌سازی کنید."
+  },
+  "promptAssist_recipeUpdateRollbackFailed": {
+    "message": "به‌روزرسانی دستورالعمل ممکن نشد و بازگردانی محلی آن نیز ناموفق بود. پیش از تلاش دوباره، کتابخانهٔ پرامپت را تازه‌سازی کنید."
+  },
+  "promptAssist_recipeSaveUnverified": {
+    "message": "دستورالعمل به‌صورت محلی ذخیره شد، اما نتیجهٔ سرور تأیید نشد. پیش از ذخیره یا به‌روزرسانی دوباره، این دستورالعمل را با سرور تطبیق دهید."
+  },
+  "promptAssist_recipeUpdateUnverified": {
+    "message": "دستورالعمل به‌صورت محلی به‌روزرسانی شد، اما نتیجهٔ سرور تأیید نشد. پیش از ذخیره یا به‌روزرسانی دوباره، این دستورالعمل را با سرور تطبیق دهید."
+  },
+  "promptAssist_recipePersistenceUnverified": {
+    "message": "این دستورالعمل به‌صورت محلی وجود دارد، اما نتیجهٔ آن در سرور تأیید نشده است. پیش از ذخیره یا به‌روزرسانی دوباره، آن را با سرور تطبیق دهید."
+  },
+  "promptAssist_recipeOwnerUnknown": {
+    "message": "نتیجهٔ سرور و اتصال مسئول نامشخص است. ذخیره و به‌روزرسانی در همهٔ اتصال‌ها قفل شده‌اند. همچنان می‌توانید ویرایش، پیش‌نمایش و اعمال کنید."
+  },
+  "promptAssist_recipeForgetOperation": {
+    "message": "فراموش کردن عملیات حل‌نشده"
+  },
+  "promptAssist_recipeForgetRisk": {
+    "message": "ممکن است سرور قبلاً این دستورالعمل را ذخیره کرده باشد. فراموش کردن فقط این هشدار محلی را حذف می‌کند؛ تلاش دوباره ممکن است نسخهٔ تکراری ایجاد کند. هیچ داده‌ای از سرور حذف نخواهد شد."
+  },
+  "promptAssist_recipeConfirmForget": {
+    "message": "تأیید فراموش کردن"
+  },
+  "promptAssist_recipeForgotten": {
+    "message": "عملیات حل‌نشده فراموش شد. هیچ داده‌ای در سرور تغییر نکرد."
+  },
+  "promptAssist_recipeForgetFailed": {
+    "message": "فراموش کردن این عملیات ممکن نشد. همچنان قفل است؛ دوباره تلاش کنید."
+  },
+  "promptAssist_recipeSavedPending": {
+    "message": "دستورالعمل به‌صورت محلی ذخیره شد و وقتی سرور در دسترس باشد همگام‌سازی می‌شود."
+  },
+  "promptAssist_reviewTitle": {
+    "message": "بازبینی پرامپت بهبودیافته"
+  },
+  "promptAssist_appliedChanges": {
+    "message": "تغییرات اعمال‌شده"
+  },
+  "promptAssist_usedModel": {
+    "message": "مدل استفاده‌شده: {{model}} ({{provider}})"
+  },
+  "promptAssist_notice_draft_changed": {
+    "message": "پیش‌نویس در زمانی که این نتیجه باز بود تغییر کرد. اعمال عادی آن را بازنویسی نمی‌کند."
+  },
+  "promptAssist_notice_route_changed": {
+    "message": "مدل فعال در زمانی که این نتیجه باز بود تغییر کرد. پیش از اعمال، بازبینی کنید."
+  },
+  "promptAssist_notice_review_required": {
+    "message": "پیش از اعمال، اعلان‌های ایمنی را بازبینی کنید."
+  },
+  "promptAssist_reviewSafety": {
+    "message": "پیش از اعمال، اعلان‌های ایمنی را بازبینی کنید."
+  },
+  "promptAssist_safetyNotices": {
+    "message": "اعلان‌های ایمنی"
+  },
+  "promptAssist_observations": {
+    "message": "مشاهدات مدل"
+  },
+  "promptAssist_reviewViews": {
+    "message": "نماهای بازبینی"
+  },
+  "promptAssist_editTab": {
+    "message": "ویرایش"
+  },
+  "promptAssist_changesTab": {
+    "message": "تغییرات"
+  },
+  "promptAssist_candidateLabel": {
+    "message": "پرامپت بهبودیافتهٔ پیشنهادی"
+  },
+  "promptAssist_plainCandidateLabel": {
+    "message": "پرامپت بهبودیافتهٔ پیشنهادی (متن ساده)"
+  },
+  "promptAssist_changesLabel": {
+    "message": "تغییرات پرامپت"
+  },
+  "promptAssist_removed": {
+    "message": "حذف‌شده"
+  },
+  "promptAssist_added": {
+    "message": "افزوده‌شده"
+  },
+  "promptAssist_diffTooLarge": {
+    "message": "این مقایسه برای برجسته‌سازی ایمن خیلی بزرگ است. نسخهٔ پیشنهادی ساده نمایش داده می‌شود."
+  },
+  "promptAssist_copy": {
+    "message": "کپی"
+  },
+  "promptAssist_copied": {
+    "message": "نسخهٔ پیشنهادی کپی شد."
+  },
+  "promptAssist_copyFailed": {
+    "message": "کپی نسخهٔ پیشنهادی ممکن نشد."
+  },
+  "promptAssist_apply": {
+    "message": "اعمال روی پیش‌نویس"
+  },
+  "promptAssist_replaceCurrent": {
+    "message": "جایگزینی پیش‌نویس فعلی"
+  },
+  "promptAssist_confirmReplaceQuestion": {
+    "message": "پیش‌نویس فعلی با این نسخهٔ پیشنهادی جایگزین شود؟"
+  },
+  "promptAssist_confirmReplace": {
+    "message": "تأیید جایگزینی"
+  },
+  "promptAssist_undo": {
+    "message": "واگرد بهبود"
+  },
+  "promptAssist_viewChanges": {
+    "message": "مشاهدهٔ تغییرات"
+  },
+  "promptAssist_region": {
+    "message": "بهبود پرامپت"
+  },
+  "promptAssist_analyzing": {
+    "message": "در حال تحلیل با {{model}}"
+  },
+  "promptAssist_analyzingHelp": {
+    "message": "در حال بررسی وضوح، ساختار و محتوای محافظت‌شده."
+  },
+  "promptAssist_applied": {
+    "message": "بهبود اعمال شد."
+  },
+  "promptAssist_undone": {
+    "message": "بهبود واگردانی شد."
+  },
+  "promptAssist_noChange": {
+    "message": "بهبود مفیدی یافت نشد."
+  },
+  "promptAssist_modelRecovery": {
+    "message": "یک مدل گفتگو انتخاب کنید و دوباره تلاش کنید."
+  },
+  "promptAssist_retryCountdown": {
+    "message": "تلاش دوباره تا {{count}} ثانیهٔ دیگر ممکن می‌شود."
+  },
+  "promptAssist_errors_invalid_input": {
+    "message": "پیش‌نویس را بررسی کنید و دوباره تلاش کنید."
+  },
+  "promptAssist_errors_missing_model": {
+    "message": "یک مدل گفتگو انتخاب کنید و دوباره تلاش کنید."
+  },
+  "promptAssist_errors_unsupported_model": {
+    "message": "یک مدل گفتگوی پشتیبانی‌شده انتخاب کنید و دوباره تلاش کنید."
+  },
+  "promptAssist_errors_provider_not_configured": {
+    "message": "ارائه‌دهندهٔ انتخاب‌شده را پیکربندی کنید و دوباره تلاش کنید."
+  },
+  "promptAssist_errors_draft_too_large": {
+    "message": "پیش‌نویس را کوتاه‌تر کنید و دوباره تلاش کنید."
+  },
+  "promptAssist_errors_provider_rate_limited": {
+    "message": "ارائه‌دهندهٔ فعال به‌طور موقت با محدودیت نرخ درخواست روبه‌رو است."
+  },
+  "promptAssist_errors_provider_timeout": {
+    "message": "مهلت درخواست بهبود پرامپت به پایان رسید."
+  },
+  "promptAssist_errors_provider_unavailable": {
+    "message": "سرویس بهبود پرامپت در دسترس نیست."
+  },
+  "promptAssist_errors_model_refusal": {
+    "message": "مدل فعال از بهبود این پرامپت خودداری کرد."
+  },
+  "promptAssist_errors_invalid_model_output": {
+    "message": "مدل نتیجهٔ بهبود نامعتبری برگرداند."
+  },
+  "promptAssist_errors_preservation_failed": {
+    "message": "نسخهٔ پیشنهادی نتوانست محتوای محافظت‌شده را به‌طور ایمن حفظ کند."
+  },
+  "promptAssist_errors_internal_error": {
+    "message": "بهبود پرامپت ناموفق بود."
+  },
+  "promptAssist_warnings_unstructured_output": {
+    "message": "مدل یک نسخهٔ پیشنهادی بدون ساختار برگرداند."
+  },
+  "promptAssist_warnings_target_mismatch": {
+    "message": "هدف پاسخ با این پیش‌نویس مطابقت نداشت."
+  },
+  "promptAssist_warnings_placeholder_mismatch": {
+    "message": "یک یا چند جای‌نگهدار تغییر کرد."
+  },
+  "promptAssist_warnings_url_mismatch": {
+    "message": "یک یا چند URL تغییر کرد."
+  },
+  "promptAssist_warnings_protected_token_mismatch": {
+    "message": "محتوای محافظت‌شدهٔ پرامپت تغییر کرد."
+  },
+  "promptAssist_warnings_code_fence_mismatch": {
+    "message": "یک یا چند بلوک کد تغییر کرد یا نامتوازن شد."
+  },
+  "promptAssist_warnings_wrapper_mismatch": {
+    "message": "یک یا چند مرز بخش‌های ساختاریافته تغییر کرد."
+  },
+  "promptAssist_warnings_large_rewrite": {
+    "message": "بازنویسی گسترده است و به بازبینی نیاز دارد."
+  },
+  "promptAssist_warnings_unknown": {
+    "message": "اعلان ایمنی پرامپت."
+  },
+  "regenerateMessage_settings": {
+    "message": "تنظیمات گفتگو تأیید نشد. پاسخ جدیدی درخواست نشد. این گفتگوی ذخیره‌شده را دوباره بارگذاری کنید یا دوباره تلاش کنید؛ تبادل اصلی و پیش‌نویس شما حفظ شده‌اند."
+  },
+  "regenerateMessage_context": {
+    "message": "سرور تولید دوباره را رد کرد، چون این گفتگوی ذخیره‌شده از زمینهٔ پشتیبانی‌نشده استفاده می‌کند. تنظیمات ذخیره‌شده را بررسی کنید یا یک گفتگوی سازگار شروع کنید؛ تبادل اصلی و پیش‌نویس شما حفظ شده‌اند."
+  },
+  "regenerateMessage_changed": {
+    "message": "پیام ذخیره‌شده یا گفتگو تغییر کرد. تبادل اصلی و پیش‌نویس شما حفظ شده‌اند. پیش از تولید دوباره، گفتگوی موردنظر را دوباره بارگذاری کنید."
+  },
+  "regenerateMessage_scope": {
+    "message": "سرور یا حساب واردشده تغییر کرد. تبادل اصلی و پیش‌نویس شما حفظ شده‌اند. به سرور و حساب موردنظر برگردید و این گفتگو را دوباره بارگذاری کنید."
+  },
+  "regenerateMessage_unsupported": {
+    "message": "این پاسخ یا تنظیمات فعال آن هنوز از تولید دوباره پشتیبانی نمی‌کند. تبادل اصلی و پیش‌نویس شما حفظ شده‌اند. تنظیمات گفتگو و پاسخ را بررسی کنید یا یک گفتگوی ذخیره‌شدهٔ سازگار شروع کنید."
+  },
+  "regenerateMessage_failed": {
+    "message": "نتوانستیم پاسخ جدید را تأیید کنیم. تبادل اصلی و پیش‌نویس شما حفظ شده‌اند. پیش از تولید دوباره، این گفتگو را دوباره بارگذاری کنید و بخش بازیابی را بررسی کنید."
+  },
+  "continueMessage_settings": {
+    "message": "تنظیمات گفتگو تأیید نشد، بنابراین پاسخ ادامه داده نشد. این گفتگوی ذخیره‌شده را دوباره بارگذاری کنید یا دوباره تلاش کنید؛ تبادل اصلی و پیش‌نویس شما حفظ شده‌اند."
+  },
+  "continueMessage_context": {
+    "message": "سرور نتوانست این پاسخ را ادامه دهد، چون این گفتگوی ذخیره‌شده از زمینهٔ پشتیبانی‌نشده استفاده می‌کند. تنظیمات ذخیره‌شده را بررسی کنید یا یک گفتگوی سازگار شروع کنید؛ تبادل اصلی و پیش‌نویس شما حفظ شده‌اند."
+  },
+  "continueMessage_changed": {
+    "message": "پیام ذخیره‌شده یا گفتگو تغییر کرد. تبادل اصلی و پیش‌نویس شما حفظ شده‌اند. پیش از ادامهٔ پاسخ، گفتگو را دوباره بارگذاری کنید."
+  },
+  "continueMessage_scope": {
+    "message": "سرور یا حساب واردشده تغییر کرد. تبادل اصلی و پیش‌نویس شما حفظ شده‌اند. به سرور و حساب موردنظر برگردید و این گفتگو را دوباره بارگذاری کنید."
+  },
+  "continueMessage_unsupported": {
+    "message": "این پاسخ را نمی‌توان اینجا ادامه داد. تبادل اصلی و پیش‌نویس شما حفظ شده‌اند. برای ادامه، روی این پاسخ از «شاخهٔ جدید» استفاده کنید یا یک پیام پیگیری بفرستید."
+  },
+  "continueMessage_failed": {
+    "message": "نتوانستیم پاسخ ادامه‌یافته را تأیید کنیم. تبادل اصلی و پیش‌نویس شما حفظ شده‌اند. پیش از تلاش دوباره، این گفتگو را دوباره بارگذاری کنید و پاسخ ذخیره‌شده را بررسی کنید."
+  },
+  "saveToNotesUnavailable": {
+    "message": "یادداشت‌ها روی این سرور در دسترس نیست."
+  },
+  "openNote": {
+    "message": "باز کردن یادداشت"
+  },
+  "help_glossary": {
+    "message": "واژه‌نامه"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "گفتگو"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "مجموعه‌ای از پیام‌ها میان شما و یک مدل."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "گفتگوی موقت"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "گفتگویی که در تاریخچهٔ گفتگوهای شما ثبت نمی‌شود."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "ذخیره‌شده"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "برنامه آخرین تغییرات شما را روی این دستگاه یا روی سرور ذخیره کرد."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "برچسب"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "برچسبی که اضافه می‌کنید تا یادداشت‌ها یا گفتگوهای مرتبط آسان‌تر پیدا شوند."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "شخصیت"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "نقشی همراه با دستورالعمل‌هایی که شیوهٔ پاسخ‌دادن مدل را شکل می‌دهند."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "آواتار"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "تصویری که برای یک شخصیت نمایش داده می‌شود."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "دانش"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "منابعی که می‌توانید در آن‌ها جستجو کنید و برای پشتیبانی از پاسخ‌ها به کار ببرید."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "جستجو و زمینه"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "پنلی که در آن منابع را پیدا می‌کنید و انتخاب می‌کنید مدل در یک گفتگو چه چیزهایی را بخواند."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "مقایسه مدل‌ها"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "در صفحهٔ کامل گفتگو، یک پیام را به چند مدل بفرستید و پاسخ‌هایشان را مقایسه کنید."
   }
 }

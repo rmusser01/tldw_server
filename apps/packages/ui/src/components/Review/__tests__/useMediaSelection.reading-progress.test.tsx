@@ -1,3 +1,4 @@
+vi.mock('@/services/tldw/quick-ingest-authority', () => ({ useQuickIngestAuthority: () => 'verified-fixture', quickIngestAuthority: { capture: () => ({ authorityKey: 'verified-fixture', requestScope: { config: { serverUrl: 'http://localhost:8000', authMode: 'multi-user' }, userId: 'fixture' }, isCurrent: () => true }) } }))
 import React from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { renderHook, waitFor } from '@testing-library/react'
@@ -44,6 +45,7 @@ const createMediaItem = (id: string): MediaResultItem => ({
 } as MediaResultItem)
 
 const createDeps = (displayResults: MediaResultItem[]) => ({
+  ownerScope: "account-a",
   t: (key: string) => key,
   message: {
     error: vi.fn(),

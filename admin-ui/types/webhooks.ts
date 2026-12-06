@@ -42,11 +42,23 @@ export type WebhookDeleteResponse = {
   id: number;
 };
 
+export type WebhookOffsetPaginationMeta = {
+  mode: 'offset';
+  limit: number;
+  offset: number;
+  total: number | null;
+  has_more: boolean;
+  next_offset: number | null;
+};
+
 export type WebhookListResponse = {
   items: WebhookRegistration[];
   total: number;
   limit: number;
   offset: number;
+  pagination?: WebhookOffsetPaginationMeta;
+  has_more?: boolean | null;
+  next_offset?: number | null;
 };
 
 export type WebhookCatalogItem = {
@@ -247,6 +259,9 @@ export type WebhookDeliveryListResponse = {
   total: number;
   limit: number;
   offset: number;
+  pagination?: WebhookOffsetPaginationMeta;
+  has_more?: boolean | null;
+  next_offset?: number | null;
 };
 
 export type WebhookTestRequest = {

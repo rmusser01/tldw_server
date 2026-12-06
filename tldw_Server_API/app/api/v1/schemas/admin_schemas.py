@@ -73,8 +73,7 @@ class UserUpdateRequest(BaseModel):
     role: str | None = Field(None, pattern="^(user|admin)$")
     is_active: bool | None = None
     is_verified: bool | None = None
-    is_locked: bool | None = None
-    storage_quota_mb: int | None = Field(None, ge=100)
+    storage_quota_mb: int | None = Field(None, ge=0)
     reason: str | None = Field(default=None, min_length=8, max_length=500)
     admin_password: SecretStr | None = Field(default=None, max_length=128, repr=False)
     admin_reauth_token: SecretStr | None = Field(default=None, max_length=4096, repr=False)
@@ -100,6 +99,16 @@ class AdminPrivilegedActionRequest(BaseModel):
         return _blank_string_to_none(value)
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class SecurityUnlockRequest(AdminPrivilegedActionRequest):
+    """Request payload for an admin unlocking an account the owner locked."""
+
+
+class SecurityUnlockResponse(BaseModel):
+    """False when the account was not locked."""
+
+    unlocked: bool
 
 
 class AdminPasswordResetRequest(AdminPrivilegedActionRequest):
@@ -149,7 +158,7 @@ class AdminUserCreateRequest(BaseModel):
     role: str = Field("user", pattern="^(user|admin)$")
     is_active: bool = True
     is_verified: bool = True
-    storage_quota_mb: int | None = Field(None, ge=100)
+    storage_quota_mb: int | None = Field(None, ge=0)
 
     @field_validator("username")
     @classmethod
@@ -170,7 +179,9 @@ class UserSummary(BaseModel):
     """Summary information about a user"""
 
     id: int
-    uuid: UUID
+    # Optional: legacy SQLite installs bootstrapped the single-user row without a
+    # uuid; one NULL row must not 500 the whole admin users list.
+    uuid: UUID | None = None
     username: str
     email: str
     role: str
@@ -179,8 +190,9 @@ class UserSummary(BaseModel):
     mfa_enabled: bool = False
     created_at: datetime
     last_login: datetime | None = None
-    storage_quota_mb: int
+    storage_quota_mb: int | None
     storage_used_mb: float
+    security_locked_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -203,6 +215,7 @@ class UserDetailResponse(BaseModel):
     storage_quota_mb: int | None = None
     storage_used_mb: float | None = None
     is_locked: bool | None = None
+    security_locked_at: datetime | None = None
     failed_login_attempts: int | None = None
     locked_until: datetime | None = None
     metadata: Any | None = None
@@ -398,6 +411,8 @@ class LLMProviderOverrideRequest(BaseModel):
 
     is_enabled: bool | None = None
     allowed_models: list[str] | None = None
+    # Refused on every key; wins over allowed_models, which only the server's key follows (TASK-15582).
+    denied_models: list[str] | None = None
     config: dict[str, Any] | None = None
     api_key: str | None = None
     credential_fields: dict[str, Any] | None = None
@@ -412,6 +427,7 @@ class LLMProviderOverrideResponse(BaseModel):
     provider: str
     is_enabled: bool | None = None
     allowed_models: list[str] | None = None
+    denied_models: list[str] | None = None
     config: dict[str, Any] | None = None
     credential_fields: dict[str, Any] | None = None
     has_api_key: bool = False
@@ -473,7 +489,7 @@ class StorageStats(BaseModel):
     """Storage statistics"""
 
     total_used_mb: float
-    total_quota_mb: float
+    total_quota_mb: float | None
     average_used_mb: float
     max_used_mb: float
 

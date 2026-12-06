@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -20,7 +22,8 @@ from tldw_Server_API.app.api.v1.schemas.feedback_schemas import (
     FeedbackUpdateRequest,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
-from tldw_Server_API.app.core.RAG.rag_service.analytics_system import UnifiedFeedbackSystem, UserFeedbackStore
+from tldw_Server_API.app.core.RAG.rag_service.analytics_system import UserFeedbackStore
+import tldw_Server_API.app.core.RAG.rag_service.analytics_system as _analytics_system
 
 router = APIRouter()
 
@@ -62,17 +65,12 @@ def _merge_issues(existing: list[str], incoming: list[str]) -> list[str]:
     return merged
 
 
-def _get_feedback_store(db: CharactersRAGDB) -> UserFeedbackStore:
-    return UserFeedbackStore(db)
-
-
 async def _reserve_idempotency_record(
-    db: CharactersRAGDB,
+    store: UserFeedbackStore,
     key: str,
     issues: list[str],
     user_notes: str | None,
 ) -> tuple[bool, _IdempotencyRecord]:
-    store = _get_feedback_store(db)
     reserved, record = await store.claim_idempotency(
         key,
         issues,
@@ -88,13 +86,12 @@ async def _reserve_idempotency_record(
 
 
 async def _finalize_idempotency_record(
-    db: CharactersRAGDB,
+    store: UserFeedbackStore,
     key: str,
     feedback_id: str | None,
     fallback_issues: list[str],
     fallback_user_notes: str | None,
 ) -> tuple[list[str], str | None, bool]:
-    store = _get_feedback_store(db)
     return await store.finalize_idempotency(
         key,
         feedback_id,
@@ -103,18 +100,16 @@ async def _finalize_idempotency_record(
     )
 
 
-async def _clear_idempotency_record(db: CharactersRAGDB, key: str) -> None:
-    store = _get_feedback_store(db)
+async def _clear_idempotency_record(store: UserFeedbackStore, key: str) -> None:
     await store.clear_idempotency(key)
 
 
 async def _update_idempotency_record(
-    db: CharactersRAGDB,
+    store: UserFeedbackStore,
     key: str,
     issues: list[str],
     user_notes: str | None,
 ) -> None:
-    store = _get_feedback_store(db)
     await store.update_idempotency(key, issues, user_notes)
 
 
@@ -140,13 +135,19 @@ def _build_dedupe_key(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="query is required when message_id is not provided",
         )
-    doc_key = ",".join(sorted(document_ids)) if document_ids else ""
-    chunk_key = ",".join(sorted(chunk_ids)) if chunk_ids else ""
-    corpus = request.corpus or ""
-    return (
-        f"rag:{user_key}:{normalized_query}:{request.feedback_type}:"
-        f"{request.helpful}:{request.relevance_score}:{doc_key}:{chunk_key}:{corpus}"
-    )
+    identity = {
+        "user": user_key,
+        "conversation": conversation_id or "",
+        "query": normalized_query,
+        "feedback_type": request.feedback_type,
+        "helpful": request.helpful,
+        "relevance_score": request.relevance_score,
+        "documents": sorted(document_ids),
+        "chunks": sorted(chunk_ids),
+        "corpus": request.corpus or "",
+    }
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return f"rag:v2:{hashlib.sha256(encoded).hexdigest()}"
 
 
 def _ensure_conversation_owner(conversation: dict, current_user: User) -> None:
@@ -223,31 +224,30 @@ async def submit_explicit_feedback(
         chunk_ids=chunk_ids,
     )
 
-    reserved, existing = await _reserve_idempotency_record(db, dedupe_key, issues, payload.user_notes)
+    store = UserFeedbackStore(db)
+    reserved, existing = await _reserve_idempotency_record(store, dedupe_key, issues, payload.user_notes)
     if not reserved:
         if issues or payload.user_notes is not None:
             merged_issues = _merge_issues(existing.issues, issues)
             updated_notes = existing.user_notes if payload.user_notes is None else payload.user_notes
             if existing.feedback_id and not existing.pending:
-                collector = UnifiedFeedbackSystem(chacha_db=db)
-                if collector.user_feedback:
-                    try:
-                        await collector.user_feedback.merge_feedback_update(
-                            existing.feedback_id,
-                            issues=merged_issues or None,
-                            user_notes=updated_notes,
-                        )
-                    except (CharactersRAGDBError, HTTPException, ValueError) as e:
-                        logger.exception("Failed to merge feedback update")
-                        raise HTTPException(
-                            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                            detail="merge_feedback_update_failed",
-                        ) from e
-            await _update_idempotency_record(db, dedupe_key, merged_issues, updated_notes)
+                try:
+                    await store.merge_feedback_update(
+                        existing.feedback_id,
+                        issues=merged_issues or None,
+                        user_notes=updated_notes,
+                    )
+                except (CharactersRAGDBError, HTTPException, ValueError) as e:
+                    logger.exception("Failed to merge feedback update")
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail="merge_feedback_update_failed",
+                    ) from e
+            await _update_idempotency_record(store, dedupe_key, merged_issues, updated_notes)
         return ExplicitFeedbackResponse(ok=True, feedback_id=existing.feedback_id)
 
-    collector = UnifiedFeedbackSystem(chacha_db=db)
     try:
+        collector = _analytics_system.UnifiedFeedbackSystem(chacha_db=db, user_feedback_store=store)
         result = await collector.submit_feedback(
             conversation_id=resolved_conversation_id or "",
             query=resolved_query,
@@ -263,10 +263,10 @@ async def submit_explicit_feedback(
             message_id=payload.message_id,
         )
     except (HTTPException, ValueError, RuntimeError):
-        await _clear_idempotency_record(db, dedupe_key)
+        await _clear_idempotency_record(store, dedupe_key)
         raise
     except Exception as exc:
-        await _clear_idempotency_record(db, dedupe_key)
+        await _clear_idempotency_record(store, dedupe_key)
         logger.exception("Unexpected error in submit_feedback")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -278,11 +278,11 @@ async def submit_explicit_feedback(
 
     feedback_id = result.get("feedback_id")
     if resolved_conversation_id and not feedback_id:
-        await _clear_idempotency_record(db, dedupe_key)
+        await _clear_idempotency_record(store, dedupe_key)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Could not record feedback")
 
     final_issues, final_user_notes, has_pending_merge = await _finalize_idempotency_record(
-        db,
+        store,
         dedupe_key,
         feedback_id,
         issues,
@@ -291,9 +291,9 @@ async def submit_explicit_feedback(
 
     # If duplicates arrived while the record was pending, merge those updates now
     # so the persisted row reflects the final idempotent payload.
-    if feedback_id and has_pending_merge and collector.user_feedback:
+    if feedback_id and has_pending_merge:
         try:
-            await collector.user_feedback.merge_feedback_update(
+            await store.merge_feedback_update(
                 feedback_id,
                 issues=final_issues or None,
                 user_notes=final_user_notes,
@@ -333,7 +333,7 @@ async def list_feedback(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
         _ensure_conversation_owner(conversation, current_user)
 
-        store = UnifiedFeedbackSystem(chacha_db=db)
+        store = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
         if not store.user_feedback:
             return FeedbackListResponse(ok=True, feedback=[])
 
@@ -365,7 +365,7 @@ async def get_feedback(
     current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> FeedbackRecord:
-    store = UnifiedFeedbackSystem(chacha_db=db)
+    store = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
     if not store.user_feedback:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback record not found")
 
@@ -403,7 +403,7 @@ async def delete_feedback(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> FeedbackDeleteResponse:
     try:
-        store = UnifiedFeedbackSystem(chacha_db=db)
+        store = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
         if not store.user_feedback:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback record not found")
 
@@ -447,7 +447,7 @@ async def update_feedback(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> ExplicitFeedbackResponse:
     try:
-        store = UnifiedFeedbackSystem(chacha_db=db)
+        store = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
         if not store.user_feedback:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback record not found")
 

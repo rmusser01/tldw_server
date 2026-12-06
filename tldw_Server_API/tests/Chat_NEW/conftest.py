@@ -14,23 +14,12 @@ os.environ["TEST_MODE"] = "true"
 os.environ["DEFAULT_LLM_PROVIDER"] = "openai"
 os.environ["API_BEARER"] = os.environ.get("API_BEARER", "test-api-key-12345")
 os.environ["SINGLE_USER_API_KEY"] = os.environ.get("SINGLE_USER_API_KEY", "test-api-key-12345")
-# Keep app imports lightweight in Chat_NEW tests; avoids torch/faster_whisper import paths.
+# Use the standard minimal test profile without disabling other suites' routes.
 os.environ.setdefault("MINIMAL_TEST_APP", "1")
-_routes_disable = {
-    part.strip()
-    for part in str(os.environ.get("ROUTES_DISABLE", "")).split(",")
-    if part and part.strip()
-}
-_routes_disable.add("media")
-os.environ["ROUTES_DISABLE"] = ",".join(sorted(_routes_disable))
 # Reduce background services during tests
 os.environ.setdefault("DISABLE_AUTHNZ_SCHEDULER", "1")
 os.environ.setdefault("WORKFLOWS_SCHEDULER_ENABLED", "false")
-# Deterministic chat rate limits for integration tests
-os.environ.setdefault("TEST_CHAT_PER_USER_RPM", "2")
-os.environ.setdefault("TEST_CHAT_PER_CONVERSATION_RPM", "2")
-os.environ.setdefault("TEST_CHAT_GLOBAL_RPM", "10")
-os.environ.setdefault("TEST_CHAT_TOKENS_PER_MINUTE", "1000")
+# Chat rate limits belong to the scoped reset fixture below.
 
 # Load config to get API keys
 from tldw_Server_API.app.core.config import load_and_log_configs
@@ -101,14 +90,15 @@ def _override_character_chat_rate_limits_for_chat_new(monkeypatch):
 # =====================================================================
 
 @pytest.fixture(autouse=True)
-def _mock_perform_chat_api_call(monkeypatch):
+def _mock_perform_chat_api_call(monkeypatch, request):
     """
     Provide a deterministic fake LLM response so integration tests do not rely on
     external OpenAI connectivity. Tests that need custom behaviour can override
     this by patching `perform_chat_api_call` in the test body.
     """
-    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
+    if request.node.get_closest_marker("real_chat_service"):
+        # The fake sits on chat_service itself, so tests that drive the real adapter opt out.
+        return
     def _stream_generator():
 
         chunks = [
@@ -141,7 +131,7 @@ def _mock_perform_chat_api_call(monkeypatch):
             "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
         }
 
-    monkeypatch.setattr(chat_endpoint, "perform_chat_api_call", _fake_chat_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_chat_call)
 
 # =====================================================================
 # Test Markers
@@ -156,6 +146,7 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "slow: Tests that take > 1 second")
     config.addinivalue_line("markers", "requires_llm: Tests requiring LLM API")
     config.addinivalue_line("markers", "streaming: Tests for streaming responses")
+    config.addinivalue_line("markers", "real_chat_service: Skip the default chat_service.perform_chat_api_call fake")
 
 # =====================================================================
 # Rate Limiter Reset Between Tests
@@ -177,11 +168,10 @@ def _reset_chat_rate_limiter_between_tests(monkeypatch):
         monkeypatch.setenv("TEST_CHAT_GLOBAL_RPM", "10")
         monkeypatch.setenv("TEST_CHAT_TOKENS_PER_MINUTE", "1000")
         monkeypatch.delenv("TEST_CHAT_BURST_MULTIPLIER", raising=False)
-        from tldw_Server_API.app.core.Chat.rate_limiter import (
-            initialize_rate_limiter,
-        )
-        # Reinitialize each test to ensure TEST_CHAT_* env overrides apply.
-        rl = initialize_rate_limiter()
+        from tldw_Server_API.app.core.Chat import rate_limiter
+        # Restore the incoming cached owner along with the scoped env overrides.
+        monkeypatch.setattr(rate_limiter, "_rate_limiter", None)
+        rl = rate_limiter.initialize_rate_limiter()
         # Reset per-user and global buckets (both common test ids)
         rl.reset_user_limits("test_user")
         rl.reset_user_limits("1")  # single_user mode default user id
@@ -224,7 +214,8 @@ def chacha_db(temp_db_path) -> Generator[CharactersRAGDB, None, None]:
     """Create a real CharactersRAGDB instance for testing."""
     db = CharactersRAGDB(
         db_path=str(temp_db_path),
-        client_id="test_user"
+        client_id="1",
+        owner_user_id="1",
     )
     # Database is initialized in __init__, no need to call initialize_db
     try:
@@ -242,7 +233,7 @@ def populated_chacha_db(chacha_db) -> CharactersRAGDB:
         'description': 'A helpful assistant',
         'personality': 'Helpful and friendly',
         'system_prompt': 'You are a helpful AI assistant.',
-        'client_id': 'test_user'
+        'client_id': chacha_db.client_id
     }
     character_id = chacha_db.add_character_card(character_data)
 

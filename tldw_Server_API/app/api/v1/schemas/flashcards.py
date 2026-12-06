@@ -3,7 +3,7 @@ from datetime import date, datetime
 from typing import Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 from tldw_Server_API.app.api.v1.schemas.study_packs import (
@@ -11,6 +11,14 @@ from tldw_Server_API.app.api.v1.schemas.study_packs import (
     FlashcardDeepDiveTarget,
     StudyPackSourceSelection,
     StudyPackSummaryResponse,
+)
+
+# Core-owned since TASK-13950.15; re-exported for the API layer.
+from tldw_Server_API.app.core.Flashcards.flashcard_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
+    FlashcardCardType,
+    FlashcardGenerateRequest,
+    FlashcardGenerationType,
+    FlashcardPlanItem,
 )
 from tldw_Server_API.app.core.Flashcards.source_review import (
     SOURCE_REVIEW_OFFSET_CAPS,
@@ -23,8 +31,6 @@ DeckVisibility = Literal["private", "team", "org", "public"]
 DeckShareRole = Literal["owner", "editor", "viewer"]
 FlashcardTemplateModelType = Literal["basic", "basic_reverse", "cloze"]
 FlashcardTemplateFieldTarget = Literal["front_template", "back_template", "notes_template", "extra_template"]
-FlashcardCardType = Literal["basic", "basic_reverse", "cloze"]
-FlashcardGenerationType = Literal["basic", "basic_reverse", "cloze", "true_false"]
 
 
 def _default_offset_pagination_aliases(response):
@@ -176,6 +182,12 @@ class Deck(BaseModel):
     scheduler_type: DeckSchedulerType = "sm2_plus"
     scheduler_settings_json: Optional[str] = None
     scheduler_settings: DeckSchedulerSettingsEnvelope = Field(default_factory=DeckSchedulerSettingsEnvelope)
+
+    @field_validator("created_at", "last_modified", mode="before")
+    @classmethod
+    def _serialize_timestamps(cls, value: Any) -> Any:
+        """Keep database datetimes compatible with the public string contract."""
+        return value.isoformat() if isinstance(value, datetime) else value
 
     @model_validator(mode="before")
     def _populate_scheduler_settings(cls, data: Any) -> Any:
@@ -359,6 +371,12 @@ class Flashcard(BaseModel):
     scheduler_type: Optional[DeckSchedulerType] = None
     next_intervals: Optional[FlashcardReviewIntervalPreviews] = None
 
+    @field_validator("created_at", "last_modified", "due_at", "last_reviewed_at", mode="before")
+    @classmethod
+    def _serialize_timestamps(cls, value: Any) -> Any:
+        """Keep database datetimes compatible with the public string contract."""
+        return value.isoformat() if isinstance(value, datetime) else value
+
     @model_validator(mode="before")
     def _populate_tags(cls, data):
         if not isinstance(data, dict):
@@ -393,15 +411,37 @@ class FlashcardListResponse(BaseModel):
         return _default_offset_pagination_aliases(self)
 
 
+class StudyPackChapterSet(BaseModel):
+    id: str
+    title: str
+    source_id: str
+    source_title: str
+    card_count: int
+
+
+class StudyPackDeckCardsResponse(FlashcardListResponse):
+    chapters: list[StudyPackChapterSet]
+    all_cards_count: int
+
 class FlashcardBulkCreateResponse(BaseModel):
     items: list[Flashcard]
     count: int
+
+
+class FlashcardReviewContext(BaseModel):
+    """Explicit queue scope; a null deck selects an all-decks study run."""
+
+    review_mode: Literal["due", "cram"] = "due"
+    deck_id: int | None = Field(..., ge=1)
+    tag_filter: str | None = Field(None, max_length=256)
 
 
 class FlashcardReviewRequest(BaseModel):
     card_uuid: str
     rating: int = Field(..., ge=0, le=5, description="Anki 0-5 rating")
     answer_time_ms: Optional[int] = None
+    review_context: FlashcardReviewContext | None = None
+    review_session_id: int | None = Field(None, ge=1)
 
 
 class FlashcardReviewResponse(BaseModel):
@@ -421,6 +461,12 @@ class FlashcardReviewResponse(BaseModel):
     next_intervals: FlashcardReviewIntervalPreviews
     review_session_id: int | None = None
 
+    @field_validator("due_at", "last_reviewed_at", "last_modified", mode="before")
+    @classmethod
+    def _serialize_timestamps(cls, value: Any) -> Any:
+        """Keep database datetimes compatible with the public string contract."""
+        return value.isoformat() if isinstance(value, datetime) else value
+
 
 class FlashcardReviewSessionSummary(BaseModel):
     """Public summary of a flashcard review session returned by history endpoints."""
@@ -438,6 +484,12 @@ class FlashcardReviewSessionSummary(BaseModel):
     cards_reviewed: int = 0
     client_id: str
 
+    @field_validator("started_at", "last_activity_at", "completed_at", mode="before")
+    @classmethod
+    def _serialize_timestamps(cls, value: Any) -> Any:
+        """Keep database datetimes compatible with the public string contract."""
+        return value.isoformat() if isinstance(value, datetime) else value
+
     @field_validator("cards_reviewed", mode="before")
     @classmethod
     def _default_null_cards_reviewed(cls, value: Any) -> Any:
@@ -448,62 +500,6 @@ class FlashcardReviewSessionSummary(BaseModel):
 class FlashcardNextReviewResponse(BaseModel):
     card: Optional[Flashcard] = None
     selection_reason: Optional[Literal["learning_due", "review_due", "new", "none"]] = None
-
-
-class FlashcardPlanItem(BaseModel):
-    """One requested flashcard generation type and its target count."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    card_type: FlashcardGenerationType
-    count: int = Field(..., ge=1, le=100, strict=True)
-
-
-class FlashcardGenerateRequest(BaseModel):
-    text: str = Field(..., min_length=1, description="Source text to generate flashcards from")
-    num_cards: Optional[int] = Field(None, ge=1, le=100, description="Requested number of generated cards")
-    card_type: Optional[FlashcardCardType] = Field(None)
-    card_plan: Optional[list[FlashcardPlanItem]] = None
-    difficulty: Literal['easy', 'medium', 'hard', 'mixed'] = Field('mixed')
-    focus_topics: list[str] = Field(default_factory=list)
-    provider: Optional[str] = Field(None, description="Optional LLM provider override")
-    model: Optional[str] = Field(None, description="Optional LLM model override")
-    claims_verification_provider: Optional[str] = Field(None, description="Optional Claims verification LLM provider override")
-    claims_verification_model: Optional[str] = Field(None, description="Optional Claims verification LLM model override")
-
-    @model_validator(mode="before")
-    @classmethod
-    def _validate_raw_generation_shape(cls, value: Any) -> Any:
-        """Validate raw fields that must remain strict only for planned requests."""
-        if not isinstance(value, dict):
-            return value
-        has_plan = value.get("card_plan") is not None
-        if has_plan and value.get("card_type") is not None:
-            raise ValueError("card_plan and card_type are mutually exclusive")
-        if has_plan and "num_cards" not in value:
-            raise ValueError("num_cards is required when card_plan is present")
-        if has_plan and type(value.get("num_cards")) is not int:
-            raise ValueError("num_cards must be an integer when card_plan is present")
-        return value
-
-    @model_validator(mode="after")
-    def _validate_card_plan(self) -> "FlashcardGenerateRequest":
-        """Validate planned generation totals and fill legacy defaults."""
-        if self.card_plan is not None:
-            if len(self.card_plan) == 0:
-                raise ValueError("card_plan cannot be empty")
-            seen: set[str] = set()
-            for row in self.card_plan:
-                if row.card_type in seen:
-                    raise ValueError("card_plan cannot contain duplicate card_type rows")
-                seen.add(row.card_type)
-            total = sum(row.count for row in self.card_plan)
-            if self.num_cards != total:
-                raise ValueError("num_cards must equal the sum of card_plan counts")
-        else:
-            self.num_cards = self.num_cards or 10
-            self.card_type = self.card_type or "basic"
-        return self
 
 
 class GeneratedFlashcard(BaseModel):
@@ -606,6 +602,12 @@ class StudyAssistantThreadSummary(BaseModel):
     created_at: Optional[str] = None
     last_modified: Optional[str] = None
 
+    @field_validator("last_message_at", "created_at", "last_modified", mode="before")
+    @classmethod
+    def _serialize_timestamps(cls, value: Any) -> Any:
+        """Keep database datetimes compatible with the public string contract."""
+        return value.isoformat() if isinstance(value, datetime) else value
+
 
 class StudyAssistantMessage(BaseModel):
     id: int
@@ -620,6 +622,12 @@ class StudyAssistantMessage(BaseModel):
     model: Optional[str] = None
     created_at: Optional[str] = None
     client_id: str
+
+    @field_validator("created_at", mode="before")
+    @classmethod
+    def _serialize_timestamps(cls, value: Any) -> Any:
+        """Keep database datetimes compatible with the public string contract."""
+        return value.isoformat() if isinstance(value, datetime) else value
 
     @model_validator(mode="before")
     def _populate_json_fields(cls, data):

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -17,6 +17,8 @@ import {
   QuickIngestModalHost,
 } from "../QuickIngestButton"
 import { resolvePresetMap } from "@/components/Common/QuickIngest/presets"
+import { ResultsList } from "@/components/Media/ResultsList"
+import { MediaReviewResultsList } from "@/components/Review/MediaReviewResultsList"
 import { requestQuickIngestOpen } from "@/utils/quick-ingest-open"
 
 const presetStorage = vi.hoisted(() => ({
@@ -60,7 +62,8 @@ vi.mock("react-i18next", () => ({
   }),
 }))
 
-vi.mock("lucide-react", () => ({
+vi.mock("lucide-react", async (importOriginal) => ({
+  ...await importOriginal<typeof import("lucide-react")>(),
   UploadCloud: () => <span data-testid="upload-cloud" />,
 }))
 
@@ -122,6 +125,24 @@ describe("QuickIngestButton resume behavior", () => {
     presetStorage.isLoading = false
   })
 
+  it.each(["inspector", "review"])("hands an empty %s URL to the mounted session host", async (surface) => {
+    localStorage.removeItem("tldw:media:first-ingest-dismissed")
+    const user = userEvent.setup()
+    render(<><QuickIngestModalHost />{surface === "inspector" ? <ResultsList results={[]} selectedId={null} onSelect={vi.fn()} totalCount={0} loadedCount={0} isLoading={false} onOpenQuickIngest={requestQuickIngestOpen} /> : <MediaReviewResultsList state={{ t: (_key: string, value: string) => value, allResults: [], hasResults: false, selectedIds: [], previewedId: null, isFetching: false, query: "", total: 0, page: 1, pageSize: 10, listParentRef: { current: null } } as any} actions={{} as any} />}</>)
+    await user.type(screen.getByPlaceholderText(/youtube/i), "https://example.com/article")
+    await user.keyboard("{Enter}")
+    expect(useQuickIngestSessionStore.getState().session?.queueItems.map(item => item.url)).toEqual(["https://example.com/article"])
+  })
+
+  it("appends an ordinary handoff once and preserves draft settings", () => {
+    useQuickIngestSessionStore.getState().createDraftSession({ ...createEmptyQuickIngestSession(), visibility: "hidden", queueItems: [{ id: "prior", url: "https://example.com/prior", detectedType: "web", icon: "Globe", fileSize: 0, validation: { valid: true } }], presetConfig: { ...resolvePresetMap().standard, common: { ...resolvePresetMap().standard.common, overwrite_existing: true }, advancedValues: { api_name: "draft-provider" } } })
+    render(<QuickIngestModalHost />)
+    act(() => { requestQuickIngestOpen({ source: "manual", url: "https://example.com/article" }) })
+    expect(useQuickIngestSessionStore.getState().session?.queueItems.map(item => item.url)).toEqual(["https://example.com/prior", "https://example.com/article"])
+    expect(useQuickIngestSessionStore.getState().session?.presetConfig.advancedValues?.api_name).toBe("draft-provider")
+    expect(useQuickIngestSessionStore.getState().session?.presetConfig.common.overwrite_existing).toBe(true)
+  })
+
   it("waits for preset storage before consuming a pending open", () => {
     presetStorage.isLoading = true
     ;(window as typeof window & {
@@ -145,7 +166,7 @@ describe("QuickIngestButton resume behavior", () => {
         advancedValues: { api_name: "openai" },
       },
     })
-    useQuickIngestSessionStore.getState().upsertSession({
+    useQuickIngestSessionStore.getState().createDraftSession({
       ...createEmptyQuickIngestSession(),
       lifecycle: "draft",
       visibility: "visible",
@@ -242,7 +263,7 @@ describe("QuickIngestButton resume behavior", () => {
         advancedValues: { api_name: "openai" },
       },
     })
-    useQuickIngestSessionStore.getState().upsertSession({
+    useQuickIngestSessionStore.getState().createDraftSession({
       ...createEmptyQuickIngestSession(),
       lifecycle: "draft",
       visibility: "visible",
@@ -274,14 +295,14 @@ describe("QuickIngestButton resume behavior", () => {
     expect(modal).toHaveAttribute("data-standard-provider", "openai")
   })
 
-  it("rebases and seeds an existing named draft in one playlist open", () => {
+  it("preserves settings and seeds an existing named draft in one playlist open", () => {
     presetStorage.value = resolvePresetMap({
       standard: {
         ...resolvePresetMap().standard,
         advancedValues: { api_name: "openai" },
       },
     })
-    useQuickIngestSessionStore.getState().upsertSession({
+    useQuickIngestSessionStore.getState().createDraftSession({
       ...createEmptyQuickIngestSession(),
       visibility: "hidden",
       presetConfig: {
@@ -304,7 +325,7 @@ describe("QuickIngestButton resume behavior", () => {
     })
 
     const session = useQuickIngestSessionStore.getState().session
-    expect(session?.presetConfig.advancedValues?.api_name).toBe("openai")
+    expect(session?.presetConfig.advancedValues?.api_name).toBe("stale-provider")
     expect(session?.openDetail).toMatchObject({
       action: "playlist_preflight",
       url: "https://www.youtube.com/playlist?list=PL123",
@@ -316,7 +337,7 @@ describe("QuickIngestButton resume behavior", () => {
   })
 
   it("remounts and applies a first-source seed to an existing custom draft", () => {
-    useQuickIngestSessionStore.getState().upsertSession({
+    useQuickIngestSessionStore.getState().createDraftSession({
       ...createEmptyQuickIngestSession(),
       visibility: "hidden",
       selectedPreset: "custom",
@@ -356,7 +377,7 @@ describe("QuickIngestButton resume behavior", () => {
   })
 
   it("remounts a custom draft when a playlist seed changes its open detail", () => {
-    useQuickIngestSessionStore.getState().upsertSession({
+    useQuickIngestSessionStore.getState().createDraftSession({
       ...createEmptyQuickIngestSession(),
       visibility: "hidden",
       selectedPreset: "custom",
@@ -395,7 +416,7 @@ describe("QuickIngestButton resume behavior", () => {
   it.each(["processing", "completed"] as const)(
     "keeps a %s session snapshot when a seeded open arrives",
     (lifecycle) => {
-      useQuickIngestSessionStore.getState().upsertSession({
+      useQuickIngestSessionStore.getState().createDraftSession({
         ...createEmptyQuickIngestSession(),
         lifecycle,
         visibility: "hidden",
@@ -433,7 +454,7 @@ describe("QuickIngestButton resume behavior", () => {
   it("captures current settings when Ingest More creates a new draft", async () => {
     const user = userEvent.setup()
     const completed = createEmptyQuickIngestSession()
-    useQuickIngestSessionStore.getState().upsertSession({
+    useQuickIngestSessionStore.getState().createDraftSession({
       ...completed,
       lifecycle: "completed",
       visibility: "visible",
@@ -482,7 +503,7 @@ describe("QuickIngestButton resume behavior", () => {
         },
       })
       const existing = createEmptyQuickIngestSession()
-      useQuickIngestSessionStore.getState().upsertSession({
+      useQuickIngestSessionStore.getState().createDraftSession({
         ...existing,
         lifecycle,
         visibility: "visible",
@@ -511,7 +532,7 @@ describe("QuickIngestButton resume behavior", () => {
     const user = userEvent.setup()
     const session = createEmptyQuickIngestSession()
 
-    useQuickIngestSessionStore.getState().upsertSession({
+    useQuickIngestSessionStore.getState().createDraftSession({
       id: session.id,
       lifecycle: "processing",
       visibility: "hidden",
@@ -538,7 +559,7 @@ describe("QuickIngestButton resume behavior", () => {
   it("shows the secondary CTA only for draft sessions with queued items", async () => {
     const user = userEvent.setup()
 
-    useQuickIngestSessionStore.getState().upsertSession({
+    useQuickIngestSessionStore.getState().createDraftSession({
       ...createEmptyQuickIngestSession(),
       lifecycle: "draft",
       visibility: "hidden",
@@ -574,7 +595,7 @@ describe("QuickIngestButton resume behavior", () => {
   })
 
   it("keeps the modal host mounted while a resumable session exists", () => {
-    useQuickIngestSessionStore.getState().upsertSession({
+    useQuickIngestSessionStore.getState().createDraftSession({
       ...createEmptyQuickIngestSession(),
       lifecycle: "processing",
       visibility: "hidden",
@@ -647,3 +668,18 @@ describe("QuickIngestButton resume behavior", () => {
     expect(session?.presetConfig.typeDefaults.document?.ocr).toBe(false)
   })
 })
+
+vi.mock("@plasmohq/storage", async () => import("../../../../../../tldw-frontend/extension/shims/plasmo-storage"))
+vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: { getCurrentUser: async () => ({ id: 1 }) } }))
+vi.mock("@/services/tldw/deployment-mode", () => ({ isHostedTldwDeployment: () => false }))
+vi.mock("@/services/tldw-server", () => ({ getWebSearchPrompt: vi.fn(), LEGACY_SERVICE_PROMPT_DEFAULTS: {}, promptForRag: vi.fn() }))
+import { quickIngestAuthority } from "@/services/tldw/quick-ingest-authority"
+let releaseAuthority: (() => void) | undefined
+beforeEach(async () => {
+  localStorage.setItem("tldwConfig", JSON.stringify({ serverUrl: "https://test.test", authMode: "single-user", apiKey: "synthetic" }))
+  useQuickIngestSessionStore.getState().setAuthority(null)
+  releaseAuthority = quickIngestAuthority.retain()
+  await waitFor(() => expect(useQuickIngestSessionStore.getState().authorityKey).toBeTruthy())
+})
+afterEach(() => releaseAuthority?.())
+vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: { initialize: async () => {}, ensureConfigForRequest: async () => JSON.parse(localStorage.getItem("tldwConfig") || "null") } }))

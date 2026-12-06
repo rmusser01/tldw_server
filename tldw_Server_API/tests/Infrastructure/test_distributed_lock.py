@@ -2,8 +2,13 @@
 """Tests for the distributed lock module."""
 
 import os
+import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from multiprocessing import get_context
 from pathlib import Path
+from threading import Condition, Event, get_ident
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -15,6 +20,9 @@ from tldw_Server_API.app.core.Infrastructure.distributed_lock import (
     RedisLock,
     acquire_migration_lock,
 )
+
+
+pytestmark = pytest.mark.unit
 
 
 # ======================================================================
@@ -62,24 +70,51 @@ class TestFileLockAcquireRelease:
 
         assert lock_path.exists()
 
+    @pytest.mark.parametrize("contended_first_attempt", [False, True])
     def test_release_does_not_unlink_same_process_reacquired_lock(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
+        contended_first_attempt: bool,
     ) -> None:
-        """A prior owner cannot unlink a lock reacquired during its close path."""
+        """A prior owner cannot unlink a lock reacquired during its close path.
+
+        The contended case makes the reacquire's first lock attempt fail, so acquire closes
+        an fd that reuses the just-closed number. That re-entered the patched close and
+        flaked in CI as [True, False].
+        """
         lock_path = tmp_path / "same-process-reacquire.lock"
         first = FileLock(lock_path, timeout=2)
         second = FileLock(lock_path, timeout=2)
         assert first.acquire() is True
         first_fd = first._fd
         assert first_fd is not None
+        if contended_first_attempt:
+            real_lock = distributed_lock_module._acquire_platform_file_lock
+            lock_calls = 0
+
+            def _contended_once(fd: int) -> None:
+                """Refuse the reacquire's first lock attempt, then lock for real."""
+                nonlocal lock_calls
+                lock_calls += 1
+                if lock_calls == 1:
+                    raise OSError("simulated EWOULDBLOCK")
+                real_lock(fd)
+
+            monkeypatch.setattr(
+                distributed_lock_module, "_acquire_platform_file_lock", _contended_once
+            )
         reacquired: list[bool] = []
+        reacquire_started = False
         real_close = distributed_lock_module.os.close
 
         def _close_and_reacquire(fd: int) -> None:
+            # Set the flag before acquiring: acquire may reopen the lock file under the
+            # just-closed fd number and close it on a retry, re-entering this patch.
+            nonlocal reacquire_started
             real_close(fd)
-            if fd == first_fd and not reacquired:
+            if fd == first_fd and not reacquire_started:
+                reacquire_started = True
                 reacquired.append(second.acquire())
 
         monkeypatch.setattr(distributed_lock_module.os, "close", _close_and_reacquire)
@@ -87,6 +122,9 @@ class TestFileLockAcquireRelease:
             first.release()
             assert reacquired == [True]
             assert lock_path.exists()
+            if contended_first_attempt:
+                # The contended path ran: one refused attempt, then the successful one.
+                assert lock_calls == 2
         finally:
             second.release()
 
@@ -471,3 +509,306 @@ class TestAcquireMigrationLock:
 
         assert calls == 1
         assert not (tmp_path / "redis_no_rerun.lock").exists()
+
+
+class _ExpiringRedis(_MockRedis):
+    """A token-checked test server with a virtual clock and observable renewals."""
+
+    def __init__(self):
+        super().__init__()
+        self.clock = 0.0
+        self.expires_at = 0.0
+        self.changed = Condition()
+        self.fail_renew = False
+        self.renew_count = 0
+        self.release_count = 0
+
+    def advance(self, seconds):
+        with self.changed:
+            self.clock += seconds
+            if self.clock >= self.expires_at:
+                self._store.clear()
+
+    def set(self, key, value, ex=0, nx=False):
+        with self.changed:
+            result = super().set(key, value, ex=ex, nx=nx)
+            if result:
+                self.expires_at = self.clock + ex
+            return result
+
+    def eval(self, script, num_keys, *args):
+        with self.changed:
+            if "expire" in script:
+                self.renew_count += 1
+                self.changed.notify_all()
+                if self.fail_renew:
+                    raise ConnectionError("simulated renewal interruption")
+            else:
+                self.release_count += 1
+            result = super().eval(script, num_keys, *args)
+            if result and "expire" in script:
+                self.expires_at = self.clock + int(args[2])
+            return result
+
+    def wait_for_renewal_after(self, count):
+        with self.changed:
+            return self.changed.wait_for(lambda: self.renew_count > count, timeout=2)
+
+
+@pytest.fixture
+def migration_redis(monkeypatch):
+    client = _ExpiringRedis()
+    monkeypatch.setattr(distributed_lock_module, "_redis_mod", MagicMock(from_url=MagicMock(return_value=client)))
+    monkeypatch.setattr(distributed_lock_module, "RedisLock", partial(RedisLock, ttl=1))
+    return client
+
+
+def test_migration_renews_across_several_lease_periods(tmp_path, migration_redis):
+    client = migration_redis
+    with acquire_migration_lock(lock_dir=tmp_path, lock_name="clock", redis_url="redis://fixture", timeout=0) as owner:
+        for _ in range(4):
+            with client.changed:
+                count = client.renew_count
+                client.advance(0.8)
+            assert client.wait_for_renewal_after(count), "the running migration failed to renew its lease"
+            assert not RedisLock(client, key=owner.key, timeout=0, ttl=1).acquire()
+    assert client.clock > 3
+    assert client.get(owner.key) is None
+    assert client.close_calls == 1
+
+
+def test_redis_contention_never_starts_body_or_local_fallback(tmp_path, migration_redis):
+    migration_redis.set("tldw:held:lock", "other", ex=10, nx=True)
+    with pytest.raises(LockAcquisitionError):
+        with acquire_migration_lock(
+            lock_dir=tmp_path, lock_name="held", redis_url="redis://fixture", timeout=0,
+            allow_file_fallback_on_redis_error=True,
+        ):
+            pytest.fail("a Redis contender entered the protected operation")
+    assert migration_redis.close_calls == 1
+    assert not (tmp_path / "held.lock").exists()
+
+
+@pytest.mark.parametrize("lost_to", ["another-owner", "connection-failure"])
+def test_redis_lease_loss_is_reported_even_if_the_body_returns(tmp_path, migration_redis, lost_to):
+    client = migration_redis
+    with pytest.raises(LockAcquisitionError, match="ownership|lease"):
+        with acquire_migration_lock(lock_dir=tmp_path, redis_url="redis://fixture") as owner:
+            if lost_to == "another-owner":
+                client.set(owner.key, "successor", ex=10)
+            else:
+                with client.changed:
+                    count = client.renew_count
+                    client.fail_renew = True
+                assert client.wait_for_renewal_after(count)
+                # A later successful connection cannot erase observed lease loss.
+                client.fail_renew = False
+    if lost_to == "another-owner":
+        assert client.get(owner.key) == "successor"
+    assert client.close_calls == 1
+    assert not (tmp_path / "db_migration.lock").exists()
+
+
+def test_protected_exception_keeps_its_identity_after_lease_loss(tmp_path, migration_redis):
+    sentinel = ValueError("migration body failed")
+    with pytest.raises(ValueError) as error:
+        with acquire_migration_lock(lock_dir=tmp_path, redis_url="redis://fixture") as owner:
+            migration_redis.set(owner.key, "successor", ex=10)
+            raise sentinel
+    assert error.value is sentinel
+    assert migration_redis.get(owner.key) == "successor"
+    assert migration_redis.release_count == 1
+    assert migration_redis.close_calls == 1
+
+
+@pytest.mark.parametrize("body_fails", [False, True])
+def test_context_drains_an_inflight_renewal_before_closing(tmp_path, migration_redis, monkeypatch, body_fails):
+    client = migration_redis
+    real_eval = client.eval
+    renewing, leaving, unblock = Event(), Event(), Event()
+    caller_id = None
+
+    def hold_renewal(script, *args):
+        if "expire" in script and get_ident() != caller_id:
+            renewing.set()
+            if not unblock.wait(4):
+                raise TimeoutError("test renewal was never released")
+        return real_eval(script, *args)
+
+    monkeypatch.setattr(client, "eval", hold_renewal)
+
+    def migrate():
+        nonlocal caller_id
+        caller_id = get_ident()
+        with acquire_migration_lock(lock_dir=tmp_path, redis_url="redis://fixture"):
+            assert renewing.wait(2)
+            leaving.set()
+            if body_fails:
+                raise ValueError("simulated migration error")
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        done = pool.submit(migrate)
+        try:
+            assert leaving.wait(3)
+            assert not done.done()
+            assert client.release_count == client.close_calls == 0
+        finally:
+            unblock.set()
+        if body_fails:
+            with pytest.raises(ValueError, match="simulated migration error"):
+                done.result(timeout=3)
+        else:
+            done.result(timeout=3)
+    assert client.release_count == client.close_calls == 1
+
+
+def test_checkpoint_waits_for_an_already_running_renewal(tmp_path, migration_redis, monkeypatch):
+    client = migration_redis
+    real_eval = client.eval
+    renewing, checkpoint, allow_failure, passed = Event(), Event(), Event(), Event()
+    caller_id = None
+
+    def fail_background_renewal(script, *args):
+        if "expire" in script and get_ident() != caller_id:
+            renewing.set()
+            if not allow_failure.wait(4):
+                raise TimeoutError("test renewal was never released")
+            raise ConnectionError("simulated lost renewal")
+        return real_eval(script, *args)
+
+    monkeypatch.setattr(client, "eval", fail_background_renewal)
+
+    def migrate():
+        nonlocal caller_id
+        caller_id = get_ident()
+        with acquire_migration_lock(lock_dir=tmp_path, redis_url="redis://fixture"):
+            assert renewing.wait(2)
+            checkpoint.set()
+            distributed_lock_module.check_migration_lock_ownership()
+            passed.set()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        done = pool.submit(migrate)
+        try:
+            assert checkpoint.wait(3)
+            assert not passed.wait(0.2), "checkpoint authorized a commit while an earlier renewal was unconfirmed"
+        finally:
+            allow_failure.set()
+        with pytest.raises(LockAcquisitionError):
+            done.result(timeout=3)
+        assert not passed.is_set()
+
+
+def _hold_file_lock_until_exit(lock_path, pipe):
+    lock = FileLock(lock_path, timeout=1)
+    with pipe:
+        pipe.send(lock.acquire())
+        pipe.recv()
+    # Returning ends the child process with its descriptor still open.
+
+
+def test_file_lock_identity_survives_contention_and_owner_process_exit(tmp_path):
+    path = tmp_path / "process.lock"
+    ctx = get_context("spawn")
+    parent, child = ctx.Pipe()
+    holder = ctx.Process(target=_hold_file_lock_until_exit, args=(str(path), child))
+    holder.start()
+    child.close()
+    try:
+        assert parent.poll(10) and parent.recv()
+        identity = path.stat()
+        os.utime(path, (1, 1))
+        contender = FileLock(path, timeout=0, stale_timeout=0)
+        contender.release()
+        assert not contender.acquire()
+        parent.send("exit")
+        holder.join(10)
+        assert holder.exitcode == 0
+        with contender:
+            assert os.path.samestat(identity, path.stat())
+        contender.release()
+        assert os.path.samestat(identity, path.stat())
+    finally:
+        parent.close()
+        if holder.is_alive():
+            holder.terminate()
+            holder.join(5)
+
+
+@pytest.mark.parametrize("runner", ["media", "authnz"])
+def test_public_migration_stops_before_committing_after_lease_takeover(tmp_path, migration_redis, monkeypatch, runner):
+    from tldw_Server_API.app.core.AuthNZ import migrations as authnz
+    from tldw_Server_API.app.core.DB_Management import db_migration
+    from tldw_Server_API.app.core.DB_Management.migrations import Migration
+
+    path = tmp_path / "store.db"
+    if runner == "media":
+        catalog = tmp_path / "catalog"
+        catalog.mkdir()
+        (catalog / "001_first.sql").write_text("CREATE TABLE first_step (id INTEGER);")
+        (catalog / "002_second.sql").write_text("CREATE TABLE second_step (id INTEGER);")
+        migrator = db_migration.DatabaseMigrator(str(path), migrations_dir=str(catalog))
+        execute = migrator._execute_migration_statements
+        key = "tldw:db_migration:lock"
+
+        def lose_after_sql(*args, **kwargs):
+            execute(*args, **kwargs)
+            migration_redis.set(key, "successor", ex=10)
+
+        monkeypatch.setattr(db_migration, "redis_url_env", lambda: "redis://fixture")
+        monkeypatch.setattr(migrator, "_execute_migration_statements", lose_after_sql)
+        start = partial(migrator.migrate_to_version, 2, create_backup=False)
+    else:
+        key = "tldw:authnz_migration:lock"
+
+        def lose_after_sql(conn):
+            conn.execute("CREATE TABLE first_step (id INTEGER)")
+            migration_redis.set(key, "successor", ex=10)
+
+        migrations = [
+            Migration(1, "first", lose_after_sql),
+            Migration(2, "second", lambda conn: conn.execute("CREATE TABLE second_step (id INTEGER)")),
+        ]
+        monkeypatch.setattr(authnz, "redis_url_env", lambda: "redis://fixture")
+        monkeypatch.setattr(authnz, "get_authnz_migrations", lambda: migrations)
+        start = partial(authnz.apply_authnz_migrations, path)
+
+    with pytest.raises((LockAcquisitionError, db_migration.MigrationError), match="ownership|lease"):
+        start()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT version FROM schema_migrations").fetchall() == []
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name IN ('first_step', 'second_step')").fetchall() == []
+    assert migration_redis.get(key) == "successor"
+    assert migration_redis.close_calls == 1
+
+
+@pytest.mark.parametrize("successor_committed", [False, True])
+def test_failed_media_migration_cannot_replace_successor_history(
+    tmp_path, migration_redis, monkeypatch, successor_committed,
+):
+    from tldw_Server_API.app.core.DB_Management import db_migration
+
+    path = tmp_path / "media.db"
+    catalog = tmp_path / "catalog"
+    catalog.mkdir()
+    (catalog / "001_first.sql").write_text("CREATE TABLE first_step (id INTEGER);")
+    migrator = db_migration.DatabaseMigrator(str(path), migrations_dir=str(catalog))
+
+    def fail_during_preparation(_sql):
+        migration_redis.set("tldw:db_migration:lock", "successor", ex=10)
+        if successor_committed:
+            with sqlite3.connect(path) as successor:
+                successor.execute(
+                    "INSERT INTO schema_migrations VALUES (1, 'new owner', 'sum', CURRENT_TIMESTAMP, 1, 1, NULL)"
+                )
+        raise sqlite3.OperationalError("interrupted schema operation")
+
+    monkeypatch.setattr(db_migration, "redis_url_env", lambda: "redis://fixture")
+    monkeypatch.setattr(migrator, "_prepare_migration_statements", fail_during_preparation)
+    with pytest.raises(db_migration.MigrationError, match="interrupted schema operation"):
+        migrator.migrate_to_version(1, create_backup=False)
+
+    with sqlite3.connect(path) as conn:
+        history = conn.execute("SELECT name, success FROM schema_migrations").fetchall()
+    assert history == ([("new owner", 1)] if successor_committed else [])
+    assert migration_redis.get("tldw:db_migration:lock") == "successor"

@@ -61,8 +61,12 @@ _STAKEHOLDER_NOTIFICATION_RECIPIENT_LIMIT = 100
 _STAKEHOLDER_NOTIFICATION_STATUSES = frozenset({"pending", "sending", "sent", "failed"})
 _UNSET = object()
 
+def _default_store_path() -> Path:
+    """Select a configured Admin store without consulting another profile's root."""
+    configured = os.getenv("SYSTEM_OPS_STORE_PATH", "").strip()
+    return Path(configured) if configured else Path(get_database_dir()) / "system_ops.json"
 _STORE_LOCK = Lock()
-_STORE_PATH = Path(get_database_dir()) / "system_ops.json"
+_STORE_PATH = _default_store_path()
 _LOCK_TIMEOUT_SECONDS = float(os.getenv("SYSTEM_OPS_LOCK_TIMEOUT", "5"))
 _STRICT_STORE_MAX_BYTES = 67_108_864
 _STRICT_STORE_READ_CHUNK_BYTES = 1024 * 1024
@@ -573,9 +577,10 @@ def _load_store() -> dict[str, Any]:
 
 
 def _atomic_write_store(path: Path, store: dict[str, Any]) -> None:
-    """Publish one complete JSON object with file and directory durability."""
+    """Publish complete JSON with file and supported parent-directory durability."""
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(store, indent=2, sort_keys=False).encode("utf-8")
+    # mkstemp creates the file with owner-only permissions on supporting platforms.
     fd, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.",
         dir=path.parent,
@@ -583,7 +588,6 @@ def _atomic_write_store(path: Path, store: dict[str, Any]) -> None:
     temporary_path = Path(temporary_name)
     descriptor_open = True
     try:
-        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "wb", closefd=True) as stream:
             descriptor_open = False
             written = stream.write(payload)
@@ -593,6 +597,9 @@ def _atomic_write_store(path: Path, store: dict[str, Any]) -> None:
             os.fsync(stream.fileno())
         os.replace(temporary_path, path)
 
+        # Windows cannot open directory descriptors for fsync.
+        if os.name == "nt":
+            return
         directory_fd = os.open(path.parent, os.O_RDONLY)
         try:
             try:
@@ -1943,6 +1950,126 @@ def _complete_stakeholder_notification_recipient(
         raise WebhookError(WebhookErrorCode.OPERATION_FAILED)
 
 
+def _find_existing_stakeholder_notification_command(
+    *,
+    command_id: str,
+    request_fingerprint: str,
+) -> dict[str, Any] | None:
+    with _locked_store(strict=True) as store:
+        existing = _find_stakeholder_notification_command(
+            store,
+            command_id=command_id,
+            request_fingerprint=request_fingerprint,
+        )
+        if existing is not None:
+            return json.loads(json.dumps(existing))
+    return None
+
+
+def _create_or_load_stakeholder_notification_command_sync(
+    *,
+    incident_id: str,
+    recipients: list[str],
+    message: str | None,
+    actor: str | None,
+    command_id: str,
+    request_fingerprint: str,
+    producer: AdminWebhookEventProducer | None,
+    preparation: Any,
+) -> tuple[dict[str, Any], bool]:
+    created = [False]
+    command: dict[str, Any] | None = None
+    with _locked_store(
+        write=True,
+        strict=True,
+        should_write=lambda created=created: created[0],
+    ) as store:
+        command = _find_stakeholder_notification_command(
+            store,
+            command_id=command_id,
+            request_fingerprint=request_fingerprint,
+        )
+        if command is None:
+            now = _now_iso()
+            commands = _prune_expired_stakeholder_notification_commands(
+                store,
+                now=_incident_timestamp(now),
+            )
+            if len(commands) >= _STAKEHOLDER_NOTIFICATION_COMMAND_LIMIT:
+                raise WebhookError(WebhookErrorCode.OPERATION_FAILED)
+            incident = _incident_from_store(store, incident_id=incident_id)
+            subject = (
+                f"[Incident {incident['id']}] {incident['title']} - {incident['status']}"
+            ).replace("\r", " ").replace("\n", " ")
+            text_body = "\n".join(
+                str(part)
+                for part in (
+                    f"Incident: {incident['title']}",
+                    f"Status: {incident['status']}",
+                    f"Severity: {incident['severity']}",
+                    "",
+                    message or incident.get("summary") or "",
+                )
+            )
+            if not 1 <= len(subject) <= 998 or not 1 <= len(text_body) <= 16_384:
+                raise ValueError("invalid_notification")
+            updated_incident = _normalize_incident_record(incident)
+            updated_incident["timeline"] = list(
+                updated_incident.get("timeline") or []
+            )
+            updated_incident["timeline"].append(
+                {
+                    "id": f"evt_{uuid4().hex[:10]}",
+                    "message": (
+                        "Stakeholder notification requested for "
+                        f"{len(recipients)} recipient(s)"
+                    ),
+                    "created_at": now,
+                    "actor": actor or "system",
+                }
+            )
+            updated_incident["version"] = int(updated_incident["version"]) + 1
+            updated_incident["updated_at"] = now
+            updated_incident["updated_by"] = actor
+            incidents = store.get("incidents", [])
+            for index, stored_incident in enumerate(incidents):
+                if stored_incident.get("id") == incident_id:
+                    incidents[index] = updated_incident
+                    break
+            else:
+                raise ValueError("not_found")
+            if producer is not None and preparation is not None:
+                _append_pending_incident_marker(
+                    store,
+                    _aggregate_incident_marker(
+                        producer,
+                        preparation,
+                        incident=updated_incident,
+                        event_type="incident.updated",
+                    ),
+                )
+            command = {
+                "command_id": command_id,
+                "request_fingerprint": request_fingerprint,
+                "incident_id": incident_id,
+                "subject": subject,
+                "text_body": text_body,
+                "recipients": [
+                    {"email": email_addr, "status": "pending", "error": None}
+                    for email_addr in recipients
+                ],
+                "created_at": now,
+            }
+            store.setdefault(
+                "incident_stakeholder_notification_commands",
+                [],
+            ).append(command)
+            created[0] = True
+    if command is None:
+        raise WebhookError(WebhookErrorCode.OPERATION_FAILED)
+    return json.loads(json.dumps(command)), not created[0]
+
+
 async def _load_or_create_stakeholder_notification_command(
     *,
     incident_id: str,
@@ -1954,111 +2081,30 @@ async def _load_or_create_stakeholder_notification_command(
     webhook_event_producer: AdminWebhookEventProducer | None,
     source_request_id: str | None,
 ) -> tuple[dict[str, Any], bool]:
-    with _locked_store(strict=True) as store:
-        existing = _find_stakeholder_notification_command(
-            store,
-            command_id=command_id,
-            request_fingerprint=request_fingerprint,
-        )
-        if existing is not None:
-            return json.loads(json.dumps(existing)), True
+    existing = await asyncio.to_thread(
+        _find_existing_stakeholder_notification_command,
+        command_id=command_id,
+        request_fingerprint=request_fingerprint,
+    )
+    if existing is not None:
+        return existing, True
 
     producer, preparation = await _prepare_incident_capture(
         webhook_event_producer=webhook_event_producer,
         source_request_id=source_request_id,
     )
-    created = [False]
-    command: dict[str, Any] | None = None
     async with _incident_marker_publication_guard(producer, preparation):
-        with _locked_store(
-            write=True,
-            strict=True,
-            should_write=lambda created=created: created[0],
-        ) as store:
-            command = _find_stakeholder_notification_command(
-                store,
-                command_id=command_id,
-                request_fingerprint=request_fingerprint,
-            )
-            if command is None:
-                now = _now_iso()
-                commands = _prune_expired_stakeholder_notification_commands(
-                    store,
-                    now=_incident_timestamp(now),
-                )
-                if len(commands) >= _STAKEHOLDER_NOTIFICATION_COMMAND_LIMIT:
-                    raise WebhookError(WebhookErrorCode.OPERATION_FAILED)
-                incident = _incident_from_store(store, incident_id=incident_id)
-                subject = (
-                    f"[Incident {incident['id']}] {incident['title']} - {incident['status']}"
-                ).replace("\r", " ").replace("\n", " ")
-                text_body = "\n".join(
-                    str(part)
-                    for part in (
-                        f"Incident: {incident['title']}",
-                        f"Status: {incident['status']}",
-                        f"Severity: {incident['severity']}",
-                        "",
-                        message or incident.get("summary") or "",
-                    )
-                )
-                if not 1 <= len(subject) <= 998 or not 1 <= len(text_body) <= 16_384:
-                    raise ValueError("invalid_notification")
-                updated_incident = _normalize_incident_record(incident)
-                updated_incident["timeline"] = list(
-                    updated_incident.get("timeline") or []
-                )
-                updated_incident["timeline"].append(
-                    {
-                        "id": f"evt_{uuid4().hex[:10]}",
-                        "message": (
-                            "Stakeholder notification requested for "
-                            f"{len(recipients)} recipient(s)"
-                        ),
-                        "created_at": now,
-                        "actor": actor or "system",
-                    }
-                )
-                updated_incident["version"] = int(updated_incident["version"]) + 1
-                updated_incident["updated_at"] = now
-                updated_incident["updated_by"] = actor
-                incidents = store.get("incidents", [])
-                for index, stored_incident in enumerate(incidents):
-                    if stored_incident.get("id") == incident_id:
-                        incidents[index] = updated_incident
-                        break
-                else:
-                    raise ValueError("not_found")
-                if producer is not None and preparation is not None:
-                    _append_pending_incident_marker(
-                        store,
-                        _aggregate_incident_marker(
-                            producer,
-                            preparation,
-                            incident=updated_incident,
-                            event_type="incident.updated",
-                        ),
-                    )
-                command = {
-                    "command_id": command_id,
-                    "request_fingerprint": request_fingerprint,
-                    "incident_id": incident_id,
-                    "subject": subject,
-                    "text_body": text_body,
-                    "recipients": [
-                        {"email": email_addr, "status": "pending", "error": None}
-                        for email_addr in recipients
-                    ],
-                    "created_at": now,
-                }
-                store.setdefault(
-                    "incident_stakeholder_notification_commands",
-                    [],
-                ).append(command)
-                created[0] = True
-    if command is None:
-        raise WebhookError(WebhookErrorCode.OPERATION_FAILED)
-    return json.loads(json.dumps(command)), not created[0]
+        return await asyncio.to_thread(
+            _create_or_load_stakeholder_notification_command_sync,
+            incident_id=incident_id,
+            recipients=recipients,
+            message=message,
+            actor=actor,
+            command_id=command_id,
+            request_fingerprint=request_fingerprint,
+            producer=producer,
+            preparation=preparation,
+        )
 
 
 async def notify_incident_stakeholders(
@@ -2111,7 +2157,8 @@ async def notify_incident_stakeholders(
         else None
     )
     while True:
-        email_addr = _claim_stakeholder_notification_recipient(
+        email_addr = await asyncio.to_thread(
+            _claim_stakeholder_notification_recipient,
             command_id=command_id,
             request_fingerprint=request_fingerprint,
         )
@@ -2132,7 +2179,8 @@ async def notify_incident_stakeholders(
                 "Incident stakeholder notification failed for recipient: {}",
                 type(exc).__name__,
             )
-            _complete_stakeholder_notification_recipient(
+            await asyncio.to_thread(
+                _complete_stakeholder_notification_recipient,
                 command_id=command_id,
                 request_fingerprint=request_fingerprint,
                 email_addr=email_addr,
@@ -2144,7 +2192,8 @@ async def notify_incident_stakeholders(
                 logger.warning(
                     "Incident stakeholder notification provider rejected delivery"
                 )
-            _complete_stakeholder_notification_recipient(
+            await asyncio.to_thread(
+                _complete_stakeholder_notification_recipient,
                 command_id=command_id,
                 request_fingerprint=request_fingerprint,
                 email_addr=email_addr,
@@ -2152,7 +2201,8 @@ async def notify_incident_stakeholders(
                 error=None if accepted is True else "Delivery failed",
             )
 
-    final_command = _read_stakeholder_notification_command(
+    final_command = await asyncio.to_thread(
+        _read_stakeholder_notification_command,
         command_id=command_id,
         request_fingerprint=request_fingerprint,
     )

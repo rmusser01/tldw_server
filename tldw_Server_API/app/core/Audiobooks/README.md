@@ -4,12 +4,13 @@ Audiobooks contains the text parsing, chapter/tag interpretation, subtitle gener
 
 ## Start Here
 
+- `chapter_detection.py` detects ebook headings for both the preview API and the synthesis worker.
 - `tag_parser.py` parses audiobook markup, chapter markers, scalar controls, speed controls, and timestamp tags.
 - `subtitle_generator.py` creates subtitle cues and exports SRT, VTT, and ASS output.
 - `subtitle_parser.py` normalizes existing subtitle or plain-text inputs.
 - `alignment_utils.py` applies timing anchors, scales payloads for playback speed, and stitches alignment payloads.
 - Related API surface: `tldw_Server_API/app/api/v1/endpoints/audio/audiobooks.py`, declared under `/audiobooks`.
-- Related schemas: `tldw_Server_API/app/api/v1/schemas/audiobook_schemas.py`.
+- Related schemas: `tldw_Server_API/app/api/v1/schemas/audiobook_schemas.py`; the alignment and subtitle models (`AlignmentPayload`, `AlignmentWord`, `ChapterPreview`, subtitle literals) are defined in this package's `audiobook_schemas.py`; the api module re-exports them.
 - Related tests: `tldw_Server_API/tests/Audiobooks/`.
 
 ## Responsibilities

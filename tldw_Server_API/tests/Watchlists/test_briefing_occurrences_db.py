@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from threading import Barrier, Event
 from typing import Any
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management import Watchlists_DB as watchlists_module
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, QueryResult
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
@@ -795,8 +796,12 @@ class _CapturingPostgresBackend:
     def create_tables(self, ddl: str) -> None:
         self.ddl = ddl
 
-    def execute(self, query: str, params: tuple[Any, ...] = ()) -> None:
+    def transaction(self) -> nullcontext[_CapturingPostgresBackend]:
+        return nullcontext(self)
+
+    def execute(self, query: str, params: tuple[Any, ...] = (), *, connection: Any = None) -> QueryResult:
         self.executed.append(query)
+        return QueryResult(rows=[], rowcount=0)
 
     def get_table_info(self, table_name: str) -> list[dict[str, Any]]:
         existing_columns = {
@@ -808,7 +813,12 @@ class _CapturingPostgresBackend:
         return [{"name": name} for name in existing_columns.get(table_name, set())]
 
 
-def test_postgres_schema_includes_briefing_occurrence_contract():
+def test_postgres_schema_includes_briefing_occurrence_contract(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(WatchlistsDatabase, "_schema_init_keys", set())
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.Watchlists_DB.ensure_tag_identity",
+        lambda *_args: None,
+    )
     backend = _CapturingPostgresBackend()
 
     WatchlistsDatabase(user_id=1, backend=backend)  # type: ignore[arg-type]

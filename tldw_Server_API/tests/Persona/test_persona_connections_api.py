@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import persona as persona_ep
@@ -223,7 +224,7 @@ def test_persona_connection_test_executes_request_with_redacted_preview(
             captured.update(kwargs)
             return _MockHTTPResponse()
 
-        monkeypatch.setattr(persona_ep, "afetch", fake_afetch, raising=False)
+        monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", fake_afetch, raising=False)
         monkeypatch.setattr(
             persona_connections,
             "evaluate_url_policy",
@@ -307,7 +308,7 @@ def test_persona_connection_test_derives_allowlist_from_base_url_when_missing(
             captured_policy["allowlist"] = kwargs.get("allowlist")
             return SimpleNamespace(allowed=True, reason=None)
 
-        monkeypatch.setattr(persona_ep, "afetch", fake_afetch, raising=False)
+        monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", fake_afetch, raising=False)
         monkeypatch.setattr(
             persona_connections,
             "evaluate_url_policy",
@@ -359,7 +360,7 @@ def test_persona_connection_test_returns_error_for_invalid_stored_secret(
         async def fail_if_called(**kwargs):
             raise AssertionError("Outbound HTTP should not run when the stored secret is invalid")
 
-        monkeypatch.setattr(persona_ep, "afetch", fail_if_called, raising=False)
+        monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", fail_if_called, raising=False)
         monkeypatch.setattr(
             persona_connections,
             "evaluate_url_policy",
@@ -393,8 +394,8 @@ def test_persona_connection_routes_include_rate_limit_dependency():
     }
 
     seen_routes: set[tuple[str, str]] = set()
-    for route in fastapi_app.routes:
-        if not isinstance(route, APIRoute):
+    for route in iter_served_routes(fastapi_app.routes):
+        if not isinstance(route.route, APIRoute):
             continue
         for method in route.methods:
             key = (route.path, method)

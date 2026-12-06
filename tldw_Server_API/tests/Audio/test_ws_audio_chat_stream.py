@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import types
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, Iterable, List, Optional
 
@@ -60,6 +61,8 @@ from tldw_Server_API.app.core.Audio.transcription_service import (
     _map_openai_audio_model_to_whisper,
 )
 from tldw_Server_API.app.core.AuthNZ import provider_credential_runtime
+from tldw_Server_API.app.core.LLM_Calls.adapter_registry import ChatProviderRegistry
+from tldw_Server_API.tests.Audio.issued_credentials import issued_credentials
 from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
     ByokResolutionStatus,
     ResolvedByokCredentials,
@@ -71,6 +74,19 @@ from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     ProviderCredentialRuntime as RealProviderCredentialRuntime,
     is_runtime_issued_provider_call_credentials,
+)
+from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import (
+    build_materialized_behavior_controls,
+)
+from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
+    build_pending_greeting_record,
+)
+from tldw_Server_API.app.core.DB_Management.chacha.conversation_resume_store import (
+    build_materialized_behavior_settings,
+)
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    ConflictError,
+    InputError,
 )
 
 _AUDIO_LABEL_TO_SAMPLE = {
@@ -121,8 +137,7 @@ async def test_audio_sync_call_never_starts_late_when_default_executor_is_satura
     executor_worker = loop.run_in_executor(None, occupy_default_executor)
     await executor_started.wait()
     monkeypatch.setattr(
-        audio_streaming_module,
-        "STREAM_DAEMON_POOL",
+        "tldw_Server_API.app.core.LLM_Calls.bounded_daemon.STREAM_DAEMON_POOL",
         BoundedDaemonPool(1),
     )
 
@@ -442,7 +457,7 @@ async def test_audio_sync_timeout_defers_resource_release_until_worker_exits(
         cleanup_finished.set()
 
     pool = BoundedDaemonPool(1)
-    monkeypatch.setattr(audio_streaming_module, "STREAM_DAEMON_POOL", pool)
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.bounded_daemon.STREAM_DAEMON_POOL", pool)
     with pytest.raises(TimeoutError, match="audio-factory timed out"):
         await audio_streaming_module._run_bounded_audio_sync_call(
             blocked,
@@ -701,6 +716,27 @@ async def _llm_stub(**kwargs: Any) -> AsyncIterator[str]:  # noqa: ARG002
     return _gen()
 
 
+class _StubRegistry(ChatProviderRegistry):
+    """The real provider-name lookups with every adapter lookup answered by one stub adapter."""
+
+    def __init__(self, adapter: Any) -> None:
+        super().__init__(include_defaults=False)
+        self._stub_adapter = adapter
+
+    def get_adapter(self, _name: str) -> Any:
+        return self._stub_adapter
+
+
+def _use_real_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Undo the autouse LLM stub so the turn runs through the gateway into the stub adapter registry."""
+    from tldw_Server_API.app.core.LLM_Calls import gateway
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async",
+        gateway.perform_chat_api_call_async,
+    )
+
+
 def _enable_chat_ws_control_v2(monkeypatch: pytest.MonkeyPatch) -> None:
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified as unified
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.ws_control_protocol import (
@@ -778,25 +814,20 @@ def mock_audio_ws_dependencies(monkeypatch: pytest.MonkeyPatch) -> _DummyRegistr
     async def _finish_stream(_user_id: int) -> None:
         return None
 
-    async def _allow_minutes(_uid: int, _minutes: float) -> tuple[bool, Optional[float]]:
+    async def _allow_minutes(_uid: int, _minutes: float, **_kwargs: Any) -> tuple[bool, Optional[float]]:
         return True, None
-
-    async def _add_minutes(_uid: int, _minutes: float) -> None:
-        return None
 
     async def _hb(_uid: int) -> None:
         return None
 
-    monkeypatch.setattr(audio, "_audio_ws_authenticate", _auth)
-    monkeypatch.setattr(audio, "can_start_stream", _can_start_stream)
-    monkeypatch.setattr(audio, "finish_stream", _finish_stream)
-    monkeypatch.setattr(audio, "check_daily_minutes_allow", _allow_minutes)
-    monkeypatch.setattr(audio, "add_daily_minutes", _add_minutes)
-    monkeypatch.setattr(audio, "heartbeat_stream", _hb)
-    monkeypatch.setattr(audio, "UnifiedStreamingTranscriber", _DummyTranscriber)
-    monkeypatch.setattr(audio, "SileroTurnDetector", _DummyVAD)
-    monkeypatch.setattr(audio, "chat_api_call_async", _llm_stub)
-    monkeypatch.setattr(audio, "get_api_keys", lambda: {"stub": "fake"})
+    monkeypatch.setattr("tldw_Server_API.app.core.Audio.streaming_service._audio_ws_authenticate", _auth)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.can_start_stream", _can_start_stream)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_stream", _finish_stream)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _allow_minutes)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.heartbeat_stream", _hb)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.UnifiedStreamingTranscriber", _DummyTranscriber)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.SileroTurnDetector", _DummyVAD)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _llm_stub)
     monkeypatch.setattr(
         provider_credential_runtime,
         "load_server_config_snapshot",
@@ -804,7 +835,7 @@ def mock_audio_ws_dependencies(monkeypatch: pytest.MonkeyPatch) -> _DummyRegistr
     )
 
     registry = _DummyRegistry()
-    monkeypatch.setattr(audio, "get_metrics_registry", lambda: registry)
+    monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_manager.get_metrics_registry", lambda: registry)
 
     return registry
 
@@ -855,7 +886,7 @@ async def test_audio_chat_ws_push_to_talk_release_commits_turn(
     async def _get_tts_service():
         return _DummyTTSService([b"tts"])
 
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -884,8 +915,8 @@ async def test_audio_chat_ws_push_to_talk_ignores_vad_auto_commit(
     async def _get_tts_service():
         return _DummyTTSService([b"tts"])
 
-    monkeypatch.setattr(audio, "SileroTurnDetector", _TriggeringVAD)
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.SileroTurnDetector", _TriggeringVAD)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -911,7 +942,7 @@ async def test_audio_chat_ws_streams_llm_and_tts(monkeypatch: pytest.MonkeyPatch
     async def _get_tts_service():
         return _DummyTTSService([b"tts1", b"tts2"])
 
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -1028,14 +1059,13 @@ async def test_audio_chat_ws_tts_keeps_two_user_runtime_snapshots_isolated(
         return RecordingTTSService()
 
     monkeypatch.setenv("OPENAI_API_KEY", "global-chat-tts-key-must-not-dispatch")
-    monkeypatch.setattr(audio_streaming_module, "is_multi_user_mode", lambda: True)
-    monkeypatch.setattr(audio, "_audio_ws_authenticate", auth_stub)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.settings.is_multi_user_mode", lambda: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Audio.streaming_service._audio_ws_authenticate", auth_stub)
     monkeypatch.setattr(
-        audio_streaming_module,
-        "ProviderCredentialRuntime",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
         LLMRuntime,
     )
-    monkeypatch.setattr(audio, "get_tts_service", get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", get_tts_service)
     monkeypatch.setattr(
         tts_credential_service,
         "ProviderCredentialRuntime",
@@ -1166,11 +1196,10 @@ async def test_audio_chat_ws_realtime_tts_keeps_runtime_through_first_audio(
         return service
 
     monkeypatch.setattr(
-        audio_streaming_module,
-        "ProviderCredentialRuntime",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
         lambda **_kwargs: LLMRuntime(),
     )
-    monkeypatch.setattr(audio, "get_tts_service", get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", get_tts_service)
     monkeypatch.setattr(
         tts_credential_service,
         "ProviderCredentialRuntime",
@@ -1223,11 +1252,7 @@ async def test_audio_chat_ws_keeps_static_snapshot_at_llm_boundary(
 
         async def resolve(self, provider: str, *, model: str | None = None):
             lifecycle.append(("resolve", provider, model))
-            return SimpleNamespace(
-                api_key=captured_key,
-                app_config=config_a,
-                credentials_resolved=True,
-            )
+            return issued_credentials(provider, api_key=captured_key, app_config=config_a)
 
         async def mark_used(self, _handle: object) -> None:
             lifecycle.append("mark_used")
@@ -1275,16 +1300,30 @@ async def test_audio_chat_ws_keeps_static_snapshot_at_llm_boundary(
             adapter_timeouts.append(timeout)
             raise NotImplementedError
 
+        def stream(
+            self,
+            request: dict[str, Any],
+            *,
+            timeout: float | None = None,
+        ) -> list[str]:
+            captured = dict(request)
+            boundary_requests.append(captured)
+            adapter_requests.append(captured)
+            adapter_timeouts.append(timeout)
+            return [
+                'data: {"choices":[{"delta":{"content":"hey "}}]}\n\n',
+                "data: [DONE]\n\n",
+            ]
+
     adapter = None
     if dispatch == "adapter":
         adapter = RecordingAdapter()
     elif dispatch == "not-implemented":
         adapter = NotImplementedAdapter()
 
-    monkeypatch.setattr(audio_streaming_module, "ProviderCredentialRuntime", FakeRuntime)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", FakeRuntime)
     monkeypatch.setattr(
-        audio_streaming_module,
-        "derive_trusted_credential_scope",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
         lambda _request, _user: (1, [2], [3], True),
     )
     monkeypatch.setattr(
@@ -1299,11 +1338,13 @@ async def test_audio_chat_ws_keeps_static_snapshot_at_llm_boundary(
         lambda *_args: "audio-key-b",
         raising=False,
     )
-    monkeypatch.setattr(audio_streaming_module, "provider_requires_api_key", lambda _provider: False, raising=False)
-    monkeypatch.setattr(audio_streaming_module, "get_registry", lambda: SimpleNamespace(get_adapter=lambda _p: adapter))
-    monkeypatch.setattr(audio, "chat_api_call_async", fallback_call)
-    monkeypatch.setattr(audio, "get_api_keys", lambda: {"stub": "audio-key-b"})
-    monkeypatch.setattr(audio, "get_tts_service", lambda: asyncio.sleep(0, result=_DummyTTSService([b"tts"])))
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", lambda _provider: False, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.adapter_registry.get_registry", lambda: _StubRegistry(adapter))
+    if adapter is None:
+        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", fallback_call)
+    else:
+        _use_real_gateway(monkeypatch)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", lambda: asyncio.sleep(0, result=_DummyTTSService([b"tts"])))
 
     config_frame = _strict_chat_config()
     config_frame["llm"]["extra_params"] = {
@@ -1324,7 +1365,11 @@ async def test_audio_chat_ws_keeps_static_snapshot_at_llm_boundary(
 
     assert boundary_requests
     assert all(request["api_key"] == captured_key for request in boundary_requests)
-    assert all(request["app_config"] == config_a for request in boundary_requests)
+    # The gateway rebuilds the request and adds the (empty) provider config section; nothing else may change.
+    assert all(
+        request["app_config"] in (config_a, {**config_a, "stub_api": {}})
+        for request in boundary_requests
+    )
     assert all(request["credentials_resolved"] is True for request in boundary_requests)
     assert all("timeout" not in request for request in adapter_requests)
     assert all(
@@ -1423,24 +1468,20 @@ async def test_audio_chat_ws_sync_stream_runs_off_loop_and_closes_before_runtime
         return stream
 
     monkeypatch.setattr(
-        audio_streaming_module,
-        "ProviderCredentialRuntime",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
         lambda **_kwargs: Runtime(),
     )
     monkeypatch.setattr(
-        audio_streaming_module,
-        "await_bounded_daemon_with_timeout",
+        "tldw_Server_API.app.core.LLM_Calls.bounded_daemon.await_bounded_daemon_with_timeout",
         _bounded_call,
     )
     monkeypatch.setattr(
-        audio_streaming_module,
-        "get_registry",
+        "tldw_Server_API.app.core.LLM_Calls.adapter_registry.get_registry",
         lambda: SimpleNamespace(get_adapter=lambda _provider: None),
     )
-    monkeypatch.setattr(audio, "chat_api_call_async", _fallback)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _fallback)
     monkeypatch.setattr(
-        audio,
-        "get_tts_service",
+        "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service",
         lambda: asyncio.sleep(0, result=_DummyTTSService([b"tts"])),
     )
 
@@ -1522,19 +1563,16 @@ async def test_audio_chat_ws_closes_distinct_iterator_and_source_before_runtime(
         return Source()
 
     monkeypatch.setattr(
-        audio_streaming_module,
-        "ProviderCredentialRuntime",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
         lambda **_kwargs: Runtime(),
     )
     monkeypatch.setattr(
-        audio_streaming_module,
-        "get_registry",
+        "tldw_Server_API.app.core.LLM_Calls.adapter_registry.get_registry",
         lambda: SimpleNamespace(get_adapter=lambda _provider: None),
     )
-    monkeypatch.setattr(audio, "chat_api_call_async", _fallback)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _fallback)
     monkeypatch.setattr(
-        audio,
-        "get_tts_service",
+        "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service",
         lambda: asyncio.sleep(0, result=_DummyTTSService([b"tts"])),
     )
 
@@ -1633,13 +1671,11 @@ async def test_audio_chat_ws_close_timeout_retains_runtime_until_close_exits(
         return ResistantCloseStream()
 
     monkeypatch.setattr(
-        audio_streaming_module,
-        "ProviderCredentialRuntime",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
         lambda **_kwargs: Runtime(),
     )
     monkeypatch.setattr(
-        audio_streaming_module,
-        "get_registry",
+        "tldw_Server_API.app.core.LLM_Calls.adapter_registry.get_registry",
         lambda: SimpleNamespace(get_adapter=lambda _provider: None),
     )
     monkeypatch.setattr(
@@ -1650,10 +1686,9 @@ async def test_audio_chat_ws_close_timeout_retains_runtime_until_close_exits(
     )
     monkeypatch.setattr(streaming_utils, "STREAM_CLEANUP_TIMEOUT_SECONDS", 0.005)
     monkeypatch.setattr(streaming_utils, "STREAM_TASK_CANCEL_DRAIN_SECONDS", 0.005)
-    monkeypatch.setattr(audio, "chat_api_call_async", fallback)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", fallback)
     monkeypatch.setattr(
-        audio,
-        "get_tts_service",
+        "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service",
         lambda: asyncio.sleep(0, result=_DummyTTSService([b"tts"])),
     )
 
@@ -1705,19 +1740,16 @@ async def test_audio_chat_ws_empty_or_error_stream_is_unmarked_and_sanitized(
         return _stream()
 
     monkeypatch.setattr(
-        audio_streaming_module,
-        "ProviderCredentialRuntime",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
         lambda **_kwargs: Runtime(),
     )
     monkeypatch.setattr(
-        audio_streaming_module,
-        "get_registry",
+        "tldw_Server_API.app.core.LLM_Calls.adapter_registry.get_registry",
         lambda: SimpleNamespace(get_adapter=lambda _provider: None),
     )
-    monkeypatch.setattr(audio, "chat_api_call_async", _fallback)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _fallback)
     monkeypatch.setattr(
-        audio,
-        "get_tts_service",
+        "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service",
         lambda: asyncio.sleep(0, result=_DummyTTSService([b"tts"])),
     )
     if not outer_stream_available:
@@ -1761,7 +1793,8 @@ async def test_audio_chat_ws_accepts_bedrock_default_chain_runtime_auth(
     class Runtime:
         async def resolve(self, provider: str, *, model: str | None = None):
             assert (provider, model) == ("bedrock", "bedrock-model")
-            return SimpleNamespace(
+            return issued_credentials(
+                provider,
                 api_key=None,
                 app_config={
                     "bedrock_api": {
@@ -1769,7 +1802,6 @@ async def test_audio_chat_ws_accepts_bedrock_default_chain_runtime_auth(
                         "_runtime_auth_source": "aws_default_chain",
                     }
                 },
-                credentials_resolved=True,
             )
 
         async def mark_used(self, _handle: object) -> None:
@@ -1796,18 +1828,16 @@ async def test_audio_chat_ws_accepts_bedrock_default_chain_runtime_auth(
             return _stream()
 
     monkeypatch.setattr(
-        audio_streaming_module,
-        "ProviderCredentialRuntime",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
         lambda **_kwargs: Runtime(),
     )
     monkeypatch.setattr(
-        audio_streaming_module,
-        "get_registry",
-        lambda: SimpleNamespace(get_adapter=lambda _provider: Adapter()),
+        "tldw_Server_API.app.core.LLM_Calls.adapter_registry.get_registry",
+        lambda: _StubRegistry(Adapter()),
     )
+    _use_real_gateway(monkeypatch)
     monkeypatch.setattr(
-        audio,
-        "get_tts_service",
+        "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service",
         lambda: asyncio.sleep(0, result=_DummyTTSService([b"tts"])),
     )
 
@@ -1837,6 +1867,7 @@ async def test_audio_chat_ws_partial_success_cancellation_drains_before_runtime_
     lifecycle: list[str] = []
     waiting_for_release = threading.Event()
     release_stream = threading.Event()
+    runtime_closed = asyncio.Event()
 
     class Runtime:
         async def resolve(self, _provider: str, *, model: str | None = None):
@@ -1851,6 +1882,7 @@ async def test_audio_chat_ws_partial_success_cancellation_drains_before_runtime_
 
         async def close(self) -> None:
             lifecycle.append("runtime_close")
+            runtime_closed.set()
 
     class BlockingSyncStream:
         def __init__(self) -> None:
@@ -1889,19 +1921,16 @@ async def test_audio_chat_ws_partial_success_cancellation_drains_before_runtime_
         return BlockingSyncStream()
 
     monkeypatch.setattr(
-        audio_streaming_module,
-        "ProviderCredentialRuntime",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
         lambda **_kwargs: Runtime(),
     )
     monkeypatch.setattr(
-        audio_streaming_module,
-        "get_registry",
+        "tldw_Server_API.app.core.LLM_Calls.adapter_registry.get_registry",
         lambda: SimpleNamespace(get_adapter=lambda _provider: None),
     )
-    monkeypatch.setattr(audio, "chat_api_call_async", _fallback)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _fallback)
     monkeypatch.setattr(
-        audio,
-        "get_tts_service",
+        "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service",
         lambda: asyncio.sleep(0, result=_DummyTTSService([b"tts"])),
     )
 
@@ -1918,10 +1947,7 @@ async def test_audio_chat_ws_partial_success_cancellation_drains_before_runtime_
 
     assert any(message.get("type") == "llm_delta" for message in ws.sent_json)
     assert any(message.get("type") == "interrupted" for message in ws.sent_json)
-    for _ in range(100):
-        if "runtime_close" in lifecycle:
-            break
-        await asyncio.sleep(0.01)
+    await asyncio.wait_for(runtime_closed.wait(), timeout=1.0)
     assert lifecycle.count("mark_used") == 1
     assert lifecycle.index("stream_close") < lifecycle.index("runtime_close")
 
@@ -1984,19 +2010,16 @@ async def test_audio_chat_ws_disconnect_cancels_inflight_provider_turn(
         return BlockingSyncStream()
 
     monkeypatch.setattr(
-        audio_streaming_module,
-        "ProviderCredentialRuntime",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
         lambda **_kwargs: Runtime(),
     )
     monkeypatch.setattr(
-        audio_streaming_module,
-        "get_registry",
+        "tldw_Server_API.app.core.LLM_Calls.adapter_registry.get_registry",
         lambda: SimpleNamespace(get_adapter=lambda _provider: None),
     )
-    monkeypatch.setattr(audio, "chat_api_call_async", _fallback)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _fallback)
     monkeypatch.setattr(
-        audio,
-        "get_tts_service",
+        "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service",
         lambda: asyncio.sleep(0, result=_DummyTTSService([b"tts"])),
     )
 
@@ -2083,13 +2106,14 @@ async def test_audio_chat_ws_concurrent_turns_keep_runtime_snapshots_isolated(
             lifecycle.append(("runtime_close", self.model))
 
     class Adapter:
-        def astream(
+        async def astream(
             self,
             request: dict[str, Any],
             *,
             timeout: float | None = None,
         ) -> AsyncIterator[str]:
-            acquisition_barrier.wait(timeout=5)
+            # The gateway calls astream on the event loop (the old direct path ran it on a worker thread).
+            await asyncio.to_thread(acquisition_barrier.wait, 5)
             boundary_requests.append(dict(request))
             model = str(request["model"])
             adapter_timeouts[model] = timeout
@@ -2102,15 +2126,14 @@ async def test_audio_chat_ws_concurrent_turns_keep_runtime_snapshots_isolated(
 
             return _stream()
 
-    monkeypatch.setattr(audio_streaming_module, "ProviderCredentialRuntime", Runtime)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", Runtime)
     monkeypatch.setattr(
-        audio_streaming_module,
-        "get_registry",
-        lambda: SimpleNamespace(get_adapter=lambda _provider: Adapter()),
+        "tldw_Server_API.app.core.LLM_Calls.adapter_registry.get_registry",
+        lambda: _StubRegistry(Adapter()),
     )
+    _use_real_gateway(monkeypatch)
     monkeypatch.setattr(
-        audio,
-        "get_tts_service",
+        "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service",
         lambda: asyncio.sleep(0, result=_DummyTTSService([b"tts"])),
     )
 
@@ -2261,16 +2284,15 @@ async def test_audio_chat_ws_keeps_empty_runtime_config_frozen_after_live_reload
         loader_calls.append(live_config["generation"])
         return {"stub_api": dict(live_config)}
 
-    monkeypatch.setattr(audio_streaming_module, "ProviderCredentialRuntime", Runtime)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", Runtime)
     monkeypatch.setattr(
-        audio_streaming_module,
-        "get_registry",
-        lambda: SimpleNamespace(get_adapter=lambda _provider: Adapter()),
+        "tldw_Server_API.app.core.LLM_Calls.adapter_registry.get_registry",
+        lambda: _StubRegistry(Adapter()),
     )
+    _use_real_gateway(monkeypatch)
     monkeypatch.setattr(chat_calls, "load_and_log_configs", live_loader)
     monkeypatch.setattr(
-        audio,
-        "get_tts_service",
+        "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service",
         lambda: asyncio.sleep(0, result=_DummyTTSService([b"tts"])),
     )
 
@@ -2304,7 +2326,7 @@ async def test_audio_chat_ws_keeps_empty_runtime_config_frozen_after_live_reload
     for request in requests:
         model = request["model"]
         assert request["api_key"] == f"{model}-key"
-        assert request["app_config"] == {}
+        assert request["app_config"] == {"stub_api": {}}  # the gateway adds the provider section
         assert request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] is handles[model]
     assert "after-resolve" not in repr(requests)
 
@@ -2314,7 +2336,8 @@ async def test_audio_chat_ws_emits_bounded_stt_metrics(monkeypatch: pytest.Monke
     import tldw_Server_API.app.core.Metrics.metrics_manager as metrics_manager
 
     metrics_manager._metrics_registry = None
-    registry = metrics_manager.get_metrics_registry()
+    registry = metrics_manager.MetricsRegistry()
+    monkeypatch.setattr(metrics_manager, "get_metrics_registry", lambda: registry)
 
     audio_payload = _pcm16_audio([_AUDIO_LABEL_TO_SAMPLE["abc"]])
     messages = [
@@ -2333,7 +2356,7 @@ async def test_audio_chat_ws_emits_bounded_stt_metrics(monkeypatch: pytest.Monke
     async def _get_tts_service():
         return _DummyTTSService([b"tts1"])
 
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
 
     try:
         await audio.websocket_audio_chat_stream(ws, token=None)
@@ -2372,7 +2395,8 @@ async def test_audio_chat_ws_counts_final_frames_in_redaction_metrics(
     import tldw_Server_API.app.core.Metrics.metrics_manager as metrics_manager
 
     metrics_manager._metrics_registry = None
-    registry = metrics_manager.get_metrics_registry()
+    registry = metrics_manager.MetricsRegistry()
+    monkeypatch.setattr(metrics_manager, "get_metrics_registry", lambda: registry)
 
     class _FinalFrameTranscriber(_DummyTranscriber):
         async def process_audio_chunk(self, audio_bytes: bytes) -> Dict[str, Any]:  # noqa: ARG002
@@ -2393,8 +2417,8 @@ async def test_audio_chat_ws_counts_final_frames_in_redaction_metrics(
     async def _get_tts_service():
         return _DummyTTSService([b"tts1"])
 
-    monkeypatch.setattr(audio, "UnifiedStreamingTranscriber", _FinalFrameTranscriber)
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.UnifiedStreamingTranscriber", _FinalFrameTranscriber)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
 
     try:
         await audio.websocket_audio_chat_stream(ws, token=None)
@@ -2431,7 +2455,7 @@ async def test_audio_chat_ws_normalizes_whisper_alias_before_transcriber_init(
             captured["whisper_model_size"] = getattr(config, "whisper_model_size", None)
             super().__init__(config)
 
-    monkeypatch.setattr(audio, "UnifiedStreamingTranscriber", _CapturingTranscriber)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.UnifiedStreamingTranscriber", _CapturingTranscriber)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -2462,7 +2486,7 @@ async def test_audio_chat_ws_normalizes_parakeet_variant_before_transcriber_init
             captured["variant"] = getattr(config, "model_variant", None)
             super().__init__(config)
 
-    monkeypatch.setattr(audio, "UnifiedStreamingTranscriber", _CapturingTranscriber)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.UnifiedStreamingTranscriber", _CapturingTranscriber)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -2561,13 +2585,11 @@ async def test_audio_chat_ws_records_failure_metrics_for_invalid_audio_frame(
     request_statuses: list[str] = []
     session_close_reasons: list[str] = []
     monkeypatch.setattr(
-        audio_streaming_module,
-        "emit_stt_request_total",
+        "tldw_Server_API.app.core.Metrics.stt_metrics.emit_stt_request_total",
         lambda **kwargs: request_statuses.append(kwargs["status"]),
     )
     monkeypatch.setattr(
-        audio_streaming_module,
-        "emit_stt_session_end_total",
+        "tldw_Server_API.app.core.Metrics.stt_metrics.emit_stt_session_end_total",
         lambda **kwargs: session_close_reasons.append(kwargs["session_close_reason"]),
     )
     ws = DummyWebSocket(
@@ -2592,13 +2614,11 @@ async def test_audio_chat_ws_records_failure_metrics_for_push_to_talk_violation(
     request_statuses: list[str] = []
     session_close_reasons: list[str] = []
     monkeypatch.setattr(
-        audio_streaming_module,
-        "emit_stt_request_total",
+        "tldw_Server_API.app.core.Metrics.stt_metrics.emit_stt_request_total",
         lambda **kwargs: request_statuses.append(kwargs["status"]),
     )
     monkeypatch.setattr(
-        audio_streaming_module,
-        "emit_stt_session_end_total",
+        "tldw_Server_API.app.core.Metrics.stt_metrics.emit_stt_session_end_total",
         lambda **kwargs: session_close_reasons.append(kwargs["session_close_reason"]),
     )
     ws = DummyWebSocket(
@@ -2637,7 +2657,7 @@ async def test_audio_chat_ws_interrupt_without_active_turn_is_safe(monkeypatch: 
     async def _get_tts_service():
         return _DummyTTSService([b"tts"])
 
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -2677,8 +2697,8 @@ async def test_audio_chat_ws_overlap_starts_tts_before_final_llm_message(monkeyp
     async def _get_tts_service():
         return realtime_service
 
-    monkeypatch.setattr(audio, "chat_api_call_async", _overlap_llm_stub)
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _overlap_llm_stub)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -2725,7 +2745,7 @@ async def test_audio_chat_ws_overlap_warning_sanitizes_internal_message(monkeypa
     async def _get_tts_service():
         return _WarningRealtimeService()
 
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -2734,6 +2754,28 @@ async def test_audio_chat_ws_overlap_warning_sanitizes_internal_message(monkeypa
     assert warnings[-1]["message"] == "Realtime TTS session warning"
     assert "tts provider degraded" not in str(warnings)
     assert "/private/tts/cache" not in str(warnings)
+
+
+@pytest.mark.unit
+async def test_cancelled_audio_child_drain_preserves_caller_cancellation() -> None:
+    child = asyncio.create_task(asyncio.sleep(10))
+    child.cancel()
+    await audio_streaming_module._await_child_task(child)
+
+    pending = asyncio.create_task(asyncio.sleep(10))
+    entered = asyncio.Event()
+
+    async def drain() -> None:
+        entered.set()
+        await audio_streaming_module._await_child_task(pending)
+
+    caller = asyncio.create_task(drain())
+    await entered.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    pending.cancel()
+    await asyncio.gather(pending, return_exceptions=True)
 
 
 @pytest.mark.integration
@@ -2769,8 +2811,8 @@ async def test_audio_chat_ws_interrupt_cancels_inflight_turn(monkeypatch: pytest
     async def _get_tts_service():
         return realtime_service
 
-    monkeypatch.setattr(audio, "chat_api_call_async", _slow_llm_stub)
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _slow_llm_stub)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -2824,8 +2866,8 @@ async def test_audio_chat_ws_drops_stale_audio_after_interrupt(monkeypatch: pyte
     async def _get_tts_service():
         return _DelayedRealtimeService()
 
-    monkeypatch.setattr(audio, "chat_api_call_async", _slow_llm_stub)
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _slow_llm_stub)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -2872,8 +2914,8 @@ async def test_audio_chat_ws_auto_commit_uses_eos_timestamp(monkeypatch: pytest.
     async def _get_tts_service():
         return _DummyTTSService([b"tts"])
 
-    monkeypatch.setattr(audio, "SileroTurnDetector", _TriggeringVAD)
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.SileroTurnDetector", _TriggeringVAD)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -2938,10 +2980,10 @@ async def test_audio_chat_ws_persists_turn_when_enabled(monkeypatch: pytest.Monk
     async def _execute_action(_action: str, _transcript: str, _user: Any) -> Dict[str, Any]:
         return {"action": "demo_tool", "status": "ok", "payload": {"value": 1}}
 
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
-    monkeypatch.setattr(audio, "get_chacha_db_for_user_id", _get_db_for_user_id, raising=False)
-    monkeypatch.setattr(audio, "get_or_create_character_context", _character_context, raising=False)
-    monkeypatch.setattr(audio, "get_or_create_conversation", _conversation_context, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id", _get_db_for_user_id, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_helpers.get_or_create_character_context", _character_context, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_helpers.get_or_create_conversation", _conversation_context, raising=False)
     monkeypatch.setattr(audio_streaming_module.speech_chat_service, "_actions_enabled", lambda: True)
     monkeypatch.setattr(audio_streaming_module.speech_chat_service, "_execute_action", _execute_action)
 
@@ -2953,6 +2995,770 @@ async def test_audio_chat_ws_persists_turn_when_enabled(monkeypatch: pytest.Monk
     assert persisted_db.settings
     _, settings = persisted_db.settings[0]
     assert settings.get("audio_chat_ws", {}).get("action_hint") == "demo_tool"
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_audio_chat_ws_existing_session_merges_settings_with_version_cas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    audio_payload = _pcm16_audio([_AUDIO_LABEL_TO_SAMPLE["abc"]])
+    ws = DummyWebSocket(
+        [
+            {
+                "type": "config",
+                "session_id": "resume-chat",
+                "stt": {"model": "parakeet"},
+                "llm": {"provider": "stub", "model": "stub-model"},
+                "tts": {"voice": "af_heart", "format": "pcm"},
+                "metadata": {"persist_history": True},
+            },
+            {"type": "audio", "data": audio_payload},
+            {"type": "commit"},
+            {"type": "stop"},
+        ]
+    )
+
+    existing_settings, existing_resume_state = _valid_roleplay_settings_with_blob(16)
+    existing_settings["userSetting"] = "preserve-me"
+    existing_resume_state["settings"] = existing_settings
+
+    class _ExistingChatDB:
+        conversation_resume_store = property(lambda self: self)
+        client_id = "1"
+
+        def __init__(self) -> None:
+            self.messages: list[dict[str, Any]] = []
+            self.current = {
+                "settings": existing_settings,
+                "settings_version": 7,
+            }
+            self.upsert_calls: list[tuple[dict[str, Any], int | None]] = []
+
+        def add_message(self, msg_data: dict[str, Any]) -> str:
+            self.messages.append(dict(msg_data))
+            return "msg-id"
+
+        def get_conversation_settings(self, conversation_id: str) -> dict[str, Any]:
+            assert conversation_id == "resume-chat"
+            return {
+                "settings": dict(self.current["settings"]),
+                "settings_version": self.current["settings_version"],
+            }
+
+        def transaction(self):
+            return nullcontext(object())
+
+        def get_roleplay_resume_state(
+            self,
+            conversation_id: str,
+            **_kwargs: Any,
+        ) -> dict[str, Any]:
+            assert conversation_id == "resume-chat"
+            return {
+                **existing_resume_state,
+                "conversation": _owned_audio_test_conversation(conversation_id),
+            }
+
+        def get_conversation_by_id(self, conversation_id: str) -> dict[str, Any]:
+            return _owned_audio_test_conversation(conversation_id)
+
+        def upsert_conversation_settings(
+            self,
+            conversation_id: str,
+            settings: dict[str, Any],
+            *,
+            conn=None,
+            expected_settings_version: int | None = None,
+        ) -> bool:
+            assert conversation_id == "resume-chat"
+            self.upsert_calls.append((dict(settings), expected_settings_version))
+            return True
+
+    persisted_db = _ExistingChatDB()
+
+    async def _get_tts_service():
+        return _DummyTTSService([b"tts"])
+
+    async def _get_db_for_user_id(_user_id: int, client_id: Optional[str] = None):  # noqa: ARG001
+        return persisted_db
+
+    async def _character_context(_db: Any, _character_id: Any, _loop: Any):
+        return {"id": 42, "name": "Helpful AI Assistant"}, 42
+
+    async def _conversation_context(*_args: Any, **_kwargs: Any):
+        return "resume-chat", False
+
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id", _get_db_for_user_id, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_helpers.get_or_create_character_context", _character_context, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_helpers.get_or_create_conversation", _conversation_context, raising=False)
+
+    await audio.websocket_audio_chat_stream(ws, token=None)
+
+    assert len(persisted_db.upsert_calls) == 1
+    merged, expected_version = persisted_db.upsert_calls[0]
+    assert expected_version == 7
+    assert merged["userSetting"] == "preserve-me"
+    assert merged["roleplayResumeV1"] == existing_settings["roleplayResumeV1"]
+    assert merged["roleplayBehaviorV1"] == existing_settings["roleplayBehaviorV1"]
+    assert merged["audio_chat_ws"]["session_id"] == "resume-chat"
+
+
+def _nested_audio_metadata(depth: int) -> dict[str, Any]:
+    value: dict[str, Any] = {"leaf": "value"}
+    for _index in range(depth):
+        value = {"nested": value}
+    return value
+
+
+def _owned_audio_test_conversation(conversation_id: str) -> dict[str, Any]:
+    return {
+        "id": conversation_id,
+        "character_id": 42,
+        "client_id": "1",
+        "deleted": 0,
+    }
+
+
+def _valid_roleplay_settings_with_blob(blob_size: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    snapshot_digest = "sha256:" + ("a" * 64)
+    effective = {
+        "provider": "local-llm",
+        "model": "local-test",
+        "sampling": {
+            "temperature": 0.7,
+            "top_p": 1.0,
+            "repetition_penalty": 1.0,
+            "stop": [],
+        },
+    }
+    behavior = build_materialized_behavior_settings(
+        {
+            "base_snapshot": {"schema_version": 1, "digest": snapshot_digest},
+            "behavior_controls": build_materialized_behavior_controls({}),
+            "effective_completion": effective,
+            "participants": [{"frozen_prompt": "x" * blob_size}],
+        }
+    )
+    settings = {
+        "userSetting": "preserve-me",
+        "roleplayResumeV1": {
+            "resumeEligible": True,
+            "resumeIneligibleReason": None,
+            "effectiveCompletion": effective,
+        },
+        "roleplayBehaviorV1": behavior,
+    }
+    resume_state = {
+        "settings": settings,
+        "settings_version": 7,
+        "behavior_snapshot": {
+            "status": "valid",
+            "schema_version": 1,
+            "digest": snapshot_digest,
+        },
+        "materialized_settings": {
+            "schema_version": 1,
+            "digest": behavior["digest"],
+            "values": behavior["values"],
+        },
+        "resume_eligible": True,
+        "resume_ineligible_reason": None,
+        "effective_completion": effective,
+    }
+    return settings, resume_state
+
+
+@pytest.mark.unit
+def test_audio_writer_rejects_pending_greeting_for_different_character() -> None:
+    snapshot_digest = "sha256:" + ("a" * 64)
+    pending = build_pending_greeting_record(
+        {
+            "base_snapshot": {
+                "schema_version": 1,
+                "digest": snapshot_digest,
+            },
+            "character_id": 99,
+            "greetings_checksum": "sha256:frozen-greetings",
+            "greeting": {
+                "content": "Frozen alternate greeting",
+                "selection_id": "greeting:1:selected",
+                "source": "alternate_greeting",
+                "source_index": 1,
+                "character_version": 1,
+            },
+        }
+    )
+    settings = {
+        "greetingSelectionId": "greeting:1:selected",
+        "greetingsChecksum": "sha256:frozen-greetings",
+        "roleplayResumeV1": {
+            "resumeEligible": False,
+            "resumeIneligibleReason": "incomplete_effective_settings",
+            "effectiveCompletion": None,
+        },
+        "roleplayPendingGreetingV1": pending,
+    }
+    resume_state = {
+        "settings": settings,
+        "settings_version": 7,
+        "history_version": 11,
+        "behavior_snapshot": {
+            "status": "valid",
+            "schema_version": 1,
+            "digest": snapshot_digest,
+        },
+    }
+
+    class _SettingsDB:
+        conversation_resume_store = property(lambda self: self)
+        client_id = "1"
+
+        def __init__(self) -> None:
+            self.current = dict(resume_state)
+            self.upsert_calls: list[dict[str, Any]] = []
+
+        def transaction(self):
+            return nullcontext(object())
+
+        def get_roleplay_resume_state(
+            self,
+            _conversation_id: str,
+            *,
+            conn,
+            lock_for_update: bool,
+            owner_client_id: str | None = None,
+        ) -> dict[str, Any]:
+            assert conn is not None
+            assert lock_for_update is True
+            assert owner_client_id == "1"
+            return {
+                **self.current,
+                "conversation": _owned_audio_test_conversation("pending-audio"),
+            }
+
+        def get_conversation_by_id(self, _conversation_id: str) -> dict[str, Any]:
+            return _owned_audio_test_conversation("pending-audio")
+
+        def upsert_conversation_settings(
+            self,
+            _conversation_id: str,
+            updated: dict[str, Any],
+            *,
+            conn=None,
+            expected_settings_version: int | None = None,  # noqa: ARG002
+        ) -> bool:
+            self.upsert_calls.append(dict(updated))
+            self.current["settings"] = dict(updated)
+            self.current["settings_version"] += 1
+            return True
+
+    db = _SettingsDB()
+    before = dict(db.current)
+
+    with pytest.raises(InputError, match="pending greeting"):
+        audio_streaming_module._persist_audio_chat_settings(
+            db,
+            "pending-audio",
+            {"audio_chat_ws": {"metadata": {"mode": "tiny"}}},
+            conversation_created=False,
+        )
+
+    assert db.upsert_calls == []
+    assert db.current == before
+
+
+@pytest.mark.unit
+def test_audio_writer_uses_transactional_conversation_identity(monkeypatch) -> None:
+    stale_conversation = _owned_audio_test_conversation("racing-audio")
+    current_conversation = {
+        **stale_conversation,
+        "version": 2,
+        "character_id": 2,
+        "assistant_id": "2",
+    }
+
+    class _SettingsDB:
+        conversation_resume_store = property(lambda self: self)
+        client_id = "1"
+
+        def __init__(self) -> None:
+            self.owner_client_id: str | None = None
+
+        def get_conversation_by_id(self, _conversation_id: str) -> dict[str, Any]:
+            return stale_conversation
+
+        def transaction(self):
+            return nullcontext(object())
+
+        def get_roleplay_resume_state(
+            self,
+            _conversation_id: str,
+            *,
+            conn,
+            lock_for_update: bool,
+            owner_client_id: str | None = None,
+        ) -> dict[str, Any]:
+            assert conn is not None
+            assert lock_for_update is True
+            self.owner_client_id = owner_client_id
+            return {
+                "conversation": current_conversation,
+                "settings": {"preserved": True},
+                "settings_version": 4,
+                "behavior_snapshot": {"status": "missing"},
+            }
+
+        def upsert_conversation_settings(
+            self,
+            _conversation_id: str,
+            _settings: dict[str, Any],
+            *,
+            conn,
+            expected_settings_version: int,
+        ) -> bool:
+            assert conn is not None
+            assert expected_settings_version == 4
+            return True
+
+    seen: dict[str, object] = {}
+
+    def _capture_validation(settings, **kwargs):
+        seen["conversation"] = kwargs.get("conversation")
+        return settings
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Character_Chat.chat_settings_validation.validate_chat_settings_storage",
+        _capture_validation,
+    )
+    db = _SettingsDB()
+
+    assert audio_streaming_module._persist_audio_chat_settings(
+        db,
+        "racing-audio",
+        {"audio_chat_ws": {"metadata": {"mode": "tiny"}}},
+        conversation_created=False,
+    )
+
+    assert seen["conversation"] == current_conversation
+    assert db.owner_client_id == "1"
+
+
+@pytest.mark.unit
+def test_audio_writer_allows_small_public_update_with_large_valid_internal_authority() -> None:
+    settings, resume_state = _valid_roleplay_settings_with_blob(210_000)
+
+    class _SettingsDB:
+        conversation_resume_store = property(lambda self: self)
+        client_id = "1"
+
+        def __init__(self) -> None:
+            self.current = dict(settings)
+            self.upsert_calls: list[tuple[dict[str, Any], int | None]] = []
+
+        def get_conversation_settings(self, _conversation_id: str) -> dict[str, Any]:
+            return {"settings": dict(self.current), "settings_version": 7}
+
+        def transaction(self):
+            return nullcontext(object())
+
+        def get_roleplay_resume_state(
+            self,
+            conversation_id: str,
+            **_kwargs: Any,
+        ) -> dict[str, Any]:
+            return {
+                **resume_state,
+                "conversation": _owned_audio_test_conversation(conversation_id),
+            }
+
+        def get_conversation_by_id(self, conversation_id: str) -> dict[str, Any]:
+            return _owned_audio_test_conversation(conversation_id)
+
+        def upsert_conversation_settings(
+            self,
+            _conversation_id: str,
+            updated: dict[str, Any],
+            *,
+            conn=None,
+            expected_settings_version: int | None = None,
+        ) -> bool:
+            self.upsert_calls.append((dict(updated), expected_settings_version))
+            return True
+
+    db = _SettingsDB()
+    updated = audio_streaming_module._persist_audio_chat_settings(
+        db,
+        "large-resumable-audio",
+        {"audio_chat_ws": {"metadata": {"mode": "tiny"}}},
+        conversation_created=False,
+    )
+
+    assert updated is True
+    assert len(db.upsert_calls) == 1
+    persisted, expected_version = db.upsert_calls[0]
+    assert expected_version == 7
+    assert persisted["roleplayBehaviorV1"] == settings["roleplayBehaviorV1"]
+    assert persisted["audio_chat_ws"]["metadata"] == {"mode": "tiny"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("internal_mutation", ["digest", "oversize"])
+def test_audio_writer_rejects_invalid_preserved_internal_authority(
+    internal_mutation: str,
+) -> None:
+    settings, resume_state = _valid_roleplay_settings_with_blob(16)
+    behavior = dict(settings["roleplayBehaviorV1"])
+    if internal_mutation == "digest":
+        behavior["digest"] = "sha256:" + ("0" * 64)
+    else:
+        values = dict(behavior["values"])
+        values["participants"] = [{"oversize": "x" * (1024 * 1024 + 1)}]
+        behavior["values"] = values
+    settings["roleplayBehaviorV1"] = behavior
+    resume_state["settings"] = settings
+
+    class _SettingsDB:
+        conversation_resume_store = property(lambda self: self)
+        client_id = "1"
+
+        def __init__(self) -> None:
+            self.upsert_calls: list[dict[str, Any]] = []
+
+        def get_conversation_settings(self, _conversation_id: str) -> dict[str, Any]:
+            return {"settings": dict(settings), "settings_version": 7}
+
+        def transaction(self):
+            return nullcontext(object())
+
+        def get_roleplay_resume_state(
+            self,
+            conversation_id: str,
+            **_kwargs: Any,
+        ) -> dict[str, Any]:
+            return {
+                **resume_state,
+                "conversation": _owned_audio_test_conversation(conversation_id),
+            }
+
+        def get_conversation_by_id(self, conversation_id: str) -> dict[str, Any]:
+            return _owned_audio_test_conversation(conversation_id)
+
+        def upsert_conversation_settings(
+            self,
+            _conversation_id: str,
+            updated: dict[str, Any],
+            *,
+            conn=None,
+            expected_settings_version: int | None = None,  # noqa: ARG002
+        ) -> bool:
+            self.upsert_calls.append(dict(updated))
+            return True
+
+    db = _SettingsDB()
+    with pytest.raises(InputError, match="materialized|roleplay"):
+        audio_streaming_module._persist_audio_chat_settings(
+            db,
+            "invalid-resumable-audio",
+            {"audio_chat_ws": {"metadata": {"mode": "tiny"}}},
+            conversation_created=False,
+        )
+    assert db.upsert_calls == []
+
+
+@pytest.mark.unit
+def test_audio_writer_rejects_caller_replacement_of_internal_authority() -> None:
+    class _SettingsDB:
+        def get_conversation_settings(self, _conversation_id: str) -> dict[str, Any]:
+            return {"settings": {"userSetting": "preserve"}, "settings_version": 2}
+
+        def upsert_conversation_settings(self, *_args: Any, **_kwargs: Any) -> bool:
+            raise AssertionError("caller-controlled internal state must not reach upsert")
+
+    with pytest.raises(InputError, match="reserved|server-owned"):
+        audio_streaming_module._persist_audio_chat_settings(
+            _SettingsDB(),
+            "caller-internal-audio",
+            {"roleplayBehaviorV1": {"caller": "replacement"}},
+            conversation_created=False,
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("conversation_created", [True, False], ids=["create", "merge"])
+@pytest.mark.parametrize(
+    ("metadata", "message"),
+    [
+        ({"payload": "x" * 200_001}, "bytes"),
+        (_nested_audio_metadata(40), "depth"),
+        ({"score": float("nan")}, "finite"),
+    ],
+    ids=["oversize", "depth", "nonfinite"],
+)
+def test_audio_settings_writer_rejects_invalid_final_object_before_upsert(
+    conversation_created: bool,
+    metadata: dict[str, Any],
+    message: str,
+) -> None:
+    class _SettingsDB:
+        def __init__(self) -> None:
+            self.current = {
+                "settings": {"userSetting": "unchanged"},
+                "settings_version": 4,
+            }
+            self.upsert_calls: list[tuple[dict[str, Any], int | None]] = []
+
+        def get_conversation_settings(self, _conversation_id: str) -> dict[str, Any]:
+            return {
+                "settings": dict(self.current["settings"]),
+                "settings_version": self.current["settings_version"],
+            }
+
+        def get_conversation_by_id(self, conversation_id: str) -> dict[str, Any]:
+            return _owned_audio_test_conversation(conversation_id)
+
+        def upsert_conversation_settings(
+            self,
+            _conversation_id: str,
+            settings: dict[str, Any],
+            *,
+            expected_settings_version: int | None = None,
+        ) -> bool:
+            self.upsert_calls.append((dict(settings), expected_settings_version))
+            self.current = {
+                "settings": dict(settings),
+                "settings_version": self.current["settings_version"] + 1,
+            }
+            return True
+
+    db = _SettingsDB()
+    before = dict(db.current)
+    settings_payload = {
+        "audio_chat_ws": {
+            "session_id": "audio-validation",
+            "metadata": metadata,
+        }
+    }
+
+    with pytest.raises(InputError, match=message):
+        audio_streaming_module._persist_audio_chat_settings(
+            db,
+            "audio-validation",
+            settings_payload,
+            conversation_created=conversation_created,
+        )
+
+    assert db.upsert_calls == []
+    assert db.current == before
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_audio_chat_ws_existing_session_conflict_does_not_blind_replace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    audio_payload = _pcm16_audio([_AUDIO_LABEL_TO_SAMPLE["abc"]])
+    ws = DummyWebSocket(
+        [
+            {
+                "type": "config",
+                "session_id": "resume-chat-conflict",
+                "stt": {"model": "parakeet"},
+                "llm": {"provider": "stub", "model": "stub-model"},
+                "tts": {"voice": "af_heart", "format": "pcm"},
+                "metadata": {"persist_history": True},
+            },
+            {"type": "audio", "data": audio_payload},
+            {"type": "commit"},
+            {"type": "stop"},
+        ]
+    )
+
+    existing_settings, existing_resume_state = _valid_roleplay_settings_with_blob(16)
+    existing_settings["userSetting"] = "winner"
+    existing_resume_state["settings"] = existing_settings
+    existing_resume_state["settings_version"] = 9
+
+    class _ConflictingChatDB:
+        conversation_resume_store = property(lambda self: self)
+        client_id = "1"
+
+        def __init__(self) -> None:
+            self.blind_writes = 0
+            self.cas_versions: list[int | None] = []
+
+        def add_message(self, _msg_data: dict[str, Any]) -> str:
+            return "msg-id"
+
+        def get_conversation_settings(self, _conversation_id: str) -> dict[str, Any]:
+            return {
+                "settings": existing_settings,
+                "settings_version": 9,
+            }
+
+        def transaction(self):
+            return nullcontext(object())
+
+        def get_roleplay_resume_state(
+            self,
+            conversation_id: str,
+            **_kwargs: Any,
+        ) -> dict[str, Any]:
+            return {
+                **existing_resume_state,
+                "conversation": _owned_audio_test_conversation(conversation_id),
+            }
+
+        def get_conversation_by_id(self, conversation_id: str) -> dict[str, Any]:
+            return _owned_audio_test_conversation(conversation_id)
+
+        def upsert_conversation_settings(
+            self,
+            _conversation_id: str,
+            _settings: dict[str, Any],
+            *,
+            conn=None,
+            expected_settings_version: int | None = None,
+        ) -> bool:
+            self.cas_versions.append(expected_settings_version)
+            if expected_settings_version is None:
+                self.blind_writes += 1
+            raise ConflictError("concurrent settings winner")
+
+    persisted_db = _ConflictingChatDB()
+
+    async def _get_tts_service():
+        return _DummyTTSService([b"tts"])
+
+    async def _get_db_for_user_id(_user_id: int, client_id: Optional[str] = None):  # noqa: ARG001
+        return persisted_db
+
+    async def _character_context(_db: Any, _character_id: Any, _loop: Any):
+        return {"id": 42, "name": "Helpful AI Assistant"}, 42
+
+    async def _conversation_context(*_args: Any, **_kwargs: Any):
+        return "resume-chat-conflict", False
+
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id", _get_db_for_user_id, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_helpers.get_or_create_character_context", _character_context, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_helpers.get_or_create_conversation", _conversation_context, raising=False)
+
+    await audio.websocket_audio_chat_stream(ws, token=None)
+
+    assert persisted_db.cas_versions == [9]
+    assert persisted_db.blind_writes == 0
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_audio_chat_ws_existing_resumable_session_rejects_credential_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    audio_payload = _pcm16_audio([_AUDIO_LABEL_TO_SAMPLE["abc"]])
+    ws = DummyWebSocket(
+        [
+            {
+                "type": "config",
+                "session_id": "resume-chat-secret",
+                "stt": {"model": "parakeet"},
+                "llm": {"provider": "stub", "model": "stub-model"},
+                "tts": {"voice": "af_heart", "format": "pcm"},
+                "metadata": {
+                    "persist_history": True,
+                    "nested": {"apiKey": "must-not-persist"},
+                },
+            },
+            {"type": "audio", "data": audio_payload},
+            {"type": "commit"},
+            {"type": "stop"},
+        ]
+    )
+
+    existing_settings, existing_resume_state = _valid_roleplay_settings_with_blob(16)
+    existing_resume_state["settings_version"] = 4
+
+    class _ExistingResumableDB:
+        conversation_resume_store = property(lambda self: self)
+        client_id = "1"
+
+        def __init__(self) -> None:
+            self.upsert_calls: list[dict[str, Any]] = []
+
+        def add_message(self, _msg_data: dict[str, Any]) -> str:
+            return "msg-id"
+
+        def get_conversation_settings(self, _conversation_id: str) -> dict[str, Any]:
+            return {
+                "settings": existing_settings,
+                "settings_version": 4,
+            }
+
+        def transaction(self):
+            return nullcontext(object())
+
+        def get_roleplay_resume_state(
+            self,
+            conversation_id: str,
+            **_kwargs: Any,
+        ) -> dict[str, Any]:
+            return {
+                **existing_resume_state,
+                "conversation": _owned_audio_test_conversation(conversation_id),
+            }
+
+        def get_conversation_by_id(self, conversation_id: str) -> dict[str, Any]:
+            return _owned_audio_test_conversation(conversation_id)
+
+        def upsert_conversation_settings(
+            self,
+            _conversation_id: str,
+            settings: dict[str, Any],
+            *,
+            conn=None,
+            expected_settings_version: int | None = None,
+        ) -> bool:
+            self.upsert_calls.append(dict(settings))
+            return True
+
+    persisted_db = _ExistingResumableDB()
+
+    async def _get_tts_service():
+        return _DummyTTSService([b"tts"])
+
+    async def _get_db_for_user_id(
+        _user_id: int,
+        client_id: Optional[str] = None,
+    ):  # noqa: ARG001
+        return persisted_db
+
+    async def _character_context(_db: Any, _character_id: Any, _loop: Any):
+        return {"id": 42, "name": "Helpful AI Assistant"}, 42
+
+    async def _conversation_context(*_args: Any, **_kwargs: Any):
+        return "resume-chat-secret", False
+
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id",
+        _get_db_for_user_id,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_helpers.get_or_create_character_context",
+        _character_context,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_helpers.get_or_create_conversation",
+        _conversation_context,
+        raising=False,
+    )
+
+    await audio.websocket_audio_chat_stream(ws, token=None)
+
+    assert persisted_db.upsert_calls == []
 
 
 @pytest.mark.integration
@@ -3020,12 +3826,12 @@ async def test_audio_chat_ws_applies_stt_redaction_to_turn_output_and_persistenc
             llm_user_messages.append(str(messages_payload[-1].get("content")))
         return await _llm_stub(**kwargs)
 
-    monkeypatch.setattr(audio, "UnifiedStreamingTranscriber", _PiiTranscriber)
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
-    monkeypatch.setattr(audio, "get_chacha_db_for_user_id", _get_db_for_user_id, raising=False)
-    monkeypatch.setattr(audio, "get_or_create_character_context", _character_context, raising=False)
-    monkeypatch.setattr(audio, "get_or_create_conversation", _conversation_context, raising=False)
-    monkeypatch.setattr(audio, "chat_api_call_async", _llm_with_capture)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.UnifiedStreamingTranscriber", _PiiTranscriber)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id", _get_db_for_user_id, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_helpers.get_or_create_character_context", _character_context, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_helpers.get_or_create_conversation", _conversation_context, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _llm_with_capture)
 
     async def _resolve_policy(**kwargs: Any) -> Any:  # noqa: ARG001
         return SimpleNamespace(
@@ -3037,7 +3843,7 @@ async def test_audio_chat_ws_applies_stt_redaction_to_turn_output_and_persistenc
             redact_categories=["pii_email"],
         )
 
-    monkeypatch.setattr(audio_streaming_module, "resolve_effective_stt_policy", _resolve_policy)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy.resolve_effective_stt_policy", _resolve_policy)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -3072,8 +3878,8 @@ async def test_audio_chat_ws_persistence_failure_is_fail_soft(monkeypatch: pytes
     async def _db_failure(_user_id: int, client_id: Optional[str] = None):  # noqa: ARG001
         raise RuntimeError("simulated ChaCha initialization failure")
 
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
-    monkeypatch.setattr(audio, "get_chacha_db_for_user_id", _db_failure, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id", _db_failure, raising=False)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -3096,12 +3902,12 @@ async def test_audio_chat_ws_quota_exceeded(monkeypatch: pytest.MonkeyPatch) -> 
         ]
     )
 
-    async def _check_minutes(uid: int, minutes: float) -> tuple[bool, Optional[float]]:  # noqa: ARG002
+    async def _check_minutes(uid: int, minutes: float, **_kwargs: Any) -> tuple[bool, Optional[float]]:  # noqa: ARG002
         return False, None
 
-    monkeypatch.setattr(audio, "check_daily_minutes_allow", _check_minutes)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _check_minutes)
 
-    monkeypatch.setattr(audio, "get_tts_service", lambda: _DummyTTSService([b"x"]))
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", lambda: _DummyTTSService([b"x"]))
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 
@@ -3185,7 +3991,7 @@ async def test_audio_chat_ws_records_metrics(monkeypatch: pytest.MonkeyPatch) ->
 
     reg = Registry()
 
-    async def _allow_minutes(uid: int, minutes: float) -> tuple[bool, float]:  # noqa: ARG002
+    async def _allow_minutes(uid: int, minutes: float, **_kwargs: Any) -> tuple[bool, float]:  # noqa: ARG002
         return True, 10.0
 
     async def _get_tts_service():
@@ -3201,28 +4007,19 @@ async def test_audio_chat_ws_records_metrics(monkeypatch: pytest.MonkeyPatch) ->
 
         return _Service()
 
-    monkeypatch.setattr(audio, "check_daily_minutes_allow", _allow_minutes)
-    monkeypatch.setattr(audio, "get_tts_service", _get_tts_service)
-    monkeypatch.setattr(audio, "get_metrics_registry", lambda: reg)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _allow_minutes)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_manager.get_metrics_registry", lambda: reg)
 
     # Ensure WS helper uses the same registry
     import tldw_Server_API.app.core.Streaming.streams as streams
 
     monkeypatch.setattr(streams, "get_metrics_registry", lambda: reg)
 
+    # audio_streaming hands its asyncio module to the TTS streamer; only Queue is stubbed.
     monkeypatch.setattr(
-        audio,
-        "asyncio",
-        SimpleNamespace(
-            Queue=QueueStub,
-            QueueFull=asyncio.QueueFull,
-            QueueEmpty=asyncio.QueueEmpty,
-            create_task=asyncio.create_task,
-            wait=asyncio.wait,
-            wait_for=asyncio.wait_for,
-            FIRST_EXCEPTION=asyncio.FIRST_EXCEPTION,
-            sleep=asyncio.sleep,
-        ),
+        "tldw_Server_API.app.api.v1.endpoints.audio.audio_streaming.asyncio",
+        SimpleNamespace(**{**vars(asyncio), "Queue": QueueStub}),
     )
 
     await audio.websocket_audio_chat_stream(ws, token=None)

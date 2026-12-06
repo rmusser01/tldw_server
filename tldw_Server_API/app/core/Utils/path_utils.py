@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -20,6 +21,10 @@ def safe_join(
     """
     Safely join a base directory and relative name, preventing traversal or symlink escapes.
 
+    Canonical root spelling is compared exactly, including on case-sensitive
+    Windows directories. Root-escaping case-only aliases are rejected before
+    filesystem probes, even if the filesystem might canonicalize them back.
+
     Returns the normalized, real path on success. When ``error_factory`` is provided,
     raises that exception on failure; otherwise returns None.
     """
@@ -35,14 +40,18 @@ def safe_join(
 
     base_dir_abs = os.path.abspath(base_dir)
     candidate = os.path.abspath(os.path.join(base_dir_abs, name))
-    if os.path.islink(candidate):
-        return _fail()
-    base_real = os.path.realpath(base_dir_abs)
-    candidate_real = os.path.realpath(candidate)
-    try:
-        if os.path.commonpath([base_real, candidate_real]) != base_real:
+    # Reject lexical escapes before probing any candidate path. Keep the
+    # caller-configured base distinct from the untrusted child candidate.
+    if candidate == base_dir_abs:
+        if os.path.islink(base_dir_abs):
             return _fail()
-        relative = os.path.relpath(candidate, base_dir_abs)
+        lexical_path = base_dir_abs
+    elif candidate.startswith(os.path.join(base_dir_abs, "")):
+        lexical_path = candidate
+    else:
+        return _fail()
+    try:
+        relative = os.path.relpath(lexical_path, base_dir_abs)
     except ValueError as exc:
         return _fail(exc)
     if relative.startswith(os.pardir + os.sep) or relative == os.pardir:
@@ -54,4 +63,29 @@ def safe_join(
         current = os.path.join(current, part)
         if os.path.islink(current):
             return _fail()
-    return candidate_real
+    # Parents are checked before children, so resolving the candidate cannot
+    # traverse a pre-existing directory link beneath the trusted base.
+    base_real = os.path.realpath(base_dir_abs)
+    candidate_real = os.path.realpath(lexical_path)
+    # Compare canonical spelling: case-only siblings can be distinct on Windows.
+    if candidate_real == base_real:
+        validated_path = base_real
+    elif candidate_real.startswith(os.path.join(base_real, "")):
+        validated_path = candidate_real
+    else:
+        return _fail()
+    return validated_path
+
+
+@contextmanager
+def staged_output_path(path: Path) -> Iterator[None]:
+    """Reserve a new output file and remove it if the producer cannot hand it off."""
+    path.touch(exist_ok=False)
+    try:
+        yield
+    except BaseException as error:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as cleanup_error:
+            error.add_note(f"Could not remove staged output: {cleanup_error}")
+        raise

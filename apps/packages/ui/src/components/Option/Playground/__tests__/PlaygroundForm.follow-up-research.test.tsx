@@ -151,9 +151,19 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
+// Home milestone ownership is unrelated to research, image refinement, and dictation.
+vi.mock("@/hooks/useHomeMilestoneScope", () => ({
+  useHomeMilestoneScope: () => null
+}))
+
+// Prompt Assist has its own lifecycle suites; this fixture exercises the Form flow.
+vi.mock("@/components/Chat/composer/PromptAssistComposerAction", () => ({
+  PromptAssistComposerAction: () => null
+}))
+
 vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ data: [] }),
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  useQueryClient: () => ({ invalidateQueries: vi.fn(), getQueryState: vi.fn(() => undefined) }),
   useMutation: ({
     mutationFn,
     onSuccess,
@@ -355,6 +365,13 @@ vi.mock("react-router-dom", () => ({
       {children}
     </a>
   ),
+  useLocation: () => ({
+    pathname: "/chat",
+    search: "",
+    hash: "",
+    state: null,
+    key: "test"
+  }),
   useNavigate: () => vi.fn()
 }))
 
@@ -364,14 +381,6 @@ vi.mock("~/hooks/useDynamicTextareaSize", () => ({
 
 vi.mock("~/hooks/useMessageOption", () => ({
   useMessageOption: () => playgroundFormMessageOptionState.value
-}))
-
-vi.mock("@/store/option", () => ({
-  useStoreMessageOption: (selector: (state: any) => unknown) =>
-    selector({
-      setRagMediaIds: vi.fn(),
-      setRagPinnedResults: vi.fn()
-    })
 }))
 
 vi.mock("@/store/model", () => ({
@@ -395,6 +404,7 @@ vi.mock("@/store/model", () => ({
       extraBody: "",
       jsonMode: false,
       numCtx: 8192,
+      setActiveSettingsScope: vi.fn(),
       updateSetting: vi.fn(),
       updateSettings: vi.fn()
     })
@@ -409,7 +419,8 @@ vi.mock("~/store/webui", () => ({
 }))
 
 vi.mock("@/hooks/useConnectionState", () => ({
-  useConnectionState: () => playgroundFormConnectionState
+  useConnectionState: (select?: (state: typeof playgroundFormConnectionState) => unknown) =>
+    select ? select(playgroundFormConnectionState) : playgroundFormConnectionState
 }))
 
 vi.mock("@/types/connection", () => ({
@@ -433,6 +444,9 @@ vi.mock("@/hooks/useMcpTools", () => ({
     hasMcp: false,
     healthState: "ready",
     tools: [],
+    discoveredTools: [],
+    chatTools: [],
+    toolCounts: { total: 0, enabled: 0 },
     toolsLoading: false,
     catalogs: [],
     catalogsLoading: false,
@@ -445,7 +459,9 @@ vi.mock("@/hooks/useMcpTools", () => ({
     setToolCatalog: vi.fn(),
     setToolCatalogId: vi.fn(),
     setToolModules: vi.fn(),
-    setToolCatalogStrict: vi.fn()
+    setToolCatalogStrict: vi.fn(),
+    setToolEnabled: vi.fn(),
+    resetToolFilter: vi.fn()
   })
 }))
 
@@ -498,7 +514,8 @@ vi.mock("~/hooks/keyboard", () => ({
   useFocusShortcuts: vi.fn()
 }))
 
-vi.mock("@/hooks/useKeyboardShortcuts", () => ({
+vi.mock("@/hooks/useKeyboardShortcuts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useKeyboardShortcuts")>()),
   isMac: false
 }))
 
@@ -699,41 +716,6 @@ vi.mock("@/components/Common/Button", () => ({
   )
 }))
 
-vi.mock("@/hooks/useSimpleForm", () => ({
-  useSimpleForm: ({ initialValues }: { initialValues: Record<string, string> }) => {
-    const [values, setValues] = React.useState(initialValues)
-    const [errors, setErrors] = React.useState<Record<string, string>>({})
-    const setFieldValue = (field: string, value: string) =>
-      setValues((prev) => ({ ...prev, [field]: value }))
-    const reset = () => setValues(initialValues)
-    return {
-      values,
-      errors,
-      setFieldValue,
-      setFieldError: (field: string, value: string) =>
-        setErrors((prev) => ({ ...prev, [field]: value })),
-      clearFieldError: (field: string) =>
-        setErrors((prev) => {
-          const next = { ...prev }
-          delete next[field]
-          return next
-        }),
-      reset,
-      onSubmit:
-        (handler: (values: Record<string, string>) => void | Promise<void>) =>
-        async (event?: React.FormEvent) => {
-          event?.preventDefault?.()
-          await handler(values)
-        },
-      getInputProps: (field: string) => ({
-        value: values[field] ?? "",
-        onChange: (event: React.ChangeEvent<HTMLTextAreaElement | HTMLInputElement>) =>
-          setFieldValue(field, event.target.value)
-      })
-    }
-  }
-}))
-
 vi.mock("@/hooks/useAntdNotification", () => ({
   useAntdNotification: () => ({
     success: vi.fn(),
@@ -747,7 +729,8 @@ vi.mock("@/utils/onboarding-ingestion-telemetry", () => ({
   trackOnboardingChatSubmitSuccess: vi.fn(async () => undefined)
 }))
 
-vi.mock("@/utils/resolve-api-provider", () => ({
+vi.mock("@/utils/resolve-api-provider", async () => ({
+  ...await vi.importActual<typeof import("@/utils/resolve-api-provider")>("@/utils/resolve-api-provider"),
   resolveApiProviderForModel: vi.fn(async () => "custom")
 }))
 
@@ -794,6 +777,7 @@ vi.mock("@/hooks/playground", () => ({
     imageBackendBadgeLabel: "Mock Backend"
   }),
   useActionBarVisibility: () => ({
+    composerTextareaExpanded: false,
     actionBarVisible: true,
     actionBarVisibilityClass: "",
     handlers: {

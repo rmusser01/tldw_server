@@ -1,9 +1,16 @@
+import { knowledgeNoteWriteFields, retainKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance"
+import { requestScopeFields } from "./service-prompts"
+import type { NoteSearchParams, ScopedRequestOptions } from "../TldwApiClient"
 import { bgRequest } from "@/services/background-proxy"
+import { requestOwnedPrompt } from "@/services/prompt-owner-request"
 import { getTldwTTSModel, getTldwTTSVoice } from "@/services/tts"
 import { buildQuery } from "../client-utils"
 import type {
   CreateReadingSavedSearchRequest,
   CreateReadingDigestScheduleRequest,
+  Highlight,
+  HighlightPage,
+  HighlightPageParams,
   ImportSource,
   ReadingNoteLink,
   ReadingSavedSearch,
@@ -49,6 +56,7 @@ export interface TldwApiClientCore {
       limit?: number
       offset?: number
       include_keywords?: boolean
+      legacy_aliases?: boolean
     },
     options?: { signal?: AbortSignal }
   ): Promise<any>
@@ -66,15 +74,42 @@ export type PromptPayload = {
   is_system?: boolean
 }
 
+type HighlightRow = Omit<Highlight, "id" | "item_id"> & {
+  id: string | number
+  item_id: string | number
+}
+
+const normalizeHighlight = (row: HighlightRow): Highlight => ({
+  ...row,
+  id: String(row.id),
+  item_id: String(row.item_id),
+  color: row.color || "yellow",
+  state: row.state || "active",
+  anchor_strategy: row.anchor_strategy || "fuzzy_quote"
+})
+
 export const collectionsMethods = {
   // ── Notes ──
 
-  async createNote(content: string, metadata?: any): Promise<any> {
+  async createNote(content: string, metadata?: any, options?: ScopedRequestOptions): Promise<any> {
+    const scopeFields = requestScopeFields(options?.requestScope)
     return await bgRequest<any>({
+      ...scopeFields,
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
       path: "/api/v1/notes/",
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: { content, ...metadata }
+      headers: { "Content-Type": "application/json", ...scopeFields.headers, ...(options?.idempotencyKey ? { "Idempotency-Key": options.idempotencyKey } : {}) },
+      body: { ...metadata, content: retainKnowledgeNoteProvenance(content, metadata), ...knowledgeNoteWriteFields(content, metadata, { create: true }) }
+    })
+  },
+
+  /** One note by id, in full (a search row may be trimmed). */
+  async getNote(noteId: string | number, options?: ScopedRequestOptions): Promise<any> {
+    return await bgRequest<any>({
+      ...requestScopeFields(options?.requestScope),
+      path: `/api/v1/notes/${encodeURIComponent(String(noteId))}`,
+      method: "GET",
+      abortSignal: options?.signal
     })
   },
 
@@ -86,6 +121,7 @@ export const collectionsMethods = {
       limit?: number
       offset?: number
       include_keywords?: boolean
+      legacy_aliases?: boolean
     },
     options?: { signal?: AbortSignal }
   ): Promise<any> {
@@ -98,7 +134,8 @@ export const collectionsMethods = {
     const query = buildQuery({
       limit,
       offset,
-      include_keywords: params?.include_keywords
+      include_keywords: params?.include_keywords,
+      legacy_aliases: params?.legacy_aliases
     } as Record<string, any>)
     return await bgRequest<any>({
       path: `/api/v1/notes/${query}`,
@@ -107,17 +144,28 @@ export const collectionsMethods = {
     })
   },
 
-  async searchNotes(this: TldwApiClientCore, query: string): Promise<any> {
+  async searchNotes(
+    this: TldwApiClientCore,
+    query: string,
+    params?: NoteSearchParams,
+    options?: ScopedRequestOptions,
+  ): Promise<any> {
     const normalized = query.trim()
     if (!normalized) {
-      return await this.listNotes()
+      return await this.listNotes({ limit: params?.limit, offset: params?.offset, legacy_aliases: params?.legacy_aliases }, options)
     }
     const queryString = buildQuery({
-      query: normalized
+      query: normalized,
+      limit: params?.limit,
+      offset: params?.offset,
+      legacy_aliases: params?.legacy_aliases,
+      include_snippets: params?.include_snippets,
     })
     return await bgRequest<any>({
+      ...requestScopeFields(options?.requestScope),
       path: `/api/v1/notes/search/${queryString}`,
-      method: "GET"
+      method: "GET",
+      abortSignal: options?.signal,
     })
   },
 
@@ -131,17 +179,18 @@ export const collectionsMethods = {
     return await bgRequest<any>({ path: path as any, method: "GET" })
   },
 
-  async searchPrompts(query: string): Promise<any> {
+  async searchPrompts(query: string, options?: { expectedOwnerId?: string | null }): Promise<any> {
     // TODO: confirm trailing slash per OpenAPI (`/api/v1/prompts/search` exists without slash)
-    return await bgRequest<any>({
+    const request = {
       path: "/api/v1/prompts/search",
-      method: "POST",
+      method: "POST" as const,
       headers: { "Content-Type": "application/json" },
       body: { query }
-    })
+    }
+    return options?.expectedOwnerId !== undefined ? await requestOwnedPrompt({ ...request, path: "/api/v1/prompts/search" }, options.expectedOwnerId) : await bgRequest<any>({ ...request, path: "/api/v1/prompts/search" })
   },
 
-  async createPrompt(this: TldwApiClientCore, payload: PromptPayload): Promise<any> {
+  async createPrompt(this: TldwApiClientCore, payload: PromptPayload, options?: { expectedOwnerId?: string | null }): Promise<any> {
     const name = payload.name || payload.title || "Untitled"
     const system_prompt = payload.system_prompt ?? (payload.is_system ? payload.content : undefined)
     const user_prompt = payload.user_prompt ?? (!payload.is_system ? payload.content : undefined)
@@ -163,18 +212,20 @@ export const collectionsMethods = {
       "/api/v1/prompts",
       "/api/v1/prompts/"
     ])
-    return await bgRequest<any>({
+    const request = {
       path: path as any,
-      method: "POST",
+      method: "POST" as const,
       headers: { "Content-Type": "application/json" },
       body: normalized
-    })
+    }
+    return options?.expectedOwnerId !== undefined ? await requestOwnedPrompt(request, options.expectedOwnerId) : await bgRequest<any>(request)
   },
 
   async updatePrompt(
     this: TldwApiClientCore,
     id: string | number,
-    payload: PromptPayload
+    payload: PromptPayload,
+    options?: { expectedOwnerId?: string | null }
   ): Promise<any> {
     const pid = String(id)
     const name = payload.name || payload.title || "Untitled"
@@ -196,12 +247,13 @@ export const collectionsMethods = {
     })
 
     // Path per OpenAPI: /api/v1/prompts/{prompt_identifier}
-    return await bgRequest<any>({
-      path: `/api/v1/prompts/${pid}`,
-      method: "PUT",
+    const request = {
+      path: `/api/v1/prompts/${pid}` as const,
+      method: "PUT" as const,
       headers: { "Content-Type": "application/json" },
       body: normalized
-    })
+    }
+    return options?.expectedOwnerId !== undefined ? await requestOwnedPrompt(request, options.expectedOwnerId) : await bgRequest<any>(request)
   },
 
   // ── Items ──
@@ -330,7 +382,7 @@ export const collectionsMethods = {
     domain?: string
     date_from?: string
     date_to?: string
-  }): Promise<any> {
+  }, options?: ScopedRequestOptions): Promise<any> {
     const query = new URLSearchParams()
     if (params?.page) query.set("page", String(params.page))
     if (params?.size) query.set("size", String(params.size))
@@ -347,7 +399,9 @@ export const collectionsMethods = {
     if (params?.date_to) query.set("date_to", params.date_to)
     const qs = query.toString()
     const path = `/api/v1/reading/items${qs ? `?${qs}` : ""}` as const
-    const data = await bgRequest<any>({ path, method: "GET" })
+    const data = await bgRequest<any>({
+      path, method: "GET", abortSignal: options?.signal, ...requestScopeFields(options?.requestScope)
+    })
     const items = Array.isArray(data?.items)
       ? data.items.map((item: any) => ({
           id: String(item.id),
@@ -662,19 +716,26 @@ export const collectionsMethods = {
 
   // ── Highlights ──
 
-  async getHighlights(itemId: string): Promise<any[]> {
+  async listHighlightsPage(
+    params: HighlightPageParams,
+    options?: ScopedRequestOptions
+  ): Promise<HighlightPage> {
+    const query = new URLSearchParams({ page: String(params.page), size: String(params.size) })
+    if (params.q) query.set("q", params.q)
+    if (params.color) query.set("color", params.color)
+    const path = `/api/v1/reading/highlights?${query}` as const
+    const data = await bgRequest<Omit<HighlightPage, "items"> & { items: HighlightRow[] }>({
+      path, method: "GET", abortSignal: options?.signal, ...requestScopeFields(options?.requestScope)
+    })
+    return { ...data, items: data.items.map(normalizeHighlight) }
+  },
+
+  async getHighlights(itemId: string, options?: ScopedRequestOptions): Promise<Highlight[]> {
     const path = `/api/v1/reading/items/${encodeURIComponent(itemId)}/highlights` as const
-    const data = await bgRequest<any>({ path, method: "GET" })
-    return Array.isArray(data)
-      ? data.map((highlight) => ({
-          ...highlight,
-          id: String(highlight.id),
-          item_id: String(highlight.item_id),
-          color: highlight.color || "yellow",
-          state: highlight.state || "active",
-          anchor_strategy: highlight.anchor_strategy || "fuzzy_quote"
-        }))
-      : []
+    const rows = await bgRequest<HighlightRow[]>({
+      path, method: "GET", abortSignal: options?.signal, ...requestScopeFields(options?.requestScope)
+    })
+    return Array.isArray(rows) ? rows.map(normalizeHighlight) : []
   },
 
   async createHighlight(data: {
@@ -733,9 +794,11 @@ export const collectionsMethods = {
     }
   },
 
-  async deleteHighlight(highlightId: string): Promise<void> {
+  async deleteHighlight(highlightId: string, options?: ScopedRequestOptions): Promise<void> {
     const path = `/api/v1/reading/highlights/${encodeURIComponent(highlightId)}` as const
-    await bgRequest<void>({ path, method: "DELETE" })
+    await bgRequest<void>({
+      path, method: "DELETE", abortSignal: options?.signal, ...requestScopeFields(options?.requestScope)
+    })
   },
 
   // ── Output Templates ──
@@ -912,7 +975,7 @@ export const collectionsMethods = {
 
   async listIngestionSources(this: TldwApiClientCore): Promise<IngestionSourceListResponse> {
     const response = await this.request<any>({
-      path: "/api/v1/ingestion-sources",
+      path: "/api/v1/ingestion-sources/",
       method: "GET"
     })
     return normalizeIngestionSourceListResponse(response)
@@ -959,7 +1022,7 @@ export const collectionsMethods = {
     payload: CreateIngestionSourceRequest
   ): Promise<IngestionSourceSummary> {
     const response = await this.request<any>({
-      path: "/api/v1/ingestion-sources",
+      path: "/api/v1/ingestion-sources/",
       method: "POST",
       body: payload
     })
@@ -1034,11 +1097,14 @@ export const collectionsMethods = {
       source: ImportSource
       file: File
       merge_tags?: boolean
-    }
+    },
+    options?: ScopedRequestOptions
   ): Promise<ReadingImportJobResponse> {
     const buffer = await data.file.arrayBuffer()
     const fileData = Array.from(new Uint8Array(buffer))
     return await this.upload<ReadingImportJobResponse>({
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal,
       path: "/api/v1/reading/import",
       method: "POST",
       fileFieldName: "file",
@@ -1066,9 +1132,11 @@ export const collectionsMethods = {
     })
   },
 
-  async getReadingImportJob(job_id: number | string): Promise<ReadingImportJobStatus> {
+  async getReadingImportJob(job_id: number | string, options?: ScopedRequestOptions): Promise<ReadingImportJobStatus> {
     const id = String(job_id)
     return await bgRequest<ReadingImportJobStatus>({
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal,
       path: `/api/v1/reading/import/jobs/${id}`,
       method: "GET"
     })

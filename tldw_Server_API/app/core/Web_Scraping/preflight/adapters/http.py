@@ -16,6 +16,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.exceptions import NetworkError
+from tldw_Server_API.app.core.Security.egress import public_url_policy_active
 from tldw_Server_API.app.core.Web_Scraping.preflight.context import (
     PreflightDeadlineExceeded,
     PreflightRuntimeControls,
@@ -27,6 +28,7 @@ from tldw_Server_API.app.core.Web_Scraping.preflight.probes import (
     ProbeTimeout,
     ProbeUnavailable,
 )
+from tldw_Server_API.app.core.Web_Scraping.runtime.controls import ParentControls, ParentStop
 from tldw_Server_API.app.core.Web_Scraping.runtime.policy import (
     ProbeEgressDecision,
     ProbeEgressGuard,
@@ -34,6 +36,8 @@ from tldw_Server_API.app.core.Web_Scraping.runtime.policy import (
 from tldw_Server_API.app.core.Web_Scraping.runtime.requests import (
     RuntimeRequestContext,
 )
+
+from ...runtime.controls import observe_physical
 
 try:
     from curl_cffi import CurlOpt as _CurlOpt
@@ -81,7 +85,7 @@ async def _fresh_decision(
 ) -> ProbeEgressDecision:
     try:
         return await guard.decide(url, context=context)
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, ParentStop):
         raise
     except Exception:  # noqa: BLE001 - policy failures must fail closed
         raise ProbeError(
@@ -115,7 +119,7 @@ def _consume_cleanup_task(task: asyncio.Task[Any], *, label: str) -> None:
     _CLEANUP_TASKS.discard(task)
     try:
         task.result()
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, ParentStop):
         return
     except Exception:  # noqa: BLE001 - cleanup failure is deliberately secondary
         logger.warning(f"HTTP probe {label} cleanup failed.")
@@ -137,6 +141,8 @@ async def _close_resources(resources: tuple[tuple[Any, str], ...]) -> None:
     }
     if not tasks:
         return
+    for task in tasks:
+        observe_physical(task)
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _CLEANUP_GRACE_SECONDS
@@ -199,11 +205,13 @@ async def _snapshot_response(
     )
 
 
-def _redirect_location(response: ProbeHttpResponse) -> str | None:
+def _redirect_location(response: ProbeHttpResponse, parent: ParentControls | None = None) -> str | None:
     if response.status not in _REDIRECT_STATUS_CODES:
         return None
     for name, value in response.headers.items():
         if name.lower() == "location":
+            if parent is not None:
+                parent.check_url(value)
             if not value or not value.strip():
                 raise ProbeError("invalid_redirect", "Redirect target is invalid.")
             if _contains_invalid_raw_url_codepoint(value):
@@ -388,7 +396,9 @@ def _canonical_redirect_key(url: str) -> str:
     return urlunsplit((scheme, authority, path or "/", query, ""))
 
 
-def _resolve_redirect(current_url: str, location: str) -> str:
+def _resolve_redirect(current_url: str, location: str, parent: ParentControls | None = None) -> str:
+    if parent is not None:
+        parent.check_url(location)
     if "\\" in location or _contains_invalid_raw_url_codepoint(location):
         raise ProbeError("invalid_redirect", "Redirect target is invalid.")
     try:
@@ -409,7 +419,7 @@ def _resolve_redirect(current_url: str, location: str) -> str:
     ):
         raise ProbeError("invalid_redirect", "Redirect target is invalid.")
     try:
-        resolved = urljoin(current_url, location)
+        resolved = parent.resolve_url(current_url, location) if parent is not None else urljoin(current_url, location)
         parsed = urlsplit(resolved)
         resolved = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, ""))
     except (TypeError, UnicodeError, ValueError):
@@ -468,12 +478,26 @@ def _is_timeout_error(exc: Exception) -> bool:
     return isinstance(code, int) and not isinstance(code, bool) and code == 28
 
 
+def _public_response_limit() -> int:
+    """Use the canonical article ceiling for public preflight response accumulation."""
+    from tldw_Server_API.app.core.Web_Scraping.orchestration.article_models import DEFAULT_MAX_ARTICLE_BYTES
+
+    return DEFAULT_MAX_ARTICLE_BYTES
+
+
 class HttpxProbeTransport:
     """Single-attempt transport over the central DNS-pinned async boundary."""
 
+    def __init__(self, controls: PreflightRuntimeControls | None = None) -> None:
+        self._controls = controls
+
     async def send(self, request: ProbeHttpRequest) -> Any:
         proxies = _mutable_proxies(request.proxies)
-        client = http_client.create_async_client(proxies=proxies)
+        client = (
+            http_client.create_async_client(proxies=proxies, trust_env=False)
+            if public_url_policy_active()
+            else http_client.create_async_client(proxies=proxies)
+        )
         try:
             response = await http_client.afetch(
                 method="GET",
@@ -486,8 +510,18 @@ class HttpxProbeTransport:
                 proxies=proxies,
                 retry=http_client.RetryPolicy(attempts=1),
                 sensitive_observability=True,
+                **(
+                    {"max_response_bytes": _public_response_limit()}
+                    if public_url_policy_active() or (self._controls and self._controls.parent)
+                    else {}
+                ),
+                **(
+                    {"on_response_chunk": self._controls.charge_bytes}
+                    if self._controls and self._controls.parent
+                    else {}
+                ),
             )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ParentStop):
             await _close_resource(client, label="client")
             raise
         except Exception:
@@ -522,32 +556,10 @@ def _curl_resolve_entries(
     validated = _validated_absolute_url(url)
     if validated is None:
         raise ProbeError("policy_error", "Probe destination was denied.")
-    _, _, host, port = validated
     try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
-        return []
-
-    addresses: list[str] = []
-    for raw_ip in resolved_ips:
-        if not isinstance(raw_ip, str) or raw_ip != raw_ip.strip() or "%" in raw_ip:
-            raise ProbeError("policy_error", "Probe destination was denied.")
-        try:
-            approved_ip = ipaddress.ip_address(raw_ip)
-        except ValueError:
-            raise ProbeError(
-                "policy_error",
-                "Probe destination was denied.",
-            ) from None
-        address = approved_ip.compressed
-        if approved_ip.version == 6:
-            address = f"[{address}]"
-        addresses.append(address)
-    if not addresses:
-        raise ProbeError("policy_error", "Probe destination was denied.")
-    return [f"{host}:{port}:{','.join(addresses)}"]
+        return http_client._curl_resolve_entries(url, resolved_ips)
+    except (ValueError, http_client.EgressPolicyError):
+        raise ProbeError("policy_error", "Probe destination was denied.") from None
 
 
 class CurlCffiProbeTransport:
@@ -559,12 +571,17 @@ class CurlCffiProbeTransport:
         egress_guard: ProbeEgressGuard,
         request_context: RuntimeRequestContext,
         session_factory: Any = _DEFAULT_SESSION_FACTORY,
+        controls: PreflightRuntimeControls | None = None,
     ) -> None:
         self._egress_guard = egress_guard
+        self._controls = controls
         self._request_context = _subrequest_context(request_context)
         self._session_factory = _CurlAsyncSession if session_factory is _DEFAULT_SESSION_FACTORY else session_factory
 
     async def send(self, request: ProbeHttpRequest) -> Any:
+        public_capture = public_url_policy_active()
+        if public_capture and not all(hasattr(_CurlOpt, name) for name in ("PROXY", "NETRC", "RESOLVE")):
+            raise ProbeUnavailable()
         if self._session_factory is None or _CurlOpt is None:
             raise ProbeUnavailable(error_code="missing_dependency")
 
@@ -584,22 +601,58 @@ class CurlCffiProbeTransport:
             decision.resolved_ips,
         )
         session_kwargs: dict[str, Any] = {"impersonate": request.impersonate}
+        request_options: dict[str, Any] = {}
+        if public_capture:
+            session_kwargs.update(http_client._public_curl_session_options())
+        bounded = public_capture or (self._controls is not None and self._controls.parent is not None)
+        if bounded:
+            collector = http_client._BoundedBodyCollector(
+                _public_response_limit(), on_response_chunk=self._controls.charge_bytes if self._controls else None
+            )
+            request_options.update(content_callback=collector, accept_encoding=None)
         if resolve_entries:
-            session_kwargs["curl_options"] = {_CurlOpt.RESOLVE: resolve_entries}
+            session_kwargs.setdefault("curl_options", {})[_CurlOpt.RESOLVE] = resolve_entries
         session = self._session_factory(**session_kwargs)
+        response = None
         try:
             response = await session.get(
                 request.url,
-                headers=dict(request.headers),
-                cookies=dict(request.cookies),
+                headers=(
+                    http_client._force_identity_accept_encoding(dict(request.headers))
+                    if public_capture
+                    else dict(request.headers)
+                ),
+                cookies={} if public_capture else dict(request.cookies),
                 timeout=request.timeout_s,
                 allow_redirects=False,
                 proxies=proxies,
+                **request_options,
             )
-        except asyncio.CancelledError:
+            if bounded:
+                collector.raise_if_aborted()
+                if 200 <= response.status_code < 300:
+                    if http_client._uses_compressed_content_encoding(response.headers):
+                        raise ValueError("Compressed responses are not allowed with max_response_bytes")
+                    if collector.overflow:
+                        raise ValueError("Response exceeds max_response_bytes limit")
+                    response.content = collector.body
+                else:
+                    response.content = b""
+        except (asyncio.CancelledError, ParentStop):
             await _close_resource(session, label="session")
             raise
         except Exception:
+            if bounded:
+                # Native curl may defer the Python callback error until get() returns.
+                try:
+                    collector.raise_if_aborted()
+                finally:
+                    if response is not None:
+                        await _close_resource(response, label="response")
+                    await _close_resource(session, label="session")
+                raise
+            if response is not None:
+                await _close_resource(response, label="response")
             await _close_resource(session, label="session")
             raise
         return _OwnedResponse(response, session)
@@ -618,13 +671,14 @@ class GuardedHttpProbe:
     ) -> None:
         self._controls = controls
         self._egress_guard = egress_guard
-        self._transport = transport if transport is not None else HttpxProbeTransport()
+        self._transport = transport if transport is not None else HttpxProbeTransport(controls)
         self._curl_transport = (
             curl_transport
             if curl_transport is not None
             else CurlCffiProbeTransport(
                 egress_guard=egress_guard,
                 request_context=controls.request_context,
+                controls=controls,
             )
         )
 
@@ -640,11 +694,15 @@ class GuardedHttpProbe:
         try:
             raw = await self._transport_for(request).send(request)
             try:
+                if self._controls.parent is not None:
+                    self._controls.parent.check_url(str(getattr(raw, "url", None) or request.url))
                 return await _snapshot_response(raw, fallback_url=request.url)
             finally:
                 await _close_response(raw)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ParentStop):
             raise
+        except http_client.ResponseObserverAborted as exc:
+            raise exc._cause from None
         except (ProbeError, PreflightDeadlineExceeded):
             raise
         except Exception as exc:  # noqa: BLE001 - sanitize the transport boundary
@@ -662,11 +720,14 @@ class GuardedHttpProbe:
         visited: set[str] = set()
 
         for hop in range(http_client.DEFAULT_MAX_REDIRECTS + 1):
+            if self._controls.parent is not None:
+                self._controls.parent.check_url(current_url)
             current_key = _canonical_redirect_key(current_url)
             if current_key in visited:
                 raise ProbeError("redirect_loop", "Redirect loop detected.")
             visited.add(current_key)
-            await self._controls.reserve("request")
+            if self._controls.parent is None:
+                await self._controls.reserve("request")
             decision = await _fresh_decision(
                 self._egress_guard,
                 current_url,
@@ -675,6 +736,8 @@ class GuardedHttpProbe:
             if not decision.allowed:
                 raise _denied_error(decision.reason)
             timeout_s = self._controls.cap_timeout(request.timeout_s)
+            if self._controls.parent is not None:
+                await self._controls.reserve("request")
             response = await self._dispatch(
                 replace(
                     request,
@@ -687,7 +750,7 @@ class GuardedHttpProbe:
             )
             if not request.allow_redirects:
                 return response
-            location = _redirect_location(response)
+            location = _redirect_location(response, self._controls.parent)
             if location is None:
                 return response
             if hop == http_client.DEFAULT_MAX_REDIRECTS:
@@ -695,7 +758,11 @@ class GuardedHttpProbe:
                     "too_many_redirects",
                     "Redirect limit exceeded.",
                 )
-            next_url = _resolve_redirect(current_url, location)
+            if self._controls.parent is not None:
+                next_url = _resolve_redirect(current_url, location, self._controls.parent)
+                self._controls.parent.check_url(next_url)
+            else:
+                next_url = _resolve_redirect(current_url, location)
             current_headers, current_cookies = _credentials_for_hop(
                 current_headers,
                 current_cookies,

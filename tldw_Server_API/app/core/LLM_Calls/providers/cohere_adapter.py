@@ -7,13 +7,13 @@ import time
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
 
-from tldw_Server_API.app.core.Chat.Chat_Deps import (
+from tldw_Server_API.app.core.config import load_and_log_configs
+from tldw_Server_API.app.core.exceptions import (
     ChatAPIError,
     ChatAuthenticationError,
     ChatBadRequestError,
+    raise_detached_error,
 )
-from tldw_Server_API.app.core.config import load_and_log_configs
-from tldw_Server_API.app.core.exceptions import raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import _safe_cast
 from tldw_Server_API.app.core.LLM_Calls.capability_registry import validate_payload
 from tldw_Server_API.app.core.LLM_Calls.error_utils import (
@@ -75,6 +75,13 @@ def _summarize_response_for_logging(response: Any) -> dict[str, Any]:
     return summary
 
 
+def _cohere_message_text(content: Any) -> str:
+    """Cohere v1 expects one string per turn and has no image input."""
+    if not isinstance(content, list):
+        return str(content)
+    return "\n".join(part["text"] for part in content if isinstance(part, dict) and part.get("type") == "text")
+
+
 def _cohere_request(
     input_data: list[dict[str, Any]],
     model: str | None = None,
@@ -113,7 +120,7 @@ def _cohere_request(
         raise ChatAuthenticationError(provider="cohere", message="Cohere API key is missing.")
     logging.debug("Cohere: Using configured API key")
 
-    final_model = model or cohere_config.get("model", "command-r")
+    final_model = model or cohere_config.get("model", "command-a-plus-05-2026")
     resolved_temp_from_cfg = cohere_config.get("temperature")
     current_temp = temp if temp is not None else _safe_cast(resolved_temp_from_cfg, float, None)
     resolved_p_cfg = cohere_config.get("top_p")
@@ -174,13 +181,7 @@ def _cohere_request(
                 message="No user/assistant messages found for Cohere chat after processing system message.",
             )
     elif temp_messages[-1]["role"] == "user":
-        last_msg_content = temp_messages[-1]["content"]
-        if isinstance(last_msg_content, list):
-            current_user_message_str = next(
-                (part["text"] for part in last_msg_content if part.get("type") == "text"), ""
-            )
-        else:
-            current_user_message_str = str(last_msg_content)
+        current_user_message_str = _cohere_message_text(temp_messages[-1]["content"])
         chat_history_for_cohere = temp_messages[:-1]
     else:
         current_user_message_str = custom_prompt_arg or "Please respond."
@@ -200,14 +201,11 @@ def _cohere_request(
     transformed_history = []
     for msg in chat_history_for_cohere:
         role = msg.get("role", "").lower()
-        content = msg.get("content", "")
-        if isinstance(content, list):
-            content = next((part["text"] for part in content if part.get("type") == "text"), "")
-
+        content = _cohere_message_text(msg.get("content", ""))
         if role == "user":
-            transformed_history.append({"role": "USER", "message": str(content)})
+            transformed_history.append({"role": "USER", "message": content})
         elif role == "assistant":
-            transformed_history.append({"role": "CHATBOT", "message": str(content)})
+            transformed_history.append({"role": "CHATBOT", "message": content})
 
     payload: dict[str, Any] = {
         "model": final_model,
@@ -276,6 +274,8 @@ def _cohere_request(
             def stream_generator_cohere_text_chunks(response_iterator):
                 stream_properly_closed = False
                 try:
+                    # Own loop (TASK-13373): translates Cohere events into OpenAI deltas;
+                    # the shared SSE helpers only pass lines through.
                     for line_bytes in response_iterator:
                         if not line_bytes:
                             continue

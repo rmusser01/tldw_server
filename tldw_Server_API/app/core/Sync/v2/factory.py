@@ -24,6 +24,9 @@ from tldw_Server_API.app.core.DB_Management.Sync_DB import SYNC_DB_FILENAME, Syn
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
     resolve_existing_companion_storage_user_id,
 )
+from tldw_Server_API.app.core.Personalization.personal_context_publication import (
+    PersonalContextPublicationRelayStore,
+)
 from tldw_Server_API.app.core.Personalization.personal_context_repository import (
     PersonalContextRepository,
 )
@@ -39,6 +42,7 @@ from .domain_adapters.media import MediaMetadataAdapter
 from .domain_adapters.notes import NotesDomainAdapter
 from .domain_adapters.notes_link import NotesLinkDomainAdapter
 from .domain_adapters.notes_organization import NotesOrganizationDomainAdapter
+from .domain_adapters.notes_provenance import NotesProvenanceDomainAdapter
 from .domain_adapters.notes_task import NotesTaskDomainAdapter
 from .domain_adapters.notes_task_activity import NotesTaskActivityDomainAdapter
 from .domain_adapters.personal_context import PersonalContextDomainAdapter
@@ -72,6 +76,7 @@ from .notes_link_bootstrap import NotesLinkBootstrapper
 from .notes_organization_bootstrap import NotesOrganizationBootstrapper
 from .notes_task_activity_bootstrap import NotesTaskActivityBootstrapper
 from .notes_task_bootstrap import NotesTaskBootstrapper
+from .personal_context_relay import PersonalContextRelay
 from .security import server_trusted_encryption_status_from_env
 from .service import (
     SyncV2Service,
@@ -106,6 +111,7 @@ def default_sync_v2_registry() -> SyncAdapterRegistry:
         + [MediaMetadataAdapter(domain=domain) for domain in MEDIA_SYNC_DOMAINS]
         + [NotesOrganizationDomainAdapter(domain=domain) for domain in NOTES_ORGANIZATION_DOMAINS]
         + [NotesLinkDomainAdapter()]
+        + [NotesProvenanceDomainAdapter()]
         + [NotesTaskDomainAdapter()]
         + [NotesTaskActivityDomainAdapter()]
         + [
@@ -172,7 +178,7 @@ def sync_v2_service_for_user(user_id: str) -> SyncV2Service:
         adapters=adapters,
         materializers=materializers,
     )
-    return SyncV2Service(
+    service = SyncV2Service(
         store=store,
         adapters=adapters,
         materializers=materializers,
@@ -191,6 +197,53 @@ def sync_v2_service_for_user(user_id: str) -> SyncV2Service:
             "SYNC_V2_PERSONAL_CONTEXT_AUTHORITY_ID", "tldw-server"
         ),
     )
+    publication_service = _personal_context_service_for_user(user_id)
+    service.personal_context_relay = PersonalContextRelay(
+        publications=PersonalContextPublicationRelayStore(
+            publication_service._repository.database
+        ),
+        stage_authority=service.stage_personal_context_authority,
+        finalize_authority=service.finalize_personal_context_authority,
+        cancel_authority=service.cancel_personal_context_authority,
+    )
+    def relay_after_commit(profile_id: str) -> None:
+        """Best-effort recovery hook; durable journal debt survives all failures."""
+
+        dataset = store.personal_context_dataset_for_profile(
+            user_id=user_id,
+            profile_id=profile_id,
+        )
+        if dataset is None:
+            return
+        service.personal_context_relay.relay_profile(
+            user_id=user_id,
+            profile_id=profile_id,
+            dataset_id=dataset.dataset_id,
+            after_server_cursor=None,
+        )
+
+    publication_service.set_after_commit_relay(relay_after_commit)
+
+    def purge_cleanup_after_commit(intent: object) -> None:
+        """Scrub all Sync datasets bound to an already-authorized direct purge."""
+
+        for dataset in store.list_datasets_for_user(user_id, include_archived=True):
+            state = dataset.metadata.get("personal_context")
+            if not isinstance(state, Mapping) or state.get("profile_id") != getattr(
+                intent, "profile_id", None
+            ):
+                continue
+            claim = publication_service._repository.verify_direct_purge_cleanup_claim(
+                intent,
+                user_id=user_id,
+                dataset_id=dataset.dataset_id,
+                store=store,
+                database=store.db,
+            )
+            service.shred_authorized_personal_context_history(claim)
+
+    publication_service.set_after_commit_purge_cleanup(purge_cleanup_after_commit)
+    return service
 
 
 def _validate_notes_organization_components(
@@ -412,6 +465,9 @@ def _sync_v2_settings_from_env() -> SyncV2Settings:
         max_blob_bytes=_sync_v2_optional_positive_int_env("SYNC_V2_MAX_BLOB_BYTES"),
         max_chunk_bytes=_sync_v2_positive_int_env("SYNC_V2_MAX_CHUNK_BYTES", default=4_194_304),
         max_active_blob_uploads=_sync_v2_positive_int_env("SYNC_V2_MAX_ACTIVE_BLOB_UPLOADS", default=8),
+        blob_upload_session_ttl_seconds=_sync_v2_non_negative_int_env(
+            "SYNC_V2_BLOB_UPLOAD_SESSION_TTL_SECONDS", default=86_400
+        ),
         user_blob_quota_bytes=_sync_v2_optional_positive_int_env("SYNC_V2_USER_BLOB_QUOTA_BYTES"),
         server_trusted_encryption=server_trusted_encryption_status_from_env(),
         personal_context=personal_context_sync_capabilities_from_env(),
@@ -430,6 +486,25 @@ def _sync_v2_positive_int_env(name: str, *, default: int) -> int:
     if value is None or not value.strip():
         return default
     return _sync_v2_parse_positive_int_env(name, value)
+
+
+def _sync_v2_non_negative_int_env(name: str, *, default: int) -> int:
+    """Read a setting where 0 is a meaningful value, not an error.
+
+    The blob upload TTL uses this: 0 means "no expiry", which restores the
+    pre-TASK-13321 behaviour deliberately. _sync_v2_positive_int_env rejects 0, so it
+    cannot express that.
+    """
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    try:
+        parsed = int(value.strip())
+    except ValueError:
+        raise ValueError(f"{name} must be a non-negative integer") from None
+    if parsed < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+    return parsed
 
 
 def _sync_v2_optional_positive_int_env(name: str) -> int | None:
@@ -452,7 +527,7 @@ def _sync_v2_parse_positive_int_env(name: str, value: str) -> int:
 def _workspace_access_checker(user_id: str, workspace_id: str, permission: str) -> bool:
     if permission != "sync":
         return False
-    return _chacha_notes_db_for_user(user_id).get_workspace(workspace_id) is not None
+    return _chacha_notes_db_for_user(user_id).workspace_store.get_workspace(workspace_id) is not None
 
 
 def _default_sync_v2_path_for_user(user_id: str) -> Path:

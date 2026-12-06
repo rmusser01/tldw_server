@@ -56,11 +56,17 @@ const fulfillJson = async (route: Route, status: number, data: unknown): Promise
  */
 export async function seedAuth(
   page: Page,
-  config: Partial<typeof TEST_CONFIG> = {}
+  config: Partial<typeof TEST_CONFIG> & {
+    authTokens?: { access_token: string; refresh_token: string }
+  } = {}
 ): Promise<void> {
   const finalConfig = {
     ...TEST_CONFIG,
     ...config,
+    // Strict journeys must verify real credentials and health before private APIs run.
+    allowOffline: process.env.TLDW_LIVE_TIER_UAT === '1'
+      ? false
+      : (config.allowOffline ?? TEST_CONFIG.allowOffline),
     serverUrl: resolveSeedServerUrl(config),
   };
   await page.addInitScript((cfg) => {
@@ -207,11 +213,7 @@ export async function seedAuth(
         globalWindow.chrome = {};
       }
       const chromeLike = globalWindow.chrome as Record<string, unknown>;
-      if (!chromeLike.runtime) {
-        chromeLike.runtime = { id: "mock-runtime-id" };
-      } else if (typeof (chromeLike.runtime as { id?: unknown }).id === "undefined") {
-        (chromeLike.runtime as { id?: string }).id = "mock-runtime-id";
-      }
+      // Seed storage without manufacturing extension identity in WebUI tests.
 
       const storageShim = {
         sync: areaApi,
@@ -240,8 +242,12 @@ export async function seedAuth(
 
     const authConfig = {
       serverUrl: cfg.serverUrl,
-      authMode: 'single-user',
-      apiKey: cfg.apiKey,
+      authMode: cfg.authTokens ? 'multi-user' : 'single-user',
+      authSource: 'manual',
+      credentialSource: 'manual',
+      ...(cfg.authTokens
+        ? { accessToken: cfg.authTokens.access_token, refreshToken: cfg.authTokens.refresh_token }
+        : { apiKeyPersistence: 'device', apiKeyServerOrigin: new URL(cfg.serverUrl).origin, apiKey: cfg.apiKey }),
     };
 
     try {
@@ -265,18 +271,27 @@ export async function seedAuth(
     } catch {}
     try {
       localStorage.setItem('assistant_setup_dismissed', 'true');
+      // Authenticated workflow fixtures begin after the Notes offer is dismissed.
+      const tutorials = JSON.parse(localStorage.getItem('tldw-tutorials') ?? '{"state":{},"version":0}');
+      const seen = tutorials.state.seenPromptPages ?? [];
+      if (!seen.includes('/notes')) {
+        tutorials.state.seenPromptPages = [...seen, '/notes'];
+        localStorage.setItem('tldw-tutorials', JSON.stringify(tutorials));
+      }
     } catch {}
     try {
       if (cfg.allowOffline) {
         localStorage.setItem('__tldw_allow_offline', 'true');
+      } else {
+        localStorage.removeItem('__tldw_allow_offline');
       }
     } catch {}
     try {
       localStorage.setItem("serverUrl", cfg.serverUrl);
       localStorage.setItem("tldwServerUrl", cfg.serverUrl);
       localStorage.setItem("tldw-api-host", cfg.serverUrl);
-      localStorage.setItem("authMode", "single-user");
-      localStorage.setItem("apiKey", cfg.apiKey);
+      localStorage.setItem("authMode", authConfig.authMode);
+      if (!cfg.authTokens) localStorage.setItem("apiKey", cfg.apiKey);
     } catch {}
     // Suppress connection error modals by setting test bypass
     try {
@@ -377,7 +392,7 @@ export async function waitForConnection(page: Page, timeoutMs = 20000): Promise<
     await logConnectionState(page, 'connection-timeout');
   }
 
-  // Dismiss any connection error modals that might block interaction
+  // Dismiss the server connection toast, if present
   await dismissConnectionModals(page);
 
 }
@@ -495,37 +510,17 @@ export async function dispatchKeyboardShortcut(
 }
 
 /**
- * Dismiss any connection/server error modals (Ant Design modals).
- * Also removes the modal backdrop via DOM manipulation to prevent
- * modals from re-blocking interaction.
+ * Dismiss only the server connection toast through its own control.
+ * Feature dialogs and development overlays must remain available to the test.
  */
 export async function dismissConnectionModals(page: Page): Promise<void> {
-  // Try clicking Dismiss button first
-  try {
-    const dismissBtn = page.getByRole('button', { name: /dismiss/i });
-    if (await dismissBtn.isVisible({ timeout: 2_000 }).catch(() => false)) {
-      await dismissBtn.click();
-      await dismissBtn.waitFor({ state: 'hidden', timeout: 2_000 }).catch(() => {});
-    }
-  } catch {
-    // No modal to dismiss
+  const dismissBtn = page
+    .locator('.tldw-connection-toast')
+    .getByRole('button', { name: 'Dismiss', exact: true });
+  if (await dismissBtn.isVisible().catch(() => false)) {
+    await dismissBtn.click();
+    await dismissBtn.waitFor({ state: 'hidden', timeout: 2_000 });
   }
-
-  // Force-remove any remaining modal backdrops via DOM
-  await page.evaluate(() => {
-    document.querySelectorAll('.ant-modal-root, .ant-modal-wrap, .ant-modal-mask').forEach(el => {
-      el.remove();
-    });
-    // Remove nextjs-portal if it has blocking overlays
-    document.querySelectorAll('nextjs-portal').forEach(el => {
-      if (el.children.length > 0) el.remove();
-    });
-    // Remove tldw portal root overlays
-    const portalRoot = document.getElementById('tldw-portal-root');
-    if (portalRoot) {
-      portalRoot.querySelectorAll('.ant-modal-root, .ant-modal-wrap').forEach(el => el.remove());
-    }
-  }).catch(() => {});
 }
 
 /**

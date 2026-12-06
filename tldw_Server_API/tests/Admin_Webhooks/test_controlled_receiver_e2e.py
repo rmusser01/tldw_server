@@ -98,6 +98,10 @@ BASE_HEADERS = {
 
 @dataclass(frozen=True, slots=True)
 class CapturedWebhook:
+    scheme: str
+    method: str
+    expected_headers: frozenset[str]
+    signature_valid: bool
     body: bytes
     headers: dict[str, str]
     duplicate: bool
@@ -116,13 +120,10 @@ class ControlledHTTPSReceiver:
         self,
         request: NormalizedHTTPHopRequest,
     ) -> StatusOnlyHTTPHopResponse:
-        assert request.scheme == "https"
-        assert request.method == "POST"
         headers = dict(request.headers)
         expected_headers = set(BASE_HEADERS)
         if headers.get("x-tldw-webhook-test") == "true":
             expected_headers.add("x-tldw-webhook-test")
-        assert set(headers) == expected_headers
 
         timestamp = headers["x-tldw-webhook-timestamp"]
         expected_signature = hmac.new(
@@ -130,7 +131,7 @@ class ControlledHTTPSReceiver:
             timestamp.encode("ascii") + b"." + request.body,
             hashlib.sha256,
         ).hexdigest()
-        assert hmac.compare_digest(
+        signature_valid = hmac.compare_digest(
             headers["x-tldw-webhook-signature"],
             f"v1={expected_signature}",
         )
@@ -143,6 +144,10 @@ class ControlledHTTPSReceiver:
         self._seen.add(identity)
         self.captures.append(
             CapturedWebhook(
+                scheme=request.scheme,
+                method=request.method,
+                expected_headers=frozenset(expected_headers),
+                signature_valid=signature_valid,
                 body=request.body,
                 headers=headers,
                 duplicate=duplicate,
@@ -460,6 +465,12 @@ async def test_all_six_production_events_test_and_redelivery_reach_controlled_re
         duplicate_result = await executor.execute(automatic_requests[0])
         assert duplicate_result.outcome is AttemptOutcome.SUCCESS
 
+        for item in receiver.captures:
+            assert item.scheme == "https"
+            assert item.method == "POST"
+            assert set(item.headers) == item.expected_headers
+            assert item.signature_valid is True
+
         decoded = [json.loads(item.body) for item in receiver.captures[:6]]
         assert [item["type"] for item in decoded] == list(PUBLIC_EVENT_TYPES)
         assert [item["id"] for item in decoded] == [
@@ -643,6 +654,11 @@ async def test_retry_and_terminal_classification_crosses_all_backend_pairs(
         assert terminal_bundle.delivery.delivery.state is DeliveryState.DEAD
 
         assert len(receiver.captures) == 3
+        for item in receiver.captures:
+            assert item.scheme == "https"
+            assert item.method == "POST"
+            assert set(item.headers) == item.expected_headers
+            assert item.signature_valid is True
         assert [
             item.headers["x-tldw-webhook-delivery-id"]
             for item in receiver.captures[:2]

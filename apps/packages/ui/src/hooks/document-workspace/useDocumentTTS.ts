@@ -1,6 +1,8 @@
 import { useState, useCallback, useRef, useEffect } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { fetchTldwVoices, type TldwVoice } from "@/services/tldw/audio-voices"
+import { tldwClient } from "@/services/tldw"
+import { useDocumentOperation } from "./useDocumentOperation"
 import {
   DEFAULT_TLDW_TTS_VOICE,
   getTldwTTSModel,
@@ -100,6 +102,7 @@ const readStoredVoicePreference = (): string => {
  * - Multiple provider support
  */
 export function useDocumentTTS(): UseDocumentTTSReturn {
+  const operation = useDocumentOperation()
   const [voice, setVoiceState] = useState(() => readStoredVoicePreference())
 
   const [speed, setSpeedState] = useState(() => {
@@ -131,6 +134,22 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const audioUrlRef = useRef<string | null>(null)
+
+  const controllerRef = useRef<AbortController | null>(null)
+  const mountedRef = useRef(true)
+  const releasePlayback = useCallback(() => {
+    if (audioRef.current) {
+      detachAudioListeners(audioRef.current)
+      audioRef.current.pause()
+      audioRef.current.src = ''
+      audioRef.current.load?.()
+      audioRef.current = null
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current)
+      audioUrlRef.current = null
+    }
+  }, [])
 
   // Fetch available voices
   const { data: voicesData, isLoading: voicesLoading } = useQuery({
@@ -165,20 +184,14 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
 
   const voices = voicesData || []
 
-  // Cleanup audio on unmount
   useEffect(() => {
+    mountedRef.current = true
     return () => {
-      if (audioRef.current) {
-        detachAudioListeners(audioRef.current)
-        audioRef.current.pause()
-        audioRef.current = null
-      }
-      if (audioUrlRef.current) {
-        URL.revokeObjectURL(audioUrlRef.current)
-        audioUrlRef.current = null
-      }
+      mountedRef.current = false
+      controllerRef.current?.abort()
+      releasePlayback()
     }
-  }, [])
+  }, [releasePlayback])
 
   useEffect(() => {
     let cancelled = false
@@ -219,16 +232,13 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
 
   // Speak text
   const speak = useCallback(async (text: string) => {
-    // Stop any current playback
-    if (audioRef.current) {
-      detachAudioListeners(audioRef.current)
-      audioRef.current.pause()
-      audioRef.current = null
-    }
-    if (audioUrlRef.current) {
-      URL.revokeObjectURL(audioUrlRef.current)
-      audioUrlRef.current = null
-    }
+    if (!operation?.isCurrent()) return
+    controllerRef.current?.abort()
+    releasePlayback()
+    if (!mountedRef.current) return
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, operation.signal])
+    controllerRef.current = controller
 
     setProgress(0)
 
@@ -244,30 +254,21 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
     try {
       const model = await getTldwTTSModel()
       const fallbackVoice = await getTldwTTSVoice()
+      if (signal.aborted || !operation.isCurrent()) return
       const resolvedVoice =
         readStoredVoicePreference() || voice || fallbackVoice || DEFAULT_VOICE
 
-      // Call TTS API
-      const response = await fetch("/api/v1/audio/speech", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          input: text,
-          voice: resolvedVoice,
-          model,
-          speed: speed,
-          response_format: "mp3"
-        })
+      const audioBuffer = await tldwClient.synthesizeSpeech(text, {
+        model,
+        voice: resolvedVoice,
+        speed,
+        responseFormat: "mp3",
+        signal,
+        requestScope: operation.requestScope
       })
 
-      if (!response.ok) {
-        throw new Error(`TTS request failed: ${response.statusText}`)
-      }
-
-      // Get audio blob
-      const audioBlob = await response.blob()
+      if (signal.aborted || !operation.isCurrent()) return
+      const audioBlob = new Blob([audioBuffer], { type: "audio/mpeg" })
       const audioUrl = URL.createObjectURL(audioBlob)
       audioUrlRef.current = audioUrl
 
@@ -337,6 +338,8 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
         throw playErr
       }
     } catch (err) {
+      if (signal.aborted) return
+      releasePlayback()
       const errorMessage = err instanceof Error ? err.message : "TTS failed"
       setState((prev) => ({
         isPlaying: false,
@@ -347,7 +350,7 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
         lastSpokenText: prev.lastSpokenText
       }))
     }
-  }, [voice, speed, volume])
+  }, [operation, voice, speed, volume, releasePlayback])
 
   // Pause playback
   const pause = useCallback(() => {
@@ -365,18 +368,8 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
 
   // Stop playback
   const stop = useCallback(() => {
-    if (audioRef.current) {
-      // Detach first so the pause() below can't fire onpause and leave isPaused
-      // stale after we reset state.
-      detachAudioListeners(audioRef.current)
-      audioRef.current.pause()
-      audioRef.current.currentTime = 0
-      audioRef.current = null
-    }
-    if (audioUrlRef.current) {
-      URL.revokeObjectURL(audioUrlRef.current)
-      audioUrlRef.current = null
-    }
+    controllerRef.current?.abort()
+    releasePlayback()
     setProgress(0)
     setState((prev) => ({
       isPlaying: false,
@@ -386,7 +379,7 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
       currentText: null,
       lastSpokenText: prev.lastSpokenText
     }))
-  }, [])
+  }, [releasePlayback])
 
   // Set voice with persistence
   const handleSetVoice = useCallback((voiceId: string) => {

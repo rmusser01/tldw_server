@@ -11,6 +11,9 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
+from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps
+from tldw_Server_API.app.core.DB_Management.chacha.migrations import support as migration_support
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -60,8 +63,32 @@ def test_postgres_task_operations_do_not_leak_dataset_scope_to_the_session(
 
 
 def _restore_reviewed_postgres_v59_task_source(db: CharactersRAGDB) -> None:
-    """Replace the fresh v61 graph with the exact reviewed empty v59 source."""
+    """Replace the current graph with the exact reviewed empty v59 source."""
     with db.transaction() as conn:
+        # Later semantic FKs depend on the v60 notes index removed below.
+        for table in (
+            "note_semantic_operation_receipts",
+            "note_semantic_obsolete_vectors",
+            "note_semantic_work",
+            "note_semantic_chunks",
+            "note_semantic_note_state",
+            "note_semantic_generations",
+            "note_semantic_index_configs",
+        ):
+            db.backend.execute(
+                f"DROP TABLE IF EXISTS {table}", connection=conn  # nosec B608 # Fixed fixture tables.
+            )
+        # The v64 concurrency fixture intentionally predates this sidecar.
+        db.backend.execute("DROP TABLE IF EXISTS notes_knowledge_provenance", connection=conn)
+        # Remove newer graph references before reconstructing the v59 index.
+        for table in (
+            "note_graph_suggestion_evidence",
+            "note_graph_suggestions",
+            "note_graph_suggestion_rejection_sets",
+            "note_graph_suggestion_runs",
+            "note_graph_suggestion_operation_receipts",
+        ):
+            db.backend.execute(f"DROP TABLE {table}", connection=conn)  # nosec B608 -- Fixed fixture tables.
         for table, constraint in (
             ("moodboard_notes", "moodboard_notes_v61_note_fk"),
             ("note_studio_documents", "note_studio_documents_v61_note_fk"),
@@ -82,7 +109,7 @@ def _restore_reviewed_postgres_v59_task_source(db: CharactersRAGDB) -> None:
         ):
             db.backend.execute(f"DROP TABLE {table}", connection=conn)  # nosec B608
         db.backend.execute("DROP INDEX uq_notes_owner_id", connection=conn)
-        statements = db._convert_sqlite_schema_to_postgres_statements(
+        statements = postgres_schema._convert_sqlite_schema_to_postgres_statements(db.ctx,
             db._MIGRATION_SQL_V47_TO_V48_POSTGRES
         )
         for statement in statements:
@@ -115,7 +142,7 @@ def test_postgres_v59_source_authority_drift_fails_before_migration_ddl(
 
         with pytest.raises(SchemaError, match="v59 PostgreSQL source authority"):
             with db.transaction() as conn:
-                db._migrate_from_v59_to_v60_postgres(conn)
+                postgres_steps._migrate_from_v59_to_v60_postgres(db.ctx, conn)
     finally:
         db.close_all_connections()
         backend.get_pool().close_all()
@@ -427,7 +454,7 @@ def test_postgres_bind_caught_hash_failure_rolls_back_rekey_and_restores_force(
         backend.get_pool().close_all()
 
 
-def test_postgres_note_task_schema_remains_authoritative_at_v63(
+def test_postgres_note_task_schema_remains_authoritative_at_current_version(
     pg_database_config: DatabaseConfig,
 ) -> None:
     owner = "950001"
@@ -446,7 +473,7 @@ def test_postgres_note_task_schema_remains_authoritative_at_v63(
                 "ORDER BY tablename, policyname",
                 (list(CharactersRAGDB._NOTE_TASK_V60_RELATIONS),),
             ).fetchall()
-        assert version == 63
+        assert version == CharactersRAGDB._POSTGRES_SCHEMA_VERSION
         assert [(row["tablename"], row["policyname"]) for row in policy_rows] == [
             (table, f"{table}_tenant_isolation")
             for table in sorted(CharactersRAGDB._NOTE_TASK_V60_RELATIONS)
@@ -935,8 +962,12 @@ def _populate_reviewed_postgres_v59_source(
     task_id = str(uuid4())
     event_id = str(uuid4())
     timestamp = "2026-08-14T00:00:00+00:00"
-    db.add_note("Legacy task", "- [ ] Migrate this task\n", note_id=note_id)
     with db.transaction() as conn:
+        # Populate the restored v59 source without current-schema note hooks.
+        conn.execute(
+            "INSERT INTO notes(id,title,content,client_id) VALUES (?,?,?,?)",
+            (note_id, "Legacy task", "- [ ] Migrate this task\n", owner),
+        )
         conn.execute(
             """
             INSERT INTO note_tasks(
@@ -1057,6 +1088,13 @@ def _postgres_v59_source_snapshot(db: CharactersRAGDB) -> dict[str, object]:
         "task_projection_drifts",
         "note_task_scope_authority",
         "uq_notes_owner_id",
+        "note_semantic_operation_receipts",
+        "note_semantic_obsolete_vectors",
+        "note_semantic_work",
+        "note_semantic_chunks",
+        "note_semantic_note_state",
+        "note_semantic_generations",
+        "note_semantic_index_configs",
         *(f"{table}_v60" for table in CharactersRAGDB._NOTE_TASK_V60_RELATIONS),
     )
     with db.transaction() as conn:
@@ -1127,11 +1165,11 @@ def test_postgres_populated_v59_upgrade_matches_fresh_v60_catalog(
         _restore_reviewed_postgres_v59_task_source(db)
         note_id, task_id, event_id = _populate_reviewed_postgres_v59_source(db)
         with db.transaction() as conn:
-            db._migrate_from_v59_to_v60_postgres(conn)
+            postgres_steps._migrate_from_v59_to_v60_postgres(db.ctx, conn)
 
         assert _postgres_v60_task_catalog_snapshot(db) == fresh_catalog
         with db.transaction() as conn:
-            db._verify_note_task_schema_postgres(conn)
+            postgres_schema._verify_note_task_schema_postgres(db.ctx, conn)
             task = conn.execute(
                 "SELECT owner_user_id,dataset_id,id,note_id FROM note_tasks WHERE id=?",
                 (task_id,),
@@ -1173,18 +1211,14 @@ def test_postgres_v60_checkpoint_failure_restores_exact_populated_v59_state(
         assert before["version"] == 59
         assert before["target_remnants"] == []
 
-        def fail_at_stage(_db: CharactersRAGDB, current_stage: str) -> None:
+        def fail_at_stage(current_stage: str) -> None:
             if current_stage == stage:
                 raise SchemaError(f"injected PostgreSQL v60 {stage} failure")
 
-        monkeypatch.setattr(
-            CharactersRAGDB,
-            "_note_task_v60_migration_checkpoint",
-            fail_at_stage,
-        )
+        monkeypatch.setattr(migration_support, "_note_task_v60_migration_checkpoint", fail_at_stage)
         with pytest.raises(SchemaError, match=f"injected PostgreSQL v60 {stage} failure"):
             with db.transaction() as conn:
-                db._migrate_from_v59_to_v60_postgres(conn)
+                postgres_steps._migrate_from_v59_to_v60_postgres(db.ctx, conn)
 
         assert _postgres_v59_source_snapshot(db) == before
     finally:
@@ -1196,6 +1230,9 @@ def test_postgres_concurrent_v59_initializers_serialize_one_migration(
     pg_database_config: DatabaseConfig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Pin the historical target; current-schema concurrency is covered separately
+    # by the Notes bootstrap lifecycle suite, including independent backends.
+    monkeypatch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 64)
     owner = "950032"
     setup_backend = DatabaseBackendFactory.create_backend(pg_database_config)
     setup_db = CharactersRAGDB(":memory:", client_id=owner, backend=setup_backend)
@@ -1208,26 +1245,22 @@ def test_postgres_concurrent_v59_initializers_serialize_one_migration(
     record_lock = threading.Lock()
     checkpoints: list[str] = []
     verify_threads: list[int] = []
-    original_checkpoint = CharactersRAGDB._note_task_v60_migration_checkpoint
-    original_verify = CharactersRAGDB._verify_note_task_schema_postgres
+    original_checkpoint = migration_support._note_task_v60_migration_checkpoint
+    original_verify = postgres_schema._verify_note_task_schema_postgres
 
-    def track_checkpoint(_db: CharactersRAGDB, stage: str) -> None:
+    def track_checkpoint(stage: str) -> None:
         with record_lock:
             checkpoints.append(stage)
         original_checkpoint(stage)
 
-    def track_verify(db: CharactersRAGDB, conn: object) -> None:
+    def track_verify(ctx: object, conn: object) -> None:
         with record_lock:
             verify_threads.append(threading.get_ident())
-        original_verify(db, conn)
+        original_verify(ctx, conn)
 
+    monkeypatch.setattr(migration_support, "_note_task_v60_migration_checkpoint", track_checkpoint)
     monkeypatch.setattr(
-        CharactersRAGDB,
-        "_note_task_v60_migration_checkpoint",
-        track_checkpoint,
-    )
-    monkeypatch.setattr(
-        CharactersRAGDB,
+        postgres_schema,
         "_verify_note_task_schema_postgres",
         track_verify,
     )
@@ -1247,7 +1280,7 @@ def test_postgres_concurrent_v59_initializers_serialize_one_migration(
         futures = [executor.submit(initialize) for _index in range(2)]
         versions = [future.result(timeout=120) for future in futures]
 
-        assert versions == [63, 63]
+        assert versions == [64, 64]
     assert checkpoints == ["validate", "create", "copy", "index", "verify"]
     assert len(verify_threads) == 2
     assert len(set(verify_threads)) == 2
@@ -1266,7 +1299,7 @@ def test_postgres_concurrent_v59_initializers_serialize_one_migration(
                 ("%_v60",),
                 connection=conn,
             ).rows
-        assert version == 63
+        assert version == 64
         assert remnants == []
     finally:
         check_backend.get_pool().close_all()

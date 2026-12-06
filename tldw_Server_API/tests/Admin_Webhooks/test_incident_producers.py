@@ -610,6 +610,19 @@ async def test_notify_command_completes_audit_before_returning(
     )
 
     assert audited == [result]
+    assert result.accepted is True
+    assert result.replayed is False
+    assert result.incident_id == created["id"]
+    assert result.event_id == NOTIFY_EVENT_ID
+    assert result.event_type == "incident.notify"
+    persisted = await sqlite_repo.repository.get_event_by_command_source(
+        event_type="incident.notify",
+        source_command_id=result.command_id,
+    )
+    assert persisted is not None
+    assert persisted.event.id == result.event_id
+    assert persisted.source_command_id == result.command_id
+    assert persisted.source_request_id == "request-notify-audit-1"
 
 
 @pytest.mark.unit

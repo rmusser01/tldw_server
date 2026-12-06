@@ -87,6 +87,10 @@ import {
   buildChatSurfaceScopeKeyFromConfig,
   deriveSingleUserApiKeyCredentialScope
 } from "@/services/chat-surface-scope"
+import {
+  FILL_SYSTEM_PROMPT,
+  PREDICT_SYSTEM_PROMPT
+} from "@/components/Option/WritingPlayground/hooks/utils"
 
 const definition = (
   id: KnownServicePromptId,
@@ -99,7 +103,17 @@ const definition = (
   affected_workflows: []
 })
 
-const definitions: Record<KnownServicePromptId, ServicePromptCatalogItem> = {
+const definitions: Partial<Record<KnownServicePromptId, ServicePromptCatalogItem>> = {
+  ...Object.fromEntries(["writing.feedback.mood", "writing.feedback.echo"].map((id) => [
+    id, definition(id as KnownServicePromptId, Object.keys(fixture.defaults[id as keyof typeof fixture.defaults]).map((key) => ({
+      key, label: key, mode: "literal", required_variables: []
+    })))
+  ])),
+  "writing.agent.quick": definition("writing.agent.quick", [{ key: "system", label: "System instructions", mode: "literal", required_variables: [] }]),
+  "writing.agent.planning": definition("writing.agent.planning", [{ key: "system", label: "System instructions", mode: "literal", required_variables: [] }]),
+  "writing.agent.brainstorm": definition("writing.agent.brainstorm", [{ key: "system", label: "System instructions", mode: "literal", required_variables: [] }]),
+  "writing.continuation.predict": definition("writing.continuation.predict", [{ key: "system", label: "System instructions", mode: "literal", required_variables: [] }]),
+  "writing.continuation.fill": definition("writing.continuation.fill", [{ key: "system", label: "System instructions", mode: "literal", required_variables: [] }]),
   "chat.rag.answer": definition("chat.rag.answer", [
     {
       key: "template",
@@ -130,6 +144,20 @@ const definitions: Record<KnownServicePromptId, ServicePromptCatalogItem> = {
     mode: "template",
     required_variables: ["query"]
   }]),
+  "image.prompt.refinement": definition("image.prompt.refinement", [
+    {
+      key: "system_semantics",
+      label: "Refinement guidance",
+      mode: "literal",
+      required_variables: []
+    },
+    {
+      key: "rewrite_semantics",
+      label: "Rewrite guidance",
+      mode: "literal",
+      required_variables: []
+    }
+  ]),
   "media.text.translation": definition("media.text.translation", [
     {
       key: "system",
@@ -161,13 +189,28 @@ const definitions: Record<KnownServicePromptId, ServicePromptCatalogItem> = {
 }
 
 describe("Service Prompt validation and rendering", () => {
-  it("keeps old-server Chat defaults byte-equivalent to the shared fixture", () => {
+  it("keeps old-server defaults byte-equivalent to the shared fixture", () => {
     expect(LEGACY_SERVICE_PROMPT_DEFAULTS).toEqual({
+      "writing.feedback.mood": fixture.defaults["writing.feedback.mood"],
+      "writing.feedback.echo": fixture.defaults["writing.feedback.echo"],
+      "writing.agent.quick": fixture.defaults["writing.agent.quick"],
+      "writing.agent.planning": fixture.defaults["writing.agent.planning"],
+      "writing.agent.brainstorm": fixture.defaults["writing.agent.brainstorm"],
+      "writing.continuation.predict": fixture.defaults["writing.continuation.predict"],
+      "writing.continuation.fill": fixture.defaults["writing.continuation.fill"],
       "chat.rag.answer": fixture.defaults["chat.rag.answer"],
       "chat.rag.question_rewrite": fixture.defaults["chat.rag.question_rewrite"],
       "chat.web_search.answer": fixture.defaults["chat.web_search.answer"],
-      "chat.title.generation": fixture.defaults["chat.title.generation"]
+      "chat.title.generation": fixture.defaults["chat.title.generation"],
+      "image.prompt.refinement": fixture.defaults["image.prompt.refinement"]
     })
+  })
+
+  it("keeps continuation defaults byte-equivalent to the Writing Playground constants", () => {
+    expect(fixture.defaults["writing.continuation.predict"].system)
+      .toBe(PREDICT_SYSTEM_PROMPT)
+    expect(fixture.defaults["writing.continuation.fill"].system)
+      .toBe(FILL_SYSTEM_PROMPT)
   })
 
   it("requires exactly the registered parts", () => {
@@ -364,6 +407,81 @@ const renderDefinitionFor = (id: KnownServicePromptId) => ({
 })
 
 describe("Service Prompt migration and runtime snapshots", () => {
+  it.each(["writing.feedback.mood", "writing.feedback.echo"] as const)("loads %s atomically with old-server fallback but does not hide errors", async (id) => {
+    const saved = Object.fromEntries(Object.keys(fixture.defaults[id]).map((key) => [key, `Custom ${key} {literal}`]))
+    for (const fallback of ["catalog-404", "omitted", "detail-404", "saved"]) {
+      mocks.listServicePrompts.mockResolvedValue(fallback === "omitted" ? [] : catalog)
+      if (fallback === "catalog-404") mocks.listServicePrompts.mockRejectedValueOnce(new ServicePromptApiError("Not found", { status: 404 }))
+      mocks.getServicePrompt.mockResolvedValue(detailFor(id, { effective_parts: saved, source: "user" }))
+      if (fallback === "detail-404") mocks.getServicePrompt.mockRejectedValueOnce(new ServicePromptApiError("Not found", { status: 404 }))
+      const snapshot = await loadServicePromptSnapshot([id])
+      expect(snapshot.definitions[id]?.parts).toEqual(fallback === "saved" ? saved : fixture.defaults[id])
+      snapshot.release()
+    }
+    for (const status of [401, 403, 409, 422, 500]) {
+      const error = new ServicePromptApiError("Failed", { status })
+      mocks.getServicePrompt.mockRejectedValueOnce(error)
+      await expect(loadServicePromptSnapshot([id])).rejects.toBe(error)
+    }
+  })
+  it.each(["quick", "planning", "brainstorm"] as const)("loads %s writing instructions with compatible defaults and no silent error fallback", async (mode) => {
+    const id = `writing.agent.${mode}` as const
+    for (const fallback of ["catalog-404", "omitted", "detail-404", "saved"]) {
+      mocks.listServicePrompts.mockResolvedValue(fallback === "omitted" ? [] : catalog)
+      if (fallback === "catalog-404") mocks.listServicePrompts.mockRejectedValueOnce(new ServicePromptApiError("Not found", { status: 404 }))
+      mocks.getServicePrompt.mockResolvedValue(detailFor(id, { effective_parts: { system: "Custom {literal}" }, source: "user" }))
+      if (fallback === "detail-404") mocks.getServicePrompt.mockRejectedValueOnce(new ServicePromptApiError("Not found", { status: 404 }))
+      const snapshot = await loadServicePromptSnapshot([id])
+      expect(snapshot.definitions[id]?.parts).toEqual(fallback === "saved" ? { system: "Custom {literal}" } : fixture.defaults[id])
+      snapshot.release()
+    }
+    for (const status of [401, 403, 409, 422, 500]) {
+      const error = new ServicePromptApiError("Failed", { status })
+      mocks.getServicePrompt.mockRejectedValueOnce(error)
+      await expect(loadServicePromptSnapshot([id])).rejects.toBe(error)
+    }
+  })
+
+  it.each(["predict", "fill"] as const)("loads %s continuation instructions independently with compatible literal defaults", async (mode) => {
+    const id = `writing.continuation.${mode}` as const
+    for (const fallback of ["catalog-404", "omitted", "detail-404", "saved"]) {
+      mocks.listServicePrompts.mockResolvedValue(fallback === "omitted" ? [] : catalog)
+      if (fallback === "catalog-404") {
+        mocks.listServicePrompts.mockRejectedValueOnce(
+          new ServicePromptApiError("Not found", { status: 404 })
+        )
+      }
+      mocks.getServicePrompt.mockResolvedValue(detailFor(id, {
+        effective_parts: { system: "Continue around {literal} braces." },
+        source: "user"
+      }))
+      if (fallback === "detail-404") {
+        mocks.getServicePrompt.mockRejectedValueOnce(
+          new ServicePromptApiError("Not found", { status: 404 })
+        )
+      }
+
+      const snapshot = await loadServicePromptSnapshot([id])
+      expect(snapshot.definitions[id]?.parts).toEqual(
+        fallback === "saved"
+          ? { system: "Continue around {literal} braces." }
+          : fixture.defaults[id]
+      )
+      expect(snapshot.definitions[id]?.definition).toEqual(renderDefinitionFor(id))
+      snapshot.release()
+    }
+
+    for (const status of [401, 403, 409, 422, 500]) {
+      const error = new ServicePromptApiError("Failed", { status })
+      mocks.getServicePrompt.mockRejectedValueOnce(error)
+      await expect(loadServicePromptSnapshot([id])).rejects.toBe(error)
+    }
+
+    const catalogError = new ServicePromptApiError("Catalog failed", { status: 500 })
+    mocks.listServicePrompts.mockRejectedValueOnce(catalogError)
+    await expect(loadServicePromptSnapshot([id])).rejects.toBe(catalogError)
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.localGet.mockResolvedValue(undefined)
@@ -588,9 +706,18 @@ describe("Service Prompt migration and runtime snapshots", () => {
       return { id: 84, username: "resolved" }
     })
 
-    await expect(resolveServicePromptScope()).rejects.toThrow(
-      "Authenticated Service Prompt scope changed while resolving."
-    )
+    await expect(resolveServicePromptScope()).rejects.toMatchObject({
+      status: 412,
+      details: { detail: { code: "request_config_scope_changed" } }
+    })
+  })
+
+  it("keeps the captured draft account when initial Save makes manual authentication explicit", async () => {
+    const captured = await resolveServicePromptScope()
+    mocks.ensureConfig.mockResolvedValue({ ...config, authSource: "manual" })
+    const snapshot = await loadServicePromptSnapshot([], { requestScope: captured })
+    expect(snapshot.scopeInvalidatedSignal.aborted).toBe(false)
+    snapshot.release()
   })
 
   it("does not resolve a user for single-user scope", async () => {
@@ -722,6 +849,114 @@ describe("Service Prompt migration and runtime snapshots", () => {
     expect(mocks.syncGet).not.toHaveBeenCalled()
     snapshot.release()
   })
+
+  it("uses packaged image-refinement semantics on old servers without reading legacy storage", async () => {
+    mocks.listServicePrompts.mockRejectedValue(
+      new ServicePromptApiError("Not found", { status: 404 })
+    )
+
+    const snapshot = await loadServicePromptSnapshot([
+      "image.prompt.refinement"
+    ])
+
+    expect(snapshot).toMatchObject({
+      capability: "legacy-404",
+      definitions: {
+        "image.prompt.refinement": {
+          definition: {
+            id: "image.prompt.refinement",
+            parts: [
+              {
+                key: "system_semantics",
+                mode: "literal",
+                required_variables: []
+              },
+              {
+                key: "rewrite_semantics",
+                mode: "literal",
+                required_variables: []
+              }
+            ]
+          },
+          parts: fixture.defaults["image.prompt.refinement"],
+          source: "packaged",
+          revision: null
+        }
+      }
+    })
+    expect(mocks.promptForRag).not.toHaveBeenCalled()
+    expect(mocks.getWebSearchPrompt).not.toHaveBeenCalled()
+    expect(mocks.localGet).not.toHaveBeenCalled()
+    expect(mocks.syncGet).not.toHaveBeenCalled()
+    snapshot.release()
+  })
+
+  it("uses packaged image-refinement semantics when a supported older catalog omits the definition", async () => {
+    mocks.listServicePrompts.mockResolvedValue(
+      catalog.filter((item) => item.id !== "image.prompt.refinement")
+    )
+
+    const snapshot = await loadServicePromptSnapshot([
+      "image.prompt.refinement"
+    ])
+
+    expect(snapshot).toMatchObject({
+      capability: "supported",
+      definitions: {
+        "image.prompt.refinement": {
+          definition: renderDefinitionFor("image.prompt.refinement"),
+          parts: fixture.defaults["image.prompt.refinement"],
+          source: "packaged",
+          revision: null
+        }
+      }
+    })
+    expect(mocks.getServicePrompt).not.toHaveBeenCalled()
+    expect(mocks.localGet).not.toHaveBeenCalled()
+    expect(mocks.syncGet).not.toHaveBeenCalled()
+    snapshot.release()
+  })
+
+  it("uses packaged image-refinement semantics when an advertised detail returns 404", async () => {
+    mocks.getServicePrompt.mockRejectedValueOnce(
+      new ServicePromptApiError("Not found", { status: 404 })
+    )
+
+    const snapshot = await loadServicePromptSnapshot([
+      "image.prompt.refinement"
+    ])
+
+    expect(snapshot).toMatchObject({
+      capability: "supported",
+      definitions: {
+        "image.prompt.refinement": {
+          definition: renderDefinitionFor("image.prompt.refinement"),
+          parts: fixture.defaults["image.prompt.refinement"],
+          source: "packaged",
+          revision: null
+        }
+      }
+    })
+    expect(mocks.getServicePrompt).toHaveBeenCalledWith(
+      "image.prompt.refinement",
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(mocks.promptForRag).not.toHaveBeenCalled()
+    expect(mocks.getWebSearchPrompt).not.toHaveBeenCalled()
+    snapshot.release()
+  })
+
+  it.each([412, 500])(
+    "does not fallback when an advertised image-refinement detail returns %s",
+    async (status) => {
+      const error = new ServicePromptApiError("Detail failed", { status })
+      mocks.getServicePrompt.mockRejectedValueOnce(error)
+
+      await expect(
+        loadServicePromptSnapshot(["image.prompt.refinement"])
+      ).rejects.toBe(error)
+    }
+  )
 
   it("rejects a mismatched authenticated user after resolving the matching multi-user target", async () => {
     const multiUserConfig = {
@@ -867,6 +1102,31 @@ describe("Service Prompt migration and runtime snapshots", () => {
       "chat.web_search.answer",
       expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
+    snapshot.release()
+  })
+
+  it("captures an empty request scope without probing or claiming prompt capability", async () => {
+    const controller = new AbortController()
+    const snapshot = await loadServicePromptSnapshot([], { signal: controller.signal })
+    expect(snapshot.capability).toBe("unchecked")
+    expect(snapshot.definitions).toEqual({})
+    expect(mocks.listServicePrompts).not.toHaveBeenCalled()
+    expect(mocks.getServicePrompt).not.toHaveBeenCalled()
+    expect(snapshot.scopeSignal.aborted).toBe(false)
+    controller.abort()
+    expect(snapshot.scopeSignal.aborted).toBe(true)
+    expect(snapshot.scopeInvalidatedSignal.aborted).toBe(false)
+    snapshot.release()
+    expect(mocks.localUnwatch).toHaveBeenCalledOnce()
+  })
+
+  it("invalidates a scope-only request across A to B to A without reviving it", async () => {
+    const snapshot = await loadServicePromptSnapshot([])
+    const watch = mocks.localWatch.mock.calls.at(-1)![0]
+    watch.tldwConfig({ newValue: { ...config, apiKey: "synthetic-other-key" } })
+    watch.tldwConfig({ newValue: config })
+    expect(snapshot.scopeSignal.aborted).toBe(true)
+    expect(snapshot.scopeInvalidatedSignal.aborted).toBe(true)
     snapshot.release()
   })
 

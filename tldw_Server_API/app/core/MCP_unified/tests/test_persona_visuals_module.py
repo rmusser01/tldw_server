@@ -54,6 +54,23 @@ def _create_persona(db: CharactersRAGDB, *, user_id: str = "1", name: str = "Vis
     return db.create_persona_profile({"user_id": user_id, "name": name})
 
 
+def _activate_pack(db: CharactersRAGDB, persona_id: str, pack: dict) -> dict:
+    """Review and activate a draft pack (790b6d1073 forbids status="active" on create)."""
+    review = db.create_persona_visual_pack_review(
+        pack_id=pack["id"], user_id="1", reviewer_user_id="1",
+        fingerprint="a" * 64, expected_pack_version=int(pack["version"]),
+    )
+    return db.activate_persona_visual_pack(
+        persona_id=persona_id, user_id="1", pack_id=pack["id"],
+        expected_version=int(pack["version"]), reviewed_fingerprint=review["fingerprint"],
+    )
+
+
+def _create_active_pack(db: CharactersRAGDB, persona_id: str, *, title: str, manifest: dict) -> dict:
+    pack = db.create_persona_visual_pack(persona_id=persona_id, user_id="1", title=title, manifest=manifest)
+    return _activate_pack(db, persona_id, pack)
+
+
 def _custom_visual_state_manifest() -> dict[str, Any]:
     return {
         "manifest_version": 1,
@@ -186,7 +203,6 @@ async def test_capabilities_returns_active_and_draft_pack_summaries(chacha_db) -
         user_id="1",
         title="Active Pack",
         manifest=_custom_visual_state_manifest(),
-        status="active",
     )
     draft = db.create_persona_visual_pack(
         persona_id=persona_id,
@@ -207,6 +223,8 @@ async def test_capabilities_returns_active_and_draft_pack_summaries(chacha_db) -
         width=64,
         height=64,
     )
+    # Active pack assets are immutable, so attach the asset before activating.
+    _activate_pack(db, persona_id, active)
 
     module = PersonaVisualsModule(ModuleConfig(name="persona_visuals"))
     result = await module.execute_tool(
@@ -221,6 +239,137 @@ async def test_capabilities_returns_active_and_draft_pack_summaries(chacha_db) -
     assert [pack["id"] for pack in result["draft_packs"]] == [draft["id"]]
     assert "thinking" in result["states"]
     assert "tool.notes_search" in result["states"]
+
+
+
+@pytest.mark.asyncio
+async def test_capabilities_pages_only_owned_live_drafts(chacha_db) -> None:
+    db, path = chacha_db
+    persona = _create_persona(db)
+    other = _create_persona(db, user_id="2", name="Other persona")
+    ids = [f"draft-{index:03}" for index in range(105)]
+    with db.transaction() as conn:
+        # Tied timestamps exercise the ID tie-breaker on both pages.
+        conn.executemany(
+            """INSERT INTO persona_visual_packs
+               (id, persona_id, user_id, title, status, deleted, last_modified)
+               VALUES (?, ?, ?, 'Pack', ?, ?, ?)""",
+            [(key, persona, "1", "draft", False, "2025-01-01") for key in ids]
+            + [(f"archived-{i}", persona, "1", "archived", False, "2025-01-02") for i in range(101)]
+            + [("deleted", persona, "1", "draft", True, "2025-01-03"),
+               ("other", other, "2", "draft", False, "2025-01-03")],
+        )
+    module = PersonaVisualsModule(ModuleConfig(name="persona_visuals"))
+    context = _context(path, persona)
+    first = await module.execute_tool("persona_visuals.capabilities", {}, context)
+    assert [pack["id"] for pack in first["draft_packs"]] == ids[:100]
+    assert first["next_offset"] == 100
+    last = await module.execute_tool(
+        "persona_visuals.capabilities", {"limit": 5, "offset": first["next_offset"]}, context
+    )
+    assert [pack["id"] for pack in last["draft_packs"]] == ids[100:]
+    assert last["next_offset"] is None
+    empty = await module.execute_tool("persona_visuals.capabilities", {"offset": 105}, context)
+    assert empty["draft_packs"] == []
+    assert empty["next_offset"] is None
+
+
+@pytest.mark.asyncio
+async def test_capabilities_counts_only_live_assets_without_loading_asset_rows(chacha_db, monkeypatch) -> None:
+    db, path = chacha_db
+    persona = _create_persona(db)
+    active = _create_active_pack(db, persona, title="Active", manifest=_custom_visual_state_manifest())
+    with db.transaction() as conn:
+        conn.executemany(
+            """INSERT INTO persona_visual_packs (id, persona_id, user_id, title, last_modified)
+               VALUES (?, ?, '1', 'Draft', '2025-01-01')""",
+            [(f"draft-{index:03}", persona) for index in range(50)],
+        )
+        conn.executemany(
+            """INSERT INTO persona_visual_assets
+               (id, pack_id, persona_id, user_id, asset_role, storage_key, mime_type, byte_size, checksum_sha256, deleted)
+               VALUES (?, ?, ?, '1', 'frame', 'frame.png', 'image/png', 1, ?, ?)""",
+            [(f"{pack_id}-{i}", pack_id, persona, "a" * 64, i == 501)
+             for pack_id in ("draft-000", active["id"]) for i in range(502)],
+        )
+    module = PersonaVisualsModule(ModuleConfig(name="persona_visuals"))
+    queries = []
+    original_open = module._open_db
+
+    def trace_open(context):
+        handle = original_open(context)
+        handle.get_connection().set_trace_callback(queries.append)
+        return handle
+
+    monkeypatch.setattr(module, "_open_db", trace_open)
+    for limit in (1, 50):
+        queries.clear()
+        page = await module.execute_tool("persona_visuals.capabilities", {"limit": limit}, _context(path, persona))
+        assert page["active_pack"]["assets_count"] == 501
+        assert page["draft_packs"][0]["assets_count"] == 501
+        assert len(page["draft_packs"]) == limit
+        assert all(pack["assets_count"] == 0 for pack in page["draft_packs"][1:])
+        assert "tool.notes_search" in page["states"]
+        asset_reads = [stmt.lower() for stmt in queries if "persona_visual_assets" in stmt.lower()]
+        assert 1 <= len(asset_reads) <= 2
+        assert all("count(" in stmt for stmt in asset_reads)
+
+    updated = await module.execute_tool(
+        "persona_visuals.update_manifest",
+        {"pack_id": "draft-000", "manifest": {"manifest_version": 1, "renderer_type": "sprite_frames"}},
+        _context(path, persona),
+    )
+    assert updated["pack"]["assets_count"] == 501
+
+
+
+@pytest.mark.parametrize("other_status", ["archived", "draft"], ids=["archived", "lookahead"])
+def test_capabilities_asset_reads_are_bounded_to_the_selected_packs(chacha_db, other_status: str) -> None:
+    db, _ = chacha_db
+    persona = _create_persona(db)
+    other = db.create_persona_visual_pack(
+        persona_id=persona, user_id="1", pack_id="z-other", title="Other", status=other_status,
+    )
+    visible = db.create_persona_visual_pack(persona_id=persona, user_id="1", pack_id="a-page", title="Draft")
+    conn = db.get_connection()
+
+    def read_cost() -> int:
+        callbacks = 0
+
+        def progress() -> int:
+            nonlocal callbacks
+            callbacks += 1
+            return 0
+
+        conn.set_progress_handler(progress, 100)
+        try:
+            packs, more = db.persona_state_store.list_persona_visual_capability_packs(
+                persona_id=persona, user_id="1", draft_limit=1, draft_offset=0
+            )
+        finally:
+            conn.set_progress_handler(None, 0)
+        assert [(pack["id"], pack["assets_count"]) for pack in packs] == [(visible["id"], 0)]
+        assert more is (other_status == "draft")
+        return callbacks
+
+    baseline = read_cost()
+    with db.transaction() as tx:
+        tx.executemany(
+            """INSERT INTO persona_visual_assets
+               (id, pack_id, persona_id, user_id, asset_role, storage_key, mime_type, byte_size, checksum_sha256)
+               VALUES (?, ?, ?, '1', 'frame', 'frame.png', 'image/png', 1, ?)""",
+            [(f"other-frame-{i}", other["id"], persona, "b" * 64) for i in range(4_000)],
+        )
+    # Allow plan overhead but rule out walking thousands of unrelated asset rows.
+    assert read_cost() <= baseline + 50
+
+
+@pytest.mark.parametrize("args", [{"limit": 0}, {"limit": 501}, {"limit": True}, {"offset": -1}, {"offset": 1 << 63}])
+@pytest.mark.asyncio
+async def test_capabilities_rejects_invalid_paging(args) -> None:
+    module = PersonaVisualsModule(ModuleConfig(name="persona_visuals"))
+    with pytest.raises(ValueError, match="limit|offset"):
+        await module.execute_tool("persona_visuals.capabilities", args, None)
 
 
 @pytest.mark.asyncio
@@ -345,13 +494,7 @@ async def test_trigger_state_requires_context_rejects_unknown_states_and_clamps_
 async def test_trigger_state_accepts_custom_state_declared_by_active_pack(chacha_db) -> None:
     db, db_path = chacha_db
     persona_id = _create_persona(db)
-    db.create_persona_visual_pack(
-        persona_id=persona_id,
-        user_id="1",
-        title="Active Custom Pack",
-        manifest=_custom_visual_state_manifest(),
-        status="active",
-    )
+    _create_active_pack(db, persona_id, title="Active Custom Pack", manifest=_custom_visual_state_manifest())
     module = PersonaVisualsModule(ModuleConfig(name="persona_visuals"))
 
     payload = await module.execute_tool(
@@ -378,13 +521,7 @@ async def test_trigger_state_accepts_custom_state_declared_by_active_pack(chacha
 async def test_trigger_state_rejects_custom_state_missing_from_active_pack(chacha_db) -> None:
     db, db_path = chacha_db
     persona_id = _create_persona(db)
-    db.create_persona_visual_pack(
-        persona_id=persona_id,
-        user_id="1",
-        title="Active Custom Pack",
-        manifest=_custom_visual_state_manifest(),
-        status="active",
-    )
+    _create_active_pack(db, persona_id, title="Active Custom Pack", manifest=_custom_visual_state_manifest())
     module = PersonaVisualsModule(ModuleConfig(name="persona_visuals"))
 
     with pytest.raises(ValueError, match="not available in the active Persona Visual pack"):

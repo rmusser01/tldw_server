@@ -7,55 +7,82 @@ import codecs
 import contextlib
 import json
 import os
+import time
 from collections.abc import AsyncIterator
-from typing import Any
+from functools import partial
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, status
 from loguru import logger
 from starlette.responses import JSONResponse, StreamingResponse
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, check_rate_limit, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota
 from tldw_Server_API.app.api.v1.schemas.anthropic_messages import (
     AnthropicCountTokensRequest,
     AnthropicMessagesRequest,
 )
-from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import DEFAULT_LLM_PROVIDER
-from tldw_Server_API.app.core.AuthNZ.byok_helpers import derive_trusted_credential_scope
-from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
-    ByokResolutionError,
-    record_byok_missing_credentials,
-)
-from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import (
-    capture_provider_override_call_snapshot,
-)
-from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
-    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-    ProviderCallCredentials,
-    ProviderCredentialRuntime,
-    mark_provider_credential_used,
-)
-from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
-from tldw_Server_API.app.core.Chat.chat_service import (
-    perform_chat_api_call_async,
-    resolve_provider_and_model,
-)
-from tldw_Server_API.app.core.Chat.streaming_utils import (
-    invoke_stream_close_bounded,
-    normalize_provider_stream_error,
-)
-from tldw_Server_API.app.core.config import loaded_config_data
-from tldw_Server_API.app.core.exceptions import raise_detached_error
-from tldw_Server_API.app.core.http_client import create_async_client as async_http_client_factory
-from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
-from tldw_Server_API.app.core.LLM_Calls.anthropic_messages import (
+from tldw_Server_API.app.core.Chat.anthropic_messages import (
     anthropic_messages_to_openai,
     anthropic_tool_choice_to_openai,
     anthropic_tools_to_openai,
     openai_response_to_anthropic,
     openai_stream_to_anthropic,
 )
+from tldw_Server_API.app.core.Chat.bounded_daemon import (
+    SYNC_ADAPTER_CALL_POOL,
+    DaemonCapacityError,
+    await_bounded_sync_call,
+    await_owned_worker,
+)
+from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAuthenticationError, ChatBadRequestError, ChatConfigurationError
+from tldw_Server_API.app.core.Chat.chat_service import (
+    resolve_provider_and_model,
+)
+from tldw_Server_API.app.core.Chat.streaming_utils import (
+    PROVIDER_STREAM_ERROR_MESSAGES,
+    invoke_stream_close_bounded,
+    normalize_provider_stream_error,
+)
+from tldw_Server_API.app.core.config_llm_providers import get_default_provider
+from tldw_Server_API.app.core.exceptions import (
+    ChatModelNotAvailableError,
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+    raise_detached_error,
+)
+from tldw_Server_API.app.core.http_client import create_async_client as async_http_client_factory
+from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
+from tldw_Server_API.app.core.LLM_Calls.gateway import _validate_provider_model_selection
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
+from tldw_Server_API.app.core.LLM_Calls.usage_accounting import accounted_direct_stream, record_direct_response
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    ByokResolutionError,
+    record_byok_missing_credentials,
+)
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+    capture_provider_override_call_snapshot,
+)
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+    ProviderCallCredentials,
+    ProviderCredentialRuntime,
+    mark_provider_credential_used,
+)
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
+from tldw_Server_API.app.core.Moderation.gateway_hooks import (
+    moderate_anthropic_request,
+    moderate_anthropic_response,
+    wrap_anthropic_stream,
+)
+from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id
+from tldw_Server_API.app.core.Usage.llm_quota_gate import check_llm_call_async
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.LLM_Calls.adapter_utils as _adapter_utils
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.http_client as _http_client
 
 router = APIRouter()
 public_router = APIRouter()
@@ -913,7 +940,7 @@ def _native_count_payload_is_semantic(data: Any) -> bool:
 
 def _config_default_llm_provider() -> str | None:
     """Return the default LLM provider from loaded config sections."""
-    cfg = loaded_config_data
+    cfg = _config.loaded_config_data
     def _extract(section: str) -> str | None:
         """Extract default_api from a config section if present."""
         try:
@@ -940,13 +967,13 @@ def _get_default_provider() -> str:
         return env_val
     if is_test_mode():
         return "local-llm"
-    return DEFAULT_LLM_PROVIDER
+    return get_default_provider()
 
 
 def _resolve_messages_base_url(provider: str, app_config: dict[str, Any] | None) -> str:
     """Resolve the base URL for a messages-native provider."""
     config_is_authoritative = app_config is not None
-    cfg = app_config if config_is_authoritative else loaded_config_data
+    cfg = app_config if config_is_authoritative else _config.loaded_config_data
     if provider == "anthropic":
         base = None
         try:
@@ -1015,21 +1042,26 @@ def _normalize_llamacpp_base_url(base_url: str) -> str:
 
 
 def _resolve_provider_and_model_for_request(request_data: Any) -> tuple[str, str]:
-    """Resolve provider/model pair from the request payload."""
-    _, metrics_model, selected_provider, selected_model, _debug = resolve_provider_and_model(
+    """Resolve the execution provider/model pair from the request payload."""
+    _, _, selected_provider, selected_model, _debug = resolve_provider_and_model(
         request_data=request_data,
-        metrics_default_provider=DEFAULT_LLM_PROVIDER,
+        metrics_default_provider=get_default_provider(),
         normalize_default_provider=_get_default_provider(),
     )
     provider = selected_provider
-    model = selected_model or metrics_model or getattr(request_data, "model", None)
+    model = selected_model
+    if not isinstance(model, str) or not model.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Model is required for provider '{provider}'.",
+        )
     return provider, model
 
 
 def _messages_credential_http_exception(exc: ByokResolutionError) -> HTTPException:
     """Map typed credential failures to bounded Messages API responses."""
     code = getattr(exc, "policy_code", exc.code)
-    if code in {"provider_disabled", "model_not_allowed"}:
+    if code in ADMIN_POLICY_CODES:
         return HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
@@ -1069,12 +1101,12 @@ def _resolve_llamacpp_api_key(app_config: dict[str, Any] | None) -> str | None:
                 return key.strip()
         return None
 
-    return _from_cfg(app_config if app_config is not None else loaded_config_data)
+    return _from_cfg(app_config if app_config is not None else _config.loaded_config_data)
 
 
 def _resolve_native_timeout(provider: str, app_config: dict[str, Any] | None) -> float | None:
     """Resolve timeout values for native Messages providers."""
-    cfg = app_config if app_config is not None else loaded_config_data
+    cfg = app_config if app_config is not None else _config.loaded_config_data
     section = "anthropic_api" if provider == "anthropic" else "llama_api"
     default_timeout = 60.0 if provider == "anthropic" else 120.0
     try:
@@ -1168,11 +1200,12 @@ def _build_openai_call_params(
     return call_params
 
 
-def _prepare_native_payload(request_data: Any, *, model: str) -> dict[str, Any]:
+def _prepare_native_payload(request_data: Any, *, model: str, provider: str = "") -> dict[str, Any]:
     """Prepare payload for native Messages providers."""
     payload = request_data.model_dump(exclude_none=True)
     payload.pop("api_provider", None)
-    payload["model"] = model
+    # Anthropic accepts only its documented IDs; a saved dotted name (claude-sonnet-4.5) is sent dashed.
+    payload["model"] = canonical_anthropic_model_id(model) if provider == "anthropic" else model
     return payload
 
 
@@ -1218,7 +1251,7 @@ async def _native_post_json(
 ) -> Any:
     """Execute a native provider POST and map upstream failures consistently."""
     try:
-        async with async_http_client_factory(timeout=timeout) as client:
+        async with _http_client.create_async_client(timeout=timeout) as client:
             resp = await client.post(url, headers=headers, json=payload)
             resp.raise_for_status()
             return resp.json()
@@ -1264,7 +1297,7 @@ async def _prepare_native_stream_iterator(
                     await client_cm.__aexit__(None, None, None)
 
     try:
-        client_cm = async_http_client_factory(timeout=timeout)
+        client_cm = _http_client.create_async_client(timeout=timeout)
         client = await client_cm.__aenter__()
         client_entered = True
         stream_cm = client.stream("POST", url, headers=headers, json=payload)
@@ -1929,7 +1962,7 @@ def _new_messages_credential_runtime(
     """Build one Messages runtime from trusted authenticated request state."""
     try:
         user_id, team_ids, org_ids, trusted_base_url_override = (
-            derive_trusted_credential_scope(request, current_user)
+            _byok_helpers.derive_trusted_credential_scope(request, current_user)
         )
     except ByokResolutionError as exc:
         raise_detached_error(_messages_credential_http_exception(exc))
@@ -1989,7 +2022,7 @@ async def _resolve_messages_credentials(
             )
         )
 
-    if provider_requires_api_key(provider) and not provider_auth_is_resolved(
+    if provider_requires_api_key(provider) and not _adapter_utils.provider_auth_is_resolved(
         provider,
         api_key=credentials.api_key,
         app_config=credentials.app_config,
@@ -2005,7 +2038,57 @@ async def _resolve_messages_credentials(
                 },
             )
         )
+    if provider == "anthropic":
+        inventory_request = {
+            "model": model,
+            "api_key": credentials.api_key,
+            "app_config": credentials.app_config or {},
+            "credentials_resolved": True,
+            "base_url": _resolve_messages_base_url(provider, credentials.app_config or {}),
+            "_endpoint_provenance": getattr(credentials, "endpoint_provenance", None),
+        }
+        try:
+            await await_bounded_sync_call(
+                partial(_validate_provider_model_selection, provider, inventory_request),
+                pool=SYNC_ADAPTER_CALL_POOL,
+                exhaustion_message="Provider model discovery capacity is exhausted",
+            )
+        except ChatModelNotAvailableError as unavailable:
+            raise_detached_error(HTTPException(
+                status_code=400, detail={"error_code": unavailable.error_code, "message": str(unavailable)},
+            ))
+        except ChatBadRequestError:
+            raise_detached_error(HTTPException(status_code=400, detail="Invalid model selection."))
+        except ChatAuthenticationError:
+            _raise_messages_inventory_error(502, "provider_authentication_failed")
+        except ChatConfigurationError as inventory_error:
+            _raise_messages_inventory_error(503, inventory_error.error_code)
+        except DaemonCapacityError:
+            _raise_messages_inventory_error(503, "provider_model_inventory_unavailable")
     return credentials
+
+
+def _raise_messages_inventory_error(status_code: int, code: str) -> NoReturn:
+    """The same public code and message chat completions uses for a model-list failure (review M1)."""
+    if code not in PROVIDER_STREAM_ERROR_MESSAGES:
+        code = "provider_configuration_invalid"
+    raise_detached_error(HTTPException(
+        status_code=status_code, detail={"error_code": code, "message": PROVIDER_STREAM_ERROR_MESSAGES[code]},
+    ))
+
+
+def _messages_moderation_user_id(current_user: User) -> int | None:
+    """The integer user id moderation policy is resolved for: the request user's, else the call context's."""
+    user_id = getattr(current_user, "id", None)
+    try:
+        return int(user_id)
+    except (TypeError, ValueError):
+        return current_llm_user_id()
+
+
+def _moderate_native_request(payload: dict[str, Any], current_user: User) -> dict[str, Any]:
+    """Moderate a native payload before it is POSTed (here, not in the transports ``count_tokens`` shares)."""
+    return moderate_anthropic_request(payload, surface="messages", user_id=_messages_moderation_user_id(current_user))
 
 
 async def _handle_messages(
@@ -2018,6 +2101,8 @@ async def _handle_messages(
 ) -> JSONResponse | StreamingResponse:
     """Handle an Anthropic-compatible Messages request."""
     provider, model = _resolve_provider_and_model_for_request(request_data)
+    # Usage quotas (LLM usage accounting spec §4a), before any LLM work. Inline, not a dependency, to name the provider.
+    await enforce_llm_quota(getattr(current_user, "id", None), provider=provider)
     credential_runtime = _new_messages_credential_runtime(current_user, request)
     runtime_owned_by_stream = False
     try:
@@ -2035,7 +2120,7 @@ async def _handle_messages(
         if provider in MESSAGES_NATIVE_PROVIDERS:
             base_url = _resolve_messages_base_url(provider, app_config_override)
             url = _join_messages_endpoint(base_url, "/messages")
-            payload = _prepare_native_payload(request_data, model=model)
+            payload = _prepare_native_payload(request_data, model=model, provider=provider)
             timeout = _resolve_native_timeout(provider, app_config_override)
             headers = _build_native_headers(
                 provider=provider,
@@ -2043,7 +2128,11 @@ async def _handle_messages(
                 anthropic_version=anthropic_version,
                 anthropic_beta=anthropic_beta,
             )
+            payload = _moderate_native_request(payload, current_user)
             stream = _extract_stream_flag(request_data.stream)
+            # No ChatProvider on this path, so it gets the adapters' check at the call (a no-op once admitted).
+            await check_llm_call_async(getattr(credentials, "credential_source", None))
+            started = time.monotonic()
             if stream:
                 stream_iter = await _prepare_native_stream_iterator(
                     url,
@@ -2053,11 +2142,22 @@ async def _handle_messages(
                     provider=provider,
                     operation="messages.stream",
                 )
+                # This path never reaches a ChatProvider, so it records through the provider recorder (ADR-075).
                 response = StreamingResponse(
-                    _touch_on_first_stream_output(
-                        _sanitize_native_messages_stream(stream_iter),
-                        credential_runtime,
-                        credentials,
+                    accounted_direct_stream(
+                        provider,
+                        payload,
+                        _touch_on_first_stream_output(
+                            wrap_anthropic_stream(
+                                _sanitize_native_messages_stream(stream_iter),
+                                surface="messages",
+                                user_id=_messages_moderation_user_id(current_user),
+                            ),
+                            credential_runtime,
+                            credentials,
+                        ),
+                        started,
+                        credential_source=getattr(credentials, "credential_source", None),
                     ),
                     media_type="text/event-stream",
                 )
@@ -2073,6 +2173,10 @@ async def _handle_messages(
             )
             if not _native_message_payload_is_semantic(data):
                 raise_detached_error(_messages_upstream_http_exception())
+            data = moderate_anthropic_response(data, surface="messages", user_id=_messages_moderation_user_id(current_user))
+            record_direct_response(
+                provider, payload, data, started, credential_source=getattr(credentials, "credential_source", None)
+            )
             response = JSONResponse(data)
             await await_owned_worker(
                 _mark_messages_credential_used(
@@ -2095,8 +2199,8 @@ async def _handle_messages(
         stream = bool(call_params.get("stream"))
         if stream:
             try:
-                stream_iter = await perform_chat_api_call_async(**call_params)
-            except asyncio.CancelledError:
+                stream_iter = await _chat_service.perform_chat_api_call_async(**call_params, llm_surface="messages")
+            except (asyncio.CancelledError, LLMQuotaExceededError, LLMPolicyRefusal):
                 raise
             except Exception:  # noqa: BLE001 - arbitrary adapter failures are untrusted
                 raise_detached_error(_messages_upstream_http_exception())
@@ -2122,7 +2226,7 @@ async def _handle_messages(
                     )
 
             response = await await_owned_worker(
-                perform_chat_api_call_async(**call_params),
+                _chat_service.perform_chat_api_call_async(**call_params, llm_surface="messages"),
                 on_cancel_result=_mark_late_valid_response,
             )
             converted_payload = _convert_semantic_openai_messages_response(
@@ -2132,7 +2236,7 @@ async def _handle_messages(
             if converted_payload is None:
                 raise ValueError("Invalid converted-provider response")
             converted_response = JSONResponse(converted_payload)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, LLMQuotaExceededError, LLMPolicyRefusal):
             raise
         except Exception:  # noqa: BLE001 - arbitrary adapter failures are untrusted
             raise_detached_error(_messages_upstream_http_exception())
@@ -2179,7 +2283,7 @@ async def _handle_count_tokens(
 
         base_url = _resolve_messages_base_url(provider, app_config_override)
         url = _join_messages_endpoint(base_url, "/messages/count_tokens")
-        payload = _prepare_native_payload(request_data, model=model)
+        payload = _prepare_native_payload(request_data, model=model, provider=provider)
         timeout = _resolve_native_timeout(provider, app_config_override)
         headers = _build_native_headers(
             provider,

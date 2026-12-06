@@ -74,6 +74,7 @@ import type {
   WebhookDeliveryReason,
   WebhookDeliveryRuntimeReason,
   WebhookListResponse,
+  WebhookOffsetPaginationMeta,
   WebhookPatchRequest,
   WebhookRedeliveryRequest,
   WebhookRedeliveryResponse,
@@ -227,6 +228,17 @@ const hasExactKeys = (value: Record<string, unknown>, expected: string[]): boole
     && actual.every((key, index) => key === sortedExpected[index]);
 };
 
+const hasAllowedKeys = (
+  value: Record<string, unknown>,
+  required: string[],
+  optional: string[] = [],
+): boolean => {
+  const allowed = new Set([...required, ...optional]);
+  const keys = Object.keys(value);
+  return required.every((key) => Object.prototype.hasOwnProperty.call(value, key))
+    && keys.every((key) => allowed.has(key));
+};
+
 const isIntegerAtLeast = (value: unknown, minimum: number): value is number => (
   typeof value === 'number'
   && Number.isSafeInteger(value)
@@ -345,9 +357,51 @@ const isWebhookRegistration = (value: unknown): value is WebhookRegistration => 
     && isIsoTimestamp(value.updated_at);
 };
 
+const isWebhookOffsetPaginationMeta = (
+  value: unknown,
+  expected: { limit: number; offset: number; total: number },
+): value is WebhookOffsetPaginationMeta => (
+  isRecord(value)
+  && hasExactKeys(value, ['mode', 'limit', 'offset', 'total', 'has_more', 'next_offset'])
+  && value.mode === 'offset'
+  && value.limit === expected.limit
+  && value.offset === expected.offset
+  && (value.total === null || value.total === expected.total)
+  && typeof value.has_more === 'boolean'
+  && (
+    value.has_more
+      ? isIntegerAtLeast(value.next_offset, 0)
+      : value.next_offset === null
+  )
+);
+
+const hasValidWebhookPaginationEnvelope = (
+  value: Record<string, unknown>,
+  expected: { limit: number; offset: number; total: number },
+): value is Record<string, unknown> & {
+  pagination: WebhookOffsetPaginationMeta;
+  has_more?: boolean | null;
+  next_offset?: number | null;
+} => {
+  if (!isWebhookOffsetPaginationMeta(value.pagination, expected)) {
+    return false;
+  }
+  const hasMoreValid = !Object.prototype.hasOwnProperty.call(value, 'has_more')
+    || value.has_more === null
+    || value.has_more === value.pagination.has_more;
+  const nextOffsetValid = !Object.prototype.hasOwnProperty.call(value, 'next_offset')
+    || value.next_offset === null
+    || value.next_offset === value.pagination.next_offset;
+  return hasMoreValid && nextOffsetValid;
+};
+
 const isWebhookListResponse = (value: unknown): value is WebhookListResponse => (
   isRecord(value)
-  && hasExactKeys(value, ['items', 'total', 'limit', 'offset'])
+  && hasAllowedKeys(
+    value,
+    ['items', 'total', 'limit', 'offset', 'pagination'],
+    ['has_more', 'next_offset'],
+  )
   && Array.isArray(value.items)
   && value.items.every(isWebhookRegistration)
   && new Set(value.items.map((item) => item.id)).size === value.items.length
@@ -355,6 +409,11 @@ const isWebhookListResponse = (value: unknown): value is WebhookListResponse => 
   && isIntegerBetween(value.limit, 1, 100)
   && value.items.length <= value.limit
   && isIntegerBetween(value.offset, 0, 1_000)
+  && hasValidWebhookPaginationEnvelope(value, {
+    limit: value.limit,
+    offset: value.offset,
+    total: value.total,
+  })
 );
 
 const isWebhookCatalog = (value: unknown): value is WebhookCatalog => (
@@ -861,7 +920,14 @@ const isWebhookDelivery = (value: unknown): value is WebhookDelivery => {
 };
 
 const parseWebhookDeliveryPage = (value: unknown): WebhookDeliveryListResponse => {
-  if (!isRecord(value) || !hasExactKeys(value, ['items', 'total', 'limit', 'offset'])) {
+  if (
+    !isRecord(value)
+    || !hasAllowedKeys(
+      value,
+      ['items', 'total', 'limit', 'offset', 'pagination'],
+      ['has_more', 'next_offset'],
+    )
+  ) {
     throw new WebhookContractError(200, 'Webhook API returned invalid delivery history');
   }
   if (
@@ -869,6 +935,11 @@ const parseWebhookDeliveryPage = (value: unknown): WebhookDeliveryListResponse =
     || !isIntegerAtLeast(value.total, 0)
     || !isIntegerBetween(value.limit, 1, 100)
     || !isIntegerBetween(value.offset, 0, 1_000)
+    || !hasValidWebhookPaginationEnvelope(value, {
+      limit: value.limit,
+      offset: value.offset,
+      total: value.total,
+    })
   ) {
     throw new WebhookContractError(200, 'Webhook API returned invalid delivery history');
   }
@@ -885,7 +956,15 @@ const parseWebhookDeliveryPage = (value: unknown): WebhookDeliveryListResponse =
     }
     return { delivery: item.delivery, attempts: item.attempts };
   });
-  return { items, total: value.total, limit: value.limit, offset: value.offset };
+  return {
+    items,
+    total: value.total,
+    limit: value.limit,
+    offset: value.offset,
+    pagination: value.pagination,
+    has_more: value.has_more ?? value.pagination.has_more,
+    next_offset: value.next_offset ?? value.pagination.next_offset,
+  };
 };
 
 const isWebhookTestResponse = (value: unknown): value is WebhookTestResponse => (
@@ -1267,6 +1346,11 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(data),
   }),
+  securityUnlockUser: (userId: string, data: { reason: string; admin_password?: string | null }) =>
+    requestJson<{ unlocked: boolean }>(`/admin/users/${userId}/security-unlock`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   deleteUser: (userId: string, data: { reason: string; admin_password?: string | null }) => requestJson(`/admin/users/${userId}`, {
     method: 'DELETE',
     body: JSON.stringify(data),

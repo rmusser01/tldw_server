@@ -1,13 +1,19 @@
+import { useStoreMessageOption } from "@/store/option"
+import type { ActorSceneSend } from "./actor-scene-source"
+import { useHistorySelectionContext } from "./useHistorySelection"
 import React from "react"
+import type { ChatScope } from "@/types/chat-scope"
 import type { TFunction } from "i18next"
-import {
-  getHistoryByServerChatId,
-  saveHistory,
-  setHistoryServerChatId,
-  updateHistory
-} from "@/db/dexie/helpers"
-import { runChatPersistenceTransaction } from "@/db/dexie/chat-persistence-transaction"
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import type { ServicePromptSnapshot } from "@/services/service-prompts"
+import { linkServerChatMirror, serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
+import { usePlaygroundSessionStore } from "@/store/playground-session"
+
+export type VerifiedHistoryMirrorOwner = {
+  ownerKey: string
+  validateLease: () => boolean
+  scope?: ChatScope
+}
 
 type UseServerChatHistoryIdOptions = {
   serverChatId: string | null
@@ -27,10 +33,14 @@ export const useServerChatHistoryId = ({
   temporaryChat,
   t
 }: UseServerChatHistoryIdOptions) => {
+  const selection = useHistorySelectionContext()
+  const scopedCache = React.useRef(new Map<string, string>())
   const historyIdRef = React.useRef(historyId)
   const serverChatHistoryIdRef = React.useRef<{
     chatId: string | null
     historyId: string | null
+    ownerKey?: string
+    scopeKey?: string
   }>({ chatId: null, historyId: null })
 
   React.useEffect(() => {
@@ -50,9 +60,14 @@ export const useServerChatHistoryId = ({
     async (
       chatId: string,
       title?: string,
-      scopeInvalidatedSignal?: AbortSignal
+      scopeInvalidatedSignal?: AbortSignal,
+      ownerOrSnapshot?: VerifiedHistoryMirrorOwner | ServicePromptSnapshot,
+      sceneSend?: ActorSceneSend
     ) => {
       if (!chatId || temporaryChat) return null
+      const snapshot = ownerOrSnapshot && "requestScope" in ownerOrSnapshot ? ownerOrSnapshot : undefined
+      const verifiedOwner = ownerOrSnapshot && "validateLease" in ownerOrSnapshot ? ownerOrSnapshot : undefined
+      if (!snapshot && !verifiedOwner && !selection) throw createServicePromptScopeChangedError()
       const throwIfScopeInvalidated = () => {
         if (scopeInvalidatedSignal?.aborted) {
           throw createServicePromptScopeChangedError()
@@ -60,84 +75,123 @@ export const useServerChatHistoryId = ({
       }
       throwIfScopeInvalidated()
       const currentHistoryId = historyIdRef.current
+      const selectedOwner = selection?.getCurrent().owner
+      const owner = verifiedOwner ||
+        (selectedOwner?.kind === "native" &&
+        selectedOwner.conversation_id === chatId
+          ? {
+              ownerKey: serverChatMirrorOwnerKey({
+                requestScope: selectedOwner.request_scope
+              }),
+              validateLease: selectedOwner.validate_lease,
+              scope: selectedOwner.scope
+            }
+          : null)
+      if (selection && !owner) throw new Error("unbound_server_mirror")
+      if (owner) {
+        const assertCurrent = () => {
+          throwIfScopeInvalidated()
+          if (!owner.validateLease())
+            throw createServicePromptScopeChangedError()
+        }
+        assertCurrent()
+        if (snapshot && serverChatMirrorOwnerKey(snapshot) !== owner.ownerKey)
+          throw createServicePromptScopeChangedError()
+        const key = JSON.stringify([owner.ownerKey, chatId, owner.scope?.type ?? "global", owner.scope?.type === "workspace" ? owner.scope.workspaceId : null])
+        const localId =
+          scopedCache.current.get(key) ||
+          (await linkServerChatMirror({
+            chatId,
+            title:
+              title?.trim() ||
+              t("common:untitled", { defaultValue: "Untitled" }),
+            ownerKey: owner.ownerKey,
+            scope: owner.scope,
+            currentHistoryId,
+            signal: scopeInvalidatedSignal
+          }))
+        assertCurrent()
+        // A concurrent bind for this same verified owner may have installed
+        // the exact mirror while this request was awaiting storage.
+        if (historyIdRef.current !== currentHistoryId && historyIdRef.current !== localId)
+          throw createServicePromptScopeChangedError()
+        if (sceneSend && sceneSend.acceptHistoryMirror?.(localId) !== true)
+          throw createServicePromptScopeChangedError()
+        scopedCache.current.set(key, localId)
+        if (
+          historyIdRef.current === currentHistoryId &&
+          currentHistoryId !== localId
+        )
+          setHistoryId(localId, { preserveServerChatId: true })
+        assertCurrent()
+        if (sceneSend && (!sceneSend.isCurrent() || useStoreMessageOption.getState().historyId !== localId))
+          throw createServicePromptScopeChangedError()
+        return localId
+      }
+      if (!snapshot) throw createServicePromptScopeChangedError()
+      const assertLegacyCurrent = () => {
+        throwIfScopeInvalidated()
+        if (sceneSend && !sceneSend.isCurrent()) throw createServicePromptScopeChangedError()
+      }
+      const publishLegacyMirror = (localId: string) => {
+        assertLegacyCurrent()
+        if (sceneSend && sceneSend.acceptHistoryMirror?.(localId) !== true) throw createServicePromptScopeChangedError()
+        if (currentHistoryId !== localId) setHistoryId(localId, { preserveServerChatId: true })
+        assertLegacyCurrent()
+        if (sceneSend && useStoreMessageOption.getState().historyId !== localId) throw createServicePromptScopeChangedError()
+      }
+      assertLegacyCurrent()
+      const ownerKey = serverChatMirrorOwnerKey(snapshot)
+      const mirrorScope = sceneSend?.scene.target.address?.kind === "local" ? undefined : sceneSend?.scene.target.address?.scope
+      const mirrorScopeKey = JSON.stringify(mirrorScope ?? { type: "global" })
+      const session = usePlaygroundSessionStore.getState()
+      const legacyHistoryId = session.isSessionValid(snapshot.scopeKey) &&
+        session.historyId === currentHistoryId &&
+        (!session.serverChatId || session.serverChatId === chatId)
+        ? currentHistoryId : null
       if (
         serverChatHistoryIdRef.current.chatId === chatId &&
+        serverChatHistoryIdRef.current.ownerKey === ownerKey &&
+        serverChatHistoryIdRef.current.scopeKey === mirrorScopeKey &&
         serverChatHistoryIdRef.current.historyId
       ) {
         const existingId = serverChatHistoryIdRef.current.historyId
-        if (currentHistoryId !== existingId) {
-          setHistoryId(existingId, { preserveServerChatId: true })
-        }
+        publishLegacyMirror(existingId)
         return existingId
       }
 
-      const linkHistory = async () => {
-        const existing = await getHistoryByServerChatId(chatId)
-        const trimmedTitle = (title || existing?.title || "").trim()
-        const resolvedTitle =
-          trimmedTitle ||
-          t("common:untitled", { defaultValue: "Untitled" })
-
-        if (existing) {
-          if (resolvedTitle && resolvedTitle !== existing.title) {
-            await updateHistory(existing.id, resolvedTitle)
-          }
-          return {
-            historyId: existing.id,
-            shouldSetHistoryId: currentHistoryId !== existing.id
-          }
-        }
-
-        if (currentHistoryId && currentHistoryId !== "temp") {
-          await setHistoryServerChatId(currentHistoryId, chatId)
-          if (resolvedTitle) {
-            await updateHistory(currentHistoryId, resolvedTitle)
-          }
-          return {
-            historyId: currentHistoryId,
-            shouldSetHistoryId: false
-          }
-        }
-
-        const newHistory = await saveHistory(
-          resolvedTitle,
-          false,
-          "server",
-          undefined,
-          chatId
-        )
-        return {
-          historyId: newHistory.id,
-          shouldSetHistoryId: true
-        }
-      }
-
-      let linkedHistory: Awaited<ReturnType<typeof linkHistory>>
+      let linkedHistoryId: string
       try {
-        linkedHistory = scopeInvalidatedSignal
-          ? await runChatPersistenceTransaction(
-              scopeInvalidatedSignal,
-              linkHistory
-            )
-          : await linkHistory()
+        linkedHistoryId = await linkServerChatMirror({
+          chatId,
+          title: title?.trim() || t("common:untitled", { defaultValue: "Untitled" }),
+          ownerKey,
+          scope: mirrorScope,
+          currentHistoryId,
+          legacyHistoryId,
+          signal: scopeInvalidatedSignal
+        })
       } catch (error) {
         if (scopeInvalidatedSignal?.aborted) {
           throw createServicePromptScopeChangedError()
         }
         throw error
       }
+      if (historyIdRef.current !== currentHistoryId) {
+        throw createServicePromptScopeChangedError()
+      }
 
-      throwIfScopeInvalidated()
+      assertLegacyCurrent()
+      publishLegacyMirror(linkedHistoryId)
       serverChatHistoryIdRef.current = {
         chatId,
-        historyId: linkedHistory.historyId
+        historyId: linkedHistoryId,
+        ownerKey,
+        scopeKey: mirrorScopeKey
       }
-      if (linkedHistory.shouldSetHistoryId) {
-        setHistoryId(linkedHistory.historyId, { preserveServerChatId: true })
-      }
-      return linkedHistory.historyId
+      return linkedHistoryId
     },
-    [setHistoryId, t, temporaryChat]
+    [selection, setHistoryId, t, temporaryChat]
   )
 
   return {

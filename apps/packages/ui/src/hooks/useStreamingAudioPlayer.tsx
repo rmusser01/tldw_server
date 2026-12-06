@@ -56,6 +56,7 @@ const toUint8 = (chunk: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> => {
 }
 
 export const useStreamingAudioPlayer = () => {
+  const mountedRef = React.useRef(true)
   const audioRef = React.useRef<HTMLAudioElement | null>(null)
   const mediaSourceRef = React.useRef<MediaSource | null>(null)
   const sourceBufferRef = React.useRef<SourceBuffer | null>(null)
@@ -81,6 +82,8 @@ export const useStreamingAudioPlayer = () => {
       audio.onerror = null
       try {
         audio.pause()
+        audio.src = ""
+        audio.load?.()
       } catch {}
     }
     audioRef.current = null
@@ -153,6 +156,7 @@ export const useStreamingAudioPlayer = () => {
 
   const start = React.useCallback(
     (format: string, preferStream: boolean) => {
+      if (!mountedRef.current) return
       cleanup()
       const normalizedFormat = String(format || "mp3").toLowerCase()
       const mime = formatToMime(normalizedFormat)
@@ -170,9 +174,11 @@ export const useStreamingAudioPlayer = () => {
       const audio = new Audio()
       audio.autoplay = true
       audio.onended = () => {
+        if (audioRef.current !== audio) return
         setState((prev) => ({ ...prev, playing: false }))
       }
       audio.onerror = () => {
+        if (audioRef.current !== audio) return
         streamFailedRef.current = true
         setState((prev) => ({
           ...prev,
@@ -188,10 +194,12 @@ export const useStreamingAudioPlayer = () => {
         mediaSource.addEventListener(
           "sourceopen",
           () => {
+            if (audioRef.current !== audio || mediaSourceRef.current !== mediaSource) return
             try {
               const sourceBuffer = mediaSource.addSourceBuffer(mime)
               sourceBufferRef.current = sourceBuffer
               sourceBuffer.onupdateend = () => {
+                if (audioRef.current !== audio || sourceBufferRef.current !== sourceBuffer) return
                 flushPending()
               }
               flushPending()
@@ -207,9 +215,11 @@ export const useStreamingAudioPlayer = () => {
         const playPromise = audio.play()
         if (playPromise && typeof playPromise.catch === "function") {
           playPromise.catch(() => {
+            if (audioRef.current !== audio) return
             streamFailedRef.current = true
             setState((prev) => ({
               ...prev,
+              playing: false,
               error: "Audio playback blocked"
             }))
           })
@@ -222,6 +232,7 @@ export const useStreamingAudioPlayer = () => {
 
   const append = React.useCallback(
     (chunk: ArrayBuffer | Uint8Array) => {
+      if (!mountedRef.current || !formatRef.current) return
       const data = toUint8(chunk)
       allChunksRef.current.push(data)
       if (modeRef.current === "stream" && !streamFailedRef.current) {
@@ -244,6 +255,7 @@ export const useStreamingAudioPlayer = () => {
   )
 
   const finish = React.useCallback(() => {
+    if (!mountedRef.current || !formatRef.current) return
     if (modeRef.current === "stream" && !streamFailedRef.current) {
       endOfStreamPendingRef.current = true
       flushPending()
@@ -257,9 +269,11 @@ export const useStreamingAudioPlayer = () => {
       const nextAudio = new Audio()
       nextAudio.autoplay = true
       nextAudio.onended = () => {
+        if (audioRef.current !== nextAudio) return
         setState((prev) => ({ ...prev, playing: false }))
       }
       nextAudio.onerror = () => {
+        if (audioRef.current !== nextAudio) return
         setState((prev) => ({
           ...prev,
           playing: false,
@@ -276,12 +290,15 @@ export const useStreamingAudioPlayer = () => {
     const blob = new Blob(allChunksRef.current, { type: mime })
     const url = URL.createObjectURL(blob)
     objectUrlRef.current = url
-    audioRef.current!.src = url
-    const playPromise = audioRef.current!.play()
+    const playbackAudio = audioRef.current!
+    playbackAudio.src = url
+    const playPromise = playbackAudio.play()
     if (playPromise && typeof playPromise.catch === "function") {
       playPromise.catch(() => {
+        if (audioRef.current !== playbackAudio) return
         setState((prev) => ({
           ...prev,
+          playing: false,
           error: "Audio playback blocked"
         }))
       })
@@ -300,7 +317,13 @@ export const useStreamingAudioPlayer = () => {
     cleanup()
   }, [cleanup])
 
-  React.useEffect(() => () => cleanup(), [cleanup])
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      cleanup()
+    }
+  }, [cleanup])
 
   return {
     start,

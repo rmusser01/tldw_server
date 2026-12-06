@@ -1,3 +1,5 @@
+"""Contract tests for the trusted, immutable frontend license audit workflow."""
+
 from __future__ import annotations
 
 import re
@@ -13,6 +15,8 @@ WORKFLOW_PATH = REPO_ROOT / ".github/workflows/frontend-license-gate.yml"
 ACTIONLINT_PATH = REPO_ROOT / ".github/workflows/actionlint.yml"
 CHECKOUT_ACTION = "actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd"
 JOB_ID = "frontend-license-gate-audit"
+# The merge queue's dispatch path; its contract is test_merge_queue_license_dispatch.py.
+DISPATCH_JOB_ID = "frontend-license-gate-dispatch"
 SUPPORTED_BASE_REFS = ("main", "dev")
 STATUS_CONTEXT_PREFIX = "frontend-license-policy/trusted"
 STATUS_CONTEXT_EXPRESSION = "frontend-license-policy/trusted/${{ github.event.pull_request.base.ref }}"
@@ -21,6 +25,7 @@ EXPECTED_STATUS_CONTEXTS = {
     "dev": "frontend-license-policy/trusted/dev",
 }
 CLASSIFIER = "Helper_Scripts/ci/check_frontend_license_gate.py"
+PUBLISH_CONDITION = "always() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure')"
 EXPECTED_STEP_IDENTITIES = (
     ("Mark trusted policy pending", None, None),
     ("Checkout trusted policy", None, CHECKOUT_ACTION),
@@ -69,7 +74,7 @@ def assert_exact_step_structure(steps: list[dict[str, Any]]) -> None:
         {"name", "if", "shell", "env", "run"},
     ]
     assert [step.get("shell") for step in steps] == ["bash", None, "bash", "bash"]
-    assert steps[3]["if"] == "always()"
+    assert steps[3]["if"] == PUBLISH_CONDITION
     assert steps[3]["env"] == {"VERDICT": "${{ steps.evaluate.outputs.verdict }}"}
 
 
@@ -93,13 +98,19 @@ def assert_exact_privileged_job_surface(data: dict[str, Any]) -> None:
     trigger_key = "on" if "on" in data else True
     job = data["jobs"][JOB_ID]
 
-    assert set(data) == {"name", trigger_key, "permissions", "concurrency", "jobs"}
+    assert set(data) == {"name", "run-name", trigger_key, "permissions", "concurrency", "jobs"}
     assert data["name"] == "Frontend License Gate Audit"
+    assert data["run-name"] == (
+        "Frontend license gate: PR #${{ github.event.pull_request.number || github.event.inputs.pr }} "
+        "at ${{ github.event.pull_request.head.sha || github.event.inputs.head || 'unbound' }}"
+    )
     assert data["concurrency"] == {
-        "group": "frontend-license-gate-${{ github.event.pull_request.number }}",
+        "group": "frontend-license-gate-${{ github.event.pull_request.number || github.event.inputs.pr }}",
         "cancel-in-progress": True,
     }
-    assert set(job) == {"runs-on", "timeout-minutes", "env", "steps"}
+    assert set(job) == {"if", "runs-on", "timeout-minutes", "env", "steps"}
+    # The merge queue's batch PR is judged by the batch job instead (TASK-15790).
+    assert " ".join(job["if"].split()) == "github.event_name == 'pull_request_target' && !(github.event.pull_request.head.ref == 'queue/batch' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'github-actions[bot]')"
     assert job["runs-on"] == "ubuntu-latest"
     assert job["timeout-minutes"] == 5
     assert job["env"] == EXPECTED_JOB_ENV
@@ -162,7 +173,7 @@ def test_workflow_uses_the_base_controlled_trigger_and_minimum_permissions() -> 
     data = load_yaml(WORKFLOW_PATH)
     triggers = data.get("on", data.get(True))
 
-    assert set(triggers) == {"pull_request_target"}
+    assert set(triggers) == {"pull_request_target", "workflow_dispatch"}
     assert triggers["pull_request_target"]["branches"] == ["main", "dev"]
     assert triggers["pull_request_target"]["types"] == [
         "opened",
@@ -172,7 +183,7 @@ def test_workflow_uses_the_base_controlled_trigger_and_minimum_permissions() -> 
         "edited",
     ]
     assert data["permissions"] == {"contents": "read", "statuses": "write"}
-    assert set(data["jobs"]) == {JOB_ID}
+    assert set(data["jobs"]) == {JOB_ID, DISPATCH_JOB_ID, "frontend-license-gate-batch"}
 
 
 def test_workflow_locks_the_complete_privileged_job_surface() -> None:
@@ -195,6 +206,7 @@ def test_supported_bases_select_distinct_contexts_and_shared_context_is_rejected
 
 
 def test_workflow_checks_out_only_the_trusted_base_revision() -> None:
+    """Require a shallow checkout of the pinned trusted base without credentials."""
     job = load_yaml(WORKFLOW_PATH)["jobs"][JOB_ID]
     steps = job["steps"]
     action_steps = [step for step in steps if "uses" in step]
@@ -207,7 +219,7 @@ def test_workflow_checks_out_only_the_trusted_base_revision() -> None:
             "uses": CHECKOUT_ACTION,
             "with": {
                 "ref": "${{ github.sha }}",
-                "fetch-depth": 0,
+                "fetch-depth": 1,
                 "persist-credentials": False,
             },
         }
@@ -323,12 +335,34 @@ def test_evaluator_contract_rejects_common_validation_after_owner_branch() -> No
         assert_common_validations_precede_owner(mutated)
 
 
+def test_a_cancelled_run_leaves_the_pending_status_in_place() -> None:
+    """A run that never produced a verdict must not publish one (TASK-13361).
+
+    Gating on `!cancelled()` did not work, which was verified live on 2026-09-27. A run
+    cancelled during checkout, whether by hand or by this workflow's own
+    cancel-in-progress, still ran the publisher and posted failure: the cancelled step
+    left `cancelled()` false for the steps after it. So the publisher is gated on what
+    actually happened. It runs only when the evaluate step reached a verdict (success or
+    failure). A cancel before or during evaluation leaves it skipped or cancelled, and
+    the pending status from the first step stays. That is still fail-closed, because
+    pending never satisfies the required check.
+
+    `always()` is required, not decoration. Without a status function GitHub prefixes an
+    implicit `success() &&`, which would skip the publisher after a genuine policy
+    violation (evaluate failed) and never post the failure.
+    """
+    steps = load_yaml(WORKFLOW_PATH)["jobs"][JOB_ID]["steps"]
+    publisher = next(step for step in steps if step.get("name") == "Publish trusted policy result")
+
+    assert publisher["if"] == PUBLISH_CONDITION
+    assert "always()" in publisher["if"]
+
+
 def test_workflow_publishes_success_only_for_an_explicit_success_verdict() -> None:
     steps = load_yaml(WORKFLOW_PATH)["jobs"][JOB_ID]["steps"]
     publisher = next(step for step in steps if step.get("name") == "Publish trusted policy result")
     script = publisher["run"]
 
-    assert publisher["if"] == "always()"
     assert publisher["env"] == {"VERDICT": "${{ steps.evaluate.outputs.verdict }}"}
     assert "state=failure" in script
     assert script.count("state=success") == 1

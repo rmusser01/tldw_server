@@ -6,11 +6,12 @@ import os
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
 
-from tldw_Server_API.app.core.LLM_Calls.capability_registry import validate_payload
+from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
 from tldw_Server_API.app.core.LLM_Calls.cache_intents import (
     apply_billing_prompt_cache_intent,
     attach_cache_intent_metadata,
 )
+from tldw_Server_API.app.core.LLM_Calls.capability_registry import validate_payload
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import merge_extra_body, merge_extra_headers
 from tldw_Server_API.app.core.LLM_Calls.sse import (
     finalize_stream,
@@ -58,8 +59,6 @@ else:
     )
 
 
-def _prefer_httpx_in_tests() -> bool:
-    return bool(os.getenv("PYTEST_CURRENT_TEST"))
 from tldw_Server_API.app.core.http_client import (
     create_client as _hc_create_client,
 )
@@ -79,9 +78,6 @@ class AnthropicAdapter(ChatProvider):
         }
 
     def _use_native_http(self) -> bool:
-        import os
-        if os.getenv("PYTEST_CURRENT_TEST"):
-            return True
         v = (os.getenv("LLM_ADAPTERS_NATIVE_HTTP_ANTHROPIC") or "").strip().lower()
         if v in {"0", "false", "no", "off"}:
             return False
@@ -90,7 +86,6 @@ class AnthropicAdapter(ChatProvider):
         return True
 
     def _anthropic_base_url(self) -> str:
-        import os
         return os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1")
 
     def _resolve_base_url(self, request: dict[str, Any]) -> str:
@@ -260,8 +255,19 @@ class AnthropicAdapter(ChatProvider):
             if parts:
                 messages.append({"role": role, "content": parts})
 
+        model = canonical_anthropic_model_id(request["model"]) if request.get("model") else None
+        if model == "claude-sonnet-4-6" and messages and messages[-1]["role"] == "assistant":
+            from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import is_bundled_model_endpoint
+
+            if all(part.get("type") == "text" for part in messages[-1]["content"]) and is_bundled_model_endpoint(
+                self.name, model, self._resolve_base_url(request)
+            ):
+                messages.append({
+                    "role": "user",
+                    "content": "Continue from where your previous response ended. Return only the continuation.",
+                })
         payload = {
-            "model": request.get("model"),
+            "model": model,
             "messages": messages,
             "max_tokens": request.get("max_tokens") or 1024,
         }
@@ -378,10 +384,24 @@ class AnthropicAdapter(ChatProvider):
         }
         usage = data.get("usage") or {}
         if isinstance(usage, dict):
+            # input_tokens is only the uncached remainder; prompt_tokens is the whole prompt, as in OpenAI's usage (ADR-075).
+            cache = {
+                key: usage[key]
+                for key in ("cache_creation_input_tokens", "cache_read_input_tokens")
+                if isinstance(usage.get(key), int)
+            }
+            # Billing facts the cost uses: the 5-minute / 1-hour split of the writes (TASK-13878), fast mode and
+            # US-only inference (TASK-13885). Not token counts, so not part of prompt_tokens.
+            breakdown = {key: usage[key] for key in ("cache_creation", "speed", "inference_geo") if usage.get(key)}
+            prompt_tokens = usage.get("input_tokens")
+            if cache:
+                prompt_tokens = (prompt_tokens or 0) + sum(cache.values())
             shaped["usage"] = {
-                "prompt_tokens": usage.get("input_tokens"),
+                "prompt_tokens": prompt_tokens,
                 "completion_tokens": usage.get("output_tokens"),
-                "total_tokens": (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0),
+                "total_tokens": (prompt_tokens or 0) + (usage.get("output_tokens") or 0),
+                **cache,
+                **breakdown,
             }
         shaped["provider_response"] = data
         return shaped
@@ -389,7 +409,7 @@ class AnthropicAdapter(ChatProvider):
     def chat(self, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
         request = self._bind_request_credentials(request)
         request = validate_payload(self.name, request or {})
-        if _prefer_httpx_in_tests() or os.getenv("PYTEST_CURRENT_TEST") or self._use_native_http():
+        if self._use_native_http():
             api_key = request.get("api_key")
             url = f"{self._resolve_base_url(request).rstrip('/')}/messages"
             headers = self._headers(api_key)
@@ -441,9 +461,9 @@ class AnthropicAdapter(ChatProvider):
         return sse_data(payload)
 
     def stream(self, request: dict[str, Any], *, timeout: float | None = None) -> Iterable[str]:
-        request = self._bind_request_credentials(request)
+        request = self._bind_request_credentials({**request, "stream": True})
         request = validate_payload(self.name, request or {})
-        if _prefer_httpx_in_tests() or os.getenv("PYTEST_CURRENT_TEST") or self._use_native_http():
+        if self._use_native_http():
             api_key = request.get("api_key")
             url = f"{self._resolve_base_url(request).rstrip('/')}/messages"
             headers = self._headers(api_key)
@@ -460,6 +480,8 @@ class AnthropicAdapter(ChatProvider):
                         tool_states: dict[int, dict[str, Any]] = {}
                         tool_counter = 0
                         done_sent = False
+                        # Own loop (TASK-13373): translates Anthropic events into OpenAI deltas;
+                        # the shared SSE helpers only pass lines through.
                         for raw in resp.iter_lines():
                             if not raw:
                                 continue

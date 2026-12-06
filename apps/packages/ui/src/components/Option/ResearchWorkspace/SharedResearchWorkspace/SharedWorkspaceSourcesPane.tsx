@@ -2,6 +2,7 @@ import React from "react"
 import { ChevronLeft, ChevronRight, FileText, Search } from "lucide-react"
 import { Tooltip } from "antd"
 import { useTranslation } from "react-i18next"
+import { READY_STATE_LABEL } from "@/design-system/states"
 import type { SharedSource, SharedSourceQuery } from "@/types/shared-workspace"
 import type { SharedResearchWorkspaceController } from "./useSharedResearchWorkspace"
 import { formatSharedActionReason } from "./shared-action-reason"
@@ -82,7 +83,7 @@ export const SharedWorkspaceSourcesPane: React.FC<
               ? t("sharedWorkspace.processingBadge", "{{count}} processing", {
                   count: summary.processing
                 })
-              : t("sharedWorkspace.readyBadge", "Ready")}
+              : t("sharedWorkspace.readyBadge", READY_STATE_LABEL)}
           </span>
         </div>
 
@@ -140,7 +141,9 @@ export const SharedWorkspaceSourcesPane: React.FC<
               className="h-9 w-full min-w-0 rounded-md border border-border bg-surface2 px-2 text-sm outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-focus"
             >
               <option value="">{t("sharedWorkspace.allStates", "All states")}</option>
-              <option value="ready">{t("sharedWorkspace.ready", "Ready")}</option>
+              <option value="ready">
+                {t("sharedWorkspace.ready", READY_STATE_LABEL)}
+              </option>
               <option value="processing">
                 {t("sharedWorkspace.processingState", "Processing")}
               </option>

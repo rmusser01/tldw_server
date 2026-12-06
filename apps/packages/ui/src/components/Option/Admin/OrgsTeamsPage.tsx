@@ -1,4 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect } from "react"
+import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import {
   Card,
   Table,
@@ -24,7 +26,20 @@ import {
   deriveAdminGuardFromError,
   sanitizeAdminErrorMessage
 } from "./admin-error-utils"
-import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { tldwClient, type TldwConfig } from "@/services/tldw/TldwApiClient"
+
+import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
+import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
+import { useAdminRequestScope, useAdminMutation } from "./admin-request-scope"
+
+type RosterPage = { page: number; pageSize: number }
+
+type WorkspaceProps = {
+  config: TldwConfig
+  rosterPages: Map<string, RosterPage>
+  onGuardError: (error: unknown) => void
+  onReadError: (error: unknown) => void
+}
 
 // ── Types ──
 
@@ -36,11 +51,9 @@ interface Org {
   created_at?: string
 }
 
-interface OrgMember {
-  user_id: number
-  username?: string
-  role: string
-  joined_at?: string
+interface OrgMember extends TeamMember {
+  added_at?: string | null
+  joined_at?: string | null
 }
 
 interface Team {
@@ -52,87 +65,160 @@ interface Team {
 
 interface TeamMember {
   user_id: number
-  username?: string
+  username?: string | null
   role: string
 }
 
+// ── Server-side paging helpers ──
+
+// The orgs/teams endpoints return either a plain array (today's backend for
+// members/teams) or an {items, total} envelope. Normalize the rows...
+const extractRows = (result: any, ...keys: string[]): any[] => {
+  if (Array.isArray(result)) return result
+  for (const key of keys) {
+    if (Array.isArray(result?.[key])) return result[key]
+  }
+  return []
+}
+
+// ...and derive a usable antd total. When the server reports no total, keep a
+// phantom next page while the current page is full (offset + rows + 1) so
+// operators can keep paging through plain-array responses.
+const pageTotal = (result: any, rows: any[], pageSize: number, offset: number): number => {
+  if (typeof result?.total === "number") return result.total
+  return offset + rows.length + (rows.length >= pageSize ? 1 : 0)
+}
+
+// Expanded content unmounts on collapse so its reads retire. Keep only the
+// selected page for a subsequent authorized read of this same roster.
+const useRosterPage = (
+  pages: Map<string, RosterPage>, resource: string, refreshButton?: React.RefObject<HTMLButtonElement | null>
+) => {
+  const [{ page, pageSize }, setPage] = useState(() => pages.get(resource) ?? { page: 1, pageSize: 20 })
+  const probedEnd = useRef<number | undefined>(undefined)
+  const pageControl = useRef<Element | null>(null)
+  const changePage = useCallback((page: number, pageSize: number) => {
+    const active = document.activeElement
+    pageControl.current = active?.closest(".ant-pagination") ? active : null
+    const next = { page, pageSize }
+    pages.set(resource, next)
+    setPage(next)
+  }, [pages, resource])
+
+  const totalForPage = useCallback((result: { total?: number } | undefined, rows: unknown[]) => {
+    const offset = (page - 1) * pageSize
+    const total = pageTotal(result, rows, pageSize, offset)
+    const withoutTotal = typeof result?.total !== "number"
+    const end = probedEnd.current
+    probedEnd.current = undefined
+    if (offset > 0 && rows.length === 0 && total <= offset) {
+      if (withoutTotal) probedEnd.current = total
+      if (pageControl.current && document.activeElement === pageControl.current) refreshButton?.current?.focus()
+      changePage(Math.max(1, Math.ceil(total / pageSize)), pageSize)
+    }
+    // The empty lookahead established the exact end for the returning page.
+    // A later explicit refresh can discover records added since that read.
+    if (withoutTotal && rows.length === pageSize && end === offset + rows.length) return end
+    return total
+  }, [changePage, page, pageSize, refreshButton])
+
+  return { page, pageSize, changePage, totalForPage }
+}
+
+const membershipRoleOptions = (t: TFunction) => [
+  { value: "owner", label: t("settings:adminOrgs.roleOwner", "Owner") },
+  { value: "admin", label: t("settings:adminOrgs.roleAdmin", "Admin") },
+  { value: "lead", label: t("settings:adminOrgs.roleLead", "Lead") },
+  { value: "member", label: t("settings:adminOrgs.roleMember", "Member") }
+]
+
+const memberIdentityColumns = (members: TeamMember[], t: TFunction) => [
+  { title: t("settings:adminOrgs.colUserId", "User ID"), dataIndex: "user_id", key: "user_id", width: 100 },
+  ...(members.some(member => member.username) ? [{
+    title: t("settings:adminOrgs.colUsername", "Username"),
+    dataIndex: "username",
+    key: "username",
+    render: (name?: string) => name || "—"
+  }] : [])
+]
+
 // ── Org Members Sub-Table ──
 
-const OrgMembersTable: React.FC<{ orgId: number }> = ({ orgId }) => {
+const OrgMembersTable: React.FC<{ orgId: number } & WorkspaceProps> = ({ orgId, config, rosterPages, onGuardError, onReadError }) => {
+  const { t } = useTranslation(["settings", "common"])
+  const roleOptions = membershipRoleOptions(t)
+  const refreshButton = useRef<HTMLButtonElement>(null)
   const [members, setMembers] = useState<OrgMember[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [addModalOpen, setAddModalOpen] = useState(false)
   const [addForm] = Form.useForm()
-  const [adding, setAdding] = useState(false)
+  const { page, pageSize, changePage, totalForPage } = useRosterPage(rosterPages, `org:${orgId}:members`, refreshButton)
+  const [total, setTotal] = useState(0)
+
+
+  const captureScope = useAdminRequestScope(config)
+  const { runMutation, mutating } = useAdminMutation(captureScope, onGuardError)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const readRequest = useRef(0)
 
   const loadMembers = useCallback(async () => {
+    const scope = captureScope()
+    if (!scope) return
+    const request = ++readRequest.current
+    const current = () => !scope.abortSignal.aborted && request === readRequest.current
     setLoading(true)
+    setLoadError(null)
     try {
-      const result = await tldwClient.listOrgMembers(orgId)
-      setMembers(Array.isArray(result) ? result : result?.data ?? result?.members ?? [])
-    } catch {
-      // silently handled by parent guard
+      const offset = (page - 1) * pageSize
+      const result = await tldwClient.listOrgMembers(orgId, { limit: pageSize, offset }, scope)
+      if (!current()) return
+      const rows = extractRows(result, "items", "data", "members")
+      setMembers(rows)
+      setTotal(totalForPage(result, rows))
+    } catch (error) {
+      if (!current()) return
+      setMembers([])
+      setTotal(0)
+      onReadError(error)
+      setLoadError(sanitizeAdminErrorMessage(error, "Organization members unavailable"))
     } finally {
-      setLoading(false)
+      if (current()) setLoading(false)
     }
-  }, [orgId])
+  }, [captureScope, orgId, onReadError, page, pageSize, totalForPage])
 
-  useEffect(() => {
-    void loadMembers()
-  }, [loadMembers])
+  useEffect(() => { void loadMembers() }, [loadMembers])
 
-  const handleAddMember = async () => {
-    try {
+  const handleAddMember = () => runMutation(
+    t("settings:adminOrgs.addMemberFailed", "Failed to save membership"), async (scope) => {
       const values = await addForm.validateFields()
-      setAdding(true)
-      await tldwClient.addOrgMember(orgId, { user_id: values.user_id, role: values.role })
-      message.success("Member added")
+      if (scope.abortSignal.aborted) return
+      await tldwClient.addOrgMember(orgId, { user_id: values.user_id, role: values.role }, scope)
+      if (scope.abortSignal.aborted) return
+      message.success(t("settings:adminOrgs.memberAdded", "Member added"))
       setAddModalOpen(false)
       addForm.resetFields()
-      void loadMembers()
-    } catch (err: any) {
-      if (err?.errorFields) return
-      message.error(sanitizeAdminErrorMessage(err, "Failed to add member"))
-    } finally {
-      setAdding(false)
+      await loadMembers()
     }
-  }
+  )
 
-  const handleRemove = async (userId: number) => {
-    try {
-      await tldwClient.removeOrgMember(orgId, userId)
-      message.success("Member removed")
-      void loadMembers()
-    } catch (err: any) {
-      message.error(sanitizeAdminErrorMessage(err, "Failed to remove member"))
-    }
-  }
+  const handleRemove = (userId: number) => runMutation(t("settings:adminOrgs.removeMemberFailed", "Failed to remove member"), async (scope) => {
+    await tldwClient.removeOrgMember(orgId, userId, scope)
+    if (scope.abortSignal.aborted) return
+    message.success(t("settings:adminOrgs.memberRemoved", "Member removed"))
+    await loadMembers()
+  })
 
-  const handleRoleChange = async (userId: number, role: string) => {
-    try {
-      await tldwClient.updateOrgMemberRole(orgId, userId, { role })
-      message.success("Role updated")
-      void loadMembers()
-    } catch (err: any) {
-      message.error(sanitizeAdminErrorMessage(err, "Failed to update role"))
-    }
-  }
+  const handleRoleChange = (userId: number, role: string) => runMutation(t("settings:adminOrgs.updateRoleFailed", "Failed to update role"), async (scope) => {
+    await tldwClient.updateOrgMemberRole(orgId, userId, { role }, scope)
+    if (scope.abortSignal.aborted) return
+    message.success(t("settings:adminOrgs.roleUpdated", "Role updated"))
+    await loadMembers()
+  })
 
   const columns = [
+    ...memberIdentityColumns(members, t),
     {
-      title: "User ID",
-      dataIndex: "user_id",
-      key: "user_id",
-      width: 100
-    },
-    {
-      title: "Username",
-      dataIndex: "username",
-      key: "username",
-      render: (v: string) => v || "\u2014"
-    },
-    {
-      title: "Role",
+      title: t("settings:adminOrgs.colRole", "Role"),
       dataIndex: "role",
       key: "role",
       width: 160,
@@ -141,34 +227,33 @@ const OrgMembersTable: React.FC<{ orgId: number }> = ({ orgId }) => {
           value={role}
           size="small"
           style={{ width: 130 }}
+          disabled={mutating || loading || Boolean(loadError)}
           onChange={(val) => handleRoleChange(record.user_id, val)}
-          options={[
-            { value: "owner", label: "Owner" },
-            { value: "admin", label: "Admin" },
-            { value: "member", label: "Member" },
-            { value: "viewer", label: "Viewer" }
-          ]}
+          options={roleOptions}
         />
       )
     },
     {
-      title: "Joined",
-      dataIndex: "joined_at",
-      key: "joined_at",
-      render: (v: string) => (v ? new Date(v).toLocaleDateString() : "\u2014")
+      title: t("settings:adminOrgs.colJoined", "Joined"),
+      key: "added_at",
+      render: (_value: unknown, member: OrgMember) => {
+        const timestamp = member.added_at ?? member.joined_at
+        const date = timestamp ? new Date(timestamp) : null
+        return date && Number.isFinite(date.getTime()) ? date.toLocaleDateString() : "—"
+      }
     },
     {
-      title: "Actions",
+      title: t("settings:adminOrgs.colActions", "Actions"),
       key: "actions",
       width: 80,
       render: (_: any, record: OrgMember) => (
         <Popconfirm
-          title="Remove this member?"
+          title={t("settings:adminOrgs.removeMemberConfirm", "Remove this member?")}
           onConfirm={() => handleRemove(record.user_id)}
-          okText="Remove"
+          okText={t("settings:adminOrgs.remove", "Remove")}
           okButtonProps={{ danger: true }}
         >
-          <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+          <Button type="text" size="small" danger disabled={mutating || loading || Boolean(loadError)} icon={<DeleteOutlined />} />
         </Popconfirm>
       )
     }
@@ -177,43 +262,57 @@ const OrgMembersTable: React.FC<{ orgId: number }> = ({ orgId }) => {
   return (
     <div style={{ marginBottom: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-        <strong>Organization Members</strong>
+        <strong>{t("settings:adminOrgs.orgMembers", "Organization Members")}</strong>
         <Space>
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => loadMembers()}>
-            Refresh
+          <Button ref={refreshButton} size="small" icon={<ReloadOutlined />} onClick={() => void loadMembers()}>
+            {t("common:refresh", "Refresh")}
           </Button>
-          <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setAddModalOpen(true)}>
-            Add Member
+          <Button size="small" type="primary" disabled={mutating || loading || Boolean(loadError)} icon={<PlusOutlined />} onClick={() => setAddModalOpen(true)}>
+            {t("settings:adminOrgs.addMember", "Add Member")}
           </Button>
         </Space>
       </div>
+      {loadError && <Alert variant="error" title={t("settings:adminOrgs.OrgMembersTableUnavailable", "Organization members unavailable")}>
+        <Space orientation="vertical">
+          <span>{loadError}</span>
+          <Button onClick={() => {
+            refreshButton.current?.focus()
+            void loadMembers()
+          }}>{t("common:retry", "Retry")}</Button>
+        </Space>
+      </Alert>}
       <Table
         dataSource={members}
         columns={columns}
         rowKey="user_id"
         loading={loading}
-        pagination={false}
+        pagination={{
+          current: page,
+          pageSize,
+          total,
+          hideOnSinglePage: true,
+          showTotal: (tot) => t("settings:adminOrgs.paginationTotal", "Total {{total}} items", { total: tot }),
+          onChange: changePage
+        }}
         size="small"
       />
       <Modal
-        title="Add Organization Member"
+        title={t("settings:adminOrgs.addOrgMemberTitle", "Add Organization Member")}
         open={addModalOpen}
-        onCancel={() => { setAddModalOpen(false); addForm.resetFields() }}
+        onCancel={() => { if (!mutating) { setAddModalOpen(false); addForm.resetFields() } }}
         onOk={handleAddMember}
-        confirmLoading={adding}
+        confirmLoading={mutating}
+        closable={!mutating}
+        maskClosable={!mutating}
+        cancelButtonProps={{ disabled: mutating }}
       >
         <Form form={addForm} layout="vertical">
-          <Form.Item name="user_id" label="User ID" rules={[{ required: true, message: "User ID is required" }]}>
-            <InputNumber style={{ width: "100%" }} min={1} placeholder="Enter user ID" />
+          <Form.Item name="user_id" label={t("settings:adminOrgs.colUserId", "User ID")} rules={[{ required: true, message: t("settings:adminOrgs.userIdRequired", "User ID is required") }]}>
+            <InputNumber style={{ width: "100%" }} min={1} placeholder={t("settings:adminOrgs.userIdPlaceholder", "Enter user ID")} />
           </Form.Item>
-          <Form.Item name="role" label="Role" initialValue="member">
+          <Form.Item name="role" label={t("settings:adminOrgs.colRole", "Role")} initialValue="member">
             <Select
-              options={[
-                { value: "owner", label: "Owner" },
-                { value: "admin", label: "Admin" },
-                { value: "member", label: "Member" },
-                { value: "viewer", label: "Viewer" }
-              ]}
+              options={roleOptions}
             />
           </Form.Item>
         </Form>
@@ -224,81 +323,83 @@ const OrgMembersTable: React.FC<{ orgId: number }> = ({ orgId }) => {
 
 // ── Team Members Sub-Table ──
 
-const TeamMembersTable: React.FC<{ teamId: number }> = ({ teamId }) => {
+const TeamMembersTable: React.FC<{ teamId: number } & WorkspaceProps> = ({ teamId, config, rosterPages, onGuardError, onReadError }) => {
+  const { t } = useTranslation(["settings", "common"])
+  const roleOptions = membershipRoleOptions(t)
+  const refreshButton = useRef<HTMLButtonElement>(null)
   const [members, setMembers] = useState<TeamMember[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [addModalOpen, setAddModalOpen] = useState(false)
   const [addForm] = Form.useForm()
-  const [adding, setAdding] = useState(false)
+  // Server-side paging (the backend honors these once the endpoint adopts
+  // limit/offset like its siblings; phantom totals bridge plain arrays).
+  const { page, pageSize, changePage } = useRosterPage(rosterPages, `team:${teamId}:members`)
+  const [total, setTotal] = useState(0)
+
+
+  const captureScope = useAdminRequestScope(config)
+  const { runMutation, mutating } = useAdminMutation(captureScope, onGuardError)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const readRequest = useRef(0)
 
   const loadMembers = useCallback(async () => {
+    const scope = captureScope()
+    if (!scope) return
+    const request = ++readRequest.current
+    const current = () => !scope.abortSignal.aborted && request === readRequest.current
     setLoading(true)
+    setLoadError(null)
     try {
-      const result = await tldwClient.listTeamMembers(teamId)
-      setMembers(Array.isArray(result) ? result : result?.data ?? result?.members ?? [])
-    } catch {
-      // silently handled
+      const offset = (page - 1) * pageSize
+      const result = await tldwClient.listTeamMembers(teamId, { limit: pageSize, offset }, scope)
+      if (!current()) return
+      const rows = extractRows(result, "items", "data", "members")
+      setMembers(rows)
+      setTotal(pageTotal(result, rows, pageSize, offset))
+    } catch (error) {
+      if (!current()) return
+      setMembers([])
+      setTotal(0)
+      onReadError(error)
+      setLoadError(sanitizeAdminErrorMessage(error, "Team members unavailable"))
     } finally {
-      setLoading(false)
+      if (current()) setLoading(false)
     }
-  }, [teamId])
+  }, [captureScope, teamId, onReadError, page, pageSize])
 
-  useEffect(() => {
-    void loadMembers()
-  }, [loadMembers])
+  useEffect(() => { void loadMembers() }, [loadMembers])
 
-  const handleAddMember = async () => {
-    try {
+  const handleAddMember = () => runMutation(
+    t("settings:adminOrgs.addMemberFailed", "Failed to save membership"), async (scope) => {
       const values = await addForm.validateFields()
-      setAdding(true)
-      await tldwClient.addTeamMember(teamId, { user_id: values.user_id, role: values.role })
-      message.success("Team member added")
+      if (scope.abortSignal.aborted) return
+      await tldwClient.addTeamMember(teamId, { user_id: values.user_id, role: values.role }, scope)
+      if (scope.abortSignal.aborted) return
+      message.success(t("settings:adminOrgs.memberAdded", "Team member added"))
       setAddModalOpen(false)
       addForm.resetFields()
-      void loadMembers()
-    } catch (err: any) {
-      if (err?.errorFields) return
-      message.error(sanitizeAdminErrorMessage(err, "Failed to add team member"))
-    } finally {
-      setAdding(false)
+      await loadMembers()
     }
-  }
+  )
 
-  const handleRemove = async (userId: number) => {
-    try {
-      await tldwClient.removeTeamMember(teamId, userId)
-      message.success("Team member removed")
-      void loadMembers()
-    } catch (err: any) {
-      message.error(sanitizeAdminErrorMessage(err, "Failed to remove team member"))
-    }
-  }
+  const handleRemove = (userId: number) => runMutation(t("settings:adminOrgs.removeMemberFailed", "Failed to remove member"), async (scope) => {
+    await tldwClient.removeTeamMember(teamId, userId, scope)
+    if (scope.abortSignal.aborted) return
+    message.success(t("settings:adminOrgs.memberRemoved", "Member removed"))
+    await loadMembers()
+  })
 
-  const handleRoleChange = async (userId: number, role: string) => {
-    try {
-      await tldwClient.updateTeamMemberRole(teamId, userId, { role })
-      message.success("Role updated")
-      void loadMembers()
-    } catch (err: any) {
-      message.error(sanitizeAdminErrorMessage(err, "Failed to update role"))
-    }
-  }
+  const handleRoleChange = (userId: number, role: string) => runMutation(t("settings:adminOrgs.updateRoleFailed", "Failed to update role"), async (scope) => {
+    await tldwClient.updateTeamMemberRole(teamId, userId, { role }, scope)
+    if (scope.abortSignal.aborted) return
+    message.success(t("settings:adminOrgs.roleUpdated", "Role updated"))
+    await loadMembers()
+  })
 
   const columns = [
+    ...memberIdentityColumns(members, t),
     {
-      title: "User ID",
-      dataIndex: "user_id",
-      key: "user_id",
-      width: 100
-    },
-    {
-      title: "Username",
-      dataIndex: "username",
-      key: "username",
-      render: (v: string) => v || "\u2014"
-    },
-    {
-      title: "Role",
+      title: t("settings:adminOrgs.colRole", "Role"),
       dataIndex: "role",
       key: "role",
       width: 160,
@@ -307,27 +408,24 @@ const TeamMembersTable: React.FC<{ teamId: number }> = ({ teamId }) => {
           value={role}
           size="small"
           style={{ width: 130 }}
+          disabled={mutating || loading || Boolean(loadError)}
           onChange={(val) => handleRoleChange(record.user_id, val)}
-          options={[
-            { value: "lead", label: "Lead" },
-            { value: "member", label: "Member" },
-            { value: "viewer", label: "Viewer" }
-          ]}
+          options={roleOptions}
         />
       )
     },
     {
-      title: "Actions",
+      title: t("settings:adminOrgs.colActions", "Actions"),
       key: "actions",
       width: 80,
       render: (_: any, record: TeamMember) => (
         <Popconfirm
-          title="Remove this team member?"
+          title={t("settings:adminOrgs.removeTeamMemberConfirm", "Remove this team member?")}
           onConfirm={() => handleRemove(record.user_id)}
-          okText="Remove"
+          okText={t("settings:adminOrgs.remove", "Remove")}
           okButtonProps={{ danger: true }}
         >
-          <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+          <Button type="text" size="small" danger disabled={mutating || loading || Boolean(loadError)} icon={<DeleteOutlined />} />
         </Popconfirm>
       )
     }
@@ -336,42 +434,57 @@ const TeamMembersTable: React.FC<{ teamId: number }> = ({ teamId }) => {
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-        <strong>Team Members</strong>
+        <strong>{t("settings:adminOrgs.teamMembers", "Team Members")}</strong>
         <Space>
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => loadMembers()}>
-            Refresh
+          <Button ref={refreshButton} size="small" icon={<ReloadOutlined />} onClick={() => void loadMembers()}>
+            {t("common:refresh", "Refresh")}
           </Button>
-          <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setAddModalOpen(true)}>
-            Add Member
+          <Button size="small" type="primary" disabled={mutating || loading || Boolean(loadError)} icon={<PlusOutlined />} onClick={() => setAddModalOpen(true)}>
+            {t("settings:adminOrgs.addMember", "Add Member")}
           </Button>
         </Space>
       </div>
+      {loadError && <Alert variant="error" title={t("settings:adminOrgs.TeamMembersTableUnavailable", "Team members unavailable")}>
+        <Space orientation="vertical">
+          <span>{loadError}</span>
+          <Button onClick={() => {
+            refreshButton.current?.focus()
+            void loadMembers()
+          }}>{t("common:retry", "Retry")}</Button>
+        </Space>
+      </Alert>}
       <Table
         dataSource={members}
         columns={columns}
         rowKey="user_id"
         loading={loading}
-        pagination={false}
+        pagination={{
+          current: page,
+          pageSize,
+          total,
+          hideOnSinglePage: true,
+          showTotal: (tot) => t("settings:adminOrgs.paginationTotal", "Total {{total}} items", { total: tot }),
+          onChange: changePage
+        }}
         size="small"
       />
       <Modal
-        title="Add Team Member"
+        title={t("settings:adminOrgs.addTeamMemberTitle", "Add Team Member")}
         open={addModalOpen}
-        onCancel={() => { setAddModalOpen(false); addForm.resetFields() }}
+        onCancel={() => { if (!mutating) { setAddModalOpen(false); addForm.resetFields() } }}
         onOk={handleAddMember}
-        confirmLoading={adding}
+        confirmLoading={mutating}
+        closable={!mutating}
+        maskClosable={!mutating}
+        cancelButtonProps={{ disabled: mutating }}
       >
         <Form form={addForm} layout="vertical">
-          <Form.Item name="user_id" label="User ID" rules={[{ required: true, message: "User ID is required" }]}>
-            <InputNumber style={{ width: "100%" }} min={1} placeholder="Enter user ID" />
+          <Form.Item name="user_id" label={t("settings:adminOrgs.colUserId", "User ID")} rules={[{ required: true, message: t("settings:adminOrgs.userIdRequired", "User ID is required") }]}>
+            <InputNumber style={{ width: "100%" }} min={1} placeholder={t("settings:adminOrgs.userIdPlaceholder", "Enter user ID")} />
           </Form.Item>
-          <Form.Item name="role" label="Role" initialValue="member">
+          <Form.Item name="role" label={t("settings:adminOrgs.colRole", "Role")} initialValue="member">
             <Select
-              options={[
-                { value: "lead", label: "Lead" },
-                { value: "member", label: "Member" },
-                { value: "viewer", label: "Viewer" }
-              ]}
+              options={roleOptions}
             />
           </Form.Item>
         </Form>
@@ -382,54 +495,76 @@ const TeamMembersTable: React.FC<{ teamId: number }> = ({ teamId }) => {
 
 // ── Teams Sub-Table (inside org expanded row) ──
 
-const TeamsTable: React.FC<{ orgId: number }> = ({ orgId }) => {
+type TeamsTableProps = WorkspaceProps & {
+  orgId: number
+  expandedTeamIds: readonly React.Key[]
+  onExpandTeams: (ids: readonly React.Key[]) => void
+}
+
+const TeamsTable = ({ orgId, config, rosterPages, onGuardError, onReadError, expandedTeamIds, onExpandTeams }: TeamsTableProps) => {
+  const { t } = useTranslation(["settings", "common"])
+  const refreshButton = useRef<HTMLButtonElement>(null)
   const [teams, setTeams] = useState<Team[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [createForm] = Form.useForm()
-  const [creating, setCreating] = useState(false)
+  const { page, pageSize, changePage, totalForPage } = useRosterPage(rosterPages, `org:${orgId}:teams`, refreshButton)
+  const [total, setTotal] = useState(0)
+
+
+  const captureScope = useAdminRequestScope(config)
+  const { runMutation, mutating } = useAdminMutation(captureScope, onGuardError)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const readRequest = useRef(0)
 
   const loadTeams = useCallback(async () => {
+    const scope = captureScope()
+    if (!scope) return
+    const request = ++readRequest.current
+    const current = () => !scope.abortSignal.aborted && request === readRequest.current
     setLoading(true)
+    setLoadError(null)
     try {
-      const result = await tldwClient.listTeams(orgId)
-      setTeams(Array.isArray(result) ? result : result?.data ?? result?.teams ?? [])
-    } catch {
-      // silently handled
+      const offset = (page - 1) * pageSize
+      const result = await tldwClient.listTeams(orgId, { limit: pageSize, offset }, scope)
+      if (!current()) return
+      const rows = extractRows(result, "items", "data", "teams")
+      setTeams(rows)
+      setTotal(totalForPage(result, rows))
+    } catch (error) {
+      if (!current()) return
+      setTeams([])
+      setTotal(0)
+      onReadError(error)
+      setLoadError(sanitizeAdminErrorMessage(error, "Teams unavailable"))
     } finally {
-      setLoading(false)
+      if (current()) setLoading(false)
     }
-  }, [orgId])
+  }, [captureScope, orgId, onReadError, page, pageSize, totalForPage])
 
-  useEffect(() => {
-    void loadTeams()
-  }, [loadTeams])
+  useEffect(() => { void loadTeams() }, [loadTeams])
 
-  const handleCreateTeam = async () => {
-    try {
+  const handleCreateTeam = () => runMutation(
+    t("settings:adminOrgs.createTeamFailed", "Failed to save membership"), async (scope) => {
       const values = await createForm.validateFields()
-      setCreating(true)
-      await tldwClient.createTeam(orgId, { name: values.name })
-      message.success("Team created")
+      if (scope.abortSignal.aborted) return
+      await tldwClient.createTeam(orgId, { name: values.name }, scope)
+      if (scope.abortSignal.aborted) return
+      message.success(t("settings:adminOrgs.teamCreated", "Team created"))
       setCreateModalOpen(false)
       createForm.resetFields()
-      void loadTeams()
-    } catch (err: any) {
-      if (err?.errorFields) return
-      message.error(sanitizeAdminErrorMessage(err, "Failed to create team"))
-    } finally {
-      setCreating(false)
+      await loadTeams()
     }
-  }
+  )
 
   const teamColumns = [
     {
-      title: "Team Name",
+      title: t("settings:adminOrgs.colTeamName", "Team Name"),
       dataIndex: "name",
       key: "name"
     },
     {
-      title: "Member Count",
+      title: t("settings:adminOrgs.colMemberCount", "Member Count"),
       dataIndex: "member_count",
       key: "member_count",
       width: 120,
@@ -440,37 +575,54 @@ const TeamsTable: React.FC<{ orgId: number }> = ({ orgId }) => {
   return (
     <div style={{ marginTop: 8 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-        <strong><TeamOutlined /> Teams</strong>
+        <strong><TeamOutlined /> {t("settings:adminOrgs.teams", "Teams")}</strong>
         <Space>
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => loadTeams()}>
-            Refresh
+          <Button ref={refreshButton} size="small" icon={<ReloadOutlined />} onClick={() => loadTeams()}>
+            {t("common:refresh", "Refresh")}
           </Button>
-          <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setCreateModalOpen(true)}>
-            Create Team
+          <Button size="small" type="primary" disabled={mutating || loading || Boolean(loadError)} icon={<PlusOutlined />} onClick={() => setCreateModalOpen(true)}>
+            {t("settings:adminOrgs.createTeam", "Create Team")}
           </Button>
         </Space>
       </div>
+      {loadError && <Alert variant="error" title={t("settings:adminOrgs.TeamsTableUnavailable", "Teams unavailable")}>
+        <Space orientation="vertical"><span>{loadError}</span><Button onClick={() => void loadTeams()}>{t("common:retry", "Retry")}</Button></Space>
+      </Alert>}
       <Table
         dataSource={teams}
         columns={teamColumns}
         rowKey="id"
         loading={loading}
-        pagination={false}
+        pagination={{
+          current: page,
+          pageSize,
+          total,
+          hideOnSinglePage: true,
+          showTotal: (tot) => t("settings:adminOrgs.paginationTotal", "Total {{total}} items", { total: tot }),
+          onChange: changePage
+        }}
         size="small"
         expandable={{
-          expandedRowRender: (team: Team) => <TeamMembersTable teamId={team.id} />
+          defaultExpandedRowKeys: expandedTeamIds,
+          onExpandedRowsChange: onExpandTeams,
+          expandedRowRender: (team: Team, _index, _indent, expanded) => expanded ? (
+            <TeamMembersTable teamId={team.id} config={config} rosterPages={rosterPages} onGuardError={onGuardError} onReadError={onReadError} />
+          ) : null
         }}
       />
       <Modal
-        title="Create Team"
+        title={t("settings:adminOrgs.createTeamTitle", "Create Team")}
         open={createModalOpen}
-        onCancel={() => { setCreateModalOpen(false); createForm.resetFields() }}
+        onCancel={() => { if (!mutating) { setCreateModalOpen(false); createForm.resetFields() } }}
         onOk={handleCreateTeam}
-        confirmLoading={creating}
+        confirmLoading={mutating}
+        closable={!mutating}
+        maskClosable={!mutating}
+        cancelButtonProps={{ disabled: mutating }}
       >
         <Form form={createForm} layout="vertical">
-          <Form.Item name="name" label="Team Name" rules={[{ required: true, message: "Team name is required" }]}>
-            <Input placeholder="Enter team name" />
+          <Form.Item name="name" label={t("settings:adminOrgs.teamNameLabel", "Team Name")} rules={[{ required: true, message: t("settings:adminOrgs.teamNameRequired", "Team name is required") }]}>
+            <Input placeholder={t("settings:adminOrgs.teamNamePlaceholder", "Enter team name")} />
           </Form.Item>
         </Form>
       </Modal>
@@ -480,89 +632,155 @@ const TeamsTable: React.FC<{ orgId: number }> = ({ orgId }) => {
 
 // ── Main Page ──
 
+const ORG_PAGE_SIZE = 20
+type DirectoryView = { q: string; page: number; legacyEnd?: number }
+
 const OrgsTeamsPage: React.FC = () => {
+  const { config, authorityLoading } = useCanonicalConnectionConfig()
+  const { t } = useTranslation("settings")
+  if (!config || authorityLoading) return <p role="status">{t("admin.resolvingConnection", "Resolving admin connection…")}</p>
+  return <OrgsTeamsWorkspace key={deriveConnectionAuthorityId(config)} config={config} />
+}
+
+const OrgsTeamsWorkspace = ({ config }: { config: TldwConfig }) => {
+  const { t } = useTranslation(["settings", "common"])
   const [adminGuard, setAdminGuard] = useState<"forbidden" | "notFound" | null>(null)
 
   const [orgs, setOrgs] = useState<Org[]>([])
   const [orgsLoading, setOrgsLoading] = useState(false)
   const [searchText, setSearchText] = useState("")
+  const [directory, setDirectory] = useState<DirectoryView>({ q: "", page: 1 })
+  const [orgsTotal, setOrgsTotal] = useState(0)
 
   const [createOrgModalOpen, setCreateOrgModalOpen] = useState(false)
   const [createOrgForm] = Form.useForm()
-  const [creatingOrg, setCreatingOrg] = useState(false)
 
-  const initialLoadRef = useRef(false)
+
+  const captureScope = useAdminRequestScope(config)
+  const orgsRequest = useRef(0)
+  const directoryCheck = useRef<Promise<void> | null>(null)
+  const directoryRefresh = useRef<HTMLButtonElement>(null)
+  const guardRetry = useRef<HTMLButtonElement>(null)
+  const returnFocus = useRef(false)
+  // Save selection IDs across a directory denial. Rows are fetched again after access returns.
+  const expandedOrgs = useRef<readonly React.Key[]>([])
+  const expandedTeams = useRef(new Map<number, readonly React.Key[]>())
+  const rosterPages = useRef(new Map<string, RosterPage>())
+  const [orgsError, setOrgsError] = useState<string | null>(null)
 
   const markAdminGuardFromError = useCallback((err: any) => {
     const guardState = deriveAdminGuardFromError(err)
     if (guardState) setAdminGuard(guardState)
   }, [])
 
-  const loadOrgs = useCallback(async (search?: string) => {
+  const { runMutation, mutating } = useAdminMutation(captureScope, markAdminGuardFromError)
+
+  const loadOrgs = useCallback(async (retryGuard = false) => {
+    const scope = captureScope()
+    if (!scope) return
+    const request = ++orgsRequest.current
+    const current = () => !scope.abortSignal.aborted && request === orgsRequest.current
     setOrgsLoading(true)
+    setOrgsError(null)
     try {
-      const params: { search?: string; limit?: number; offset?: number } = { limit: 100 }
-      if (search) params.search = search
-      const result = await tldwClient.listOrgs(params)
-      setOrgs(Array.isArray(result) ? result : result?.data ?? result?.organizations ?? [])
-    } catch (err) {
-      markAdminGuardFromError(err)
+      const offset = (directory.page - 1) * ORG_PAGE_SIZE
+      const result = await tldwClient.listOrgs({ q: directory.q || undefined, limit: ORG_PAGE_SIZE, offset }, scope)
+      if (!current()) return
+      const rows = extractRows(result, "items", "data", "organizations")
+      // Older servers may return a complete array or one offset page without a total.
+      let total = pageTotal(result, rows, ORG_PAGE_SIZE, offset)
+      if (typeof result?.total !== "number") {
+        if (rows.length > ORG_PAGE_SIZE) total = rows.length
+        else if (rows.length === ORG_PAGE_SIZE && directory.legacyEnd != null) total = directory.legacyEnd
+      }
+      setOrgs(rows)
+      setOrgsTotal(total)
+      if (retryGuard) {
+        returnFocus.current = document.activeElement === guardRetry.current
+        setAdminGuard(null)
+      }
+      if (offset > 0 && rows.length === 0 && total <= offset) {
+        setDirectory({
+          q: directory.q, page: Math.max(1, Math.ceil(total / ORG_PAGE_SIZE)),
+          legacyEnd: typeof result?.total === "number" ? undefined : total
+        })
+      }
+    } catch (error) {
+      if (!current()) return
+      markAdminGuardFromError(error)
+      setOrgs([])
+      setOrgsError(sanitizeAdminErrorMessage(error, "Organizations unavailable"))
     } finally {
-      setOrgsLoading(false)
+      if (current()) setOrgsLoading(false)
     }
-  }, [markAdminGuardFromError])
+  }, [captureScope, directory, markAdminGuardFromError])
 
+  const onReadError = useCallback((error: unknown) => {
+    if (deriveAdminGuardFromError(error) !== "forbidden") {
+      markAdminGuardFromError(error)
+      return
+    }
+    // A roster can be forbidden while its directory remains accessible.
+    if (!directoryCheck.current) {
+      directoryCheck.current = loadOrgs().finally(() => { directoryCheck.current = null })
+    }
+  }, [loadOrgs, markAdminGuardFromError])
+
+  useEffect(() => { void loadOrgs() }, [loadOrgs])
   useEffect(() => {
-    if (initialLoadRef.current) return
-    initialLoadRef.current = true
-    void loadOrgs()
-  }, [loadOrgs])
-
-  const handleSearch = () => {
-    void loadOrgs(searchText || undefined)
-  }
-
-  const handleCreateOrg = async () => {
-    try {
-      const values = await createOrgForm.validateFields()
-      setCreatingOrg(true)
-      const payload: { name: string; slug?: string } = { name: values.name }
-      if (values.slug) payload.slug = values.slug
-      await tldwClient.createOrg(payload)
-      message.success("Organization created")
-      setCreateOrgModalOpen(false)
-      createOrgForm.resetFields()
-      void loadOrgs()
-    } catch (err: any) {
-      if (err?.errorFields) return
-      message.error(sanitizeAdminErrorMessage(err, "Failed to create organization"))
-    } finally {
-      setCreatingOrg(false)
+    if (!adminGuard && returnFocus.current) {
+      directoryRefresh.current?.focus()
+      returnFocus.current = false
     }
+  }, [adminGuard])
+
+  const showDirectory = (view: DirectoryView) => {
+    orgsRequest.current++
+    if (view.q !== directory.q) {
+      expandedOrgs.current = []
+      expandedTeams.current.clear()
+      rosterPages.current.clear()
+      setOrgsTotal(0)
+    }
+    if (view.q !== directory.q || view.page !== directory.page) setOrgs([])
+    setDirectory(view)
   }
+
+  const handleCreateOrg = () => runMutation(t("settings:adminOrgs.createOrgFailed", "Failed to create organization"), async (scope) => {
+    const values = await createOrgForm.validateFields()
+    if (scope.abortSignal.aborted) return
+    const payload: { name: string; slug?: string } = { name: values.name }
+    if (values.slug) payload.slug = values.slug
+    await tldwClient.createOrg(payload, scope)
+    if (scope.abortSignal.aborted) return
+    message.success(t("settings:adminOrgs.orgCreated", "Organization created"))
+    setCreateOrgModalOpen(false)
+    createOrgForm.resetFields()
+    setDirectory(current => ({ q: current.q, page: current.page }))
+  })
 
   const orgColumns = [
     {
-      title: "Name",
+      title: t("settings:adminOrgs.colName", "Name"),
       dataIndex: "name",
       key: "name",
       render: (name: string) => <strong>{name}</strong>
     },
     {
-      title: "Slug",
+      title: t("settings:adminOrgs.colSlug", "Slug"),
       dataIndex: "slug",
       key: "slug",
       render: (v: string) => v ? <Tag>{v}</Tag> : "\u2014"
     },
     {
-      title: "Members",
+      title: t("settings:adminOrgs.colMembers", "Members"),
       dataIndex: "member_count",
       key: "member_count",
       width: 100,
       render: (v: number) => v ?? "\u2014"
     },
     {
-      title: "Created",
+      title: t("settings:adminOrgs.colCreated", "Created"),
       dataIndex: "created_at",
       key: "created_at",
       width: 140,
@@ -574,15 +792,20 @@ const OrgsTeamsPage: React.FC = () => {
 
   if (adminGuard === "forbidden") {
     return (
-      <Alert variant="error" title="Access Denied">
-        You don't have permission to manage organizations.
+      <Alert variant="error" title={t("settings:adminOrgs.forbiddenTitle", "Access Denied")}>
+        <Space orientation="vertical">
+          <span>{t("settings:adminOrgs.forbiddenBody", "You don't have permission to manage organizations.")}</span>
+          <Button autoFocus ref={guardRetry} loading={orgsLoading} onClick={() => void loadOrgs(true)}>
+            {t("common:retry", "Retry")}
+          </Button>
+        </Space>
       </Alert>
     )
   }
   if (adminGuard === "notFound") {
     return (
-      <Alert variant="warning" title="Not Available">
-        Organization management is not available on this server.
+      <Alert variant="warning" title={t("settings:adminOrgs.notFoundTitle", "Not Available")}>
+        {t("settings:adminOrgs.notFoundBody", "Organization management is not available on this server.")}
       </Alert>
     )
   }
@@ -590,63 +813,87 @@ const OrgsTeamsPage: React.FC = () => {
   return (
     <div style={{ padding: "24px", maxWidth: 1200 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-        <h2 style={{ margin: 0 }}>Organizations & Teams</h2>
+        <h1 style={{ margin: 0, fontSize: "1.5rem", fontWeight: 600 }}>{t("settings:adminOrgs.title", "Organizations & Teams")}</h1>
       </div>
 
+      {orgsError && <Alert variant="error" title={t("settings:adminOrgs.orgsUnavailable", "Organizations unavailable")}>
+        <span>{orgsError}</span><Button onClick={() => void loadOrgs()}>{t("common:retry", "Retry")}</Button>
+      </Alert>}
       <Card
-        title="Organizations"
+        title={t("settings:adminOrgs.orgsCardTitle", "Organizations")}
         extra={
           <Space>
             <Input.Search
-              placeholder="Search orgs..."
+              placeholder={t("settings:adminOrgs.searchOrgs", "Search orgs...")}
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              onSearch={handleSearch}
+              onSearch={value => showDirectory({ q: value.trim(), page: 1 })}
               style={{ width: 220 }}
               size="small"
               allowClear
             />
-            <Button size="small" icon={<ReloadOutlined />} onClick={() => loadOrgs(searchText || undefined)}>
-              Refresh
+            <Button ref={directoryRefresh} size="small" icon={<ReloadOutlined />} onClick={() => {
+              if (directory.legacyEnd != null) showDirectory({ q: directory.q, page: directory.page })
+              else void loadOrgs()
+            }}>
+              {t("common:refresh", "Refresh")}
             </Button>
             <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setCreateOrgModalOpen(true)}>
-              Create Org
+              {t("settings:adminOrgs.createOrg", "Create Org")}
             </Button>
           </Space>
         }
       >
         <Table
+          key={directory.q}
           dataSource={orgs}
           columns={orgColumns}
           rowKey="id"
           loading={orgsLoading}
-          pagination={orgs.length > 20 ? { pageSize: 20 } : false}
+          pagination={{
+            current: directory.page, pageSize: ORG_PAGE_SIZE, total: orgsTotal,
+            hideOnSinglePage: true, showSizeChanger: false,
+            onChange: page => showDirectory({ ...directory, page })
+          }}
           size="small"
           expandable={{
-            expandedRowRender: (org: Org) => (
+            defaultExpandedRowKeys: expandedOrgs.current,
+            onExpandedRowsChange: ids => { expandedOrgs.current = ids },
+            expandedRowRender: (org: Org, _index, _indent, expanded) => expanded ? (
               <div style={{ paddingLeft: 16 }}>
-                <OrgMembersTable orgId={org.id} />
-                <TeamsTable orgId={org.id} />
+                <OrgMembersTable orgId={org.id} config={config} rosterPages={rosterPages.current} onGuardError={markAdminGuardFromError} onReadError={onReadError} />
+                <TeamsTable
+                  orgId={org.id}
+                  config={config}
+                  rosterPages={rosterPages.current}
+                  onGuardError={markAdminGuardFromError}
+                  onReadError={onReadError}
+                  expandedTeamIds={expandedTeams.current.get(org.id) ?? []}
+                  onExpandTeams={ids => { expandedTeams.current.set(org.id, ids) }}
+                />
               </div>
-            )
+            ) : null
           }}
         />
       </Card>
 
       {/* Create Org Modal */}
       <Modal
-        title="Create Organization"
+        title={t("settings:adminOrgs.createOrgTitle", "Create Organization")}
         open={createOrgModalOpen}
-        onCancel={() => { setCreateOrgModalOpen(false); createOrgForm.resetFields() }}
+        onCancel={() => { if (!mutating) { setCreateOrgModalOpen(false); createOrgForm.resetFields() } }}
         onOk={handleCreateOrg}
-        confirmLoading={creatingOrg}
+        confirmLoading={mutating}
+        closable={!mutating}
+        maskClosable={!mutating}
+        cancelButtonProps={{ disabled: mutating }}
       >
         <Form form={createOrgForm} layout="vertical">
-          <Form.Item name="name" label="Organization Name" rules={[{ required: true, message: "Name is required" }]}>
-            <Input placeholder="Enter organization name" />
+          <Form.Item name="name" label={t("settings:adminOrgs.orgNameLabel", "Organization Name")} rules={[{ required: true, message: t("settings:adminOrgs.orgNameRequired", "Name is required") }]}>
+            <Input placeholder={t("settings:adminOrgs.orgNamePlaceholder", "Enter organization name")} />
           </Form.Item>
-          <Form.Item name="slug" label="Slug (optional)">
-            <Input placeholder="e.g. my-org" />
+          <Form.Item name="slug" label={t("settings:adminOrgs.slugLabel", "Slug (optional)")}>
+            <Input placeholder={t("settings:adminOrgs.slugPlaceholder", "e.g. my-org")} />
           </Form.Item>
         </Form>
       </Modal>

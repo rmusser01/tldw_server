@@ -10,12 +10,7 @@ import { platformConfig } from "@/config/platform"
 import { QuickChatHelperButton } from "@/components/Common/QuickChatHelper"
 import { WorkflowIntegrationHost } from "@/components/Common/Workflow"
 import { patchStaticAntdNotificationCompat } from "@/utils/antd-notification-compat"
-
-const PageHelpModal = React.lazy(() =>
-  import("@/components/Common/PageHelpModal").then((m) => ({
-    default: m.PageHelpModal
-  }))
-)
+import { PageHelpModalHost } from "@/components/Common/PageHelpModalHost"
 
 patchStaticAntdNotificationCompat()
 
@@ -66,7 +61,7 @@ const SidepanelMemoryRouter: React.FC<{ children: React.ReactNode }> = ({
 
 export const SidepanelApp: React.FC = () => {
   const { direction, t } = useSidepanelInit({
-    titleDefaultValue: "tldw Assistant — Sidebar"
+    titleDefaultValue: "Sidebar | tldw"
   })
   const Router =
     platformConfig.routers.sidepanel === "hash"
@@ -76,9 +71,7 @@ export const SidepanelApp: React.FC = () => {
     <>
       {platformConfig.features.showQuickChatHelper && <QuickChatHelperButton />}
       {platformConfig.features.showKeyboardShortcutsModal && (
-        <React.Suspense fallback={null}>
-          <PageHelpModal />
-        </React.Suspense>
+        <PageHelpModalHost scope="sidepanel" />
       )}
     </>
   )
@@ -111,11 +104,7 @@ export const OptionsApp: React.FC = () => {
     }
   }, [i18n, i18n.resolvedLanguage])
 
-  useEffect(() => {
-    document.title = t("common:titles.options", {
-      defaultValue: "tldw Assistant — Options"
-    })
-  }, [t])
+  // OptionsRouteShell names the tab after the route (XP-19).
 
   return (
     <AppShell

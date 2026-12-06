@@ -33,9 +33,13 @@ vi.mock("@/utils/system-message", () => ({
   systemPromptFormatter: mocks.systemPromptFormatter
 }))
 
-vi.mock("@/utils/actor", () => ({
-  maybeInjectActorMessage: mocks.maybeInjectActorMessage
-}))
+vi.mock("@/utils/actor", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/utils/actor")>()
+  return {
+    ...actual,
+    maybeInjectActorMessage: mocks.maybeInjectActorMessage
+  }
+})
 
 vi.mock("@/services/search", () => ({
   getSearchSettings: vi.fn(async () => ({
@@ -128,6 +132,18 @@ describe("normalChatMode overlay prompt ordering", () => {
           modelInfo: null
         })
     )
+  })
+
+  it.each([
+    ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==", "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg=="],
+    ["data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD=", "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD="],
+    ["legacy,raw-payload", "data:image/jpeg;base64,raw-payload"],
+    ["raw-payload", "data:image/jpeg;base64,raw-payload"],
+    ["", ""]
+  ])("preserves supported data URL MIME and the raw JPEG fallback: %s", async (image, expected) => {
+    mocks.runChatPipeline.mockResolvedValue({ status: "submitted" })
+    await normalChatMode("Question", image, false, [], [], new AbortController().signal, { webSearch: false } as never)
+    expect(mocks.runChatPipeline.mock.calls[0][2]).toBe(expected)
   })
 
   it("keeps base prompt first, overlay second, actor after overlay, and web search last", async () => {

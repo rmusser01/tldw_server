@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { extractPipelineErrorMessage, OverviewTab } from "../OverviewTab"
@@ -30,6 +31,8 @@ const mocks = vi.hoisted(() => ({
   openRunDetail: vi.fn(),
   selectedWatchlistId: 42 as number | null
 }))
+
+vi.mock("../../shared/AudioProviderNotice", () => ({ AudioProviderNotice: () => null }))
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -109,7 +112,7 @@ const readyPipelineAction = async (name: string) => {
   return button
 }
 
-const openPipelineWithSources = async (triggerName = "Test now") => {
+const openPipelineWithSources = async (triggerName = "Set up briefing") => {
   const sourceFetchesBeforeOpen = mocks.fetchSources.mock.calls.length
   fireEvent.click(await screen.findByRole("button", { name: triggerName }))
   await screen.findByRole("dialog", { name: "Set up briefing" })
@@ -121,16 +124,21 @@ const openPipelineWithSources = async (triggerName = "Test now") => {
 }
 
 const setExistingSourceSelected = async (sourceName: string, selected: boolean) => {
-  const user = userEvent.setup()
-  const source = pipeline().getByLabelText(sourceName)
-  if ((source as HTMLInputElement).checked !== selected) {
-    await user.click(source)
-  }
-  await waitFor(() => {
-    const currentSource = pipeline().getByLabelText(sourceName)
-    if (selected) expect(currentSource).toBeChecked()
-    else expect(currentSource).not.toBeChecked()
-  })
+  // Click-and-verify inside one waitFor: loaded CI runners can swallow a
+  // single click during re-render, so waiting alone never converges. The
+  // click is state-guarded, so retries are idempotent (#2911).
+  await waitFor(
+    () => {
+      const source = pipeline().getByLabelText(sourceName)
+      if ((source as HTMLInputElement).checked !== selected) {
+        fireEvent.click(source)
+      }
+      const currentSource = pipeline().getByLabelText(sourceName)
+      if (selected) expect(currentSource).toBeChecked()
+      else expect(currentSource).not.toBeChecked()
+    },
+    { timeout: 15_000 }
+  )
 }
 
 const reachTestStep = async () => {
@@ -140,6 +148,9 @@ const reachTestStep = async () => {
   fireEvent.change(pipeline().getByLabelText("Monitor name"), { target: { value: "Morning Brief" } })
   fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
   await waitFor(() => expect(pipeline().getByRole("button", { name: "Next: Delivery" })).toBeInTheDocument())
+  // Audio is opt-in; these tests cover the audio path.
+  const audio = pipeline().getByRole("switch", { name: "Audio" })
+  if (audio.getAttribute("aria-checked") !== "true") fireEvent.click(audio)
   fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
   await waitFor(() => expect(pipeline().getByRole("button", { name: "Next: Test" })).toBeInTheDocument())
   fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
@@ -198,7 +209,12 @@ describe("extractPipelineErrorMessage", () => {
   })
 })
 
-describe("OverviewTab canonical setup", () => {
+// Suite-scoped timeout: these tests drive the full PipelineWizard antd
+// tree through many userEvent interactions under jsdom; individual tests
+// legitimately take 20-30s (no timers or hangs involved - see the
+// per-suite precedent in sidepanel-flashcards.test.tsx). describe options
+// keep the raised timeout from leaking into other files.
+describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
   it("keeps setup scoped to a selected Watchlist", async () => {
     mocks.selectedWatchlistId = null
     render(<OverviewTab />)
@@ -219,10 +235,10 @@ describe("OverviewTab canonical setup", () => {
     expect(screen.queryByTestId("watchlists-overview-cta-guided-setup")).not.toBeInTheDocument()
     expect(screen.queryByTestId("watchlists-overview-cta-pipeline-builder")).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "View all reports" })).not.toBeInTheDocument()
-    expect(screen.getAllByRole("button", { name: "Test now" })).toHaveLength(1)
-    expect(latestHeading.compareDocumentPosition(screen.getByText("System healthy")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getAllByRole("button", { name: "Set up briefing" })).toHaveLength(1)
+    expect(latestHeading.compareDocumentPosition(screen.getByTestId("watchlists-overview-first-run")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
-    const setupTrigger = screen.getByRole("button", { name: "Test now" })
+    const setupTrigger = screen.getByRole("button", { name: "Set up briefing" })
     const sourceFetchesBeforeOpen = mocks.fetchSources.mock.calls.length
     setupTrigger.focus()
     fireEvent.click(setupTrigger)
@@ -230,7 +246,9 @@ describe("OverviewTab canonical setup", () => {
     await waitFor(() =>
       expect(mocks.fetchSources).toHaveBeenCalledTimes(sourceFetchesBeforeOpen + 1)
     )
-    expect(pipeline().getByLabelText("Use existing sources")).toBeChecked()
+    // With no feeds yet there is nothing to reuse.
+    expect(pipeline().getByLabelText("Add a new source")).toBeChecked()
+    expect(pipeline().getByLabelText("Use existing sources")).not.toBeChecked()
     expect(screen.queryByRole("dialog", { name: "Add initial collection" })).not.toBeInTheDocument()
 
     fireEvent.click(pipeline().getByRole("button", { name: "Cancel" }))
@@ -301,7 +319,7 @@ describe("OverviewTab canonical setup", () => {
     fireEvent.click(await readyPipelineAction("Activate schedule"))
     await waitFor(() => expect(mocks.updateJob).toHaveBeenCalledWith(303, { active: true }))
     expect(mocks.createJob).toHaveBeenCalledTimes(1)
-  }, 20_000)
+  })
 
   it("applies a safe test contract and restores full delivery on activation", async () => {
     render(<OverviewTab />)
@@ -340,7 +358,7 @@ describe("OverviewTab canonical setup", () => {
         })
       })
     ))
-  }, 20_000)
+  })
 
   it("updates the inactive job with the current existing source selection", async () => {
     render(<OverviewTab />)
@@ -364,12 +382,12 @@ describe("OverviewTab canonical setup", () => {
       expect.objectContaining({ scope: { sources: [12] }, active: false })
     ))
     expect(mocks.createJob).toHaveBeenCalledTimes(1)
-  }, 20_000)
+  })
 
   it("updates a persisted new source when its draft identity changes", async () => {
     mocks.fetchOverview.mockResolvedValue(overview(0, 0))
     render(<OverviewTab />)
-    fireEvent.click(await screen.findByRole("button", { name: "Test now" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Set up briefing" }))
     fireEvent.click(pipeline().getByLabelText("Add a new source"))
 
     fireEvent.change(pipeline().getByLabelText("Source name"), { target: { value: "Policy feed" } })
@@ -379,7 +397,7 @@ describe("OverviewTab canonical setup", () => {
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline().getByRole("button", { name: "Generate 60-second sample" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
     await waitFor(() => expect(mocks.createSource).toHaveBeenCalledTimes(1))
 
     fireEvent.click(pipeline().getByRole("button", { name: "Sources" }))
@@ -388,7 +406,7 @@ describe("OverviewTab canonical setup", () => {
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline().getByRole("button", { name: "Generate full test episode" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
 
     await waitFor(() => expect(mocks.updateSource).toHaveBeenCalledWith(
       501,
@@ -400,7 +418,7 @@ describe("OverviewTab canonical setup", () => {
       expect.objectContaining({ scope: { sources: [501] }, active: false })
     )
     expect(mocks.createJob).toHaveBeenCalledTimes(1)
-  }, 20_000)
+  })
 
   it("never updates a pre-existing source when switching from existing to new", async () => {
     render(<OverviewTab />)
@@ -425,12 +443,12 @@ describe("OverviewTab canonical setup", () => {
       303,
       expect.objectContaining({ scope: { sources: [501] }, active: false })
     )
-  }, 20_000)
+  })
 
   it("rebinds a wizard-created source job to the current existing selection", async () => {
     mocks.fetchOverview.mockResolvedValue(overview(0, 0))
     render(<OverviewTab />)
-    fireEvent.click(await screen.findByRole("button", { name: "Test now" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Set up briefing" }))
     fireEvent.click(pipeline().getByLabelText("Add a new source"))
     fireEvent.change(pipeline().getByLabelText("Source name"), { target: { value: "New feed" } })
     fireEvent.change(pipeline().getByLabelText("Source URL"), { target: { value: "https://example.com/new.xml" } })
@@ -439,7 +457,7 @@ describe("OverviewTab canonical setup", () => {
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline().getByRole("button", { name: "Generate 60-second sample" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
     await waitFor(() => expect(mocks.createSource).toHaveBeenCalledTimes(1))
 
     fireEvent.click(pipeline().getByRole("button", { name: "Sources" }))
@@ -449,12 +467,12 @@ describe("OverviewTab canonical setup", () => {
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline().getByRole("button", { name: "Generate full test episode" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
 
     await waitFor(() => expect(mocks.updateJob).toHaveBeenCalledWith(
       303,
       expect.objectContaining({ scope: { sources: [12] }, active: false })
     ))
     expect(mocks.updateSource).not.toHaveBeenCalled()
-  }, 20_000)
+  })
 })

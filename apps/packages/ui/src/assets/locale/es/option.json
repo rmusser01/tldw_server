@@ -514,7 +514,7 @@
     "emptyDescription": "Aún no hay borradores. Usa Quick Ingest con Revisar antes de guardar para crear borradores.",
     "openQuickIngest": "Abrir Quick Ingest",
     "storeAfterReview": "Guardar después de revisar",
-    "reviewBeforeStorage": "Revisar antes de guardar",
+    "reviewBeforeStorage": "Revisar el contenido extraído antes de guardar",
     "reviewBeforeStorageHint": "Procesa ahora y luego edita los borradores localmente antes de confirmarlos en tu servidor.",
     "reviewEnabled": "Modo de revisión",
     "reviewStorageCap": "Los borradores locales están limitados a {{cap}}.",
@@ -789,7 +789,8 @@
     "collapseSidebar": "Contraer barra lateral",
     "titlePlaceholder": "Título",
     "keywordsEditorPlaceholder": "Palabras clave (etiquetas)",
-    "tagsHelp": "Las palabras clave te ayudan a encontrar esta nota usando el filtro de palabras clave de la izquierda."
+    "tagsHelp": "Las palabras clave te ayudan a encontrar esta nota usando el filtro de palabras clave de la izquierda.",
+    "offlineSaveUnavailable": "El guardado sin conexión no está disponible hasta que se confirmen tu cuenta y el almacenamiento local. Tus cambios siguen sin guardarse."
   },
   "tts": {
     "playground": "Playground de TTS"

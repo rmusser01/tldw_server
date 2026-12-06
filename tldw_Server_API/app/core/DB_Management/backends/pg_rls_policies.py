@@ -18,6 +18,24 @@ except Exception:  # pragma: no cover
     class DatabaseError(Exception): ...  # type: ignore
 
 
+QUICK_INGEST_PLAN_TABLES = ("quick_ingest_plans", "quick_ingest_plan_sources", "quick_ingest_plan_attempts")
+QUICK_INGEST_PLAN_OWNER = "user_id = NULLIF(current_setting('app.current_user_id'::text, true), ''::text)"
+
+
+def build_quick_ingest_plan_rls_sql() -> list[str]:
+    """Bind every plan ledger to its authenticated owner in the Collections migration transaction."""
+    statements: list[str] = []
+    for table in QUICK_INGEST_PLAN_TABLES:
+        statements.extend((
+            f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;",
+            f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;",
+            f"DROP POLICY IF EXISTS quick_ingest_owner ON {table};",
+            f"CREATE POLICY quick_ingest_owner ON {table} "
+            f"USING ({QUICK_INGEST_PLAN_OWNER}) WITH CHECK ({QUICK_INGEST_PLAN_OWNER});",
+        ))
+    return statements
+
+
 def build_prompt_studio_rls_sql() -> list[str]:
     stmts: list[str] = []
 
@@ -174,7 +192,9 @@ def build_prompt_studio_rls_sql() -> list[str]:
         CREATE POLICY ps_idem_tenant_isolation ON prompt_studio_idempotency
           USING (
             user_id = current_setting('app.current_user_id', true)
-            OR user_id IS NULL
+          )
+          WITH CHECK (
+            user_id = current_setting('app.current_user_id', true)
           );
         """
     )
@@ -412,6 +432,230 @@ def build_shared_workspace_chat_rls_sql() -> list[str]:
     ]
 
 
+def build_core_chat_rls_sql() -> list[str]:
+    """Tenant isolation for the conversation and keyword tables.
+
+    These are the most-read tables in the product and had no policy at all,
+    while sitting next to `notes`, which has had one since the beginning. They
+    were not overlooked for lack of a tenant column: `conversations` and
+    `messages` are already referenced *inside* other tables' policies, so their
+    ownership was understood. They simply never got policies of their own.
+
+    On SQLite this changes nothing, because each account holds its own database
+    file. On PostgreSQL the whole ChaCha schema is transpiled into one shared
+    database, so until now the only thing separating one account's chat history
+    from another's was whichever WHERE clause a query happened to carry.
+
+    `messages` is scoped through its conversation as well as its own client_id,
+    matching how note_attachments is scoped through its note: a row must belong
+    to the caller *and* hang off a parent that does, so a mismatched pair
+    cannot be read or written by either side.
+    """
+    stmts: list[str] = []
+
+    def add(sql: str) -> None:
+        stmts.append(sql.strip())
+
+    # Written out per table rather than generated from a loop variable. The RLS
+    # coverage ratchet scans source text, so DDL assembled from an f-string is
+    # invisible to it and the table would still read as unprotected.
+    tenant = "client_id = current_setting('app.current_user_id', true)"
+
+    add("ALTER TABLE IF EXISTS conversations ENABLE ROW LEVEL SECURITY;")
+    add("ALTER TABLE IF EXISTS conversations FORCE ROW LEVEL SECURITY;")
+    add("DROP POLICY IF EXISTS conversations_tenant_isolation ON conversations;")
+    add(
+        f"""
+        CREATE POLICY conversations_tenant_isolation ON conversations
+          USING ({tenant})
+          WITH CHECK ({tenant});
+        """
+    )
+
+    # chacha_keywords, not keywords. PostgreSQL creates this relation under the
+    # namespaced name and renames any legacy `keywords` into it during the v55
+    # migration; plain `keywords` only exists on SQLite, which needs no policy.
+    # Targeting the wrong name is not a no-op: DROP POLICY has no IF EXISTS for
+    # the *table*, so an undefined relation aborts the transaction and rolls back
+    # every policy installed before it, including conversations and messages.
+    add("ALTER TABLE IF EXISTS chacha_keywords ENABLE ROW LEVEL SECURITY;")
+    add("ALTER TABLE IF EXISTS chacha_keywords FORCE ROW LEVEL SECURITY;")
+    add("DROP POLICY IF EXISTS chacha_keywords_tenant_isolation ON chacha_keywords;")
+    add(
+        f"""
+        CREATE POLICY chacha_keywords_tenant_isolation ON chacha_keywords
+          USING ({tenant})
+          WITH CHECK ({tenant});
+        """
+    )
+
+    add("ALTER TABLE IF EXISTS keyword_collections ENABLE ROW LEVEL SECURITY;")
+    add("ALTER TABLE IF EXISTS keyword_collections FORCE ROW LEVEL SECURITY;")
+    add(
+        "DROP POLICY IF EXISTS keyword_collections_tenant_isolation "
+        "ON keyword_collections;"
+    )
+    add(
+        f"""
+        CREATE POLICY keyword_collections_tenant_isolation ON keyword_collections
+          USING ({tenant})
+          WITH CHECK ({tenant});
+        """
+    )
+
+    add("ALTER TABLE IF EXISTS sync_log ENABLE ROW LEVEL SECURITY;")
+    add("ALTER TABLE IF EXISTS sync_log FORCE ROW LEVEL SECURITY;")
+    add("DROP POLICY IF EXISTS sync_log_tenant_isolation ON sync_log;")
+    add(
+        f"""
+        CREATE POLICY sync_log_tenant_isolation ON sync_log
+          USING ({tenant})
+          WITH CHECK ({tenant});
+        """
+    )
+
+    message_owner = """
+    messages.client_id = current_setting('app.current_user_id', true)
+    AND EXISTS (
+      SELECT 1 FROM conversations AS parent
+      WHERE parent.id = messages.conversation_id
+        AND parent.client_id = current_setting('app.current_user_id', true)
+        AND parent.client_id = messages.client_id
+    )
+    """.strip()
+    add("ALTER TABLE IF EXISTS messages ENABLE ROW LEVEL SECURITY;")
+    add("ALTER TABLE IF EXISTS messages FORCE ROW LEVEL SECURITY;")
+    add("DROP POLICY IF EXISTS messages_tenant_isolation ON messages;")
+    add(
+        f"""
+        CREATE POLICY messages_tenant_isolation ON messages
+          USING ({message_owner})
+          WITH CHECK ({message_owner});
+        """
+    )
+    return stmts
+
+
+def build_notes_provenance_receipts_rls_sql() -> list[str]:
+    """Retain acknowledgments for their authenticated owner, even after later edits."""
+    return [
+        """DO $notes_provenance_receipts_rls$
+        BEGIN
+          IF to_regclass('notes_provenance_receipts') IS NULL THEN RETURN; END IF;
+          ALTER TABLE notes_provenance_receipts ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE notes_provenance_receipts FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS notes_provenance_receipts_owner ON notes_provenance_receipts;
+          CREATE POLICY notes_provenance_receipts_owner ON notes_provenance_receipts
+            USING (owner_user_id = current_setting('app.current_user_id', true))
+            WITH CHECK (owner_user_id = current_setting('app.current_user_id', true));
+        END $notes_provenance_receipts_rls$;"""
+    ]
+
+
+def build_notes_provenance_rls_sql() -> list[str]:
+    """Require the authenticated owner on the sidecar and its retained parent."""
+    predicate = """owner_user_id = current_setting('app.current_user_id', true)
+        AND EXISTS (SELECT 1 FROM notes AS note
+                    WHERE note.id = notes_knowledge_provenance.note_id
+                      AND note.client_id = notes_knowledge_provenance.owner_user_id)"""
+    return [f"""DO $notes_provenance_rls$
+        BEGIN
+          IF to_regclass('notes_knowledge_provenance') IS NULL THEN RETURN; END IF;
+          ALTER TABLE notes_knowledge_provenance ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE notes_knowledge_provenance FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS notes_provenance_owner ON notes_knowledge_provenance;
+          CREATE POLICY notes_provenance_owner ON notes_knowledge_provenance
+            USING ({predicate}) WITH CHECK ({predicate});
+        END $notes_provenance_rls$;"""]
+
+
+def build_workspace_chat_startup_rls_sql() -> list[str]:
+    """Keep orphan receipts owner-visible while denying absent or foreign scope."""
+    return ["""
+        DO $workspace_chat_startup_rls$
+        BEGIN
+          IF to_regclass('workspace_chat_startup_receipts') IS NULL THEN RETURN; END IF;
+          ALTER TABLE workspace_chat_startup_receipts ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE workspace_chat_startup_receipts FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS workspace_chat_startup_owner ON workspace_chat_startup_receipts;
+          CREATE POLICY workspace_chat_startup_owner ON workspace_chat_startup_receipts
+            USING (owner_user_id = current_setting('app.current_user_id', true))
+            WITH CHECK (owner_user_id = current_setting('app.current_user_id', true));
+        END
+        $workspace_chat_startup_rls$;
+    """]
+
+
+def build_dictionary_rls_sql() -> list[str]:
+    """Install catalog isolation only once its registered tables exist."""
+    from tldw_Server_API.app.core.DB_Management.chacha.dictionary_schema import dictionary_owner_predicates
+
+    return [
+        (
+            f"DO $dictionary_rls$ BEGIN IF to_regclass('{table}') IS NOT NULL "  # nosec B608 - fixed table/predicate inventory
+            "AND EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema=current_schema() AND table_name='chat_dictionaries' "
+            "AND column_name='client_id') THEN "
+            f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; "
+            f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY; "
+            f"DROP POLICY IF EXISTS {table}_tenant_isolation ON {table}; "
+            f"CREATE POLICY {table}_tenant_isolation ON {table} "
+            f"USING ({predicate}) WITH CHECK ({predicate}); "
+            "END IF; END $dictionary_rls$;"
+        )
+        for table, predicate in dictionary_owner_predicates().items()
+    ]
+
+
+def _build_guarded_chacha_owner_rls_sql() -> list[str]:
+    """Build owner policies safe to replay before study and Media tables exist."""
+    stmts: list[str] = []
+
+    # Version migrations replay this set before post-migration study tables exist.
+    study_owner = "client_id = current_setting('app.current_user_id', true)"
+    for table in (
+        "decks",
+        "flashcards",
+        "flashcard_reviews",
+        "flashcard_review_sessions",
+        "flashcard_assets",
+        "flashcard_templates",
+        "deck_shares",
+        "study_packs",
+        "study_pack_cards",
+        "flashcard_citations",
+    ):
+        stmts.append(f"""
+            DO $study_rls$
+            BEGIN
+              IF to_regclass('{table}') IS NULL THEN RETURN; END IF;
+              ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
+              ALTER TABLE {table} FORCE ROW LEVEL SECURITY;
+              DROP POLICY IF EXISTS {table}_tenant_isolation ON {table};
+              CREATE POLICY {table}_tenant_isolation ON {table}
+                USING ({study_owner}) WITH CHECK ({study_owner});
+            END
+            $study_rls$;
+        """.strip())
+
+    # Publication metadata stays owner-only, even for app admins, before Media v27.
+    for table in ("claims_cluster_publication_heads", "claims_cluster_publication_receipts"):
+        stmts.append(f"""
+            DO $claims_cluster_publication_rls$
+            BEGIN
+              IF to_regclass('{table}') IS NULL THEN RETURN; END IF;
+              ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
+              ALTER TABLE {table} FORCE ROW LEVEL SECURITY;
+              DROP POLICY IF EXISTS {table}_owner ON {table};
+              CREATE POLICY {table}_owner ON {table} FOR ALL
+                USING (owner_user_id = NULLIF(current_setting('app.current_user_id', true), ''))
+                WITH CHECK (owner_user_id = NULLIF(current_setting('app.current_user_id', true), ''));
+            END
+            $claims_cluster_publication_rls$;
+        """.strip())
+    return stmts
+
+
 def build_chacha_rls_sql() -> list[str]:
     """RLS for ChaChaNotes (notes, character_cards) using client_id scoping."""
     stmts: list[str] = []
@@ -430,6 +674,11 @@ def build_chacha_rls_sql() -> list[str]:
               WITH CHECK ({predicate});
             """
         )
+
+    for table in ("writing_sessions", "writing_templates", "writing_themes"):
+        add_tenant_policy(table, "client_id = current_setting('app.current_user_id', true)")
+
+    stmts.extend(_build_guarded_chacha_owner_rls_sql())
 
     # Notes
     add("ALTER TABLE IF EXISTS notes ENABLE ROW LEVEL SECURITY;")
@@ -818,6 +1067,141 @@ def build_chacha_rls_sql() -> list[str]:
     stmts.extend(build_source_review_rls_sql())
     stmts.extend(build_workspace_source_saved_view_rls_sql())
     stmts.extend(build_shared_workspace_chat_rls_sql())
+    stmts.extend(build_workspace_chat_startup_rls_sql())
+    stmts.extend(build_notes_provenance_rls_sql())
+    stmts.extend(build_notes_provenance_receipts_rls_sql())
+    stmts.extend(build_dictionary_rls_sql())
+    # Native fork tables. Written out per table rather than looped over
+    # NATIVE_CHAT_TABLES: the RLS coverage ratchet scans source text and cannot
+    # see DDL assembled from a loop variable. Keep this list in step with
+    # chacha/native_fork_schema.py (test_pg_rls_policies_contract checks it).
+    add("""
+        DO $native_chat_rls$
+        BEGIN
+          IF to_regclass('native_chat_operations') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE native_chat_operations ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE native_chat_operations FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS native_chat_operations_owner ON native_chat_operations';
+          EXECUTE $policy$
+            CREATE POLICY native_chat_operations_owner ON native_chat_operations
+            USING (client_id = current_setting('app.current_user_id', true))
+            WITH CHECK (client_id = current_setting('app.current_user_id', true))
+          $policy$;
+        END
+        $native_chat_rls$;
+    """)
+    add("""
+        DO $native_chat_rls$
+        BEGIN
+          IF to_regclass('native_chat_asset_candidates') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE native_chat_asset_candidates ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE native_chat_asset_candidates FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS native_chat_asset_candidates_owner ON native_chat_asset_candidates';
+          EXECUTE $policy$
+            CREATE POLICY native_chat_asset_candidates_owner ON native_chat_asset_candidates
+            USING (client_id = current_setting('app.current_user_id', true))
+            WITH CHECK (client_id = current_setting('app.current_user_id', true))
+          $policy$;
+        END
+        $native_chat_rls$;
+    """)
+    add("""
+        DO $native_chat_rls$
+        BEGIN
+          IF to_regclass('native_chat_asset_claims') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE native_chat_asset_claims ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE native_chat_asset_claims FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS native_chat_asset_claims_owner ON native_chat_asset_claims';
+          EXECUTE $policy$
+            CREATE POLICY native_chat_asset_claims_owner ON native_chat_asset_claims
+            USING (client_id = current_setting('app.current_user_id', true))
+            WITH CHECK (client_id = current_setting('app.current_user_id', true))
+          $policy$;
+        END
+        $native_chat_rls$;
+    """)
+    add("""
+        DO $native_chat_rls$
+        BEGIN
+          IF to_regclass('native_chat_asset_references') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE native_chat_asset_references ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE native_chat_asset_references FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS native_chat_asset_references_owner ON native_chat_asset_references';
+          EXECUTE $policy$
+            CREATE POLICY native_chat_asset_references_owner ON native_chat_asset_references
+            USING (client_id = current_setting('app.current_user_id', true))
+            WITH CHECK (client_id = current_setting('app.current_user_id', true))
+          $policy$;
+        END
+        $native_chat_rls$;
+    """)
+    add("""
+        DO $native_chat_rls$
+        BEGIN
+          IF to_regclass('native_chat_quota_intents') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE native_chat_quota_intents ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE native_chat_quota_intents FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS native_chat_quota_intents_owner ON native_chat_quota_intents';
+          EXECUTE $policy$
+            CREATE POLICY native_chat_quota_intents_owner ON native_chat_quota_intents
+            USING (client_id = current_setting('app.current_user_id', true))
+            WITH CHECK (client_id = current_setting('app.current_user_id', true))
+          $policy$;
+        END
+        $native_chat_rls$;
+    """)
+    add("""
+        DO $persona_companion_rls$
+        BEGIN
+          IF to_regclass('persona_buddy_preferences') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE persona_buddy_preferences ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE persona_buddy_preferences FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS persona_buddy_preferences_owner ON persona_buddy_preferences';
+          EXECUTE $policy$
+            CREATE POLICY persona_buddy_preferences_owner ON persona_buddy_preferences
+            USING (user_id = current_setting('app.current_user_id', true))
+            WITH CHECK (user_id = current_setting('app.current_user_id', true))
+          $policy$;
+        END
+        $persona_companion_rls$;
+    """)
+    add("""
+        DO $persona_companion_rls$
+        BEGIN
+          IF to_regclass('persona_visual_pack_reviews') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE persona_visual_pack_reviews ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE persona_visual_pack_reviews FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS persona_visual_pack_reviews_owner ON persona_visual_pack_reviews';
+          EXECUTE $policy$
+            CREATE POLICY persona_visual_pack_reviews_owner ON persona_visual_pack_reviews
+            USING (user_id = current_setting('app.current_user_id', true))
+            WITH CHECK (user_id = current_setting('app.current_user_id', true))
+          $policy$;
+        END
+        $persona_companion_rls$;
+    """)
+    add("""
+        DO $history_projection_rls$
+        BEGIN
+          IF to_regclass('conversation_history_projections') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE conversation_history_projections ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE conversation_history_projections FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS history_projection_owner ON conversation_history_projections';
+          EXECUTE $policy$
+            CREATE POLICY history_projection_owner ON conversation_history_projections
+            USING (client_id = current_setting('app.current_user_id', true)
+              AND EXISTS (SELECT 1 FROM conversations c
+                WHERE c.id = conversation_history_projections.conversation_id
+                AND c.client_id = current_setting('app.current_user_id', true) AND c.deleted = FALSE))
+            WITH CHECK (client_id = current_setting('app.current_user_id', true)
+              AND EXISTS (SELECT 1 FROM conversations c
+                WHERE c.id = conversation_history_projections.conversation_id
+                AND c.client_id = current_setting('app.current_user_id', true) AND c.deleted = FALSE))
+          $policy$;
+        END
+        $history_projection_rls$;
+    """)
+    stmts.extend(build_core_chat_rls_sql())
     return stmts
 
 
@@ -848,11 +1232,26 @@ def _ensure_rls_policy_set(
             raise DatabaseError(f"{name} RLS statement {index} failed: {exc}") from exc
 
 
+def _ensure_prompt_studio_schema(backend: DatabaseBackend) -> None:
+    """Run Prompt Studio migrations before standalone policy installation."""
+    try:
+        is_postgres = backend.backend_type.name == "POSTGRESQL"
+    except AttributeError:
+        return
+    if not is_postgres:
+        return
+    from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
+
+    db = PromptStudioDatabase(":memory:", client_id="pg-rls-bootstrap", backend=backend)
+    db.close()
+
+
 def ensure_prompt_studio_rls(backend: DatabaseBackend) -> bool:
     """Apply Prompt Studio RLS statements if running against PostgreSQL.
 
     Returns True when the full policy set succeeds; False only for explicit no-op cases.
     """
+    _ensure_prompt_studio_schema(backend)
     return _ensure_rls_policy_set(
         backend,
         name="prompt_studio",

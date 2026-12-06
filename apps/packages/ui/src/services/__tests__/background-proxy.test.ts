@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { deriveSingleUserApiKeyCredentialScope } from "@/services/chat-surface-scope"
 
 const mocks = vi.hoisted(() => ({
@@ -9,8 +9,8 @@ const mocks = vi.hoisted(() => ({
   getRuntimeSingleUserApiKeyOverride: vi.fn(),
   storageGet: vi.fn(async (_key?: string) => null),
   sessionStorageGet: vi.fn(async (_key?: string) => null),
-  storageSet: vi.fn(async () => undefined),
-  storageRemove: vi.fn(async () => undefined)
+  storageSet: vi.fn(async (..._args: any[]) => undefined),
+  storageRemove: vi.fn(async (..._args: any[]) => undefined)
 }))
 
 vi.mock("wxt/browser", () => ({
@@ -38,7 +38,8 @@ vi.mock("@/services/tldw/request-core", async () => {
   }
 })
 
-vi.mock("@/utils/safe-storage", () => ({
+vi.mock("@/utils/safe-storage", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/utils/safe-storage")>(),
   createSafeStorage: (options?: { area?: string }) => ({
     get: async (...args: unknown[]) =>
       await (options?.area === "session"
@@ -58,6 +59,34 @@ vi.mock("@/services/tldw/runtime-auth-override", () => ({
 }))
 
 const importProxy = async () => import("@/services/background-proxy")
+
+// Credentials and their original principal are declared at the storage boundary;
+// a captured target alone does not stand in for a current connection.
+const declareManualScope = (serverUrl: string, userId: string | number) => {
+  const config = {
+    serverUrl,
+    authMode: "multi-user" as const,
+    authSource: "manual" as const,
+    accessToken: `header.${btoa(JSON.stringify({ sub: String(userId) }))}.signature`,
+    refreshToken: `fixture-refresh-${userId}`
+  }
+  mocks.storageGet.mockImplementation(async (key?: string) =>
+    key === "tldwConfig" ? config : null
+  )
+  return {
+    serverUrl: config.serverUrl,
+    authMode: config.authMode,
+    authSource: config.authSource,
+    expectedUserId: userId
+  }
+}
+
+const useActualRequestCore = async () => {
+  const actual = await vi.importActual<typeof import("@/services/tldw/request-core")>(
+    "@/services/tldw/request-core"
+  )
+  mocks.tldwRequest.mockImplementation(actual.tldwRequest)
+}
 
 describe("background proxy fallback safety", () => {
   beforeEach(() => {
@@ -79,6 +108,365 @@ describe("background proxy fallback safety", () => {
     mocks.storageRemove.mockResolvedValue(undefined)
   })
 
+  it.each(["direct", "extension"])(
+    "reads the captured deployed contract through the actual %s bridge",
+    async (transport) => {
+      mocks.runtimeId = transport === "extension" ? "test-extension" : null
+      const config = {
+        serverUrl: "https://original.test",
+        authMode: "single-user" as const,
+        authSource: "manual" as const,
+        credentialSource: "manual" as const,
+        apiKeyPersistence: "device" as const,
+        apiKeyServerOrigin: "https://original.test",
+        apiKey: "original-fixture-key"
+      }
+      const servicePromptConfig = {
+        ...config,
+        expectedSingleUserApiKeyScope: deriveSingleUserApiKeyCredentialScope(
+          config.authMode,
+          config.apiKey
+        )
+      }
+      mocks.storageGet.mockImplementation(async (key?: string) =>
+        key === "tldwConfig" ? (config as never) : null
+      )
+      const spec = { openapi: "3.1.0", paths: {} }
+      mocks.sendMessage.mockResolvedValue({ ok: true, status: 200, data: spec })
+      mocks.tldwRequest.mockResolvedValue({ ok: true, status: 200, data: spec })
+      const { bgRequest } = await importProxy()
+      const signal = new AbortController().signal
+      expect(
+        await bgRequest<unknown>({
+          path: "/openapi.json",
+          method: "GET",
+          servicePromptConfig,
+          abortSignal: signal
+        })
+      ).toEqual(spec)
+      if (transport === "extension") {
+        expect(mocks.sendMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            payload: expect.objectContaining({
+              path: "/openapi.json",
+              method: "GET",
+              servicePromptConfig
+            })
+          })
+        )
+        expect(mocks.tldwRequest).not.toHaveBeenCalled()
+      } else {
+        const [payload, runtime] = mocks.tldwRequest.mock.calls[0]
+        expect(payload).toMatchObject({
+          path: "/openapi.json",
+          method: "GET",
+          abortSignal: signal
+        })
+        expect(await runtime.getConfig()).toMatchObject(config)
+        expect(mocks.sendMessage).not.toHaveBeenCalled()
+      }
+    }
+  )
+
+  it("keeps a size-limited preview failure from marking the backend unreachable", async () => {
+    mocks.tldwRequest.mockResolvedValue({ ok: false, status: 0, code: "RESPONSE_TOO_LARGE", error: "Response exceeds the size limit." })
+    const offline = vi.fn()
+    window.addEventListener("tldw:backend-unreachable", offline)
+    try {
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/media/1/file", responseType: "arrayBuffer", maxResponseBytes: 64 * 1024 * 1024 })).rejects.toMatchObject({ code: "RESPONSE_TOO_LARGE" })
+      expect(offline).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener("tldw:backend-unreachable", offline)
+    }
+  })
+
+  it("preserves native projection non-commit details through the real domain and proxy", async () => {
+    declareManualScope("https://server.test", "alice")
+    mocks.sendMessage.mockResolvedValue({
+      ok: false,
+      status: 409,
+      error: "stale source",
+      data: { detail: { status: "stale_selection", code: "stale_source" } }
+    })
+    const { chatRagMethods } = await import("@/services/tldw/domains/chat-rag")
+    const confirmation = {
+      version: 1 as const,
+      owner_key: "native-key",
+      conversation_id: "chat",
+      projection_id: "p",
+      source_digest: "source",
+      fences: { conversation: "1", history: "1", settings: "1" },
+      source_members: [],
+      ordered_path_ids: [],
+      cursor: { kind: "empty" as const },
+      selection_revision: 1
+    }
+    await expect(
+      chatRagMethods.confirmHistoryProjection.call(
+        {} as any,
+        "chat",
+        confirmation,
+        {
+          requestScope: {
+            config: { serverUrl: "https://server.test", authMode: "multi-user", authSource: "manual" },
+            userId: "alice"
+          }
+        }
+      )
+    ).rejects.toMatchObject({
+      status: 409,
+      details: { detail: { status: "stale_selection", code: "stale_source" } }
+    })
+    expect(mocks.sendMessage).toHaveBeenCalledOnce()
+    expect(mocks.tldwRequest).not.toHaveBeenCalled()
+  })
+
+  describe("failed Chat completion transport", () => {
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    const request = {
+      model: "auto",
+      messages: [{ role: "user" as const, content: "hello" }]
+    }
+    const config = {
+      serverUrl: "http://127.0.0.1:19999",
+      authMode: "single-user",
+      credentialSource: "manual",
+      apiKeyPersistence: "device",
+      apiKeyServerOrigin: "http://127.0.0.1:19999",
+      apiKey: "synthetic-test-key"
+    }
+
+    // Keep the client, proxy and response parser real; replace only storage,
+    // extension messaging and the HTTP boundary. No server is contacted.
+    const setupTransport = async (
+      transport: "direct" | "extension",
+      data: unknown,
+      status: number
+    ) => {
+      mocks.runtimeId = transport === "direct" ? null : "test-extension"
+      mocks.storageGet.mockImplementation(async (key) =>
+        key === "tldwConfig" ? config : null
+      )
+      const actual = await vi.importActual<typeof import("@/services/tldw/request-core")>(
+        "@/services/tldw/request-core"
+      )
+      const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(data), {
+        status,
+        headers: { "content-type": "application/json", "retry-after": "12" }
+      }))
+      vi.stubGlobal("fetch", fetchMock)
+      mocks.tldwRequest.mockImplementation(actual.tldwRequest)
+      mocks.sendMessage.mockImplementation(async ({ payload }) =>
+        actual.tldwRequest(payload, { getConfig: async () => config })
+      )
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+      const { TldwApiClient } = await import("@/services/tldw/TldwApiClient")
+      const { bgRequest } = await importProxy()
+      return { client: new TldwApiClient(), bgRequest, fetchMock, warn }
+    }
+
+    it.each(["direct", "extension"] as const)(
+      "redacts genuine %s non-2xx errors before rejection, warnings and stored diagnostics",
+      async (transport) => {
+        const { client, fetchMock, warn } = await setupTransport(transport, {
+          detail: "Provider unavailable at /Users/private/stack.txt. Try another model.",
+          traceback: "Traceback: private implementation",
+          nested: { messages: ["Cannot read /etc/provider.conf"], attempt: 2 }
+        }, 500)
+        try {
+          const error = await client.createChatCompletion(request).catch((failure) => failure)
+          expect(error).toMatchObject({
+            status: 500,
+            message: expect.stringContaining("Try another model"),
+            retryAfterMs: 12_000,
+            details: {
+              detail: "Provider unavailable at [redacted-path] Try another model.",
+              traceback: "[REDACTED]",
+              nested: { messages: ["Cannot read [redacted-path]"], attempt: 2 }
+            }
+          })
+          expect(error.message).not.toContain("/Users/private")
+          expect(warn.mock.calls.flat().join(" ")).not.toContain("/Users/private")
+          const diagnostic = mocks.storageSet.mock.calls.find(
+            ([key]) => key === "__tldwLastRequestError"
+          )?.[1]
+          expect(diagnostic).toMatchObject({
+            status: 500,
+            source: transport === "direct" ? "direct" : "background",
+            error: expect.stringContaining("Try another model")
+          })
+          expect(JSON.stringify(diagnostic)).not.toContain("/Users/private")
+          expect(fetchMock).toHaveBeenCalledTimes(1)
+          expect(fetchMock.mock.calls[0]?.[0]).toBe(
+            "http://127.0.0.1:19999/api/v1/chat/completions"
+          )
+          if (transport === "extension") expect(mocks.tldwRequest).not.toHaveBeenCalled()
+        } finally {
+          vi.unstubAllGlobals()
+        }
+      }
+    )
+
+    it.each(["direct", "extension"] as const)(
+      "preserves a qualified %s native branch refusal through actual message transport",
+      async transport => {
+        const selection = { conversation_id: "owned-chat", messages: [{ id: "old-tip" }] }
+        const detail = { status: "stale_selection", code: "history_branch_changed", conversation_id: "owned-chat",
+          parent_message_id: "old-tip", leaf_ids: ["elsewhere"], history_version: 2 }
+        const { client, fetchMock } = await setupTransport(transport, { detail }, 409)
+        try {
+          const { isDefinitiveNativeBranchRejection } = await import("@/services/chat-history-selection")
+          const error = await client.addChatMessage("owned-chat", { role: "user", content: "Original input", tldw_history_branch: false }).catch(error => error)
+          expect(isDefinitiveNativeBranchRejection(error, selection)).toBe(true)
+          expect(JSON.parse(fetchMock.mock.lastCall![1]!.body as string)).toMatchObject({ tldw_history_branch: false, content: "Original input" })
+          expect(fetchMock).toHaveBeenCalledOnce()
+        } finally { vi.unstubAllGlobals() }
+      }
+    )
+
+    it.each(["direct", "extension"] as const)(
+      "sanitizes %s returnResponse details while preserving actionable validation and retry metadata",
+      async (transport) => {
+        const { bgRequest, fetchMock } = await setupTransport(transport, {
+          detail: [{ loc: ["body", "model"], msg: "Choose a supported model", type: "value_error" }],
+          context: { message: "Config at /home/private/provider.json", attempts: 3 },
+          traceback: "Traceback: /Users/private/stack.txt"
+        }, 422)
+        try {
+          const result = await bgRequest({
+            path: "/api/v1/chat/completions",
+            method: "POST",
+            body: request,
+            returnResponse: true
+          })
+          expect(result).toMatchObject({
+            ok: false,
+            status: 422,
+            error: "Choose a supported model",
+            headers: { "retry-after": "12" },
+            retryAfterMs: 12_000,
+            data: {
+              detail: [{ loc: ["body", "model"], msg: "Choose a supported model", type: "value_error" }],
+              context: { message: "Config at [redacted-path]", attempts: 3 },
+              traceback: "[REDACTED]"
+            }
+          })
+          expect(fetchMock).toHaveBeenCalledTimes(1)
+        } finally {
+          vi.unstubAllGlobals()
+        }
+      }
+    )
+
+    it.each(["direct", "extension"] as const)(
+      "preserves successful %s assistant content including paths, code and error-like text",
+      async (transport) => {
+        const data = {
+          choices: [{ message: { role: "assistant", content: "Error example:\n`cat /Users/private/stack.txt`\nKeep every byte." } }],
+          error: "Example error at /etc/config",
+          details: { traceback: "Example traceback", code: "example" }
+        }
+        const { client, warn } = await setupTransport(transport, data, 200)
+        try {
+          const response = await client.createChatCompletion(request)
+          expect(await response.json()).toEqual(data)
+          expect(warn).not.toHaveBeenCalled()
+          expect(mocks.storageSet.mock.calls.some(([key]) => key === "__tldwLastRequestError")).toBe(false)
+        } finally {
+          vi.unstubAllGlobals()
+        }
+      }
+    )
+
+    it.each(["direct", "extension"] as const)(
+      "preserves %s cancellation identity without logging or retrying",
+      async (transport) => {
+        const { bgRequest, warn, fetchMock } = await setupTransport(transport, {}, 200)
+        const failure = {
+          ok: false,
+          status: 0,
+          code: "REQUEST_ABORTED",
+          error: "Request stopped at /Users/private/request.txt"
+        }
+        mocks.tldwRequest.mockResolvedValue(failure)
+        mocks.sendMessage.mockResolvedValue(failure)
+        try {
+          await expect(bgRequest({
+            path: "/api/v1/chat/completions",
+            method: "POST",
+            body: request
+          })).rejects.toMatchObject({ name: "AbortError", status: 0, code: "REQUEST_ABORTED" })
+          expect(warn).not.toHaveBeenCalled()
+          expect(mocks.storageSet.mock.calls.some(([key]) => key === "__tldwLastRequestError")).toBe(false)
+          expect(fetchMock).not.toHaveBeenCalled()
+        } finally {
+          vi.unstubAllGlobals()
+        }
+      }
+    )
+
+    it("preserves failure codes and retry metadata in extension returnResponse", async () => {
+      const { bgRequest } = await setupTransport("extension", {}, 200)
+      mocks.sendMessage.mockResolvedValue({
+        ok: false, status: 429, code: "RATE_LIMITED",
+        error: "Wait before retrying /private/provider.log",
+        headers: { "retry-after": "12" }, retryAfterMs: 12_000
+      })
+      try {
+        expect(await bgRequest({ path: "/api/v1/chat/completions", method: "POST", returnResponse: true }))
+          .toMatchObject({
+            ok: false, status: 429, code: "RATE_LIMITED",
+            error: "Wait before retrying [redacted-path]",
+            headers: { "retry-after": "12" }, retryAfterMs: 12_000
+          })
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it.each(["direct", "extension"] as const)(
+      "retains %s text-only cancellation classification before shortening error text",
+      async (transport) => {
+        const { bgRequest, warn, fetchMock } = await setupTransport(
+          transport, { detail: "Provider\nrequest aborted." }, 499
+        )
+        try {
+          const init = { path: "/api/v1/chat/completions" as const, method: "POST" as const, body: request }
+          await expect(bgRequest(init)).rejects.toMatchObject({
+            name: "AbortError", code: "REQUEST_ABORTED", status: 499
+          })
+          const response = await bgRequest({ ...init, returnResponse: true })
+          const { isExplicitRequestCancellation } = await import("@/services/request-events")
+          expect(isExplicitRequestCancellation(response.error)).toBe(true)
+          expect(response.status).toBe(499)
+          expect(warn).not.toHaveBeenCalled()
+          expect(mocks.storageSet.mock.calls.some(([key]) => key === "__tldwLastRequestError")).toBe(false)
+          expect(fetchMock).toHaveBeenCalledTimes(2)
+        } finally {
+          vi.unstubAllGlobals()
+        }
+      }
+    )
+
+    it.each([
+      { path: "/api/v1/chat/completions", method: "GET" },
+      { path: "/api/v1/chat/completions/other", method: "POST" },
+      { path: "/api/v1/chats/", method: "POST" }
+    ])("retains existing error behavior for $method $path", async ({ path, method }) => {
+      const { bgRequest } = await setupTransport("direct", { detail: "Config at /Users/private/provider.txt" }, 500)
+      try {
+        await expect(bgRequest({ path: path as `/${string}`, method: method as "GET" | "POST" }))
+          .rejects.toThrow("Config at /Users/private/provider.txt")
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+  })
+
   it("does not fall back to direct request when background returns non-2xx", async () => {
     mocks.sendMessage.mockResolvedValue({ ok: false, status: 500, error: "boom" })
     mocks.tldwRequest.mockResolvedValue({ ok: true, status: 200, data: { fallback: true } })
@@ -92,6 +480,7 @@ describe("background proxy fallback safety", () => {
   })
 
   it("does not replay a scoped POST when the response port closes ambiguously", async () => {
+    const servicePromptConfig = declareManualScope("https://api.example.com", 7)
     mocks.sendMessage.mockRejectedValue(
       new Error("The message port closed before a response was received.")
     )
@@ -106,11 +495,7 @@ describe("background proxy fallback safety", () => {
       path: "/api/v1/chats/",
       method: "POST",
       body: { title: "One chat" },
-      servicePromptConfig: {
-        serverUrl: "https://api.example.com",
-        authMode: "multi-user",
-        expectedUserId: 7
-      }
+      servicePromptConfig
     })).rejects.toThrow(/message port closed/i)
 
     expect(mocks.tldwRequest).not.toHaveBeenCalled()
@@ -1253,6 +1638,9 @@ describe("background proxy fallback safety", () => {
   })
 
   it("cancels a scoped worker request when the caller aborts after dispatch", async () => {
+    const servicePromptConfig = declareManualScope("https://api.example.com", 7)
+    let enterWorker!: () => void
+    const dispatched = new Promise<void>((resolve) => { enterWorker = resolve })
     let resolveWorkerRequest!: (value: unknown) => void
     mocks.sendMessage.mockImplementation((message: { type?: string }) => {
       if (message.type === "tldw:cancel-request") {
@@ -1260,6 +1648,7 @@ describe("background proxy fallback safety", () => {
       }
       return new Promise((resolve) => {
         resolveWorkerRequest = resolve
+        enterWorker()
       })
     })
     const controller = new AbortController()
@@ -1269,17 +1658,14 @@ describe("background proxy fallback safety", () => {
       method: "PUT",
       body: { parts: {}, expected_revision: null },
       abortSignal: controller.signal,
-      servicePromptConfig: {
-        serverUrl: "https://api.example.com",
-        authMode: "multi-user"
-      }
+      servicePromptConfig
     })
     const rejection = expect(pending).rejects.toMatchObject({
       name: "AbortError",
       code: "REQUEST_ABORTED"
     })
 
-    await Promise.resolve()
+    await dispatched
     const requestMessage = mocks.sendMessage.mock.calls.find(
       ([message]) => message?.type === "tldw:request"
     )?.[0]
@@ -1299,11 +1685,16 @@ describe("background proxy fallback safety", () => {
 
   it("cancels a scoped worker request when its runtime response times out", async () => {
     vi.useFakeTimers()
-    mocks.sendMessage.mockImplementation((message: { type?: string }) =>
-      message.type === "tldw:cancel-request"
-        ? Promise.resolve({ ok: true, cancelled: true })
-        : new Promise(() => undefined)
-    )
+    const servicePromptConfig = declareManualScope("https://api.example.com", 7)
+    let enterWorker!: () => void
+    const dispatched = new Promise<void>((resolve) => { enterWorker = resolve })
+    mocks.sendMessage.mockImplementation((message: { type?: string }) => {
+      if (message.type === "tldw:cancel-request") {
+        return Promise.resolve({ ok: true, cancelled: true })
+      }
+      enterWorker()
+      return new Promise(() => undefined)
+    })
     const controller = new AbortController()
     const { bgRequest } = await importProxy()
     const pending = bgRequest({
@@ -1312,15 +1703,12 @@ describe("background proxy fallback safety", () => {
       body: { parts: {}, expected_revision: null },
       timeoutMs: 100,
       abortSignal: controller.signal,
-      servicePromptConfig: {
-        serverUrl: "https://api.example.com",
-        authMode: "multi-user"
-      }
+      servicePromptConfig
     })
     const rejection = expect(pending).rejects.toThrow(
       "Extension messaging timeout"
     )
-    await Promise.resolve()
+    await dispatched
     const requestMessage = mocks.sendMessage.mock.calls.find(
       ([message]) => message?.type === "tldw:request"
     )?.[0]
@@ -1479,7 +1867,7 @@ describe("background proxy fallback safety", () => {
           }
         : null
     )
-    const fetchSpy = vi.fn(async () =>
+    const fetchSpy = vi.fn<typeof fetch>(async () =>
       new Response('data: {"ok":true}\n\ndata: [DONE]\n\n', {
         status: 200,
         headers: { "content-type": "text/event-stream" }
@@ -1539,7 +1927,7 @@ describe("background proxy fallback safety", () => {
         }
         return null
       })
-      const fetchSpy = vi.fn(async () =>
+      const fetchSpy = vi.fn<typeof fetch>(async () =>
         new Response("data: [DONE]\n\n", {
           status: 200,
           headers: { "content-type": "text/event-stream" }
@@ -1619,6 +2007,42 @@ describe("background proxy fallback safety", () => {
     expect(body.get("stream")).toBe("false")
     expect(body.get("source_audio")).toBeInstanceOf(Blob)
     expect(body.get("target_voice")).toBeInstanceOf(Blob)
+  })
+
+  it("appends the original browser File to direct multipart without extension serialization", async () => {
+    mocks.sendMessage.mockResolvedValue({ ok: true, status: 200, data: { ok: true } })
+    mocks.tldwRequest.mockResolvedValue({ ok: true, status: 200, data: { ok: true } })
+    const { bgUpload } = await importProxy()
+    const directFile = new File(["example"], "scan.pdf", { type: "application/pdf" })
+    const abortSignal = new AbortController().signal
+    await bgUpload({
+      path: "/api/v1/media/ingest/jobs",
+      method: "POST",
+      fileFieldName: "files",
+      directFile,
+      abortSignal,
+      timeoutMs: 20 * 60_000,
+    })
+    expect(mocks.sendMessage).not.toHaveBeenCalled()
+    const request = mocks.tldwRequest.mock.calls[0][0]
+    expect(request).toMatchObject({ abortSignal, timeoutMs: 20 * 60_000 })
+    expect((request.body as FormData).getAll("files")).toEqual([directFile])
+    expect((request.body as FormData).get("files")).toBe(directFile)
+    expect((request.body as FormData).has("file")).toBe(false)
+  })
+
+  it("uploads one large file when the canonical multipart field is explicit", async () => {
+    mocks.tldwRequest.mockResolvedValue({ ok: true, status: 200, data: { ok: true } })
+    const { bgUpload } = await importProxy()
+    const bytes = new Uint8Array(5820016)
+    await bgUpload({
+      path: "/api/v1/media/process-pdfs", method: "POST", preferDirect: true,
+      fileFieldName: "files", file: { name: "scan.pdf", type: "application/pdf", data: bytes }
+    })
+    const body = mocks.tldwRequest.mock.calls[0][0].body as FormData
+    expect(body.getAll("files")).toHaveLength(1)
+    expect((body.get("files") as Blob).size).toBe(bytes.byteLength)
+    expect(body.has("file")).toBe(false)
   })
 
   it("appends single direct-fallback uploads to files and the legacy file alias", async () => {
@@ -2353,6 +2777,91 @@ describe("background proxy fallback safety", () => {
     }
   )
 
+  it.each(["direct", "extension"].flatMap(transport => ["context", "branch"].map(kind => ({ transport, kind }))) as Array<{transport: "direct" | "extension"; kind: string}>)(
+    "retains a structured native $kind refusal through the real $transport completion stream without replay",
+    async ({ transport, kind }) => {
+      const detail = kind === "context" ? {
+        status: "unsupported_history_capability",
+        code: "unsupported_history_context_world_books"
+      } : { status: "stale_selection", code: "history_branch_changed", conversation_id: "owned-chat",
+        parent_message_id: "old-tip", leaf_ids: ["elsewhere"], history_version: 2 }
+      mocks.runtimeId = transport === "direct" ? null : "test-extension"
+      mocks.storageGet.mockImplementation(async (key) =>
+        key === "tldwConfig"
+          ? {
+              serverUrl: "http://127.0.0.1:19999",
+              authMode: "single-user",
+              apiKey: "synthetic-test-key",
+              credentialSource: "manual",
+              apiKeyPersistence: "device",
+              apiKeyServerOrigin: "http://127.0.0.1:19999"
+            }
+          : null
+      )
+      mocks.sendMessage.mockResolvedValue({ ok: true })
+      const listeners = new Set<(message: unknown) => void>()
+      const port = {
+        onMessage: {
+          addListener: (listener: (message: unknown) => void) =>
+            listeners.add(listener),
+          removeListener: (listener: (message: unknown) => void) =>
+            listeners.delete(listener)
+        },
+        onDisconnect: { addListener: vi.fn(), removeListener: vi.fn() },
+        postMessage: vi.fn((_payload: Record<string, unknown>) => {
+          for (const listener of listeners)
+            listener({
+              event: "error",
+              message: "HTTP 409",
+              status: 409,
+              details: { detail }
+            })
+        }),
+        disconnect: vi.fn()
+      }
+      mocks.connect.mockReturnValue(port)
+      const fetchSpy = vi.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
+          new Response(JSON.stringify({ detail }), {
+            status: 409,
+            headers: { "content-type": "application/json" }
+          })
+      )
+      vi.stubGlobal("fetch", fetchSpy)
+      try {
+        const { TldwApiClient } = await import("@/services/tldw/TldwApiClient")
+        const client = new TldwApiClient()
+        const consume = async () => {
+          for await (const chunk of client.streamChatCompletion({
+            model: "fixture-model",
+            messages: [{ role: "user", content: "original input" }]
+          })) {
+            void chunk
+          }
+        }
+        await expect(consume()).rejects.toMatchObject({
+          status: 409,
+          details: { detail }
+        })
+        expect(fetchSpy).toHaveBeenCalledTimes(transport === "direct" ? 1 : 0)
+        if (transport === "extension") {
+          expect(port.postMessage).toHaveBeenCalledOnce()
+          expect(port.postMessage.mock.calls[0]?.[0]).toMatchObject({
+            body: { stream: true }
+          })
+        } else {
+          const body = fetchSpy.mock.calls[0]?.[1]?.body
+          if (typeof body !== "string") throw new Error("Expected a JSON request body")
+          expect(
+            JSON.parse(body)
+          ).toMatchObject({ stream: true })
+        }
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    }
+  )
+
   it("does not replay a non-idempotent POST when port errors before first data chunk", async () => {
     mocks.sendMessage.mockResolvedValue({ ok: true })
     const onMessageListeners = new Set<(msg: any) => void>()
@@ -2617,6 +3126,81 @@ describe("background proxy fallback safety", () => {
       expect(fetchSpy).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("bounds direct stream response acquisition before any headers arrive", async () => {
+    vi.useFakeTimers()
+    mocks.runtimeId = null
+    mocks.storageGet.mockImplementation(async (key: string) => key === "tldwConfig" ? {
+      serverUrl: "http://127.0.0.1:19999", authMode: "single-user", apiKey: "synthetic-test-key",
+      credentialSource: "manual", apiKeyPersistence: "device", apiKeyServerOrigin: "http://127.0.0.1:19999"
+    } : null)
+    const requestState: { signal: AbortSignal | null } = { signal: null }
+    const fetchSpy = vi.fn((_input: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      requestState.signal = init!.signal!
+      requestState.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true })
+    }))
+    vi.stubGlobal("fetch", fetchSpy)
+    const caller = new AbortController()
+    try {
+      const { bgStream } = await importProxy()
+      const consume = async () => {
+        for await (const chunk of bgStream({
+          path: "/api/v1/rag/search/stream", method: "POST", body: { query: "Cedar" },
+          streamIdleTimeoutMs: 50, abortSignal: caller.signal, sanitizeRagProviderStreamError: true
+        })) { void chunk }
+      }
+      const handled = consume().catch((error: Error) => error)
+      await vi.advanceTimersByTimeAsync(51)
+      const timedOut = requestState.signal?.aborted
+      // Baseline cleanup must also terminate the deliberately unanswered fetch.
+      if (!timedOut) caller.abort()
+      const error = await handled
+      expect(timedOut).toBe(true)
+      expect(error).toMatchObject({ message: expect.stringMatching(/timed out/i) })
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each(["idle", "caller"] as const)("owns errored-body cancellation after %s abort", async (cause) => {
+    mocks.runtimeId = null
+    mocks.storageGet.mockImplementation(async (key: string) => key === "tldwConfig" ? {
+      serverUrl: "http://127.0.0.1:19999", authMode: "single-user", apiKey: "synthetic-test-key",
+      credentialSource: "manual", apiKeyPersistence: "device", apiKeyServerOrigin: "http://127.0.0.1:19999"
+    } : null)
+    const unhandled: unknown[] = []
+    const observe = (reason: unknown) => { unhandled.push(reason) }
+    process.on("unhandledRejection", observe)
+    const caller = new AbortController()
+    let bodyStarted!: () => void
+    const started = new Promise<void>((resolve) => { bodyStarted = resolve })
+    const fetchSpy = vi.fn(async (_input: unknown, init?: RequestInit) => new Response(new ReadableStream({
+      start(controller) {
+        init!.signal!.addEventListener("abort", () => controller.error(new DOMException("BodyStreamBuffer was aborted", "AbortError")), { once: true })
+        bodyStarted()
+      }
+    }), { status: 200, headers: { "Content-Type": "text/event-stream" } }))
+    vi.stubGlobal("fetch", fetchSpy)
+    try {
+      const { bgStream } = await importProxy()
+      const consume = async () => { for await (const chunk of bgStream({ path: "/api/v1/rag/search/stream", method: "POST", body: { query: "Cedar" }, streamIdleTimeoutMs: cause === "idle" ? 10 : 1000, abortSignal: caller.signal, sanitizeRagProviderStreamError: true })) { void chunk } }
+      const handled = consume().catch((error: Error) => error)
+      await started
+      if (cause === "caller") caller.abort()
+      const error = await handled
+      if (cause === "idle") expect(error).toMatchObject({ message: expect.stringMatching(/timed out/i) })
+      else expect(error).toMatchObject({ name: "AbortError" })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(unhandled).toEqual([])
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      process.off("unhandledRejection", observe)
       vi.unstubAllGlobals()
     }
   })
@@ -3188,12 +3772,12 @@ describe("background proxy fallback safety", () => {
     delete process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE
     process.env.NEXT_PUBLIC_API_URL = "https://api.example.test"
     Object.defineProperty(globalThis, "window", {
-      value: {
+      value: Object.assign(new EventTarget(), {
         location: {
           origin: "https://webui.example.test",
           protocol: "https:"
         }
-      },
+      }),
       configurable: true
     })
     mocks.sendMessage.mockResolvedValue(null)
@@ -3202,6 +3786,7 @@ describe("background proxy fallback safety", () => {
       if (key === "tldwConfig") {
         return {
           authMode: "multi-user",
+          authSource: "manual",
           accessToken: "expired-access",
           refreshToken: "refresh-token"
         }
@@ -3248,6 +3833,7 @@ describe("background proxy fallback safety", () => {
 
     vi.stubGlobal("fetch", fetchSpy as any)
 
+    await useActualRequestCore()
     const { bgStream } = await importProxy()
     const chunks: string[] = []
 
@@ -3345,6 +3931,7 @@ describe("background proxy fallback safety", () => {
     const storedConfig = {
       serverUrl: "http://127.0.0.1:8000",
       authMode: "multi-user",
+      authSource: "manual",
       accessToken: "expired-access",
       refreshToken: "old-refresh",
       orgId: 1,
@@ -3390,6 +3977,7 @@ describe("background proxy fallback safety", () => {
     })
     vi.stubGlobal("fetch", fetchSpy as any)
 
+    await useActualRequestCore()
     const { bgStream } = await importProxy()
     const chunks: string[] = []
 
@@ -3436,6 +4024,7 @@ describe("background proxy fallback safety", () => {
     let storedConfig = {
       serverUrl: "http://127.0.0.1:8000",
       authMode: "multi-user",
+      authSource: "manual",
       accessToken: "expired-access",
       refreshToken: "old-refresh"
     }
@@ -3473,6 +4062,7 @@ describe("background proxy fallback safety", () => {
     })
     vi.stubGlobal("fetch", fetchSpy as any)
 
+    await useActualRequestCore()
     const { bgStream } = await importProxy()
     const consume = async () => {
       for await (const _chunk of bgStream({
@@ -3483,24 +4073,34 @@ describe("background proxy fallback safety", () => {
         // no-op
       }
     }
-    const result = expect(consume()).rejects.toMatchObject({
+    const consumption = consume()
+    const result = expect(consumption).rejects.toMatchObject({
       status: 412,
       details: { detail: { code: "request_config_scope_changed" } }
     })
+    try {
+      await Promise.race([
+        refreshStarted,
+        result.then(() => { throw new Error("fixture_refresh_not_entered") })
+      ])
+      const replacement = {
+        serverUrl: "http://127.0.0.1:8000",
+        authMode: "multi-user",
+        authSource: "manual",
+        accessToken: "other-account-access",
+        refreshToken: "other-account-refresh"
+      }
+      storedConfig = replacement
+      releaseRefresh()
+      await result
 
-    await refreshStarted
-    const replacement = {
-      serverUrl: "http://127.0.0.1:8000",
-      authMode: "multi-user",
-      accessToken: "other-account-access",
-      refreshToken: "other-account-refresh"
+      expect(storedConfig).toEqual(replacement)
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      releaseRefresh()
+      await consumption.catch(() => undefined)
+      vi.unstubAllGlobals()
     }
-    storedConfig = replacement
-    releaseRefresh()
-    await result
-
-    expect(storedConfig).toEqual(replacement)
-    expect(fetchSpy).toHaveBeenCalledTimes(2)
   })
 
   it("falls back directly when runtime ping preflight times out", async () => {
@@ -3700,6 +4300,98 @@ describe("background proxy fallback safety", () => {
       '{"choices":[{"delta":{"content":"D"}}]}',
       '{"choices":[{"delta":{"content":"E"}}]}'
     ])
+  })
+
+  const CUT_OFF_EVENT = '"event":"stream_transport_interrupted"'
+
+  it.each([
+    ["ends without [DONE]", { event: "done", incomplete: true }, true, true],
+    ["ends with [DONE]", { event: "done" }, true, false],
+    ["ends without [DONE] for a caller that does not expect it", { event: "done", incomplete: true }, false, false]
+  ])("CM-03: a port stream that %s reports a cut-off reply only when [DONE] is expected", async (_label, doneMessage, expectDoneSentinel, reportsCutOff) => {
+    mocks.sendMessage.mockResolvedValue({ ok: true })
+    const onMessageListeners = new Set<(msg: any) => void>()
+    const port = {
+      onMessage: {
+        addListener: (listener: (msg: any) => void) => onMessageListeners.add(listener),
+        removeListener: (listener: (msg: any) => void) => onMessageListeners.delete(listener)
+      },
+      onDisconnect: { addListener: vi.fn(), removeListener: vi.fn() },
+      postMessage: vi.fn(() => {
+        onMessageListeners.forEach((listener) =>
+          listener({ event: "data", data: '{"choices":[{"delta":{"content":"Half an answer"}}]}' })
+        )
+        onMessageListeners.forEach((listener) => listener(doneMessage))
+      }),
+      disconnect: vi.fn()
+    }
+    mocks.connect.mockReturnValue(port as any)
+    vi.stubGlobal("requestAnimationFrame", ((cb: FrameRequestCallback) => {
+      cb(0)
+      return 1
+    }) as any)
+
+    const { bgStream } = await importProxy()
+    const chunks: string[] = []
+    try {
+      for await (const chunk of bgStream({
+        path: "/api/v1/chat/completions",
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: { stream: true, messages: [] },
+        expectDoneSentinel
+      })) {
+        chunks.push(chunk)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+
+    expect(chunks[0]).toBe('{"choices":[{"delta":{"content":"Half an answer"}}]}')
+    expect(chunks.some((chunk) => chunk.includes(CUT_OFF_EVENT))).toBe(reportsCutOff)
+  })
+
+  it.each([
+    ["without [DONE]", 'data: {"choices":[{"delta":{"content":"Half"}}]}\n\n', true],
+    ["with [DONE]", 'data: {"choices":[{"delta":{"content":"Whole"}}]}\n\ndata: [DONE]\n\n', false],
+    ["with a final [DONE] and no newline", 'data: {"choices":[{"delta":{"content":"Whole"}}]}\n\ndata: [DONE]', false]
+  ])("CM-03: a direct stream body that ends %s is reported as cut off only without [DONE]", async (_label, body, reportsCutOff) => {
+    mocks.sendMessage.mockResolvedValue({ ok: false })
+    mocks.storageGet.mockImplementation(async (key: string) => {
+      if (key === "tldwConfig") {
+        return {
+          serverUrl: "http://127.0.0.1:8000",
+          authMode: "single-user",
+          apiKey: "test-key-not-placeholder",
+          credentialSource: "manual",
+          apiKeyPersistence: "device",
+          apiKeyServerOrigin: "http://127.0.0.1:8000"
+        }
+      }
+      return null
+    })
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
+    ) as any)
+
+    const { bgStream } = await importProxy()
+    const chunks: string[] = []
+    try {
+      for await (const chunk of bgStream({
+        path: "/api/v1/chat/completions",
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: { stream: true, messages: [] },
+        expectDoneSentinel: true
+      })) {
+        chunks.push(chunk)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+
+    expect(chunks[0]).toContain('"choices"')
+    expect(chunks.some((chunk) => chunk.includes(CUT_OFF_EVENT))).toBe(reportsCutOff)
   })
 })
 
@@ -4319,3 +5011,115 @@ describe("background proxy GET coalescing", () => {
     expect(mocks.tldwRequest).toHaveBeenCalledTimes(2)
   })
 })
+
+it.each([
+  ["/api/v1/chats/child", "GET"],
+  ["/api/v1/chats/child/settings?scope_type=workspace&workspace_id=original", "GET"],
+  ["/api/v1/chats/child/settings?scope_type=workspace&workspace_id=original", "PUT"]
+])("forwards scoped fork inspection/settings through actual proxy: %s %s", async (path, method) => {
+  vi.resetModules()
+  vi.useRealTimers()
+  mocks.runtimeId = "test-extension"
+  mocks.sendMessage.mockReset()
+  mocks.connect.mockReset()
+  mocks.tldwRequest.mockReset()
+  mocks.getRuntimeSingleUserApiKeyOverride.mockReturnValue(null)
+  mocks.storageSet.mockReset().mockResolvedValue(undefined)
+  mocks.storageRemove.mockReset().mockResolvedValue(undefined)
+  mocks.sessionStorageGet.mockResolvedValue(null)
+  const servicePromptConfig = declareManualScope("https://api.example.com", 7)
+  mocks.sendMessage.mockResolvedValue({ok: true, status: 200, data: {conversation_id: "child", settings: {}}})
+  const {bgRequest} = await importProxy()
+  await bgRequest({path: path as `/api/v1/${string}`, method: method as "GET" | "PUT", servicePromptConfig, headers: {"X-TLDW-Expected-User-ID": "7"}, ...(method === "PUT" ? {body: {settings: {authorNote: "explicit"}}} : {})})
+  expect(mocks.sendMessage).toHaveBeenCalledWith(expect.objectContaining({payload: expect.objectContaining({path, method, servicePromptConfig})}))
+})
+
+
+describe("classification captured worker scope", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.useRealTimers();
+    mocks.runtimeId = "test-extension";
+    mocks.sendMessage.mockReset();
+    mocks.tldwRequest.mockReset();
+    mocks.getRuntimeSingleUserApiKeyOverride.mockReturnValue(null);
+    mocks.storageGet.mockResolvedValue(null);
+    mocks.sessionStorageGet.mockResolvedValue(null);
+  });
+  const body = {
+    request_id: "0a348e21-7cd9-4ab6-8f22-06665df99685",
+    provider: "llama.cpp",
+    model: "existing-model",
+    criterion: "Flag unpublished access codes.",
+    text: "Fictional sample.",
+  };
+  const config = {
+    serverUrl: "https://original.test",
+    authMode: "single-user" as const,
+    apiKey: "classification-fixture-key",
+  };
+
+  it("classification Stop sends cancellation for the exact authority-checked worker request", async () => {
+    let finish!: (value: unknown) => void;
+    mocks.sendMessage.mockImplementation((message: { type?: string }) => {
+      if (message.type === "tldw:connection-authority")
+        return Promise.resolve({ ok: true, epoch: "checked-epoch" });
+      if (message.type === "tldw:cancel-request")
+        return Promise.resolve({ ok: true, cancelled: true });
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    });
+    const { classifyModeration } = await import("@/services/moderation");
+    const controller = new AbortController();
+    const pending = classifyModeration(body, {
+      configSnapshot: config,
+      abortSignal: controller.signal,
+    });
+    const rejection = expect(pending).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    await vi.waitFor(() =>
+      expect(
+        mocks.sendMessage.mock.calls.some(
+          ([message]) => message.type === "tldw:request",
+        ),
+      ).toBe(true),
+    );
+    const request = mocks.sendMessage.mock.calls.find(
+      ([message]) => message.type === "tldw:request",
+    )![0];
+    expect(request.payload).toMatchObject({
+      expectedConnectionAuthority: expect.any(String),
+      expectedConnectionEpoch: "checked-epoch",
+      requestId: expect.any(String),
+      path: "/api/v1/moderation/classify",
+    });
+    controller.abort();
+    await rejection;
+    expect(mocks.sendMessage).toHaveBeenCalledWith({
+      type: "tldw:cancel-request",
+      payload: { requestId: request.payload.requestId },
+    });
+    finish({ ok: true, status: 200, data: {} });
+    await Promise.resolve();
+    expect(mocks.tldwRequest).not.toHaveBeenCalled();
+  });
+
+  it("classification refuses a changed account before handing any body to the worker", async () => {
+    mocks.sendMessage.mockResolvedValue({ ok: false });
+    const { classifyModeration } = await import("@/services/moderation");
+    await expect(
+      classifyModeration(body, {
+        configSnapshot: config,
+        abortSignal: new AbortController().signal,
+      }),
+    ).rejects.toThrow(/changed|scope/i);
+    expect(
+      mocks.sendMessage.mock.calls.every(
+        ([message]) => message.type === "tldw:connection-authority",
+      ),
+    ).toBe(true);
+    expect(mocks.tldwRequest).not.toHaveBeenCalled();
+  });
+});

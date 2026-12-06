@@ -16,6 +16,29 @@ Use these pages when you want recurring work, integrations, server operations, t
 | `/skills` | Advanced self-hosted | Inspect or manage skill-facing surfaces. | Skill discovery, capability review. |
 | `/notifications` | WebUI | View notification inbox and alert state. | Background job notices, task alerts. |
 
+### Recurring Question results
+
+For RAG-backed runs started with `POST /api/v1/scheduled-tasks/definitions/{id}/runs`,
+the default `findings_only` policy surfaces matching evidence as an unread
+finding in Results. In optional generation mode, the finding contains the
+generated answer when one is available, or the matching evidence on its own.
+Attention-worthy failures can appear as separate failure entries.
+
+The compatibility endpoint `POST /api/v1/scheduled-tasks/definitions/{id}/run`
+uses the generation-only executor. With `findings_only` or `every_run`
+visibility, a successful optional-mode run publishes its answer as an unread
+finding. The settings in effect at completion determine where it appears.
+The Home and Results settings can disable either destination. The run still
+appears in task history when both destinations are disabled.
+List requests can select `destination=home` or `destination=results` to apply
+the corresponding filter before pagination. A finding's direct link remains
+available to its owner.
+
+When retrieval finds no matching evidence, the run completes with outcome
+`no_match`. Find that outcome in the definition's run history or at
+`GET /api/v1/scheduled-tasks/runs/{run_id}`. For that run,
+`GET /api/v1/scheduled-tasks/results?run_id={run_id}` returns an empty list.
+
 ## Safety And Review Pages
 
 | Page or feature | Surface/status | What it lets you do | Common uses |
@@ -41,6 +64,42 @@ Use these pages when you want recurring work, integrations, server operations, t
 | `/admin/orgs`, `/admin/rbac`, `/admin/rate-limiting` | Admin/operator | Manage organizations, permissions, and rate limits. | Multi-user administration. |
 | `/admin/usage` | Admin/operator | Inspect usage state. | Quota and usage review. |
 | `/admin/watchlists-items`, `/admin/watchlists-runs` | Admin/operator | Inspect watchlist item and run administration. | Watchlist operations. |
+
+## Recovering an interrupted scheduled executor
+
+Scheduled question/agent Jobs hold a durable execution claim for their schedule
+slot. A replaced or expired Jobs lease does not prove the previous executor has
+stopped, so another delivery cannot steal that claim. Normal completion, failure,
+and cancellation release the claim after execution stops. A failed terminal-state
+write is retryable; a hard process exit may require operator reconciliation.
+
+If worker logs report `needs execution reconciliation`, first stop all automation
+workers for that deployment, disable their automatic restart, and verify that the
+previous executor process has exited. Inspect the owner, run, and Jobs records and
+retain their identifiers before changing anything. If the process may still be
+running, leave the claim intact.
+
+After confirming execution stopped, use the deployment's configured environment
+and virtual environment to inspect and release the exact claim through the
+database interface:
+
+```python
+from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import ScheduledTasksDatabase
+
+db = ScheduledTasksDatabase.for_user(user_id=OWNER_ID)
+run = db.get_run(owner_id=OWNER_ID, run_id=RUN_ID)
+claim = run.run_summary.get("execution_claim") if run else None
+# Inspect this claim and verify it belongs to the stopped attempt first.
+if claim:
+    db.release_scheduled_task_run_claim(
+        owner_id=OWNER_ID, run_id=RUN_ID, claim_id=claim["id"]
+    )
+```
+
+Use the existing Jobs retry controls for the same job and schedule slot, then
+restart workers. Keep the original run identity; starting a new slot would create
+new work. This recovery does not promise exactly-once arbitrary external effects;
+the current consumer continues to prohibit unapproved tool execution.
 
 ## Related Docs
 

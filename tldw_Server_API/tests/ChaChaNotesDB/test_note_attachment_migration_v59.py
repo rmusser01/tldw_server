@@ -8,16 +8,20 @@ import sqlite3
 import threading
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, QueryResult
+from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema, schema_bootstrap, sqlite_schema
+from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     SchemaError,
 )
+from tldw_Server_API.tests.helpers import chacha_postgres_ladder as ladder
 
 pytestmark = pytest.mark.unit
 
@@ -30,23 +34,31 @@ BLOB_HASH = "sha256:" + "a" * 64
 OBJECT_HASH = "sha256:" + "b" * 64
 
 
-def _prepare_v58_database(db_path: Path) -> None:
-    """Create the preceding real schema, then remove only v59 state."""
+@pytest.fixture(autouse=True)
+def _v59_migration_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep this historical contract scoped to its v59 migration boundary."""
+    monkeypatch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 59)
 
-    db = CharactersRAGDB(str(db_path), client_id=OWNER)
+
+def _seed_historical_parent_note(db: CharactersRAGDB, title: str) -> None:
+    """Seed real historical rows without current-schema semantic hooks."""
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO notes(id,title,content,client_id) VALUES (?,?,?,?)",
+            (NOTE_ID, title, "Body", OWNER),
+        )
+
+
+def _prepare_v58_database(db_path: Path) -> None:
+    """Build the actual preceding schema through the numbered migrations."""
+
+    with patch.object(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 58):
+        db = CharactersRAGDB(str(db_path), client_id=OWNER)
     try:
         if db.get_note_by_id(NOTE_ID) is None:
-            db.add_note("Attachment parent", "Body", note_id=NOTE_ID)
+            _seed_historical_parent_note(db, "Attachment parent")
     finally:
         db.close_all_connections()
-
-    with sqlite3.connect(db_path) as conn:
-        conn.execute("PRAGMA foreign_keys = OFF")
-        conn.execute("DROP TABLE IF EXISTS note_attachments")
-        conn.execute(
-            "UPDATE db_schema_version SET version = 58 WHERE schema_name = ?",
-            (CharactersRAGDB._SCHEMA_NAME,),
-        )
 
 
 def _registry_schema(conn: sqlite3.Connection) -> tuple[str, tuple[tuple[str, str], ...]]:
@@ -103,7 +115,7 @@ def _raw_insert(conn: sqlite3.Connection, **overrides: object) -> None:
 
 def test_postgres_v4_conversion_namespaces_keyword_indexes() -> None:
     db = object.__new__(CharactersRAGDB)
-    statements = db._convert_sqlite_schema_to_postgres_statements(db._FULL_SCHEMA_SQL_V4)
+    statements = postgres_schema._convert_sqlite_schema_to_postgres_statements(db.ctx, db._FULL_SCHEMA_SQL_V4)
     keyword_index = next(
         statement
         for statement in statements
@@ -115,10 +127,10 @@ def test_postgres_v4_conversion_namespaces_keyword_indexes() -> None:
 
 def test_postgres_v59_accepts_effective_current_schema_owner_role() -> None:
     migration_source = inspect.getsource(
-        CharactersRAGDB._migrate_from_v58_to_v59_postgres
+        postgres_steps._migrate_from_v58_to_v59_postgres
     )
     verification_source = inspect.getsource(
-        CharactersRAGDB._verify_note_attachment_schema_postgres
+        postgres_schema._verify_note_attachment_schema_postgres
     )
 
     assert "pg_has_role(current_user, namespace_row.nspowner, 'USAGE')" in migration_source
@@ -135,7 +147,7 @@ def test_sqlite_v58_to_v59_creates_empty_canonical_registry(tmp_path: Path) -> N
     migrated = CharactersRAGDB(str(db_path), client_id=OWNER)
     try:
         with migrated.transaction() as conn:
-            assert migrated._get_db_version(conn) == 59
+            assert migrated._get_db_version(conn) == CharactersRAGDB._CURRENT_SCHEMA_VERSION
             columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(note_attachments)")}
             assert columns == {
                 "client_id",
@@ -223,7 +235,7 @@ def test_sqlite_v59_rejects_noncanonical_registry_rows(
 ) -> None:
     db = CharactersRAGDB(str(tmp_path / f"invalid-{uuid4()}.sqlite"), client_id=OWNER)
     try:
-        db.add_note("Parent", "Body", note_id=NOTE_ID)
+        _seed_historical_parent_note(db, "Parent")
         with pytest.raises(sqlite3.IntegrityError), db.transaction() as conn:
             _raw_insert(conn, **overrides)
     finally:
@@ -245,7 +257,7 @@ def test_sqlite_v59_rejects_noninteger_storage_classes(
 ) -> None:
     db = CharactersRAGDB(str(tmp_path / f"storage-class-{uuid4()}.sqlite"), client_id=OWNER)
     try:
-        db.add_note("Parent", "Body", note_id=NOTE_ID)
+        _seed_historical_parent_note(db, "Parent")
         with pytest.raises(sqlite3.IntegrityError), db.transaction() as conn:
             _raw_insert(conn, **overrides)
     finally:
@@ -255,7 +267,7 @@ def test_sqlite_v59_rejects_noninteger_storage_classes(
 def test_sqlite_v59_restricts_hard_note_delete(tmp_path: Path) -> None:
     db = CharactersRAGDB(str(tmp_path / "restrict-note-delete.sqlite"), client_id=OWNER)
     try:
-        db.add_note("Parent", "Body", note_id=NOTE_ID)
+        _seed_historical_parent_note(db, "Parent")
         with db.transaction() as conn:
             _raw_insert(conn)
         with pytest.raises(sqlite3.IntegrityError), db.transaction() as conn:
@@ -292,20 +304,16 @@ def test_sqlite_v59_post_ddl_failure_rolls_back_registry_and_version(
 ) -> None:
     db_path = tmp_path / "attachments-post-ddl-failure.sqlite"
     _prepare_v58_database(db_path)
-    create_schema = CharactersRAGDB._create_note_attachment_schema_sqlite
+    create_schema = sqlite_schema._create_note_attachment_schema_sqlite
 
-    def fail_after_ddl(self: CharactersRAGDB, conn: sqlite3.Connection) -> None:
-        create_schema(self, conn)
+    def fail_after_ddl(ctx: object, conn: sqlite3.Connection) -> None:
+        create_schema(ctx, conn)
         assert conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'note_attachments'"
         ).fetchone() is not None
         raise SchemaError("injected post-DDL registry failure")
 
-    monkeypatch.setattr(
-        CharactersRAGDB,
-        "_create_note_attachment_schema_sqlite",
-        fail_after_ddl,
-    )
+    monkeypatch.setattr(sqlite_schema, "_create_note_attachment_schema_sqlite", fail_after_ddl)
     with pytest.raises(CharactersRAGDBError, match="injected post-DDL registry failure"):
         CharactersRAGDB(str(db_path), client_id=OWNER)
 
@@ -347,7 +355,7 @@ def test_sqlite_v59_initializer_serializes_on_one_schema_authority(tmp_path: Pat
 
     assert not any(thread.is_alive() for thread in threads)
     assert errors == []
-    assert sorted(versions) == [59, 59]
+    assert sorted(versions) == [CharactersRAGDB._CURRENT_SCHEMA_VERSION] * 2
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM note_attachments").fetchone()[0] == 0
 
@@ -794,6 +802,19 @@ def _postgres_db(backend: _PostgresMigrationBackend) -> CharactersRAGDB:
     return db
 
 
+@pytest.fixture
+def fake_postgres_migration_coordinator(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let in-memory backends exercise the coordinator's transaction boundary."""
+
+    @contextlib.contextmanager
+    def coordinator(backend: Any, lock_timeout: str):
+        assert lock_timeout == CharactersRAGDB._NOTES_MOODBOARD_STUDIO_V61_POSTGRES_STATEMENT_TIMEOUT
+        with backend.transaction() as conn:
+            yield conn
+
+    monkeypatch.setattr(schema_bootstrap, "postgres_schema_migration", coordinator)
+
+
 class _PostgresV59BeforePostMigrationTablesBackend(_PostgresMigrationBackend):
     def execute(
         self,
@@ -811,7 +832,7 @@ def test_postgres_v59_does_not_require_post_migration_workspace_tables() -> None
     backend = _PostgresV59BeforePostMigrationTablesBackend()
     db = _postgres_db(backend)
 
-    db._migrate_from_v58_to_v59_postgres(object())
+    postgres_steps._migrate_from_v58_to_v59_postgres(db.ctx, object())
 
     statements = [statement for statement, _ in backend.calls]
     assert any(
@@ -824,8 +845,8 @@ def test_postgres_v59_migration_uses_verified_lock_rls_and_version_order() -> No
     backend = _PostgresMigrationBackend()
     db = _postgres_db(backend)
 
-    assert hasattr(db, "_migrate_from_v58_to_v59_postgres")
-    db._migrate_from_v58_to_v59_postgres(object())
+    assert callable(postgres_steps._migrate_from_v58_to_v59_postgres)
+    postgres_steps._migrate_from_v58_to_v59_postgres(db.ctx, object())
 
     statements = [statement for statement, _ in backend.calls]
     lock_index = next(i for i, sql in enumerate(statements) if sql.startswith("LOCK TABLE"))
@@ -874,7 +895,7 @@ def test_postgres_v59_rejects_unverified_owner_before_ddl_or_force_relaxation() 
     db = _postgres_db(backend)
 
     with pytest.raises(SchemaError, match="schema-owner|schema owner"):
-        db._migrate_from_v58_to_v59_postgres(object())
+        postgres_steps._migrate_from_v58_to_v59_postgres(db.ctx, object())
 
     statements = [statement for statement, _ in backend.calls]
     assert not any("NO FORCE ROW LEVEL SECURITY" in statement for statement in statements)
@@ -887,7 +908,7 @@ def test_postgres_v59_rejects_preexisting_registry_before_version_advance() -> N
     db = _postgres_db(backend)
 
     with pytest.raises(SchemaError, match="note_attachments|registry|collision"):
-        db._migrate_from_v58_to_v59_postgres(object())
+        postgres_steps._migrate_from_v58_to_v59_postgres(db.ctx, object())
 
     assert not any(
         "INSERT INTO db_schema_version" in statement for statement, _ in backend.calls
@@ -895,12 +916,13 @@ def test_postgres_v59_rejects_preexisting_registry_before_version_advance() -> N
 
 
 def test_postgres_initializer_locks_schema_version_before_v59_migration() -> None:
-    source = inspect.getsource(CharactersRAGDB._initialize_schema_postgres)
-    assert "_get_schema_version_postgres(conn, lock=True)" in source
-    assert "if current_version < 59:" in source
-    assert source.index("_get_schema_version_postgres(conn, lock=True)") < source.index(
-        "_migrate_from_v58_to_v59_postgres(conn)"
-    )
+    fn = ladder.postgres_init_function()
+    calls = ladder.ladder_calls(fn)
+    order = ladder.names(calls)
+    first_lock = calls[order.index("_get_schema_version_postgres")]
+    assert first_lock.kwargs == {"lock": True}
+    assert "_migrate_from_v58_to_v59_postgres" in ladder.names(ladder.branch_calls(fn, 59))
+    assert order.index("_get_schema_version_postgres") < order.index("_migrate_from_v58_to_v59_postgres")
 
 
 def test_live_postgres_tenancy_test_delegates_availability_to_shared_fixture() -> None:
@@ -919,7 +941,7 @@ def test_postgres_v59_catalog_verifier_rejects_type_or_check_drift(drift: str) -
     db = _postgres_db(backend)
 
     with pytest.raises(SchemaError, match="catalog|schema|registry"):
-        db._verify_note_attachment_schema_postgres(object())
+        postgres_schema._verify_note_attachment_schema_postgres(db.ctx, object())
 
 
 def test_postgres_v59_catalog_verifier_rejects_check_with_or_true() -> None:
@@ -927,7 +949,7 @@ def test_postgres_v59_catalog_verifier_rejects_check_with_or_true() -> None:
     db = _postgres_db(backend)
 
     with pytest.raises(SchemaError, match="check catalog drifted"):
-        db._verify_note_attachment_schema_postgres(object())
+        postgres_schema._verify_note_attachment_schema_postgres(db.ctx, object())
 
 
 def test_postgres_v59_catalog_verifier_rejects_live_predicate_with_and_false() -> None:
@@ -935,21 +957,21 @@ def test_postgres_v59_catalog_verifier_rejects_live_predicate_with_and_false() -
     db = _postgres_db(backend)
 
     with pytest.raises(SchemaError, match="index catalog drifted"):
-        db._verify_note_attachment_schema_postgres(object())
+        postgres_schema._verify_note_attachment_schema_postgres(db.ctx, object())
 
 
 def test_postgres_v59_catalog_verifier_accepts_canonical_catalog_render() -> None:
     backend = _PostgresCatalogBackend(drift="canonical_catalog_render")
     db = _postgres_db(backend)
 
-    db._verify_note_attachment_schema_postgres(object())
+    postgres_schema._verify_note_attachment_schema_postgres(db.ctx, object())
 
 
 def test_postgres_v59_catalog_verifier_supports_pg18_not_null_catalog_rows() -> None:
     backend = _PostgresCatalogBackend(drift="pg18_not_null_constraints")
     db = _postgres_db(backend)
 
-    db._verify_note_attachment_schema_postgres(object())
+    postgres_schema._verify_note_attachment_schema_postgres(db.ctx, object())
 
 
 def test_postgres_v59_catalog_verifier_rejects_extra_non_null_constraint() -> None:
@@ -957,7 +979,7 @@ def test_postgres_v59_catalog_verifier_rejects_extra_non_null_constraint() -> No
     db = _postgres_db(backend)
 
     with pytest.raises(SchemaError, match="constraint catalog drifted"):
-        db._verify_note_attachment_schema_postgres(object())
+        postgres_schema._verify_note_attachment_schema_postgres(db.ctx, object())
 
 
 def test_postgres_v59_catalog_verifier_rejects_cross_owner_rls_drift() -> None:
@@ -965,7 +987,7 @@ def test_postgres_v59_catalog_verifier_rejects_cross_owner_rls_drift() -> None:
     db = _postgres_db(backend)
 
     with pytest.raises(SchemaError, match="RLS policy catalog drifted"):
-        db._verify_note_attachment_schema_postgres(object())
+        postgres_schema._verify_note_attachment_schema_postgres(db.ctx, object())
 
 
 @pytest.mark.parametrize(
@@ -979,7 +1001,7 @@ def test_postgres_v59_catalog_verifier_rejects_incomplete_catalog_identity(
     db = _postgres_db(backend)
 
     with pytest.raises(SchemaError, match="catalog|schema|registry|constraint|foreign key"):
-        db._verify_note_attachment_schema_postgres(object())
+        postgres_schema._verify_note_attachment_schema_postgres(db.ctx, object())
 
 
 def test_postgres_v59_catalog_verifier_rejects_extra_attachment_policy() -> None:
@@ -987,7 +1009,7 @@ def test_postgres_v59_catalog_verifier_rejects_extra_attachment_policy() -> None
     db = _postgres_db(backend)
 
     with pytest.raises(SchemaError, match="RLS policy catalog drifted"):
-        db._verify_note_attachment_schema_postgres(object())
+        postgres_schema._verify_note_attachment_schema_postgres(db.ctx, object())
 
 
 def test_postgres_v59_catalog_verifier_rejects_canonical_policy_or_true() -> None:
@@ -995,7 +1017,7 @@ def test_postgres_v59_catalog_verifier_rejects_canonical_policy_or_true() -> Non
     db = _postgres_db(backend)
 
     with pytest.raises(SchemaError, match="RLS policy catalog drifted"):
-        db._verify_note_attachment_schema_postgres(object())
+        postgres_schema._verify_note_attachment_schema_postgres(db.ctx, object())
 
 
 @pytest.mark.parametrize(
@@ -1007,14 +1029,14 @@ def test_postgres_v59_catalog_verifier_requires_exact_policy_metadata(drift: str
     db = _postgres_db(backend)
 
     with pytest.raises(SchemaError, match="RLS policy catalog drifted"):
-        db._verify_note_attachment_schema_postgres(object())
+        postgres_schema._verify_note_attachment_schema_postgres(db.ctx, object())
 
 
 def test_postgres_v59_catalog_verifier_uses_complete_fixed_catalog_queries() -> None:
     backend = _PostgresCatalogBackend()
     db = _postgres_db(backend)
 
-    db._verify_note_attachment_schema_postgres(object())
+    postgres_schema._verify_note_attachment_schema_postgres(db.ctx, object())
 
     statements = [statement for statement, _ in backend.calls]
     column_query = next(
@@ -1033,7 +1055,9 @@ def test_postgres_v59_catalog_verifier_uses_complete_fixed_catalog_queries() -> 
     assert "policyname =" not in policy_query
 
 
-def test_postgres_current_v59_marker_rejects_missing_live_name_index_after_version_lock() -> None:
+def test_postgres_current_v59_marker_rejects_missing_live_name_index_after_version_lock(
+    fake_postgres_migration_coordinator: None,
+) -> None:
     backend = _PostgresCatalogBackend(drift="missing_live_index")
     db = _postgres_db(backend)
 
@@ -1087,7 +1111,9 @@ class _FailingPostgresTransactionBackend(_PostgresMigrationBackend):
         return result
 
 
-def test_postgres_v59_failure_rolls_back_temporary_force_relaxation_and_version() -> None:
+def test_postgres_v59_failure_rolls_back_temporary_force_relaxation_and_version(
+    fake_postgres_migration_coordinator: None,
+) -> None:
     backend = _FailingPostgresTransactionBackend()
     db = _postgres_db(backend)
 
@@ -1131,7 +1157,10 @@ class _RollbackBackend:
         return QueryResult(rows=[], rowcount=0)
 
 
-def test_postgres_initializer_rolls_back_failed_v59_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_postgres_initializer_rolls_back_failed_v59_migration(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_postgres_migration_coordinator: None,
+) -> None:
     backend = _RollbackBackend()
     db = CharactersRAGDB.__new__(CharactersRAGDB)
     db._local = type("Local", (), {})()
@@ -1139,10 +1168,10 @@ def test_postgres_initializer_rolls_back_failed_v59_migration(monkeypatch: pytes
     db._uses_shared_content_backend = False
     db._CURRENT_SCHEMA_VERSION = 59
 
-    def fail(_conn: Any) -> None:
+    def fail(_ctx: Any, _conn: Any) -> None:
         raise SchemaError("injected v59 failure")
 
-    monkeypatch.setattr(db, "_migrate_from_v58_to_v59_postgres", fail, raising=False)
+    monkeypatch.setattr(postgres_steps, "_migrate_from_v58_to_v59_postgres", fail)
     with pytest.raises(SchemaError, match="injected"):
         db._initialize_schema_postgres()
     assert backend.rolled_back is True

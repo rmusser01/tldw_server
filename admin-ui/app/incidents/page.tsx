@@ -180,6 +180,7 @@ function IncidentsPageContent() {
   const [notifyResults, setNotifyResults] = useState<IncidentNotifyResponse | null>(null);
   const [notifyCommandMessage, setNotifyCommandMessage] = useState('');
   const [notifyRetryAvailable, setNotifyRetryAvailable] = useState(false);
+  const [notifyAbandonConfirming, setNotifyAbandonConfirming] = useState(false);
   const pendingStakeholderCommandRef = useRef<PendingStakeholderNotificationCommand | null>(null);
   const activeStakeholderCommandRef = useRef<symbol | null>(null);
   const stakeholderCommandGenerationRef = useRef(0);
@@ -190,6 +191,7 @@ function IncidentsPageContent() {
   const [webhookNotifyResult, setWebhookNotifyResult] = useState<IncidentWebhookNotifyResponse | null>(null);
   const [webhookNotifyMessage, setWebhookNotifyMessage] = useState('');
   const [webhookRetryAvailable, setWebhookRetryAvailable] = useState(false);
+  const [webhookAbandonConfirming, setWebhookAbandonConfirming] = useState(false);
   const pendingWebhookCommandRef = useRef<PendingIncidentWebhookCommand | null>(null);
   const activeWebhookCommandRef = useRef<symbol | null>(null);
   const webhookCommandGenerationRef = useRef(0);
@@ -276,6 +278,7 @@ function IncidentsPageContent() {
         setNotifyResults(null);
         setNotifyCommandMessage('');
         setNotifyRetryAvailable(false);
+        setNotifyAbandonConfirming(false);
         setWebhookNotifyIncident(null);
         setWebhookNarrative('');
         setWebhookNarrativeReviewed(false);
@@ -283,6 +286,7 @@ function IncidentsPageContent() {
         setWebhookNotifyResult(null);
         setWebhookNotifyMessage('');
         setWebhookRetryAvailable(false);
+        setWebhookAbandonConfirming(false);
       });
     };
     const handlePageShow = (event: PageTransitionEvent) => {
@@ -596,7 +600,22 @@ function IncidentsPageContent() {
 
   const retryStakeholderNotificationCommand = async () => {
     const pending = pendingStakeholderCommandRef.current;
-    if (pending) await runStakeholderNotificationCommand(pending, true);
+    if (pending) {
+      setNotifyAbandonConfirming(false);
+      await runStakeholderNotificationCommand(pending, true);
+    }
+  };
+
+  const abandonStakeholderNotificationRetry = () => {
+    if (notifying) return;
+    stakeholderCommandGenerationRef.current += 1;
+    pendingStakeholderCommandRef.current = null;
+    activeStakeholderCommandRef.current = null;
+    setNotifyRetryAvailable(false);
+    setNotifyAbandonConfirming(false);
+    setNotifyCommandMessage(
+      'Retry abandoned. The prior stakeholder notification outcome may remain unknown.',
+    );
   };
 
   const openNotifyDialog = (incidentId: string) => {
@@ -609,6 +628,7 @@ function IncidentsPageContent() {
     setNotifyResults(null);
     setNotifyCommandMessage('');
     setNotifyRetryAvailable(false);
+    setNotifyAbandonConfirming(false);
   };
 
   const closeNotifyDialog = () => {
@@ -622,6 +642,7 @@ function IncidentsPageContent() {
     setNotifyResults(null);
     setNotifyCommandMessage('');
     setNotifyRetryAvailable(false);
+    setNotifyAbandonConfirming(false);
   };
 
   const openWebhookNotifyDialog = (incident: IncidentItem) => {
@@ -634,6 +655,7 @@ function IncidentsPageContent() {
     setWebhookNotifyResult(null);
     setWebhookNotifyMessage('');
     setWebhookRetryAvailable(false);
+    setWebhookAbandonConfirming(false);
   };
 
   const closeWebhookNotifyDialog = () => {
@@ -647,6 +669,7 @@ function IncidentsPageContent() {
     setWebhookNotifyResult(null);
     setWebhookNotifyMessage('');
     setWebhookRetryAvailable(false);
+    setWebhookAbandonConfirming(false);
   };
 
   const runWebhookNotifyCommand = async (pending: PendingIncidentWebhookCommand) => {
@@ -723,7 +746,22 @@ function IncidentsPageContent() {
 
   const retryIncidentWebhookCommand = async () => {
     const pending = pendingWebhookCommandRef.current;
-    if (pending) await runWebhookNotifyCommand(pending);
+    if (pending) {
+      setWebhookAbandonConfirming(false);
+      await runWebhookNotifyCommand(pending);
+    }
+  };
+
+  const abandonIncidentWebhookRetry = () => {
+    if (webhookNotifying) return;
+    webhookCommandGenerationRef.current += 1;
+    pendingWebhookCommandRef.current = null;
+    activeWebhookCommandRef.current = null;
+    setWebhookRetryAvailable(false);
+    setWebhookAbandonConfirming(false);
+    setWebhookNotifyMessage(
+      'Retry abandoned. The prior webhook submission outcome may remain unknown.',
+    );
   };
 
   const webhookNarrativePayload = webhookNarrative.trim() || null;
@@ -1346,7 +1384,36 @@ function IncidentsPageContent() {
                     <AlertDescription>{notifyCommandMessage}</AlertDescription>
                   </Alert>
                 ) : null}
-                <div className="flex justify-end gap-2">
+                {notifyRetryAvailable && notifyAbandonConfirming ? (
+                  <Alert variant="destructive">
+                    <AlertDescription className="space-y-3">
+                      <p>
+                        Abandoning this retry discards the idempotency key. The prior submission&apos;s
+                        outcome may remain unknown, and sending again may create a duplicate
+                        notification.
+                      </p>
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setNotifyAbandonConfirming(false)}
+                          disabled={notifying}
+                        >
+                          Keep retry
+                        </Button>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={abandonStakeholderNotificationRetry}
+                          disabled={notifying}
+                        >
+                          Confirm abandon retry
+                        </Button>
+                      </div>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+                <div className="flex flex-wrap justify-end gap-2">
                   <Button
                     variant="outline"
                     onClick={closeNotifyDialog}
@@ -1355,13 +1422,22 @@ function IncidentsPageContent() {
                     {notifyResults ? 'Close' : 'Cancel'}
                   </Button>
                   {notifyRetryAvailable ? (
-                    <Button
-                      onClick={() => { void retryStakeholderNotificationCommand(); }}
-                      loading={notifying}
-                      loadingText="Retrying..."
-                    >
-                      Retry same command
-                    </Button>
+                    <>
+                      <Button
+                        variant="outline"
+                        onClick={() => setNotifyAbandonConfirming(true)}
+                        disabled={notifying || notifyAbandonConfirming}
+                      >
+                        Abandon retry
+                      </Button>
+                      <Button
+                        onClick={() => { void retryStakeholderNotificationCommand(); }}
+                        loading={notifying}
+                        loadingText="Retrying..."
+                      >
+                        Retry same command
+                      </Button>
+                    </>
                   ) : notifyResults === null ? (
                     <Button
                       onClick={() => {
@@ -1482,6 +1558,35 @@ function IncidentsPageContent() {
                       </AlertDescription>
                     </Alert>
                   ) : null}
+                  {webhookRetryAvailable && webhookAbandonConfirming ? (
+                    <Alert variant="destructive">
+                      <AlertDescription className="space-y-3">
+                        <p>
+                          Abandoning this retry discards the idempotency key. The prior
+                          submission&apos;s outcome may remain unknown, and sending again may create
+                          a duplicate webhook event.
+                        </p>
+                        <div className="flex flex-wrap justify-end gap-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setWebhookAbandonConfirming(false)}
+                            disabled={webhookNotifying}
+                          >
+                            Keep retry
+                          </Button>
+                          <Button
+                            variant="destructive"
+                            size="sm"
+                            onClick={abandonIncidentWebhookRetry}
+                            disabled={webhookNotifying}
+                          >
+                            Confirm abandon retry
+                          </Button>
+                        </div>
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
                   <div className="flex flex-wrap justify-end gap-2">
                     <Button
                       variant="outline"
@@ -1491,13 +1596,22 @@ function IncidentsPageContent() {
                       {webhookNotifyResult ? 'Close' : 'Cancel'}
                     </Button>
                     {webhookRetryAvailable ? (
-                      <Button
-                        onClick={() => { void retryIncidentWebhookCommand(); }}
-                        loading={webhookNotifying}
-                        loadingText="Retrying..."
-                      >
-                        Retry same command
-                      </Button>
+                      <>
+                        <Button
+                          variant="outline"
+                          onClick={() => setWebhookAbandonConfirming(true)}
+                          disabled={webhookNotifying || webhookAbandonConfirming}
+                        >
+                          Abandon retry
+                        </Button>
+                        <Button
+                          onClick={() => { void retryIncidentWebhookCommand(); }}
+                          loading={webhookNotifying}
+                          loadingText="Retrying..."
+                        >
+                          Retry same command
+                        </Button>
+                      </>
                     ) : webhookNotifyResult === null ? (
                       <Button
                         onClick={() => { void handleNotifyIncidentWebhooks(); }}

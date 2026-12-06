@@ -1,3 +1,5 @@
+"""Central application exceptions and safe API error translation."""
+
 from __future__ import annotations
 
 import email.utils
@@ -11,10 +13,14 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from loguru import logger
 
-from .AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
-from .exception_types import PromptCatalogError  # noqa: F401 - re-exported for compatibility.
+from .exception_types import (  # noqa: F401 - centralized compatibility exports.
+    PersonaArtworkValidationError,
+    PromptCatalogError,
+    ProviderUsageReservationError,
+)
 
 if TYPE_CHECKING:
+    from .Admin_Webhooks.crypto import WebhookKeyErrorCode
     from .Admin_Webhooks.domain import WebhookErrorCode
 
 if hasattr(status, "HTTP_422_UNPROCESSABLE_CONTENT"):
@@ -37,8 +43,267 @@ _PROMPT_IMPROVEMENT_DISPATCH_MESSAGES = {
 _MAX_PROMPT_IMPROVEMENT_RETRY_AFTER_SECONDS = 86_400
 
 
+class WebhookKeyError(Exception):
+    """Expected key-ring failure that exposes only a stable code."""
+
+    def __init__(self, code: WebhookKeyErrorCode) -> None:
+        self.code = code
+        super().__init__(code.value)
+
+
+class BuddyNotFoundError(LookupError):
+    """The authenticated owner cannot access the requested Buddy resource."""
+
+
+class BuddyConflictError(ValueError):
+    """An optimistic Buddy resource version no longer matches stored state."""
+
+
+class VNAssetGenerationError(ValueError):
+    """A stable VN generation code with internal operation context."""
+
+    def __init__(self, code: str, *, retryable: bool = False, **context: Any) -> None:
+        """Keep the public ValueError string stable and context immutable."""
+        self.code = code
+        self.retryable = retryable
+        self.context = MappingProxyType(dict(context))
+        super().__init__(code)
+
+
+class JobsRetryAdmissionIndexError(RuntimeError):
+    """Safe Jobs retry-index coordination, definition or verification failure.
+
+    RuntimeError compatibility is retained. Native database failures are not
+    wrapped in this type; the helper preserves their original propagation.
+    """
+
+
+class VNLegacyActivityCursorError(RuntimeError):
+    """A stalled read-only Jobs cursor during VN legacy display reconciliation.
+
+    Retains RuntimeError compatibility and the constant safe cursor error code.
+    Native Jobs/database read failures are not wrapped in this domain type.
+    """
+
+
+class LegacyDisplayReconciliationError(RuntimeError):
+    """Safe VN display rollback error, not a generation or SDK retry outcome.
+
+    Construct with the original reconciliation Exception. The public message
+    is always ``VN legacy display reconciliation failed``; ``error_type`` and
+    ``error_traceback`` retain its class and traceback for internal frame-only
+    diagnostics. Traceback frames may retain sensitive locals/source: never
+    format or publish them, or the original chained exception. Construction
+    does not log or change generation disposition; the repository raises this
+    wrapper with ``from None`` and the worker logs only frame metadata.
+    """
+
+    def __init__(self, error: Exception) -> None:
+        """Retain no original message; callers must not format traceback source/locals."""
+        super().__init__("VN legacy display reconciliation failed")
+        self.error_type = type(error)
+        self.error_traceback = error.__traceback__
+
+
+class BuddyPublicationRevokedError(RuntimeError):
+    """An accepted Buddy turn no longer has permission to publish messages."""
+
+
+class BuddyRuntimeBusyError(RuntimeError):
+    """Another process owns this principal's in-memory Buddy queue."""
+
+
+class BuddyQueueFullError(RuntimeError):
+    """The bounded process queue cannot accept another Buddy turn."""
+
+
+class BuddyConfigurationError(ValueError):
+    """A Buddy conversation has no configured Chat provider or model."""
+
+
+class PersonaConversationError(RuntimeError):
+    """Safe Persona Chat admission/completion failure without provider details."""
+
+
+class PersonaVoiceRecognitionError(RuntimeError):
+    """Expected recognition failure with a safe message and classifiable code.
+
+    Args:
+        code: Whether recognition is unavailable, stopped, or failed during a turn.
+    """
+
+    def __init__(self, code: Literal["unavailable", "stopped", "failed"]) -> None:
+        self.code = code
+        super().__init__(
+            {
+                "unavailable": "Parakeet ONNX speech recognition is unavailable.",
+                "stopped": "Speech recognition is stopped. Prepare voice again.",
+                "failed": "Speech recognition failed. Check the selected speech model and start voice again.",
+            }[code]
+        )
+
+
+class PersonaVoiceInputLimitError(ValueError):
+    """A spoken turn exceeded its bounded audio buffer before transcription."""
+
+
+class SnapshotOperationError(RuntimeError):
+    """Safe machine-readable error at the admin snapshot operation boundary."""
+
+    def __init__(self, code: str, status_code: int = 409) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status_code = status_code
+
+
+class UnstableFingerprintError(RuntimeError):
+    """Raised when a file changes while its identity is being calculated."""
+
+
+class SnapshotStoreError(RuntimeError):
+    """Base error for private snapshot storage."""
+
+
+class SnapshotCorruptError(SnapshotStoreError):
+    """Raised when committed bytes no longer match their manifest."""
+
+
+class SnapshotNotFoundError(SnapshotStoreError):
+    """Raised when no valid committed snapshot or receipt exists."""
+
+
+class SnapshotStorageUnavailableError(SnapshotStoreError):
+    """Raised when storage exists but cannot be read reliably."""
+
+
 class TransactionPassthroughError(Exception):
     """Sanitized domain failure that may cross a rolled-back DB transaction."""
+
+
+class APIKeyRotationRejected(ValueError, TransactionPassthroughError):
+    """Source-key validation failed without distinguishing absence from ownership."""
+
+    def __init__(self) -> None:
+        super().__init__("API key not found or unauthorized")
+
+
+class APIKeySuspendedError(APIKeyRotationRejected):
+    """The source key is suspended after an account lock; the owner must restore it first."""
+
+    def __init__(self) -> None:
+        ValueError.__init__(self, "API key is suspended")
+
+
+# AuthNZ re-exports these bases so foundation code need not import AuthNZ.
+class UserRegistrationException(Exception):
+    """Base exception for user registration system."""
+
+
+class DatabaseError(UserRegistrationException):
+    """Base database exception."""
+
+
+class RollbackSignal(Exception):
+    """Trusted control-flow signal that requires transaction rollback."""
+
+
+class MembershipWriterContractError(ValueError):
+    """Raised when membership planning input violates the closed contract."""
+
+    def __init__(self) -> None:
+        super().__init__("Invalid membership writer contract.")
+
+
+class OfflineMigrationContextRejected(MembershipWriterContractError):
+    """Raised when an offline-only context reaches a serving boundary."""
+
+    def __init__(self) -> None:
+        ValueError.__init__(
+            self,
+            "Offline migration membership context is unavailable while serving.",
+        )
+
+
+class MembershipWriteError(UserRegistrationException):
+    """Base class for sanitized runtime membership-write failures."""
+
+
+class MembershipReadError(UserRegistrationException):
+    """A membership-state read failed without exposing backend details."""
+
+    def __init__(self) -> None:
+        super().__init__("Membership state could not be read.")
+
+
+class MembershipAuthorizationError(MembershipWriteError):
+    """The persisted actor authority is insufficient for the locked scopes."""
+
+    def __init__(self) -> None:
+        super().__init__("Membership write is not authorized.")
+
+
+class MembershipScopeNotFound(MembershipWriteError):
+    """A requested organization or team is absent or inactive."""
+
+    def __init__(self) -> None:
+        super().__init__("Membership scope was not found.")
+
+
+class MembershipTargetNotFound(MembershipWriteError):
+    """A requested target user is absent."""
+
+    def __init__(self) -> None:
+        super().__init__("Membership target was not found.")
+
+
+class MembershipParentRequired(MembershipWriteError):
+    """A team-add target lacks an active parent-organization membership."""
+
+    def __init__(self) -> None:
+        super().__init__("Active parent organization membership is required.")
+
+
+class MembershipPreflightChanged(MembershipWriteError):
+    """Database-derived lock inputs changed before all locks were held."""
+
+    def __init__(self) -> None:
+        super().__init__("Membership write preconditions changed.")
+
+
+class _MembershipScopeDeletionRetry(RollbackSignal):
+    """Private signal forcing scope-deletion retry after transaction rollback."""
+
+
+class ProviderCredentialAliasConflictError(
+    ValueError, UserRegistrationException, TransactionPassthroughError
+):
+    """Raised when more than one legacy alias row exists for one provider."""
+
+
+class BuiltinCharacterSeedError(TransactionPassthroughError):
+    """Raised when a bundled character cannot be installed with verified assets."""
+
+
+class BehaviorSnapshotValidationError(ValueError):
+    """Raised when a character behavior snapshot violates its closed schema."""
+
+
+class CharacterBehaviorSourceDrift(RuntimeError):
+    """Raised when character behavior sources change during materialization."""
+
+
+class ConversationSettingsTargetMissing(RuntimeError):
+    """Force rollback when settings outlive their live conversation target."""
+
+
+class SemanticAPIError(RuntimeError):
+    """Stable HTTP-facing semantic application error."""
+
+    def __init__(self, status_code: int, code: str) -> None:
+        self.status_code = status_code
+        self.code = code
+        self.failure_code = code
+        super().__init__(code)
 
 
 class WebhookError(TransactionPassthroughError):
@@ -92,6 +357,53 @@ class ClaimsAnalyticsExportError(RuntimeError):
         self.code = code
         self.retryable = retryable
         self.http_status = http_status
+
+
+class QuizMalformedOutputError(ValueError):
+    """Generated quiz content violates a required output contract."""
+
+
+class OsceGenerationError(ValueError):
+    """Base class for bounded OSCE generation failures."""
+
+    code = "osce_malformed_output"
+
+    def __init__(self, private_detail: object | None = None) -> None:
+        super().__init__(str(private_detail) if private_detail else self.code)
+
+
+class OsceProviderError(OsceGenerationError):
+    """An OSCE generation provider call failed."""
+
+    code = "osce_provider_failure"
+
+
+class OsceMalformedOutputError(OsceGenerationError):
+    """An OSCE generation provider returned malformed output."""
+
+    code = "osce_malformed_output"
+
+
+class OsceUnsupportedContractError(OsceGenerationError):
+    """An OSCE generation request or response uses an unsupported contract."""
+
+    code = "osce_unsupported_contract"
+
+
+class OsceCitationError(OsceGenerationError):
+    """Generated OSCE evidence citations are missing or inconsistent."""
+
+    code = "osce_citation_failure"
+
+
+class OsceVerificationError(OsceGenerationError):
+    """Generated OSCE evidence could not be verified safely."""
+
+    code = "osce_verification_failure"
+
+
+class OsceStationIdentityError(ValueError):
+    """A nested OSCE station identity violates reconciliation rules."""
 
 
 class NotesOrganizationValidationError(ValueError):
@@ -157,6 +469,42 @@ class ProfileTransactionError(RuntimeError):
 
 class PersonalContextError(RuntimeError):
     """Base error for canonical Personal Context operations."""
+
+
+class PersonalContextConflictInputError(PersonalContextError, ValueError):
+    """A reviewed conflict command fails canonical choice validation."""
+
+
+class PersonalContextActivationError(PersonalContextError, ValueError):
+    """Base activation failure retaining compatibility with ValueError callers."""
+
+
+class PersonalContextActivationInputError(PersonalContextActivationError):
+    """Activation input or installation receipt fields are invalid."""
+
+
+class PersonalContextActivationPendingError(PersonalContextActivationError):
+    """Existing activation or publication work must finish before preparation."""
+
+
+class PersonalContextActivationMissingError(PersonalContextActivationError):
+    """The requested activation or current device acknowledgment is absent."""
+
+
+class PersonalContextActivationStaleError(PersonalContextActivationError):
+    """Activation lease, generation, digest, receipt or continuity is no longer valid."""
+
+
+class PublicationRelayPoisoned(PersonalContextError):
+    """Content-free durable attention state for the earliest corrupt batch."""
+
+
+class PublicationActivationPending(PersonalContextError):
+    """A live prepared baseline temporarily fences ordinary publication relay."""
+
+
+class PersonalContextAuthoritySourceError(PersonalContextError):
+    """Authenticated source content is malformed and requires durable attention."""
 
 
 class ProfileStorageLockedError(PersonalContextError):
@@ -262,11 +610,7 @@ class PromptImprovementDispatchError(RuntimeError):
             _PROMPT_IMPROVEMENT_DISPATCH_MESSAGES["internal_error"],
         )
         super().__init__(public_message)
-        self.code = (
-            code
-            if code in _PROMPT_IMPROVEMENT_DISPATCH_MESSAGES
-            else "internal_error"
-        )
+        self.code = code if code in _PROMPT_IMPROVEMENT_DISPATCH_MESSAGES else "internal_error"
         self.retryable = bool(retryable)
         try:
             retry_after = int(retry_after_seconds)
@@ -275,9 +619,7 @@ class PromptImprovementDispatchError(RuntimeError):
         if retry_after is not None and retry_after < 0:
             retry_after = None
         self.retry_after_seconds = (
-            min(retry_after, _MAX_PROMPT_IMPROVEMENT_RETRY_AFTER_SECONDS)
-            if retry_after is not None
-            else None
+            min(retry_after, _MAX_PROMPT_IMPROVEMENT_RETRY_AFTER_SECONDS) if retry_after is not None else None
         )
 
 
@@ -376,6 +718,10 @@ class NetworkError(Exception):
         self.status_code = status_code
         self.classification = classification
         super().__init__(message)
+
+
+class ResponseTooLargeError(NetworkError):
+    """A response body exceeded the caller's byte limit during download."""
 
 
 HTTPHopErrorCode = Literal[
@@ -584,7 +930,7 @@ class _ParseDeadlineExceeded(Exception):
     pass
 
 
-class AudioQuotaStoreUnavailable(AuthNZDatabaseError):
+class AudioQuotaStoreUnavailable(DatabaseError):
     """Raised when canonical audio daily-minute quota storage is unavailable."""
 
 
@@ -616,8 +962,19 @@ class BadRequestError(ValueError):
     """Raised when a caller provides invalid arguments for an operation."""
 
 
+class CompanionBehaviorValidationError(BadRequestError):
+    """Raised when pack-level Persona companion behavior is invalid."""
+
+
+class PersonaBuddyValidationError(BadRequestError):
+    """Raised when Persona Buddy preferences violate the domain contract."""
+
+
 class ChatAPIError(Exception):
     """Base exception for chat API call errors."""
+
+    # Set only on a provider 401 that a refreshed credential may safely retry (no generation output sent).
+    credential_refresh_retry_safe: bool = False
 
     def __init__(
         self,
@@ -651,6 +1008,12 @@ class ChatConfigurationError(ChatAPIError):
         {
             "provider_configuration_invalid",
             "missing_provider_credentials",
+            "provider_model_inventory_unavailable",
+            # An admin provider override refused the call at the provider base class (TASK-15581).
+            "provider_disabled",
+            "model_not_allowed",
+            "model_denied",
+            "credential_store_unavailable",
         }
     )
 
@@ -660,11 +1023,7 @@ class ChatConfigurationError(ChatAPIError):
         provider: str | None = None,
         error_code: str = "provider_configuration_invalid",
     ) -> None:
-        self.error_code = (
-            error_code
-            if error_code in self._ERROR_CODES
-            else "provider_configuration_invalid"
-        )
+        self.error_code = error_code if error_code in self._ERROR_CODES else "provider_configuration_invalid"
         super().__init__(message, status_code=500, provider=provider)
 
 
@@ -679,14 +1038,42 @@ class ChatBadRequestError(ChatAPIError):
         super().__init__(message, status_code=400, provider=provider)
 
 
+class ChatModelNotAvailableError(ChatBadRequestError):
+    """The selected model is not in the provider's current model list.
+
+    The message is built here from the request's own provider and model, never from upstream text, so it is
+    safe to show the client.
+    """
+
+    error_code = "model_not_available"
+
+    @staticmethod
+    def message_for(provider: str, model: object) -> str:
+        """Name the model and provider, and say how to pick the right provider."""
+        return (
+            f"Model '{model}' is not available for provider '{provider}'. "
+            "Set api_provider to the model's provider, or use '<provider>/<model>'."
+        )
+
+    def __init__(self, provider: str, model: object) -> None:
+        self.model = model
+        super().__init__(message=self.message_for(provider, model), provider=provider)
+
+
 class ChatRateLimitError(ChatAPIError):
-    """Raised when a chat provider rate-limits a request."""
+    """Raised when a chat provider rate-limits a request.
+
+    ``quota_exhausted`` is True when the provider said the account's billing quota is spent
+    (OpenAI ``insufficient_quota``), so waiting will not help. It is a bool, never upstream text.
+    """
 
     def __init__(
         self,
         message: str = "Rate limit exceeded with the chat provider.",
         provider: str | None = None,
+        quota_exhausted: bool = False,
     ) -> None:
+        self.quota_exhausted = quota_exhausted is True
         super().__init__(message, status_code=429, provider=provider)
 
 
@@ -718,6 +1105,7 @@ class ProviderCredentialTerminalError(RuntimeError):
             "provider_unavailable",
             "provider_disabled",
             "model_not_allowed",
+            "model_denied",
         }
     )
 
@@ -766,6 +1154,48 @@ def raise_detached_error(error: BaseException) -> NoReturn:
         detached.__context__ = None
         detached.__suppress_context__ = True
         raise
+
+
+class SchemaReadinessError(RuntimeError):
+    """A schema readiness check failed.
+
+    Messages are fixed operator-facing reasons, never row data, so transaction
+    boundaries that sanitize other failures pass this reason through.
+    """
+
+
+class PGUsageSchemaError(SchemaReadinessError, TransactionPassthroughError):
+    """A hard usage-schema failure that must survive transaction translation."""
+
+    def __init__(self) -> None:
+        """Expose a fixed readiness code without native failure data."""
+        super().__init__("AUTHNZ_PG_USAGE_SCHEMA_NOT_READY")
+
+
+def exception_type_chain(error: BaseException, *, limit: int = 6) -> str:
+    """Return ``Outer <- Inner <- ...`` type names for ``error``'s cause/context chain.
+
+    For server-side logs at ``raise ... from None`` boundaries: suppression hides the
+    chain from display, but ``__context__`` is still set, and the inner type is usually
+    the whole diagnosis. Types only, never messages -- a database error message can
+    carry row values (a unique-violation detail includes the email address).
+
+    Args:
+        error: The exception to describe, outermost first.
+        limit: Maximum number of type names to include; the walk also stops at a cycle.
+
+    Returns:
+        Type names joined by ``" <- "``, e.g. ``"TransactionError <- ProfileUserWriteRejected"``.
+    """
+
+    names: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen and len(names) < limit:
+        seen.add(id(current))
+        names.append(type(current).__name__)
+        current = current.__cause__ or current.__context__
+    return " <- ".join(names)
 
 
 class InvalidMetadataOrderKeyError(ValueError):
@@ -867,9 +1297,7 @@ def sanitize_embedding_public_details(details: list[SafeDetail] | None) -> list[
                 continue
 
             if isinstance(raw_value, str):
-                safe_item[raw_key] = (
-                    _EMBEDDING_REDACTED if _is_embedding_sensitive_string(raw_value) else raw_value
-                )
+                safe_item[raw_key] = _EMBEDDING_REDACTED if _is_embedding_sensitive_string(raw_value) else raw_value
             elif isinstance(raw_value, (int, float, bool)) or raw_value is None:
                 safe_item[raw_key] = raw_value
 
@@ -898,9 +1326,7 @@ def sanitize_embedding_scalar_mapping(values: Mapping[str, object] | None) -> di
             continue
 
         if isinstance(raw_value, str):
-            sanitized[raw_key] = (
-                _EMBEDDING_REDACTED if _is_embedding_sensitive_string(raw_value) else raw_value
-            )
+            sanitized[raw_key] = _EMBEDDING_REDACTED if _is_embedding_sensitive_string(raw_value) else raw_value
         elif isinstance(raw_value, (int, float, bool)) or raw_value is None:
             sanitized[raw_key] = raw_value
 
@@ -970,6 +1396,10 @@ class EmbeddingWorkflowTraceError(ValueError):
     """Workflow trace data violated its safety or boundedness contract."""
 
 
+class RecipeLaunchConfigError(ValueError):
+    """A public field-level validation message from a recipe launch contract."""
+
+
 class RecipeEnqueueError(RuntimeError):
     """Raised when a recipe run cannot be enqueued into Jobs."""
 
@@ -994,6 +1424,10 @@ class WritingAnnotationReviewEnqueueError(RuntimeError):
     ) -> None:
         super().__init__(message)
         self.error_code = error_code
+
+
+class OCRThresholdError(ValueError):
+    """An OCR threshold cannot be applied to the requested metrics."""
 
 
 class ExplainerValidationError(ValueError):
@@ -1132,6 +1566,14 @@ class ResearchDiscoveryUpstreamError(ResearchDiscoveryError):
 
 class IngestionSourceValidationError(ValidationError):
     """Raised when an ingestion source payload fails validation."""
+
+
+# The scraper preserves the original asyncio cancellation and attaches its verified persistence state.
+WEB_CRAWL_CANCELLED_BEFORE_SAVE = "web_crawl_cancelled_before_save"
+
+
+class WebCrawlFailedBeforeSave(HTTPException):
+    """The crawl ended with no successful article before Media persistence began."""
 
 
 class IngestionSourceSchemaError(RuntimeError):
@@ -1426,6 +1868,16 @@ class SharedWorkspaceGenerationFailed(SharedWorkspaceChatServiceError):
         super().__init__("Shared workspace generation is temporarily unavailable.")
 
 
+class SharedWorkspaceGenerationRefused(SharedWorkspaceChatServiceError):
+    """Raised when moderation refused the grounded prompt or answer (the route answers 400)."""
+
+    code = "llm_policy_refused"
+    retryable = False
+
+    def __init__(self) -> None:
+        super().__init__("The shared workspace question was refused by moderation policy.")
+
+
 class _SharedWorkspaceDataUnavailable(SharedWorkspaceChatServiceError):
     """Internal marker for unavailable canonical shared-workspace data."""
 
@@ -1459,6 +1911,10 @@ class ToolCatalogConflictError(AdminDataOpsError):
 
 class UnknownBackupDatasetError(AdminDataOpsError):
     """Raised when a backup request references an unknown dataset."""
+
+
+class UnsupportedBackupBackendError(AdminDataOpsError):
+    """Requested dataset scope has no compatible backup/restore implementation."""
 
 
 class InvalidBackupUserIdError(AdminDataOpsError):
@@ -1760,6 +2216,14 @@ class AdapterError(WorkflowAdapterError):
     """Workflow adapter-specific error."""
 
 
+class ScheduledTaskPersistenceError(RuntimeError):
+    """A terminal run write failed and the enclosing Jobs attempt must retry."""
+
+
+class ScheduledTaskClaimBusy(RuntimeError):
+    """Execution may still be active; Jobs must not acknowledge this delivery."""
+
+
 class MacroValidationError(ValueError):
     """Raised when a chat macro definition or invocation fails validation."""
 
@@ -1789,3 +2253,57 @@ async def video_processing_exception_handler(
 
 def setup_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(VideoProcessingError, video_processing_exception_handler)
+
+
+class LLMQuotaExceededError(HTTPException):
+    """The user is over an LLM quota: HTTP 402 with a ``limit_exceeded`` body (LLM usage accounting spec §4).
+
+    An ``HTTPException`` and not a ``ChatAPIError``: endpoints report a
+    ``ChatAPIError`` as a provider failure, and most let an ``HTTPException``
+    through unchanged.
+    """
+
+    # Job workers read these: a quota window does not reset in seconds, so a refused job is not retried.
+    retryable = False
+    failure_code = "llm_quota_exceeded"
+
+    def __init__(self, *, category: str, current: float, limit: int | float, message: str, retry_after: int) -> None:
+        super().__init__(
+            status_code=402,
+            detail={
+                "error": "limit_exceeded",
+                "category": category,
+                "current": current,
+                "limit": limit,
+                "message": message,
+            },
+            headers={"Retry-After": str(int(retry_after))},
+        )
+        self.category = category
+        self.current = current
+        self.limit = limit
+        self.retry_after = int(retry_after)
+
+
+class LLMPolicyRefusal(HTTPException):
+    """A gateway pre-call policy hook refused an LLM call: always HTTP 400 (TASK-13950.13).
+
+    An ``HTTPException``, like ``LLMQuotaExceededError`` and for the same reason: endpoints report
+    a ``ChatAPIError`` as a provider failure, and most let an ``HTTPException`` through unchanged.
+    ``detail`` is client-safe text the hook author writes. It never echoes the request, the system
+    prompt or retrieved context.
+    """
+
+    retryable = False  # job workers read these, as for LLMQuotaExceededError
+    failure_code = "llm_policy_refused"
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(status_code=400, detail=detail)
+
+
+class WebAnalysisRefusedBeforeSave(LLMPolicyRefusal):
+    """Web analysis was refused before the persistent scraper attempted a Media write."""
+
+    def __init__(self, refusal: LLMPolicyRefusal) -> None:
+        super().__init__(refusal.detail)
+        self.headers = refusal.headers

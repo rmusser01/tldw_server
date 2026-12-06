@@ -18,6 +18,8 @@ import {
   type QuickIngestPendingOpenOptions,
 } from "@/utils/quick-ingest-open"
 
+import { useQuickIngestAuthority } from "@/services/tldw/quick-ingest-authority"
+
 const QuickIngestModal = lazy(() =>
   import("../Common/QuickIngestWizardModal").then((m) => ({
     default: m.QuickIngestWizardModal
@@ -39,6 +41,7 @@ type QuickIngestEventsOptions = {
 }
 
 export const useQuickIngestEvents = (options?: QuickIngestEventsOptions) => {
+  const authorityKey = useQuickIngestAuthority()
   const focusTriggerRef = options?.focusTriggerRef
   const [storedPresetConfigs, , presetStorageMeta] = useStorage<PresetMap>(
     "quickIngestPresetConfigs",
@@ -73,7 +76,7 @@ export const useQuickIngestEvents = (options?: QuickIngestEventsOptions) => {
   const quickIngestOpen = session?.visibility === "visible"
   const hasQuickIngestSession = Boolean(session)
   const storageAndSessionReady =
-    quickIngestSessionHydrated && !presetStorageMeta.isLoading
+    Boolean(authorityKey) && quickIngestSessionHydrated && !presetStorageMeta.isLoading
   const quickIngestReady =
     storageAndSessionReady &&
     (!quickIngestOpen || preparedSessionId === session?.id)
@@ -104,6 +107,7 @@ export const useQuickIngestEvents = (options?: QuickIngestEventsOptions) => {
       if (
         currentSession?.lifecycle === "draft" &&
         currentSession.selectedPreset !== "custom" &&
+        currentSession.queueItems.length === 0 &&
         !currentSession.firstSourceAddMode
       ) {
         upsertSession(
@@ -136,8 +140,9 @@ export const useQuickIngestEvents = (options?: QuickIngestEventsOptions) => {
       const shouldRebaseCurrent = Boolean(
         currentSession?.lifecycle === "draft" &&
         currentSession.selectedPreset !== "custom" &&
+        currentSession.queueItems.length === 0 &&
         !currentSession.firstSourceAddMode &&
-        !seed?.firstSourceAddMode
+        !seed
       )
       const shouldSeedNamedDraft = !currentSession && !seed?.firstSourceAddMode
       const shouldRemountSeededDraft = Boolean(
@@ -156,6 +161,9 @@ export const useQuickIngestEvents = (options?: QuickIngestEventsOptions) => {
               ? buildNamedPresetSeed(presetMap, currentSession.selectedPreset)
               : {}),
             ...seed,
+            ...(seed.queueItems
+              ? { queueItems: [...currentSession.queueItems, ...seed.queueItems] }
+              : {}),
           })
         } else {
           // Processing and terminal sessions keep their active snapshot; a new
@@ -249,8 +257,8 @@ export const useQuickIngestEvents = (options?: QuickIngestEventsOptions) => {
     (options?: { focusTrigger?: boolean }) => {
       hideSession()
       setQuickIngestAutoProcessQueued(false)
-      preparedSessionIdRef.current = null
-      setPreparedSessionId(null)
+      // Hiding preserves this prepared session and its live executor. A resume
+      // must not unmount it while a readiness effect prepares the same ID again.
       if ((options?.focusTrigger ?? true) && focusTriggerRef?.current) {
         requestAnimationFrame(() => {
           focusTriggerRef.current?.focus()
@@ -331,6 +339,7 @@ export const useQuickIngestEvents = (options?: QuickIngestEventsOptions) => {
     const shouldRebase =
       session.lifecycle === "draft" &&
       session.selectedPreset !== "custom" &&
+      session.queueItems.length === 0 &&
       !session.firstSourceAddMode
     const presetMap = capturePresetSnapshot(shouldRebase)
     prepareExistingSession(presetMap)

@@ -82,8 +82,7 @@ export SINGLE_USER_API_KEY="your-single-user-api-key"   # Used via X-API-KEY hea
 export OPENAI_API_KEY="sk-..."
 export COHERE_API_KEY="..."
 export GOOGLE_API_KEY="..."
-export MISTRAL_API_KEY="..."
-export VOYAGE_API_KEY="..."
+# Voyage and Mistral embeddings are not implemented (requests answer 400); no key is needed for them.
 
 # Optional: user DB base directory (default: Databases/user_databases)
 export USER_DB_BASE_DIR="$(pwd)/Databases/user_databases"  # USER_DB_BASE is deprecated alias
@@ -96,7 +95,7 @@ export EMBEDDINGS_RATE_LIMIT=on   # Uses built-in limit in the API endpoint
 
 ### Dockerfile (API)
 ```dockerfile
-FROM python:3.11-slim
+FROM python:3.12-slim
 
 WORKDIR /app
 
@@ -175,7 +174,20 @@ export JOBS_DB_URL="sqlite:///Databases/jobs.db"  # optional; set Postgres URL f
 export REDIS_URL="redis://localhost:6379"
 ```
 
-Start the Redis Streams worker (stage workers controlled via env vars):
+Start the Redis Streams worker (stage workers controlled via env vars). The `embedding`, `content` and `all` stages
+load the admin provider overrides from the AuthNZ database before they take work, and do not start if it cannot be
+read; the `jobs_worker` does the same. Give these workers the API's `AUTH_MODE` and `DATABASE_URL` (on SQLite, a path
+to the API's `users.db`), or they enforce another store's provider and model denials, and the API's real
+`SINGLE_USER_API_KEY` (single-user) or `JWT_SECRET_KEY` (multi-user): AuthNZ settings do not load without it (the
+`change-me` placeholder included), and the worker stops with a message naming these settings. The `chunking` and
+`storage` stages make no provider call and need none of them.
+
+These workers also stop at start when SQLite is in use and no `users.db` exists at that path (AuthNZ would create an
+empty one that denies nothing). With the shipped compose files, run `Dockerfiles/docker-compose.embeddings.yml` next to
+`docker-compose.yml` in the same project: its workers mount the API's `app-data` and `chroma-data` volumes. For an API
+run on the host, mount the repo's `Databases` directory instead. With PostgreSQL (multi-user), set the workers'
+`DATABASE_URL` to `postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB>` and put them on the
+API's network.
 
 ```bash
 export EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
@@ -203,7 +215,7 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - REDIS_URL=redis://redis:6379
     volumes:
-      - ./Databases/user_databases:/app/Databases/user_databases
+      - ./Databases:/app/Databases  # users.db too: the worker reads the API's provider overrides from it
       - ./models/embedding_models_data:/app/models/embedding_models_data
 
   redis-worker:
@@ -212,6 +224,10 @@ services:
     environment:
       - REDIS_URL=redis://redis:6379
       - JOBS_DB_URL=sqlite:///Databases/jobs.db
+      - AUTH_MODE=${AUTH_MODE:-single_user}  # the API's
+      - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}  # the API's AuthNZ database
+      - SINGLE_USER_API_KEY  # the API's real key (single-user); passed only when set
+      - JWT_SECRET_KEY  # the API's (multi-user); passed only when set
       - EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
       - EMBEDDINGS_REDIS_WORKERS_EMBEDDING=2
       - EMBEDDINGS_REDIS_WORKERS_STORAGE=1
@@ -234,7 +250,7 @@ Most runtime behavior is configured via code defaults or YAML, not environment v
 - `AUTH_MODE` (`single_user` | `multi_user`)
 - `SINGLE_USER_API_KEY` (single-user mode)
 - `JWT_SECRET_KEY` (multi-user mode)
-- Provider keys: `OPENAI_API_KEY`, `COHERE_API_KEY`, `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `VOYAGE_API_KEY`
+- Provider keys: `OPENAI_API_KEY`, `COHERE_API_KEY`, `GOOGLE_API_KEY` (Voyage and Mistral embeddings are not implemented and answer 400)
 - `USER_DB_BASE_DIR` (optional; defined in `tldw_Server_API.app.core.config`, default `Databases/user_databases/` under the project root; override via environment variable or `Config_Files/config.txt`)
 - `EMBEDDINGS_RATE_LIMIT=on` enables the built-in rate limiter for the embeddings endpoint
 - `ALLOW_ZERO_EMBEDDINGS_MEDIA_TYPES` allows media-embeddings jobs to succeed with zero vectors for types like `audio,video` (also configurable via `Config_Files/config.txt`).

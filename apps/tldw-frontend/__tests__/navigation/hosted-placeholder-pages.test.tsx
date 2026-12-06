@@ -58,11 +58,13 @@ const hostedOnlyRoutes = [
     path: '/auth/magic-link',
     title: 'Magic Link Sign-In Is Not Active Here',
     Component: MagicLinkPage,
+    realPageInSelfHost: true,
   },
   {
     path: '/auth/reset-password',
     title: 'Password Reset Is Not Active Here',
     Component: ResetPasswordPage,
+    realPageInSelfHost: true,
   },
   {
     path: '/auth/verify-email',
@@ -82,7 +84,7 @@ describe('hosted-only placeholder pages', () => {
     vi.unstubAllEnvs();
   });
 
-  it.each(hostedOnlyRoutes)(
+  it.each(hostedOnlyRoutes.filter((route) => !route.realPageInSelfHost))(
     '$path points self-host users directly to local auth settings',
     ({ path, title, Component }) => {
       vi.stubEnv('NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE', 'self_host');
@@ -91,7 +93,10 @@ describe('hosted-only placeholder pages', () => {
       render(<Component />);
 
       expect(screen.getByRole('heading', { level: 1, name: title })).toBeVisible();
-      expect(screen.getAllByText(path)).toHaveLength(2);
+      expect(screen.getByText(path)).toBeVisible();
+      expect(screen.getByText(/Requested route:/)).toHaveTextContent(path);
+      expect(screen.queryByText(/Planned route:/)).not.toBeInTheDocument();
+      expect(document.title).toBe(`${title} · tldw`);
       expect(screen.getByTestId('route-placeholder-primary')).toHaveAttribute(
         'href',
         '/settings/tldw'
@@ -111,7 +116,9 @@ describe('hosted-only placeholder pages', () => {
 
       render(<Component />);
 
-      expect(screen.getAllByText(path)).toHaveLength(2);
+      expect(screen.getByText(path)).toBeVisible();
+      expect(screen.getByText(/Requested route:/)).toHaveTextContent(path);
+      expect(screen.queryByText(/Planned route:/)).not.toBeInTheDocument();
       expect(screen.getByTestId('route-placeholder-primary')).toHaveAttribute('href', '/login');
       expect(screen.getByTestId('route-placeholder-primary')).toHaveTextContent('Open Login');
       expect(screen.getByTestId('route-placeholder-open-settings')).toHaveAttribute(

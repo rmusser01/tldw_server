@@ -1,4 +1,5 @@
 import { useState, useMemo, useRef, useEffect, type RefObject } from 'react'
+import { smoothScrollBehavior } from '@/utils/reduced-motion'
 import { Modal, Radio } from 'antd'
 import { useTranslation } from 'react-i18next'
 import {
@@ -110,13 +111,12 @@ export function DiffViewModal({
   )
 
   const syncDiffLines = useMemo(
-    () => (canComputeDiff && !useWorker ? computeDiffSync(effectiveLeftText, effectiveRightText) : []),
-    [canComputeDiff, useWorker, effectiveLeftText, effectiveRightText]
+    () => (open && canComputeDiff && !useWorker ? computeDiffSync(effectiveLeftText, effectiveRightText) : []),
+    [open, canComputeDiff, useWorker, effectiveLeftText, effectiveRightText]
   )
 
   useEffect(() => {
-    if (!open) return
-    if (!canComputeDiff) {
+    if (!open || !canComputeDiff) {
       setWorkerDiffLines(null)
       setDiffError(null)
       setDiffLoading(false)
@@ -129,34 +129,34 @@ export function DiffViewModal({
       return
     }
 
-    let cancelled = false
+    const controller = new AbortController()
     setDiffLoading(true)
     setDiffError(null)
     setWorkerDiffLines(null)
 
-    void computeDiffWithWorker(effectiveLeftText, effectiveRightText)
+    void computeDiffWithWorker(effectiveLeftText, effectiveRightText, controller.signal)
       .then((lines) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         setWorkerDiffLines(lines)
         setDiffLoading(false)
       })
       .catch((error) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         setDiffError(error instanceof Error ? error.message : 'Diff computation failed')
         setWorkerDiffLines(computeDiffSync(effectiveLeftText, effectiveRightText))
         setDiffLoading(false)
       })
 
     return () => {
-      cancelled = true
+      controller.abort()
     }
   }, [open, canComputeDiff, useWorker, effectiveLeftText, effectiveRightText])
 
   const diffLines = useMemo(() => {
-    if (!canComputeDiff) return []
+    if (!open || !canComputeDiff) return []
     if (!useWorker) return syncDiffLines
     return workerDiffLines || []
-  }, [canComputeDiff, useWorker, syncDiffLines, workerDiffLines])
+  }, [open, canComputeDiff, useWorker, syncDiffLines, workerDiffLines])
 
   // Build side-by-side view data
   const sideBySideData = useMemo(() => {
@@ -336,22 +336,22 @@ export function DiffViewModal({
           const pageScrollAmount = 400
           if (e.key === 'ArrowDown' || e.key === 'j') {
             e.preventDefault()
-            contentRef.current?.scrollBy({ top: scrollAmount, behavior: 'smooth' })
+            contentRef.current?.scrollBy({ top: scrollAmount, behavior: smoothScrollBehavior() })
           } else if (e.key === 'ArrowUp' || e.key === 'k') {
             e.preventDefault()
-            contentRef.current?.scrollBy({ top: -scrollAmount, behavior: 'smooth' })
+            contentRef.current?.scrollBy({ top: -scrollAmount, behavior: smoothScrollBehavior() })
           } else if (e.key === 'PageDown' || e.key === ' ') {
             e.preventDefault()
-            contentRef.current?.scrollBy({ top: pageScrollAmount, behavior: 'smooth' })
+            contentRef.current?.scrollBy({ top: pageScrollAmount, behavior: smoothScrollBehavior() })
           } else if (e.key === 'PageUp') {
             e.preventDefault()
-            contentRef.current?.scrollBy({ top: -pageScrollAmount, behavior: 'smooth' })
+            contentRef.current?.scrollBy({ top: -pageScrollAmount, behavior: smoothScrollBehavior() })
           } else if (e.key === 'Home') {
             e.preventDefault()
-            contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+            contentRef.current?.scrollTo({ top: 0, behavior: smoothScrollBehavior() })
           } else if (e.key === 'End') {
             e.preventDefault()
-            contentRef.current?.scrollTo({ top: contentRef.current.scrollHeight, behavior: 'smooth' })
+            contentRef.current?.scrollTo({ top: contentRef.current.scrollHeight, behavior: smoothScrollBehavior() })
           }
         }}
         role="region"

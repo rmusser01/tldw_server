@@ -10,6 +10,10 @@ from tldw_Server_API.app.api.v1.endpoints import health as health_mod
 
 @contextmanager
 def _capture_health_logs() -> Iterator[list[str]]:
+    # api_health imports main for resource-governor state. Complete its logging
+    # setup before attaching our sink, so startup cannot remove the observer.
+    from tldw_Server_API.app import main  # noqa: F401
+
     messages: list[str] = []
     sink_id = health_mod.logger.add(
         lambda message: messages.append(str(message)) if message.record["name"] == health_mod.__name__ else None,
@@ -26,7 +30,7 @@ async def test_readyz_sanitizes_workflows_db_check_failure(monkeypatch):
     def _raise_backend_error():
         raise RuntimeError("workflow db exploded at /private/workflows.db")
 
-    monkeypatch.setattr(health_mod, "get_content_backend_instance", _raise_backend_error)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.DB_Manager.get_content_backend_instance", _raise_backend_error)
 
     with _capture_health_logs() as messages:
         body = health_mod._check_workflows_db()
@@ -124,8 +128,8 @@ async def test_api_health_sanitizes_chacha_notes_probe_failure(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_api_health_exposes_chacha_recovery_details_without_path_leak(monkeypatch, tmp_path):
-    from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps as chacha_deps
     from tldw_Server_API.app.core.AuthNZ import database as auth_database
+    from tldw_Server_API.app.core.DB_Management.chacha.runtime import get_chacha_runtime
     from tldw_Server_API.app.core.Metrics import metrics_manager
 
     class _HealthyPool:
@@ -138,9 +142,10 @@ async def test_api_health_exposes_chacha_recovery_details_without_path_leak(monk
     monkeypatch.setattr(auth_database, "get_db_pool", _healthy_pool)
     monkeypatch.setattr(metrics_manager, "get_metrics_registry", lambda: object())
 
-    with chacha_deps._CHACHA_HEALTH_LOCK:
-        previous_health = dict(chacha_deps._CHACHA_HEALTH)
-        chacha_deps._CHACHA_HEALTH.update(
+    runtime = get_chacha_runtime()
+    with runtime._health_lock:
+        previous_health = dict(runtime._health)
+        runtime._health.update(
             {
                 "init_attempts": 1,
                 "init_failures": 1,
@@ -182,9 +187,9 @@ async def test_api_health_exposes_chacha_recovery_details_without_path_leak(monk
         assert str(tmp_path) not in str(body)
         assert "/private/" not in str(body)
     finally:
-        with chacha_deps._CHACHA_HEALTH_LOCK:
-            chacha_deps._CHACHA_HEALTH.clear()
-            chacha_deps._CHACHA_HEALTH.update(previous_health)
+        with runtime._health_lock:
+            runtime._health.clear()
+            runtime._health.update(previous_health)
 
 
 @pytest.mark.asyncio
@@ -261,3 +266,50 @@ def test_int_env_sanitizes_invalid_value_log(monkeypatch):
     assert "AUDIT_SEC_CRITICAL_HIGH_RISK_MIN" not in joined
     assert "threshold leaked" not in joined
     assert "/private/" not in joined
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("healthy", "store_status", "snapshot_raises"),
+    [(True, "healthy", False), (False, "unavailable", False), (True, "unavailable", True)],
+    ids=["healthy", "unavailable", "snapshot-raises-runtime-error"],
+)
+async def test_api_health_reports_the_provider_override_store_without_changing_its_status(
+    monkeypatch, healthy, store_status, snapshot_raises
+):
+    """TASK-15581 (P2): every LLM call refuses while the provider-override store is unavailable, so /health says so;
+    but the check is informational, so a store blip never turns a probe on this route into a restart."""
+    from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps as chacha_deps
+    from tldw_Server_API.app.core.AuthNZ import database as auth_database
+    from tldw_Server_API.app.core.Metrics import metrics_manager
+    from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as store
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    class _HealthyPool:
+        async def health_check(self):
+            return {"status": "healthy"}
+
+    async def _healthy_pool():
+        return _HealthyPool()
+
+    monkeypatch.setattr(auth_database, "get_db_pool", _healthy_pool)
+    monkeypatch.setattr(metrics_manager, "get_metrics_registry", lambda: object())
+    monkeypatch.setattr(chacha_deps, "get_chacha_health_snapshot", lambda: {"status": "healthy"})
+    set_llm_provider_overrides_cache_for_tests({}, healthy=healthy)
+    if snapshot_raises:  # P2-a: a RuntimeError from the recovery scheduler must not turn the route into a 500
+
+        def _boom() -> dict:
+            raise RuntimeError("scheduler failed")
+
+        monkeypatch.setattr(store, "get_llm_provider_overrides_snapshot", _boom)
+
+    response = await health_mod.api_health()
+    body = json.loads(response.body.decode("utf-8"))
+
+    assert (response.status_code, body["status"], body["checks"].get("llm_provider_overrides")) == (
+        200,
+        "ok",
+        {"status": store_status},
+    )

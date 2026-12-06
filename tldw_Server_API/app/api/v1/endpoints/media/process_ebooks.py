@@ -9,6 +9,7 @@ from fastapi import (
     APIRouter,
     Depends,
     File,
+    Request,
     Response,
     UploadFile,
     status,
@@ -16,10 +17,13 @@ from fastapi import (
 from loguru import logger
 from starlette.responses import JSONResponse
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import propagate_billing_headers, require_within_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.media_processing_deps import (
+    admit_media_analysis,
     get_process_ebooks_form,
+    media_analysis_requested,
 )
 from tldw_Server_API.app.api.v1.API_Deps.media_route_deps import (
     media_create_dependencies,
@@ -30,11 +34,11 @@ from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
 )
 from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
 from tldw_Server_API.app.api.v1.endpoints import media as media_mod
-from tldw_Server_API.app.api.v1.endpoints.media.deprecation_signals import (
+from tldw_Server_API.app.api.v1.utils.media_deprecation_signals import (
     apply_media_legacy_headers,
     build_media_legacy_signal,
 )
-from tldw_Server_API.app.api.v1.endpoints.media.input_contracts import (
+from tldw_Server_API.app.api.v1.utils.media_input_contracts import (
     normalize_urls_field,
     validate_media_inputs,
 )
@@ -47,18 +51,19 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import
     resolve_chunking_options_and_plan,
     uses_hierarchical_chunking,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.download_utils import (
-    download_url_async as core_download_url_async,
-)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import (
     TempDirManager,
-    save_uploaded_files,
+    first_saved_filename,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.pipeline import (
     ProcessItem,
     run_batch_processor,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import FileValidator
+from tldw_Server_API.app.core.Prompt_Management.service_prompts import resolve_service_prompt
+import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
+import tldw_Server_API.app.core.Ingestion_Media_Processing.download_utils as _download_utils
+import tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing as _input_sourcing
 
 router = APIRouter()
 
@@ -149,6 +154,8 @@ def _process_single_ebook(
 )
 async def process_ebooks_endpoint(
     injected_response: Response,
+    request: Request,
+    current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
     form_data: ProcessEbooksForm = Depends(get_process_ebooks_form),
     files: list[UploadFile] | None = File(None, description="EPUB file uploads (.epub)"),
@@ -196,6 +203,25 @@ async def process_ebooks_endpoint(
         files,
     )
 
+    if media_analysis_requested(form_data):
+        # Usage quotas (LLM usage accounting spec §4a), before any download or processing.
+        await admit_media_analysis(current_user.id, form_data)
+
+    system_prompt = form_data.system_prompt
+    if form_data.perform_analysis and form_data.api_name and system_prompt is None:
+        prompts_db = await _Prompts_DB_Deps.get_prompts_db_for_user(request, current_user)
+
+        def resolve_system_prompt() -> str:
+            """Capture EPUB instructions and release this worker's connection."""
+            try:
+                return resolve_service_prompt(prompts_db, "media.ebook.summarization").parts["system"]
+            finally:
+                prompts_db.close_connection()
+
+        # Freeze the owner's instructions before uploads/downloads so every
+        # book, chapter and recursive pass uses the same request snapshot.
+        system_prompt = await asyncio.to_thread(resolve_system_prompt)
+
     batch: dict[str, Any] = {"results": [], "errors": []}
     items: list[ProcessItem] = []
     saved_files_info: list[dict[str, Any]] = []
@@ -215,7 +241,7 @@ async def process_ebooks_endpoint(
 
         # ---- Handle uploads via shared input_sourcing helper ----
         if files:
-            saved_files, upload_errors = await save_uploaded_files(
+            saved_files, upload_errors = await _input_sourcing.save_uploaded_files(
                 files,
                 temp_dir=temp_dir_path,
                 validator=validator,
@@ -264,7 +290,7 @@ async def process_ebooks_endpoint(
                 "Attempting to download {} EPUB URL(s) asynchronously...",
                 len(form_data.urls),
             )
-            download_url_async = core_download_url_async
+            download_url_async = _download_utils.download_url_async
             download_tasks = [
                 download_url_async(
                     client=None,
@@ -334,10 +360,8 @@ async def process_ebooks_endpoint(
         # Prepare chunking options (with optional templates/hierarchical rules).
         if form_data.perform_chunking:
             first_url = (form_data.urls or [None])[0]
-            first_filename = None
             try:
-                if saved_files_info:
-                    first_filename = saved_files_info[0].get("original_filename")
+                first_filename = first_saved_filename(saved_files_info)
             except Exception:
                 first_filename = None
 
@@ -356,6 +380,7 @@ async def process_ebooks_endpoint(
                     form_data=form_data,
                     db=db,
                     chunking_options_dict=chunk_options_dict,
+                    owner_user_id=getattr(current_user, "id", None),
                     TemplateClassifier=TemplateClassifier,
                     first_url=first_url,
                     first_filename=first_filename,
@@ -387,7 +412,7 @@ async def process_ebooks_endpoint(
                         summarize_recursively=form_data.summarize_recursively,
                         api_name=form_data.api_name,
                         custom_prompt=form_data.custom_prompt,
-                        system_prompt=form_data.system_prompt,
+                        system_prompt=system_prompt,
                         extraction_method=form_data.extraction_method,
                         base_dir=temp_dir,
                     )
@@ -437,7 +462,7 @@ async def process_ebooks_endpoint(
                         msg = f"{res.get('input_ref', 'Unknown')}: [Warning] {warn}"
                         batch["errors"].append(msg)
                 elif status_value == "error":
-                    error_msg = f"{res.get('input_ref', 'Unknown')}: " f"{res.get('error', 'Unknown processing error')}"
+                    error_msg = f"{res.get('input_ref', 'Unknown')}: {res.get('error', 'Unknown processing error')}"
                     if error_msg not in batch["errors"]:
                         batch["errors"].append(error_msg)
 
@@ -464,7 +489,7 @@ async def process_ebooks_endpoint(
     log_level = "INFO" if final_status_code == status.HTTP_200_OK else "WARNING"
     logger.log(
         log_level,
-        "/process-ebooks request finished with status {}. Results: {}, " "Processed: {}, Errors: {}",
+        "/process-ebooks request finished with status {}. Results: {}, Processed: {}, Errors: {}",
         final_status_code,
         len(batch.get("results", [])),
         processed_count,

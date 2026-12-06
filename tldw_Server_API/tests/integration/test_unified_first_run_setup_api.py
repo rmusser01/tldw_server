@@ -351,8 +351,7 @@ def test_first_run_mcp_tools_routes_are_rate_limited():
         path = getattr(route, "path", None)
         methods = getattr(route, "methods", set()) or set()
         dependencies = {
-            dependency.call
-            for dependency in getattr(getattr(route, "dependant", None), "dependencies", [])
+            dependency.call for dependency in getattr(getattr(route, "dependant", None), "dependencies", [])
         }
         for method in methods:
             routes_by_key[(method, path)] = dependencies
@@ -374,7 +373,7 @@ def test_first_run_mcp_tools_catalog_after_completion_requires_system_configure(
     async def _admin_without_system_configure(_request):
         return SimpleNamespace(is_admin=True, permissions=[])
 
-    monkeypatch.setattr(setup_endpoint, "get_auth_principal", _admin_without_system_configure)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_auth_principal", _admin_without_system_configure)
 
     response = setup_client.get("/api/v1/setup/first-run/mcp-tools/catalog")
 
@@ -434,7 +433,7 @@ def test_first_run_mcp_tools_apply_persists_numeric_profile_and_assignment(
     async def _fail_auth_resolution(_request):
         pytest.fail("auth principal should not be resolved during incomplete first-run setup")
 
-    monkeypatch.setattr(setup_endpoint, "get_auth_principal", _fail_auth_resolution)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_auth_principal", _fail_auth_resolution)
 
     response = setup_client.post(
         "/api/v1/setup/first-run/mcp-tools/apply",
@@ -526,7 +525,7 @@ def test_first_run_mcp_tools_apply_after_completion_rejects_before_service_call(
         auth_calls.append(request.url.path)
         return SimpleNamespace(is_admin=True, permissions=["system.configure"])
 
-    monkeypatch.setattr(setup_endpoint, "get_auth_principal", _admin_principal)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_auth_principal", _admin_principal)
 
     response = setup_client.post(
         "/api/v1/setup/first-run/mcp-tools/apply",
@@ -563,7 +562,7 @@ def test_first_run_mcp_tools_apply_after_completion_requires_admin_auth(
         auth_calls.append(request.url.path)
         return None
 
-    monkeypatch.setattr(setup_endpoint, "get_auth_principal", _missing_principal)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_auth_principal", _missing_principal)
 
     response = setup_client.post(
         "/api/v1/setup/first-run/mcp-tools/apply",
@@ -590,7 +589,7 @@ def test_first_run_mcp_tools_apply_after_completion_records_actor_id(
     async def _admin_principal(_request):
         return SimpleNamespace(user_id=42, permissions=["system.configure"])
 
-    monkeypatch.setattr(setup_endpoint, "get_auth_principal", _admin_principal)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_auth_principal", _admin_principal)
 
     response = setup_client.post(
         "/api/v1/setup/first-run/mcp-tools/apply",
@@ -777,7 +776,7 @@ def test_first_run_mcp_tools_validate_after_completion_without_auth_returns_403(
         auth_calls.append(request.url.path)
         return None
 
-    monkeypatch.setattr(setup_endpoint, "get_auth_principal", _missing_principal)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_auth_principal", _missing_principal)
     service = _FakeMcpToolsService(validate_result=_fake_mcp_validation_result())
     _override_mcp_tools_service(monkeypatch, service)
 
@@ -843,7 +842,7 @@ def test_admin_mcp_tools_validate_after_completion_requires_system_configure(
     async def _non_admin_principal(_request):
         return SimpleNamespace(is_admin=False, permissions=[])
 
-    monkeypatch.setattr(setup_endpoint, "get_auth_principal", _non_admin_principal)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_auth_principal", _non_admin_principal)
 
     response = setup_client.post("/api/v1/setup/admin/mcp-tools/validate", json={})
 
@@ -882,7 +881,7 @@ def test_admin_mcp_tools_status_and_validate_reject_admin_without_system_configu
     async def _admin_without_system_configure(_request):
         return SimpleNamespace(is_admin=True, permissions=[])
 
-    monkeypatch.setattr(setup_endpoint, "get_auth_principal", _admin_without_system_configure)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_auth_principal", _admin_without_system_configure)
 
     status_response = setup_client.get("/api/v1/setup/admin/mcp-tools/status")
     validate_response = setup_client.post("/api/v1/setup/admin/mcp-tools/validate", json={})
@@ -1022,7 +1021,7 @@ def test_first_run_provider_save_places_new_key_in_api_section(
     state_path = tmp_path / "first_run_state.json"
     config_path = tmp_path / "config.txt"
     config_path.write_text(
-        "[API]\n" "default_api = openai\n" "\n" "[Local-API]\n" "ollama_api_IP = http://127.0.0.1:11434/v1\n",
+        "[API]\ndefault_api = openai\n\n[Local-API]\nollama_api_IP = http://127.0.0.1:11434/v1\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(setup_endpoint, "FIRST_RUN_STATE_PATH", state_path, raising=False)
@@ -1142,9 +1141,7 @@ def test_first_run_provider_save_marks_existing_local_endpoint_key_configured(
     state_path = tmp_path / "first_run_state.json"
     config_path = tmp_path / "config.txt"
     config_path.write_text(
-        "[API]\ndefault_api = openai\n\n"
-        "[Local-API]\n"
-        "ollama_api_key = local-existing-token\n",
+        "[API]\ndefault_api = openai\n\n[Local-API]\nollama_api_key = local-existing-token\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(setup_endpoint, "FIRST_RUN_STATE_PATH", state_path, raising=False)
@@ -1215,8 +1212,7 @@ def test_first_run_provider_save_refreshes_runtime_config_cache(
 
     monkeypatch.setattr(setup_endpoint.setup_manager, "update_config", _capture_update_config)
     monkeypatch.setattr(
-        setup_endpoint,
-        "clear_config_cache",
+        "tldw_Server_API.app.core.config.clear_config_cache",
         lambda: refresh_calls.append(True),
         raising=False,
     )
@@ -1248,7 +1244,7 @@ def test_first_run_provider_save_requires_restart_when_cache_refresh_fails(
     def _raise_refresh_failure():
         raise RuntimeError("raw refresh failure")
 
-    monkeypatch.setattr(setup_endpoint, "clear_config_cache", _raise_refresh_failure, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.config.clear_config_cache", _raise_refresh_failure, raising=False)
 
     response = setup_client.post(
         "/api/v1/setup/first-run/providers",
@@ -1286,7 +1282,7 @@ def test_first_run_first_chat_endpoint_records_success_on_ready_response(
             "message": None,
         }
 
-    monkeypatch.setattr(setup_endpoint, "verify_first_chat", _fake_verify_first_chat, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Setup.first_chat_verifier.verify_first_chat", _fake_verify_first_chat, raising=False)
 
     response = setup_client.post(
         "/api/v1/setup/first-run/first-chat",
@@ -1345,6 +1341,7 @@ def test_first_run_first_chat_endpoint_failure_does_not_record_or_echo_raw_detai
     [
         {"provider": "sk-secret-token", "model": "gpt-4.1-mini"},
         {"provider": "openai", "model": "/Users/me/.env"},
+        {"provider": "llamacpp", "model": "/opt/models/sk-secret-model.gguf"},
     ],
 )
 def test_first_run_first_chat_endpoint_rejects_unsafe_provider_or_model_before_verify(
@@ -1360,7 +1357,7 @@ def test_first_run_first_chat_endpoint_rejects_unsafe_provider_or_model_before_v
     async def _fake_verify_first_chat(**_kwargs):
         pytest.fail("unsafe first-chat metadata should be rejected before verification")
 
-    monkeypatch.setattr(setup_endpoint, "verify_first_chat", _fake_verify_first_chat, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Setup.first_chat_verifier.verify_first_chat", _fake_verify_first_chat, raising=False)
 
     response = setup_client.post("/api/v1/setup/first-run/first-chat", json=payload)
 
@@ -1886,7 +1883,7 @@ def test_first_run_provider_validate_returns_typed_response_without_token_echo(
             models=["local-model"],
         )
 
-    monkeypatch.setattr(setup_endpoint, "validate_local_openai_endpoint", _fake_validate)
+    monkeypatch.setattr("tldw_Server_API.app.core.Setup.provider_validation.validate_local_openai_endpoint", _fake_validate)
 
     response = setup_client.post(
         "/api/v1/setup/first-run/providers/validate",
@@ -1935,10 +1932,9 @@ def test_first_run_kobold_provider_validate_uses_native_validator(
             status="ready",
         )
 
-    monkeypatch.setattr(setup_endpoint, "validate_local_openai_endpoint", _fail_openai_validate)
+    monkeypatch.setattr("tldw_Server_API.app.core.Setup.provider_validation.validate_local_openai_endpoint", _fail_openai_validate)
     monkeypatch.setattr(
-        setup_endpoint,
-        "validate_native_kobold_endpoint",
+        "tldw_Server_API.app.core.Setup.provider_validation.validate_native_kobold_endpoint",
         _fake_kobold_validate,
         raising=False,
     )
@@ -1972,8 +1968,8 @@ def test_remote_provider_validation_guard_precedes_scope_and_network(monkeypatch
     async def network_must_not_run(*_args, **_kwargs):
         pytest.fail("provider validation network I/O must not run before authorization")
 
-    monkeypatch.setattr(setup_endpoint, "ConfiguredEndpointScope", ScopeMustNotBeCreated)
-    monkeypatch.setattr(setup_endpoint, "validate_local_openai_endpoint", network_must_not_run)
+    monkeypatch.setattr("tldw_Server_API.app.core.Utils.egress.ConfiguredEndpointScope", ScopeMustNotBeCreated)
+    monkeypatch.setattr("tldw_Server_API.app.core.Setup.provider_validation.validate_local_openai_endpoint", network_must_not_run)
 
     client = TestClient(app, client=("203.0.113.10", 50000))
     try:
@@ -2294,8 +2290,7 @@ def test_setup_config_refreshes_runtime_config_cache_after_write(
 
     monkeypatch.setattr(setup_endpoint.setup_manager, "update_config", lambda updates: tmp_path / "config.bak")
     monkeypatch.setattr(
-        setup_endpoint,
-        "clear_config_cache",
+        "tldw_Server_API.app.core.config.clear_config_cache",
         lambda: refresh_calls.append(True),
         raising=False,
     )
@@ -2683,6 +2678,84 @@ def test_first_run_state_rejects_unsupported_public_step_data(
     assert "sk-raw" not in str(state_response.json())
 
 
+@pytest.mark.parametrize(
+    "model_id",
+    ["../../Language_Models/Qwen3.8-27B.gguf", "/opt/models/local.gguf", r"C:\models\local.gguf", r"\\server\share\model.gguf", "C:/x", "/x"],
+)
+@pytest.mark.parametrize("authenticated", [False, True, "unprivileged"])
+def test_first_run_provider_model_identifier_roundtrips_path_like_ids(monkeypatch, tmp_path, setup_client, model_id, authenticated):
+    """Persist local identifiers while disclosing paths only to configuration administrators."""
+    from fastapi import HTTPException
+    async def resolve_principal(request):
+        if not authenticated:
+            raise HTTPException(401, "Not authenticated")
+        return SimpleNamespace(permissions=["system.configure"] if authenticated is True else ["notes.read"])
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_auth_principal", resolve_principal)
+    state_path = tmp_path / "first_run_state.json"
+    monkeypatch.setattr(setup_endpoint, "FIRST_RUN_STATE_PATH", state_path, raising=False)
+    _setup_needs_setup(monkeypatch)
+
+    response = setup_client.post(
+        "/api/v1/setup/first-run/state",
+        json={"step": "providers", "data": {"default_provider": "llamacpp", "default_model": model_id}},
+    )
+
+    assert response.status_code == 200
+    assert model_id not in response.text
+    resumed = setup_client.get("/api/v1/setup/first-run/state")
+    assert resumed.json()["step_data"]["providers"].get("default_model") == (model_id if authenticated is True else None)
+    assert FirstRunStateStore(state_path).load().step_data["providers"]["default_model"] == model_id
+
+    from tldw_Server_API.app.core.Setup import first_chat_verifier
+
+    async def _fake_call_chat_completion(*, provider, model, prompt):
+        assert provider == "llamacpp"
+        assert model == model_id
+        return {"id": "chatcmpl-local", "choices": [{"message": {"content": "Hello."}}]}
+
+    monkeypatch.setattr(first_chat_verifier, "_call_chat_completion", _fake_call_chat_completion)
+    verified = setup_client.post(
+        "/api/v1/setup/first-run/first-chat",
+        json={"provider": "llamacpp", "model": model_id},
+    )
+    assert verified.status_code == 200
+    assert verified.json()["status"] == "ready"
+    assert verified.json()["model"] == model_id
+    resumed_chat = setup_client.get("/api/v1/setup/first-run/state").json()["first_chat"]
+    assert resumed_chat["completed"] is True
+    assert resumed_chat["model"] == (model_id if authenticated is True else None)
+    skipped = setup_client.post("/api/v1/setup/first-run/skip", json={"reason": "later"})
+    assert skipped.status_code == 200
+    assert model_id not in skipped.text
+
+
+def test_first_run_state_rejects_path_model_for_hosted_provider(monkeypatch, tmp_path, setup_client):
+    state_path = tmp_path / "first_run_state.json"
+    monkeypatch.setattr(setup_endpoint, "FIRST_RUN_STATE_PATH", state_path, raising=False)
+    _setup_needs_setup(monkeypatch)
+    response = setup_client.post(
+        "/api/v1/setup/first-run/state",
+        json={"step": "providers", "data": {"default_provider": "openai", "default_model": "/Users/me/.env"}},
+    )
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize("model_id", ["/opt/models/sk-secret-model.gguf", "hf_abcdef1234567890"])
+def test_first_run_provider_model_identifier_still_rejects_secret_values(monkeypatch, tmp_path, setup_client, model_id):
+    """The model-ID path exception must not allow credential-shaped values."""
+    state_path = tmp_path / "first_run_state.json"
+    monkeypatch.setattr(setup_endpoint, "FIRST_RUN_STATE_PATH", state_path, raising=False)
+    _setup_needs_setup(monkeypatch)
+
+    response = setup_client.post(
+        "/api/v1/setup/first-run/state",
+        json={"step": "providers", "data": {"default_provider": "llamacpp", "default_model": model_id}},
+    )
+
+    assert response.status_code == 400
+    assert model_id not in str(FirstRunStateStore(state_path).load().step_data)
+
+
 def test_first_run_state_rejects_secret_like_allowed_public_step_value(
     monkeypatch,
     tmp_path,
@@ -2763,6 +2836,64 @@ def test_first_run_state_persists_allowed_public_step_data(
     assert providers_data["acknowledged"] is True
     assert providers_data["default_provider"] == "openai"
     assert providers_data["default_model"] == "gpt-4.1-mini"
+
+
+
+@pytest.mark.parametrize("base_url", [None, "http://127.0.0.1:8010/v1", "https://example.invalid/api/v1"])
+def test_provider_endpoint_draft_roundtrips_without_acknowledging(monkeypatch, tmp_path, setup_client, base_url):
+    state_path = tmp_path / "first_run_state.json"
+    monkeypatch.setattr(setup_endpoint, "FIRST_RUN_STATE_PATH", state_path, raising=False)
+    _setup_needs_setup(monkeypatch)
+    data = {
+        "acknowledged": False,
+        "default_provider": "llamacpp",
+        "default_model": "working-model",
+        "default_base_url": base_url,
+        "default_provider_credential_configured": False,
+    }
+    response = setup_client.post("/api/v1/setup/first-run/state", json={"step": "providers", "data": data})
+    assert response.status_code == 200  # nosec B101 - pytest verifies the public draft write.
+    assert response.json()["step_data"]["providers"] == data  # nosec B101 - pytest verifies nonsecret draft data.
+    resumed = setup_client.get("/api/v1/setup/first-run/state")
+    assert resumed.status_code == 200  # nosec B101 - pytest verifies the resume response.
+    assert resumed.json()["step_data"]["providers"] == data  # nosec B101 - pytest verifies the retained endpoint.
+    assert "providers" not in resumed.json()["completed_steps"]  # nosec B101 - pytest enforces the acknowledgement gate.
+
+
+@pytest.mark.parametrize("base_url", [
+    "http://user:synthetic-value@localhost:8010/v1",
+    "http://localhost:8010/v1?api_key=synthetic-value",
+    "http://localhost:8010/v1#synthetic-value",
+    "not-a-url", "file:///tmp/provider", "http://localhost:invalid/v1", "http:///v1",
+    ["http://localhost:8010/v1"], {"url": "http://localhost:8010/v1"},
+])
+def test_provider_endpoint_draft_rejects_unsafe_values(monkeypatch, tmp_path, setup_client, base_url):
+    state_path = tmp_path / "first_run_state.json"
+    monkeypatch.setattr(setup_endpoint, "FIRST_RUN_STATE_PATH", state_path, raising=False)
+    _setup_needs_setup(monkeypatch)
+    response = setup_client.post("/api/v1/setup/first-run/state", json={
+        "step": "providers", "data": {"default_provider": "llamacpp", "default_base_url": base_url}
+    })
+    assert response.status_code == 400  # nosec B101 - pytest checks unsafe metadata rejection.
+    assert response.json()["detail"] == "unsupported_first_run_step_data"  # nosec B101 - pytest checks the retained error contract.
+    assert "default_base_url" not in FirstRunStateStore(state_path).load().step_data.get("providers", {})  # nosec B101 - pytest verifies no unsafe write.
+
+
+@pytest.mark.parametrize("base_url", [
+    "http://user:synthetic-value@localhost:8010/v1",
+    "http://localhost:8010/v1?api_key=synthetic-value",
+    "http://localhost:8010/v1#synthetic-value",
+    "not-a-url", "file:///tmp/provider", "http://localhost:invalid/v1", "http:///v1",
+    ["http://localhost:8010/v1"], {"url": "http://localhost:8010/v1"},
+])
+def test_provider_endpoint_draft_hides_unsafe_stored_values(monkeypatch, tmp_path, setup_client, base_url):
+    state_path = tmp_path / "first_run_state.json"
+    monkeypatch.setattr(setup_endpoint, "FIRST_RUN_STATE_PATH", state_path, raising=False)
+    _setup_needs_setup(monkeypatch)
+    FirstRunStateStore(state_path).update_step("providers", {"default_provider": "llamacpp", "default_base_url": base_url})
+    response = setup_client.get("/api/v1/setup/first-run/state")
+    assert response.status_code == 200  # nosec B101 - pytest verifies public reads remain available.
+    assert "default_base_url" not in response.json()["step_data"]["providers"]  # nosec B101 - pytest enforces secret/type filtering on stored data.
 
 
 def test_first_run_state_persists_provider_credential_configured_marker(
@@ -3095,3 +3226,10 @@ def test_blocked_first_run_state_rejected_by_shared_write_guard(
 
     assert response.status_code == 409
     assert response.json()["detail"] == "state_blocked"
+
+
+@pytest.mark.parametrize("model_id", ["org/model", "llama3:8b", "local-model.gguf"])
+def test_public_setup_keeps_opaque_model_names(model_id):
+    provider = {"default_provider": "llamacpp", "default_model": model_id}
+    assert setup_endpoint._public_first_run_step_data("providers", provider)["default_model"] == model_id
+    assert setup_endpoint._public_first_chat_payload({"provider": "llamacpp", "model": model_id})["model"] == model_id

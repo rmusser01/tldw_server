@@ -1,3 +1,11 @@
+import type { HistoryOperationOptions, LocalHistoryOwnerV1 } from "./history-selection"
+import { isPromptOwnedBy, resolvePromptOwnerId } from "@/services/prompt-local-owner"
+import type { CapturedPromptOwnerScope } from "@/services/prompt-local-owner"
+import { ensureLocalProfileId } from "./history-selection"
+import { excludeLocalRagDiagnostics } from "@/utils/local-rag-diagnostic"
+import { isLocalHistoryOwnerKey } from "@/utils/history-selection"
+import { WORKSPACE_RAG_SOURCES_KEY, restoreWorkspaceRagSources } from "@/utils/workspace-rag-sources"
+import { DOCUMENT_CHAT_SOURCES, restoreDocumentChatSources } from "@/utils/document-chat-citations"
 import {
   type ChatHistory as ChatHistoryType,
   type Message as MessageType,
@@ -21,16 +29,21 @@ import {
   Models
 } from "./types"
 import { PageAssistDatabase } from "./chat"
+import type { ServicePromptSnapshot } from "@/services/service-prompts"
+import { serverChatMirrorOwnerKey } from "./server-chat-mirror"
 import { db as chatDB } from "./schema"
+import { indexMessagesSearchTokens } from "./search-tokens"
 import {
   deletePromptByIdFB,
   getAllPromptsFB,
   getPromptByIdFB,
+  restorePromptSnapshotFB,
   savePromptFB,
   updatePromptFB
 } from ".."
 import { ModelNickname } from "./nickname"
 import { ModelDb } from "./models"
+import { clearRecipePersistenceScoped, resolveRecipePersistenceOwnerView } from "@/services/recipe-persistence-uncertainty"
 
 // Helper function to generate IDs (keeping the same format)
 export const generateID = () => {
@@ -46,7 +59,9 @@ export const saveHistory = async (
   is_rag?: boolean,
   message_source?: "copilot" | "web-ui" | "branch" | "server",
   doc_id?: string,
-  server_chat_id?: string
+  server_chat_id?: string,
+  requestScope?: ServicePromptSnapshot["requestScope"],
+  documentMediaUuid?: string
 ) => {
   const id = generateID()
   const createdAt = Date.now()
@@ -57,10 +72,14 @@ export const saveHistory = async (
     is_rag: is_rag || false,
     message_source,
     doc_id,
-    server_chat_id
+    ...(documentMediaUuid ? { document_media_uuid: documentMediaUuid } : {}),
+    server_chat_id,
+    ...(requestScope ? { server_scope_key: serverChatMirrorOwnerKey({ requestScope }) } : {})
   }
   const db = new PageAssistDatabase()
-  await db.addChatHistory(history)
+  // Only this internally constructed row may retain its captured account stamp.
+  if (requestScope) await chatDB.chatHistories.add(history)
+  else await db.addChatHistory(history)
   return history
 }
 
@@ -69,14 +88,16 @@ export const getHistoryByServerChatId = async (serverChatId: string) => {
   return await db.getHistoryByServerChatId(serverChatId)
 }
 
-export const getHistoryByDocId = async (docId: string) => {
-  const db = new PageAssistDatabase()
-  return await db.getHistoryByDocId(docId)
+export const getHistoryByDocId = async (docId: string, requestScope: ServicePromptSnapshot["requestScope"]) => {
+  return (await getAllHistoriesByDocId(docId, requestScope))[0] ?? null
 }
 
-export const getAllHistoriesByDocId = async (docId: string) => {
+export const getAllHistoriesByDocId = async (docId: string, requestScope: ServicePromptSnapshot["requestScope"]) => {
   const db = new PageAssistDatabase()
-  return await db.getAllHistoriesByDocId(docId)
+  const ownerKey = serverChatMirrorOwnerKey({ requestScope })
+  const histories = await db.getAllHistoriesByDocId(docId)
+  return histories.filter(history => history.server_scope_key === ownerKey)
+    .sort((a, b) => b.createdAt - a.createdAt)
 }
 export const updateChatHistoryCreatedAt = async (history_id: string) => {
   const createdAt = Date.now()
@@ -99,6 +120,22 @@ export const updateMessage = async (
 ) => {
   const db = new PageAssistDatabase()
   await db.updateMessage(history_id, message_id, content)
+}
+
+/** Attach a server acknowledgement to an existing owned user row without replacing its draft fields. */
+export const acknowledgeSavedUserMessage = async (
+  historyId: string,
+  messageId: string,
+  serverMessageId: string,
+  expectedContent: string
+) => {
+  await chatDB.messages.where("id").equals(messageId).modify((row) => {
+    if (row.history_id !== historyId || row.role !== "user" || row.content !== expectedContent) return
+    if (row.serverMessageId && row.serverMessageId !== serverMessageId) {
+      throw new Error("The saved user message changed. Reload the conversation before retrying.")
+    }
+    row.serverMessageId = serverMessageId
+  })
 }
 
 export const updateMessageMedia = async (
@@ -260,11 +297,26 @@ const collapseVariantMessages = (messages: MessageHistory) => {
   return { collapsed, variantsByParent }
 }
 
+/** Explicit selection is already owner-ordered; never collapse or sort it. */
+const selectedHistoryRows = (messages: MessageHistory, ids: readonly string[]) => {
+  if (new Set(ids).size !== ids.length) throw new Error("duplicate_message_id")
+  const byId = new Map(messages.map(message => [message.id, message]))
+  return ids.map(id => {
+    const row = byId.get(id)
+    if (!row) throw new Error("stale_selection")
+    return row
+  })
+}
+
 export const formatToChatHistory = (
-  messages: MessageHistory
+  messages: MessageHistory,
+  selectedIds?: readonly string[]
 ): ChatHistoryType => {
-  const { collapsed } = collapseVariantMessages(messages)
-  return collapsed.map((message) => {
+  const collapsed = selectedIds === undefined
+    ? collapseVariantMessages(messages).collapsed
+    : selectedHistoryRows(messages, selectedIds)
+  const eligibleIds = new Set(excludeLocalRagDiagnostics(formatToMessage(messages, selectedIds)).map(message => message.id))
+  return collapsed.filter(message => eligibleIds.has(message.id)).map((message) => {
     return {
       content: message.content,
       role: normalizeChatRole(message.role),
@@ -273,8 +325,16 @@ export const formatToChatHistory = (
   })
 }
 
-export const formatToMessage = (messages: MessageHistory): MessageType[] => {
-  const { collapsed, variantsByParent } = collapseVariantMessages(messages)
+export const formatToMessage = (messages: MessageHistory, selectedIds?: readonly string[]): MessageType[] => {
+  const legacy = selectedIds === undefined ? collapseVariantMessages(messages) : null
+  const collapsed = legacy ? legacy.collapsed : selectedHistoryRows(messages, selectedIds!)
+  const variantsByParent = legacy?.variantsByParent || new Map<string, Message[]>()
+  if (!legacy) for (const row of messages) {
+    if (!shouldGroupVariants(row)) continue
+    const group = variantsByParent.get(row.parent_message_id!) || []
+    group.push(row)
+    variantsByParent.set(row.parent_message_id!, group)
+  }
   return collapsed.map((message) => {
     const normalizedRole = normalizeChatRole(message.role)
     const metadataExtra =
@@ -313,18 +373,86 @@ export const formatToMessage = (messages: MessageHistory): MessageType[] => {
       if (grouped.length > 1) {
         const variants = grouped.map(buildVariantFromHistory)
         mapped.variants = variants
-        mapped.activeVariantIndex = variants.length - 1
+        mapped.activeVariantIndex = selectedIds === undefined ? variants.length - 1 : variants.findIndex(variant => variant.id === message.id)
       }
     }
     return mapped
   })
 }
 
+/** Display projection only. The original capture retains canonical provider roles/content. */
+export const formatSelectedHistory = (capture: import("@/types/history-selection").HistorySelectionCaptureV1) => {
+  const content = new Map(capture.selected_content.map(row => [row.id, row]))
+  // A server-owned capture's node ids are its server message ids, which the server-backed
+  // message actions (Save to Notes/Flashcards, feedback, pin) need. node.revision is a
+  // digest, not the message version, so serverMessageVersion stays unset; callers fetch it.
+  const ownerKey = capture.snapshot.owner_key
+  const serverOwned = Boolean(ownerKey) && !isLocalHistoryOwnerKey(ownerKey)
+  // Display legacy sender names without changing the canonical provider history.
+  const displayRoles = new Map(capture.snapshot.nodes.map(node => {
+    const declared = content.get(node.id)?.extra_metadata?.sender_role
+    const role = typeof declared === "string" && ["user", "assistant", "system", "tool", "function"].includes(declared) ? declared : node.role
+    const sender = role.trim().toLowerCase()
+    const fallback = serverOwned && sender && !sender.startsWith("tool") ? "assistant" : "user"
+    return [node.id, sender === "tool" || sender === "function" ? sender : normalizeChatRole(role, fallback)]
+  }))
+  const rows: MessageHistory = capture.rows.map(node => {
+    const selected = content.get(node.id)
+    if (!selected) throw new Error("selected_content_mismatch")
+    const metadata = selected.extra_metadata || {}
+    const local = (
+      typeof ownerKey === "string" && isLocalHistoryOwnerKey(ownerKey)
+        ? metadata.local_history || {}
+        : {}
+    ) as Partial<Message>
+
+    return {
+      ...local,
+      ...(serverOwned ? { serverMessageId: node.id } : {}),
+      id: node.id, history_id: capture.view.conversation_id,
+      role: node.role, name: typeof metadata.sender_name === "string" ? metadata.sender_name : displayRoles.get(node.id) === "user" ? "You" : "Assistant",
+      content: selected.message, images: [...selected.images], createdAt: 0,
+      parent_message_id: node.parent_id, metadataExtra: { ...metadata },
+      // RAG sources saved with a reply are shown again after reload (CM-04). Rows carry
+      // display source objects, as saveMessage's `source` does, despite Message's type.
+      ...(displayRoles.get(node.id) === "assistant" && !local.sources?.length
+        ? { sources: (restoreDocumentChatSources(metadata[DOCUMENT_CHAT_SOURCES]) ??
+            restoreWorkspaceRagSources(metadata[WORKSPACE_RAG_SOURCES_KEY])) as unknown as Message["sources"] } : {}),
+      // Canonical partial status must survive reload into either chat surface.
+      generationInfo: serverOwned && displayRoles.get(node.id) === "assistant" &&
+        (metadata.generation_status === "stopped" || metadata.generation_status === "interrupted")
+        ? { ...local.generationInfo, interrupted: true, stopped: metadata.generation_status === "stopped" }
+        : local.generationInfo
+    }
+  })
+  const ids = capture.rows.map(row => row.id)
+  const messages = formatToMessage(rows.map(row => ({ ...row, role: displayRoles.get(row.id)! })), ids)
+  const nodesById = new Map(capture.rows.map(row => [row.id, row]))
+  const alternativesByParent = new Map<string, typeof capture.snapshot.nodes[number][]>()
+  for (const node of capture.snapshot.nodes) {
+    if (displayRoles.get(node.id) !== "assistant" || !node.parent_id) continue
+    const group = alternativesByParent.get(node.parent_id) || []
+    group.push(node)
+    alternativesByParent.set(node.parent_id, group)
+  }
+  for (const message of messages) {
+    delete message.variants
+    delete message.activeVariantIndex
+    const node = nodesById.get(message.id!)!
+    if (displayRoles.get(node.id) !== "assistant" || !node.parent_id) continue
+    const alternatives = alternativesByParent.get(node.parent_id) || []
+    if (alternatives.length < 2) continue
+    message.variants = alternatives.map(row => ({ id: row.id,
+      message: content.get(row.id)?.message ?? row.preview ?? "",
+      images: [...(content.get(row.id)?.images || [])] }))
+    message.activeVariantIndex = alternatives.findIndex(row => row.id === node.id)
+  }
+  return { messages, history: formatToChatHistory(rows, ids) }
+}
+
 export const deleteByHistoryId = async (history_id: string) => {
   const db = new PageAssistDatabase()
-  await db.deleteMessage(history_id)
-  await db.removeChatHistory(history_id)
-  await db.deleteCompareState(history_id)
+  await db.deleteChatHistory(history_id)
   return history_id
 }
 
@@ -353,15 +481,18 @@ export const restoreChat = async (data: {
   historyInfo: HistoryInfo
   messages: Message[]
 }) => {
-  const db = new PageAssistDatabase()
-
-  // Restore the history record
-  await db.addChatHistory(data.historyInfo)
-
-  // Restore all messages
-  for (const msg of data.messages) {
-    await db.addMessage(msg)
+  // Trusted same-owner undo only; imports use the sanitizing import API.
+  const profile = await ensureLocalProfileId()
+  if (data.messages.some(message => message.history_provenance && message.history_provenance.owner_key !== `local-history-v1:${profile}`)) {
+    throw new Error("Undo history owner mismatch")
   }
+  await chatDB.transaction('rw', [chatDB.chatHistories, chatDB.messages, chatDB.searchTokens], async () => {
+    await chatDB.chatHistories.add(data.historyInfo)
+    for (const message of data.messages) await chatDB.messages.add(message)
+    // Same contract as every other message write path (WP-23): restored
+    // messages must stay findable by content search.
+    await indexMessagesSearchTokens(data.messages)
+  })
 
   return data.historyInfo.id
 }
@@ -423,31 +554,33 @@ export const removeMessageByIndex = async (
 // helpers above: the UI message list can contain non-persisted seed rows (e.g.
 // a character greeting at UI index 0) that are absent from Dexie, so an array
 // index does not line up with the Dexie row order. Addressing by the stable
-// message id avoids deleting/overwriting the wrong row. Rows whose id is not in
-// Dexie (like an unsaved greeting) are simply left untouched.
+// message id avoids deleting/overwriting the wrong row. Missing and cross-history
+// targets reject so the caller cannot falsely apply a successful display update.
 export const updateMessageById = async (
   history_id: string,
   message_id: string,
-  message: string
+  message: string,
+  owner?: LocalHistoryOwnerV1
 ) => {
-  try {
-    const db = new PageAssistDatabase()
-    await db.updateMessage(history_id, message_id, message)
-  } catch {
-    // temp chat will break
-  }
+  await new PageAssistDatabase().updateMessage(
+    history_id,
+    message_id,
+    message,
+    owner
+  )
 }
-
 export const removeMessageById = async (
   history_id: string,
-  message_id: string
+  message_id: string,
+  owner?: LocalHistoryOwnerV1,
+  options?: HistoryOperationOptions
 ) => {
-  try {
-    const db = new PageAssistDatabase()
-    await db.removeMessage(history_id, message_id)
-  } catch {
-    // temp chat will break
-  }
+  return new PageAssistDatabase().removeMessage(
+    history_id,
+    message_id,
+    owner,
+    options
+  )
 }
 
 // Delete every persisted message ordered after `message_id` (used by the edit +
@@ -481,13 +614,27 @@ export const deleteChatForEdit = async (history_id: string, index: number) => {
 }
 
 // Prompt Functions
-export const getAllPrompts = async () => {
+export const getSharedLocalPrompts = async (deleted = false) => {
+  try {
+    return await new PageAssistDatabase().getSharedLocalPrompts(deleted)
+  } catch (error) {
+    try {
+      return (await getAllPromptsFB()).filter(prompt => prompt.ownerId == null && isPromptOwnedBy(prompt, null) && !!prompt.deletedAt === deleted)
+    } catch {
+      if (!isDatabaseClosedError(error)) console.error("Failed to load shared local prompts:", error)
+      return []
+    }
+  }
+}
+
+export const getAllPrompts = async (expectedOwnerId?: string | null) => {
+  const ownerId = await resolvePromptOwnerId(expectedOwnerId)
   try {
     const db = new PageAssistDatabase()
-    return await db.getAllPrompts()
+    return await db.getAllPrompts(ownerId)
   } catch (e) {
     try {
-      return await getAllPromptsFB()
+      return (await getAllPromptsFB()).filter(prompt => isPromptOwnedBy(prompt, ownerId))
     } catch {
       if (!isDatabaseClosedError(e)) {
         console.error("Failed to load prompts from Dexie and fallback storage:", e)
@@ -518,7 +665,10 @@ export const savePrompt = async ({
   is_system = false,
   tags = [],
   keywords,
-  favorite = false
+  favorite = false,
+  serverLibraryId,
+  serverLibraryUuid,
+  expectedOwnerId
 }: {
   title: string
   name?: string
@@ -541,8 +691,12 @@ export const savePrompt = async ({
   tags?: string[]
   keywords?: string[]
   favorite?: boolean
+  serverLibraryId?: number
+  serverLibraryUuid?: string
+  expectedOwnerId?: string | null
 }) => {
   const db = new PageAssistDatabase()
+  const ownerId = await resolvePromptOwnerId(expectedOwnerId)
   const id = generateID()
   const createdAt = Date.now()
   const promptName = name || title
@@ -555,6 +709,7 @@ export const savePrompt = async ({
     ""
 
   const prompt = {
+    ownerId,
     id,
     title: promptName,
     name: promptName,
@@ -583,9 +738,12 @@ export const savePrompt = async ({
     serverParentVersionId: serverParentVersionId ?? null,
     // Default sync values for new prompts
     syncStatus: 'local' as const,
-    sourceSystem: 'workspace' as const
+    sourceSystem: 'workspace' as const,
+    ...(serverLibraryUuid
+      ? { serverLibraryId: serverLibraryId ?? null, serverLibraryUuid }
+      : {})
   }
-  await db.addPrompt(prompt)
+  await db.addPrompt(prompt, ownerId)
   await savePromptFB(prompt)
   return prompt
 }
@@ -598,11 +756,50 @@ export const deletePromptById = async (id: string) => {
   return id
 }
 
-export const permanentlyDeletePrompt = async (id: string) => {
-  // Hard delete: removes from both Dexie and Firefox storage
+/** Do not overwrite a distinct fallback record that happens to share an ID. */
+const hasMatchingPromptMirror = async (prompt: Prompt | undefined, ownerId: string | null) => {
+  if (!prompt || !isPromptOwnedBy(prompt, ownerId)) return false
+  const mirror = await getPromptByIdFB(prompt.id)
+  return !!mirror && isPromptOwnedBy(mirror, ownerId) &&
+    (mirror.ownerId ?? null) === (prompt.ownerId ?? null)
+}
+
+export const permanentlyDeletePrompt = async (
+  id: string,
+  persistenceScope?: string | null
+) => {
+  const scope = persistenceScope === undefined
+    ? (await resolveRecipePersistenceOwnerView())?.ownerId ?? null
+    : persistenceScope
+  // Hard delete only matching ownership in each store.
+  const ownerId = await resolvePromptOwnerId()
   const db = new PageAssistDatabase()
-  await db.permanentlyDeletePrompt(id)
-  await deletePromptByIdFB(id)
+  const prompt = await db.getPromptById(id, ownerId)
+  const mirrorMatches = await hasMatchingPromptMirror(prompt, ownerId)
+  await db.permanentlyDeletePrompt(id, ownerId)
+  if (mirrorMatches) await deletePromptByIdFB(id)
+  if (scope) await clearRecipePersistenceScoped(id, scope)
+  return id
+}
+
+export const restorePromptSnapshot = async (snapshot: Prompt) => {
+  const restored = structuredClone(snapshot)
+  const ownerId = await resolvePromptOwnerId()
+  const db = new PageAssistDatabase()
+  const prompt = await db.getPromptById(restored.id, ownerId)
+  const mirrorMatches = await hasMatchingPromptMirror(prompt, ownerId)
+  await db.restorePromptSnapshot(restored, ownerId)
+  if (mirrorMatches) await restorePromptSnapshotFB(restored)
+  return restored.id
+}
+
+export const markPromptSyncError = async (id: string) => {
+  const ownerId = await resolvePromptOwnerId()
+  const db = new PageAssistDatabase()
+  const prompt = await db.getPromptById(id, ownerId)
+  const mirrorMatches = await hasMatchingPromptMirror(prompt, ownerId)
+  await db.updatePromptSyncStatus(id, { syncStatus: "error" }, ownerId)
+  if (mirrorMatches) await updatePromptFB({ id, syncStatus: "error" })
   return id
 }
 
@@ -613,10 +810,10 @@ export const restorePrompt = async (id: string) => {
   return id
 }
 
-export const getDeletedPrompts = async () => {
+export const getDeletedPrompts = async (expectedOwnerId?: string | null) => {
   try {
     const db = new PageAssistDatabase()
-    return await db.getDeletedPrompts()
+    return await db.getDeletedPrompts(expectedOwnerId)
   } catch (e) {
     if (isDatabaseClosedError(e)) {
       // Firefox storage doesn't support soft delete tracking
@@ -627,26 +824,32 @@ export const getDeletedPrompts = async () => {
 }
 
 export const emptyTrash = async () => {
+  const ownerId = await resolvePromptOwnerId()
   const db = new PageAssistDatabase()
-  const deletedPrompts = await db.getDeletedPrompts()
-  // Also remove from Firefox storage
+  const deletedPrompts = await db.getDeletedPrompts(ownerId)
+  const mirrorIds: string[] = []
   for (const prompt of deletedPrompts) {
-    await deletePromptByIdFB(prompt.id)
+    if (await hasMatchingPromptMirror(prompt, ownerId)) mirrorIds.push(prompt.id)
   }
-  return await db.emptyTrash()
+  // Revalidate the initiating owner before either store is changed.
+  const count = await db.emptyTrash(ownerId)
+  for (const id of mirrorIds) await deletePromptByIdFB(id)
+  return count
 }
 
 export const autoCleanupTrash = async (maxAgeDays: number = 30) => {
+  const ownerId = await resolvePromptOwnerId()
   const db = new PageAssistDatabase()
-  // Get prompts that will be deleted
   const cutoff = Date.now() - (maxAgeDays * 24 * 60 * 60 * 1000)
-  const deletedPrompts = await db.getDeletedPrompts()
+  const deletedPrompts = await db.getDeletedPrompts(ownerId)
   const expiredPrompts = deletedPrompts.filter(p => p.deletedAt && p.deletedAt < cutoff)
-  // Remove from Firefox storage
+  const mirrorIds: string[] = []
   for (const prompt of expiredPrompts) {
-    await deletePromptByIdFB(prompt.id)
+    if (await hasMatchingPromptMirror(prompt, ownerId)) mirrorIds.push(prompt.id)
   }
-  return await db.autoCleanupTrash(maxAgeDays)
+  const count = await db.autoCleanupTrash(maxAgeDays, ownerId)
+  for (const id of mirrorIds) await deletePromptByIdFB(id)
+  return count
 }
 
 export const updatePrompt = async ({
@@ -673,7 +876,8 @@ export const updatePrompt = async ({
   keywords,
   favorite,
   usageCount,
-  lastUsedAt
+  lastUsedAt,
+  expectedOwnerId
 }: {
   id: string
   title?: string
@@ -699,7 +903,9 @@ export const updatePrompt = async ({
   favorite?: boolean
   usageCount?: number
   lastUsedAt?: number | null
+  expectedOwnerId?: string | null
 }) => {
+  const ownerId = await resolvePromptOwnerId(expectedOwnerId)
   const db = new PageAssistDatabase()
   const resolvedKeywords = keywords ?? tags
   const resolvedContent =
@@ -734,11 +940,10 @@ export const updatePrompt = async ({
     serverParentVersionId
   }
 
-  await db.updatePrompt(id, payload)
-  await updatePromptFB({
-    id,
-    ...payload
-  })
+  const prompt = await db.getPromptById(id, ownerId)
+  const mirrorMatches = await hasMatchingPromptMirror(prompt, ownerId)
+  await db.updatePrompt(id, payload, ownerId)
+  if (mirrorMatches) await updatePromptFB({ id, ...payload })
   return id
 }
 
@@ -748,17 +953,76 @@ export const incrementPromptUsage = async (id: string) => {
   return db.incrementPromptUsage(id)
 }
 
-export const getPromptById = async (id: string) => {
+export const getPromptById = async (id: string, expectedOwnerId?: string | null) => {
+  if (!id || id.trim() === "") return null
+  const ownerId = await resolvePromptOwnerId(expectedOwnerId)
   try {
-    if (!id || id.trim() === "") return null
     const db = new PageAssistDatabase()
-    return await db.getPromptById(id)
+    return await db.getPromptById(id, ownerId)
   } catch (e) {
     if (isDatabaseClosedError(e)) {
-      return await getPromptByIdFB(id)
+      const prompt = await getPromptByIdFB(id)
+      return prompt && isPromptOwnedBy(prompt, ownerId) ? prompt : undefined
     }
     return null
   }
+}
+
+/** A prompt from the user's server library (GET /api/v1/prompts/{id}). */
+export type ServerLibraryPromptCopySource = {
+  id: number
+  uuid: string
+  name: string
+  author?: string | null
+  details?: string | null
+  system_prompt?: string | null
+  user_prompt?: string | null
+  keywords?: string[]
+}
+
+/**
+ * Keep one local copy of a server library prompt, linked by its uuid, so chat
+ * resolves it by local id exactly like any other saved prompt. A prompt with
+ * system text becomes a system prompt, otherwise a quick prompt.
+ */
+export const upsertServerLibraryPromptCopy = async (
+  source: ServerLibraryPromptCopySource,
+  expectedOwnerId?: string | null
+): Promise<Prompt> => {
+  const ownerId = await resolvePromptOwnerId(expectedOwnerId)
+  const systemPrompt = source.system_prompt?.trim()
+    ? source.system_prompt
+    : undefined
+  const userPrompt = source.user_prompt?.trim() ? source.user_prompt : undefined
+  const isSystem = Boolean(systemPrompt)
+  const fields = {
+    title: source.name,
+    name: source.name,
+    content: (isSystem ? systemPrompt : userPrompt) ?? "",
+    is_system: isSystem,
+    system_prompt: systemPrompt,
+    user_prompt: userPrompt,
+    author: source.author ?? undefined,
+    details: source.details ?? undefined,
+    keywords: source.keywords ?? []
+  }
+
+  const existing = source.uuid
+    ? (await getAllPrompts(ownerId)).find(
+        (prompt) => prompt.serverLibraryUuid === source.uuid
+      )
+    : undefined
+  if (existing) {
+    await updatePrompt({ id: existing.id, ...fields, expectedOwnerId: ownerId })
+    return (await getPromptById(existing.id, ownerId)) ?? { ...existing, ...fields }
+  }
+
+  return await savePrompt({
+    expectedOwnerId: ownerId,
+    ...fields,
+    serverLibraryId: source.id,
+    serverLibraryUuid: source.uuid
+  })
 }
 
 // Webshare Functions
@@ -797,36 +1061,22 @@ export const saveWebshare = async ({
 }
 
 // User Functions
-export const getUserId = async () => {
-  const db = new PageAssistDatabase()
-  const id = await db.getUserID()
-  if (!id || id?.trim() === "") {
-    const user_id = "user_xxxx-xxxx-xxx-xxxx-xxxx".replace(/[x]/g, () => {
-      const r = Math.floor(Math.random() * 16)
-      return r.toString(16)
-    })
-    await db.setUserID(user_id)
-    return user_id
-  }
-  return id
-}
+export const getUserId = ensureLocalProfileId
 
 // Export/Import Functions
 export const exportChatHistory = async () => {
   const db = new PageAssistDatabase()
-  const chatHistories = await db.getChatHistories()
-  const results = await Promise.allSettled(
-    chatHistories.map(async (history) => {
+  return chatDB.transaction("r", [chatDB.chatHistories, chatDB.messages, chatDB.modelNickname, chatDB.sessionFiles], async () => {
+    const histories = await db.getChatHistories()
+    const attachments = await chatDB.sessionFiles.bulkGet(histories.map(history => history.id))
+    return Promise.all(histories.map(async (history, index) => {
       const messages = await db.getChatHistory(history.id)
-      return { history, messages }
-    })
-  )
-  return results
-    .filter(
-      (r): r is PromiseFulfilledResult<{ history: (typeof chatHistories)[0]; messages: MessageHistory }> =>
-        r.status === "fulfilled"
-    )
-    .map((r) => r.value)
+      const publicHistory = { ...history }
+      delete publicHistory.tldw_history_legacy_source
+      const sessionFiles = attachments[index]
+      return { history: publicHistory, messages, ...(sessionFiles ? { sessionFiles } : {}) }
+    }))
+  })
 }
 
 export const importChatHistory = async (
@@ -844,9 +1094,9 @@ export const importChatHistory = async (
   await db.importChatHistoryV2(data, { mergeData: true })
 }
 
-export const exportPrompts = async () => {
+export const exportPrompts = async (expectedOwnerId?: string | null) => {
   const db = new PageAssistDatabase()
-  return await db.getAllPrompts()
+  return await db.getAllPrompts(expectedOwnerId)
 }
 
 export const exportOAIConfigs = async () => {
@@ -901,12 +1151,13 @@ export const importOAIConfigs = async (configs: any[]) => {
 }
 
 // Utility Functions
-export const getRecentChatFromCopilot = async () => {
+export const getRecentChatFromCopilot = async (snapshot: ServicePromptSnapshot) => {
   const db = new PageAssistDatabase()
   const chatHistories = await db.getChatHistories()
   if (chatHistories.length === 0) return null
   const history = chatHistories.find(
-    (history) => history.message_source === "copilot"
+    (history) => history.message_source === "copilot" &&
+      history.server_scope_key === serverChatMirrorOwnerKey(snapshot)
   )
   if (!history) return null
 
@@ -915,12 +1166,13 @@ export const getRecentChatFromCopilot = async () => {
   return { history, messages }
 }
 
-export const getRecentChatFromWebUI = async () => {
+export const getRecentChatFromWebUI = async (snapshot: ServicePromptSnapshot) => {
   const db = new PageAssistDatabase()
   const chatHistories = await db.getChatHistories()
   if (chatHistories.length === 0) return null
   const history = chatHistories.find(
-    (history) => history.message_source === "web-ui"
+    (history) => history.message_source === "web-ui" &&
+      history.server_scope_key === serverChatMirrorOwnerKey(snapshot)
   )
   if (!history) return null
 
@@ -949,58 +1201,24 @@ export const deleteHistoriesByDateRange = async (
   rangeLabel: string
 ): Promise<string[]> => {
   const db = new PageAssistDatabase()
-  const allHistories = await db.getChatHistories()
   const now = new Date()
   const today = new Date(now.setHours(0, 0, 0, 0))
   const yesterday = new Date(today)
   yesterday.setDate(yesterday.getDate() - 1)
   const lastWeek = new Date(today)
   lastWeek.setDate(lastWeek.getDate() - 7)
-  let historiesToDelete: HistoryInfo[] = []
-
-  switch (rangeLabel) {
-    case "today":
-      historiesToDelete = allHistories.filter(
-        (item) => !item.is_pinned && new Date(item?.createdAt) >= today
-      )
-      break
-    case "yesterday":
-      historiesToDelete = allHistories.filter(
-        (item) =>
-          !item.is_pinned &&
-          new Date(item?.createdAt) >= yesterday &&
-          new Date(item?.createdAt) < today
-      )
-      break
-    case "last7Days":
-      historiesToDelete = allHistories.filter(
-        (item) =>
-          !item.is_pinned &&
-          new Date(item?.createdAt) >= lastWeek &&
-          new Date(item?.createdAt) < yesterday
-      )
-      break
-    case "older":
-      historiesToDelete = allHistories.filter(
-        (item) => !item.is_pinned && new Date(item?.createdAt) < lastWeek
-      )
-      break
-    case "pinned":
-      historiesToDelete = allHistories.filter((item) => item.is_pinned)
-      break
-    default:
-      return []
-  }
-
-  const deletedIds: string[] = []
-  for (const history of historiesToDelete) {
-    await db.deleteMessage(history.id)
-    await db.removeChatHistory(history.id)
-    await db.deleteCompareState(history.id)
-    deletedIds.push(history.id)
-  }
-
-  return deletedIds
+  return db.deleteMatchingChatHistories(history => {
+    if (rangeLabel === "pinned") return Boolean(history.is_pinned)
+    if (history.is_pinned) return false
+    const created = new Date(history.createdAt)
+    switch (rangeLabel) {
+      case "today": return created >= today
+      case "yesterday": return created >= yesterday && created < today
+      case "last7Days": return created >= lastWeek && created < yesterday
+      case "older": return created < lastWeek
+      default: return false
+    }
+  })
 }
 
 // Session Files Helper Functions
@@ -1071,6 +1289,8 @@ export const importPromptsV2 = async (
   options: {
     replaceExisting?: boolean
     mergeData?: boolean
+    expectedOwnerId?: string | null
+    ownerScope?: CapturedPromptOwnerScope
   } = {}
 ) => {
   const chatDb = new PageAssistDatabase()

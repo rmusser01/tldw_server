@@ -26,17 +26,34 @@ outputs:
   coverage_required:
     description: Whether coverage checks are required.
     value: ${{ steps.classify.outputs.coverage_required }}
+  chacha_owner_scope_changed:
+    description: Whether paths that run the ChaCha owner-isolation PostgreSQL job changed.
+    value: ${{ steps.classify.outputs.chacha_owner_scope_changed }}
+  rag_pipeline_changed:
+    description: Whether paths that run the RAG pipeline golden and pipeline-test job changed.
+    value: ${{ steps.classify.outputs.rag_pipeline_changed }}
+  chat_executors_changed:
+    description: Whether paths that run the chat executors golden and chat-service test job changed.
+    value: ${{ steps.classify.outputs.chat_executors_changed }}
 
 runs:
   using: composite
   steps:
     - id: classify
       shell: bash
+      env:
+        DISPATCH_BASE_SHA: ${{ github.event.inputs.base_sha }}
       run: |
         set -euo pipefail
 
         if [[ "${{ github.event_name }}" == "pull_request" ]]; then
           BASE_SHA="${{ github.event.pull_request.base.sha }}"
+        elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+          BASE_SHA="${DISPATCH_BASE_SHA:-}"
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "Manual comparison base_sha must be an exact 40-character commit SHA" >&2
+            exit 1
+          fi
         else
           BASE_SHA="${{ github.event.before }}"
         fi
@@ -47,7 +64,7 @@ runs:
 
         CHANGED_FILES_PATH="${RUNNER_TEMP}/required-gate-changed-files.txt"
         if [[ -n "${BASE_SHA:-}" ]]; then
-          git diff --name-only "$BASE_SHA" "${{ github.sha }}" > "$CHANGED_FILES_PATH"
+          git diff --name-only --no-renames "$BASE_SHA" "${{ github.sha }}" > "$CHANGED_FILES_PATH"
         else
           git ls-files > "$CHANGED_FILES_PATH"
         fi

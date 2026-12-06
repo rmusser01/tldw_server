@@ -1,4 +1,5 @@
 import { QueryClient } from "@tanstack/react-query"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 
 const RATE_LIMIT_PATTERN = /(429|rate limit|too many requests)/i
 const MAX_QUERY_RETRIES = 1
@@ -25,6 +26,31 @@ const buildQueryClient = (): QueryClient =>
   })
 
 let singleton: QueryClient | null = null
+let accountGeneration = 0
+const accountListeners = new Set<() => void>()
+
+export const getQueryAccountGeneration = () => accountGeneration
+export const subscribeQueryAccount = (listener: () => void) => {
+  accountListeners.add(listener)
+  return () => { accountListeners.delete(listener) }
+}
+
+const stopWatchingAccount = watchChatAccountChanges((invalidated, _config, source) => {
+  if (!invalidated) return
+  if (source instanceof CustomEvent && source.type === "tldw:config-updated" && source.detail?.firstConnection === true) {
+    // The verified first connection has no previous account. Its composer owns
+    // the unsent draft until the configuration write is acknowledged.
+    void singleton?.resetQueries()
+    return
+  }
+  const previous = singleton
+  singleton = null
+  accountGeneration += 1
+  previous?.clear()
+  for (const listener of accountListeners) listener()
+})
+const queryClientHot = (import.meta as { hot?: { dispose: (callback: () => void) => void } }).hot
+queryClientHot?.dispose(stopWatchingAccount)
 
 export const getQueryClient = (): QueryClient => {
   if (!singleton) {
@@ -34,3 +60,14 @@ export const getQueryClient = (): QueryClient => {
 }
 
 export const createQueryClient = (): QueryClient => buildQueryClient()
+
+/** A held first page must retire before a write's finder refresh starts. */
+export const invalidateServerChatHistory = async (
+  queryClient: QueryClient,
+  isCurrent: () => boolean = () => true
+): Promise<void> => {
+  if (!isCurrent()) return;
+  const filters = { queryKey: ['serverChatHistory'] };
+  await queryClient.cancelQueries(filters);
+  if (isCurrent()) await queryClient.invalidateQueries(filters);
+};

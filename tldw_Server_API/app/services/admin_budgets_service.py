@@ -1,21 +1,26 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     OrgBudgetItem,
     OrgBudgetListResponse,
     OrgBudgetUpdateRequest,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import dollar, row_dict
 from tldw_Server_API.app.core.Billing.plan_limits import get_plan_limits
+from tldw_Server_API.app.core.Billing.subscription_service import get_subscription_service
 
 
 async def _emit_budget_audit_event(*args, **kwargs):
@@ -42,8 +47,9 @@ _BUDGET_KEYS = {
     "budget_day_tokens",
     "budget_month_tokens",
 }
-_PLATFORM_ADMIN_ROLES = frozenset({"admin", "owner", "super_admin"})
-_ADMIN_CLAIM_PERMISSIONS = frozenset({"*", "system.configure"})
+# Imported, not restated: see AuthNZ/platform_admin.py for why there is one copy.
+_PLATFORM_ADMIN_ROLES = PLATFORM_ADMIN_ROLES
+_ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 
 
 def _normalized_claim_values(values: list[Any] | tuple[Any, ...] | set[Any] | None) -> set[str]:
@@ -318,26 +324,22 @@ def _apply_budget_response_defaults(budgets: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def _build_budget_item(row: dict[str, Any]) -> dict[str, Any]:
-    plan_name = row.get("plan_name") or "free"
-    plan_display_name = row.get("plan_display_name") or plan_name.title()
-    plan_limits = _parse_json_payload(row.get("plan_limits_json"))
-    if not plan_limits:
-        plan_limits = get_plan_limits(plan_name)
+def _stored_budgets(row: dict[str, Any], custom_limits: dict[str, Any]) -> dict[str, Any]:
+    # A canonical row with NULL budgets records an explicit clear.
+    raw = row.get("budgets_json") if row.get("budget_org_id") is not None else custom_limits.get("budgets")
+    return _normalize_budget_payload(raw)
 
-    custom_limits = _parse_json_payload(row.get("custom_limits_json"))
-    budgets_payload = _normalize_budget_payload(row.get("budgets_json"))
-    if not budgets_payload and isinstance(custom_limits, dict) and "budgets" in custom_limits:
-        budgets_payload = _normalize_budget_payload(custom_limits.get("budgets"))
+
+def _build_budget_item(row: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+    plan_name = plan.get("plan_name") or "free"
+    plan_display_name = plan.get("plan_display_name") or plan_name.title()
+    custom_limits = dict(plan.get("custom_limits", {}))
+    budgets_payload = _stored_budgets(row, custom_limits)
     budgets = _flatten_budget_payload(budgets_payload)
     budgets_with_defaults = _apply_budget_response_defaults(budgets)
-    if isinstance(custom_limits, dict) and "budgets" in custom_limits:
-        custom_limits = dict(custom_limits)
-        custom_limits.pop("budgets", None)
-
-    effective_limits = dict(plan_limits)
-    if isinstance(custom_limits, dict) and custom_limits:
-        effective_limits.update(custom_limits)
+    custom_limits.pop("budgets", None)
+    effective_limits = dict(plan.get("effective_limits") or get_plan_limits(plan_name))
+    effective_limits.pop("budgets", None)
     if budgets_with_defaults:
         effective_limits["budgets"] = _inflate_budget_payload(budgets_with_defaults)
 
@@ -845,18 +847,13 @@ async def _fetchval(db, query: str, params: list[Any], *, pg: bool) -> Any:
 
 async def _fetchrow(db, query: str, params: list[Any], *, pg: bool) -> dict[str, Any] | None:
     if pg:
-        row = await db.fetchrow(query, *params)
-        return dict(row) if row and not isinstance(row, dict) else row
-    if _is_db_pool_object(db):
+        row = await db.fetchrow(dollar(query), *params)
+    elif _is_db_pool_object(db):
         row = await db.fetchrow(query, params)
-        return dict(row) if row and not isinstance(row, dict) else row
-    cur = await db.execute(query, params)
-    row = await cur.fetchone()
-    if not row:
-        return None
-    if hasattr(row, "keys"):
-        return {key: row[key] for key in row}
-    return dict(row) if not isinstance(row, dict) else row
+    else:
+        cur = await db.execute(query, params)
+        row = await cur.fetchone()
+    return row_dict(row) if row is not None else None
 
 
 async def _fetchrows(db, query: str, params: list[Any], *, pg: bool) -> list[Any]:
@@ -875,6 +872,9 @@ async def list_org_budgets(
     page: int,
     limit: int,
 ) -> tuple[list[dict[str, Any]], int]:
+    if _is_db_pool_object(db):
+        async with db.acquire() as conn:
+            return await list_org_budgets(conn, org_ids=org_ids, page=page, limit=limit)
     offset = (page - 1) * limit
     pg = _is_postgres_connection(db)
     if org_ids is not None and len(org_ids) == 0:
@@ -906,7 +906,7 @@ async def list_org_budgets(
 
     list_budgets_sql_template = (
         "SELECT o.id as org_id, o.name as org_name, o.slug as org_slug, "
-        "ob.budgets_json, ob.updated_at as budgets_updated_at "
+        "ob.org_id AS budget_org_id, ob.budgets_json, ob.updated_at as budgets_updated_at "
         "FROM organizations o "
         "LEFT JOIN org_budgets ob ON ob.org_id = o.id "
         "{where_clause} "
@@ -914,49 +914,73 @@ async def list_org_budgets(
     )
     sql = list_budgets_sql_template.format_map(locals())  # nosec B608
 
-    rows = await _fetchrows(db, sql, params + [limit, offset], pg=pg)
-    items = []
-    for row in rows:
-        row_dict = dict(row) if not isinstance(row, dict) else row
-        items.append(_build_budget_item(row_dict))
-    return items, total
+    rows = [row_dict(row) for row in await _fetchrows(db, sql, params + [limit, offset], pg=pg)]
+    service = await get_subscription_service()
+    plans = await service.get_budget_plan_contexts([row["org_id"] for row in rows], conn=db)
+    return [_build_budget_item(row, plans.get(row["org_id"], {})) for row in rows], total
+
+
+@asynccontextmanager
+async def _budget_write_connection(db: Any) -> AsyncIterator[Any]:
+    """Borrow the request's transaction or open one for a pool or idle native connection."""
+    if _is_db_pool_object(db):
+        async with db.transaction() as conn:
+            yield conn
+        return
+    transaction_state = getattr(db, "is_in_transaction", None)
+    active = transaction_state() if callable(transaction_state) else getattr(db, "in_transaction", None)
+    if active is False and callable(getattr(db, "transaction", None)):
+        async with db.transaction():
+            yield db
+    else:
+        yield db
 
 
 async def upsert_org_budget(
-    db,
+    db: Any,
     *,
     org_id: int,
     budget_updates: dict[str, Any] | None,
     clear_budgets: bool,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Merge changes with the committed budget and return the response and audit changes."""
+    async with _budget_write_connection(db) as conn:
+        return await _merge_org_budget(conn, org_id, budget_updates, clear_budgets)
+
+
+async def _merge_org_budget(
+    db: Any, org_id: int, budget_updates: dict[str, Any] | None, clear_budgets: bool
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     pg = _is_postgres_connection(db)
 
-    org_row = await _fetchrow(
-        db,
-        "SELECT id, name, slug FROM organizations WHERE id = $1",
-        [org_id],
-        pg=pg,
-    )
+    # The organization exists even before its first budget row. Hold it across the merge and audit.
+    org_query = "SELECT id, name, slug FROM organizations WHERE id = ?"
+    if pg:
+        org_query += " FOR NO KEY UPDATE"
+    org_row = await _fetchrow(db, org_query, [org_id], pg=pg)
     if not org_row:
         raise ValueError("org_not_found")
-    org_data = dict(org_row) if not isinstance(org_row, dict) else org_row
-
-    custom_limits: dict[str, Any] = {}
-    row_dict: dict[str, Any] = {}
+    service = await get_subscription_service()
+    plans = await service.get_budget_plan_contexts([org_id], conn=db)
+    plan = plans.get(org_id, {})
+    custom_limits = plan.get("custom_limits", {})
 
     budget_row = await _fetchrow(
         db,
-        "SELECT org_id, budgets_json, updated_at FROM org_budgets WHERE org_id = $1",
+        "SELECT org_id, budgets_json, updated_at FROM org_budgets WHERE org_id = ?",
         [org_id],
         pg=pg,
     )
-    budgets_payload = _normalize_budget_payload(
-        budget_row.get("budgets_json") if budget_row else None
-    )
-    legacy_budgets = False
-    if not budgets_payload and isinstance(custom_limits, dict) and "budgets" in custom_limits:
-        budgets_payload = _normalize_budget_payload(custom_limits.get("budgets"))
-        legacy_budgets = True
+    row = {
+        "org_id": org_row["id"],
+        "org_name": org_row["name"],
+        "org_slug": org_row.get("slug"),
+        "budget_org_id": org_id if budget_row else None,
+        "budgets_json": budget_row.get("budgets_json") if budget_row else None,
+        "budgets_updated_at": budget_row.get("updated_at") if budget_row else None,
+    }
+    budgets_payload = _stored_budgets(row, custom_limits)
+    legacy_budgets = budget_row is None and bool(budgets_payload)
 
     existing_budgets = _flatten_budget_payload(budgets_payload)
     merged_budgets = merge_budget_settings(existing_budgets, budget_updates, clear=clear_budgets)
@@ -994,17 +1018,5 @@ async def upsert_org_budget(
                 """,
                 (org_id, payload, now),
             )
-        row_dict["budgets_json"] = payload
-        row_dict["budgets_updated_at"] = now
-    else:
-        row_dict["budgets_json"] = budgets_payload
-        row_dict["budgets_updated_at"] = budget_row.get("updated_at") if budget_row else None
-
-    row_dict.update(
-        {
-            "org_id": org_data.get("id"),
-            "org_name": org_data.get("name"),
-            "org_slug": org_data.get("slug"),
-        }
-    )
-    return _build_budget_item(row_dict), audit_changes
+        row.update(budget_org_id=org_id, budgets_json=updated_payload, budgets_updated_at=now)
+    return _build_budget_item(row, plan), audit_changes

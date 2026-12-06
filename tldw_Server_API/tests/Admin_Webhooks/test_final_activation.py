@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.Admin_Webhooks.domain import (
     WebhookMigrationSummary,
     WebhookStatus,
 )
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.services import admin_system_ops_service as system_ops
 
 NOW = datetime(2026, 9, 1, 5, 0, tzinfo=timezone.utc)
@@ -128,7 +129,7 @@ def test_final_admin_router_mounts_each_canonical_webhook_route_exactly_once() -
     }
     pairs = Counter(
         (method, route.path)
-        for route in admin_endpoints.router.routes
+        for route in iter_served_routes(admin_endpoints.router.routes)
         for method in (route.methods or set())
         if route.path.startswith("/admin/webhooks")
         or route.path.endswith("/notify-webhooks")

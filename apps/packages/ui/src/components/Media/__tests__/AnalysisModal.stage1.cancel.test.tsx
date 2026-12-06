@@ -15,6 +15,13 @@ const mocks = vi.hoisted(() => ({
   setSelectedModel: vi.fn()
 }))
 
+vi.mock('@/services/tldw/quick-ingest-authority', () => ({
+  useQuickIngestAuthority: () => 'owned-analysis',
+  quickIngestAuthority: { capture: () => ({ authorityRevision: 1,
+    requestScope: { config: { serverUrl: 'http://owned-server', authMode: 'multi-user', expectedUserId: 'alice' } },
+    signal: new AbortController().signal, assertCurrent: () => {} }) }
+}))
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, fallbackOrOptions?: string | { defaultValue?: string }) => {
@@ -98,8 +105,8 @@ vi.mock('@plasmohq/storage', () => ({
   }
 }))
 
-vi.mock('@plasmohq/storage/hook', () => ({
-  useStorage: () => [undefined, mocks.setSelectedModel]
+vi.mock('@/hooks/chat/useSelectedModel', () => ({
+  useSelectedModel: () => ({ selectedModel: undefined, setSelectedModel: mocks.setSelectedModel })
 }))
 
 vi.mock('@/services/background-proxy', () => ({
@@ -113,7 +120,8 @@ vi.mock('@/services/tldw', () => ({
   }
 }))
 
-vi.mock('@/utils/resolve-api-provider', () => ({
+vi.mock('@/utils/resolve-api-provider', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/utils/resolve-api-provider')>(),
   resolveApiProviderForModel: mocks.resolveApiProviderForModel
 }))
 
@@ -127,7 +135,7 @@ vi.mock('@/hooks/useAntdMessage', () => ({
 }))
 
 const streamChunk = (text: string) =>
-  `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}`
+  `data: ${JSON.stringify({ tldw_media_source_sha256: "a".repeat(64), choices: [{ delta: { content: text } }] })}`
 
 const createAbortableStream = (finalText: string) => {
   return ({ abortSignal }: { abortSignal?: AbortSignal }) =>
@@ -178,7 +186,6 @@ describe('AnalysisModal stage 1 cancel plumbing', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="input media content"
       />
     )
 
@@ -209,20 +216,23 @@ describe('AnalysisModal stage 1 cancel plumbing', () => {
     expect(streamCall.abortSignal?.aborted).toBe(true)
     expect(mocks.bgRequest).not.toHaveBeenCalledWith(
       expect.objectContaining({
-        path: '/api/v1/chat/completions',
+        path: '/api/v1/chat/completions/media/42',
         method: 'POST'
       })
     )
   })
 
   it('treats cancellation differently from real generation failures', async () => {
-    mocks.bgStream.mockImplementation(() =>
-      (async function* () {
-        throw new Error('stream failed')
-      })()
-    )
+    mocks.bgStream.mockImplementation(() => ({
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+      next: async () => {
+        throw new Error("stream failed");
+      },
+    }));
     mocks.bgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
-      if (request.path === '/api/v1/chat/completions' && request.method === 'POST') {
+      if (request.path === '/api/v1/chat/completions/media/42' && request.method === 'POST') {
         throw new Error('fallback failed')
       }
       return {}
@@ -233,7 +243,6 @@ describe('AnalysisModal stage 1 cancel plumbing', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="input media content"
       />
     )
 
@@ -278,7 +287,6 @@ describe('AnalysisModal stage 1 cancel plumbing', () => {
         open
         onClose={onClose}
         mediaId={42}
-        mediaContent="input media content"
         onAnalysisGenerated={onAnalysisGenerated}
       />
     )
@@ -304,7 +312,8 @@ describe('AnalysisModal stage 1 cancel plumbing', () => {
       expect(onAnalysisGenerated).toHaveBeenCalledWith('Final analysis', expect.any(String))
     })
     await waitFor(() => {
-      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(onClose).not.toHaveBeenCalled()
+      expect(screen.getByDisplayValue('Final analysis')).toBeVisible()
     })
     expect(mocks.bgStream).toHaveBeenCalledTimes(2)
     expect(screen.queryByText('Analysis generation cancelled')).not.toBeInTheDocument()

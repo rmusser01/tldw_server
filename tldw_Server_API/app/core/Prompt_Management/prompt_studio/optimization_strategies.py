@@ -6,15 +6,17 @@ import random
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any, Optional
+from uuid import uuid4
 
 import numpy as np
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
+from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.Logging.log_context import log_context
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
 )
-from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
-from tldw_Server_API.app.core.Logging.log_context import log_context
 
 from .prompt_executor import PromptExecutor
 from .test_runner import TestRunner
@@ -364,8 +366,8 @@ class IterativeRefinementOptimizer:
                 error_info = {
                     "test_case": run.get("test_case_name"),
                     "input": run.get("inputs"),
-                    "expected": run.get("expected_outputs"),
-                    "actual": run.get("actual_output"),
+                    "expected": run.get("expected", run.get("expected_outputs")),
+                    "actual": run.get("actual", run.get("actual_output")),
                     "score": run.get("scores", {}).get("aggregate_score", 0),
                     "error": run.get("error")
                 }
@@ -421,6 +423,8 @@ Suggest specific refinements to fix these errors:"""
                 on_provider_success=on_provider_success,
             )
             return result["content"].strip()
+        except LLMPolicyRefusal:
+            raise  # a refusal is not a fallback prompt or a score
         except Exception as e:
             if on_provider_success is not None:
                 raise
@@ -450,7 +454,7 @@ Suggest specific refinements to fix these errors:"""
                 user_prompt, version_number, parent_version_id, client_id
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            f"refined-{datetime.utcnow().timestamp()}",
+            str(uuid4()),
             prompt["project_id"],
             prompt.get("signature_id"),
             f"{prompt['name']} (Refined)",
@@ -655,6 +659,8 @@ Variation:"""
                 "user_prompt": result["content"].strip(),
                 "system_prompt": prompt.get("system_prompt", "")
             }
+        except LLMPolicyRefusal:
+            raise  # a refusal is not a fallback prompt or a score
         except Exception as e:
             # Fallback to original with minor changes
             logger.debug(f"_generate_variation failed to call LLM; using fallback variation. error={e}")
@@ -718,6 +724,8 @@ Combined user prompt:"""
                 "user_prompt": result["content"].strip(),
                 "system_prompt": parent1.get("system_prompt", "")
             }
+        except LLMPolicyRefusal:
+            raise  # a refusal is not a fallback prompt or a score
         except Exception as e:
             # Fallback: return parent1
             logger.debug(f"_crossover failed to call LLM; returning parent1. error={e}")
@@ -743,6 +751,8 @@ Mutated user prompt:"""
                 "user_prompt": result["content"].strip(),
                 "system_prompt": individual.get("system_prompt", "")
             }
+        except LLMPolicyRefusal:
+            raise  # a refusal is not a fallback prompt or a score
         except Exception as e:
             # Fallback: add random instruction
             logger.debug(f"_mutate failed to call LLM; using random instruction. error={e}")
@@ -797,7 +807,7 @@ Mutated user prompt:"""
                 user_prompt, version_number, parent_version_id, client_id
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            f"genetic-{datetime.utcnow().timestamp()}",
+            str(uuid4()),
             project_id,
             prompt_name,
             individual.get("system_prompt"),

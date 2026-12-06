@@ -4,47 +4,36 @@
 # This replaces the placeholder with a production-ready implementation
 #
 # Imports
-import asyncio
 import contextlib
 import json
 import logging
-from types import SimpleNamespace
+from collections.abc import Mapping
 from typing import Any, Optional
 
 #
 # Third-party Libraries
 from fastapi import HTTPException
-from loguru import logger
 
 from tldw_Server_API.app.api.v1.schemas.media_request_models import ScrapeMethod
-from tldw_Server_API.app.core.Chunking.chunker import Chunker
-from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
-from tldw_Server_API.app.core.DB_Management.media_db.api import (
-    get_media_repository,
-    managed_media_database,
-)
-from tldw_Server_API.app.core.deprecations import log_runtime_deprecation
-from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
-    async_resolve_chunking_options_and_plan,
-    attach_chunking_plan_to_result,
-)
-from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import redact_url_for_log
+from tldw_Server_API.app.core.config import load_and_log_configs
+from tldw_Server_API.app.core.exceptions import ResourceNotFoundError
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
-from tldw_Server_API.app.core.testing import env_flag_enabled
-
-# Keep deferred crawl/sitemap fallback imports for compatibility mode.
-from tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib import (
-    recursive_scrape,
-    scrape_and_summarize_multiple,
-    scrape_by_url_level,
-    scrape_from_sitemap,
-)
-from tldw_Server_API.app.core.Web_Scraping.content import ContentMetadataHandler
+from tldw_Server_API.app.core.Web_Scraping.contracts.execution import CrawlOutcome, CrawlReport, successful_article
+from tldw_Server_API.app.core.Web_Scraping.contracts.requests import CrawlRequest
+from tldw_Server_API.app.core.Web_Scraping.jobs.projections import public_crawl_outcome
 from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
+from tldw_Server_API.app.core.Web_Scraping.orchestration.crawl import execute_crawl
+from tldw_Server_API.app.core.Web_Scraping.summary_execution import (
+    mark_analysis_state,
+    record_web_summary,
+    run_web_summary,
+)
 
 # Import the enhanced service
 from tldw_Server_API.app.services.enhanced_web_scraping_service import (
+    _check_service_active,
     get_web_scraping_service,
+    raise_for_empty_failed_crawl,
 )
 
 #
@@ -56,60 +45,12 @@ from tldw_Server_API.app.services.ephemeral_store import ephemeral_storage
 #
 # Functions:
 
-_FALLBACK_UNSUPPORTED_CONTROLS = (
-    "custom_headers",
-    "crawl_strategy",
-    "include_external",
-    "score_threshold",
-)
 _ANALYSIS_PROVIDER_REQUIRED_MESSAGE = "Choose an analysis provider before running ingest analysis."
 
 
 def _has_analysis_provider(api_name: Optional[str]) -> bool:
     provider = str(api_name or "").strip()
     return bool(provider) and provider.lower() != "none"
-
-
-def _analysis_error_detail(value: Any) -> Optional[str]:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text.lower().startswith("error:"):
-        return None
-    return text.split(":", 1)[1].strip() or "Analysis failed."
-
-
-def _mark_analysis_state(
-    article: dict[str, Any],
-    field_name: str,
-    status: str,
-    message: str,
-) -> dict[str, Any]:
-    article[field_name] = None
-    article["analysis_status"] = status
-    article["analysis_error"] = message
-    warnings = article.setdefault("warnings", [])
-    if isinstance(warnings, list) and message not in warnings:
-        warnings.append(message)
-    return article
-
-
-def _sanitize_analysis_result(
-    article: dict[str, Any],
-    field_name: str,
-    value: Any,
-) -> bool:
-    detail = _analysis_error_detail(value)
-    if not detail:
-        return False
-    normalized = detail.lower()
-    status = (
-        "skipped"
-        if "provider is required" in normalized or "no api specified" in normalized
-        else "failed"
-    )
-    _mark_analysis_state(article, field_name, status, detail)
-    return True
 
 
 def _normalize_strategy_value(crawl_strategy: Optional[str]) -> Optional[str]:
@@ -121,98 +62,6 @@ def _normalize_strategy_value(crawl_strategy: Optional[str]) -> Optional[str]:
     if value in {"best-first", "bestfirst"}:
         return "best_first"
     return value
-
-
-def _collect_fallback_unsupported_controls(
-    *,
-    scrape_method: str,
-    custom_headers: Optional[dict[str, str]],
-    crawl_strategy: Optional[str],
-    include_external: Optional[bool],
-    score_threshold: Optional[float],
-) -> list[str]:
-    """
-    Return controls that cannot be honored by the fallback implementation.
-
-    Fallback behavior is intentionally conservative:
-    - Recursive fallback only supports the default BFS-like traversal.
-    - URL-level/sitemap/individual fallback do not support advanced crawl controls.
-    - score_threshold is only meaningfully supported when > 0.0.
-    """
-    unsupported: list[str] = []
-    normalized_strategy = _normalize_strategy_value(crawl_strategy)
-
-    if custom_headers:
-        unsupported.append("custom_headers")
-
-    score_threshold_active = score_threshold is not None and float(score_threshold) > 0.0
-
-    if scrape_method == "Recursive Scraping":
-        if normalized_strategy and normalized_strategy != "default":
-            unsupported.append("crawl_strategy")
-        if include_external is True:
-            unsupported.append("include_external")
-        if score_threshold_active:
-            unsupported.append("score_threshold")
-    else:
-        if normalized_strategy:
-            unsupported.append("crawl_strategy")
-        if include_external is True:
-            unsupported.append("include_external")
-        if score_threshold_active:
-            unsupported.append("score_threshold")
-
-    return sorted(set(unsupported))
-
-
-def _web_chunking_form(
-    *,
-    perform_chunking: bool,
-    chunking_mode: str | None,
-    auto_chunking_goal: str,
-    auto_chunking_use_llm: bool,
-    api_name: str | None = None,
-    api_provider: str | None = None,
-    model_name: str | None = None,
-) -> SimpleNamespace:
-    return SimpleNamespace(
-        media_type="web",
-        perform_chunking=perform_chunking,
-        chunking_mode=chunking_mode,
-        auto_chunking_goal=auto_chunking_goal,
-        auto_chunking_use_llm=auto_chunking_use_llm,
-        api_name=api_name,
-        api_provider=api_provider,
-        model_name=model_name,
-        chunk_method=None,
-        chunk_size=500,
-        chunk_overlap=200,
-        chunk_language=None,
-        use_adaptive_chunking=False,
-        use_multi_level_chunking=False,
-        hierarchical_chunking=False,
-        hierarchical_template=None,
-    )
-
-
-def _build_fallback_context(
-    *,
-    fallback_error: Exception,
-    scrape_method: str,
-    degraded_controls: Optional[list[str]] = None,
-) -> dict[str, Any]:
-    return {
-        "enabled": True,
-        "engine": "legacy_fallback",
-        "scrape_method": scrape_method,
-        "trigger_error_type": type(fallback_error).__name__,
-        "degraded_controls_applied": degraded_controls or [],
-        "unsupported_controls": list(_FALLBACK_UNSUPPORTED_CONTROLS),
-    }
-
-
-def _legacy_web_scraping_fallback_enabled() -> bool:
-    return env_flag_enabled("TLDW_ENABLE_LEGACY_WEB_SCRAPING_FALLBACK")
 
 
 async def process_web_scraping_task(
@@ -242,6 +91,9 @@ async def process_web_scraping_task(
     chunking_mode: Optional[str] = None,
     auto_chunking_goal: str = "balanced",
     auto_chunking_use_llm: bool = False,
+    summary_prompt_overrides: Mapping[str, str] | None = None,
+    include_extracted_content: bool = False,
+    recursive_summarization: bool = False,
 ) -> dict[str, Any]:
     """
     Enhanced web scraping with production features:
@@ -265,13 +117,6 @@ async def process_web_scraping_task(
       Coerced to float and validated to be within the closed interval [0.0, 1.0].
     - custom_headers: Optional HTTP headers to use for outbound scraping requests.
       Forwarded as-is to the enhanced service and used for session keying.
-
-    Fallback behaviour:
-    - When the enhanced service is unavailable, a compatibility implementation is used.
-    - The fallback path validates advanced crawl controls and returns explicit
-      `400` errors for unsupported options instead of silently ignoring them.
-    - Fallback responses include `engine="legacy_fallback"` and
-      `fallback_context` to make degradation observable for API clients.
     """
     # Normalize and validate crawl overrides before dispatch
     normalized_crawl_strategy: Optional[str] = None
@@ -297,12 +142,12 @@ async def process_web_scraping_task(
         except (TypeError, ValueError):
             raise HTTPException(
                 status_code=400,
-                detail=(f"score_threshold must be a float between 0.0 and 1.0; " f"got {score_threshold!r}."),
+                detail=(f"score_threshold must be a float between 0.0 and 1.0; got {score_threshold!r}."),
             ) from None
         if not 0.0 <= normalized_score_threshold <= 1.0:
             raise HTTPException(
                 status_code=400,
-                detail=("score_threshold must be between 0.0 and 1.0 inclusive; " f"got {normalized_score_threshold}."),
+                detail=(f"score_threshold must be between 0.0 and 1.0 inclusive; got {normalized_score_threshold}."),
             )
 
     if normalized_crawl_strategy is not None:
@@ -310,397 +155,149 @@ async def process_web_scraping_task(
     if normalized_score_threshold is not None:
         score_threshold = normalized_score_threshold
 
-    # Try to use enhanced service
-    try:
-        service = get_web_scraping_service()
+    # Delegate to the enhanced scraping service.
+    service = get_web_scraping_service()
 
-        # Determine priority based on number of URLs or max_pages
-        priority = "normal"
-        if scrape_method == "Individual URLs":
-            url_count = len([u for u in url_input.split("\n") if u.strip()])
-            if url_count > 10:
-                priority = "high"
-        elif (max_pages or 0) > 50:
+    # Determine priority based on number of URLs or max_pages
+    priority = "normal"
+    if scrape_method == "Individual URLs":
+        url_count = len([u for u in url_input.split("\n") if u.strip()])
+        if url_count > 10:
             priority = "high"
+    elif (max_pages or 0) > 50:
+        priority = "high"
 
-        # Call enhanced service
-        result = await service.process_web_scraping_task(
-            scrape_method=scrape_method,
-            url_input=url_input,
-            url_level=url_level,
-            max_pages=max_pages,
-            max_depth=max_depth,
-            summarize_checkbox=summarize_checkbox,
-            custom_prompt=custom_prompt,
-            api_name=api_name,
-            api_key=api_key,
-            keywords=keywords,
-            custom_titles=custom_titles,
-            system_prompt=system_prompt,
-            temperature=temperature,
-            custom_cookies=custom_cookies,
-            mode=mode,
-            priority=priority,
-            user_id=user_id,
-            user_agent=user_agent,
-            custom_headers=custom_headers,
-            crawl_strategy=crawl_strategy,
-            include_external=include_external,
-            score_threshold=score_threshold,
-            perform_chunking=perform_chunking,
-            chunking_mode=chunking_mode,
-            auto_chunking_goal=auto_chunking_goal,
-            auto_chunking_use_llm=auto_chunking_use_llm,
-        )
+    return await service.process_web_scraping_task(
+        scrape_method=scrape_method,
+        url_input=url_input,
+        url_level=url_level,
+        max_pages=max_pages,
+        max_depth=max_depth,
+        summarize_checkbox=summarize_checkbox,
+        custom_prompt=custom_prompt,
+        api_name=api_name,
+        api_key=api_key,
+        keywords=keywords,
+        custom_titles=custom_titles,
+        system_prompt=system_prompt,
+        summary_prompt_overrides=summary_prompt_overrides,
+        temperature=temperature,
+        custom_cookies=custom_cookies,
+        mode=mode,
+        priority=priority,
+        include_extracted_content=include_extracted_content,
+        recursive_summarization=recursive_summarization,
+        user_id=user_id,
+        user_agent=user_agent,
+        custom_headers=custom_headers,
+        crawl_strategy=crawl_strategy,
+        include_external=include_external,
+        score_threshold=score_threshold,
+        perform_chunking=perform_chunking,
+        chunking_mode=chunking_mode,
+        auto_chunking_goal=auto_chunking_goal,
+        auto_chunking_use_llm=auto_chunking_use_llm,
+    )
 
-        return result
 
-    except Exception as e:
-        logger.exception("Enhanced scraping service failed: {}", e)
-        log_runtime_deprecation(
-            "web_scraping_legacy_fallback",
-            message=("Enhanced web scraping service failed; using deprecated " "runtime compatibility fallback."),
-        )
-        if not _legacy_web_scraping_fallback_enabled():
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "Legacy web scraping fallback is deprecated and disabled. "
-                    "Set TLDW_ENABLE_LEGACY_WEB_SCRAPING_FALLBACK=1 only as a temporary "
-                    "compatibility override while restoring the enhanced scraping service."
-                ),
-            ) from e
-        logging.warning("Falling back to compatibility implementation")
-        fallback_context = _build_fallback_context(
-            fallback_error=e,
-            scrape_method=scrape_method,
-        )
+class _IngestArticles(list[dict[str, Any]]):
+    """Keep the existing list API while retaining empty-crawl terminal facts."""
 
-        # Fallback implementation path
-        try:
-            unsupported_controls = _collect_fallback_unsupported_controls(
-                scrape_method=scrape_method,
-                custom_headers=custom_headers,
-                crawl_strategy=crawl_strategy,
-                include_external=include_external,
-                score_threshold=score_threshold,
-            )
-            if unsupported_controls:
-                detail = (
-                    "Enhanced web scraping options are only available when the enhanced "
-                    f"scraping service is running. The legacy fallback for '{scrape_method}' "
-                    "does not support the following parameters: "
-                    f"{', '.join(sorted(unsupported_controls))}. "
-                    "Retry when enhanced scraping is available, or remove unsupported fields."
-                )
-                raise HTTPException(status_code=400, detail=detail)
+    def __init__(self, articles: list[dict[str, Any]], outcome: CrawlOutcome | None, service_status: str | None):
+        super().__init__(articles)
+        self.crawl_outcome = public_crawl_outcome(outcome) if outcome is not None else None
+        self.service_status = service_status
 
-            degraded_controls: list[str] = []
 
-            # 1) Perform scraping based on method
-            if scrape_method == "Individual URLs":
-                # For multi-line text input, your existing function supports that
-                result_list = await scrape_and_summarize_multiple(
-                    urls=url_input,
-                    custom_prompt_arg=custom_prompt,
-                    api_name=api_name,
-                    api_key=api_key,
-                    keywords=keywords,
-                    custom_article_titles=custom_titles,
-                    system_message=system_prompt,
-                    summarize_checkbox=summarize_checkbox,
-                    custom_cookies=custom_cookies,
-                    temperature=temperature,
-                    allow_llm_extraction=summarize_checkbox,
-                )
-            elif scrape_method == "Sitemap":
-                # Synchronous approach in your code, might need `asyncio.to_thread`
-                result_list = await asyncio.to_thread(
-                    scrape_from_sitemap,
-                    url_input,
-                    allow_llm_extraction=summarize_checkbox,
-                )
-            elif scrape_method == "URL Level":
-                if url_level is None:
-                    raise ValueError("`url_level` must be provided when scraping method is 'URL Level'")
-                result_list = await asyncio.to_thread(
-                    scrape_by_url_level,
-                    url_input,
-                    url_level,
-                    allow_llm_extraction=summarize_checkbox,
-                )
-            elif scrape_method == "Recursive Scraping":
-                # Call the existing async recursive_scrape implementation.
-                # It returns a list of dicts:
-                # { url, title, content, extraction_successful, ... }
-                recursive_kwargs: dict[str, Any] = {
-                    "base_url": url_input,
-                    # Fallback path has no config-driven default resolution.
-                    # Keep historical behavior when explicit value is unavailable.
-                    "max_pages": max_pages if max_pages is not None else 10,
-                    "max_depth": max_depth,
-                    "progress_callback": (lambda x: None),  # no-op
-                    "delay": 1.0,
-                    "custom_cookies": custom_cookies,
-                    "allow_llm_extraction": summarize_checkbox,
-                }
-                # Only override user-agent if explicitly provided, otherwise keep
-                # the default behavior inside recursive_scrape.
-                if user_agent:
-                    recursive_kwargs["user_agent"] = user_agent
+def _article_metadata(overrides: list[str], index: int, extracted: str | None, default: str) -> str:
+    """Prefer the positional override, then metadata the extractor actually found."""
+    if index < len(overrides) and overrides[index].strip():
+        return overrides[index]
+    # Article extraction strategies return "N/A" for an absent title or byline.
+    if extracted and extracted.strip() and extracted != "N/A":
+        return extracted
+    return default
 
-                result_list = await recursive_scrape(**recursive_kwargs)
-            else:
-                raise ValueError(f"Unknown scrape method: {scrape_method}")
 
-            # 1b) Apply predictable max_pages cap for fallback methods that do not
-            # natively support page-count control.
-            if max_pages is not None and scrape_method in {"Sitemap", "URL Level"} and isinstance(result_list, list):
-                before_count = len(result_list)
-                result_list = result_list[:max_pages]
-                if before_count != len(result_list):
-                    degraded_controls.append("max_pages")
-                logging.info(
-                    "Legacy fallback applied max_pages cap for %s: requested=%s, before=%s, after=%s",
-                    scrape_method,
-                    max_pages,
-                    before_count,
-                    len(result_list),
-                )
+async def _ingest_sitemap_report(url: str, allow_llm_extraction: bool, max_pages: int | None) -> CrawlReport:
+    """Consume the existing collector before compatibility list reduction."""
+    config = (load_and_log_configs() or {}).get("web_scraper", {})
+    if max_pages is None:
+        max_pages = max(1, config.get("web_crawl_max_pages", 100))
+    options = {"allow_llm_extraction": allow_llm_extraction}
+    report = await execute_crawl(
+        CrawlRequest(url, max_pages=max_pages),
+        profile="legacy_sitemap",
+        options=options,
+        supplied=frozenset(options),
+        config=config,
+        credentials={},
+    )
+    raise_for_empty_failed_crawl(report)
+    _check_service_active()
+    return report
 
-            fallback_context["degraded_controls_applied"] = degraded_controls
-            chunking_form = _web_chunking_form(
-                perform_chunking=perform_chunking,
-                chunking_mode=chunking_mode,
-                auto_chunking_goal=auto_chunking_goal,
-                auto_chunking_use_llm=auto_chunking_use_llm,
-                api_name=api_name,
-            )
 
-            # 2) Summarize after the fact, if the method doesn't handle it
-            #    (For "Individual URLs," you already did so inside scrape_and_summarize_multiple.)
-            #    For the others, if summarize_checkbox is True:
-            if summarize_checkbox and scrape_method != "Individual URLs":
-                # ensure all results are a list of dicts with 'content'
-                for article in result_list:
-                    content = article.get("content", "")
-                    if content:
-                        if not _has_analysis_provider(api_name):
-                            _mark_analysis_state(
-                                article,
-                                "summary",
-                                "skipped",
-                                _ANALYSIS_PROVIDER_REQUIRED_MESSAGE,
-                            )
-                        else:
-                            summary = analyze(
-                                input_data=content,
-                                custom_prompt_arg=custom_prompt or "",
-                                api_name=api_name,
-                                api_key=api_key,
-                                temp=temperature,
-                                system_message=system_prompt or "",
-                            )
-                            if not _sanitize_analysis_result(article, "summary", summary):
-                                article["summary"] = summary
-                    else:
-                        _mark_analysis_state(article, "summary", "skipped", "No content to summarize.")
+def _ingest_crawl_articles(service_result: Any) -> list[dict[str, Any]]:
+    """Recover articles and release temporary payloads not exposed by ingestion.
 
-            for article in result_list:
-                if isinstance(article, dict):
-                    _sanitize_analysis_result(article, "summary", article.get("summary"))
-                    _sanitize_analysis_result(article, "analysis", article.get("analysis"))
-
-            # 3) If "persist" mode, insert into DB; if ephemeral, store ephemeral
-            #    (We can store all articles in the DB or ephemeral. Typically you'd store each as a new "media" row.)
-            if mode == "ephemeral":
-                if perform_chunking:
-                    for article in result_list:
-                        if not isinstance(article, dict):
-                            continue
-                        content_text = article.get("content")
-                        chunk_options, chunking_plan = await async_resolve_chunking_options_and_plan(
-                            chunking_form,
-                            media_type="web",
-                            source_name=str(article.get("url") or ""),
-                            extracted_text=content_text if isinstance(content_text, str) else None,
-                        )
-                        attach_chunking_plan_to_result(article, chunking_plan)
-                # Just store the entire "result_list" in ephemeral, returning the ephemeral ID.
-                # Or store each article individually. Up to you. We'll do one ephemeral object:
-                ephemeral_id = ephemeral_storage.store_data({"articles": result_list})
-                return {
-                    "status": "ephemeral-ok",
-                    "media_id": ephemeral_id,
-                    "total_articles": len(result_list),
-                    "results": result_list,
-                    "engine": "legacy_fallback",
-                    "fallback_context": fallback_context,
-                }
-            else:
-                # Get the database path and create instance
-                if user_id is None:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="user_id is required for legacy persistence in multi-user mode.",
-                    )
-                effective_user_id = user_id
-                db_path = get_user_media_db_path(effective_user_id)
-                with managed_media_database(
-                    client_id="webscraping_legacy_service",
-                    db_path=db_path,
-                    initialize=False,
-                ) as db:
-
-                    # Persist each article in the DB
-                    media_ids = []
-                    errors: list[str] = []
-                    for article in result_list:
-                        # We'll treat article['content'] as the main text
-                        # Combine content and metadata
-                        content_text = article.get("content")
-                        body_text = (
-                            ContentMetadataHandler.strip_metadata(content_text)
-                            if isinstance(content_text, str)
-                            else content_text
-                        )
-                        if not isinstance(body_text, str) or not body_text.strip():
-                            error_msg = f"No extracted content: {article.get('url', 'Unknown URL')}"
-                            logger.warning(
-                                f"No extracted content: {redact_url_for_log(article.get('url', 'Unknown URL'))}"
-                            )
-                            errors.append(error_msg)
-                            continue
-                        content_text = body_text
-
-                        chunk_options = None
-                        chunking_plan = None
-                        if perform_chunking:
-                            chunk_options, chunking_plan = await async_resolve_chunking_options_and_plan(
-                                chunking_form,
-                                media_type="web",
-                                source_name=str(article.get("url") or ""),
-                                extracted_text=content_text if isinstance(content_text, str) else None,
-                            )
-                            attach_chunking_plan_to_result(article, chunking_plan)
-
-                        # Fix the function call to match the actual signature
-                        # Build safe metadata
-                        safe_meta = {
-                            "title": article.get("title"),
-                            "author": article.get("author"),
-                            "url": article.get("url"),
-                            "source": "web",
-                        }
-                        if chunking_plan:
-                            safe_meta["chunking_plan"] = chunking_plan
-                        safe_metadata_json = json.dumps(
-                            {k: v for k, v in safe_meta.items() if v is not None}, ensure_ascii=False
-                        )
-
-                        # Build plaintext chunks for FTS-first retrieval
-                        if not perform_chunking:
-                            chunks_for_sql = []
-                        else:
-                            try:
-                                ck = Chunker()
-                                options = chunk_options or {
-                                    "method": "sentences",
-                                    "max_size": 500,
-                                    "overlap": 200,
-                                }
-                                flat = ck.chunk_text_hierarchical_flat(
-                                    content_text,
-                                    method=options.get("method") or "sentences",
-                                    max_size=options.get("max_size") or 500,
-                                    overlap=options.get("overlap") or 200,
-                                    language=options.get("language"),
-                                )
-                                kind_map = {
-                                    "paragraph": "text",
-                                    "list_unordered": "list",
-                                    "list_ordered": "list",
-                                    "code_fence": "code",
-                                    "table_md": "table",
-                                    "header_line": "heading",
-                                    "header_atx": "heading",
-                                }
-                                chunks_for_sql = []
-                                for it in flat:
-                                    md = it.get("metadata") or {}
-                                    ctype = kind_map.get(str(md.get("paragraph_kind") or "").lower(), "text")
-                                    small = {}
-                                    if md.get("ancestry_titles"):
-                                        small["ancestry_titles"] = md.get("ancestry_titles")
-                                    if md.get("section_path"):
-                                        small["section_path"] = md.get("section_path")
-                                    chunks_for_sql.append(
-                                        {
-                                            "text": it.get("text", ""),
-                                            "start_char": md.get("start_offset"),
-                                            "end_char": md.get("end_offset"),
-                                            "chunk_type": ctype,
-                                            "metadata": small,
-                                        }
-                                    )
-                            except Exception as chunk_err:
-                                logger.debug(
-                                    "Chunking failed for scraped article {}; using empty chunks: {}",
-                                    article.get("url", ""),
-                                    chunk_err,
-                                )
-                                chunks_for_sql = []
-
-                        media_id, media_uuid, message = get_media_repository(db).add_media_with_keywords(
-                            url=article.get("url", ""),
-                            title=article.get("title", "Untitled"),
-                            media_type="web_document",
-                            content=content_text,
-                            keywords=keywords.split(",") if keywords else [],
-                            prompt=(
-                                (system_prompt or "") + "\n\n" + (custom_prompt or "")
-                                if (system_prompt or custom_prompt)
-                                else None
-                            ),
-                            analysis_content=article.get("summary", None),
-                            safe_metadata=safe_metadata_json,
-                            transcription_model="web-scraping-import",
-                            author=article.get("author", None),
-                            ingestion_date=None,
-                            overwrite=False,
-                            chunks=chunks_for_sql,
-                        )
-                        if media_id:
-                            media_ids.append(media_id)
-
-                return {
-                    "status": "persist-ok",
-                    "media_ids": media_ids,
-                    "total_articles": len(result_list),
-                    "engine": "legacy_fallback",
-                    "fallback_context": fallback_context,
-                    "errors": errors if errors else None,
-                }
-
-        except HTTPException:
-            raise
-        except Exception as e:
-            raise HTTPException(
-                status_code=500,
-                detail="Legacy web scraping fallback failed",
-            ) from e
+    Missing enhanced payloads raise ResourceNotFoundError with their result ID.
+    Malformed stored envelopes still release their storage before propagating.
+    """
+    outcome = service_result.get("crawl_outcome") if isinstance(service_result, dict) else None
+    service_status = service_result.get("service_status") if isinstance(service_result, dict) else None
+    ephemeral_id = service_result.get("ephemeral_id") if isinstance(service_result, dict) else None
+    result_id = ephemeral_id or (
+        service_result.get("media_id")
+        if isinstance(service_result, dict) and service_result.get("status") == "ephemeral-ok"
+        else None
+    )
+    known_outcome = None
+    try:
+        known_outcome = CrawlOutcome(**outcome) if outcome is not None else None
+        if ephemeral_id:
+            stored = ephemeral_storage.get_data(result_id)
+            if stored is None:
+                raise ResourceNotFoundError("Web crawl results", result_id, "expired before ingestion")
+            service_result = stored["result"]
+        if isinstance(service_result, dict):
+            outcome = service_result.get("crawl_outcome", outcome)
+            service_status = service_result.get("service_status", service_status)
+            service_result = service_result.get("articles") or service_result.get("results") or []
+        articles = service_result if isinstance(service_result, list) else []
+        terminal = CrawlOutcome(**outcome) if outcome is not None else None
+        known_outcome = known_outcome or terminal
+        if terminal is not None:
+            raise_for_empty_failed_crawl(CrawlReport(tuple(articles), terminal))
+        _check_service_active()
+        for article in articles:
+            if isinstance(article, dict) and "summary" in article and "analysis" not in article:
+                article["analysis"] = article.get("summary")
+        return _IngestArticles(articles, terminal, service_status)
+    except Exception as error:  # noqa: BLE001 - preserve known receipt facts through normalization failures
+        if known_outcome is not None:
+            error.crawl_outcome = public_crawl_outcome(known_outcome)
+        raise
+    finally:
+        if result_id:
+            ephemeral_storage.remove_data(result_id)
 
 
 async def ingest_web_content_orchestrate(
     request: Any,
     db: Any,
     usage_log: Any,
+    *,
+    summary_prompt_overrides: Mapping[str, str] | None = None,
 ) -> Optional[list[dict[str, Any]]]:
     """
-    Shared helper for `/media/ingest-web-content` side effects and, for
-    selected scrape methods, the scraping + summarization:
+    Shared helper for `/media/ingest-web-content` side effects and summarization:
       - ScrapeMethod.INDIVIDUAL: per-URL scrape + summary
       - ScrapeMethod.SITEMAP: sitemap scrape + summary
+      - URL_LEVEL / RECURSIVE: crawl task + ephemeral result retrieval
+
+    The HTTP caller may supply one owner-bound prompt snapshot. Unscoped callers
+    retain existing defaults without acquiring user prompt storage.
     """
 
     # Log usage for web scraping ingest
@@ -714,35 +311,38 @@ async def ingest_web_content_orchestrate(
             },
         )
 
-    # Topic monitoring (non-blocking): URLs and provided titles
-    try:
-        from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
-            get_topic_monitoring_service,
-        )
+    credential_free = bool(getattr(request, "credential_free", False))
 
-        mon = get_topic_monitoring_service()
-        uid = getattr(db, "client_id", None) if hasattr(db, "client_id") else None
-        for u in (getattr(request, "urls", []) or [])[:10]:
-            if u:
-                mon.schedule_evaluate_and_alert(
-                    user_id=str(uid) if uid else None,
-                    text=str(u),
-                    source="ingestion.web",
-                    scope_type="user",
-                    scope_id=str(uid) if uid else None,
-                )
-        for t in (getattr(request, "titles", []) or [])[:10]:
-            if t:
-                mon.schedule_evaluate_and_alert(
-                    user_id=str(uid) if uid else None,
-                    text=str(t),
-                    source="ingestion.web",
-                    scope_type="user",
-                    scope_id=str(uid) if uid else None,
-                )
-    except Exception as monitoring_error:
-        # Do not let monitoring failures break ingestion.
-        _ = monitoring_error
+    if not credential_free:
+        # Topic monitoring (non-blocking): URLs and provided titles
+        try:
+            from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
+                get_topic_monitoring_service,
+            )
+
+            mon = get_topic_monitoring_service()
+            uid = getattr(db, "client_id", None) if hasattr(db, "client_id") else None
+            for u in (getattr(request, "urls", []) or [])[:10]:
+                if u:
+                    mon.schedule_evaluate_and_alert(
+                        user_id=str(uid) if uid else None,
+                        text=str(u),
+                        source="ingestion.web",
+                        scope_type="user",
+                        scope_id=str(uid) if uid else None,
+                    )
+            for t in (getattr(request, "titles", []) or [])[:10]:
+                if t:
+                    mon.schedule_evaluate_and_alert(
+                        user_id=str(uid) if uid else None,
+                        text=str(t),
+                        source="ingestion.web",
+                        scope_type="user",
+                        scope_id=str(uid) if uid else None,
+                    )
+        except Exception as monitoring_error:
+            # Do not let monitoring failures break ingestion.
+            _ = monitoring_error
 
     scrape_method = getattr(request, "scrape_method", None)
 
@@ -751,38 +351,40 @@ async def ingest_web_content_orchestrate(
         Shared summarization helper for sitemap/individual scraping.
         Mirrors the previous ingest_web_content summarization behavior.
         """
+        _check_service_active()
         if not getattr(request, "perform_analysis", False):
             article["analysis"] = None
             return article
 
+        if not successful_article(article):
+            return mark_analysis_state(article, "analysis", "skipped", "No content to analyze.")
         content = article.get("content", "")
         if not content:
-            return _mark_analysis_state(article, "analysis", "skipped", "No content to analyze.")
+            return mark_analysis_state(article, "analysis", "skipped", "No content to analyze.")
 
         api_name = getattr(request, "api_name", None)
         if not _has_analysis_provider(api_name):
-            return _mark_analysis_state(
+            return mark_analysis_state(
                 article,
                 "analysis",
                 "skipped",
                 _ANALYSIS_PROVIDER_REQUIRED_MESSAGE,
             )
 
-        analysis_results = analyze(
+        analysis_results = await run_web_summary(
+            analyze,
             input_data=content,
-            custom_prompt_arg=getattr(request, "custom_prompt", None) or "Summarize this article.",
+            recursive_summarization=getattr(request, "perform_rolling_summarization", False),
+            custom_prompt_arg=(summary_prompt_overrides or {}).get(
+                "user", getattr(request, "custom_prompt", None) or "Summarize this article."
+            ),
             api_name=api_name,
             temp=0.7,
-            system_message=getattr(request, "system_prompt", None) or "Act as a professional summarizer.",
+            system_message=(summary_prompt_overrides or {}).get(
+                "system", getattr(request, "system_prompt", None) or "Act as a professional summarizer."
+            ),
         )
-        if not _sanitize_analysis_result(article, "analysis", analysis_results):
-            article["analysis"] = analysis_results
-
-        if getattr(request, "perform_rolling_summarization", False):
-            logging.info("Performing rolling summarization (placeholder).")
-        if getattr(request, "perform_confabulation_check_of_analysis", False):
-            logging.info("Performing confabulation check of analysis (placeholder).")
-
+        record_web_summary(article, "analysis", analysis_results)
         return article
 
     def parse_cookies() -> Optional[list[dict[str, Any]]]:
@@ -831,35 +433,56 @@ async def ingest_web_content_orchestrate(
         titles = getattr(request, "titles", None) or []
         authors = getattr(request, "authors", None) or []
         keywords = getattr(request, "keywords", None) or []
-        num_urls = len(urls)
-
-        if len(titles) < num_urls:
-            titles += ["Untitled"] * (num_urls - len(titles))
-        if len(authors) < num_urls:
-            authors += ["Unknown"] * (num_urls - len(authors))
-        if len(keywords) < num_urls:
-            keywords += ["no_keyword_set"] * (num_urls - len(keywords))
-
         custom_cookies_list = parse_cookies()
 
         results: list[dict[str, Any]] = []
         for i, url in enumerate(urls):
-            title_ = titles[i]
-            author_ = authors[i]
-            kw_ = keywords[i]
+            try:
+                article_data = await scrape_article(
+                    url,
+                    custom_cookies=custom_cookies_list,
+                    allow_llm_extraction=bool(request.perform_analysis) and not credential_free,
+                    **({"credential_free": True} if credential_free else {}),
+                )
+            except Exception:  # noqa: BLE001 - public preview never returns transport details
+                if not credential_free:
+                    raise
+                article_data = {"extraction_successful": False, "error": "fetch_error"}
+            if credential_free:
+                from tldw_Server_API.app.core.Web_Scraping.orchestration.article_models import PUBLIC_FAILURE_CODES
 
-            article_data = await scrape_article(
-                url,
-                custom_cookies=custom_cookies_list,
-                allow_llm_extraction=bool(request.perform_analysis),
-            )
+                article_data = article_data if isinstance(article_data, dict) else {}
+                content = article_data.get("content")
+                content = content.strip() if isinstance(content, str) else ""
+                error = None
+                if not article_data.get("extraction_successful"):
+                    code = article_data.get("error")
+                    error = code if isinstance(code, str) and code in PUBLIC_FAILURE_CODES else "extraction_error"
+                    if article_data.get("policy_reason"):
+                        error = "policy_denied"
+                elif not content:
+                    error = "empty_content"
+                elif len(content) > 1_000_000:
+                    error = "content_too_large"
+                if error:
+                    results.append({"url": url, "content": "", "extraction_successful": False, "error": error})
+                else:
+                    results.append(
+                        {
+                            "url": url,
+                            "title": str(article_data.get("title") or "Untitled")[:1000],
+                            "content": content,
+                            "extraction_successful": True,
+                        }
+                    )
+                continue
             if not article_data or not article_data.get("extraction_successful"):
                 logging.warning(f"Failed to scrape: {url}")
                 continue
 
-            article_data["title"] = title_ or article_data.get("title")
-            article_data["author"] = author_ or article_data.get("author")
-            article_data["keywords"] = kw_
+            article_data["title"] = _article_metadata(titles, i, article_data.get("title"), "Untitled")
+            article_data["author"] = _article_metadata(authors, i, article_data.get("author"), "Unknown")
+            article_data["keywords"] = keywords[i] if i < len(keywords) else "no_keyword_set"
 
             article_data = await maybe_summarize_one(article_data)
             results.append(article_data)
@@ -874,18 +497,14 @@ async def ingest_web_content_orchestrate(
 
         sitemap_url = urls[0]
 
-        def scrape_in_thread() -> list[dict[str, Any]]:
-            return scrape_from_sitemap(
-                sitemap_url,
-                allow_llm_extraction=bool(request.perform_analysis),
-            )
-
-        loop = asyncio.get_running_loop()
-        results = await loop.run_in_executor(None, scrape_in_thread)
+        report = await _ingest_sitemap_report(
+            sitemap_url, bool(request.perform_analysis), getattr(request, "max_pages", None)
+        )
+        results = list(report.articles)
 
         if not results:
             logging.warning("No articles returned from sitemap scraping.")
-            return []
+            return _IngestArticles([], report.outcome, "completed")
 
         summarized: list[dict[str, Any]] = []
         for r in results:
@@ -895,7 +514,7 @@ async def ingest_web_content_orchestrate(
             summarized_article = await maybe_summarize_one(r)
             summarized.append(summarized_article)
 
-        return summarized
+        return _IngestArticles(summarized, report.outcome, "completed")
 
     # URL LEVEL: route to enhanced service (friendly ingest)
     if scrape_method == ScrapeMethod.URL_LEVEL:
@@ -924,6 +543,8 @@ async def ingest_web_content_orchestrate(
                 max_pages=requested_max_pages,
                 max_depth=level,
                 summarize_checkbox=bool(getattr(request, "perform_analysis", False)),
+                recursive_summarization=getattr(request, "perform_rolling_summarization", False),
+                summary_prompt_overrides=summary_prompt_overrides,
                 custom_prompt=getattr(request, "custom_prompt", None),
                 api_name=getattr(request, "api_name", None),
                 api_key=None,
@@ -947,18 +568,7 @@ async def ingest_web_content_orchestrate(
                 auto_chunking_goal=getattr(request, "auto_chunking_goal", "balanced"),
                 auto_chunking_use_llm=bool(getattr(request, "auto_chunking_use_llm", False)),
             )
-            articles: list[dict[str, Any]] = []
-            if isinstance(service_result, dict):
-                if service_result.get("articles"):
-                    articles = service_result["articles"]
-                elif service_result.get("results"):
-                    articles = service_result["results"]
-
-            for r in articles:
-                if isinstance(r, dict) and "summary" in r and "analysis" not in r:
-                    r["analysis"] = r.get("summary")
-
-            return articles
+            return _ingest_crawl_articles(service_result)
         except Exception as exc:  # pragma: no cover - propagate for fallback handler
             logging.exception(f"Enhanced URL Level crawl failed: {exc}")
             raise
@@ -990,6 +600,8 @@ async def ingest_web_content_orchestrate(
                 max_pages=max_pages,
                 max_depth=max_depth,
                 summarize_checkbox=bool(getattr(request, "perform_analysis", False)),
+                recursive_summarization=getattr(request, "perform_rolling_summarization", False),
+                summary_prompt_overrides=summary_prompt_overrides,
                 custom_prompt=getattr(request, "custom_prompt", None),
                 api_name=getattr(request, "api_name", None),
                 api_key=None,
@@ -1013,20 +625,7 @@ async def ingest_web_content_orchestrate(
                 auto_chunking_goal=getattr(request, "auto_chunking_goal", "balanced"),
                 auto_chunking_use_llm=bool(getattr(request, "auto_chunking_use_llm", False)),
             )
-            articles: list[dict[str, Any]] = []
-            if isinstance(service_result, list):
-                articles = service_result
-            elif isinstance(service_result, dict):
-                if service_result.get("articles"):
-                    articles = service_result.get("articles") or []
-                elif service_result.get("results"):
-                    articles = service_result.get("results") or []
-
-            for r in articles:
-                if isinstance(r, dict) and "summary" in r and "analysis" not in r:
-                    r["analysis"] = r.get("summary")
-
-            return articles
+            return _ingest_crawl_articles(service_result)
         except Exception as exc:  # pragma: no cover - propagate for fallback handler
             logging.exception(f"Enhanced recursive crawl failed: {exc}")
             raise

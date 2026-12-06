@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any, BinaryIO, NoReturn, cast
 from urllib.parse import urlparse
 
-from tldw_Server_API.app.core import http_client as _http_client
 from tldw_Server_API.app.core.exceptions import (
     STTExecutionPlanError,
     STTExecutionUnsupportedError,
@@ -28,6 +27,7 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.http_client import (
     RetryPolicy,
     afetch,
+    create_aiohttp_session,
     create_async_client,
     opaque_stt_http_observability,
     resolve_afetch_transport,
@@ -622,17 +622,17 @@ async def _close_audio_cpp_response(response: object) -> None:
 async def _close_audio_cpp_response_before_cancellation(
     response: object,
 ) -> None:
+    """Drain response cleanup before propagating the caller's cancellation."""
     close_task = asyncio.create_task(_close_audio_cpp_response(response))
     caller_cancellation: asyncio.CancelledError | None = None
     while not close_task.done():
         try:
-            await asyncio.shield(close_task)
+            # Drain owned cleanup without installing a raw late-error logger.
+            await asyncio.wait({close_task})
         except asyncio.CancelledError as cancellation:
             current = asyncio.current_task()
             if current is not None and current.cancelling():
                 caller_cancellation = caller_cancellation or cancellation
-        except Exception:  # noqa: BLE001 - closer exception is inspected below
-            break
     try:
         close_task.result()
     except asyncio.CancelledError:
@@ -659,11 +659,9 @@ def _create_audio_cpp_client(
             trust_env=False,
             verify=True,
         )
-    if transport == "aiohttp" and _http_client.aiohttp is not None:
-        return _http_client.aiohttp.ClientSession(
-            timeout=_http_client.aiohttp.ClientTimeout(
-                total=timeout_seconds,
-            ),
+    if transport == "aiohttp":
+        return create_aiohttp_session(
+            timeout=timeout_seconds,
             trust_env=False,
         )
     raise RuntimeError("audio.cpp transport client is unavailable")
@@ -689,13 +687,12 @@ async def _open_audio_cpp_wav_async(
     caller_cancellation: asyncio.CancelledError | None = None
     while not open_task.done():
         try:
-            await asyncio.shield(open_task)
+            # The thread must finish before cancellation propagates, even on error.
+            await asyncio.wait({open_task})
         except asyncio.CancelledError as cancellation:
             current = asyncio.current_task()
             if current is not None and current.cancelling():
                 caller_cancellation = caller_cancellation or cancellation
-        except Exception:  # noqa: BLE001 - task result is inspected below
-            break
     try:
         handle = open_task.result()
     except BaseException:
@@ -851,6 +848,7 @@ async def _audio_cpp_discovery(
     afetch_fn: _Afetch,
     client: object | None,
 ) -> AudioCppDiscovery:
+    """Share one discovery result without letting a follower cancel the leader."""
     leader = False
     loop = asyncio.get_running_loop()
     with _audio_cpp_discovery_lock:
@@ -871,11 +869,15 @@ async def _audio_cpp_discovery(
         wrapped = asyncio.wrap_future(future)
 
         def consume_follower_exception(done: asyncio.Future[AudioCppDiscovery]) -> None:
+            """Retrieve a late failure even when this follower stopped waiting."""
             if not done.cancelled():
                 done.exception()
 
         wrapped.add_done_callback(consume_follower_exception)
-        return await asyncio.shield(wrapped)
+        if not wrapped.done():
+            # Keep the shared leader alive without shield's late-error logger.
+            await asyncio.wait({wrapped})
+        return wrapped.result()
 
     try:
         discovery = await _fetch_audio_cpp_discovery(

@@ -8,10 +8,11 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+from tldw_Server_API.app.core.Collections.output_files import publish_output_text
 from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import (
     apply_audio_briefing_result_metadata,
     trigger_audio_briefing,
@@ -32,6 +33,7 @@ from tldw_Server_API.app.services.outputs_service import (
     build_items_context_from_content_items,
     render_output_template,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso as _utcnow_iso
 
 _STAGE_NAMES = (
     "collect",
@@ -81,10 +83,6 @@ class _TextFlowResult:
     occurrence: Any
     items: list[dict[str, Any]]
     output_id: int | None
-
-
-def _utcnow_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _stage(
@@ -329,7 +327,7 @@ def _source_counts(run: Any) -> dict[str, int]:
         return counts
     for entry in statuses:
         status = str(entry.get("status") or "") if isinstance(entry, Mapping) else ""
-        if status == "deferred" or status.startswith("not_modified_backoff"):
+        if status == "deferred" or status.startswith(("not_modified_backoff", "paused")):
             counts["deferred"] += 1
         elif status.startswith(("error", "partial:")):
             counts["failed"] += 1
@@ -533,13 +531,12 @@ async def _persist_text_output(
     output_dir = _outputs_dir_for_user(user_id)
     await asyncio.to_thread(output_dir.mkdir, parents=True, exist_ok=True)
     path: Path = _resolve_output_path_for_user(user_id, filename)
-    await asyncio.to_thread(path.write_text, content, encoding="utf-8")
-    artifact = await asyncio.to_thread(
+    register = partial(
         collections_db.create_output_artifact,
+        disambiguate_title=True,
         type_=output_type,
         title=title,
         format_=output_format,
-        storage_path=filename,
         metadata_json=json.dumps(metadata, ensure_ascii=False, sort_keys=True),
         job_id=int(job.id),
         run_id=int(run.id),
@@ -548,6 +545,7 @@ async def _persist_text_output(
             output_version=output_version,
         ),
     )
+    artifact = await asyncio.to_thread(publish_output_text, path, content, register, idempotent=True)
     return int(artifact.id)
 
 

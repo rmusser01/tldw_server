@@ -199,6 +199,86 @@ const catalog: ServicePromptCatalogItem[] = [
     ]
   },
   {
+    id: "image.prompt.refinement",
+    label: "Server image refinement prompt",
+    description: "Server image refinement prompt description",
+    parts: [
+      {
+        key: "system_semantics",
+        label: "Server refinement guidance",
+        mode: "literal",
+        required_variables: []
+      },
+      {
+        key: "rewrite_semantics",
+        label: "Server rewrite guidance",
+        mode: "literal",
+        required_variables: []
+      }
+    ],
+    affected_workflows: [
+      { id: "image.prompt.refinement", label: "Server image workflow" }
+    ]
+  },
+  {
+    id: "media.document.summarization",
+    label: "Server document prompt",
+    description: "Server document prompt description",
+    parts: [{ key: "system", label: "System instructions", mode: "literal", required_variables: [] }],
+    affected_workflows: [{ id: "media.document.summarization", label: "Server document workflow" }]
+  },
+  {
+    id: "media.pdf.summarization",
+    label: "Server PDF prompt",
+    description: "Server PDF prompt description",
+    parts: [{ key: "system", label: "System instructions", mode: "literal", required_variables: [] }],
+    affected_workflows: [{ id: "media.pdf.summarization", label: "Server PDF workflow" }]
+  },
+  {
+    id: "media.ebook.summarization",
+    label: "Server EPUB prompt",
+    description: "Server EPUB prompt description",
+    parts: [{ key: "system", label: "System instructions", mode: "literal", required_variables: [] }],
+    affected_workflows: [{ id: "media.ebook.summarization", label: "Server EPUB workflow" }]
+  },
+  {
+    id: "media.email.summarization",
+    label: "Server email prompt",
+    description: "Server email prompt description",
+    parts: [{ key: "system", label: "System instructions", mode: "literal", required_variables: [] }],
+    affected_workflows: [{ id: "media.email.summarization", label: "Server email workflow" }]
+  },
+  {
+    id: "media.audio.analysis",
+    label: "Server audio prompt",
+    description: "Server audio description",
+    parts: [
+      { key: "system", label: "System instructions", mode: "literal", required_variables: [] },
+      { key: "user", label: "Server user label", mode: "literal", required_variables: [] }
+    ],
+    affected_workflows: [{ id: "media.audio.analysis", label: "Server audio workflow" }]
+  },
+  {
+    id: "media.video.summarization",
+    label: "Server video prompt",
+    description: "Server video description",
+    parts: [
+      { key: "system", label: "System instructions", mode: "literal", required_variables: [] },
+      { key: "final_summary", label: "Server final label", mode: "literal", required_variables: [] }
+    ],
+    affected_workflows: [{ id: "media.video.summarization", label: "Server video workflow" }]
+  },
+  {
+    id: "media.web.summarization",
+    label: "Server web prompt",
+    description: "Server web description",
+    parts: [
+      { key: "system", label: "System instructions", mode: "literal", required_variables: [] },
+      { key: "user", label: "User instructions", mode: "literal", required_variables: [] }
+    ],
+    affected_workflows: [{ id: "media.web.summarization", label: "Server web workflow" }]
+  },
+  {
     id: "notes.title.generate",
     label: "Server Notes title prompt",
     description: "Server Notes title prompt description",
@@ -219,7 +299,109 @@ const catalog: ServicePromptCatalogItem[] = [
     affected_workflows: [
       { id: "notes.title.generate", label: "Server Notes title workflow" }
     ]
-  }
+  },
+  {
+    id: "media.document.insights",
+    label: "Server insights prompt",
+    description: "Server insights description",
+    parts: [
+      { key: "analysis_guidance", label: "Analysis guidance", mode: "literal", required_variables: [] },
+      { key: "presentation_guidance", label: "Presentation guidance", mode: "literal", required_variables: [] }
+    ],
+    affected_workflows: [{ id: "media.document.insights", label: "Server insights workflow" }]
+  },
+  ...["quick", "planning", "brainstorm"].map((mode) => ({
+    id: `writing.agent.${mode}`,
+    label: `Server ${mode}`,
+    description: "Server writing instruction",
+    parts: [{ key: "system", label: "System instructions", mode: "literal" as const, required_variables: [] }],
+    affected_workflows: [{ id: "writing.agent", label: "Server writing workflow" }],
+  })),
+  ...["predict", "fill"].map((mode) => ({
+    id: `writing.continuation.${mode}`,
+    label: `Server continuation ${mode}`,
+    description: "Server continuation instruction",
+    parts: [{ key: "system", label: "System instructions", mode: "literal" as const, required_variables: [] }],
+    affected_workflows: [{ id: "writing.continuation", label: "Server continuation workflow" }],
+  })),
+  ...["explain", "mnemonic", "followup", "freeform"].map((action) => ({
+    id: `study.assistant.${action}`,
+    label: `Server ${action} prompt`,
+    description: "Server study description",
+    parts: [{ key: "guidance", label: "Server guidance", mode: "literal" as const, required_variables: [] }],
+    affected_workflows: [
+      { id: "study.assistant.flashcard", label: "Server flashcard workflow" },
+      { id: "study.assistant.quiz", label: "Server quiz workflow" }
+    ]
+  })),
+  {
+    "id": "writing.feedback.mood",
+    "label": "Writing feedback: Mood",
+    "description": "Controls mood classification guidance. The seven allowed moods, one-word response, passage and provider settings remain fixed.",
+    "parts": [
+      {
+        "key": "system_semantics",
+        "label": "Classifier guidance",
+        "mode": "literal",
+        "required_variables": []
+      },
+      {
+        "key": "classification_semantics",
+        "label": "Classification instructions",
+        "mode": "literal",
+        "required_variables": []
+      }
+    ],
+    "affected_workflows": [
+      {
+        "id": "writing.feedback",
+        "label": "Writing Playground feedback"
+      }
+    ]
+  },
+  {
+    "id": "writing.feedback.echo",
+    "label": "Writing feedback: Echo",
+    "description": "Controls the five reader reactions. Persona identities, rotation, passage and provider settings remain fixed.",
+    "parts": [
+      {
+        "key": "alex_system",
+        "label": "Alex instructions",
+        "mode": "literal",
+        "required_variables": []
+      },
+      {
+        "key": "sam_system",
+        "label": "Sam instructions",
+        "mode": "literal",
+        "required_variables": []
+      },
+      {
+        "key": "max_system",
+        "label": "Max instructions",
+        "mode": "literal",
+        "required_variables": []
+      },
+      {
+        "key": "riley_system",
+        "label": "Riley instructions",
+        "mode": "literal",
+        "required_variables": []
+      },
+      {
+        "key": "jordan_system",
+        "label": "Jordan instructions",
+        "mode": "literal",
+        "required_variables": []
+      }
+    ],
+    "affected_workflows": [
+      {
+        "id": "writing.feedback",
+        "label": "Writing Playground feedback"
+      }
+    ]
+  },
 ]
 
 const detailFor = (
@@ -230,7 +412,33 @@ const detailFor = (
     parts?: Record<string, string>
   } = {}
 ): ServicePromptDetail => {
-  const defaults = definition.id === "media.text.translation"
+  const defaults = definition.id.startsWith("writing.feedback.")
+    ? Object.fromEntries(definition.parts.map((part) => [part.key, "Default " + part.key]))
+    : definition.id.startsWith("writing.agent.")
+    ? { system: "Assist the writer." }
+    : definition.id === "writing.continuation.predict"
+    ? { system: "Continue the text from the prompt. Respond with only the continuation." }
+    : definition.id === "writing.continuation.fill"
+    ? { system: "Fill in the missing text between the prefix and suffix. Respond with only the missing text." }
+    : definition.id.startsWith("study.assistant.")
+    ? { guidance: "Help the learner." }
+    : definition.id === "media.document.insights"
+    ? { analysis_guidance: "Extract research insights.", presentation_guidance: "Use concise titles." }
+    : definition.id === "media.web.summarization"
+    ? { system: "Web system guidance.", user: "Web summary guidance." }
+    : definition.id === "media.video.summarization"
+    ? { system: "Video system guidance.", final_summary: "Combine video summaries." }
+    : definition.id === "media.audio.analysis"
+    ? { system: "Audio system guidance.", user: "Audio user guidance." }
+    : definition.id === "media.email.summarization"
+    ? { system: "Summarize the email clearly." }
+    : definition.id === "media.ebook.summarization"
+    ? { system: "Summarize the EPUB clearly." }
+    : definition.id === "media.pdf.summarization"
+    ? { system: "Summarize the PDF clearly." }
+    : definition.id === "media.document.summarization"
+    ? { system: "Summarize the document clearly." }
+    : definition.id === "media.text.translation"
     ? {
         system: "Translate accurately. Literal {braces} stay literal.",
         user_template: "Translate to {target_language}:\n{text}"
@@ -241,12 +449,18 @@ const detailFor = (
       ? { template: "History: {chat_history}\nQuestion: {question}" }
       : definition.id === "chat.title.generation"
         ? { user_template: "Create a short title for {query}" }
-      : definition.id === "notes.title.generate"
-        ? {
-            system: "Write concise document titles.",
-            title_instruction: "Write a descriptive title"
-          }
-        : { template: "At {current_date_time}:\n{search_results}" }
+        : definition.id === "image.prompt.refinement"
+          ? {
+              system_semantics:
+                "You refine image-generation prompts. Preserve intent.",
+              rewrite_semantics: "Return a generation-ready prompt."
+            }
+          : definition.id === "notes.title.generate"
+            ? {
+                system: "Write concise document titles.",
+                title_instruction: "Write a descriptive title"
+              }
+            : { template: "At {current_date_time}:\n{search_results}" }
   const effective = options.parts ?? defaults
   const source = options.source ?? "packaged"
   return {
@@ -472,7 +686,7 @@ describe("ServicePromptsSettings", () => {
     expect(document.querySelector("h1")).toBeNull()
   })
 
-  it("renders the six localized definitions, query selection, status, workflows, and exact scope", async () => {
+  it("renders the localized definitions, query selection, status, workflows, and exact scope", async () => {
     window.history.replaceState(
       {},
       "",
@@ -481,7 +695,7 @@ describe("ServicePromptsSettings", () => {
     renderSettings()
 
     expect(await screen.findAllByTestId("service-prompt-list-item"))
-      .toHaveLength(6)
+      .toHaveLength(26)
     expect(await screen.findByRole("heading", { name: "Text translation" }))
       .toBeInTheDocument()
     expect(screen.getByText("Server default")).toBeInTheDocument()
@@ -520,6 +734,268 @@ describe("ServicePromptsSettings", () => {
     )
     expect(screen.getByText("Automatic Notes titles")).toBeVisible()
     expect(screen.queryByText("Server Notes title prompt")).not.toBeInTheDocument()
+  })
+
+  it("exposes document system guidance and identifies its synchronous scope", async () => {
+    renderSettings()
+    await openPrompt("Document summarization")
+    expect(screen.getByLabelText("System instructions")).toHaveValue(
+      "Summarize the document clearly."
+    )
+    expect(screen.getByText("Synchronous document analysis")).toBeVisible()
+    expect(screen.getAllByText(/Without a saved override, server defaults apply/)[0]).toBeVisible()
+  })
+
+  it("exposes independent PDF system guidance and its synchronous scope", async () => {
+    renderSettings()
+    await openPrompt("PDF summarization")
+    expect(screen.getByLabelText("System instructions")).toHaveValue(
+      "Summarize the PDF clearly."
+    )
+    expect(screen.getByText("Synchronous PDF analysis")).toBeVisible()
+    expect(screen.getAllByText(/Without a saved override, server defaults apply/)[0]).toBeVisible()
+    expect(screen.queryByText("Server PDF prompt")).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["explain", "Study explanation"],
+    ["mnemonic", "Study mnemonic"],
+    ["followup", "Study follow-up"],
+    ["freeform", "Study freeform response"]
+  ])("edits %s guidance for both study surfaces", async (action, label) => {
+    renderSettings()
+    await openPrompt(label)
+    expect(screen.getByLabelText("Guidance")).toHaveValue("Help the learner.")
+    expect(screen.getByText("Flashcard Study Assistant")).toBeVisible()
+    expect(screen.getByText("Quiz Study Assistant")).toBeVisible()
+    fireEvent.change(screen.getByLabelText("Guidance"), { target: { value: "Teach in French {literally}." } })
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(
+      `study.assistant.${action}`,
+      { parts: { guidance: "Teach in French {literally}." }, expected_revision: null },
+      { signal: expect.any(AbortSignal), requestScope: scopeOne }
+    ))
+  })
+
+  it.each(["Mood", "Echo"])("edits and saves the complete Writing feedback %s bundle", async (kind) => {
+    renderSettings()
+    await openPrompt(`Writing feedback: ${kind}`)
+    const labels = kind === "Mood"
+      ? [["system_semantics", "Classifier guidance"], ["classification_semantics", "Classification instructions"]]
+      : ["Alex", "Sam", "Max", "Riley", "Jordan"].map((name) => [`${name.toLowerCase()}_system`, `${name} instructions`])
+    expect(screen.getByText("Writing Playground feedback")).toBeVisible()
+    const parts: Record<string, string> = {}
+    for (const [key, label] of labels) {
+      expect(screen.getByLabelText(label)).toHaveValue("Default " + key)
+      parts[key] = "Custom " + key + " {literal}"
+      fireEvent.change(screen.getByLabelText(label), { target: { value: parts[key] } })
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(
+      `writing.feedback.${kind.toLowerCase()}`,
+      { parts, expected_revision: null },
+      { signal: expect.any(AbortSignal), requestScope: scopeOne }
+    ))
+  })
+
+  it.each(["Quick", "Planning", "Brainstorm"])("edits the Writing Agent %s prompt", async (mode) => {
+    renderSettings()
+    await openPrompt(`Writing Agent: ${mode}`)
+    expect(screen.getByText("Writing Playground AI Agent")).toBeVisible()
+    expect(screen.getByLabelText("System instructions")).toHaveValue("Assist the writer.")
+    fireEvent.change(screen.getByLabelText("System instructions"), { target: { value: "Advise in French {literally}." } })
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(
+      `writing.agent.${mode.toLowerCase()}`,
+      { parts: { system: "Advise in French {literally}." }, expected_revision: null },
+      { signal: expect.any(AbortSignal), requestScope: scopeOne }
+    ))
+  })
+
+  it.each(["Quick", "Planning", "Brainstorm"])("resets the Writing Agent %s prompt", async (mode) => {
+    const id = `writing.agent.${mode.toLowerCase()}`
+    mocks.get.mockImplementation(async (key: string) => detailFor(catalog.find((item) => item.id === key)!, {
+      source: "user", revision: "saved-writing", parts: { system: "Custom writing style." }
+    }))
+    renderSettings()
+    await openPrompt(`Writing Agent: ${mode}`)
+    fireEvent.click(screen.getByRole("button", { name: "Reset to default" }))
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Reset" }))
+    await waitFor(() => expect(mocks.reset).toHaveBeenCalledWith(
+      id, "saved-writing", { signal: expect.any(AbortSignal), requestScope: scopeOne }
+    ))
+    await waitFor(() => expect(screen.getByLabelText("System instructions")).toHaveValue("Assist the writer."))
+  })
+
+  it.each([
+    [
+      "Predict",
+      "predict",
+      "Continue the text from the prompt. Respond with only the continuation."
+    ],
+    [
+      "Fill",
+      "fill",
+      "Fill in the missing text between the prefix and suffix. Respond with only the missing text."
+    ]
+  ])("edits the Writing continuation: %s prompt", async (label, mode, defaultSystem) => {
+    renderSettings()
+    await openPrompt(`Writing continuation: ${label}`)
+    expect(screen.getByText("Writing Playground continuation")).toBeVisible()
+    expect(screen.getByLabelText("System instructions")).toHaveValue(defaultSystem)
+    fireEvent.change(screen.getByLabelText("System instructions"), {
+      target: { value: "Continue around {literal} braces." }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(
+      `writing.continuation.${mode}`,
+      {
+        parts: { system: "Continue around {literal} braces." },
+        expected_revision: null
+      },
+      { signal: expect.any(AbortSignal), requestScope: scopeOne }
+    ))
+  })
+
+  it.each([
+    [
+      "Predict",
+      "predict",
+      "Continue the text from the prompt. Respond with only the continuation."
+    ],
+    [
+      "Fill",
+      "fill",
+      "Fill in the missing text between the prefix and suffix. Respond with only the missing text."
+    ]
+  ])("resets the Writing continuation: %s prompt", async (label, mode, defaultSystem) => {
+    const id = `writing.continuation.${mode}`
+    mocks.get.mockImplementation(async (key: string) => detailFor(
+      catalog.find((item) => item.id === key)!,
+      {
+        source: "user",
+        revision: "saved-continuation",
+        parts: { system: "Custom continuation." }
+      }
+    ))
+    renderSettings()
+    await openPrompt(`Writing continuation: ${label}`)
+    fireEvent.click(screen.getByRole("button", { name: "Reset to default" }))
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Reset" }))
+    await waitFor(() => expect(mocks.reset).toHaveBeenCalledWith(
+      id,
+      "saved-continuation",
+      { signal: expect.any(AbortSignal), requestScope: scopeOne }
+    ))
+    await waitFor(() => expect(screen.getByLabelText("System instructions"))
+      .toHaveValue(defaultSystem))
+  })
+
+  it("edits document insights guidance without exposing its JSON contract", async () => {
+    renderSettings()
+    await openPrompt("Document Insights")
+    expect(screen.getByLabelText("Analysis guidance")).toHaveValue("Extract research insights.")
+    expect(screen.getByLabelText("Presentation guidance")).toHaveValue("Use concise titles.")
+    expect(screen.getByText("Document workspace insights")).toBeVisible()
+    expect(screen.getByText(/JSON output requirements and requested categories remain fixed/, { selector: "p" })).toBeVisible()
+    fireEvent.change(screen.getByLabelText("Analysis guidance"), { target: { value: "Focus on methods {literally}" } })
+    fireEvent.change(screen.getByLabelText("Presentation guidance"), { target: { value: "Write in French" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(
+      "media.document.insights",
+      { parts: { analysis_guidance: "Focus on methods {literally}", presentation_guidance: "Write in French" }, expected_revision: null },
+      { signal: expect.any(AbortSignal), requestScope: scopeOne }
+    ))
+  })
+
+  it("edits web system and summary instructions as one pair", async () => {
+    renderSettings()
+    await openPrompt("Web article summarization")
+    expect(screen.getByLabelText("System instructions")).toHaveValue("Web system guidance.")
+    expect(screen.getByLabelText("User instructions")).toHaveValue("Web summary guidance.")
+    expect(screen.getByText("Synchronous web scraping and ingestion")).toBeVisible()
+    expect(screen.getByText(/Reset restores each scraping engine/, { selector: "p" })).toBeVisible()
+    fireEvent.change(screen.getByLabelText("System instructions"), { target: { value: "Web {system}" } })
+    fireEvent.change(screen.getByLabelText("User instructions"), { target: { value: "Web {summary}" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(
+      "media.web.summarization",
+      { parts: { system: "Web {system}", user: "Web {summary}" }, expected_revision: null },
+      { signal: expect.any(AbortSignal), requestScope: scopeOne }
+    ))
+  })
+
+  it("edits video system and final-summary instructions as one pair", async () => {
+    renderSettings()
+    await openPrompt("Video summarization")
+    expect(screen.getByLabelText("System instructions")).toHaveValue("Video system guidance.")
+    expect(screen.getByLabelText("Final-summary instructions")).toHaveValue("Combine video summaries.")
+    expect(screen.getByText("Synchronous video analysis")).toBeVisible()
+    fireEvent.change(screen.getByLabelText("System instructions"), { target: { value: "Video {system}" } })
+    fireEvent.change(screen.getByLabelText("Final-summary instructions"), { target: { value: "Video {final}" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(
+      "media.video.summarization",
+      { parts: { system: "Video {system}", final_summary: "Video {final}" }, expected_revision: null },
+      { signal: expect.any(AbortSignal), requestScope: scopeOne }
+    ))
+  })
+
+  it("edits audio system and user instructions as one pair", async () => {
+    renderSettings()
+    await openPrompt("Audio summarization")
+    expect(screen.getByLabelText("System instructions")).toHaveValue("Audio system guidance.")
+    expect(screen.getByLabelText("User instructions")).toHaveValue("Audio user guidance.")
+    expect(screen.getByText("Synchronous audio analysis")).toBeVisible()
+    fireEvent.change(screen.getByLabelText("System instructions"), { target: { value: "Audio {system}" } })
+    fireEvent.change(screen.getByLabelText("User instructions"), { target: { value: "Audio {user}" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(
+      "media.audio.analysis",
+      { parts: { system: "Audio {system}", user: "Audio {user}" }, expected_revision: null },
+      { signal: expect.any(AbortSignal), requestScope: scopeOne }
+    ))
+  })
+
+  it("exposes independent email system guidance and its synchronous scope", async () => {
+    renderSettings()
+    await openPrompt("Email summarization")
+    expect(screen.getByLabelText("System instructions")).toHaveValue(
+      "Summarize the email clearly."
+    )
+    expect(screen.getByText("Synchronous email analysis")).toBeVisible()
+    expect(screen.getAllByText(/Without a saved override, server defaults apply/)[0]).toBeVisible()
+    expect(screen.queryByText("Server email prompt")).not.toBeInTheDocument()
+  })
+
+  it("exposes independent EPUB system guidance and its synchronous scope", async () => {
+    renderSettings()
+    await openPrompt("EPUB summarization")
+    expect(screen.getByLabelText("System instructions")).toHaveValue(
+      "Summarize the EPUB clearly."
+    )
+    expect(screen.getByText("Synchronous EPUB analysis")).toBeVisible()
+    expect(screen.getAllByText(/Without a saved override, server defaults apply/)[0]).toBeVisible()
+    expect(screen.queryByText("Server EPUB prompt")).not.toBeInTheDocument()
+  })
+
+  it("localizes and edits the image prompt refinement semantics", async () => {
+    renderSettings()
+
+    await openPrompt("Image prompt refinement")
+
+    expect(screen.getByRole("heading", { name: "Image prompt refinement" }))
+      .toBeVisible()
+    expect(screen.getByLabelText("Refinement guidance")).toHaveValue(
+      "You refine image-generation prompts. Preserve intent."
+    )
+    expect(screen.getByLabelText("Rewrite guidance")).toHaveValue(
+      "Return a generation-ready prompt."
+    )
+    expect(screen.getByText("Image prompt refinement", { selector: "li" }))
+      .toBeVisible()
+    expect(screen.queryByText("Server image refinement prompt"))
+      .not.toBeInTheDocument()
   })
 
   it("uses the Prompts Link and reverses dirty HashRouter Back and Forward", async () => {

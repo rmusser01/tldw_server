@@ -3,7 +3,8 @@ import {
   AIMessage,
   HumanMessage,
   SystemMessage,
-  ToolMessage
+  ToolMessage,
+  FunctionMessage
 } from "@/types/messages"
 import {
   tldwChat,
@@ -12,17 +13,33 @@ import {
   type ChatResearchContext
 } from "@/services/tldw"
 import type { ToolCall } from "@/types/tool-calls"
+import { preserveGoogleToolCallSignature } from "@/utils/chat-tools"
+import type { ChatScope } from "@/types/chat-scope"
 import { publishChatLoopEvent } from "@/services/chat-loop/bridge"
 import { extractChatLoopEvent } from "@/services/chat-loop/stream"
-import { extractStreamTransportInterruption } from "@/utils/extract-token-from-chunk"
+import { extractStreamTransportInterruption, extractTokenFromChunk } from "@/utils/extract-token-from-chunk"
+import { readChunkFinishReason } from "@/utils/output-limit-reply"
 import type { ChatRequestDebugMetadata } from "@/services/tldw/chat-request-debug"
+import { prepareChatCompletionRequest } from "@/services/tldw/TldwChat"
+import type { ChatCompletionRequest } from "@/services/tldw/TldwApiClient"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+import { ImageSupportUnconfirmedError } from "@/utils/chat-error-message"
+import {
+  beginServerChatWrite,
+  type ServerChatWriteOutcome
+} from "@/store/server-chat-save-status"
+import { CHAT_REQUEST_SAMPLING_FALLBACKS } from "./chat-sampling-defaults"
 
 export interface ChatTldwOptions {
   model: string
+  clientManagedHistory?: boolean
   routing?: {
     strategy?: "llm_router" | "rules_router"
-    objective?: "highest_quality" | "lowest_cost" | "lowest_latency" | "balanced"
+    objective?:
+      | "highest_quality"
+      | "lowest_cost"
+      | "lowest_latency"
+      | "balanced"
     mode?: "per_turn" | "sticky_session"
     cross_provider?: boolean
     failure_mode?: "fallback_then_error" | "error"
@@ -32,6 +49,9 @@ export interface ChatTldwOptions {
   topP?: number
   frequencyPenalty?: number
   presencePenalty?: number
+  /** Top-K and Min-P, set only when the model's provider accepts them (#3283). */
+  topK?: number
+  minP?: number
   systemPrompt?: string
   streaming?: boolean
   reasoningEffort?: "low" | "medium" | "high"
@@ -49,16 +69,23 @@ export interface ChatTldwOptions {
   researchContext?: ChatResearchContext
   chatDebugMetadata?: ChatRequestDebugMetadata
   requestScope?: ServicePromptRequestScope
+  scope?: ChatScope
+  retryFailedTurn?: boolean
+  clientMessageId?: string
+  regenerateFromMessageId?: string
 }
 
 export class ChatTldw {
   model: string
+  clientManagedHistory?: boolean
   routing?: ChatTldwOptions["routing"]
   temperature?: number
   maxTokens?: number
   topP?: number
   frequencyPenalty?: number
   presencePenalty?: number
+  topK?: number
+  minP?: number
   systemPrompt?: string
   streaming: boolean
   reasoningEffort?: "low" | "medium" | "high"
@@ -67,6 +94,10 @@ export class ChatTldw {
   supportsMultimodal: boolean
   saveToDb?: boolean
   conversationId?: string
+  serverMessageId?: string
+  userServerMessageId?: string
+  /** The last stream's `finish_reason` ("length" when the output limit cut it off, CM-03). */
+  finishReason?: string
   historyMessageLimit?: number
   historyMessageOrder?: string
   slashCommandInjectionMode?: string
@@ -76,26 +107,43 @@ export class ChatTldw {
   researchContext?: ChatResearchContext
   chatDebugMetadata?: ChatRequestDebugMetadata
   requestScope?: ServicePromptRequestScope
+  scope?: ChatScope
+  retryFailedTurn?: boolean
+  clientMessageId?: string
+  regenerateFromMessageId?: string
 
   constructor(options: ChatTldwOptions) {
     // Normalize model id: drop internal prefix like "tldw:" so server receives provider/model
-    this.model = String(options.model || '').replace(/^tldw:/, '')
+    this.model = String(options.model || "").replace(/^tldw:/, "")
     this.routing = options.routing
-    this.temperature = options.temperature ?? 0.7
+    this.temperature =
+      options.temperature ?? CHAT_REQUEST_SAMPLING_FALLBACKS.temperature
     this.maxTokens = options.maxTokens
-    this.topP = options.topP ?? 1
-    this.frequencyPenalty = options.frequencyPenalty ?? 0
-    this.presencePenalty = options.presencePenalty ?? 0
+    this.topP = options.topP ?? CHAT_REQUEST_SAMPLING_FALLBACKS.topP
+    this.frequencyPenalty =
+      options.frequencyPenalty ??
+      CHAT_REQUEST_SAMPLING_FALLBACKS.frequencyPenalty
+    this.presencePenalty =
+      options.presencePenalty ?? CHAT_REQUEST_SAMPLING_FALLBACKS.presencePenalty
+    this.topK = options.topK
+    this.minP = options.minP
     this.systemPrompt = options.systemPrompt
     this.streaming = options.streaming ?? false
     this.reasoningEffort = options.reasoningEffort
     this.toolChoice = options.toolChoice
     this.tools = options.tools
     this.supportsMultimodal = Boolean(options.supportsMultimodal)
-    this.saveToDb = options.saveToDb
-    this.conversationId = options.conversationId
-    this.historyMessageLimit = options.historyMessageLimit
-    this.historyMessageOrder = options.historyMessageOrder
+    this.clientManagedHistory = options.clientManagedHistory
+    this.saveToDb = options.clientManagedHistory ? false : options.saveToDb
+    this.conversationId = options.clientManagedHistory
+      ? undefined
+      : options.conversationId
+    this.historyMessageLimit = options.clientManagedHistory
+      ? undefined
+      : options.historyMessageLimit
+    this.historyMessageOrder = options.clientManagedHistory
+      ? undefined
+      : options.historyMessageOrder
     this.slashCommandInjectionMode = options.slashCommandInjectionMode
     this.apiProvider = options.apiProvider
     this.extraHeaders = options.extraHeaders
@@ -103,28 +151,41 @@ export class ChatTldw {
     this.researchContext = options.researchContext
     this.chatDebugMetadata = options.chatDebugMetadata
     this.requestScope = options.requestScope
+    this.scope = options.scope
+    this.retryFailedTurn = options.retryFailedTurn
+    this.clientMessageId = options.clientMessageId
+    this.regenerateFromMessageId = options.regenerateFromMessageId
   }
 
   /**
    * Streaming API used by existing chat modes.
    *
    * This intentionally mirrors the previous `ollama.stream(...)` contract:
-   * - yields plain string tokens
+   * - yields text tokens and optional reasoning frames
    * - optionally calls `callbacks[i].handleLLMEnd(result)` once at the end
    */
   async stream(
     messages: BaseMessage[],
     options?: {
       signal?: AbortSignal
+      preparedRequest?: ChatCompletionRequest
+      onDispatch?: () => void
+      onChunk?: (chunk: unknown) => Promise<void>
       // Matches the shape used in normalChatMode/search/rag, where
       // callbacks: [{ handleLLMEnd(output) { ... } }]
       callbacks?: Array<{ handleLLMEnd?: (output: any) => any }>
     }
   ): Promise<AsyncGenerator<any, void, unknown>> {
     const { signal, callbacks } = options || {}
+    this.serverMessageId = undefined
+    this.userServerMessageId = undefined
+    this.finishReason = undefined
 
-    const tldwMessages = this.convertToTldwMessages(messages)
+    const tldwMessages = options?.preparedRequest
+      ? []
+      : this.convertToTldwMessages(messages)
     const toolCalls: ToolCall[] = []
+    let moonshotReasoning: string | undefined
     // Captures the background transport's `stream_transport_interrupted`
     // sentinel. TldwChat surfaces it via onChunk (not as a text token), so we
     // hold onto the raw chunk here and re-emit it after the token loop so the
@@ -148,19 +209,32 @@ export class ChatTldw {
         if (typeof delta?.type === "string") {
           toolCalls[index].type = delta.type as ToolCall["type"]
         }
+        preserveGoogleToolCallSignature(
+          toolCalls[index],
+          delta?.extra_content?.google?.thought_signature
+        )
         if (delta?.function) {
           if (typeof delta.function.name === "string") {
             toolCalls[index].function.name += delta.function.name
           }
           if (typeof delta.function.arguments === "string") {
             const prevArgs = toolCalls[index].function.arguments || ""
-            toolCalls[index].function.arguments = prevArgs + delta.function.arguments
+            toolCalls[index].function.arguments =
+              prevArgs + delta.function.arguments
           }
         }
       })
     }
 
-    const handleChunk = (chunk: any) => {
+    const consumeChunk = (chunk: any) => {
+      if (signal?.aborted) return
+      if (
+        options?.preparedRequest?.metadata?.tldw_moonshot_reasoning_history_v1 === true &&
+        chunk?.event === "moonshot_history_reasoning" &&
+        typeof chunk.data?.reasoning_content === "string"
+      ) {
+        moonshotReasoning = chunk.data.reasoning_content
+      }
       const streamedConversationId =
         typeof chunk?.tldw_conversation_id === "string" &&
         chunk.tldw_conversation_id.trim().length > 0
@@ -169,9 +243,20 @@ export class ChatTldw {
               chunk.conversation_id.trim().length > 0
             ? chunk.conversation_id.trim()
             : null
-      if (streamedConversationId) {
+      // Nonpersisted completions also carry a request-scoped conversation UUID.
+      // It must not turn local history into a link to a nonexistent server chat.
+      if (!options?.onChunk && streamedConversationId && this.saveToDb !== false) {
         this.conversationId = streamedConversationId
         this.saveToDb = true
+      }
+      if (!options?.onChunk && this.saveToDb !== false && typeof chunk?.tldw_message_id === "string") {
+        const savedMessageId = chunk.tldw_message_id.trim()
+        if (savedMessageId) this.serverMessageId = savedMessageId
+      }
+
+      if (!options?.onChunk && this.saveToDb !== false && typeof chunk?.tldw_user_message_id === "string") {
+        const savedUserMessageId = chunk.tldw_user_message_id.trim()
+        if (savedUserMessageId) this.userServerMessageId = savedUserMessageId
       }
 
       const loopEvent = extractChatLoopEvent(chunk)
@@ -183,6 +268,9 @@ export class ChatTldw {
         interruptionChunk = chunk as Record<string, unknown>
       }
 
+      const finishReason = readChunkFinishReason(chunk)
+      if (finishReason) this.finishReason = finishReason
+
       const deltas =
         chunk?.choices?.[0]?.delta?.tool_calls ??
         chunk?.choices?.[0]?.tool_calls ??
@@ -192,18 +280,25 @@ export class ChatTldw {
       }
     }
 
+    const handleChunk = (chunk: unknown) => options?.onChunk
+      ? options.onChunk(chunk).then(() => consumeChunk(chunk)) : consumeChunk(chunk)
+
     const stream = tldwChat.streamMessage(
       tldwMessages,
       {
         // Thread the UI AbortSignal so Stop aborts the underlying request in
         // all modes (not just polling `signal.aborted` at the loop top).
         signal,
+        preparedRequest: options?.preparedRequest,
+        onDispatch: options?.onDispatch,
         model: this.model,
         temperature: this.temperature,
         maxTokens: this.maxTokens,
         topP: this.topP,
         frequencyPenalty: this.frequencyPenalty,
         presencePenalty: this.presencePenalty,
+        topK: this.topK,
+        minP: this.minP,
         systemPrompt: this.systemPrompt,
         stream: true,
         reasoningEffort: this.reasoningEffort,
@@ -211,6 +306,9 @@ export class ChatTldw {
         toolChoice: this.toolChoice,
         tools: this.tools,
         saveToDb: this.saveToDb,
+        retryFailedTurn: this.retryFailedTurn,
+        clientMessageId: this.clientMessageId,
+        regenerateFromMessageId: this.regenerateFromMessageId,
         conversationId: this.conversationId,
         historyMessageLimit: this.historyMessageLimit,
         historyMessageOrder: this.historyMessageOrder,
@@ -220,23 +318,35 @@ export class ChatTldw {
         extraBody: this.extraBody,
         researchContext: this.researchContext,
         chatDebugMetadata: this.chatDebugMetadata,
-        requestScope: this.requestScope
+        requestScope: this.requestScope,
+        scope: this.scope
       },
-      handleChunk
+      handleChunk,
+      true
     )
 
+    // A completion the server persists into an existing server chat is a
+    // server write. Record its outcome so chat persistence labels only claim
+    // the server once it has acknowledged the turn (CS-03 / XS-05, #3104).
+    const serverWriteChatId =
+      this.saveToDb === true && !this.clientManagedHistory && !options?.onChunk
+        ? this.conversationId
+        : undefined
+
     async function* generator() {
+      const endServerWrite = serverWriteChatId
+        ? beginServerChatWrite(serverWriteChatId)
+        : null
+      // Stops and dropped transports leave the server outcome unknown.
+      let serverWriteOutcome: ServerChatWriteOutcome = "unknown"
       let fullText = ""
       try {
+        signal?.throwIfAborted()
         for await (const token of stream) {
           if (signal?.aborted) {
             break
           }
-          if (typeof token !== "string") continue
-          fullText += token
-          // Downstream chat-modes treat chunks as strings or objects with
-          // `content` / `choices[0].delta.content`. Yielding the plain
-          // string keeps the simple path working (`typeof chunk === 'string'`).
+          fullText += extractTokenFromChunk(token)
           yield token
         }
         // The extension port can drop after the first byte; TldwChat surfaces a
@@ -246,11 +356,23 @@ export class ChatTldw {
         if (interruptionChunk && !signal?.aborted) {
           yield interruptionChunk
         }
+        if (!interruptionChunk && !signal?.aborted) {
+          serverWriteOutcome = "saved"
+        }
+      } catch (error) {
+        if (!signal?.aborted) serverWriteOutcome = "failed"
+        throw error
       } finally {
+        endServerWrite?.(serverWriteOutcome)
         // Synthesize a minimal LangChain-style result for handleLLMEnd
         if (callbacks && callbacks.length > 0) {
-          const generationInfo =
-            toolCalls.length > 0 ? { tool_calls: toolCalls } : undefined
+          const approvedReasoning = serverWriteOutcome === "saved" && moonshotReasoning
+          const generationInfo = toolCalls.length > 0 || approvedReasoning
+            ? {
+                ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+                ...(approvedReasoning ? { moonshotReasoning: approvedReasoning } : {})
+              }
+            : undefined
           const result = {
             generations: [[{ text: fullText, generationInfo }]]
           }
@@ -268,6 +390,71 @@ export class ChatTldw {
     return generator()
   }
 
+  /** Freeze after the existing builder resolves tools/settings, before owner admission. */
+  prepareClientManagedRequest(messages: BaseMessage[], historyOwner?: "local" | "native"): ChatCompletionRequest {
+    if (!this.clientManagedHistory)
+      throw new Error("client_managed_history_required")
+    const provider = this.apiProvider?.trim().toLowerCase()
+    const mayUseMoonshot = !provider || provider === "moonshot" || provider === "auto"
+    const request = this.prepareHistoryRequest(messages, historyOwner !== undefined && mayUseMoonshot)
+    if (historyOwner === "local") {
+      request.metadata = { ...request.metadata, tldw_moonshot_reasoning_history_v1: true }
+    }
+    return request
+  }
+
+  prepareNativeHistoryRequest(messages: BaseMessage[]): ChatCompletionRequest {
+    if (this.clientManagedHistory || this.saveToDb !== true || !this.conversationId)
+      throw new Error("native_history_persistence_required")
+    return this.prepareHistoryRequest(messages)
+  }
+
+  private prepareHistoryRequest(messages: BaseMessage[], preserveMoonshotReasoning = false): ChatCompletionRequest {
+    // Custom provider objects can contain credentials. No implicit redaction/projection.
+    if (this.extraBody && Object.keys(this.extraBody).length) {
+      throw new Error("unsupported_history_custom_provider_body")
+    }
+    if (
+      this.extraHeaders &&
+      Object.entries(this.extraHeaders).some(
+        ([key, value]) => key !== "X-TLDW-Loop-Compat" || value !== "1"
+      )
+    ) {
+      throw new Error("unsupported_history_custom_provider_headers")
+    }
+    if (
+      !this.supportsMultimodal &&
+      messages.some(
+        (message) =>
+          Array.isArray(message.content) &&
+          message.content.some((part) => part.type === "image_url")
+      )
+    ) {
+      throw new Error("unsupported_history_model_images")
+    }
+    return prepareChatCompletionRequest(this.convertToTldwMessages(messages, preserveMoonshotReasoning), {
+      model: this.model,
+      routing: this.routing,
+      temperature: this.temperature,
+      maxTokens: this.maxTokens,
+      topP: this.topP,
+      frequencyPenalty: this.frequencyPenalty,
+      presencePenalty: this.presencePenalty,
+      topK: this.topK,
+      minP: this.minP,
+      systemPrompt: this.systemPrompt,
+      reasoningEffort: this.reasoningEffort,
+      toolChoice: this.toolChoice,
+      tools: this.tools,
+      apiProvider: this.apiProvider,
+      extraHeaders: this.extraHeaders,
+      saveToDb: this.clientManagedHistory ? false : this.saveToDb,
+      ...(!this.clientManagedHistory ? { conversationId: this.conversationId } : {}),
+      researchContext: this.researchContext,
+      slashCommandInjectionMode: this.slashCommandInjectionMode
+    })
+  }
+
   // Non-streaming helper mirroring the LangChain-style _generate,
   // used only internally if needed.
   async generateOnce(
@@ -283,6 +470,8 @@ export class ChatTldw {
       topP: this.topP,
       frequencyPenalty: this.frequencyPenalty,
       presencePenalty: this.presencePenalty,
+      topK: this.topK,
+      minP: this.minP,
       systemPrompt: this.systemPrompt,
       stream: false,
       reasoningEffort: this.reasoningEffort,
@@ -290,6 +479,9 @@ export class ChatTldw {
       toolChoice: this.toolChoice,
       tools: this.tools,
       saveToDb: this.saveToDb,
+      retryFailedTurn: this.retryFailedTurn,
+      clientMessageId: this.clientMessageId,
+      regenerateFromMessageId: this.regenerateFromMessageId,
       conversationId: this.conversationId,
       historyMessageLimit: this.historyMessageLimit,
       historyMessageOrder: this.historyMessageOrder,
@@ -300,6 +492,7 @@ export class ChatTldw {
       researchContext: this.researchContext,
       chatDebugMetadata: this.chatDebugMetadata,
       requestScope: this.requestScope,
+      scope: this.scope,
       signal: options?.signal
     })
 
@@ -360,7 +553,11 @@ export class ChatTldw {
     if (!part || typeof part !== "object") {
       return null
     }
-    const candidate = part as { type?: unknown; text?: unknown; image_url?: unknown }
+    const candidate = part as {
+      type?: unknown
+      text?: unknown
+      image_url?: unknown
+    }
     if (candidate.type === "text" && typeof candidate.text === "string") {
       return { type: "text", text: candidate.text }
     }
@@ -394,7 +591,9 @@ export class ChatTldw {
       .join(" ")
   }
 
-  private normalizeUserContent(content: unknown): string | ChatCompletionContentPart[] {
+  private normalizeUserContent(
+    content: unknown
+  ): string | ChatCompletionContentPart[] {
     if (typeof content === "string") {
       return content
     }
@@ -414,9 +613,12 @@ export class ChatTldw {
     return parts
   }
 
-  private convertToTldwMessages(messages: BaseMessage[]): ChatMessage[] {
+  private convertToTldwMessages(messages: BaseMessage[], preserveMoonshotReasoning = false): ChatMessage[] {
     return messages.map((msg) => {
-      if (msg instanceof SystemMessage) {
+      if (
+        msg instanceof SystemMessage ||
+        (msg as unknown as { role?: string }).role === "system"
+      ) {
         return {
           role: "system",
           content: this.coerceTextContent(msg.content)
@@ -429,13 +631,33 @@ export class ChatTldw {
           tool_call_id: msg.tool_call_id
         }
       }
+      if (
+        msg instanceof FunctionMessage ||
+        msg.additional_kwargs?.function_call
+      ) {
+        throw new Error("unsupported_history_function_message")
+      }
       if (msg instanceof AIMessage) {
+        const moonshotReasoning = msg.additional_kwargs?.moonshotReasoning
         return {
           role: "assistant",
-          content: this.coerceTextContent(msg.content)
+          content: this.coerceTextContent(msg.content),
+          ...(preserveMoonshotReasoning && typeof moonshotReasoning === "string" && moonshotReasoning
+            ? { moonshot_reasoning_content: moonshotReasoning }
+            : {}),
+          ...(Array.isArray(msg.additional_kwargs?.tool_calls)
+            ? { tool_calls: msg.additional_kwargs.tool_calls as ToolCall[] }
+            : {})
         }
       }
       if (msg instanceof HumanMessage) {
+        if (
+          !this.supportsMultimodal &&
+          Array.isArray(msg.content) &&
+          msg.content.some((part) => part?.type === "image_url")
+        ) {
+          throw new ImageSupportUnconfirmedError(this.retryFailedTurn === true)
+        }
         return {
           role: "user",
           content: this.supportsMultimodal

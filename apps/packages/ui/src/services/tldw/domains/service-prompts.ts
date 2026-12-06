@@ -5,10 +5,30 @@ import type {
 } from "@/services/tldw/TldwApiClient"
 
 export type KnownServicePromptId =
+  | "writing.feedback.mood"
+  | "writing.feedback.echo"
+  | "writing.agent.quick"
+  | "writing.agent.planning"
+  | "writing.agent.brainstorm"
+  | "writing.continuation.predict"
+  | "writing.continuation.fill"
+  | "study.assistant.explain"
+  | "study.assistant.mnemonic"
+  | "study.assistant.followup"
+  | "study.assistant.freeform"
   | "chat.rag.answer"
   | "chat.rag.question_rewrite"
   | "chat.web_search.answer"
   | "chat.title.generation"
+  | "image.prompt.refinement"
+  | "media.document.summarization"
+  | "media.document.insights"
+  | "media.pdf.summarization"
+  | "media.ebook.summarization"
+  | "media.email.summarization"
+  | "media.audio.analysis"
+  | "media.video.summarization"
+  | "media.web.summarization"
   | "media.text.translation"
   | "notes.title.generate"
 
@@ -52,6 +72,13 @@ export type ServicePromptRequestScope = Readonly<{
   config: ServicePromptTargetConfig
   userId: string | number | null
 }>
+
+/** Credential-free authority of an already captured, verified request scope. */
+export const servicePromptAuthorityKey = ({ config, userId }: ServicePromptRequestScope): string => JSON.stringify([
+  config.serverUrl.trim().replace(/\/+$/, ""), config.authMode,
+  config.authSource || "manual", config.orgId ?? null, userId,
+  config.expectedSingleUserApiKeyScope ?? null
+])
 
 type ServicePromptRequestOptions = {
   signal?: AbortSignal

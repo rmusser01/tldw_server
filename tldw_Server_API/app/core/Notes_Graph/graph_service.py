@@ -7,19 +7,12 @@ import hashlib
 import json
 import os
 import time
-from collections import deque
+from collections import Counter, deque
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.schemas.notes_graph import (
-    EdgeType,
-    GraphEdge,
-    GraphLimits,
-    GraphNode,
-    NoteGraphRequest,
-    NoteGraphResponse,
-)
 from tldw_Server_API.app.core.DB_Management.chacha.note_graph_projection_store import (
     NoteGraphProjectionStore,
     ProjectionStatus,
@@ -29,6 +22,17 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.Notes_Graph.graph_cache import GraphCache
+from tldw_Server_API.app.core.Notes_Graph.graph_models import (
+    EdgeType,
+    GraphEdge,
+    GraphLimits,
+    GraphNode,
+    NoteGraphRequest,
+    NoteGraphResponse,
+)
+from tldw_Server_API.app.core.Notes_Graph.semantic_settings import (
+    DEFAULT_SEMANTIC_INDEX_SETTINGS,
+)
 
 # ---------------------------------------------------------------------------
 # Config constants (env-overridable, matching PRD §11)
@@ -58,10 +62,17 @@ def _env_bool(name: str, default: bool) -> bool:
 
 
 NOTES_GRAPH_ENABLED = lambda: _env_bool("NOTES_GRAPH_ENABLED", True)  # noqa: E731
-MAX_NODES = lambda: _env_int("NOTES_GRAPH_MAX_NODES", 300)  # noqa: E731
-MAX_EDGES = lambda: _env_int("NOTES_GRAPH_MAX_EDGES", 1200)  # noqa: E731
+# An operator's own limits; 0 when unset, so a library graph can tell a lowered
+# limit from the default (NL-11 review).
+_CONFIGURED_MAX_NODES = lambda: max(0, _env_int("NOTES_GRAPH_MAX_NODES", 0))  # noqa: E731
+_CONFIGURED_MAX_EDGES = lambda: max(0, _env_int("NOTES_GRAPH_MAX_EDGES", 0))  # noqa: E731
+MAX_NODES = lambda: _CONFIGURED_MAX_NODES() or 300  # noqa: E731
+MAX_EDGES = lambda: _CONFIGURED_MAX_EDGES() or 1200  # noqa: E731
 MAX_DEGREE = lambda: _env_int("NOTES_GRAPH_MAX_DEGREE", 40)  # noqa: E731
-ALL_NOTES_NOTE_CAP = lambda: _env_int("NOTES_GRAPH_ALL_NOTES_NOTE_CAP", 100)  # noqa: E731
+# The largest library, in active notes, that the All-notes graph shows (NL-11).
+# It sets the All-notes eligibility, the guard on graphs with no focus note and
+# the node budget of those graphs; see _all_notes_note_cap.
+ALL_NOTES_NOTE_CAP = lambda: _env_int("NOTES_GRAPH_ALL_NOTES_NOTE_CAP", 500)  # noqa: E731
 POPULAR_TAG_CUTOFF = lambda: _env_float("NOTES_GRAPH_POPULAR_TAG_CUTOFF", 0.15)  # noqa: E731
 POPULAR_TAG_ABSOLUTE_MIN = lambda: _env_int("NOTES_GRAPH_POPULAR_TAG_ABSOLUTE_MIN", 25)  # noqa: E731
 
@@ -78,10 +89,42 @@ _SOURCE_CAP = 50
 _CURSOR_MAX_ENCODED_BYTES = 8 * 1024
 _CURSOR_MAX_DECODED_BYTES = 4 * 1024
 _LINK_CURSOR_MAX_BYTES = 4 * 1024
+_SEMANTIC_ADMISSION_ALLOWANCE = DEFAULT_SEMANTIC_INDEX_SETTINGS.max_query_neighbors
+
+
+def _bounded_by_operator(budget: int, configured: int) -> int:
+    """An operator who set a lower limit keeps it; the default limit does not apply here."""
+    return min(budget, configured) if configured else budget
+
+
+def _all_notes_note_cap() -> int:
+    """The All-notes cap: room left for tag and source nodes, under a lowered NOTES_GRAPH_MAX_NODES."""
+    cap = min(max(1, ALL_NOTES_NOTE_CAP()), _PROJECTION_QUERY_MAX_NOTES - _TAG_CAP - _SOURCE_CAP)
+    return _bounded_by_operator(cap, _CONFIGURED_MAX_NODES())
+
+
+def _library_node_budget() -> int:
+    """Nodes a graph with no focus note may hold: every note under the cap, its tags and sources."""
+    return _bounded_by_operator(_all_notes_note_cap() + _TAG_CAP + _SOURCE_CAP, _CONFIGURED_MAX_NODES())
+
+
+def _library_edge_budget() -> int:
+    """Links a graph with no focus note may hold: four per node, as a focused graph asks for."""
+    return _bounded_by_operator(4 * _library_node_budget(), _CONFIGURED_MAX_EDGES())
 
 
 class GraphProjectionNotReadyError(InputError):
     """Raised when a derived graph read would observe an incomplete projection."""
+
+
+@dataclass(frozen=True, slots=True)
+class SemanticGraphCandidateResult:
+    """Internal first-page graph result for the asynchronous semantic projector."""
+
+    public_graph: NoteGraphResponse
+    candidate_nodes: tuple[GraphNode, ...]
+    candidate_edges: tuple[GraphEdge, ...]
+    candidate_limits: GraphLimits
 
 
 # ---------------------------------------------------------------------------
@@ -118,6 +161,7 @@ def _encode_cursor(
     graph_revision: int | None = None,
     parser_version: int | None = None,
     request_hash: str | None = None,
+    semantic_binding: str | None = None,
 ) -> str:
     payload_data: dict[str, object] = {
         "layer": layer,
@@ -135,6 +179,8 @@ def _encode_cursor(
                 "request": request_hash,
             }
         )
+        if semantic_binding is not None:
+            payload_data["semantic"] = semantic_binding
     payload = json.dumps(payload_data, sort_keys=True, separators=(",", ":")).encode()
     if len(payload) > _CURSOR_MAX_DECODED_BYTES:
         raise InputError("Graph cursor payload is too large")
@@ -151,6 +197,7 @@ def _decode_cursor(
     expected_graph_revision: int | None = None,
     expected_parser_version: int | None = None,
     expected_request_hash: str | None = None,
+    expected_semantic_binding: str | None = None,
 ) -> dict | None:
     if not raw:
         return None
@@ -180,19 +227,67 @@ def _decode_cursor(
         raise InputError("Invalid graph cursor")
     if not isinstance(payload["last_id"], str):
         raise InputError("Invalid graph cursor")
-    expected = {
+    ordinary_expected = {
         "dataset": expected_dataset_hash,
         "revision": expected_graph_revision,
         "parser": expected_parser_version,
         "request": expected_request_hash,
     }
-    if any(value is not None for value in expected.values()):
+    if any(value is not None for value in ordinary_expected.values()):
         if payload.get("v") != 1 or any(
             payload.get(field) != value
-            for field, value in expected.items()
+            for field, value in ordinary_expected.items()
         ):
             raise InputError("Graph cursor is stale or mismatched")
+    if expected_semantic_binding is not None and (
+        payload.get("v") != 1
+        or payload.get("semantic") != expected_semantic_binding
+    ):
+        raise InputError("Graph cursor is stale or mismatched")
     return payload
+
+
+def bind_semantic_cursor(
+    raw: str | None,
+    *,
+    semantic_binding: str,
+) -> str | None:
+    """Attach an immutable semantic binding to an ordinary graph cursor."""
+
+    if raw is None:
+        return None
+    if not semantic_binding:
+        raise InputError("Graph semantic cursor binding is invalid")
+    payload = _decode_cursor(raw)
+    if payload is None or payload.get("v") != 1:
+        raise InputError("Graph cursor is stale or mismatched")
+    if "semantic" in payload:
+        raise InputError("Graph cursor already carries a semantic binding")
+    for field in ("dataset", "revision", "parser", "request"):
+        if payload.get(field) is None:
+            raise InputError("Graph cursor is stale or mismatched")
+    return _encode_cursor(
+        payload["layer"],
+        payload["pos"],
+        payload["last_id"],
+        payload["neighbor_pos"],
+        dataset_hash=payload["dataset"],
+        graph_revision=payload["revision"],
+        parser_version=payload["parser"],
+        request_hash=payload["request"],
+        semantic_binding=semantic_binding,
+    )
+
+
+def _ordinary_cursor_cache_identity(raw: str | None) -> dict[str, object] | None:
+    """Return the canonical cursor payload without outer semantic state."""
+
+    payload = _decode_cursor(raw)
+    if payload is None:
+        return None
+    ordinary_payload = dict(payload)
+    ordinary_payload.pop("semantic", None)
+    return ordinary_payload
 
 
 def encode_notes_link_cursor(*, payload: dict[str, object]) -> str:
@@ -286,6 +381,25 @@ def _source_node_id(source: str, external_ref: str | None) -> str:
 # NoteGraphService
 # ---------------------------------------------------------------------------
 
+def set_retained_edge_metadata(nodes: list[GraphNode], edges: list[GraphEdge]) -> None:
+    """Set display metadata from the final edge set on response-owned nodes."""
+    degrees: Counter[str] = Counter()
+    tags: Counter[str] = Counter()
+    sources: dict[str, str] = {}
+    for edge in edges:
+        degrees[edge.source] += 1
+        degrees[edge.target] += 1
+        if edge.type == EdgeType.tag_membership:
+            tags[edge.source] += 1
+        elif edge.type == EdgeType.source_membership:
+            sources.setdefault(edge.source, edge.target)
+
+    for node in nodes:
+        node.degree = degrees[node.id]
+        node.tag_count = tags.get(node.id)
+        node.primary_source_id = sources.get(node.id)
+
+
 class NoteGraphService:
     """Stateless-per-request graph service.
 
@@ -311,11 +425,93 @@ class NoteGraphService:
     # Main entry
     # ------------------------------------------------------------------
 
-    def generate_graph(self, req: NoteGraphRequest) -> NoteGraphResponse:
+    def generate_graph(
+        self,
+        req: NoteGraphRequest,
+    ) -> NoteGraphResponse:
         """Build and return a bounded note graph."""
-        t0 = time.monotonic()
 
-        wanted = set(req.edge_types) if req.edge_types else set(EdgeType)
+        return self._generate_graph(req)
+
+    def generate_semantic_candidates(
+        self,
+        req: NoteGraphRequest,
+        *,
+        additional_nodes: int,
+        additional_edges: int,
+    ) -> SemanticGraphCandidateResult:
+        """Return an ordinary public page plus a bounded first-page candidate pool."""
+
+        if not req.semantic_requested:
+            raise InputError("Semantic candidates require semantic in edge_types")
+        if not req.center_note_id:
+            raise InputError("Semantic candidates require a current center note")
+        if req.cursor is not None:
+            raise InputError("Semantic candidates are available only on the first page")
+        node_allowance = self._bounded_semantic_allowance(
+            additional_nodes,
+            "node",
+        )
+        edge_allowance = self._bounded_semantic_allowance(
+            additional_edges,
+            "edge",
+        )
+
+        initial_identity = self._semantic_candidate_projection_identity()
+        public_graph = self.generate_graph(req)
+        candidate_max_nodes = min(
+            public_graph.limits.max_nodes + node_allowance,
+            _PROJECTION_QUERY_MAX_NOTES,
+        )
+        candidate_max_edges = public_graph.limits.max_edges + edge_allowance
+        candidate_graph = self._generate_graph(
+            req,
+            max_nodes_override=candidate_max_nodes,
+            max_edges_override=candidate_max_edges,
+        )
+        if self._semantic_candidate_projection_identity() != initial_identity:
+            raise GraphProjectionNotReadyError(
+                "Notes graph projection changed during semantic candidate generation"
+            )
+        return SemanticGraphCandidateResult(
+            public_graph=public_graph,
+            candidate_nodes=tuple(candidate_graph.nodes),
+            candidate_edges=tuple(candidate_graph.edges),
+            candidate_limits=candidate_graph.limits,
+        )
+
+    def _semantic_candidate_projection_identity(self) -> tuple[int, int, str, int]:
+        projection_store = self._projection_store()
+        if projection_store is None:
+            return (0, 1, "ready", 0)
+        status = projection_store.get_projection_status()
+        return (
+            projection_store.get_revision(),
+            status.parser_version,
+            status.rebuild_state,
+            projection_store.count_dirty(),
+        )
+
+    @staticmethod
+    def _bounded_semantic_allowance(value: int, kind: str) -> int:
+        if type(value) is not int or value < 0:
+            raise InputError(
+                f"Semantic candidate {kind} allowance must be a non-negative integer"
+            )
+        return min(value, _SEMANTIC_ADMISSION_ALLOWANCE)
+
+    def _generate_graph(
+        self,
+        req: NoteGraphRequest,
+        *,
+        max_nodes_override: int | None = None,
+        max_edges_override: int | None = None,
+    ) -> NoteGraphResponse:
+        """Build one ordinary graph traversal under explicit internal caps."""
+
+        t0 = time.monotonic()
+        resolved_edge_types = req.resolved_edge_types
+        wanted = set(resolved_edge_types) - {EdgeType.semantic}
         projection_store = self._projection_store()
         if projection_store is None:
             graph_revision = 0
@@ -333,13 +529,30 @@ class NoteGraphService:
                 )
 
         # 1. Resolve effective limits before any graph expansion work.
-        eff_max_nodes, eff_max_edges, eff_max_degree, radius_cap_applied = self._resolve_effective_limits(req)
+        resolved_max_nodes, resolved_max_edges, eff_max_degree, radius_cap_applied = (
+            self._resolve_effective_limits(req)
+        )
+        eff_max_nodes = (
+            resolved_max_nodes
+            if max_nodes_override is None
+            else min(max_nodes_override, _PROJECTION_QUERY_MAX_NOTES)
+        )
+        eff_max_edges = (
+            resolved_max_edges
+            if max_edges_override is None
+            else max_edges_override
+        )
         active_note_count = self._db.count_user_notes(include_deleted=False)
-        all_notes_note_cap = min(max(1, ALL_NOTES_NOTE_CAP()), eff_max_nodes)
+        all_notes_note_cap = _all_notes_note_cap()
+        ordinary_edge_types = [
+            edge_type.value
+            for edge_type in resolved_edge_types
+            if edge_type != EdgeType.semantic
+        ]
         normalized_query = {
             "center": req.center_note_id,
             "radius": req.radius,
-            "edge_types": [e.value for e in req.edge_types] if req.edge_types else None,
+            "edge_types": ordinary_edge_types if req.edge_types else None,
             "tag": req.tag,
             "source": req.source,
             "time_range": req.time_range.model_dump(mode="json") if req.time_range else None,
@@ -349,6 +562,8 @@ class NoteGraphService:
             "max_degree": eff_max_degree,
             "allow_heavy": req.allow_heavy and self._allow_heavy_limits,
         }
+        if req.include_link_status:  # only when asked, so older request hashes and cursors hold
+            normalized_query["include_link_status"] = True
         dataset_hash = hashlib.sha256(self._dataset_id.encode()).hexdigest()
         request_hash = hashlib.sha256(
             json.dumps(normalized_query, sort_keys=True, separators=(",", ":")).encode()
@@ -367,7 +582,10 @@ class NoteGraphService:
                 dataset_id=self._dataset_id,
                 graph_revision=graph_revision,
                 parser_version=parser_version,
-                query_params={**normalized_query, "cursor": req.cursor},
+                query_params={
+                    **normalized_query,
+                    "cursor": _ordinary_cursor_cache_identity(req.cursor),
+                },
             )
             cached = self._cache.get(cache_key)
             if cached is not None:
@@ -380,15 +598,18 @@ class NoteGraphService:
         # 3. Determine seed set
         seed_ids = self._determine_seed_set(req, eff_max_nodes)
 
-        # 4. BFS expand — collects note IDs and manual edges
+        # 4. BFS expand — collects note IDs and manual edges. A tag or source
+        # filter with no focus note shows exactly its notes (NL-11 review).
+        note_cap = _NOTE_CAP if req.center_note_id else max(_NOTE_CAP, all_notes_note_cap)
         note_ids, manual_edges, truncated, truncated_by, cursor_info = self._bfs_expand(
             seed_ids,
             req.radius,
-            eff_max_nodes,
+            min(eff_max_nodes, note_cap),
             eff_max_degree,
             req,
             wanted,
             cursor_binding,
+            admit=set(seed_ids) if req.center_note_id is None and (req.tag or req.source) else None,
         )
 
         # 5. Fetch note data
@@ -462,44 +683,18 @@ class NoteGraphService:
                 primary_source_id=None,
             )
 
-        # 10. Compute degree & tag counts
-        for edge in edges:
-            if edge.source in note_node_map and note_node_map[edge.source].degree is not None:
-                note_node_map[edge.source].degree += 1
-            if edge.target in note_node_map and note_node_map[edge.target].degree is not None:
-                note_node_map[edge.target].degree += 1
-            if edge.source in tag_nodes:
-                tag_nodes[edge.source].degree = (tag_nodes[edge.source].degree or 0) + 1
-            if edge.target in tag_nodes:
-                tag_nodes[edge.target].degree = (tag_nodes[edge.target].degree or 0) + 1
-            if edge.source in source_nodes:
-                source_nodes[edge.source].degree = (source_nodes[edge.source].degree or 0) + 1
-            if edge.target in source_nodes:
-                source_nodes[edge.target].degree = (source_nodes[edge.target].degree or 0) + 1
+        if req.include_link_status:
+            self._mark_note_link_status(note_node_map)
 
-        # Tag counts per note
-        if tag_nodes:
-            tag_edge_note_counts: dict[str, int] = {}
-            for edge in edges:
-                if edge.type == EdgeType.tag_membership and edge.source in note_node_map:
-                    tag_edge_note_counts[edge.source] = tag_edge_note_counts.get(edge.source, 0) + 1
-            for nid, cnt in tag_edge_note_counts.items():
-                note_node_map[nid].tag_count = cnt
-
-        # Source info for notes
-        if source_nodes:
-            for edge in edges:
-                if edge.type == EdgeType.source_membership and edge.source in note_node_map:
-                    if note_node_map[edge.source].primary_source_id is None:
-                        note_node_map[edge.source].primary_source_id = edge.target
-
-        # 11. Pruning
+        # Apply limits before computing metadata about the returned graph.
         edges = self._order_edges(edges)
         all_nodes: list[GraphNode] = list(note_node_map.values()) + list(tag_nodes.values()) + list(source_nodes.values())
         all_nodes, edges, truncated, truncated_by = self._apply_pruning(
             all_nodes, edges, eff_max_nodes, eff_max_edges, eff_max_degree,
             truncated, truncated_by,
         )
+
+        set_retained_edge_metadata(all_nodes, edges)
 
         # 12. Build cursor
         cursor_str = None
@@ -633,6 +828,15 @@ class NoteGraphService:
             )
         return notes, has_more, next_cursor
 
+    def _mark_note_link_status(self, note_node_map: dict[str, GraphNode]) -> None:
+        """Set ``has_note_links`` from the whole library, before degree pruning (NL-11 review)."""
+        projection_store = self._projection_store()
+        if projection_store is None or not note_node_map:
+            return
+        linked = projection_store.note_ids_with_note_links(list(note_node_map))
+        for note_id, node in note_node_map.items():
+            node.has_note_links = note_id in linked
+
     # ------------------------------------------------------------------
     # Limit resolution
     # ------------------------------------------------------------------
@@ -646,6 +850,10 @@ class NoteGraphService:
         heavy_allowed = bool(req.allow_heavy and self._allow_heavy_limits)
         hard_max_nodes = default_max_nodes * 2 if heavy_allowed else default_max_nodes
         hard_max_edges = default_max_edges * 2 if heavy_allowed else default_max_edges
+        if req.center_note_id is None:
+            # All notes, or a tag or source filter: room for every note under the cap (NL-11).
+            hard_max_nodes = max(hard_max_nodes, _library_node_budget())
+            hard_max_edges = max(hard_max_edges, _library_edge_budget())
         hard_max_degree = default_max_degree * 2 if heavy_allowed else default_max_degree
 
         requested_max_nodes = req.max_nodes if req.max_nodes is not None else default_max_nodes
@@ -697,14 +905,20 @@ class NoteGraphService:
         total = self._db.count_user_notes(include_deleted=False)
         if total == 0:
             return []
-        if total <= max_nodes:
+        cap = _all_notes_note_cap()
+        if total <= min(max_nodes, cap):
             return self._db.get_all_note_ids_for_graph(include_deleted=False, limit=max_nodes)
 
         if req.allow_heavy and self._allow_heavy_limits:
             return self._db.get_all_note_ids_for_graph(include_deleted=False, limit=max_nodes)
 
+        if total <= cap:
+            raise InputError(  # noqa: TRY003
+                f"max_nodes={max_nodes} is below this library's {total} notes. "
+                f"Ask for at least {total} nodes, or provide center_note_id, tag, or source filter."
+            )
         raise InputError(  # noqa: TRY003
-            f"Too many notes ({total}) for seedless graph. "
+            f"Too many notes ({total}) for a graph without a focus note: the All-notes cap of {cap} applies. "
             f"Provide center_note_id, tag, or source filter, or request allow_heavy with elevated graph permission."
         )
 
@@ -721,8 +935,14 @@ class NoteGraphService:
         req: NoteGraphRequest,
         wanted: set[EdgeType],
         cursor_binding: dict[str, object],
+        *,
+        admit: set[str] | None = None,
     ) -> tuple[list[str], list[dict], bool, list[str], dict | None]:
-        """Layer-by-layer BFS from seeds, collecting note IDs and manual edges."""
+        """Layer-by-layer BFS from seeds, collecting note IDs and manual edges.
+
+        With ``admit``, only those notes join the graph; edges to others are
+        still collected and dropped later with the notes they lead to.
+        """
         seen: set[str] = set()
         page_seen: set[str] = set()
         page_order: list[str] = []
@@ -761,6 +981,7 @@ class NoteGraphService:
                 page_order.append(sid)
                 frontier.append(sid)
 
+        page_can_expand = len(page_order) < max_nodes
         for layer in range(radius):
             if not frontier:
                 break
@@ -830,19 +1051,22 @@ class NoteGraphService:
 
                 for neighbor_idx, nb in enumerate(neighbors):
                     replaying = neighbor_idx < replay_neighbor_count
-                    if nb in seen:
+                    if nb in seen or (admit is not None and nb not in admit):
                         continue
                     if not replaying and len(page_order) >= max_nodes:
                         truncated = True
                         if "max_nodes" not in truncated_by:
                             truncated_by.append("max_nodes")
-                        cursor_info = {
-                            "layer": layer,
-                            "pos": idx,
-                            "last_id": nid,
-                            "neighbor_pos": neighbor_idx,
-                            "has_more": True,
-                        }
+                        # Keep the earliest unreturned neighbor even if the next
+                        # layer also runs into the limit while collecting edges.
+                        if page_can_expand and cursor_info is None:
+                            cursor_info = {
+                                "layer": layer,
+                                "pos": idx,
+                                "last_id": nid,
+                                "neighbor_pos": neighbor_idx,
+                                "has_more": True,
+                            }
                         break
                     seen.add(nb)
                     if not replaying and nb not in page_seen:
@@ -1107,19 +1331,13 @@ class NoteGraphService:
         truncated: bool,
         truncated_by: list[str],
     ) -> tuple[list[GraphNode], list[GraphEdge], bool, list[str]]:
-        """Apply per-type caps and global limits."""
+        """Apply tag, source and global limits after paging the note nodes."""
         truncated_by = list(truncated_by)  # copy
 
         # Per-type node caps
         note_nodes = [n for n in nodes if n.type == "note"]
         tag_nodes = [n for n in nodes if n.type == "tag"]
         source_nodes = [n for n in nodes if n.type == "source"]
-
-        if len(note_nodes) > _NOTE_CAP:
-            note_nodes = note_nodes[:_NOTE_CAP]
-            truncated = True
-            if "max_nodes" not in truncated_by:
-                truncated_by.append("max_nodes")
 
         if len(tag_nodes) > _TAG_CAP:
             tag_nodes = tag_nodes[:_TAG_CAP]

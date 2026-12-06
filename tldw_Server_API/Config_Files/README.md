@@ -14,6 +14,24 @@ How to apply changes
 - Edit `tldw_Server_API/Config_Files/config.txt` and restart the server.
 - Some modules cache settings at import; prefer restart after edits.
 
+## Migrating provider credentials
+
+Run either command from the repository root. Use `--config-dir PATH` to select another directory containing `config.txt` and `.env`.
+
+```sh
+python tldw_Server_API/Config_Files/migrate_config.py --dry-run
+python tldw_Server_API/Config_Files/migrate_config.py
+python tldw_Server_API/Config_Files/migrate_api_keys.py --remove-from-config
+```
+
+Both commands fill empty dotenv assignments and preserve existing values that already match. The general command asks before overwriting a conflicting value. The focused command leaves conflicts in place unless you pass `--force`. Local credentials use `[Local-API]`, with `[API]` supported for older configurations. An explicitly configured process environment takes precedence at runtime.
+
+A copy leaves credentials in the original INI and any backups. On POSIX, the scripts publish new files and backups with mode `0600`. Each backup name is unique. The general command writes backups under `backups/` unless you pass `--no-backup`. The focused command places its backups alongside the source. Keep these files private when restoring or moving them.
+
+Explicit cleanup reopens the published dotenv file and redacts only source entries that remain equivalent without relying on the migration process's environment. A failed source update can leave both copies intact. Correct the reported problem and repeat cleanup. If the destination changes while a confirmation is pending, rerun the command to review the new settings. A dry run writes no files.
+
+The INI reader preserves percent signs, quoted characters and inline hashes in credentials. Values that the runtime cannot represent literally, including a NUL or a dotenv variable expansion, are reported by setting name before publication.
+
 ---
 
 ## Diagnostics
@@ -698,14 +716,16 @@ Notes
   - `enable` (csv): Route keys to force-enable (useful when `stable_only=true`).
   - `experimental_routes` (csv): Extend the curated experimental set with more route keys.
 
-Environment overrides
+Environment overrides (honoured only in a test runtime, pytest or `TEST_MODE`; in production `[API-Routes]` is authoritative)
 - `ROUTES_STABLE_ONLY=true|false`
 - `ROUTES_DISABLE="sandbox,connectors"`
 - `ROUTES_ENABLE="workflows"`
 - `ROUTES_EXPERIMENTAL="workflows,scheduler"`
 
 Known route keys (not exhaustive)
-`health, metrics, monitoring, moderation, audit, auth, auth-enhanced, users, privileges, admin, mcp-catalogs, media, audio, audio-jobs, audio-websocket, chat, characters, character-chat-sessions, character-messages, chunking, chunking-templates, outputs-templates, outputs, embeddings, vector-stores, connectors, claims, media-embeddings, items, reading, watchlists, subscriptions-deprecated, notes, prompts, reading-highlights, prompt-studio, rag-health, rag-unified, workflows, scheduler, research, paper-search, evaluations, ocr, vlm, benchmarks, setup, config, jobs, sync, tools, sandbox, flashcards, personalization, persona, mcp-unified, chatbooks, llm, llamacpp, web-scraping`
+`health, metrics, monitoring, moderation, audit, auth, auth-enhanced, users, privileges, admin, mcp-catalogs, media, audio, audio-jobs, audio-websocket, audio-realtime, chat, characters, character-chat-sessions, character-messages, chunking, chunking-templates, outputs-templates, outputs, embeddings, vector-stores, connectors, claims, media-embeddings, items, reading, watchlists, subscriptions-deprecated, notes, prompts, reading-highlights, prompt-studio, rag-health, rag-unified, workflows, scheduler, research, paper-search, evaluations, ocr, vlm, benchmarks, setup, config, jobs, sync, tools, sandbox, flashcards, personalization, persona, mcp-unified, chatbooks, llm, llamacpp, web-scraping`
+
+Realtime audio WebSockets use the `audio-realtime` route key for both the native `/api/v1/audio/realtime` route and the OpenAI-compatible `/v1/realtime` route. Header authentication is the supported Stage 3 path; the compatibility route does not consume the first `session.update` protocol message as an auth fallback. The default realtime pipeline accepts `REALTIME_CHAT_PROVIDER_HINT` and `REALTIME_TTS_PROVIDER_HINT` to route chat and speech synthesis independently; `REALTIME_PROVIDER_HINT` remains a compatibility fallback when a more specific hint is not set.
 
 Curated experimental set (gated by `stable_only=true` unless explicitly enabled)
 `sandbox, connectors, workflows, scheduler, flashcards, personalization, persona, jobs, benchmarks`

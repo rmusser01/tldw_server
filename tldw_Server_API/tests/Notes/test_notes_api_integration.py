@@ -133,6 +133,9 @@ def reset_db_mock_calls():
     mock_chacha_db_instance.list_notes.side_effect = None
     mock_chacha_db_instance.search_notes.side_effect = None
     mock_chacha_db_instance.search_notes_with_keywords.side_effect = None
+    # note_store is an instance attribute, so the class spec does not provide it.
+    mock_chacha_db_instance.note_store = MagicMock()
+    mock_chacha_db_instance.note_store.note_search_snippets.return_value = {}
     mock_chacha_db_instance.count_notes_matching.side_effect = None
     mock_chacha_db_instance.count_notes_matching.return_value = 0
     mock_chacha_db_instance.count_notes_matching_keywords.side_effect = None
@@ -588,7 +591,9 @@ def test_list_notes(client: TestClient):
         assert count == 2
     assert items[0]["id"] == note1_id
     assert items[0]["content"] == "Content for Note 1"
-    mock_chacha_db_instance.list_notes.assert_called_once_with(limit=10, offset=0)
+    mock_chacha_db_instance.list_notes.assert_called_once_with(
+        limit=10, offset=0, sort_by="last_modified", sort_order="desc"
+    )
 
 
 def test_update_note(client: TestClient):
@@ -721,7 +726,7 @@ def test_create_note_auto_title_clamped_to_255(client: TestClient, monkeypatch):
         max_len = captured["max_len"] or 0
         return "x" * max_len
 
-    monkeypatch.setattr(notes_router_module, "generate_note_title", _fake_generate_note_title)
+    monkeypatch.setattr("tldw_Server_API.app.core.Writing.note_title.generate_note_title", _fake_generate_note_title)
 
     mock_chacha_db_instance.add_note.return_value = note_id_val
     mock_chacha_db_instance.get_note_by_id.return_value = create_timestamped_data(
@@ -833,7 +838,9 @@ def test_search_notes(client: TestClient):
     assert data["pagination"]["total"] == 1
     assert data["notes"][0]["title"] == "Important Note"
     assert data["notes"][0]["content"] == "This content is important."
-    mock_chacha_db_instance.search_notes.assert_called_once_with(search_term=query_term, limit=5, offset=0)
+    mock_chacha_db_instance.search_notes.assert_called_once_with(
+        search_term=query_term, limit=5, offset=0, sort_by=None, sort_order="desc"
+    )
     mock_chacha_db_instance.count_notes_matching.assert_called_once_with(query_term)
 
 
@@ -854,7 +861,9 @@ def test_search_notes_without_trailing_slash(client: TestClient):
     assert data["total"] == 1
     assert data["pagination"]["total"] == 1
     assert data["notes"][0]["id"] == note_id_val
-    mock_chacha_db_instance.search_notes.assert_called_once_with(search_term=query_term, limit=5, offset=0)
+    mock_chacha_db_instance.search_notes.assert_called_once_with(
+        search_term=query_term, limit=5, offset=0, sort_by=None, sort_order="desc"
+    )
     mock_chacha_db_instance.count_notes_matching.assert_called_once_with(query_term)
 
 
@@ -881,11 +890,17 @@ def test_search_notes_with_keyword_tokens(client: TestClient):
         search_term=query_term,
         keyword_tokens=["mindmap", "project"],
         limit=5,
-        offset=0
+        offset=0,
+        match="all",
+        sort_by=None,
+        sort_order="desc",
+        required_tokens=[],
     )
     mock_chacha_db_instance.count_notes_matching_keywords.assert_called_once_with(
         search_term=query_term,
         keyword_tokens=["mindmap", "project"],
+        match="all",
+        required_tokens=[],
     )
 
 

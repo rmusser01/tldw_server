@@ -1,6 +1,7 @@
 import importlib
 import sqlite3
 import uuid
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -165,7 +166,7 @@ def test_real_sqlite_schema_bootstrap_creates_core_objects(tmp_path) -> None:
 
     The dispatch tests above verify routing with the initializers stubbed;
     this one closes the gap flagged in
-    audits/2026-07-04-test-suite-audit-round2.md (RA2): nothing here ever
+    Docs/Audit/2026-07-04-test-suite-audit-round2.md (RA2): nothing here ever
     executed the actual schema DDL, so a broken bootstrap kept the suite
     green.
     """
@@ -198,60 +199,103 @@ def test_real_sqlite_schema_bootstrap_creates_core_objects(tmp_path) -> None:
         db.close_connection()
 
 
-@pytest.mark.unit
-def test_ensure_postgres_post_core_structures_runs_followup_ensures(monkeypatch) -> None:
-    from tldw_Server_API.app.core.DB_Management.media_db.schema.backends import (
-        postgres_helpers as postgres_helpers_module,
-    )
 
-    conn = object()
-    calls: list[object] = []
-    backend = SimpleNamespace(
-        execute=lambda statement, *, connection: calls.append(("safe_transcript_extractor", statement, connection))
-    )
-    db = SimpleNamespace(
-        backend=backend,
-        _ensure_postgres_collections_tables=lambda value: calls.append(("collections", value)),
-        _ensure_postgres_tts_history=lambda value: calls.append(("tts_history", value)),
-        _ensure_postgres_audio_presets=lambda value: calls.append(("audio_presets", value)),
-        _ensure_postgres_data_tables=lambda value: calls.append(("data_tables", value)),
-        _ensure_postgres_source_hash_column=lambda value: calls.append(("source_hash", value)),
-        _ensure_postgres_claims_extensions=lambda value: calls.append(("claims_extensions", value)),
-        _ensure_postgres_email_schema=lambda value: calls.append(("email_schema", value)),
-        _sync_postgres_sequences=lambda value: calls.append(("sequence_sync", value)),
-    )
+@pytest.mark.integration
+def test_populated_pre_review_claims_and_event_schema_recover_on_open(tmp_path) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
 
-    monkeypatch.setattr(
-        postgres_helpers_module,
-        "ensure_postgres_policies",
-        lambda value, connection: calls.append(("policies", value, connection)),
-    )
-    monkeypatch.setattr(
-        postgres_helpers_module,
-        "ensure_postgres_document_workspace_schema",
-        lambda connection: calls.append(("document_workspace", connection)),
-        raising=False,
-    )
+    from tldw_Server_API.app.api.v1.endpoints import claims
 
-    postgres_helpers_module.ensure_postgres_post_core_structures(db, conn)
+    path = tmp_path / "older-claims.db"
+    db = MediaDatabase(db_path=str(path), client_id="71")
+    try:
+        media_id, _, _ = db.add_media_with_keywords(
+            title="Legacy claims",
+            media_type="article",
+            content="Original media",
+            owner_user_id=71,
+        )
+    finally:
+        db.close_connection()
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript("""
+            DROP TABLE Claims;
+            CREATE TABLE Claims (
+                id INTEGER PRIMARY KEY, media_id INTEGER NOT NULL, chunk_index INTEGER NOT NULL,
+                span_start INTEGER, span_end INTEGER, claim_text TEXT NOT NULL, confidence REAL,
+                extractor TEXT NOT NULL, extractor_version TEXT NOT NULL, chunk_hash TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP, uuid TEXT UNIQUE NOT NULL,
+                last_modified DATETIME DEFAULT CURRENT_TIMESTAMP, version INTEGER DEFAULT 1,
+                client_id TEXT NOT NULL, deleted BOOLEAN DEFAULT 0, prev_version INTEGER,
+                merge_parent_uuid TEXT
+            );
+            DROP TABLE claims_monitoring_events;
+            CREATE TABLE claims_monitoring_events (
+                id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, event_type TEXT NOT NULL,
+                severity TEXT, payload_json TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO claims_monitoring_events(id, user_id, event_type) VALUES (18, '71', 'threshold');
+            DROP TABLE MediaFiles;
+            DROP TABLE tts_history;
+            DROP TABLE email_messages;
+        """)
+        conn.execute(
+            "INSERT INTO Claims(id, media_id, chunk_index, claim_text, extractor, extractor_version, "
+            "chunk_hash, uuid, client_id) VALUES (14, ?, 0, 'Historic claim', 'legacy', 'v1', 'abc', 'old-14', '71')",
+            (media_id,),
+        )
 
-    assert calls == [
-        ("collections", conn),
-        ("tts_history", conn),
-        ("audio_presets", conn),
-        ("data_tables", conn),
-        (
-            "safe_transcript_extractor",
-            postgres_helpers_module._SAFE_TRANSCRIPT_TEXT_FUNCTION_SQL,
-            conn,
-        ),
-        ("document_workspace", conn),
-        ("source_hash", conn),
-        ("claims_extensions", conn),
-        ("email_schema", conn),
-        ("sequence_sync", conn),
-        ("policies", db, conn),
-    ]
+    def open_store():
+        handle = MediaDatabase(db_path=str(path), client_id="71")
+        try:
+            yield handle
+        finally:
+            handle.close_connection()
+
+    api = FastAPI()
+    api.include_router(claims.router, prefix="/api/v1")
+    api.dependency_overrides[claims.get_request_user] = lambda: SimpleNamespace(id=71, is_admin=True)
+    api.dependency_overrides[claims.get_media_db_for_user] = open_store
+    for _ in range(2):
+        db = MediaDatabase(db_path=str(path), client_id="71")
+        try:
+            columns = {
+                row["name"] for row in db.execute_query("SELECT name FROM pragma_table_info('Claims')").fetchall()
+            }
+            assert {"review_status", "review_version", "review_reason_code", "claim_cluster_id"} <= columns
+            claim = db.get_claim_with_media(14)
+            assert claim["claim_text"] == "Historic claim" and claim["review_status"] == "pending"
+            events = db.execute_query("SELECT id, delivered_at FROM claims_monitoring_events").fetchall()
+            assert [(row["id"], row["delivered_at"]) for row in events] == [(18, None)]
+            objects = {row["name"] for row in db.execute_query("SELECT name FROM sqlite_master").fetchall()}
+            assert {
+                "idx_claims_review_status",
+                "idx_claims_cluster_id",
+                "idx_claims_monitoring_events_delivered",
+                "MediaFiles",
+                "tts_history",
+                "email_messages",
+            } <= objects
+            with TestClient(api) as client:
+                response = client.get("/api/v1/claims", params={"media_id": media_id})
+            assert response.status_code == 200
+            assert [item["claim_text"] for item in response.json()] == ["Historic claim"]
+        finally:
+            db.close_connection()
+
+
+@pytest.mark.integration
+def test_current_media_schema_reports_a_required_claims_upgrade_failure(tmp_path) -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    path = tmp_path / "damaged-claims.db"
+    db = MediaDatabase(db_path=str(path), client_id="71")
+    db.close_connection()
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript("DROP TABLE Claims; CREATE TABLE Claims (id INTEGER PRIMARY KEY);")
+    with pytest.raises(DatabaseError, match="media_id"):
+        MediaDatabase(db_path=str(path), client_id="71")
 
 
 @pytest.mark.unit
@@ -748,12 +792,12 @@ def test_sync_postgres_sequences_skips_incomplete_rows() -> None:
 
 
 @pytest.mark.unit
-def test_sync_postgres_sequences_invalid_scalar_uses_safe_setval_branch() -> None:
+def test_sync_postgres_sequences_invalid_scalar_does_not_reset_sequence() -> None:
     from tldw_Server_API.app.core.DB_Management.media_db.schema import (
         postgres_sequence_maintenance as postgres_sequence_maintenance_module,
     )
 
-    conn = object()
+    conn = SimpleNamespace(transaction=lambda **_kwargs: nullcontext())
     execute_calls: list[tuple[str, tuple[object, ...] | None, object]] = []
 
     class FakeBackend:
@@ -780,7 +824,9 @@ def test_sync_postgres_sequences_invalid_scalar_uses_safe_setval_branch() -> Non
                         }
                     ]
                 )
-            if len(execute_calls) == 2:
+            if query.startswith("SELECT last_value"):
+                return SimpleNamespace(rows=[{"last_value": 41, "is_called": True}])
+            if query.startswith("SELECT COALESCE(MAX"):
                 return SimpleNamespace(scalar="not-an-int")
             return SimpleNamespace()
 
@@ -802,13 +848,15 @@ def test_sync_postgres_sequences_invalid_scalar_uses_safe_setval_branch() -> Non
                 "        JOIN pg_class tab ON tab.oid = dep.refobjid\n"
                 "        JOIN pg_namespace tab_ns ON tab_ns.oid = tab.relnamespace\n"
                 "        JOIN pg_attribute col ON col.attrelid = tab.oid AND col.attnum = dep.refobjsubid\n"
-                "        WHERE seq.relkind = 'S' AND tab_ns.nspname = 'public';"
+                "        WHERE seq.relkind = 'S' AND tab_ns.nspname = 'public'\n"
+                "        ORDER BY sequence_ns.nspname, seq.relname;"
             ),
             None,
             conn,
         ),
+        ('ALTER SEQUENCE "public"."media_id_seq" OWNED BY "public"."media"."id"', None, conn),
+        ('SELECT last_value, is_called FROM "public"."media_id_seq"', None, conn),
         ('SELECT COALESCE(MAX("id"), 0) AS max_id FROM "media"', None, conn),
-        ("SELECT setval(%s, %s, false)", ("public.media_id_seq", 1), conn),
     ]
 
 
@@ -818,7 +866,7 @@ def test_sync_postgres_sequences_positive_scalar_uses_max_id_branch() -> None:
         postgres_sequence_maintenance as postgres_sequence_maintenance_module,
     )
 
-    conn = object()
+    conn = SimpleNamespace(transaction=lambda **_kwargs: nullcontext())
     execute_calls: list[tuple[str, tuple[object, ...] | None, object]] = []
 
     class FakeBackend:
@@ -845,7 +893,9 @@ def test_sync_postgres_sequences_positive_scalar_uses_max_id_branch() -> None:
                         }
                     ]
                 )
-            if len(execute_calls) == 2:
+            if query.startswith("SELECT last_value"):
+                return SimpleNamespace(rows=[{"last_value": 1, "is_called": False}])
+            if query.startswith("SELECT COALESCE(MAX"):
                 return SimpleNamespace(scalar=7)
             return SimpleNamespace()
 
@@ -855,9 +905,50 @@ def test_sync_postgres_sequences_positive_scalar_uses_max_id_branch() -> None:
 
     assert execute_calls[-1] == (
         "SELECT setval(%s, %s)",
-        ("custom_schema.media_id_seq", 7),
+        ('"custom_schema"."media_id_seq"', 7),
         conn,
     )
+
+
+@pytest.mark.unit
+def test_sync_postgres_sequences_raises_a_failing_table() -> None:
+    """Media keeps raising a table's error; only ChaCha skips it (TASK-13901)."""
+    from tldw_Server_API.app.core.DB_Management.media_db.schema import (
+        postgres_sequence_maintenance as postgres_sequence_maintenance_module,
+    )
+
+    conn = SimpleNamespace(transaction=lambda **_kwargs: nullcontext())
+    queries: list[str] = []
+
+    class FakeBackend:
+        @staticmethod
+        def escape_identifier(value: str) -> str:
+            return f'"{value}"'
+
+        def execute(
+            self,
+            query: str,
+            params: tuple[object, ...] | None = None,
+            *,
+            connection: object,
+        ) -> SimpleNamespace:
+            queries.append(query.strip())
+            if len(queries) == 1:
+                return SimpleNamespace(
+                    rows=[
+                        {"sequence_schema": "public", "sequence_name": f"{table}_id_seq", "table_name": table, "column_name": "id"}
+                        for table in ("keywords", "media")
+                    ]
+                )
+            if query.startswith("SELECT last_value"):
+                return SimpleNamespace(rows=[{"last_value": 1, "is_called": False}])
+            if query.startswith("SELECT COALESCE(MAX"):
+                raise BackendDatabaseError("PostgreSQL query execution failed")
+            return SimpleNamespace()
+
+    with pytest.raises(BackendDatabaseError):
+        postgres_sequence_maintenance_module.sync_postgres_sequences(SimpleNamespace(backend=FakeBackend()), conn)
+    assert not any("media_id_seq" in query for query in queries)
 
 
 @pytest.mark.unit
@@ -1058,11 +1149,15 @@ def test_postgres_data_tables_structures_ensure_postgres_data_tables_runs_create
 
     postgres_data_table_structures_module.ensure_postgres_data_tables(db, conn)
 
-    assert calls == [
+    assert calls == [  # nosec B101 -- Pytest asserts the updated real contract.
         ("CREATE TABLE data_tables (...)", conn),
         ("CREATE TABLE data_table_columns (...)", conn),
         ("ensure_columns", conn),
         ("CREATE INDEX idx_data_tables_workspace_tag ON data_tables(workspace_tag)", conn),
+        ("DROP INDEX IF EXISTS ux_data_table_columns_table_position_active", conn),
+        ("DROP INDEX IF EXISTS ux_data_table_rows_table_index_active", conn),
+        ("DROP INDEX IF EXISTS ux_data_table_columns_table_column", conn),
+        ("DROP INDEX IF EXISTS ux_data_table_rows_table_row", conn),
     ]
 
 
@@ -1495,6 +1590,7 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
 
     sqlite_helpers_module.ensure_sqlite_post_core_structures(db, conn)
 
+    assert calls.pop(0) == ("claims_extensions", conn)
     assert [entry[0] for entry in calls] == [
         "data_tables",
         "fts",
@@ -1503,7 +1599,6 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         "document_workspace",
         "visibility",
         "source_hash",
-        "claims_extensions",
         "email_schema",
     ]
     assert calls[0] == ("data_tables", conn)
@@ -1516,7 +1611,6 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         ("document_workspace", conn),
         ("visibility", conn),
         ("source_hash", conn),
-        ("claims_extensions", conn),
         ("email_schema", conn),
     ]
 
@@ -1594,6 +1688,8 @@ def test_ensure_sqlite_document_workspace_schema_migrates_old_tables_idempotentl
                 updated_at TEXT NOT NULL,
                 deleted INTEGER NOT NULL DEFAULT 0
             );
+            INSERT INTO document_annotations (id, media_id, user_id, location, text, created_at, updated_at)
+            VALUES ('ann_old_1', 1, '1', 'p1', 'a', 't', 't'), ('ann_old_2', 1, '1', 'p2', 'b', 't', 't');
             """
         )
 
@@ -1607,6 +1703,14 @@ def test_ensure_sqlite_document_workspace_schema_migrates_old_tables_idempotentl
         assert progress_columns.count("percentage") == 1
         assert annotation_columns.count("chapter_title") == 1
         assert annotation_columns.count("percentage") == 1
+        assert annotation_columns.count("client_id") == 1
+
+        # Existing rows keep a NULL client_id; the unique index still admits them.
+        unique_indexes = {
+            row["name"] for row in conn.execute("PRAGMA index_list(document_annotations)") if row["unique"]
+        }
+        assert "idx_annotations_client_id" in unique_indexes
+        assert [row["client_id"] for row in conn.execute("SELECT client_id FROM document_annotations")] == [None, None]
     finally:
         conn.close()
 
@@ -1637,6 +1741,12 @@ def test_ensure_postgres_document_workspace_schema_executes_expected_ddl() -> No
     assert "alter table document_reading_progress add column if not exists percentage double precision" in joined
     assert "alter table document_annotations add column if not exists chapter_title text" in joined
     assert "alter table document_annotations add column if not exists percentage double precision" in joined
+    add_client_id = "alter table document_annotations add column if not exists client_id text"
+    client_id_index = (
+        "create unique index if not exists idx_annotations_client_id "
+        "on document_annotations(user_id, media_id, client_id)"
+    )
+    assert joined.index(add_client_id) < joined.index(client_id_index)
 
 
 @pytest.mark.unit
@@ -1850,24 +1960,30 @@ def test_email_schema_structures_ensure_sqlite_email_schema_executes_scripts_in_
     assert missing_fts_conn.scripts == [
         "email schema sql",
         "email indexes sql",
+        email_schema_structures_module._EMAIL_SEARCH_LOOKUP_INDEXES,
         "email fts sql",
     ]
     assert existing_fts_conn.scripts == [
         "email schema sql",
         "email indexes sql",
+        email_schema_structures_module._EMAIL_SEARCH_LOOKUP_INDEXES,
         "email fts sql",
     ]
     assert missing_fts_conn.queries == [
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_fts' LIMIT 1",
+        "CREATE INDEX IF NOT EXISTS idx_email_message_count_cover "
+        "ON email_messages(tenant_id, internal_date, id, media_id, has_attachments, subject)",
         "INSERT INTO email_fts(email_fts) VALUES ('rebuild')",
     ]
     assert existing_fts_conn.queries == [
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_fts' LIMIT 1",
+        "CREATE INDEX IF NOT EXISTS idx_email_message_count_cover "
+        "ON email_messages(tenant_id, internal_date, id, media_id, has_attachments, subject)",
     ]
 
 
 @pytest.mark.unit
-def test_email_schema_structures_ensure_postgres_email_schema_executes_converted_statements_in_order_and_tolerates_failures() -> None:
+def test_email_schema_structures_ensure_postgres_email_schema_executes_converted_statements_in_order_and_tolerates_failures(monkeypatch) -> None:
     module_name = "tldw_Server_API.app.core.DB_Management.media_db.schema.email_schema_structures"
     try:
         email_schema_structures_module = importlib.import_module(module_name)
@@ -1888,10 +2004,11 @@ def test_email_schema_structures_ensure_postgres_email_schema_executes_converted
                 "CREATE TABLE email_sources (...)",
                 "CREATE TABLE email_messages (...)",
             ]
-        if sql == "email indexes sql":
+        if sql == "email indexes sql" + email_schema_structures_module._EMAIL_SEARCH_LOOKUP_INDEXES:
             return [
                 "CREATE INDEX idx_email_messages_tenant_date_id",
                 "CREATE INDEX idx_email_messages_labels_gin",
+                "CREATE INDEX lookup_indexes",
             ]
         raise AssertionError(f"unexpected sql blob {sql!r}")
 
@@ -1903,6 +2020,10 @@ def test_email_schema_structures_ensure_postgres_email_schema_executes_converted
         backend=FakeBackend(),
     )
 
+    monkeypatch.setattr(
+        email_schema_structures_module, "_ensure_postgres_email_search_acceleration",
+        lambda _db, connection: calls.append(("optional search acceleration", connection)),
+    )
     email_schema_structures_module.ensure_postgres_email_schema(db, conn)
 
     assert calls == [
@@ -1910,6 +2031,10 @@ def test_email_schema_structures_ensure_postgres_email_schema_executes_converted
         ("CREATE TABLE email_messages (...)", conn),
         ("CREATE INDEX idx_email_messages_tenant_date_id", conn),
         ("CREATE INDEX idx_email_messages_labels_gin", conn),
+        ("CREATE INDEX lookup_indexes", conn),
+        ("CREATE INDEX IF NOT EXISTS idx_email_message_count_cover "
+         "ON email_messages(tenant_id, internal_date, id, media_id, has_attachments)", conn),
+        ("optional search acceleration", conn),
     ]
 
 
@@ -2068,9 +2193,14 @@ def test_sqlite_post_core_structures_ensure_sqlite_data_tables_executes_sql_and_
     class RecordingConn:
         def __init__(self) -> None:
             self.scripts: list[str] = []
+            self.queries: list[str] = []
 
         def executescript(self, script: str) -> None:
             self.scripts.append(script)
+
+        def execute(self, query: str):
+            self.queries.append(query)
+            return []
 
     class FailingConn:
         def executescript(self, _script: str) -> None:
@@ -2084,154 +2214,54 @@ def test_sqlite_post_core_structures_ensure_sqlite_data_tables_executes_sql_and_
 
     assert ok_conn.scripts == ["data tables sql"]
 
-
-@pytest.mark.unit
-def test_sqlite_claims_extensions_missing_claims_table_executes_claims_schema_sql_and_returns() -> None:
-    module_name = (
-        "tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_claims_extensions"
-    )
-    try:
-        sqlite_claims_extensions_module = importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        pytest.fail(f"missing package sqlite claims extension helper module: {exc}")
-
-    class FakeCursor:
-        def __init__(self, row):
-            self._row = row
-
-        def fetchone(self):
-            return self._row
-
-    class FakeConn:
-        def __init__(self) -> None:
-            self.queries: list[str] = []
-            self.scripts: list[str] = []
-
-        def execute(self, query: str):
-            self.queries.append(query)
-            if query == "SELECT name FROM sqlite_master WHERE type='table' AND name='Claims'":
-                return FakeCursor(None)
-            raise AssertionError(f"unexpected query {query!r}")
-
-        def executescript(self, script: str) -> None:
-            self.scripts.append(script)
-
-    conn = FakeConn()
-    db = SimpleNamespace(_CLAIMS_TABLE_SQL="claims schema sql")
-
-    sqlite_claims_extensions_module.ensure_sqlite_claims_extensions(db, conn)
-
-    assert conn.queries == [
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='Claims'",
+    assert ok_conn.queries == [  # nosec B101 -- Preserve column ensure before obsolete-index removal.
+        "PRAGMA table_info(data_tables)",
+        "ALTER TABLE data_tables ADD COLUMN generation_job_json TEXT",
+        "DROP INDEX IF EXISTS ux_data_table_columns_table_position_active",
+        "DROP INDEX IF EXISTS ux_data_table_rows_table_index_active",
+        "DROP INDEX IF EXISTS ux_data_table_columns_table_column",
+        "DROP INDEX IF EXISTS ux_data_table_rows_table_row",
     ]
-    assert conn.scripts == ["claims schema sql"]
 
 
 @pytest.mark.unit
-def test_sqlite_claims_extensions_repairs_missing_claim_columns_and_events_delivery_artifacts() -> None:
-    module_name = (
-        "tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_claims_extensions"
-    )
+def test_sqlite_claims_extensions_repair_partial_events_even_when_claims_is_missing() -> None:
+    db = MediaDatabase(db_path=":memory:", client_id="claims-extension")
     try:
-        sqlite_claims_extensions_module = importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        pytest.fail(f"missing package sqlite claims extension helper module: {exc}")
+        conn = db.get_connection()
+        conn.executescript("""
+            DROP TABLE Claims;
+            DROP INDEX idx_claims_monitoring_events_delivered;
+            ALTER TABLE claims_monitoring_events DROP COLUMN delivered_at;
+            ALTER TABLE claims_analytics_exports DROP COLUMN snapshot_event_id;
+        """)
+        db._ensure_sqlite_claims_extensions(conn)
+        assert conn.execute("SELECT review_version FROM Claims").fetchall() == []
+        assert conn.execute("SELECT delivered_at FROM claims_monitoring_events").fetchall() == []
+        assert conn.execute("SELECT snapshot_event_id FROM claims_analytics_exports").fetchall() == []
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE name = 'idx_claims_monitoring_events_delivered'"
+        ).fetchone()
+    finally:
+        db.close_connection()
 
-    class FakeCursor:
-        def __init__(self, *, row=None, rows=None):
-            self._row = row
-            self._rows = rows or []
 
-        def fetchone(self):
-            return self._row
-
-        def fetchall(self):
-            return self._rows
-
-    class FakeConn:
-        def __init__(self) -> None:
-            self.queries: list[str] = []
-            self.scripts: list[str] = []
-
-        def execute(self, query: str):
-            self.queries.append(query)
-            if query == "SELECT name FROM sqlite_master WHERE type='table' AND name='Claims'":
-                return FakeCursor(row=("Claims",))
-            if query == "PRAGMA table_info(Claims)":
-                return FakeCursor(
-                    rows=[
-                        (0, "id"),
-                        (1, "review_group"),
-                        (2, "reviewed_at"),
-                        (3, "review_notes"),
-                        (4, "review_version"),
-                        (5, "review_reason_code"),
-                    ]
-                )
-            if query == "PRAGMA table_info(claims_monitoring_events)":
-                return FakeCursor(rows=[(0, "id"), (1, "event_type")])
-            if query == "PRAGMA table_info(claims_analytics_exports)":
-                return FakeCursor(rows=[(0, "export_id"), (1, "snapshot_at")])
-            if query == (
-                "CREATE INDEX IF NOT EXISTS "
-                "idx_claims_analytics_exports_user_status_export_id "
-                "ON claims_analytics_exports(user_id, status, export_id);"
-            ):
-                return None
-            if query == (
-                "CREATE INDEX IF NOT EXISTS "
-                "idx_claims_analytics_exports_user_status_updated_export_id "
-                "ON claims_analytics_exports(user_id, status, updated_at, export_id);"
-            ):
-                return None
-            if query == (
-                "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_delivered "
-                "ON claims_monitoring_events(delivered_at);"
-            ):
-                return None
-            if query == (
-                "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_created_id "
-                "ON claims_monitoring_events(user_id, created_at, id);"
-            ):
-                return None
-            if query == (
-                "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_id "
-                "ON claims_monitoring_events(user_id, id);"
-            ):
-                return None
-            raise AssertionError(f"unexpected query {query!r}")
-
-        def executescript(self, script: str) -> None:
-            self.scripts.append(script)
-
-    conn = FakeConn()
-    db = SimpleNamespace(_CLAIMS_TABLE_SQL="claims schema sql")
-
-    sqlite_claims_extensions_module.ensure_sqlite_claims_extensions(db, conn)
-
-    assert conn.queries == [
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='Claims'",
-        "PRAGMA table_info(Claims)",
-        "PRAGMA table_info(claims_analytics_exports)",
-        "CREATE INDEX IF NOT EXISTS idx_claims_analytics_exports_user_status_export_id ON claims_analytics_exports(user_id, status, export_id);",
-        "CREATE INDEX IF NOT EXISTS idx_claims_analytics_exports_user_status_updated_export_id ON claims_analytics_exports(user_id, status, updated_at, export_id);",
-        "PRAGMA table_info(claims_monitoring_events)",
-        "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_delivered ON claims_monitoring_events(delivered_at);",
-        "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_created_id ON claims_monitoring_events(user_id, created_at, id);",
-        "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_id ON claims_monitoring_events(user_id, id);",
-    ]
-    assert conn.scripts == [
-        "\n".join(
-            [
-                "ALTER TABLE Claims ADD COLUMN review_status TEXT NOT NULL DEFAULT 'pending';",
-                "ALTER TABLE Claims ADD COLUMN reviewer_id INTEGER;",
-                "ALTER TABLE Claims ADD COLUMN claim_cluster_id INTEGER;",
-            ]
-        ),
-        "claims schema sql",
-        "ALTER TABLE claims_analytics_exports ADD COLUMN snapshot_event_id INTEGER;",
-        "ALTER TABLE claims_monitoring_events ADD COLUMN delivered_at DATETIME;",
-    ]
+@pytest.mark.unit
+def test_claims_extensions_preserve_an_open_sqlite_transaction() -> None:
+    db = MediaDatabase(db_path=":memory:", client_id="claims-extension")
+    try:
+        conn = db.get_connection()
+        with pytest.raises(RuntimeError, match="cancel test transaction"):
+            with db.backend.transaction(conn):
+                conn.execute("DROP INDEX idx_claims_cluster_id")
+                conn.execute("ALTER TABLE Claims DROP COLUMN claim_cluster_id")
+                conn.execute("INSERT INTO claims_monitoring_events(user_id, event_type) VALUES ('71', 'probe')")
+                db._ensure_sqlite_claims_extensions(conn)
+                assert conn.execute("SELECT claim_cluster_id FROM Claims").fetchall() == []
+                raise RuntimeError("cancel test transaction")
+        assert conn.execute("SELECT id FROM claims_monitoring_events WHERE event_type='probe'").fetchall() == []
+    finally:
+        db.close_connection()
 
 
 @pytest.mark.integration
@@ -2268,7 +2298,7 @@ def test_fresh_sqlite_bootstrap_includes_transcript_run_history_columns_and_inde
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='Transcripts'"
         ).fetchone()[0]
 
-        assert db._CURRENT_SCHEMA_VERSION == 26
+        assert db._CURRENT_SCHEMA_VERSION == 27
         assert {
             "latest_transcription_run_id",
             "next_transcription_run_id",
@@ -2672,7 +2702,7 @@ def test_on_disk_sqlite_migration_to_v23_backfills_transcript_run_history(tmp_pa
                     "PRAGMA index_list(claims_monitoring_events)"
                 ).fetchall()
             }
-            assert version_row["version"] == 26
+            assert version_row["version"] == 27
             assert event_index_columns["idx_claims_monitoring_events_user_created_id"] == [
                 "user_id",
                 "created_at",
@@ -2914,8 +2944,8 @@ def test_fresh_sqlite_bootstrap_includes_claims_analytics_export_job_fields() ->
             "SELECT version FROM schema_version LIMIT 1"
         ).fetchone()[0]
 
-        assert version == 26
-        assert db._CURRENT_SCHEMA_VERSION == 26
+        assert version == 27
+        assert db._CURRENT_SCHEMA_VERSION == 27
         assert columns["job_id"] == {"type": "INTEGER", "notnull": 0}
         assert columns["error_code"] == {"type": "TEXT", "notnull": 0}
         assert columns["snapshot_at"] == {"type": "TEXT", "notnull": 0}
@@ -2930,11 +2960,7 @@ def test_fresh_sqlite_bootstrap_includes_claims_analytics_export_job_fields() ->
         db.close_connection()
 
 
-@pytest.mark.integration
-def test_on_disk_sqlite_migration_to_v24_adds_claims_export_job_fields_and_preserves_rows(
-    tmp_path,
-) -> None:
-    db_path = tmp_path / "media_v23_claims_exports.sqlite"
+def _create_media_v23_claims_exports_database(db_path: Path) -> MediaDatabase:
     db = MediaDatabase(str(db_path), client_id="claims-export-jobs-migration")
     db.close_connection()
 
@@ -2981,6 +3007,15 @@ def test_on_disk_sqlite_migration_to_v24_adds_claims_export_job_fields_and_prese
             UPDATE schema_version SET version = 23;
             """
         )
+    return db
+
+
+@pytest.mark.integration
+def test_on_disk_sqlite_migration_to_v24_adds_claims_export_job_fields_and_preserves_rows(
+    tmp_path,
+) -> None:
+    db_path = tmp_path / "media_v23_claims_exports.sqlite"
+    db = _create_media_v23_claims_exports_database(db_path)
 
     try:
         db._initialize_schema()
@@ -3009,7 +3044,7 @@ def test_on_disk_sqlite_migration_to_v24_adds_claims_export_job_fields_and_prese
                 "SELECT version FROM schema_version LIMIT 1"
             ).fetchone()["version"]
 
-        assert version == 26
+        assert version == 27
         assert columns["job_id"] == {"type": "INTEGER", "notnull": 0}
         assert columns["error_code"] == {"type": "TEXT", "notnull": 0}
         assert columns["snapshot_at"] == {"type": "TEXT", "notnull": 0}
@@ -3046,6 +3081,71 @@ def test_on_disk_sqlite_migration_to_v24_adds_claims_export_job_fields_and_prese
         }
     finally:
         db.close_connection()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("consumer", ["pool-borrow", "same-path-constructor"])
+def test_supported_sqlite_upgrade_preserves_pool_connection(tmp_path, consumer) -> None:
+    db_path = tmp_path / "media_v23_pool_upgrade.sqlite"
+    db = _create_media_v23_claims_exports_database(db_path)
+    previous_connection = db.get_connection()
+    try:
+        db._initialize_schema()
+
+        if consumer == "same-path-constructor":
+            reopened = MediaDatabase(str(db_path), client_id="same-path-upgrade")
+            assert reopened.backend is db.backend
+            connection = reopened.get_connection()
+        else:
+            connection = db.backend.get_pool().get_connection()
+
+        assert connection.execute("SELECT version FROM schema_version").fetchone()[0] == 27
+        assert connection is not previous_connection
+        assert connection.row_factory is sqlite3.Row
+        assert connection.execute(
+            "SELECT payload_json FROM claims_analytics_exports WHERE export_id = 'export-existing'"
+        ).fetchone()[0] == '{"claim_count": 1}'
+        assert db.get_connection() is connection
+    finally:
+        db.backend.get_pool().clear_thread_local_connection()
+
+
+@pytest.mark.integration
+def test_failed_sqlite_upgrade_preserves_pool_reborrow_and_retry(tmp_path) -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    db_path = tmp_path / "media_v23_pool_failed_upgrade.sqlite"
+    db = _create_media_v23_claims_exports_database(db_path)
+    previous_connection = db.get_connection()
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TRIGGER reject_v24_upgrade
+            BEFORE UPDATE ON schema_version
+            WHEN NEW.version = 24
+            BEGIN
+                SELECT RAISE(ABORT, 'synthetic migration failure');
+            END;
+            """
+        )
+
+    try:
+        with pytest.raises(DatabaseError, match="Database migration failed"):
+            db._initialize_schema()
+
+        connection = db.backend.get_pool().get_connection()
+        assert connection.execute("SELECT version FROM schema_version").fetchone()[0] == 23
+        assert connection is not previous_connection
+        connection.execute("DROP TRIGGER reject_v24_upgrade")
+        connection.commit()
+
+        reopened = MediaDatabase(str(db_path), client_id="failed-upgrade-retry")
+        assert reopened.backend is db.backend
+        assert reopened.get_connection().execute(
+            "SELECT version FROM schema_version"
+        ).fetchone()[0] == 27
+    finally:
+        db.backend.get_pool().clear_thread_local_connection()
 
 
 @pytest.mark.integration
@@ -3335,7 +3435,7 @@ def test_on_disk_sqlite_migration_to_v24_recovers_idempotently_from_present_ddl(
                 ).fetchone()
             )
 
-        assert version == 26
+        assert version == 27
         assert columns["job_id"] == {"type": "INTEGER", "notnull": 0}
         assert columns["error_code"] == {"type": "TEXT", "notnull": 0}
         assert columns["snapshot_at"] == {"type": "TEXT", "notnull": 0}
@@ -3420,8 +3520,8 @@ def test_fresh_sqlite_bootstrap_includes_operation_owned_media_schema_v26() -> N
         }
         version = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()[0]
 
-        assert version == 26
-        assert db._CURRENT_SCHEMA_VERSION == 26
+        assert version == 27
+        assert db._CURRENT_SCHEMA_VERSION == 27
         assert {
             "system_operation_id",
             "system_operation_kind",
@@ -4492,7 +4592,7 @@ def test_postgres_v26_migration_clears_weak_v25_partial_null_markers(
                 }
                 for row in rows
             )
-            assert version == 26
+            assert version == 27
             assert constraint_validated is True
     finally:
         db.close_connection()

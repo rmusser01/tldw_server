@@ -2,6 +2,22 @@ import { describe, it, expect } from "vitest"
 import { classifyError } from "../ErrorClassification"
 
 describe("classifyError", () => {
+  it("keeps a transient transport failure retryable when its detail omits the HTTP code", () => {
+    expect(classifyError("Archive temporarily unavailable.", undefined, 503).retryable).toBe(true)
+  })
+  it.each([
+    { extraction_failures: [{ code: "extraction_timeout" }, { code: "extraction_failed" }] },
+    { extraction_failures: [{ code: "constructor" }] },
+    { extraction_failures: [null] },
+    { extraction_failures: [{ code: "extraction_timeout" }], errors: ["Source timed out", "Storage failed"] },
+  ])("does not infer a safe retry from mixed or malformed extraction metadata", (data) => {
+    expect(classifyError("request timed out", data).retryable).toBe(false)
+  })
+
+  it("reads the confirmed extraction code inside a completed job envelope", () => {
+    expect(classifyError("generic failure", { result: { extraction_failures: [{ code: "extraction_timeout" }] } }).retryable).toBe(true)
+  })
+
   // -------------------------------------------------------------------------
   // Timeout category
   // -------------------------------------------------------------------------
@@ -22,8 +38,9 @@ describe("classifyError", () => {
   // -------------------------------------------------------------------------
   describe("queue-full category", () => {
     it.each([
-      "HTTP 429 Too Many Requests",
       "User 1 has reached the maximum concurrent job limit (5)",
+      "HTTP 429: concurrent job limit reached",
+      "Maximum concurrent jobs reached",
     ])('returns queue-full guidance for "%s"', (msg) => {
       const result = classifyError(msg)
       expect(result.classification).toBe("server")
@@ -31,6 +48,34 @@ describe("classifyError", () => {
       expect(result.badgeLabel).toContain("Queue Full")
       expect(result.userMessage).toContain("maximum number of ingest jobs")
     })
+  })
+
+  describe("daily ingestion quota", () => {
+    it.each([
+      "Daily ingestion size budget exceeded.",
+      "429: Daily ingestion size budget exceeded.",
+      "HTTP 429: Daily ingestion size budget exceeded.",
+    ])('explains the daily upload allowance and permits a manual recovery for "%s"', (msg) => {
+      const result = classifyError(msg)
+      expect(result.classification).toBe("server")
+      expect(result.badgeLabel).toContain("Daily upload limit")
+      expect(result.userMessage).toContain("daily upload")
+      expect(result.suggestion).toContain("administrator")
+      expect(result.retryable).toBe(true)
+    })
+  })
+
+  describe("request throttling", () => {
+    it.each(["HTTP 429 Too Many Requests", "429", "Too many requests"])(
+      'does not invent an ingest-job limit for "%s"', (msg) => {
+        const result = classifyError(msg)
+        expect(result.classification).toBe("server")
+        expect(result.badgeLabel).toContain("Rate limit")
+        expect(result.userMessage).toContain("limiting requests")
+        expect(result.userMessage).not.toContain("ingest jobs")
+        expect(result.retryable).toBe(false)
+      }
+    )
   })
 
   // -------------------------------------------------------------------------
@@ -120,23 +165,23 @@ describe("classifyError", () => {
   // Unknown / fallback category
   // -------------------------------------------------------------------------
   describe("unknown category", () => {
-    it("returns unknown (retryable) for undefined", () => {
+    it("does not promise that an unknown failure is retryable", () => {
       const result = classifyError(undefined)
       expect(result.classification).toBe("unknown")
-      expect(result.retryable).toBe(true)
+      expect(result.retryable).toBe(false)
       expect(result.badgeLabel).toContain("Error")
     })
 
-    it("returns unknown (retryable) for empty string", () => {
+    it("returns unknown without a retry promise for empty string", () => {
       const result = classifyError("")
       expect(result.classification).toBe("unknown")
-      expect(result.retryable).toBe(true)
+      expect(result.retryable).toBe(false)
     })
 
     it("returns unknown for unrecognized error message", () => {
       const result = classifyError("something completely different happened")
       expect(result.classification).toBe("unknown")
-      expect(result.retryable).toBe(true)
+      expect(result.retryable).toBe(false)
     })
   })
 

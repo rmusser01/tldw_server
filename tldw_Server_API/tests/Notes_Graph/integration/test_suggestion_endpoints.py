@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from threading import Event, get_ident
 from types import SimpleNamespace
@@ -30,6 +31,7 @@ from tldw_Server_API.app.core.Notes_Graph.suggestion_api import SuggestionAPIErr
 from tldw_Server_API.app.core.Sync.v2.notes_link_coordinator import (
     NotesLinkDatasetConflictError,
 )
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 
 pytestmark = pytest.mark.integration
 
@@ -172,7 +174,13 @@ def _app(
     principal: AuthPrincipal | None = None,
     override_rate_limit: bool = True,
 ) -> FastAPI:
-    app = FastAPI()
+    @asynccontextmanager
+    async def lifespan(_application: FastAPI):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("tldw_Server_API.app.core.Notes_Graph.suggestion_api.build_notes_graph_suggestions_api", lambda **_kwargs: fake)
+            yield
+
+    app = FastAPI(lifespan=lifespan)
     app.include_router(endpoint.router, prefix="/api/v1/notes")
     principal = principal or _principal(permissions)
 
@@ -193,12 +201,11 @@ def _app(
     app.dependency_overrides[endpoint.get_chacha_db_for_user] = lambda: SimpleNamespace()
     app.dependency_overrides[endpoint.try_get_job_manager] = lambda: SimpleNamespace()
     app.dependency_overrides[auth_deps.get_db_pool] = lambda: SimpleNamespace()
-    endpoint.build_notes_graph_suggestions_api = lambda **_kwargs: fake
 
     async def allow() -> None:
         return None
 
-    for route in app.routes:
+    for route in iter_served_routes(app.routes):
         dependant = getattr(route, "dependant", None)
         if dependant is None:
             continue
@@ -252,8 +259,7 @@ async def test_sync_facade_releases_database_connection_on_its_worker_thread(
             return "ok"
 
     monkeypatch.setattr(
-        endpoint,
-        "build_notes_graph_suggestions_api",
+        "tldw_Server_API.app.core.Notes_Graph.suggestion_api.build_notes_graph_suggestions_api",
         lambda **_kwargs: API(),
     )
 
@@ -344,8 +350,7 @@ async def test_run_admission_yields_the_event_loop_during_sync_facade_work(
 
     fake = BlockingAPI()
     monkeypatch.setattr(
-        endpoint,
-        "build_notes_graph_suggestions_api",
+        "tldw_Server_API.app.core.Notes_Graph.suggestion_api.build_notes_graph_suggestions_api",
         lambda **_kwargs: fake,
     )
     task = asyncio.create_task(
@@ -387,8 +392,7 @@ async def test_run_listing_yields_the_event_loop_during_sync_facade_work(
 
     fake = BlockingAPI()
     monkeypatch.setattr(
-        endpoint,
-        "build_notes_graph_suggestions_api",
+        "tldw_Server_API.app.core.Notes_Graph.suggestion_api.build_notes_graph_suggestions_api",
         lambda **_kwargs: fake,
     )
     task = asyncio.create_task(
@@ -430,8 +434,7 @@ async def test_suggestion_acceptance_yields_the_event_loop_during_sync_facade_wo
 
     fake = BlockingAPI()
     monkeypatch.setattr(
-        endpoint,
-        "build_notes_graph_suggestions_api",
+        "tldw_Server_API.app.core.Notes_Graph.suggestion_api.build_notes_graph_suggestions_api",
         lambda **_kwargs: fake,
     )
     principal = _principal((*_base_permissions(), NOTES_GRAPH_WRITE))
@@ -747,7 +750,7 @@ def test_invalid_or_cross_owner_dataset_is_sanitized_404_on_every_route(
     def reject_dataset(**_kwargs):
         raise NotesLinkDatasetConflictError()
 
-    monkeypatch.setattr(endpoint, "resolve_notes_link_dataset_authority", reject_dataset)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.notes_link_coordinator.resolve_notes_link_dataset_authority", reject_dataset)
     with TestClient(
         _app(FakeAPI(), _base_permissions()),
         raise_server_exceptions=False,

@@ -1,9 +1,24 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render as renderUI,
+  screen,
+  waitFor,
+  within
+} from "@testing-library/react"
+import { MemoryRouter } from "react-router-dom"
 import React from "react"
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import axe from "axe-core"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { ResearchWorkspace } from "../index"
+import type { ResearchWorkspaceMigrationRunResult } from "@/store/workspace-migration"
+
+// Match the router context provided by both deployed shells.
+const render = (ui: Parameters<typeof renderUI>[0]) =>
+  renderUI(ui, {
+    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>
+  })
 
 const {
   mockGetMediaDetails,
@@ -20,9 +35,11 @@ const {
   mockGetWorkspaceMigration,
   mockAckWorkspaceMigrationClientDelete,
   mockRunResearchWorkspaceMigration,
+  mockFlushWorkspacePersistence,
   mockChatPaneProps,
   mockStatusBarProps,
-  mockBgRequest
+  mockBgRequest,
+  mockReadResearchWebCaptures
 } = vi.hoisted(() => ({
   mockGetMediaDetails: vi.fn(),
   mockUpsertWorkspace: vi.fn(),
@@ -38,6 +55,7 @@ const {
   mockGetWorkspaceMigration: vi.fn(),
   mockAckWorkspaceMigrationClientDelete: vi.fn(),
   mockRunResearchWorkspaceMigration: vi.fn(),
+  mockFlushWorkspacePersistence: vi.fn(),
   mockChatPaneProps: [] as any[],
   mockStatusBarProps: [] as Array<{
     activeOperations?: string[]
@@ -49,7 +67,8 @@ const {
     }
     workspaceContextStatus?: unknown
   }>,
-  mockBgRequest: vi.fn()
+  mockBgRequest: vi.fn(),
+  mockReadResearchWebCaptures: vi.fn()
 }))
 
 const { mockScheduleWorkspaceUndoAction, mockUndoWorkspaceAction } = vi.hoisted(
@@ -68,6 +87,8 @@ const testState = {
   workspaceName: "New Research",
   workspaceTag: "workspace:test",
   initializeWorkspace: vi.fn(),
+  restoreServerWorkspace: vi.fn(),
+  workspaceSnapshots: {},
   createNewWorkspace: vi.fn(),
   addSources: vi.fn(),
   setSelectedSourceIds: vi.fn(),
@@ -125,9 +146,13 @@ vi.mock("@/hooks/useMediaQuery", () => ({
   useMobile: () => testState.isMobile
 }))
 
-vi.mock("@/store/workspace", () => ({
-  useWorkspaceStore: (selector: (state: typeof testState) => unknown) =>
-    selector(testState),
+vi.mock("@/store/workspace", async original => ({
+  ...await original<typeof import("@/store/workspace")>(),
+  useWorkspaceStore: Object.assign(
+    (selector: (state: typeof testState) => unknown) => selector(testState),
+    { getState: () => testState }
+  ),
+  flushWorkspacePersistence: mockFlushWorkspacePersistence,
   createWorkspaceStorage: () => ({
     getItem: vi.fn(() => null),
     setItem: vi.fn(),
@@ -157,13 +182,38 @@ vi.mock("@/services/background-proxy", () => ({
   bgRequest: mockBgRequest
 }))
 
-vi.mock("@/store/workspace-migration", () => ({
-  runResearchWorkspaceMigration: mockRunResearchWorkspaceMigration
+vi.mock("@/store/workspace-migration", async (original) => ({
+  ...(await original<typeof import("@/store/workspace-migration")>()),
+  runResearchWorkspaceMigration: mockRunResearchWorkspaceMigration,
+  RESEARCH_WORKSPACE_MIGRATION_TOMBSTONE_PREFIX:
+    "tldw:research-workspace:migration:tombstone"
 }))
 
-vi.mock("@/utils/research-workspace-prefill", () => ({
-  consumeResearchWorkspacePrefill: vi.fn().mockResolvedValue(null),
-  buildKnowledgeQaSeedNote: vi.fn().mockReturnValue("")
+vi.mock("@/services/service-prompts", () => ({
+  loadServicePromptSnapshot: async (_ids: unknown, options: { signal: AbortSignal }) => ({
+    scopeKey: "workspace-alice",
+    requestScope: { config: { serverUrl: "https://workspace.test", authMode: "multi-user" }, userId: "alice" },
+    scopeSignal: options.signal,
+    scopeInvalidatedSignal: options.signal,
+    release: vi.fn()
+  })
+}))
+
+// Stage 3 has no captured-article checkpoints; retain the real owner and restore logic.
+vi.mock("@/utils/research-workspace-prefill", async original => ({
+  ...await original<typeof import("@/utils/research-workspace-prefill")>(),
+  readResearchWebCaptures: mockReadResearchWebCaptures
+}))
+
+vi.mock("@/utils/use-research-workspace-prefill", () => ({
+  useResearchWorkspacePrefill: () => ({
+    attached: 0,
+    pending: 0,
+    failed: 0,
+    importing: false,
+    error: null,
+    retry: vi.fn(),
+  }),
 }))
 
 vi.mock("../undo-manager", () => ({
@@ -373,6 +423,85 @@ const createDeferred = <T,>() => {
 }
 
 describe("ResearchWorkspace stage 3 global navigation", () => {
+  const migrationReceipt = () => {
+    testState.workspaceId = ""
+    localStorage.setItem("tldw:research-workspace:migration:tombstone:workspace-original", JSON.stringify({
+      legacyWorkspaceId: "workspace-original", serverWorkspaceId: "workspace-original",
+      migrationId: "migration-original", contentRetained: false, deletedAt: "2026-10-03T00:00:00Z",
+      serverScopeKey: "workspace-alice"
+    }))
+  }
+
+  it("restores migrated server identity and sources before creating a workspace on reload", async () => {
+    migrationReceipt()
+    mockBgRequest.mockImplementation(async ({ path }: { path: string }) => path.endsWith("/context") ? {
+      workspace_id: "workspace-original",
+      workspace: { id: "workspace-original", name: "Saved Research", created_at: "2026-10-01T00:00:00Z", version: 1 },
+      sources: { items: [{ id: "source-original", workspace_id: "workspace-original", media_id: 7, title: "Larch", source_type: "text", selected: true, added_at: "2026-10-01T00:00:00Z" }] },
+      partial_errors: []
+    } : path.includes("/api/v1/notes/search/") ? { notes: [] } : [])
+    render(<ResearchWorkspace />)
+    await waitFor(() =>
+      expect(testState.restoreServerWorkspace).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: "workspace-original",
+          workspaceName: "Saved Research",
+          sources: [
+            expect.objectContaining({ id: "source-original", mediaId: 7 })
+          ],
+          selectedSourceIds: ["source-original"]
+        }),
+        undefined
+      )
+    )
+    expect(mockReadResearchWebCaptures).toHaveBeenCalledWith(
+      expect.stringContaining(":auth:multi-user:org:none:user:alice"), "workspace-original"
+    )
+    expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/notes/search/?tokens=workspace%3Aworkspace-original&limit=100&include_keywords=true",
+      servicePromptConfig: {
+        serverUrl: "https://workspace.test", authMode: "multi-user", expectedUserId: "alice"
+      },
+      headers: { "X-TLDW-Expected-User-ID": "alice" }
+    }))
+    expect(testState.initializeWorkspace).not.toHaveBeenCalled()
+  })
+
+  it("shows recovery after a migrated server read fails without creating a replacement", async () => {
+    migrationReceipt()
+    mockBgRequest.mockRejectedValue(new Error("Workspace unavailable"))
+    render(<ResearchWorkspace />)
+    expect(await screen.findByRole("alert")).toHaveTextContent("Unable to restore your Research Workspace")
+    expect(testState.initializeWorkspace).not.toHaveBeenCalled()
+    expect(testState.restoreServerWorkspace).not.toHaveBeenCalled()
+  })
+
+  it("starts a separate workspace only on explicit recovery action and retains the saved receipt", async () => {
+    migrationReceipt()
+    const key = "tldw:research-workspace:migration:tombstone:workspace-original"
+    const savedReceipt = localStorage.getItem(key)
+    mockBgRequest.mockRejectedValue(new Error("Temporary outage"))
+    render(<ResearchWorkspace />)
+    await screen.findByRole("alert")
+    expect(testState.createNewWorkspace).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Start new workspace" }))
+    expect(testState.createNewWorkspace).toHaveBeenCalledOnce()
+    expect(localStorage.getItem(key)).toBe(savedReceipt)
+  })
+
+  it("initializes normally when an unbound receipt is absent from the current account's server list", async () => {
+    migrationReceipt()
+    const key = "tldw:research-workspace:migration:tombstone:workspace-original"
+    const receipt = JSON.parse(localStorage.getItem(key)!)
+    delete receipt.serverScopeKey
+    localStorage.setItem(key, JSON.stringify(receipt))
+    mockBgRequest.mockResolvedValue({ items: [] })
+    render(<ResearchWorkspace />)
+    await waitFor(() => expect(testState.initializeWorkspace).toHaveBeenCalledOnce())
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(testState.restoreServerWorkspace).not.toHaveBeenCalled()
+  })
+
   const originalMatchMedia = window.matchMedia
 
   beforeAll(() => {
@@ -400,12 +529,14 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockReadResearchWebCaptures.mockReset().mockResolvedValue([])
     ensureLocalStorage()
     delete (window as Window & {
       __tldwResearchWorkspaceFreshInitialization?: Set<string>
     }).__tldwResearchWorkspaceFreshInitialization
     ;(tldwClient as unknown as { getWorkspaceContext?: unknown }).getWorkspaceContext =
       undefined
+    mockFlushWorkspacePersistence.mockReset().mockResolvedValue(undefined)
     mockRunResearchWorkspaceMigration.mockResolvedValue({
       status: "not_needed",
       migrationId: null,
@@ -446,8 +577,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       isDirty: false
     }
     testState.loadNote = vi.fn()
-    mockGetMediaDetails.mockResolvedValue({})
-    mockUpsertWorkspace.mockResolvedValue({
+    mockGetMediaDetails.mockReset().mockResolvedValue({})
+    mockUpsertWorkspace.mockReset().mockResolvedValue({
       id: "workspace-1",
       name: "New Research",
       archived: false,
@@ -464,17 +595,19 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       last_modified: "2026-05-23T12:00:00Z",
       version: 1
     })
-    mockGetWorkspaceSources.mockResolvedValue([])
-    mockAddWorkspaceSource.mockImplementation(
-      async (_workspaceId: string, source: Record<string, unknown>) => ({
-        ...source,
-        workspace_id: "workspace-1",
-        added_at: "2026-05-23T12:00:00Z",
-        version: 1
-      })
-    )
-    mockUpdateWorkspaceSourceSelection.mockResolvedValue(undefined)
-    mockGetWorkspaceSourcesStatus.mockResolvedValue({
+    mockGetWorkspaceSources.mockReset().mockResolvedValue([])
+    mockAddWorkspaceSource
+      .mockReset()
+      .mockImplementation(
+        async (_workspaceId: string, source: Record<string, unknown>) => ({
+          ...source,
+          workspace_id: "workspace-1",
+          added_at: "2026-05-23T12:00:00Z",
+          version: 1
+        })
+      )
+    mockUpdateWorkspaceSourceSelection.mockReset().mockResolvedValue(undefined)
+    mockGetWorkspaceSourcesStatus.mockReset().mockResolvedValue({
       workspace_id: "workspace-1",
       sources: [],
       summary: {
@@ -487,7 +620,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
         missing: 0
       }
     })
-    mockGetWorkspaceCapabilities.mockResolvedValue({
+    mockGetWorkspaceCapabilities.mockReset().mockResolvedValue({
       workspace_id: "workspace-1",
       workspace_kind: "research_workspace",
       access_level: "owner",
@@ -581,6 +714,12 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     )
     testState.workspaceId = "workspace-imported"
     testState.workspaceName = "Imported Research"
+    mockGetWorkspaceSourcesStatus.mockResolvedValue({
+      ...await mockGetWorkspaceSourcesStatus(), workspace_id: "workspace-imported"
+    })
+    mockGetWorkspaceCapabilities.mockResolvedValue({
+      ...await mockGetWorkspaceCapabilities(), workspace_id: "workspace-imported"
+    })
     render(<ResearchWorkspace />)
 
     await waitFor(() => {
@@ -604,6 +743,197 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     expect(testState.initializeWorkspace).toHaveBeenCalledTimes(1)
   })
 
+  it("waits for current source hydration and pending persistence before capturing migration", async () => {
+    localStorage.setItem(
+      "tldw-workspace",
+      JSON.stringify({ workspaceId: "workspace-1" }),
+    );
+    const status =
+      createDeferred<
+        Awaited<ReturnType<typeof tldwClient.getWorkspaceSourcesStatus>>
+      >();
+    const statusValue = {
+      workspace_id: "workspace-1",
+      sources: [],
+      summary: {
+        total: 0,
+        selected: 0,
+        queryable: 0,
+        partially_queryable: 0,
+        processing: 0,
+        failed: 0,
+        missing: 0,
+      },
+    };
+    const flush = createDeferred<void>();
+    mockGetWorkspaceSourcesStatus.mockReturnValue(status.promise);
+    mockFlushWorkspacePersistence.mockReturnValue(flush.promise);
+    const view = render(<ResearchWorkspace />);
+    try {
+      await waitFor(() =>
+        expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalled(),
+      );
+      expect(mockRunResearchWorkspaceMigration).not.toHaveBeenCalled();
+      await act(async () => status.resolve(statusValue));
+      await waitFor(() =>
+        expect(mockFlushWorkspacePersistence).toHaveBeenCalled(),
+      );
+      expect(mockRunResearchWorkspaceMigration).not.toHaveBeenCalled();
+      await act(async () => flush.resolve());
+      await waitFor(() =>
+        expect(mockRunResearchWorkspaceMigration).toHaveBeenCalledOnce(),
+      );
+    } finally {
+      view.unmount();
+      await act(async () => {
+        status.resolve(statusValue);
+        flush.resolve();
+      });
+    }
+  });
+
+  it.each(["unmount", "workspace", "account"])(
+    "does not start migration after %s retires its pending persistence drain",
+    async (kind) => {
+      localStorage.setItem(
+        "tldw-workspace",
+        JSON.stringify({ workspaceId: "workspace-1" }),
+      );
+      const flush = createDeferred<void>();
+      mockFlushWorkspacePersistence.mockReturnValue(flush.promise);
+      const view = render(<ResearchWorkspace />);
+      try {
+        await waitFor(() =>
+          expect(mockFlushWorkspacePersistence).toHaveBeenCalled(),
+        );
+        if (kind === "unmount") view.unmount();
+        else if (kind === "workspace")
+          testState.workspaceId = "workspace-other";
+        else
+          await act(async () =>
+            window.dispatchEvent(new Event("tldw:auth-principal-changed")),
+          );
+        await act(async () => flush.resolve());
+        expect(mockRunResearchWorkspaceMigration).not.toHaveBeenCalled();
+      } finally {
+        view.unmount();
+        await act(async () => flush.resolve());
+      }
+    },
+  );
+
+  it("does not use another workspace's source projection to start migration", async () => {
+    localStorage.setItem(
+      "tldw-workspace",
+      JSON.stringify({ workspaceId: "workspace-1" }),
+    );
+    mockGetWorkspaceSourcesStatus.mockResolvedValue({
+      ...(await mockGetWorkspaceSourcesStatus()),
+      workspace_id: "workspace-other",
+    });
+    render(<ResearchWorkspace />);
+    await waitFor(() =>
+      expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledTimes(2),
+    );
+    expect(mockFlushWorkspacePersistence).not.toHaveBeenCalled();
+    expect(mockRunResearchWorkspaceMigration).not.toHaveBeenCalled();
+  });
+
+  it("keeps an admitted migration current through normal status polling", async () => {
+    localStorage.setItem(
+      "tldw-workspace",
+      JSON.stringify({ workspaceId: "workspace-1" }),
+    );
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const migration = createDeferred<ResearchWorkspaceMigrationRunResult>();
+    mockRunResearchWorkspaceMigration.mockReturnValue(migration.promise);
+    const view = render(<ResearchWorkspace />);
+    try {
+      await waitFor(() =>
+        expect(mockRunResearchWorkspaceMigration).toHaveBeenCalledOnce(),
+      );
+      const input = mockRunResearchWorkspaceMigration.mock.calls[0][0];
+      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      expect(mockGetWorkspaceSourcesStatus.mock.calls.length).toBeGreaterThan(
+        1,
+      );
+      expect(mockRunResearchWorkspaceMigration).toHaveBeenCalledOnce();
+      expect(input.isCurrent()).toBe(true);
+    } finally {
+      view.unmount();
+      await act(async () =>
+        migration.resolve({
+          status: "not_needed",
+          migrationId: null,
+          manifestHash: null,
+          serverMigration: null,
+          localDeletionEligibility: null,
+          deletedSurfaceIds: [],
+          message: "No legacy content",
+        }),
+      );
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["added", "removed"])(
+    "keeps %s drain-time offload stores and newly materialized split keys in migration inventory",
+    async (kind) => {
+      const snapshotKey = "tldw-workspace:workspace:workspace-1:snapshot";
+      const chatKey = "tldw-workspace:workspace:workspace-1:chat";
+      const pointers = [
+        { offloadType: "workspace_artifact_payload_v1" },
+        { offloadType: "workspace_chat_session_v1" },
+      ];
+      localStorage.setItem(
+        "tldw-workspace",
+        JSON.stringify({
+          workspaceId: "workspace-1",
+          ...(kind === "removed" ? { pointers } : {}),
+        }),
+      );
+      mockFlushWorkspacePersistence.mockImplementation(async () => {
+        localStorage.setItem(
+          "tldw-workspace",
+          JSON.stringify({ workspaceId: "workspace-1" }),
+        );
+        localStorage.setItem(
+          snapshotKey,
+          JSON.stringify({
+            workspaceId: "workspace-1",
+            ...(kind === "added" ? { pointers } : {}),
+          }),
+        );
+        localStorage.setItem(chatKey, JSON.stringify({ messages: [] }));
+      });
+      render(<ResearchWorkspace />);
+      await waitFor(() =>
+        expect(mockRunResearchWorkspaceMigration).toHaveBeenCalledOnce(),
+      );
+      const input = mockRunResearchWorkspaceMigration.mock.calls[0][0];
+      expect(input.discoveredLocalStorageKeys).toEqual(
+        expect.arrayContaining(["tldw-workspace", snapshotKey, chatKey]),
+      );
+      expect(input.discoveredIndexedDbStores).toEqual(
+        expect.arrayContaining([
+          {
+            databaseName: "tldw-workspace-storage",
+            storeName: "workspace-artifact-payloads",
+          },
+          {
+            databaseName: "tldw-workspace-storage",
+            storeName: "workspace-chat-sessions",
+          },
+        ]),
+      );
+      const actual = await vi.importActual<
+        typeof import("@/store/workspace-migration")
+      >("@/store/workspace-migration");
+      const plan = await actual.buildResearchWorkspaceMigrationPlan(input);
+      expect(plan.localDeletionEligibility.eligible).toBe(false);
+    },
+  );
+
   it("runs legacy workspace migration once and shows a compact recovery status when local data is retained", async () => {
     const legacyPayload = JSON.stringify({
       workspaces: [{ id: "legacy-workspace", name: "Legacy Workspace" }]
@@ -616,7 +946,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       serverMigration: {
         id: "research-workspace-workspace-1-abcd",
         status: "finalized",
-        client_delete_eligible: false
+        client_delete_eligible: true
       },
       localDeletionEligibility: {
         eligible: true,
@@ -646,14 +976,14 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     await expect(
       migrationInput.readLocalStorageValue("tldw-workspace")
     ).resolves.toBe(legacyPayload)
-    expect(migrationInput.deleteLocalStorageValue).toEqual(expect.any(Function))
-    expect(migrationInput.writeLocalStorageValue).toEqual(expect.any(Function))
+    expect(migrationInput.deleteLocalStorageValue).toBeUndefined()
+    expect(migrationInput.writeLocalStorageValue).toBeUndefined()
 
     const notice = await screen.findByTestId("workspace-statusbar-notice")
     expect(notice).toHaveTextContent("Legacy workspace data found")
     expect(notice).toHaveTextContent("Server receipt saved")
     expect(notice).toHaveTextContent(
-      "Local data retained until server deletion eligibility is available"
+      "Local data retained until server content and readback are verified"
     )
     fireEvent.click(
       screen.getByRole("button", { name: "Review migration recovery details" })
@@ -664,6 +994,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     expect(dialog).toHaveTextContent("research-workspace-workspace-1-abcd")
     expect(dialog).toHaveTextContent("Server receipt saved")
     expect(dialog).toHaveTextContent("Client deletion eligible")
+    expect(within(dialog).getByText("Client deletion eligible").nextElementSibling).toHaveTextContent("No")
     expect(screen.queryByText(/workspace-playground/i)).not.toBeInTheDocument()
     expect(screen.queryByTestId("workspace-trust-panel")).not.toBeInTheDocument()
   })
@@ -842,7 +1173,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     const notice = await screen.findByTestId("workspace-statusbar-notice")
     expect(notice).toHaveTextContent("Server receipt saved")
     expect(notice).toHaveTextContent(
-      "Local data retained until server deletion eligibility is available"
+      "Local data retained until server content and readback are verified"
     )
   })
 
@@ -1270,9 +1601,16 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       )
     })
 
-    expect(testState.setSourceStatusByMediaId).not.toHaveBeenCalledWith(
+    expect(testState.setSourceStatusByMediaId).toHaveBeenLastCalledWith(
       808,
-      "ready"
+      "processing",
+      "Text search is available while vector indexing continues.",
+      partialReadiness,
+      expect.objectContaining({
+        lifecycleState: "partially_queryable",
+        statusReason: "vector_index_pending",
+        sourceOfTruth: "workspace-status-projection"
+      })
     )
   })
 
@@ -1607,7 +1945,9 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     )
   })
 
-  it("bootstraps the server workspace and source rows before status projection calls", async () => {
+  it("starts status projection after workspace creation while source rows reconcile", async () => {
+    const serverSourcesDeferred = createDeferred<unknown[]>()
+    mockGetWorkspaceSources.mockReturnValueOnce(serverSourcesDeferred.promise)
     testState.sources = [
       {
         id: "source-ready",
@@ -1632,6 +1972,20 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       study_materials_policy: "workspace"
     })
     expect(mockGetWorkspaceSources).toHaveBeenCalledWith("workspace-1")
+    expect(mockAddWorkspaceSource).not.toHaveBeenCalled()
+    expect(mockUpdateWorkspaceSourceSelection).not.toHaveBeenCalled()
+    expect(mockUpsertWorkspace.mock.invocationCallOrder[0]).toBeLessThan(
+      mockGetWorkspaceSourcesStatus.mock.invocationCallOrder[0]
+    )
+    expect(mockUpsertWorkspace.mock.invocationCallOrder[0]).toBeLessThan(
+      mockGetWorkspaceCapabilities.mock.invocationCallOrder[0]
+    )
+
+    serverSourcesDeferred.resolve([])
+    await waitFor(() => {
+      expect(mockAddWorkspaceSource).toHaveBeenCalled()
+      expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalled()
+    })
     expect(mockAddWorkspaceSource).toHaveBeenCalledWith("workspace-1", {
       id: "source-ready",
       media_id: 101,
@@ -1652,12 +2006,25 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     expect(
       mockGetWorkspaceSources.mock.invocationCallOrder[0]
     ).toBeLessThan(mockAddWorkspaceSource.mock.invocationCallOrder[0])
-    expect(
-      mockAddWorkspaceSource.mock.invocationCallOrder[0]
-    ).toBeLessThan(mockGetWorkspaceSourcesStatus.mock.invocationCallOrder[0])
-    expect(
-      mockAddWorkspaceSource.mock.invocationCallOrder[0]
-    ).toBeLessThan(mockGetWorkspaceCapabilities.mock.invocationCallOrder[0])
+  })
+
+  it("saves the server source ID matched by media during workspace bootstrap", async () => {
+    testState.sources = [{
+      id: "local-11", mediaId: 77, title: "Selected paper", type: "pdf",
+      status: "ready", addedAt: new Date("2026-05-23T12:00:00Z")
+    }]
+    testState.selectedSourceIds = ["local-11"]
+    mockGetWorkspaceSources.mockResolvedValue([
+      { id: "server-22", media_id: 77, selected: false },
+      { id: "server-old", media_id: 88, selected: true }
+    ])
+
+    render(<ResearchWorkspace />)
+
+    await waitFor(() => expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalled())
+    expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalledExactlyOnceWith("workspace-1", ["server-22"])
+    expect(mockAddWorkspaceSource).not.toHaveBeenCalled()
+    expect(testState.selectedSourceIds).toEqual(["local-11"])
   })
 
   it("persists the canonical local source selection during server bootstrap", async () => {
@@ -1684,7 +2051,10 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     render(<ResearchWorkspace />)
 
     await waitFor(() => {
-      expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledWith("workspace-1")
+      expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalledWith(
+        "workspace-1",
+        ["source-selected"]
+      )
     })
 
     expect(mockAddWorkspaceSource).toHaveBeenNthCalledWith(1, "workspace-1", {
@@ -1709,26 +2079,36 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       "workspace-1",
       ["source-selected"]
     )
-    expect(
+    expect(mockUpsertWorkspace.mock.invocationCallOrder[0]).toBeLessThan(
       mockUpdateWorkspaceSourceSelection.mock.invocationCallOrder[0]
-    ).toBeLessThan(mockGetWorkspaceSourcesStatus.mock.invocationCallOrder[0])
+    )
   })
 
-  it("continues source status projection when server bootstrap fails", async () => {
+  it("keeps source status projection closed when server bootstrap fails", async () => {
     mockUpsertWorkspace.mockRejectedValueOnce(new Error("database locked"))
-    mockGetWorkspaceSourcesStatus.mockResolvedValueOnce(makeStatusPayload())
-    mockGetWorkspaceCapabilities.mockResolvedValueOnce(makeCapabilitiesPayload())
 
     render(<ResearchWorkspace />)
 
     await waitFor(() => {
-      expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledWith("workspace-1")
-      expect(mockGetWorkspaceCapabilities).toHaveBeenCalledWith("workspace-1")
+      expect(
+        mockStatusBarProps.some((props) => {
+          const status = props.workspaceContextStatus as
+            | { label?: string; detail?: string; severity?: string }
+            | null
+            | undefined
+          return (
+            status?.label === "Workspace degraded" &&
+            status.detail === "Workspace server sync unavailable" &&
+            status.severity === "warning"
+          )
+        })
+      ).toBe(true)
     })
 
     expect(mockGetWorkspaceSources).not.toHaveBeenCalled()
+    expect(mockGetWorkspaceSourcesStatus).not.toHaveBeenCalled()
+    expect(mockGetWorkspaceCapabilities).not.toHaveBeenCalled()
     expect(screen.queryByTestId("workspace-trust-panel")).not.toBeInTheDocument()
-    expect(screen.queryByText("Workspace server sync unavailable")).not.toBeInTheDocument()
     expect(screen.queryByText("database locked")).not.toBeInTheDocument()
   })
 
@@ -1950,7 +2330,14 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
   })
 
   it("marks processing sources as error after repeated non-transient polling failures", async () => {
-    vi.useFakeTimers()
+    const statusDeferred =
+      createDeferred<ReturnType<typeof makeStatusPayload>>()
+    const capabilitiesDeferred =
+      createDeferred<ReturnType<typeof makeCapabilitiesPayload>>()
+    mockGetWorkspaceSourcesStatus.mockReturnValueOnce(statusDeferred.promise)
+    mockGetWorkspaceCapabilities.mockReturnValueOnce(
+      capabilitiesDeferred.promise
+    )
     testState.sources = [
       {
         id: "source-processing-error",
@@ -1968,24 +2355,25 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
 
     render(<ResearchWorkspace />)
 
-    await act(async () => {
-      await Promise.resolve()
+    await waitFor(() => {
+      expect(mockGetMediaDetails).toHaveBeenCalledTimes(1)
     })
-    expect(mockGetMediaDetails).toHaveBeenCalledTimes(1)
     expect(testState.setSourceStatusByMediaId).not.toHaveBeenCalled()
 
+    statusDeferred.resolve(makeStatusPayload())
+    capabilitiesDeferred.resolve(makeCapabilitiesPayload())
     await act(async () => {
-      vi.advanceTimersByTime(5000)
       await Promise.resolve()
       await Promise.resolve()
     })
 
-    expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-      909,
-      "error",
-      "Malformed metadata"
-    )
-
-    vi.useRealTimers()
+    await waitFor(() => {
+      expect(mockGetMediaDetails).toHaveBeenCalledTimes(2)
+      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
+        909,
+        "error",
+        "Malformed metadata"
+      )
+    })
   })
 })

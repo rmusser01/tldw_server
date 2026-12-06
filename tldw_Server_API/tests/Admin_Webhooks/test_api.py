@@ -411,11 +411,17 @@ def _client(
     mandatory_audit = AsyncMock()
     read_audit = AsyncMock()
     rate_limit = AsyncMock()
-    monkeypatch.setattr(admin_webhooks, "get_admin_webhook_control_plane", AsyncMock(return_value=service))
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Admin_Webhooks.control_plane.get_admin_webhook_control_plane",
+        AsyncMock(return_value=service),
+    )
     monkeypatch.setattr(admin_webhooks, "_require_platform_admin", require_platform_admin)
-    monkeypatch.setattr(admin_webhooks, "emit_mandatory_webhook_audit", mandatory_audit)
+    monkeypatch.setattr("tldw_Server_API.app.core.Admin_Webhooks.audit.emit_mandatory_webhook_audit", mandatory_audit)
     monkeypatch.setattr(admin_webhooks, "_emit_admin_audit_event", read_audit)
-    monkeypatch.setattr(admin_webhooks, "check_rate_limit", rate_limit)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.API_Deps.auth_deps.check_rate_limit",
+        rate_limit,
+    )
     app.dependency_overrides[admin_webhooks.get_auth_principal] = auth_dependency
     if hasattr(admin_webhooks, "get_admin_webhook_delivery_service"):
         app.dependency_overrides[admin_webhooks.get_admin_webhook_delivery_service] = lambda: delivery_service
@@ -930,6 +936,90 @@ def test_list_uses_server_total_without_synthesizing_etag(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("delivery_history", [False, True], ids=["registrations", "deliveries"])
+@pytest.mark.parametrize(
+    ("limit", "offset", "total", "count", "next_offset"),
+    [
+        (2, 0, 0, 0, None),
+        (2, 0, 3, 2, 2),
+        (2, 2, 3, 1, None),
+        (2, 4, 3, 0, None),
+        (100, 900, 1_200, 100, 1_000),
+        (100, 1_000, 1_200, 100, None),
+        (100, 950, 1_200, 100, None),
+    ],
+    ids=["empty", "more", "partial-last", "past-end", "next-at-cap", "at-cap", "next-past-cap"],
+)
+def test_webhook_lists_expose_bounded_canonical_pagination(
+    monkeypatch: pytest.MonkeyPatch,
+    delivery_history: bool,
+    limit: int,
+    offset: int,
+    total: int,
+    count: int,
+    next_offset: int | None,
+) -> None:
+    if delivery_history:
+        client, service, _, _ = _delivery_client(monkeypatch)
+        item = SimpleNamespace(
+            delivery=_delivery(),
+            event_type="webhook.test",
+            completed_after_config_change=False,
+            attempts=(_attempt(),),
+        )
+        method = "list_delivery_history"
+        path = "/api/v1/admin/webhooks/41/deliveries"
+        args = (41,)
+    else:
+        client, service, _, _ = _client(monkeypatch)
+        item = _registration()
+        method = "list_page"
+        path = "/api/v1/admin/webhooks"
+        args = ()
+    page = SimpleNamespace(items=(item,) * count, total=total, limit=limit, offset=offset)
+    fetch = AsyncMock(return_value=page)
+    monkeypatch.setattr(service, method, fetch)
+
+    response = client.get(path, params={"limit": limit, "offset": offset})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert len(payload["items"]) == count
+    assert (payload["total"], payload["limit"], payload["offset"]) == (total, limit, offset)
+    assert payload["pagination"] == {
+        "mode": "offset",
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": next_offset is not None,
+        "next_offset": next_offset,
+    }
+    assert (payload["has_more"], payload["next_offset"]) == (next_offset is not None, next_offset)
+    fetch.assert_awaited_once_with(*args, limit=limit, offset=offset)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("delivery_history", [False, True], ids=["registrations", "deliveries"])
+@pytest.mark.parametrize("params", [{"limit": 0}, {"limit": 101}, {"offset": -1}, {"offset": 1_001}])
+def test_webhook_lists_reject_out_of_bounds_pages_before_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+    delivery_history: bool,
+    params: dict[str, int],
+) -> None:
+    if delivery_history:
+        client, service, _, _ = _delivery_client(monkeypatch)
+        path = "/api/v1/admin/webhooks/41/deliveries"
+    else:
+        client, service, _, _ = _client(monkeypatch)
+        path = "/api/v1/admin/webhooks"
+
+    response = client.get(path, params=params)
+
+    assert response.status_code == 422
+    assert service.calls == []
+
+
+@pytest.mark.unit
 def test_read_audit_failure_does_not_change_successful_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -966,8 +1056,7 @@ def test_control_plane_factory_failure_is_read_audited(
 ) -> None:
     client, _, _, read_audit = _client(monkeypatch)
     monkeypatch.setattr(
-        admin_webhooks,
-        "get_admin_webhook_control_plane",
+        "tldw_Server_API.app.core.Admin_Webhooks.control_plane.get_admin_webhook_control_plane",
         AsyncMock(side_effect=WebhookError(WebhookErrorCode.KEY_UNAVAILABLE)),
     )
 
@@ -1006,13 +1095,12 @@ def _delivery_client(
     read_audit = AsyncMock()
     monkeypatch.setattr(admin_webhooks, "_require_platform_admin", lambda _value: None)
     monkeypatch.setattr(
-        admin_webhooks,
-        "emit_mandatory_webhook_delivery_audit",
+        "tldw_Server_API.app.core.Admin_Webhooks.audit.emit_mandatory_webhook_delivery_audit",
         mandatory_audit,
         raising=False,
     )
     monkeypatch.setattr(admin_webhooks, "_emit_admin_audit_event", read_audit)
-    monkeypatch.setattr(admin_webhooks, "check_rate_limit", rate_limit_dependency)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.check_rate_limit", rate_limit_dependency)
     app.dependency_overrides[admin_webhooks.get_auth_principal] = auth_dependency
     assert hasattr(admin_webhooks, "get_admin_webhook_delivery_service"), (
         "Task 10 delivery-service dependency is missing"
@@ -1054,8 +1142,7 @@ def _unexpected_error_client(
         return _principal()
 
     monkeypatch.setattr(
-        admin_webhooks,
-        "get_admin_webhook_control_plane",
+        "tldw_Server_API.app.core.Admin_Webhooks.control_plane.get_admin_webhook_control_plane",
         AsyncMock(return_value=UnexpectedControlPlane()),
     )
     monkeypatch.setattr(
@@ -1381,10 +1468,8 @@ def test_incident_notify_uses_canonical_route_and_preserves_backend_command_id(
         return result
 
     monkeypatch.setattr(
-        admin_webhooks,
-        "svc_notify_incident_webhooks",
+        "tldw_Server_API.app.services.admin_system_ops_service.notify_incident_webhooks",
         notify,
-        raising=False,
     )
     client, _, _, read_audit = _client(monkeypatch)
 
@@ -1408,10 +1493,12 @@ def test_incident_notify_stops_at_explicit_rate_limit(
 ) -> None:
     service = AsyncMock()
     client, _, _, read_audit = _client(monkeypatch)
-    monkeypatch.setattr(admin_webhooks, "svc_notify_incident_webhooks", service)
     monkeypatch.setattr(
-        admin_webhooks,
-        "check_rate_limit",
+        "tldw_Server_API.app.services.admin_system_ops_service.notify_incident_webhooks",
+        service,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.API_Deps.auth_deps.check_rate_limit",
         AsyncMock(
             side_effect=HTTPException(
                 status_code=429,
@@ -1524,10 +1611,8 @@ def test_incident_notify_domain_failures_use_canonical_envelopes(
         raise service_error
 
     monkeypatch.setattr(
-        admin_webhooks,
-        "svc_notify_incident_webhooks",
+        "tldw_Server_API.app.services.admin_system_ops_service.notify_incident_webhooks",
         notify,
-        raising=False,
     )
     client, _, _, read_audit = _client(monkeypatch)
 

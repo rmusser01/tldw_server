@@ -114,10 +114,11 @@ Optional add-ons (apply AFTER your base profile is healthy):
 ## Current Status
 
 Current release line:
-- `0.1.41` Beta status. Expect rough edges and please report issues.
+- `0.1.47` Beta status. Expect rough edges and please report issues.
 - Primary client surfaces are the Next.js WebUI, Admin UI, and browser extension.
 - Package metadata is prepared under the canonical PyPI name `tldw-server`; use a repository checkout until publishing is complete.
-- The `dev` branch carries work beyond `0.1.41`, including post-`0.1.41` branch work, and `main` is prepared for the `0.1.41` release; see [CHANGELOG.md](CHANGELOG.md) for the PR rollup and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for the published release entry point.
+- The `dev` branch remains the home for ongoing work beyond `0.1.47`.
+- This release includes merged development changes since `v0.1.46` through PR #3443, retains the main-branch dependency updates, and requires Python 3.12 or newer. See [CHANGELOG.md](CHANGELOG.md) for the PR rollup and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for the published release entry point.
 
 <details>
 <summary>Current focus and migration notes from the old Gradio version</summary>
@@ -152,6 +153,55 @@ Current release line:
 ## What's New (in the last few releases)
 
 <details>
+<summary>0.1.44 release candidate</summary>
+
+- Chat Macros v1.1 authoring/output profiles, local Workspace Persona provenance and owner-validated Chat history selection.
+- Reproducible VN failed-slot recipes; native-fork projection/storage groundwork (public native forks are not enabled yet).
+- PostgreSQL tenant isolation, authenticated diagnostic access, core reliability, Sync/OCR/cancellation and post-0.1.43 review repairs.
+- All 272 commits and 37 merged PRs are listed in the [change inventory](Docs/Development/releases/0.1.44-change-inventory.md).
+- Back up and drain all database writers before migrating. PostgreSQL needs a dedicated NOSUPERUSER/NOBYPASSRLS application role that does not own content tables. Mixed-version rolling upgrades and old-binary rollback are unsupported.
+- See [release notes](Docs/Published/RELEASE_NOTES.md) and the [release plan](Docs/superpowers/plans/2026-09-27-release-0.1.44-plan.md) for migration details, limits and pending final release/date approval.
+
+</details>
+
+<details>
+<summary>0.1.43 release</summary>
+
+- OSCE practice, advanced quiz metrics, structured prompt recipes and Writing Predict/Fill service prompts.
+- Usable-provider scheduled-task overrides, Explainer navigation and visual-novel generation recovery.
+- Fresh-install and post-merge repairs across Chat, Notes, Study, World Books, account isolation and PostgreSQL lifecycle handling.
+- macOS guest mismatch, timeout and launchd recovery drills.
+- All 616 commits through PR #2970 are listed in the [change inventory](Docs/Development/releases/0.1.43-change-inventory.md).
+- Published and verified; main-to-dev synchronization and post-publication review repairs are complete. See the [release plan](Docs/superpowers/plans/2026-09-20-release-0.1.43-plan.md).
+- Back up persistent data before upgrading. UAT261 remains open and a fresh complete UAT matrix is outstanding.
+
+</details>
+
+<details>
+<summary>0.1.42 release</summary>
+
+Included in the `0.1.42` release candidate (frozen through PR #2941):
+- Chat macros and service prompts, notes/personal-context sync, Research Workspace improvements, and standalone HTML presentations.
+- Audio/persona and buddy workflows, MCP HTTP/SSE transports, durable webhooks, administration improvements, and production backup/rollback checks.
+- Provider credential resolution is shared across Chat, RAG, embeddings, and audio, with fail-closed BYOK handling and safer streaming.
+- Inline embeddings workflows, Jobs admission transactions and quotas, and strict Skills live-integration certification were hardened.
+- The protected frontend source-available boundary, trusted license gate, protected-branch prerequisites, and license-first PR sequencing were established.
+- Package, FastAPI, README, release-note, and MkDocs metadata were bumped to `0.1.42`.
+- Protected frontend source remains under PolyForm Perimeter 1.0.1; the `0.1.42` Countdown grant adds `AGPL-3.0-only` on September 10, 2028 at 12:00 UTC. See [the immutable release record](LICENSES/releases/0.1.42/release.json). No protected frontend binary is published.
+
+Still active on `dev`:
+- Treat [CHANGELOG.md](CHANGELOG.md) as the authoritative branch-level history for work after this frozen release.
+
+License-first CI follow-ups are merged and included in the 0.1.44 candidate.
+
+Currently landing on `dev` (post-`0.1.47` branch work):
+- Follow the backlog for separately tracked UAT, native-fork recovery/synchronization and certification work.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full running history and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for published release notes.
+
+</details>
+
+<details>
 <summary>0.1.41 release</summary>
 
 Included in the `0.1.41` release:
@@ -161,6 +211,7 @@ Included in the `0.1.41` release:
 - Package, FastAPI, README, release-note, and MkDocs metadata were bumped to `0.1.41`.
 
 Still active on `dev`:
+- `0.1.41` is superseded by the `0.1.42` release metadata above.
 - Treat [CHANGELOG.md](CHANGELOG.md) as the authoritative branch-level history for what has entered the release train.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full running history and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for published release notes.
@@ -456,6 +507,7 @@ Local single-user:
   - macOS Finder: double-click `quick-launch.command` for the default `all` mode.
   - Windows PowerShell: `.\quick-launch.ps1 [api|webui|all]`
 - These scripts create or update `.venv`, run the `local-single` setup wizard when the API is started, and default to `all`: API at `http://127.0.0.1:8000` plus WebUI at `http://127.0.0.1:8080`.
+- The WebUI is served from a production build, as in the Docker quickstart: the first launch builds it (a few minutes), and later launches reuse it until `apps/` changes in git or the API address changes (delete `apps/tldw-frontend/.next` to force a rebuild, e.g. after changing other `NEXT_PUBLIC_*` values or updating a zip download). In this default mode the browser signs in with the local single-user key without a manual step; programs on the same computer can sign in too while it runs, so on a shared computer set `TLDW_WEBUI_EXPOSE_RUNTIME_AUTH=0` and paste the key instead. `NEXT_PUBLIC_API_URL` (shell or `apps/tldw-frontend/.env*`) and `TLDW_WEBUI_DEV=1` (hot-reloading dev server, several GB of RAM) still need the key. In `all` mode on a loopback API host the API's cookies drop the `Secure` flag so sign-in works over plain http; set `SESSION_COOKIE_SECURE=1` to keep it (e.g. behind a TLS proxy).
 - Use `api` for backend-only startup or `webui` when the API is already running.
 - For manual control, follow [Manual Setup](#manual-setup) below, then start with `python -m uvicorn tldw_Server_API.app.main:app --reload`.
 
@@ -489,8 +541,8 @@ docker compose -f Dockerfiles/docker-compose.multi-user-postgres.yml up -d --bui
 <summary>Manual virtualenv, environment, auth, and startup steps</summary>
 
 Supported Python versions:
-- Minimum: Python 3.11+
-- CI-tested: Python 3.11, 3.12, and 3.13
+- Minimum: Python 3.12+
+- CI configurations use Python 3.12 and 3.13
 - Recommended for local development: Python 3.12
 
 Prerequisites:
@@ -517,11 +569,11 @@ Windows notes:
 1) **Create and activate a virtual environment**
 ```bash
 # macOS/Linux: choose a supported interpreter explicitly (3.12 recommended)
-python3.12 -m venv .venv  # or python3.13 / python3.11
+python3.12 -m venv .venv  # or python3.13
 source .venv/bin/activate
 
 # Windows (PowerShell)
-py -3.12 -m venv .venv  # or -3.13 / -3.11
+py -3.12 -m venv .venv  # or -3.13
 .venv\Scripts\Activate.ps1
 
 # Confirm venv interpreter version
@@ -1100,6 +1152,8 @@ Notes
 </details>
 
 ## Architecture Diagram
+
+Start with the [C4 architecture reference](Docs/Architecture/c4.md) for system, container and component views of the server, WebUI and Admin Panel. The [subsystem index](Docs/Architecture/README.md) links to detailed module guides.
 
 Two views are provided: a **high-level overview** of how clients, the FastAPI app, the core
 module layers, and external providers fit together; and a detailed **module → database map** that

@@ -9,7 +9,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user_id
+from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chacha_db_for_user_id
 from tldw_Server_API.app.core.Chat.command_router import reserved_core_command_names
 from tldw_Server_API.app.core.Chat_Macros.branch_runner import ChatMacroLLMBranchRunner
 from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError
@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.Chat_Macros.executor import ChatMacroExecutor, Mac
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
 from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation, owns_chacha_checkouts
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 
@@ -78,14 +79,17 @@ async def handle_chat_macro_job(job: dict[str, Any]) -> dict[str, Any]:
             user_id_int,
             client_id=f"chat-macro-worker-{user_id_int}",
         )
-        executor = build_chat_macro_executor(chat_db=chat_db, user_id=user_id)
+        # The run is not wrapped in one operation: its branches write concurrently, and one
+        # operation would give them one connection and one transaction depth. Each ChaCha
+        # step owns its own operation instead (here, the executor and post-back).
+        executor = chacha_operation(independent=True)(build_chat_macro_executor)(chat_db=chat_db, user_id=user_id)
         run = await executor.execute_run(run_id)
         return {"macro_run_id": run.run_id, "status": run.status}
     except Exception:  # noqa: BLE001 - preserve the worker error after terminalizing the run
         if executor is not None:
             try:
                 await asyncio.to_thread(
-                    executor.repository.update_run_status,
+                    chacha_operation(independent=True)(executor.repository.update_run_status),
                     run_id,
                     status="failed",
                     error_code="unexpected_execution_error",
@@ -160,6 +164,7 @@ def build_chat_macro_executor(
     def _macro_loader(run: Any) -> Any:
         return _load_macro_definition_for_run(service, run)
 
+    @chacha_operation(independent=True)
     def _post_back(*, run_id: str, final_output: str, post_idempotency_key: str) -> str:
         return post_chat_macro_final_output(
             chat_db=chat_db,
@@ -188,57 +193,61 @@ def post_chat_macro_final_output(
 ) -> str:
     """Persist a final macro output as a visible assistant message, idempotently."""
 
-    run = repository.get_run(run_id)
-    if run is None:
-        raise MacroStorageError(f"macro run not found: {run_id}")
-    if not run.conversation_id:
-        return ""
+    if repository.db is not chat_db:
+        raise MacroStorageError("macro repository and message writes must use the same database")
 
-    existing = run.final_message_id or _find_existing_macro_post(
-        chat_db,
-        conversation_id=run.conversation_id,
-        post_idempotency_key=post_idempotency_key,
-    )
-    if existing:
-        message_id = str(existing)
-        repository.mark_final_posted(
-            run_id,
-            final_message_id=message_id,
+    with chat_db.transaction():
+        run = repository.get_run(run_id)
+        if run is None:
+            raise MacroStorageError(f"macro run not found: {run_id}")
+        if not run.conversation_id:
+            return ""
+
+        existing = run.final_message_id or _find_existing_macro_post(
+            chat_db,
+            conversation_id=run.conversation_id,
             post_idempotency_key=post_idempotency_key,
         )
-    else:
-        content = final_output if final_output else "Macro completed with no output."
-        message_id = chat_db.add_message(
-            {
-                "conversation_id": run.conversation_id,
-                "sender": "assistant",
-                "content": content,
-                "client_id": f"chat_macro:{run.user_id}",
+        if existing:
+            message_id = str(existing)
+            repository.mark_final_posted(
+                run_id,
+                final_message_id=message_id,
+                post_idempotency_key=post_idempotency_key,
+            )
+        else:
+            content = final_output if final_output else "Macro completed with no output."
+            message_id = chat_db.add_message(
+                {
+                    "conversation_id": run.conversation_id,
+                    "sender": "assistant",
+                    "content": content,
+                    "client_id": f"chat_macro:{run.user_id}",
+                }
+            )
+            if not message_id:
+                raise MacroStorageError("failed to persist chat macro final message")
+            message_id = str(message_id)
+            repository.mark_final_posted(
+                run_id,
+                final_message_id=message_id,
+                post_idempotency_key=post_idempotency_key,
+            )
+
+        metadata = {
+            "chat_macro": {
+                "run_id": run.run_id,
+                "name": run.macro_name,
+                "command": run.macro_command,
+                "status": "completed",
+                "detail_url": f"/api/v1/chat/macros/runs/{run.run_id}",
+                "output_profile": run.output_profile,
+                "post_idempotency_key": post_idempotency_key,
             }
-        )
-        if not message_id:
-            raise MacroStorageError("failed to persist chat macro final message")
-        message_id = str(message_id)
-        repository.mark_final_posted(
-            run_id,
-            final_message_id=message_id,
-            post_idempotency_key=post_idempotency_key,
-        )
-
-    metadata = {
-        "chat_macro": {
-            "run_id": run.run_id,
-            "name": run.macro_name,
-            "command": run.macro_command,
-            "status": "completed",
-            "detail_url": f"/api/v1/chat/macros/runs/{run.run_id}",
-            "output_profile": run.output_profile,
-            "post_idempotency_key": post_idempotency_key,
         }
-    }
-    if not chat_db.add_message_metadata(message_id, extra=metadata):
-        raise MacroStorageError(f"failed to persist chat macro metadata for message {message_id}")
-    return message_id
+        if not chat_db.add_message_metadata(message_id, extra=metadata):
+            raise MacroStorageError(f"failed to persist chat macro metadata for message {message_id}")
+        return message_id
 
 
 def _default_job_manager() -> JobManager:
@@ -274,6 +283,7 @@ def _validated_payload(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@owns_chacha_checkouts
 async def _mark_macro_run_cancelled(
     run_id: str,
     *,

@@ -35,6 +35,7 @@ from .notes_moodboard_studio_readiness import (
     parse_notes_moodboard_studio_readiness_record,
 )
 from .notes_task_readiness import parse_notes_task_readiness_record
+from .personal_context_ongoing_contract import PersonalContextActivationReceipt, PersonalContextExchangeProof
 from .store import SyncV2Store
 
 SYNC_V2_M1_PROTOCOL_VERSION = "sync-v2-m1"
@@ -87,6 +88,8 @@ class PersonalContextBootstrap:
     sync_transport_cursor: str
     integrity_key: PersonalContextBootstrapIntegrityKey
     link_state: str
+    activation: PersonalContextActivationReceipt | None = None
+    personal_context_exchange: PersonalContextExchangeProof | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +122,7 @@ class SyncProfileDatasetStatus:
     notes_organization: dict[str, object] | None = None
     notes_link: dict[str, object] | None = None
     notes_attachment: dict[str, object] | None = None
+    notes_provenance: dict[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,6 +357,7 @@ class SyncV2ProfileManager:
             )
         )
         dataset = self.store.get_or_create_default_personal_dataset(user_id)
+        self.service.prepare_notes_suggestion_authority(user_id=user_id, dataset=dataset)
         if organization_requested:
             dataset = self.store.begin_notes_organization_bootstrap(
                 dataset.dataset_id,
@@ -397,6 +402,12 @@ class SyncV2ProfileManager:
                     user_id=user_id,
                     dataset=dataset,
                 )
+        if "notes.provenance" in requested:
+            from .notes_provenance import ensure_notes_provenance_ready
+            materializer = self.service.materializers.get("notes.note")
+            if materializer is None or not hasattr(materializer, "note_db"):
+                raise SyncStoreError("notes_provenance_materializer_missing")
+            dataset = ensure_notes_provenance_ready(service=self.service, note_db=materializer.note_db, user_id=user_id)
         if requested_task_domains:
             if self.service is None:
                 raise SyncStoreError("Notes task bootstrap service is unavailable")
@@ -494,23 +505,15 @@ class SyncV2ProfileManager:
             raise PersonalContextBootstrapError(
                 "personal_context_key_custody_unavailable"
             ) from exc
-        dataset = self._default_personal_dataset(user_id)
-        if dataset is None:
-            dataset = self.store.get_or_create_default_personal_dataset(user_id)
-        dataset = self.store.ensure_personal_context_transport_domains(
-            dataset_id=dataset.dataset_id,
-            user_id=user_id,
-        )
         streams = self.service._pull_adapter_streams(
             device,
             list(PERSONAL_CONTEXT_SYNC_DOMAINS),
         )
         try:
-            with self.store.personal_context_transport_snapshot(
-                dataset.dataset_id,
-                owner_user_id=user_id,
+            with self.store.personal_context_bootstrap_guard(
+                user_id=user_id,
                 streams=streams,
-            ) as candidate_watermarks:
+            ) as (bootstrap_store, dataset, candidate_watermarks):
                 snapshot = canonical_service.plan_sync_bootstrap()
                 manifest = snapshot.manifest
                 integrity_key_id = snapshot.integrity_key_id
@@ -519,11 +522,40 @@ class SyncV2ProfileManager:
                 records = tuple(snapshot.records)
                 proposals = tuple(snapshot.proposals)
                 cursor = snapshot.cursor
+                purge_generation = int(manifest.purge_generation)
+                if (
+                    expected_purge_generation is not None
+                    and expected_purge_generation != purge_generation
+                ):
+                    raise PersonalContextBootstrapError(
+                        "personal_context_purge_generation_stale",
+                        attention={
+                            "kind": "purge_generation_mismatch",
+                            "expected_purge_generation": expected_purge_generation,
+                            "current_purge_generation": purge_generation,
+                        },
+                    )
+                dataset = self._bind_personal_context_dataset(
+                    user_id=user_id,
+                    manifest=manifest,
+                    authority_id=normalized_authority_id,
+                    integrity_key_id=integrity_key_id,
+                    purge_generation=purge_generation,
+                    dataset=dataset,
+                    store=bootstrap_store,
+                )
+        except PersonalContextBootstrapError:
+            raise
         except SyncStoreError as exc:
             if str(exc) == "personal_context_projection_incomplete":
                 raise PersonalContextBootstrapError(
                     "personal_context_projection_incomplete"
                 ) from exc
+            if str(exc) in {
+                "personal_context_authority_mismatch",
+                "personal_context_link_binding_stale",
+            }:
+                raise PersonalContextBootstrapError(str(exc)) from exc
             raise PersonalContextBootstrapError(
                 "personal_context_snapshot_unavailable"
             ) from exc
@@ -531,27 +563,6 @@ class SyncV2ProfileManager:
             raise PersonalContextBootstrapError(
                 "personal_context_snapshot_unavailable"
             ) from exc
-        purge_generation = int(manifest.purge_generation)
-        if (
-            expected_purge_generation is not None
-            and expected_purge_generation != purge_generation
-        ):
-            raise PersonalContextBootstrapError(
-                "personal_context_purge_generation_stale",
-                attention={
-                    "kind": "purge_generation_mismatch",
-                    "expected_purge_generation": expected_purge_generation,
-                    "current_purge_generation": purge_generation,
-                },
-            )
-        dataset = self._bind_personal_context_dataset(
-            user_id=user_id,
-            manifest=manifest,
-            authority_id=normalized_authority_id,
-            integrity_key_id=integrity_key_id,
-            purge_generation=purge_generation,
-            dataset=dataset,
-        )
         key_record = self._device_integrity_key_record(
             user_id=user_id,
             dataset=dataset,
@@ -685,6 +696,7 @@ class SyncV2ProfileManager:
         integrity_key_id: str,
         purge_generation: int,
         dataset: SyncDataset | None = None,
+        store: SyncV2Store | None = None,
     ) -> SyncDataset:
         """Persist only opaque canonical binding state in the Sync dataset."""
 
@@ -698,8 +710,22 @@ class SyncV2ProfileManager:
             or existing_state.get("authority_id") != authority_id
         ):
             raise PersonalContextBootstrapError("personal_context_authority_mismatch")
+        selected_store = store or self.store
+        if self.service is not None:
+            # existing_state is the Personal Context binding computed just above. When
+            # it is set this dataset IS the bound authority, which the bootstrap
+            # transaction is allowed to select even when it is not the chatbook
+            # default, so the default markers must not be demanded of it.
+            # selected_store is passed because it carries the bootstrap transaction:
+            # the dataset may exist only inside it, which no other connection can see.
+            self.service.prepare_notes_suggestion_authority(
+                user_id=user_id,
+                dataset=dataset,
+                require_default=existing_state is None,
+                store=selected_store,
+            )
         try:
-            return self.store.bind_personal_context_dataset(
+            return selected_store.bind_personal_context_dataset(
                 dataset_id=dataset.dataset_id,
                 user_id=user_id,
                 expected_binding=existing_state,
@@ -1248,6 +1274,7 @@ def _dataset_status(dataset: SyncDataset) -> SyncProfileDatasetStatus:
         notes_organization=_safe_notes_organization_status(dataset),
         notes_link=_safe_notes_link_status(dataset),
         notes_attachment=_safe_notes_attachment_status(dataset),
+        notes_provenance=_safe_notes_provenance_status(dataset),
     )
 
 
@@ -1265,6 +1292,19 @@ def _safe_notes_organization_status(dataset: SyncDataset) -> dict[str, object] |
         "captured_count": _safe_non_negative_int(metadata.get("captured_count")),
         "expected_count": _safe_non_negative_int(metadata.get("expected_count")),
         "error_code": error_code if isinstance(error_code, str) else None,
+    }
+
+
+def _safe_notes_provenance_status(dataset: SyncDataset) -> dict[str, object] | None:
+    metadata = dataset.metadata.get("notes_provenance_v1")
+    if not isinstance(metadata, Mapping):
+        return None
+    state = metadata.get("state")
+    return {
+        "state": state if state in {"initializing", "ready", "failed"} else "failed",
+        "captured_count": _safe_non_negative_int(metadata.get("captured_count")),
+        "expected_count": _safe_non_negative_int(metadata.get("expected_count")),
+        "error_code": metadata.get("error_code") if isinstance(metadata.get("error_code"), str) else None,
     }
 
 

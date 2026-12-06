@@ -21,14 +21,14 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_schemas import (
 from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
 )
-from tldw_Server_API.app.main import app
+from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 
 
 def _install_owned_worker_cancellation_ack(
     monkeypatch: pytest.MonkeyPatch,
 ) -> asyncio.Event:
     """Expose when cancellation has entered the owned-worker drain path."""
-    from tldw_Server_API.app.core.Chat import bounded_daemon
+    from tldw_Server_API.app.core.LLM_Calls import bounded_daemon
 
     drain_entered = asyncio.Event()
     original = bounded_daemon._drain_owned_task
@@ -224,6 +224,7 @@ async def test_direct_prompt_endpoint_uses_scoped_runtime_and_shared_adapter_poo
         pool,
     )
     monkeypatch.setattr(executor_module, "get_registry", lambda: _Registry())
+    route_gateway_adapters(monkeypatch, lambda provider, _registry=lambda: _Registry(): _registry().get_adapter(provider), caller="prompt_executor")
     monkeypatch.setattr(
         executor_module,
         "ensure_app_config",
@@ -513,6 +514,7 @@ async def test_direct_prompt_endpoint_rejects_nonsemantic_adapter_200_before_mar
         pool,
     )
     monkeypatch.setattr(executor_module, "get_registry", lambda: _Registry())
+    route_gateway_adapters(monkeypatch, lambda provider, _registry=lambda: _Registry(): _registry().get_adapter(provider), caller="prompt_executor")
     monkeypatch.setattr(executor_module, "ensure_app_config", lambda *_a, **_k: {})
     monkeypatch.setattr(
         executor_module,
@@ -660,8 +662,7 @@ async def test_direct_prompt_checks_authoritative_project_before_runtime_constru
         lambda _provider: False,
     )
     monkeypatch.setattr(
-        prompt_endpoint,
-        "require_project_access",
+        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_access",
         _deny_project,
         raising=False,
     )
@@ -761,6 +762,7 @@ async def test_direct_prompt_endpoint_cancellation_drains_before_mark_and_close(
         pool,
     )
     monkeypatch.setattr(executor_module, "get_registry", lambda: _Registry())
+    route_gateway_adapters(monkeypatch, lambda provider, _registry=lambda: _Registry(): _registry().get_adapter(provider), caller="prompt_executor")
     monkeypatch.setattr(executor_module, "ensure_app_config", lambda *_a, **_k: {})
     monkeypatch.setattr(
         executor_module,
@@ -883,6 +885,7 @@ async def test_direct_prompt_endpoint_concurrent_scopes_and_marks_are_isolated(
         pool,
     )
     monkeypatch.setattr(executor_module, "get_registry", lambda: _Registry())
+    route_gateway_adapters(monkeypatch, lambda provider, _registry=lambda: _Registry(): _registry().get_adapter(provider), caller="prompt_executor")
     monkeypatch.setattr(
         executor_module,
         "ensure_app_config",
@@ -1225,12 +1228,16 @@ class _StubDB:
     def get_prompt(prompt_id: int) -> dict[str, Any]:
         return {"id": prompt_id, "project_id": 1, "deleted": False}
 
+    @staticmethod
+    def create_evaluation(**_kwargs: Any) -> dict[str, Any]:
+        return {"id": 1, "uuid": "00000000-0000-0000-0000-000000000001"}
+
     def get_connection(self):
         return _StubConn()
 
 
 @pytest.fixture
-def override_ps_deps(monkeypatch):
+def override_ps_deps(app, monkeypatch):
     async def _override_db():
         return _StubDB()
 
@@ -1293,6 +1300,7 @@ def override_ps_deps(monkeypatch):
     ],
 )
 def test_evaluation_endpoint_rejects_ambiguous_provider_model_config_with_422(
+    app,
     payload: dict[str, Any],
     override_ps_deps: None,
 ) -> None:
@@ -1307,7 +1315,7 @@ def test_evaluation_endpoint_rejects_ambiguous_provider_model_config_with_422(
     assert response.status_code == 422, response.text
 
 
-def test_evaluation_async_add_task_receives_request_id(monkeypatch, override_ps_deps):
+def test_evaluation_async_add_task_receives_request_id(app, monkeypatch, override_ps_deps):
 
 
     # Force scheduling branch (not inline) by removing PyTest env hint and disabling TEST_MODE
@@ -1354,8 +1362,7 @@ def test_evaluation_async_add_task_receives_request_id(monkeypatch, override_ps_
             return None
 
     monkeypatch.setattr(
-        eval_ep,
-        "ProviderCredentialRuntime",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
         lambda **_kwargs: _IsolatedRuntime(),
         raising=True,
     )
@@ -1421,6 +1428,16 @@ class _SnapshotDb:
 
     def __init__(self) -> None:
         self.connection = _SnapshotConnection()
+        # The repository returns JSON columns decoded.
+        self.evaluation = {
+            "id": 17,
+            "uuid": "00000000-0000-0000-0000-000000000017",
+            "project_id": 1,
+            "prompt_id": 1,
+            "status": "running",
+            "test_case_ids": [1],
+            "model_configs": [{"model_name": "model-a"}],
+        }
 
     def get_connection(self) -> _SnapshotConnection:
         return self.connection
@@ -1449,13 +1466,18 @@ class _SnapshotDb:
         return [{"id": 1, "inputs": {}, "expected_outputs": {}}]
 
     def get_evaluation(self, _evaluation_id: int) -> dict[str, Any]:
-        return {"id": 17, "uuid": "00000000-0000-0000-0000-000000000017"}
+        return dict(self.evaluation)
 
-    def create_evaluation(self, **_kwargs: Any) -> dict[str, Any]:
-        return {"id": 17, "uuid": "00000000-0000-0000-0000-000000000017"}
+    def create_evaluation(self, **fields: Any) -> dict[str, Any]:
+        self.evaluation.update(fields)
+        return dict(self.evaluation)
 
-    def update_evaluation(self, _evaluation_id: int, _updates: dict[str, Any]) -> None:
-        return None
+    def update_evaluation(self, _evaluation_id: int, updates: dict[str, Any]) -> dict[str, Any]:
+        self.evaluation.update(updates)
+        return dict(self.evaluation)
+
+    def cancel_evaluation_if_active(self, _evaluation_id: int, _message: str) -> bool:
+        return True
 
 
 class _CapturedBackgroundTasks:
@@ -1521,25 +1543,22 @@ async def test_evaluation_endpoint_retries_explicit_false_provider_mark(
 
     runtime = _Runtime()
     monkeypatch.setattr(
-        eval_endpoint,
-        "ProviderCredentialRuntime",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
         lambda **_kwargs: runtime,
     )
-    monkeypatch.setattr(eval_endpoint, "EvaluationManager", _Manager)
+    monkeypatch.setattr("tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager.EvaluationManager", _Manager)
     monkeypatch.setattr(
-        eval_endpoint,
-        "derive_trusted_credential_scope",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
         lambda *_args: (1, [], [], False),
     )
     monkeypatch.setattr(
-        eval_endpoint,
-        "provider_requires_api_key",
+        "tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key",
         lambda _provider: False,
     )
-    monkeypatch.setattr(eval_endpoint, "_is_prompt_studio_test_mode", lambda: False)
-    monkeypatch.setattr(eval_endpoint, "is_test_mode", lambda: False)
-    monkeypatch.setattr(eval_endpoint, "ensure_request_id", lambda _request: "req-1")
-    monkeypatch.setattr(eval_endpoint, "ensure_traceparent", lambda _request: "")
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_context", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_mode", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Logging.log_context.ensure_request_id", lambda _request: "req-1")
+    monkeypatch.setattr("tldw_Server_API.app.core.Logging.log_context.ensure_traceparent", lambda _request: "")
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
 
     background_tasks = _CapturedBackgroundTasks()
@@ -1625,16 +1644,14 @@ async def test_evaluation_binds_prompt_and_cases_before_runtime_construction(
                 "metrics": {},
             }
 
-    monkeypatch.setattr(eval_endpoint, "ProviderCredentialRuntime", _Runtime)
-    monkeypatch.setattr(eval_endpoint, "EvaluationManager", _Manager)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", _Runtime)
+    monkeypatch.setattr("tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager.EvaluationManager", _Manager)
     monkeypatch.setattr(
-        eval_endpoint,
-        "derive_trusted_credential_scope",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
         lambda *_args: (1, [], [], False),
     )
     monkeypatch.setattr(
-        eval_endpoint,
-        "provider_requires_api_key",
+        "tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key",
         lambda _provider: False,
     )
 
@@ -1741,11 +1758,11 @@ async def test_prompt_studio_sync_cancellation_stops_before_next_provider_call(m
             dispatches.append("second")
             return result
 
-    monkeypatch.setattr(eval_endpoint, "ProviderCredentialRuntime", lambda **_kwargs: runtime)
-    monkeypatch.setattr(eval_endpoint, "EvaluationManager", _Manager)
-    monkeypatch.setattr(eval_endpoint, "derive_trusted_credential_scope", lambda *_args: (1, [], [], False))
-    monkeypatch.setattr(eval_endpoint, "provider_requires_api_key", lambda _provider: True)
-    monkeypatch.setattr(eval_endpoint, "_is_prompt_studio_test_mode", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", lambda **_kwargs: runtime)
+    monkeypatch.setattr("tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager.EvaluationManager", _Manager)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope", lambda *_args: (1, [], [], False))
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", lambda _provider: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_context", lambda: False)
 
     task = asyncio.create_task(
         eval_endpoint.create_evaluation(
@@ -1833,9 +1850,9 @@ async def test_prompt_studio_background_cancellation_stops_before_next_provider_
             dispatches.append("second")
             return result
 
-    monkeypatch.setattr(eval_endpoint, "EvaluationManager", _Manager)
-    monkeypatch.setattr(eval_endpoint, "provider_requires_api_key", lambda _provider: True)
-    monkeypatch.setattr(eval_endpoint, "_is_prompt_studio_test_mode", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager.EvaluationManager", _Manager)
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", lambda _provider: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_context", lambda: False)
 
     task = asyncio.create_task(
         eval_endpoint.run_evaluation_async(
@@ -1898,7 +1915,7 @@ async def test_prompt_studio_background_cancel_after_running_is_persisted_and_cl
         ) -> dict[str, Any]:
             raise asyncio.CancelledError()
 
-    monkeypatch.setattr(eval_endpoint, "EvaluationManager", _CancelledManager)
+    monkeypatch.setattr("tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager.EvaluationManager", _CancelledManager)
     project = isolated_db.create_project(
         "Cancelled background evaluation",
         user_id="owner-1",
@@ -1988,12 +2005,12 @@ async def test_prompt_studio_bedrock_auth_contract(
                 await on_provider_success()
             return {"metrics": {"total_tests": 1, "pass_rate": 1.0}}
 
-    monkeypatch.setattr(eval_endpoint, "ProviderCredentialRuntime", lambda **_kwargs: runtime)
-    monkeypatch.setattr(eval_endpoint, "EvaluationManager", _Manager)
-    monkeypatch.setattr(eval_endpoint, "derive_trusted_credential_scope", lambda *_args: (1, [], [], False))
-    monkeypatch.setattr(eval_endpoint, "provider_requires_api_key", lambda _provider: True)
-    monkeypatch.setattr(eval_endpoint, "_is_prompt_studio_test_mode", lambda: False)
-    monkeypatch.setattr(eval_endpoint, "is_test_mode", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", lambda **_kwargs: runtime)
+    monkeypatch.setattr("tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager.EvaluationManager", _Manager)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope", lambda *_args: (1, [], [], False))
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", lambda _provider: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_context", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_mode", lambda: False)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
 
     evaluation = EvaluationCreate.model_construct(
@@ -2118,10 +2135,9 @@ async def test_prompt_studio_keeps_request_snapshot_at_adapter_boundary(
             await on_provider_success()
         return {"id": None, "scores": {"aggregate_score": 1.0}, "actual": {"response": "ok"}}
 
-    monkeypatch.setattr(eval_endpoint, "ProviderCredentialRuntime", FakeRuntime)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", FakeRuntime)
     monkeypatch.setattr(
-        eval_endpoint,
-        "derive_trusted_credential_scope",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
         lambda _request, _user: (1, [2], [3], True),
     )
     monkeypatch.setattr(
@@ -2136,11 +2152,11 @@ async def test_prompt_studio_keeps_request_snapshot_at_adapter_boundary(
         lambda *_a, **_k: ("prompt-key-b", {}),
         raising=False,
     )
-    monkeypatch.setattr(eval_endpoint, "provider_requires_api_key", lambda _provider: False)
-    monkeypatch.setattr(eval_endpoint, "_is_prompt_studio_test_mode", lambda: False)
-    monkeypatch.setattr(eval_endpoint, "is_test_mode", lambda: False)
-    monkeypatch.setattr(eval_endpoint, "ensure_request_id", lambda _request: "req-1")
-    monkeypatch.setattr(eval_endpoint, "ensure_traceparent", lambda _request: "")
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", lambda _provider: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_context", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_mode", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Logging.log_context.ensure_request_id", lambda _request: "req-1")
+    monkeypatch.setattr("tldw_Server_API.app.core.Logging.log_context.ensure_traceparent", lambda _request: "")
     monkeypatch.setattr(evaluation_manager, "is_test_mode", lambda: False)
     monkeypatch.setattr(evaluation_manager, "resolve_provider_api_key_from_config", lambda *_a: "prompt-key-b")
     monkeypatch.setattr(
@@ -2159,7 +2175,7 @@ async def test_prompt_studio_keeps_request_snapshot_at_adapter_boundary(
         adapter_providers.append(provider)
         return RecordingAdapter()
 
-    monkeypatch.setattr(evaluation_manager, "get_adapter_or_raise", get_recording_adapter)
+    route_gateway_adapters(monkeypatch, get_recording_adapter)
     monkeypatch.setattr(test_runner.TestRunner, "run_single_test", run_single_test)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
 
@@ -2190,16 +2206,19 @@ async def test_prompt_studio_keeps_request_snapshot_at_adapter_boundary(
         func, args, kwargs = background_tasks.task
         await func(*args, **kwargs)
 
+    if captured_key is None:
+        # A resolved call with no key never falls back to a server key: it fails closed before any dispatch.
+        assert not adapter_requests
+        return
     assert adapter_requests
     assert all(request["api_key"] == captured_key for request, _timeout in adapter_requests)
     assert all(
         request["app_config"] == (captured_config or {})
         for request, _timeout in adapter_requests
     )
-    assert all(
-        request["credentials_resolved"] is True
-        for request, _timeout in adapter_requests
-    )
+    # Without a runtime handle the gateway takes the explicit key and config as given (TASK-13950.27 R6): the
+    # flag is not forwarded to the adapter.
+    assert all("credentials_resolved" not in request for request, _timeout in adapter_requests)
     assert [timeout for _request, timeout in adapter_requests] == [37]
     assert adapter_providers == ["anthropic"]
     init_kwargs = lifecycle[0][1]
@@ -2311,14 +2330,13 @@ async def test_prompt_studio_concurrent_adapter_snapshots_remain_isolated(
             "actual": {"response": model_config["model"]},
         }
 
-    monkeypatch.setattr(eval_endpoint, "ProviderCredentialRuntime", FakeRuntime)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", FakeRuntime)
     monkeypatch.setattr(
-        eval_endpoint,
-        "derive_trusted_credential_scope",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
         lambda *_args: (1, [], [], False),
     )
-    monkeypatch.setattr(eval_endpoint, "provider_requires_api_key", lambda _provider: True)
-    monkeypatch.setattr(eval_endpoint, "_is_prompt_studio_test_mode", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", lambda _provider: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_context", lambda: False)
     monkeypatch.setattr(evaluation_manager, "is_test_mode", lambda: False)
     monkeypatch.setattr(
         evaluation_manager,
@@ -2332,11 +2350,7 @@ async def test_prompt_studio_concurrent_adapter_snapshots_remain_isolated(
             }
         },
     )
-    monkeypatch.setattr(
-        evaluation_manager,
-        "get_adapter_or_raise",
-        lambda provider: RecordingAdapter() if provider == "anthropic" else None,
-    )
+    route_gateway_adapters(monkeypatch, lambda provider: RecordingAdapter() if provider == "anthropic" else None)
     monkeypatch.setattr(test_runner.TestRunner, "run_single_test", run_single_test)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
 
@@ -2462,19 +2476,18 @@ async def test_prompt_studio_timeout_drains_adapter_before_runtime_close_without
             "scores": {"aggregate_score": 0.0},
         }
 
-    monkeypatch.setattr(eval_endpoint, "ProviderCredentialRuntime", lambda **_kwargs: runtime)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", lambda **_kwargs: runtime)
     monkeypatch.setattr(
-        eval_endpoint,
-        "derive_trusted_credential_scope",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
         lambda *_args: (1, [], [], False),
     )
-    monkeypatch.setattr(eval_endpoint, "provider_requires_api_key", lambda _provider: False)
-    monkeypatch.setattr(eval_endpoint, "_is_prompt_studio_test_mode", lambda: False)
-    monkeypatch.setattr(eval_endpoint, "is_test_mode", lambda: False)
-    monkeypatch.setattr(eval_endpoint, "ensure_request_id", lambda _request: "req-timeout")
-    monkeypatch.setattr(eval_endpoint, "ensure_traceparent", lambda _request: "")
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", lambda _provider: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_context", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_mode", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Logging.log_context.ensure_request_id", lambda _request: "req-timeout")
+    monkeypatch.setattr("tldw_Server_API.app.core.Logging.log_context.ensure_traceparent", lambda _request: "")
     monkeypatch.setattr(evaluation_manager, "is_test_mode", lambda: False)
-    monkeypatch.setattr(evaluation_manager, "get_adapter_or_raise", lambda _provider: _TimeoutAdapter())
+    route_gateway_adapters(monkeypatch, lambda _provider: _TimeoutAdapter())
     monkeypatch.setattr(test_runner.TestRunner, "run_single_test", _run_single_test)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
 
@@ -3448,7 +3461,7 @@ def test_prompt_studio_manager_adapter_rejects_in_band_provider_error(
 
     monkeypatch.setattr(evaluation_manager, "is_test_mode", lambda: False)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.setattr(evaluation_manager, "get_adapter_or_raise", lambda _provider: _Adapter())
+    route_gateway_adapters(monkeypatch, lambda _provider: _Adapter())
 
     with pytest.raises(RuntimeError) as exc_info:
         evaluation_manager.EvaluationManager._call_adapter_text(
@@ -3576,15 +3589,10 @@ async def test_prompt_studio_background_sanitizes_failure_log_and_record(
     )()
     runtime = _TrackingPromptRuntime(events, handle)
 
-    class _RecordingCursor(_SnapshotCursor):
-        def execute(self, query: str, *args: Any) -> None:
-            if "SET status = 'failed'" in query:
-                failed_messages.append(str(args[0][0]))
-            super().execute(query, *args)
-
-    class _RecordingConnection(_SnapshotConnection):
-        def __init__(self) -> None:
-            self.cursor_instance = _RecordingCursor()
+    class _RecordingDb(_SnapshotDb):
+        def update_evaluation(self, _evaluation_id: int, updates: dict[str, Any]) -> None:
+            if updates.get("status") == "failed":
+                failed_messages.append(str(updates.get("error_message")))
 
     class _FailingManager:
         def __init__(self, _db: object) -> None:
@@ -3593,9 +3601,8 @@ async def test_prompt_studio_background_sanitizes_failure_log_and_record(
         async def run_evaluation_with_existing_record(self, **_kwargs: Any) -> dict[str, Any]:
             raise RuntimeError(sentinel)
 
-    db = _SnapshotDb()
-    db.connection = _RecordingConnection()
-    monkeypatch.setattr(eval_endpoint, "EvaluationManager", _FailingManager)
+    db = _RecordingDb()
+    monkeypatch.setattr("tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager.EvaluationManager", _FailingManager)
     sink_id = logger.add(logs.append, format="{message}")
     try:
         await eval_endpoint.run_evaluation_async(

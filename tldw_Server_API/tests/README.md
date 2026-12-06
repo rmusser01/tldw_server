@@ -10,11 +10,37 @@ This directory contains the end-to-end, integration, and unit tests for `tldw_se
 - Run by marker: `python -m pytest -m "unit"` or `pytest -m "integration and not slow"`.
 - Use `pytest --maxfail=1 -x` while iterating to stop on the first failure.
 
+## Where Does a New Test Go?
+Several modules have more than one test tree. The `_NEW` suffix does **not** mean "newer" or
+"preferred", and no tree here is legacy. Conftest fixtures are scoped to their directory, so the
+tree you pick decides which fixtures and env presets your test gets. Do not start new `_NEW` or
+per-module sibling trees; use markers (`unit`, `integration`, ...) and subdirectories instead.
+
+| Module | Put the test in | When |
+|---|---|---|
+| Chat | `Chat/unit`, `Chat/integration` (default) | Chat service, provider routing, orchestration, ChaCha deps, endpoint integration. Uses the shared `_plugins.chat_fixtures`. |
+| | `Chat_NEW/{unit,integration,property}` | `/chat/completions` public contract tests that want its conftest presets (`TEST_MODE`, `DEFAULT_LLM_PROVIDER=openai`, bearer key), and property tests. |
+| RAG | `RAG_NEW/{unit,integration,property}` (default) | Pipeline, retrieval, reranking, caching, endpoints. Its autouse fixtures isolate the semantic cache and provider overrides. |
+| | `RAG/` | Knowledge QA, feedback, analytics, and dual-backend regressions. |
+| | either | Anything that runs real SQL must use `dual_backend_env` (SQLite + Postgres). It is defined in `RAG/conftest.py` and re-exported by `RAG_NEW/conftest.py`, so it works in both trees. |
+| TTS | `TTS/` | Security, sanitization, and adapter internals. |
+| | `TTS_NEW/{unit,integration,property}` | Public contract: endpoints, adapter registry behaviour, provider switching. The two trees split coverage between them and don't overlap, so don't copy a test into both. |
+| AuthNZ | `AuthNZ_Unit/` | Pure unit tests with no database. |
+| | `AuthNZ_SQLite/`, `AuthNZ_Postgres/` | Tests that only make sense on that backend. `AuthNZ_Postgres` always gets a Postgres DSN. |
+| | `AuthNZ_Federation/` | Federation/SSO. |
+| | `AuthNZ/` | Everything else (API, integration, property). |
+| Ingestion / Media | the tree that already tests the same source module | The ingestion trees have no single axis. Find where the module you changed is imported (`grep -rl <module> tldw_Server_API/tests`) and add to that tree. |
+
+CI shard names in `.github/workflows/ci.yml` are chosen to balance wall-clock time. They do not
+describe the domain. For example, AuthNZ is sliced alphabetically across shards, and
+`chat-*` / `chat-new-*` are the `Chat` / `Chat_NEW` trees.
+
 ## Pytest Markers & CLI Switches
 - Common markers registered across the suite: `unit`, `integration`, `slow`, `stress`, `external_api`, `pg_jobs`, `requires_model`, `multi_user`, `single_user`.
 - View the full list any time with `pytest --markers`.
 - ChromaDB tests accept `--run-model-tests` (or `RUN_MODEL_TESTS=1`) to pull lightweight embedding models.
 - E2E tests add `--skip-slow`, `--critical-only`, and `--auth-mode={auto|single_user|multi_user}` (see `tests/e2e/README.md` for the full flow).
+- Offline by default (TASK-15486): an autouse fixture in `tests/conftest.py` wraps every test in `tests/helpers/offline_network.block_live_network()`. A DNS lookup or connect to a non-loopback host raises, and the test errors at teardown with `live network attempted: [...]` plus the thread and stack of each attempt, even when the code under test swallowed the failure, so stub the download, provider or DNS call (`offline_network.stub_host_resolution` for the egress policy's resolver, `allow_egress_hosts` for CI's `WORKFLOWS_EGRESS_ALLOWLIST`). Loopback is decided by address (`127.0.0.0/8`, `::1`, IPv4-mapped loopback, `0.0.0.0`) plus `localhost`, `testserver`, the machine's hostname and the host of `TEST_DATABASE_URL` / `TEST_DB_HOST`; a numeric host's lookup passes (nothing leaves the machine) while its connect is still blocked. The names are allowed at DNS only: a connect to the address a hostname resolves to is judged by address, so a hostname that resolves off loopback is blocked (a false positive, not a leak); a `TEST_DATABASE_URL` naming a remote numeric address is allowed by design. Opt out with `@pytest.mark.live_network` (`external_api`, `local_llm_service`, `provider_inventory`, `requires_model` and `stt_golden` opt out too), by a line in `tests/live_network_baseline.txt` (tests still to be stubbed; `tests/lint/test_live_network_baseline_ratchet.py` keeps it from growing), or by living under `e2e/`, `server_e2e_tests/` or `frontend_e2e/`. Not covered: session- and module-scoped fixture setup, `app/core/MCP_unified/tests`, and anything outside Python's `socket.socket` (`_socket.socket.connect` on the C class, UDP `sendto`, `gethostbyname_ex`/`gethostbyaddr`, libpq, c-ares, grpc).
 
 ## Environment Toggles
 

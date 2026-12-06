@@ -12,7 +12,6 @@ Ensures proper handling of:
 import pytest
 import asyncio
 from unittest.mock import Mock, patch, AsyncMock
-import numpy as np
 import json
 from pathlib import Path
 import tempfile
@@ -95,7 +94,7 @@ class TestErrorScenarios:
 
             _, result = await evaluator._evaluate_relevance("query", "response", "openai")
             # Should normalize to 0-1 range (4/5 = 0.8)
-            assert result["score"] == 0.8
+            assert result["score"] == 0.75  # (4-1)/4 on the 1-5 scale; was 0.8 under the old inline raw/5.0
             assert result["raw_score"] == 4.0
 
     @pytest.mark.asyncio
@@ -103,14 +102,14 @@ class TestErrorScenarios:
         """Test handling of network timeouts."""
         evaluator = RAGEvaluator()
 
-        def slow_embed(*args):
+        def slow_embed(*args, **kwargs):
 
-                     # Simulate slow network by blocking (create_embedding is synchronous)
+            # Simulate a synchronous provider taking longer than the request timeout.
             import time
             time.sleep(0.5)  # must exceed the 0.1s wait_for timeout below; was 10s wasted wall-clock
-            return np.random.rand(1536).tolist()
+            return [[1.0, 0.0], [1.0, 0.0]]
 
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_embed:
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
             mock_embed.side_effect = slow_embed
             evaluator.embedding_available = True
 
@@ -127,7 +126,7 @@ class TestErrorScenarios:
         evaluator = RAGEvaluator()
 
         # Simulate memory error in embeddings
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_embed:
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
             mock_embed.side_effect = MemoryError("Out of memory")
             evaluator.embedding_available = True
 
@@ -307,7 +306,10 @@ class TestEdgeCases:
             _, result = await evaluator._evaluate_relevance("query", "response", "openai")
 
             # Should be 0.2 (1/5), not 0.0
-            assert result["score"] == 0.2
+            # A judge score of 1 ("lowest") is 0.0 on a 1-5 scale. This asserted 0.2, the
+            # 20% floor the old inline raw/5.0 put under every metric -- a test named
+            # "zero_score_handling" pinning a non-zero value. See core/Evaluations/scoring.py.
+            assert result["score"] == 0.0
             assert result["raw_score"] == 1.0
             assert "Evaluation failed" not in result.get("explanation", "")
 
@@ -317,9 +319,9 @@ class TestEdgeCases:
         evaluator = RAGEvaluator()
 
         # Create identical embeddings for perfect similarity
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_embed:
-            same_embedding = [1.0, 0.0, 0.0]  # create_embedding returns a list
-            mock_embed.return_value = same_embedding
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
+            same_embedding = [1.0, 0.0, 0.0]
+            mock_embed.return_value = [same_embedding, same_embedding]
             evaluator.embedding_available = True
 
             _, result = await evaluator._evaluate_answer_similarity(
@@ -395,8 +397,8 @@ class TestEdgeCases:
         evaluator = RAGEvaluator()
 
         # Make embeddings work but LLM fail for some metrics
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_embed:
-            mock_embed.return_value = np.random.rand(1536).tolist()
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
+            mock_embed.return_value = [[1.0, 0.0], [1.0, 0.0]]
             evaluator.embedding_available = True
 
             with patch(

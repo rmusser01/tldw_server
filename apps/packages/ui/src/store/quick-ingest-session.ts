@@ -1,24 +1,29 @@
-import { createWithEqualityFn } from "zustand/traditional"
-import { createJSONStorage, persist, type StateStorage } from "zustand/middleware"
-
+import { DEFAULT_PRESET, DEFAULT_PRESETS } from "@/components/Common/QuickIngest/presets"
+import { getSavedMediaIds } from "@/components/Common/QuickIngest/result-actions"
 import type {
+  ConferenceBatchMetadata,
+  ConferenceItemMetadataOverride,
+  DetectedMediaType,
   IngestPreset,
+  PlaylistQueueMetadata,
   PresetConfig,
   QueueItemValidation,
   WizardProcessingState,
   WizardResultItem,
-  WizardStep,
-  DetectedMediaType,
-  ConferenceBatchMetadata,
-  ConferenceItemMetadataOverride,
-  PlaylistQueueMetadata,
-} from "@/components/Common/QuickIngest/types"
-import { DEFAULT_PRESET, DEFAULT_PRESETS } from "@/components/Common/QuickIngest/presets"
-import {
-  isFirstSourceQuickIngestKind,
-  type FirstSourceQuickIngestKind,
+  WizardStep} from "@/components/Common/QuickIngest/types"
+import { type FirstSourceQuickIngestKind,
   type QuickIngestOpenDetail,
+isFirstSourceQuickIngestKind
 } from "@/utils/quick-ingest-open"
+
+import {
+  type StateStorage,
+  createJSONStorage,
+  persist
+} from "zustand/middleware"
+import { createWithEqualityFn } from "zustand/traditional"
+import type { ConferenceRetryRequestItem } from "@/services/tldw/conference-collections"
+import { extractCompletedIngestJobPayload } from "@/services/tldw/ingest-job-results"
 
 const STORAGE_KEY = "tldw-quick-ingest-session"
 
@@ -36,7 +41,9 @@ export type PersistedQuickIngestTracking = {
   batchId?: string
   batchIds?: string[]
   collectionId?: string
+  planKey?: string
   plannedItemIds?: string[]
+  retryItems?: ConferenceRetryRequestItem[]
   jobIds?: number[]
   submittedItemIds?: string[]
   /** @deprecated use submittedItemIds */
@@ -50,6 +57,7 @@ export type PersistedQuickIngestTracking = {
 export type PersistedWizardQueueItem = {
   id: string
   kind?: string
+  fileOrigin?: "upload" | "paste"
   fileName?: string
   name?: string
   key?: string
@@ -63,6 +71,8 @@ export type PersistedWizardQueueItem = {
   mimeType?: string
   validation: QueueItemValidation
   playlist?: PlaylistQueueMetadata
+  processAgain?: boolean
+  sourceUrlEdited?: boolean
   conferenceOverride?: ConferenceItemMetadataOverride
   fileStub?: {
     key?: string
@@ -97,6 +107,8 @@ export type QuickIngestSessionResultSummary = {
 
 export type QuickIngestSessionRecord = {
   id: string
+  /** Verified server/principal identity; never contains credentials. */
+  authorityKey?: string
   visibility: "visible" | "hidden"
   lifecycle: QuickIngestSessionLifecycle
   currentStep: WizardStep
@@ -119,7 +131,22 @@ export type QuickIngestSessionRecord = {
   completedAt?: number | null
 }
 
+export type RecentImport = {
+  id: string
+  authorityKey: string
+  sourceLabel: string
+  sourceCount: number
+  lifecycle: QuickIngestSessionLifecycle
+  createdAt: number
+  updatedAt: number
+  completedAt: number | null
+  batchIds: string[]
+  jobIds: number[]
+  savedMediaIds: number[]
+}
+
 type QuickIngestSessionPersistedState = {
+  recentImports: RecentImport[]
   session: QuickIngestSessionRecord | null
 }
 
@@ -129,6 +156,13 @@ const isCustomBasePreset = (
   typeof value === "string" && value in DEFAULT_PRESETS
 
 type QuickIngestSessionState = QuickIngestSessionPersistedState & {
+  updateRecentImport: (
+    id: string,
+    patch: Pick<RecentImport, "lifecycle" | "savedMediaIds">
+  ) => void
+  authorityKey: string | null
+  generation: number
+  setAuthority: (key: string | null, retainSession?: boolean) => void
   triggerSummary: QuickIngestTriggerSummary
   createDraftSession: (
     seed?: Partial<QuickIngestSessionRecord>
@@ -174,20 +208,25 @@ const createSessionStorage = (): StateStorage => {
   if (typeof window === "undefined") {
     return createMemoryStorage()
   }
+  let readable = false
   return {
     getItem: (name: string): string | null => {
       try {
-        return window.sessionStorage.getItem(name)
-      } catch {
-        return null
+        const value = window.sessionStorage.getItem(name)
+      readable = true
+        return value
+      } catch (error) {
+        readable = false
+        throw error
       }
     },
     setItem: (name: string, value: string): void => {
+      if (!readable) return
       try {
         const parsed = JSON.parse(value) as {
           state?: QuickIngestSessionPersistedState
         }
-        if (!parsed?.state?.session) {
+        if (!parsed?.state?.session&& !parsed?.state?.recentImports?.length) {
           window.sessionStorage.removeItem(name)
           return
         }
@@ -197,13 +236,13 @@ const createSessionStorage = (): StateStorage => {
       }
     },
     removeItem: (name: string): void => {
+      if (!readable) return
       try {
         window.sessionStorage.removeItem(name)
       } catch {
         // Ignore storage removal failures.
       }
-    },
-  }
+    }}
 }
 
 const generateSessionId = (): string => {
@@ -270,7 +309,16 @@ const sanitizeTracking = (
       (batchIds.length > 0 ? batchIds[batchIds.length - 1] : undefined),
     batchIds: batchIds.length > 0 ? batchIds : undefined,
     collectionId: tracking.collectionId?.trim() || undefined,
+    planKey: typeof tracking.planKey === "string" ? tracking.planKey.trim() || undefined : undefined,
     plannedItemIds: plannedItemIds.length > 0 ? plannedItemIds : undefined,
+    retryItems: Array.isArray(tracking.retryItems)
+      ? tracking.retryItems.map((item) => ({
+          resultId: item.resultId,
+          collectionItemId: item.collectionItemId,
+          retryAttempt: item.retryAttempt,
+          idempotencyKey: item.idempotencyKey,
+        }))
+      : undefined,
     jobIds: jobIds && jobIds.length > 0 ? Array.from(new Set(jobIds)) : undefined,
     submittedItemIds:
       submittedItemIds.length > 0 ? submittedItemIds : undefined,
@@ -316,6 +364,8 @@ const mergeTracking = (
     batchId: next.batchId || base.batchId,
     batchIds: [...(base.batchIds || []), ...(next.batchIds || [])],
     collectionId: next.collectionId || base.collectionId,
+    planKey: next.planKey || base.planKey,
+    retryItems: next.retryItems || base.retryItems,
     plannedItemIds: [
       ...(base.plannedItemIds || []),
       ...(next.plannedItemIds || []),
@@ -347,6 +397,7 @@ const sanitizeQueueItems = (
     const next: PersistedWizardQueueItem = {
       id: String(item?.id || generateSessionId()),
       kind: typeof item?.kind === "string" ? item.kind : undefined,
+      fileOrigin: item?.fileOrigin === "upload" || item?.fileOrigin === "paste" ? item.fileOrigin : undefined,
       fileName:
         typeof item?.fileName === "string" ? item.fileName : undefined,
       name: typeof item?.name === "string" ? item.name : undefined,
@@ -377,6 +428,8 @@ const sanitizeQueueItems = (
             ? item.type
             : undefined,
       validation: item?.validation || { valid: true },
+      processAgain: item?.processAgain === true,
+      sourceUrlEdited: item?.sourceUrlEdited === true,
       playlist: item?.playlist,
       conferenceOverride: item?.conferenceOverride,
     }
@@ -397,6 +450,100 @@ const sanitizeQueueItems = (
   })
 }
 
+/** History keeps a host or filename only; pasted text and signed URL data stay out. */
+export const recentImportSourceLabel = (
+  item?: Pick<PersistedWizardQueueItem, "kind" | "url" | "fileName" | "name">
+): string => {
+  if (item?.kind === "text") return "Text"
+  const sourceUrl =
+    item?.url ||
+    (/^https?:/i.test(item?.fileName || "") ? item?.fileName : undefined)
+  if (sourceUrl) {
+    try {
+      const url = new URL(sourceUrl)
+      return ["http:", "https:"].includes(url.protocol)
+        ? url.hostname
+        : "Source"
+    } catch {
+      return "Source"
+    }
+  }
+  return (item?.fileName || item?.name || "Import")
+    .split(/[\\/]/)
+    .pop()!
+    .slice(0, 120)
+}
+
+const positiveIds = (values: unknown[]): number[] =>
+  Array.from(
+    new Set(
+      values.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0)
+    )
+  )
+const sanitizeRecentImports = (records: RecentImport[] = []): RecentImport[] =>
+  records
+    .filter(
+      (item) =>
+        item &&
+        typeof item.authorityKey === "string" &&
+        item.authorityKey &&
+        typeof item.id === "string"
+    )
+    .map((item) => ({
+      id: item.id,
+      authorityKey: item.authorityKey,
+      sourceLabel: recentImportSourceLabel({
+        kind: "file",
+        fileName: item.sourceLabel
+      }),
+      sourceCount: normalizeCountLike(item.sourceCount) || 0,
+      lifecycle: item.lifecycle,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+      completedAt: item.completedAt || null,
+      batchIds: normalizeStringIds(item.batchIds),
+      jobIds: positiveIds(item.jobIds || []),
+      savedMediaIds: positiveIds(item.savedMediaIds || [])
+    }))
+    .slice(0, 10)
+
+const withRecentImport = (
+  records: RecentImport[],
+  session: QuickIngestSessionRecord | null
+): RecentImport[] => {
+  if (!session?.authorityKey || session.lifecycle === "draft") return records
+  const previous = records.find(
+    (item) =>
+      item.id === session.id && item.authorityKey === session.authorityKey
+  )
+  const metadata: RecentImport = {
+    id: session.id,
+    authorityKey: session.authorityKey,
+    sourceLabel: recentImportSourceLabel(session.queueItems[0]),
+    sourceCount:
+      session.queueItems.length ||
+      session.resultSummary.totalCount ||
+      session.results.length,
+    lifecycle: session.lifecycle,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    completedAt: session.completedAt || null,
+    batchIds: normalizeStringIds([
+      ...(previous?.batchIds || []),
+      ...(session.tracking?.batchIds || [])
+    ]),
+    jobIds: positiveIds([
+      ...(previous?.jobIds || []),
+      ...(session.tracking?.jobIds || [])
+    ]),
+    savedMediaIds: positiveIds(getSavedMediaIds(session.results))
+  }
+  return [metadata, ...records.filter((item) => item.id !== session.id)].slice(
+    0,
+    10
+  )
+}
+
 const countTerminalFailures = (session: QuickIngestSessionRecord): number => {
   if (session.lifecycle === "partial_failure" || session.lifecycle === "interrupted") {
     return Math.max(
@@ -405,8 +552,10 @@ const countTerminalFailures = (session: QuickIngestSessionRecord): number => {
         session.results.filter((item) => item.status === "error").length
     )
   }
-  return session.resultSummary.failedCount ||
-    session.results.filter((item) => item.status === "error").length
+  return (
+    session.resultSummary.failedCount ||
+        session.results.filter((item) => item.status === "error").length
+  )
 }
 
 const buildTriggerSummary = (
@@ -476,7 +625,7 @@ const buildTriggerSummary = (
 const sanitizeSession = (
   session: QuickIngestSessionRecord | null
 ): QuickIngestSessionRecord | null => {
-  if (!session) return null
+  if (!session || typeof session.authorityKey !== "string" || !session.authorityKey.trim()) return null
 
   const createdAt =
     typeof session.createdAt === "number" && Number.isFinite(session.createdAt)
@@ -490,12 +639,16 @@ const sanitizeSession = (
   const customBasePreset = isCustomBasePreset(session.customBasePreset)
     ? session.customBasePreset
     : DEFAULT_PRESET
+  // Older wizards let a running import persist an editable draft step.
+  const restoreProcessingStep = session.lifecycle === "processing" && session.tracking &&
+    session.processingState?.status === "running" && session.currentStep < 4
 
   return {
     id: session.id || generateSessionId(),
+    authorityKey: session.authorityKey,
     visibility: session.visibility === "hidden" ? "hidden" : "visible",
     lifecycle: session.lifecycle || "draft",
-    currentStep: session.currentStep || 1,
+    currentStep: restoreProcessingStep ? 4 : session.currentStep || 1,
     queueItems: sanitizeQueueItems(session.queueItems),
     selectedPreset: session.selectedPreset || DEFAULT_PRESET,
     customBasePreset,
@@ -543,10 +696,24 @@ const normalizeCountLike = (value: unknown): number | null => {
 }
 
 const buildPersistedState = (
-  session: QuickIngestSessionRecord | null
-): QuickIngestSessionPersistedState => ({
-  session: sanitizeSession(session),
-})
+  session: QuickIngestSessionRecord | null,
+  recentImports: RecentImport[]
+): QuickIngestSessionPersistedState => {
+  const storedSession = sanitizeSession(session)
+  if (storedSession) {
+    storedSession.results = storedSession.results.map(result => {
+      if (!result.omitDataOnReload) return result
+      const { data, ...receipt } = result
+      if (result.status === "error" || result.outcome === "skipped") {
+        const { code, extraction_failures, errors, db_message } = extractCompletedIngestJobPayload(data) ?? {}
+        const accountLocked = result.status === "error" && result.httpStatus === 423 && code === "account_locked"
+        return { ...receipt, data: { extraction_failures, errors, db_message, code: accountLocked ? code : undefined } }
+      }
+      return receipt
+    })
+  }
+  return { session: storedSession, recentImports: sanitizeRecentImports(recentImports) }
+}
 
 export const createEmptyQuickIngestSession = (): QuickIngestSessionRecord => {
   const now = Date.now()
@@ -582,7 +749,8 @@ const createInitialState = (): QuickIngestSessionPersistedState & {
   triggerSummary: QuickIngestTriggerSummary
 } => ({
   session: null,
-  triggerSummary: buildTriggerSummary(null),
+  recentImports: [],
+  triggerSummary: buildTriggerSummary(null)
 })
 
 const withSessionUpdate = (
@@ -598,34 +766,69 @@ const withSessionUpdate = (
     const session = sanitizeSession(resolver(state.session))
     return {
       session,
-      triggerSummary: buildTriggerSummary(session),
+      recentImports: withRecentImport(state.recentImports, session),
+      triggerSummary: buildTriggerSummary(session)
     }
   })
 }
 
-export const createQuickIngestSessionStore = () =>
-  createWithEqualityFn<QuickIngestSessionState>()(
+export const createQuickIngestSessionStore = (
+  storage = createSessionStorage()
+) => {
+  let authorityRevision = 0
+  let quarantined: QuickIngestSessionRecord | null = null
+  let quarantinedImports: RecentImport[] = []
+  const guardedStorage: StateStorage = {
+    ...storage,
+    getItem: (name) => {
+      const revision = authorityRevision
+      const value = storage.getItem(name)
+      return value && typeof value === "object" && "then" in value
+        ? Promise.resolve(value).then(result => revision === authorityRevision ? result : null)
+        : value
+    },
+  }
+  return createWithEqualityFn<QuickIngestSessionState>()(
     persist(
-      (set, get) => ({
-        ...createInitialState(),
-        createDraftSession: (seed) => {
-          const next = sanitizeSession({
+      (set, get) => {
+        const replace = (patch: Partial<QuickIngestSessionState>) => {
+          const generation = get().generation + 1
+          set({ ...patch, generation, ...actions(generation) })
+        }
+        // Each published action belongs to one authority/session generation.
+        // An async caller retaining it cannot mutate a replacement session.
+        const actions = (generation: number) => {
+          const isCurrent = () => get().generation === generation && Boolean(get().authorityKey)
+          return {
+            createDraftSession: (seed) => {
+              if (!isCurrent()) throw new Error("Verify the current account before starting Quick Ingest.")
+              authorityRevision += 1
+              quarantined = null
+              const next = sanitizeSession({
             ...createEmptyQuickIngestSession(),
             ...(seed || {}),
+            authorityKey: get().authorityKey!,
             updatedAt: Date.now(),
           })
-          set({
-            session: next,
-            triggerSummary: buildTriggerSummary(next),
-          })
-          return next as QuickIngestSessionRecord
-        },
-        upsertSession: (next) =>
+              replace({
+                session: next,
+                recentImports: withRecentImport(
+                  withRecentImport(get().recentImports, get().session),
+                  next
+                ),
+                triggerSummary: buildTriggerSummary(next)
+              })
+              return next as QuickIngestSessionRecord
+            },
+            upsertSession: (next) => {
+          if (!isCurrent()) return
           withSessionUpdate(set, (current) => {
-            const base = current || createEmptyQuickIngestSession()
+            if (!current || (next.id && next.id !== current.id)) return current
+            const base = current
             return {
               ...base,
               ...next,
+              authorityKey: base.authorityKey,
               badge: {
                 ...base.badge,
                 ...(next.badge || {}),
@@ -642,19 +845,22 @@ export const createQuickIngestSessionStore = () =>
                   : mergeTracking(base.tracking, next.tracking),
               updatedAt: Date.now(),
             }
-          }),
-        showSession: () =>
+          })
+        },
+            showSession: () => {
+          if (!isCurrent()) return
+          if (!get().session) { get().createDraftSession(); return }
           withSessionUpdate(set, (current) => {
-            if (!current) {
-              return createEmptyQuickIngestSession()
-            }
+            if (!current) return null
             return {
               ...current,
               visibility: "visible",
               updatedAt: Date.now(),
             }
-          }),
-        hideSession: () =>
+          })
+        },
+            hideSession: () => {
+          if (!isCurrent()) return
           withSessionUpdate(set, (current) => {
             if (!current) return current
             return {
@@ -662,10 +868,13 @@ export const createQuickIngestSessionStore = () =>
               visibility: "hidden",
               updatedAt: Date.now(),
             }
-          }),
-        markProcessingTracking: (tracking) =>
+          })
+        },
+            markProcessingTracking: (tracking) => {
+          if (!isCurrent()) return
           withSessionUpdate(set, (current) => {
-            const base = current || createEmptyQuickIngestSession()
+            if (!current) return null
+            const base = current
             return {
               ...base,
               lifecycle: "processing",
@@ -676,8 +885,10 @@ export const createQuickIngestSessionStore = () =>
               }),
               updatedAt: Date.now(),
             }
-          }),
-        markInterrupted: (reason) =>
+          })
+        },
+            markInterrupted: (reason) => {
+          if (!isCurrent()) return
           withSessionUpdate(set, (current) => {
             if (!current) return current
             return {
@@ -695,42 +906,130 @@ export const createQuickIngestSessionStore = () =>
               errorMessage: reason || "Quick ingest was interrupted.",
               updatedAt: Date.now(),
             }
-          }),
-        clearSession: () =>
-          {
-            set({
+          })
+        },
+            updateRecentImport: (id, patch) => {
+              if (!isCurrent()) return
+              set((state) => ({
+                recentImports: state.recentImports.map((item) =>
+                  item.id === id &&
+                  item.authorityKey === state.authorityKey &&
+                  // Completed session results already reconcile retries per source.
+                  // Historical job unions also contain superseded attempts.
+                  !(
+                    item.completedAt != null &&
+                    ["completed", "partial_failure", "cancelled"].includes(item.lifecycle)
+                  )
+                    ? {
+                        ...item,
+                        lifecycle: patch.lifecycle,
+                        savedMediaIds: positiveIds([
+                          ...item.savedMediaIds,
+                          ...patch.savedMediaIds
+                        ]),
+                        updatedAt: Date.now()
+                      }
+                    : item
+                )
+              }))
+            },
+            clearSession: () => {
+              if (get().generation !== generation) return
+              authorityRevision += 1
+              quarantined = null
+              replace({
               session: null,
               triggerSummary: buildTriggerSummary(null),
             })
-            createSessionStorage().removeItem(STORAGE_KEY)
-          },
-        replaceWithNewDraft: (seed) => {
+            },
+            replaceWithNewDraft: (seed) => {
+          if (!isCurrent()) throw new Error("Verify the current account before starting Quick Ingest.")
           get().clearSession()
           return get().createDraftSession(seed)
-        },
-      }),
+        }
+          } satisfies Omit<QuickIngestSessionState, keyof QuickIngestSessionPersistedState | "triggerSummary" | "authorityKey" | "generation" | "setAuthority">
+        }
+        return {
+          ...createInitialState(),
+          authorityKey: null,
+          generation: 0,
+          ...actions(0),
+          setAuthority: (key, retainSession = false) => {
+            if (key && get().authorityKey === key) return
+            if (get().authorityKey || !key) authorityRevision += 1
+            if (retainSession) {
+              quarantined = get().session || quarantined
+              quarantinedImports = get().recentImports.length
+                ? get().recentImports
+                : quarantinedImports
+            } else if (get().authorityKey || !key) {
+              quarantined = null
+              quarantinedImports = []
+            }
+            const session = key && quarantined?.authorityKey === key ? quarantined : null
+            const recentImports = key
+              ? quarantinedImports.filter((item) => item.authorityKey === key)
+              : []
+            if (key) {
+              quarantined = null
+              quarantinedImports = []
+            }
+            replace({
+              authorityKey: key,
+              session,
+              recentImports,
+              triggerSummary: buildTriggerSummary(session)
+            })
+          }
+        }
+      },
       {
         name: STORAGE_KEY,
         // Baseline version so future shape changes can migrate instead of discarding
         // persisted state (see apps/FRONTEND_AUDIT.md §6 / TASK-12102).
-        version: 1,
+        version: 2,
         migrate: (persisted) => persisted as any,
-        storage: createJSONStorage(() => createSessionStorage()),
-        partialize: (state) => buildPersistedState(state.session),
+        storage: createJSONStorage(() => guardedStorage),
+        partialize: (state) =>
+          buildPersistedState(
+            state.session || quarantined,
+            state.authorityKey ? state.recentImports : quarantinedImports
+          ),
         merge: (persistedState, currentState) => {
           const nextSession = sanitizeSession(
             (persistedState as QuickIngestSessionPersistedState | undefined)?.session ||
               null
           )
+          const incoming = sanitizeRecentImports(
+            (persistedState as QuickIngestSessionPersistedState | undefined)
+              ?.recentImports
+          )
+          quarantinedImports = currentState.authorityKey ? [] : incoming
+          quarantined = currentState.authorityKey ? null : nextSession
+          const visible = currentState.session || (nextSession?.authorityKey === currentState.authorityKey ? nextSession : null)
           return {
             ...currentState,
-            session: nextSession,
-            triggerSummary: buildTriggerSummary(nextSession),
+            session: visible,
+            recentImports: withRecentImport(
+              [
+                ...currentState.recentImports,
+                ...incoming.filter(
+                  (item) =>
+                    item.authorityKey === currentState.authorityKey &&
+                    !currentState.recentImports.some(
+                      (existing) => existing.id === item.id
+                    )
+                )
+              ].slice(0, 10),
+              visible
+            ),
+            triggerSummary: buildTriggerSummary(visible)
           }
-        },
+        }
       }
     )
   )
+}
 
 export const useQuickIngestSessionStore = createQuickIngestSessionStore()
 

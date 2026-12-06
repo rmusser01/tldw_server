@@ -1,6 +1,7 @@
 import json
 import os
 import uuid
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +15,6 @@ os.environ.setdefault("TEST_MODE", "1")
 
 pytestmark = pytest.mark.integration
 
-from tldw_Server_API.app.main import app as fastapi_app
 from tldw_Server_API.app.api.v1.endpoints import quizzes as quiz_endpoints
 from tldw_Server_API.app.api.v1.endpoints.quizzes import (
     convert_attempt_remediation_conversions,
@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.main import app as fastapi_app
 from tldw_Server_API.app.services import quiz_generator
 from tldw_Server_API.tests.test_config import TestConfig
 
@@ -522,7 +523,7 @@ def test_quiz_workspace_id_contract_and_scope_filters(
     client_with_quizzes_db: TestClient,
     quizzes_db: CharactersRAGDB,
 ):
-    quizzes_db.upsert_workspace("ws-1", "Workspace One")
+    quizzes_db.workspace_store.upsert_workspace("ws-1", "Workspace One")
 
     create_response = client_with_quizzes_db.post(
         "/api/v1/quizzes",
@@ -686,6 +687,32 @@ def test_quiz_list_ignores_workspace_tag_query_param(client_with_quizzes_db: Tes
     assert filtered.json()["pagination"]["has_more"] is False
     assert filtered.json()["has_more"] is False
     assert filtered.json()["next_offset"] is None
+
+
+def test_quiz_list_defaults_to_questions_and_explicit_all_includes_osce(
+    client_with_quizzes_db: TestClient,
+    quizzes_db: CharactersRAGDB,
+) -> None:
+    question_id = quizzes_db.create_quiz(name="Questions")
+    osce_id = quizzes_db.create_quiz(name="OSCE", activity_type="osce")
+
+    default_response = client_with_quizzes_db.get(
+        "/api/v1/quizzes",
+        headers=AUTH_HEADERS,
+    )
+    all_response = client_with_quizzes_db.get(
+        "/api/v1/quizzes",
+        params={"activity_type": "all"},
+        headers=AUTH_HEADERS,
+    )
+
+    assert default_response.status_code == 200
+    assert [item["id"] for item in default_response.json()["items"]] == [question_id]
+    assert all_response.status_code == 200
+    assert {item["id"] for item in all_response.json()["items"]} == {
+        question_id,
+        osce_id,
+    }
 
 
 def test_list_quizzes_maps_input_error_to_400(
@@ -1179,7 +1206,7 @@ def test_get_quiz_attempt_question_assistant_returns_400_for_input_error(
         raise InputError("invalid study assistant context")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.quizzes.build_quiz_attempt_question_context",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.build_quiz_attempt_question_context",
         fake_build_context,
     )
 
@@ -1204,7 +1231,7 @@ def test_get_quiz_attempt_question_assistant_returns_404_for_conflict_error(
         raise ConflictError("Quiz attempt target not found")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.quizzes.build_quiz_attempt_question_context",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.build_quiz_attempt_question_context",
         fake_build_context,
     )
 
@@ -1229,7 +1256,7 @@ def test_get_quiz_attempt_question_assistant_returns_500_for_db_error(
         raise CharactersRAGDBError("study assistant context backend unavailable")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.quizzes.build_quiz_attempt_question_context",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.build_quiz_attempt_question_context",
         fake_build_context,
     )
 
@@ -1332,7 +1359,7 @@ def test_convert_remediation_questions_creates_new_deck_with_scheduler_settings(
 
     assert response.status_code == 200
     payload = response.json()
-    created_deck = quizzes_db.get_deck(payload["target_deck"]["id"])
+    created_deck = quizzes_db.flashcard_store.get_deck(payload["target_deck"]["id"])
     assert created_deck is not None
     assert created_deck["review_prompt_side"] == "back"
     assert created_deck["scheduler_type"] == "fsrs"
@@ -1369,8 +1396,8 @@ def test_convert_remediation_questions_preserves_orientation_when_omitted_and_al
     quizzes_db: CharactersRAGDB,
 ):
     attempt_id, question_ids = _create_attempt_with_missed_questions(quizzes_db)
-    deck_id = quizzes_db.add_deck("Quiz Orientation Deck", review_prompt_side="back")
-    quizzes_db.soft_delete_deck_by_id(deck_id)
+    deck_id = quizzes_db.flashcard_store.add_deck("Quiz Orientation Deck", review_prompt_side="back")
+    quizzes_db.flashcard_store.soft_delete_deck_by_id(deck_id)
 
     omitted_response = client_with_quizzes_db.post(
         f"/api/v1/quizzes/attempts/{attempt_id}/remediation-conversions/convert",
@@ -1382,11 +1409,11 @@ def test_convert_remediation_questions_preserves_orientation_when_omitted_and_al
         headers=AUTH_HEADERS,
     )
     assert omitted_response.status_code == 200
-    omitted_deck = quizzes_db.get_deck(deck_id)
+    omitted_deck = quizzes_db.flashcard_store.get_deck(deck_id)
     assert omitted_deck is not None
     assert omitted_deck["review_prompt_side"] == "back"
 
-    quizzes_db.soft_delete_deck_by_id(deck_id)
+    quizzes_db.flashcard_store.soft_delete_deck_by_id(deck_id)
     attempt_id_front, question_ids_front = _create_attempt_with_missed_questions(quizzes_db)
     explicit_front_response = client_with_quizzes_db.post(
         f"/api/v1/quizzes/attempts/{attempt_id_front}/remediation-conversions/convert",
@@ -1399,7 +1426,7 @@ def test_convert_remediation_questions_preserves_orientation_when_omitted_and_al
         headers=AUTH_HEADERS,
     )
     assert explicit_front_response.status_code == 200
-    explicit_front_deck = quizzes_db.get_deck(deck_id)
+    explicit_front_deck = quizzes_db.flashcard_store.get_deck(deck_id)
     assert explicit_front_deck is not None
     assert explicit_front_deck["review_prompt_side"] == "front"
 
@@ -1409,7 +1436,7 @@ def test_convert_remediation_questions_returns_mixed_results_without_replace_act
     quizzes_db: CharactersRAGDB,
 ):
     attempt_id, question_ids = _create_attempt_with_missed_questions(quizzes_db)
-    deck_id = quizzes_db.add_deck("Renal Deck")
+    deck_id = quizzes_db.flashcard_store.add_deck("Renal Deck")
     quizzes_db.convert_quiz_remediation_questions(
         attempt_id=attempt_id,
         question_ids=[question_ids[0]],
@@ -1440,7 +1467,7 @@ def test_convert_remediation_questions_replace_active_returns_superseded_and_cre
     quizzes_db: CharactersRAGDB,
 ):
     attempt_id, question_ids = _create_attempt_with_missed_questions(quizzes_db)
-    deck_id = quizzes_db.add_deck("Renal Deck")
+    deck_id = quizzes_db.flashcard_store.add_deck("Renal Deck")
     quizzes_db.convert_quiz_remediation_questions(
         attempt_id=attempt_id,
         question_ids=[question_ids[0]],
@@ -1479,7 +1506,7 @@ def test_convert_remediation_questions_returns_409_for_conflict(
     monkeypatch,
 ):
     attempt_id, question_ids = _create_attempt_with_missed_questions(quizzes_db)
-    deck_id = quizzes_db.add_deck("Renal Deck")
+    deck_id = quizzes_db.flashcard_store.add_deck("Renal Deck")
 
     def raise_conflict(**_kwargs):
         raise ConflictError("Active remediation conversion already exists.")
@@ -1506,7 +1533,7 @@ def test_convert_remediation_questions_returns_400_for_input_error(
     monkeypatch,
 ):
     attempt_id, question_ids = _create_attempt_with_missed_questions(quizzes_db)
-    deck_id = quizzes_db.add_deck("Renal Deck")
+    deck_id = quizzes_db.flashcard_store.add_deck("Renal Deck")
 
     def raise_input_error(**_kwargs):
         raise InputError("invalid remediation request")
@@ -1533,7 +1560,7 @@ def test_convert_remediation_questions_returns_500_for_db_error(
     monkeypatch,
 ):
     attempt_id, question_ids = _create_attempt_with_missed_questions(quizzes_db)
-    deck_id = quizzes_db.add_deck("Renal Deck")
+    deck_id = quizzes_db.flashcard_store.add_deck("Renal Deck")
 
     def raise_db_error(**_kwargs):
         raise CharactersRAGDBError("remediation backend unavailable")
@@ -1640,12 +1667,12 @@ def test_get_attempt_remediation_conversions_marks_orphaned_linked_flashcards(
         replace_active=False,
     )
     flashcard_uuid = conversion_payload["created_flashcard_uuids"][0]
-    flashcard = quizzes_db.get_flashcard(flashcard_uuid)
+    flashcard = quizzes_db.flashcard_store.get_flashcard(flashcard_uuid)
     assert flashcard is not None
-    quizzes_db.soft_delete_flashcard(flashcard_uuid, expected_version=int(flashcard["version"]))
+    quizzes_db.flashcard_store.soft_delete_flashcard(flashcard_uuid, expected_version=int(flashcard["version"]))
 
     batch_lookup_calls: list[list[str]] = []
-    original_batch_lookup = quizzes_db.get_flashcards_by_uuids
+    original_batch_lookup = quizzes_db.flashcard_store.get_flashcards_by_uuids
 
     def track_batch_lookup(uuids: list[str]):
         batch_lookup_calls.append(list(uuids))
@@ -1654,8 +1681,8 @@ def test_get_attempt_remediation_conversions_marks_orphaned_linked_flashcards(
     def fail_single_lookup(_uuid: str):
         raise AssertionError("Expected remediation orphan detection to use batch flashcard lookup.")
 
-    monkeypatch.setattr(quizzes_db, "get_flashcards_by_uuids", track_batch_lookup)
-    monkeypatch.setattr(quizzes_db, "get_flashcard", fail_single_lookup)
+    monkeypatch.setattr(quizzes_db.flashcard_store, "get_flashcards_by_uuids", track_batch_lookup)
+    monkeypatch.setattr(quizzes_db.flashcard_store, "get_flashcard", fail_single_lookup)
 
     response = client_with_quizzes_db.get(
         f"/api/v1/quizzes/attempts/{attempt_id}/remediation-conversions",
@@ -1677,7 +1704,17 @@ def test_quiz_attempt_question_assistant_respond_persists_user_and_assistant_mes
     attempt_id, question_ids = _create_attempt_with_missed_questions(quizzes_db)
     question_id = question_ids[0]
 
-    async def fake_generate_reply(*, action, context, message=None, provider=None, model=None):
+    async def fake_generate_reply(
+        *,
+        action: str,
+        context: dict[str, Any],
+        message: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        guidance: str | None = None,
+        provider_credentials: Any = None,
+    ) -> dict[str, Any]:
+        """Supply a controlled reply while preserving the generation call contract."""
         assert action == "explain"
         assert context["attempt"]["id"] == attempt_id
         assert context["question"]["id"] == question_id
@@ -1689,7 +1726,7 @@ def test_quiz_attempt_question_assistant_respond_persists_user_and_assistant_mes
         }
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.quizzes.generate_study_assistant_reply",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
         fake_generate_reply,
     )
 
@@ -1705,6 +1742,54 @@ def test_quiz_attempt_question_assistant_respond_persists_user_and_assistant_mes
     assert payload["assistant_message"]["role"] == "assistant"
     assert payload["assistant_message"]["content"] == "The glomerulus is where blood filtration begins."
     assert payload["thread"]["message_count"] == 2
+
+
+@pytest.mark.parametrize(
+    ("provider", "stored", "asks"),
+    [("openai", "openai", ["openai"]), ("openai", "anthropic", ["openai"]), ("not-a-provider", "openai", [])],
+    ids=["own-key", "server-key", "no-usable-provider"],
+)
+def test_quiz_attempt_question_assistant_respond_names_its_provider_to_the_llm_quota(
+    client_with_quizzes_db: TestClient,
+    quizzes_db: CharactersRAGDB,
+    monkeypatch,
+    provider: str,
+    stored: str,
+    asks: list[str],
+):
+    """Past a limit, a reply whose provider runs on the user's own key is answered, unmarked; on the server's
+    key, or with no usable provider, it gets the 402 and the assistant never calls the LLM (TASK-15426)."""
+    from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
+    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402, refuse_llm_work, users_own_key
+
+    attempt_id, question_ids = _create_attempt_with_missed_questions(quizzes_db)
+    question_id = question_ids[0]
+    calls: list[dict[str, Any]] = []
+
+    async def recording_generate_reply(**kwargs: Any) -> dict[str, Any]:
+        calls.append({**kwargs, "prechecked": current_llm_call_context().prechecked})
+        return {"assistant_text": "Filtration.", "structured_payload": {}, "provider": "openai", "model": "gpt-test"}
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
+        recording_generate_reply,
+    )
+    refuse_llm_work(monkeypatch)
+    asked = users_own_key(monkeypatch, stored)
+
+    response = client_with_quizzes_db.post(
+        f"/api/v1/quizzes/attempts/{attempt_id}/questions/{question_id}/assistant/respond",
+        json={"action": "explain", "provider": provider, "model": "gpt-test"},
+        headers=AUTH_HEADERS,
+    )
+
+    assert asked == asks
+    if stored == provider:
+        assert response.status_code == 200, response.text
+        assert [(call["provider_credentials"].api_key, call["prechecked"]) for call in calls] == [("sk-users-own-key", False)]
+    else:
+        assert_llm_quota_402(response)
+        assert calls == []
 
 
 def test_quiz_attempt_question_assistant_respond_returns_409_for_stale_thread_version(
@@ -1733,7 +1818,17 @@ def test_quiz_attempt_question_assistant_respond_returns_409_for_stale_thread_ve
 
     call_count = 0
 
-    async def fake_generate_reply(*, action, context, message=None, provider=None, model=None):
+    async def fake_generate_reply(
+        *,
+        action: str,
+        context: dict[str, Any],
+        message: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        guidance: str | None = None,
+        provider_credentials: Any = None,
+    ) -> dict[str, Any]:
+        """Supply a controlled reply while preserving the generation call contract."""
         nonlocal call_count
         call_count += 1
         return {
@@ -1744,7 +1839,7 @@ def test_quiz_attempt_question_assistant_respond_returns_409_for_stale_thread_ve
         }
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.quizzes.generate_study_assistant_reply",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
         fake_generate_reply,
     )
 
@@ -1767,7 +1862,17 @@ def test_quiz_attempt_question_assistant_respond_returns_409_for_db_conflict(
     attempt_id, question_ids = _create_attempt_with_missed_questions(quizzes_db)
     question_id = question_ids[0]
 
-    async def fake_generate_reply(*, action, context, message=None, provider=None, model=None):
+    async def fake_generate_reply(
+        *,
+        action: str,
+        context: dict[str, Any],
+        message: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        guidance: str | None = None,
+        provider_credentials: Any = None,
+    ) -> dict[str, Any]:
+        """Supply a controlled reply while preserving the generation call contract."""
         _ = (action, context, message, provider, model)
         return {
             "assistant_text": "The glomerulus is where blood filtration begins.",
@@ -1776,6 +1881,8 @@ def test_quiz_attempt_question_assistant_respond_returns_409_for_db_conflict(
             "model": "gpt-test",
         }
 
+    assistant_url = f"/api/v1/quizzes/attempts/{attempt_id}/questions/{question_id}/assistant"
+    before = client_with_quizzes_db.get(assistant_url, headers=AUTH_HEADERS).json()
     original_append = quizzes_db.append_study_assistant_message
     call_count = 0
 
@@ -1787,7 +1894,7 @@ def test_quiz_attempt_question_assistant_respond_returns_409_for_db_conflict(
         return original_append(*args, **kwargs)
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.quizzes.generate_study_assistant_reply",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
         fake_generate_reply,
     )
     monkeypatch.setattr(quizzes_db, "append_study_assistant_message", raise_conflict)
@@ -1800,6 +1907,9 @@ def test_quiz_attempt_question_assistant_respond_returns_409_for_db_conflict(
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Study assistant thread version mismatch"
+    after = client_with_quizzes_db.get(assistant_url, headers=AUTH_HEADERS).json()
+    assert after["messages"] == before["messages"]
+    assert after["thread"] == before["thread"]
 
 
 def test_quiz_attempt_question_assistant_respond_returns_400_for_input_error(
@@ -1810,12 +1920,22 @@ def test_quiz_attempt_question_assistant_respond_returns_400_for_input_error(
     attempt_id, question_ids = _create_attempt_with_missed_questions(quizzes_db)
     question_id = question_ids[0]
 
-    async def raise_input_error(*, action, context, message=None, provider=None, model=None):
+    async def raise_input_error(
+        *,
+        action: str,
+        context: dict[str, Any],
+        message: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        guidance: str | None = None,
+        provider_credentials: Any = None,
+    ) -> dict[str, Any]:
+        """Exercise input-error mapping through the generation call contract."""
         _ = (action, context, message, provider, model)
         raise InputError("invalid study assistant action")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.quizzes.generate_study_assistant_reply",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
         raise_input_error,
     )
 
@@ -1837,12 +1957,22 @@ def test_quiz_attempt_question_assistant_respond_returns_500_for_db_error(
     attempt_id, question_ids = _create_attempt_with_missed_questions(quizzes_db)
     question_id = question_ids[0]
 
-    async def raise_db_error(*, action, context, message=None, provider=None, model=None):
+    async def raise_db_error(
+        *,
+        action: str,
+        context: dict[str, Any],
+        message: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        guidance: str | None = None,
+        provider_credentials: Any = None,
+    ) -> dict[str, Any]:
+        """Exercise storage-error mapping through the generation call contract."""
         _ = (action, context, message, provider, model)
         raise CharactersRAGDBError("study assistant reply backend unavailable")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.quizzes.generate_study_assistant_reply",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
         raise_db_error,
     )
 
@@ -2012,7 +2142,7 @@ def test_generate_quiz_from_quiz_attempt_question_sources(
 ):
     attempt_id, question_ids = _create_attempt_with_missed_questions(quizzes_db)
     question_source_id = f"{attempt_id}:{question_ids[0]}"
-    quizzes_db.upsert_workspace("ws-1", "Workspace One")
+    quizzes_db.workspace_store.upsert_workspace("ws-1", "Workspace One")
 
     async def fake_generate_llm(*, prompt: str, model: str | None = None, **_kwargs):
         assert "Which structure filters blood?" in prompt
@@ -2145,7 +2275,7 @@ def test_generate_quiz_maps_input_error_to_400(
     async def raise_input_error(**_kwargs):
         raise InputError("invalid quiz generation request")
 
-    monkeypatch.setattr(quiz_endpoints, "generate_quiz_from_sources", raise_input_error)
+    monkeypatch.setattr("tldw_Server_API.app.services.quiz_generator.generate_quiz_from_sources", raise_input_error)
 
     response = client_with_quizzes_db.post(
         "/api/v1/quizzes/generate",
@@ -2167,7 +2297,7 @@ def test_generate_quiz_returns_404_for_conflict_error(
     async def raise_conflict(**_kwargs):
         raise ConflictError("Quiz attempt 999 not found")
 
-    monkeypatch.setattr(quiz_endpoints, "generate_quiz_from_sources", raise_conflict)
+    monkeypatch.setattr("tldw_Server_API.app.services.quiz_generator.generate_quiz_from_sources", raise_conflict)
 
     response = client_with_quizzes_db.post(
         "/api/v1/quizzes/generate",
@@ -2189,7 +2319,7 @@ def test_generate_quiz_maps_database_error_to_contextual_500(
     async def raise_db_error(**_kwargs):
         raise CharactersRAGDBError("quiz generation backend unavailable")
 
-    monkeypatch.setattr(quiz_endpoints, "generate_quiz_from_sources", raise_db_error)
+    monkeypatch.setattr("tldw_Server_API.app.services.quiz_generator.generate_quiz_from_sources", raise_db_error)
 
     response = client_with_quizzes_db.post(
         "/api/v1/quizzes/generate",
@@ -2224,7 +2354,7 @@ def test_generate_quiz_endpoint_forwards_question_plan(
             "questions": [],
         }
 
-    monkeypatch.setattr(quiz_endpoints, "generate_quiz_from_sources", fake_generate_quiz_from_sources)
+    monkeypatch.setattr("tldw_Server_API.app.services.quiz_generator.generate_quiz_from_sources", fake_generate_quiz_from_sources)
 
     response = client_with_quizzes_db.post(
         "/api/v1/quizzes/generate",
@@ -2581,3 +2711,94 @@ def test_quiz_json_import_sanitizes_database_error_messages(
             "error": "Failed to create quiz",
         }
     ]
+
+
+def test_generate_rejects_incompatible_types_before_provider_work(
+    client_with_quizzes_db, quizzes_db, monkeypatch
+):
+    note_id = quizzes_db.add_note(title="Nephron", content="The glomerulus filters blood.")
+    provider_calls = []
+
+    async def provider(**kwargs):
+        provider_calls.append(kwargs)
+        return {"questions": []}
+
+    monkeypatch.setattr(quiz_generator, "_call_quiz_generation_llm", provider)
+    response = client_with_quizzes_db.post(
+        "/api/v1/quizzes/generate",
+        json={
+            "sources": [{"source_type": "note", "source_id": note_id}],
+            "generation_profile": "best_of_five",
+            "question_types": ["matching", "multi_select"],
+            "num_questions": 1,
+        },
+        headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 400
+    assert "question types" in response.json()["detail"]
+    assert not provider_calls
+    assert quizzes_db.list_quizzes()["count"] == 0
+
+
+@pytest.mark.parametrize("test_mode_generation", [False, True])
+def test_generate_honors_matching_and_multi_select_without_plan(
+    client_with_quizzes_db, quizzes_db, monkeypatch, test_mode_generation
+):
+    note_id = quizzes_db.add_note(title="Kidneys", content="Kidneys filter blood.")
+    options = ["One", "Two", "Three", "Four"]
+    keys = [{"One": "First", "Two": "Second", "Three": "Third", "Four": "Fourth"}, [0, 2]]
+    types = ["matching", "multi_select"]
+
+    async def provider(*, prompt, **_kwargs):
+        assert "matching" in prompt and "multi_select" in prompt
+        return {"questions": [
+            {
+                "question_type": q_type, "question_text": "Which structures filter blood?",
+                "options": options, "correct_answer": answer,
+                "source_citations": [{"source_type": "note", "source_id": note_id, "quote": "Kidneys filter blood."}],
+            }
+            for q_type, answer in zip(types, keys, strict=True)
+        ]}
+
+    if not test_mode_generation:
+        monkeypatch.setattr(quiz_generator, "_call_quiz_generation_llm", provider)
+    response = client_with_quizzes_db.post(
+        "/api/v1/quizzes/generate",
+        json={
+            "sources": [{"source_type": "note", "source_id": note_id}],
+            "question_types": types,
+            "num_questions": 2,
+        },
+        headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 200, response.text
+    questions = response.json()["questions"]
+    assert [q["question_type"] for q in questions] == types
+    if test_mode_generation:
+        assert set(questions[0]["correct_answer"]) == set(questions[0]["options"])
+        assert questions[1]["correct_answer"] == [0, 1]
+    else:
+        assert [q["correct_answer"] for q in questions] == keys
+
+
+def test_generate_rejects_provider_types_outside_selection(client_with_quizzes_db, quizzes_db, monkeypatch):
+    note_id = quizzes_db.add_note(title="Kidneys", content="Kidneys filter blood.")
+
+    async def provider(**_kwargs):
+        return {"questions": [{
+            "question_type": "true_false", "question_text": "Do kidneys filter blood?", "correct_answer": "true",
+            "source_citations": [{"source_type": "note", "source_id": note_id, "quote": "Kidneys filter blood."}],
+        }]}
+
+    monkeypatch.setattr(quiz_generator, "_call_quiz_generation_llm", provider)
+    response = client_with_quizzes_db.post(
+        "/api/v1/quizzes/generate",
+        json={
+            "sources": [{"source_type": "note", "source_id": note_id}],
+            "question_types": ["fill_blank"], "num_questions": 1,
+        },
+        headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 400
+    assert "unselected question type" in response.json()["detail"]
+    assert quizzes_db.list_quizzes()["count"] == 0

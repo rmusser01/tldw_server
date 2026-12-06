@@ -1167,7 +1167,7 @@
     "message": "審核後儲存"
   },
   "quickIngest_reviewBeforeStorage": {
-    "message": "儲存前審核"
+    "message": "儲存前檢閱擷取的內容"
   },
   "quickIngest_reviewBeforeStorageHint": {
     "message": "先處理，然後在提交到伺服器前於本機編輯草稿。"
@@ -2722,5 +2722,11 @@
   },
   "header_connectionCard_connectedCaption": {
     "message": "現在可以在選項頁和側邊欄中使用聊天和工具。"
+  },
+  "notesSearch_offlineSaveUnavailable": {
+    "message": "在確認您的帳戶和本機儲存空間之前，離線儲存無法使用。您的變更仍未儲存。"
+  },
+  "quickIngest_wizard_addPurpose": {
+    "message": "Add URLs or files. Saved items appear in Media. Knowledge readiness requires confirmed indexing; analysis and chunking settings alone do not confirm it."
   }
 }

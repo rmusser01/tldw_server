@@ -124,6 +124,12 @@ Frontend artifact scripts are branch-aware by default:
 
 The production profile forces the quickstart WebUI path. The development profile forces the advanced/custom-host path, so local feature branches keep the browser-visible API configuration developers expect.
 
+### Standalone documentation
+
+Ship the complete `.next/standalone` directory. The documentation API reads server guides from `Docs/Published` and extension guides from `apps/extension/docs/User_Documentation` inside the bundle. It checks the runtime working directory and at most two parent levels, matching `<bundle>/apps/tldw-frontend`. The WebUI Docker builder copies both guide directories before Next traces them. Copy `public` and `.next/static` into the standalone app as usual.
+
+The all-pages smoke gate waits for `/api/documentation/manifest`, the selected document response and rendered content. A manifest or content HTTP500 fails the check, including responses that finish after the initial page shell appears.
+
 ### repo2txt Route
 
 The web app exposes the shared repo2txt options UI at:
@@ -198,7 +204,7 @@ From `apps/tldw-frontend/` (scripts live in `apps/tldw-frontend/package.json`; u
 
 - `lint` – run ESLint against the codebase.
 - `test` – run Vitest unit tests (for example, auth error mapping).
-- `test:integration` – start the backend (optional) and run frontend tests + smoke checks (runs `Helper_Scripts/run-frontend-integration.sh` for flags and env).
+- `test:integration` – check backend readiness, run the backend integration tests, then run this WebUI's Vitest suite once.
 - `build` – branch-aware artifact build. On `main` it produces the production quickstart artifact; on other branches it produces the development artifact.
 - `build:prod` / `build:dev` – explicit production or development artifact overrides.
 - `compile` – branch-aware webpack validation build using the same profile contract.
@@ -214,6 +220,8 @@ bun run test:integration
 # npm fallback:
 # npm run test:integration
 ```
+
+To run the standalone admin suite through the same harness, run `bash Helper_Scripts/run-frontend-integration.sh` from the repository root.
 
 Common options:
 

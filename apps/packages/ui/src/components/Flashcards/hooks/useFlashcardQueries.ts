@@ -1,3 +1,4 @@
+import type { ServicePromptSnapshot } from "@/services/service-prompts"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import {
   listDecks,
@@ -33,9 +34,11 @@ import {
   exportFlashcardsFile,
   getFlashcardsImportLimits,
   type Deck,
+  type FlashcardsRequestOptions,
   type DeckCreateInput,
   type DeckUpdate,
   type Flashcard,
+  type FlashcardReviewContext,
   type FlashcardTemplateCreate,
   type FlashcardTemplateUpdate,
   type StudyAssistantContextResponse,
@@ -91,6 +94,18 @@ const invalidateFlashcardsQueries = (qc: ReturnType<typeof useQueryClient>) =>
       typeof query.queryKey[0] === "string" &&
       query.queryKey[0].startsWith("flashcards:")
   })
+
+const reportFlashcardMutationError = (message: string, error: unknown) => {
+  if (error instanceof Error && "status" in error &&
+    typeof error.status === "number" && Number.isInteger(error.status) &&
+    error.status >= 400 && error.status <= 599) {
+    // HTTP failures are recoverable by the Flashcards UI. Next's Pages Router turns
+    // console.error(message, Error) into a blocking runtime overlay.
+    console.warn(message, error)
+    return
+  }
+  console.error(message, error)
+}
 
 const getListTotal = (res: { total?: number | null; count?: number }) => (res.total ?? res.count ?? 0)
 const STUDY_ASSISTANT_ACTIONS = ["explain", "mnemonic", "follow_up", "fact_check", "freeform"] as const
@@ -168,33 +183,114 @@ async function fetchDueCounts(
 /**
  * Hook for fetching flashcard decks
  */
-export function useDecksQuery(options?: UseFlashcardQueriesOptions) {
+export function useDecksQuery(options?: UseFlashcardQueriesOptions & { scope?: ServicePromptSnapshot | null }) {
   const { flashcardsEnabled } = useFlashcardsEnabled()
   const visibilityParams = buildWorkspaceVisibilityParams(options)
 
-  return useQuery({
-    queryKey: ["flashcards:decks", visibilityParams],
-    queryFn: () => listDecks(visibilityParams),
-    enabled: options?.enabled ?? flashcardsEnabled
+  const scoped = options?.scope !== undefined
+  const scope = options?.scope
+  const current = !scoped || Boolean(scope && !scope.scopeSignal.aborted)
+  const query = useQuery<Deck[]>({
+    queryKey: scoped ? ["flashcards:decks:scoped", scope?.scopeKey ?? null, visibilityParams] : ["flashcards:decks", visibilityParams],
+    queryFn: async ({ signal }) => {
+      if (!scoped) return listDecks(visibilityParams)
+      if (!scope) throw new DOMException("The deck account is unresolved.", "AbortError")
+      const combinedSignal = AbortSignal.any([signal, scope.scopeSignal])
+      combinedSignal.throwIfAborted()
+      const decks = await listDecks(visibilityParams, { requestScope: scope.requestScope, signal: combinedSignal })
+      combinedSignal.throwIfAborted()
+      return decks
+    },
+    enabled: current && (options?.enabled ?? flashcardsEnabled)
   })
+  const data: Deck[] | undefined = current ? query.data : undefined
+  return { ...query, data, isSuccess: current && query.isSuccess }
+}
+
+// GET /flashcards/decks returns up to 100 entries by default, without a total.
+const DECK_PAGE_SIZE = 100
+
+export function useReviewDeckCatalog(options: UseFlashcardQueriesOptions, deckId: number | null | undefined) {
+  const catalog = useDecksQuery(options)
+  const missingFromFirstPage = deckId != null && catalog.isFetchedAfterMount &&
+    catalog.isSuccess && catalog.fetchStatus === "idle" && !catalog.isPlaceholderData &&
+    catalog.data !== undefined && !catalog.data.some(deck => deck.id === deckId)
+  const checkLaterPages = missingFromFirstPage && (catalog.data?.length ?? 0) >= DECK_PAGE_SIZE
+  const visibility = buildWorkspaceVisibilityParams(options)
+  const laterPages = useQuery({
+    queryKey: ["flashcards:review-deck", visibility,
+      checkLaterPages ? deckId : null, checkLaterPages ? catalog.dataUpdatedAt : null],
+    enabled: checkLaterPages,
+    queryFn: async ({ signal }) => {
+      for (let offset = DECK_PAGE_SIZE; ; offset += DECK_PAGE_SIZE) {
+        const page = await listDecks({ ...visibility, offset, limit: DECK_PAGE_SIZE, signal })
+        signal.throwIfAborted()
+        if (page.some(deck => deck.id === deckId)) return true
+        if (page.length < DECK_PAGE_SIZE) return false
+      }
+    }
+  })
+  return {
+    data: catalog.data,
+    refetch: catalog.refetch,
+    selectedDeckMissing: missingFromFirstPage && (
+      !checkLaterPages || (laterPages.isSuccess && laterPages.fetchStatus === "idle" && laterPages.data === false)
+    )
+  }
 }
 
 /**
  * Hook for fetching next due card for review
  */
-export function useReviewQuery(deckId: number | null | undefined, options?: UseFlashcardQueriesOptions) {
+export function useReviewQuery(
+  deckId: number | null | undefined,
+  options?: UseFlashcardQueriesOptions & {
+    scope?: ServicePromptSnapshot | null
+  }
+) {
   const { flashcardsEnabled } = useFlashcardsEnabled()
   const visibilityParams = buildWorkspaceVisibilityParams(options)
-
-  return useQuery({
-    queryKey: ["flashcards:review:next", deckId, visibilityParams],
-    queryFn: async (): Promise<Flashcard | null> => {
-      const response = await getNextReviewCard(deckId ?? undefined, visibilityParams)
+  const scoped = options?.scope !== undefined
+  const scope = options?.scope
+  const current = !scoped || Boolean(scope && !scope.scopeSignal.aborted)
+  const query = useQuery({
+    queryKey: scoped
+      ? [
+          "flashcards:review:next:scoped",
+          scope?.scopeKey ?? null,
+          deckId,
+          visibilityParams
+        ]
+      : ["flashcards:review:next", deckId, visibilityParams],
+    queryFn: async ({ signal }): Promise<Flashcard | null> => {
+      if (!scoped)
+        return (
+          (await getNextReviewCard(deckId ?? undefined, visibilityParams))
+            .card ?? null
+        )
+      if (!scope)
+        throw new DOMException(
+          "The review account is unresolved.",
+          "AbortError"
+        )
+      const combinedSignal = AbortSignal.any([signal, scope.scopeSignal])
+      combinedSignal.throwIfAborted()
+      const response = await getNextReviewCard(
+        deckId ?? undefined,
+        visibilityParams,
+        { requestScope: scope.requestScope, signal: combinedSignal }
+      )
+      combinedSignal.throwIfAborted()
       return response.card ?? null
     },
-    enabled: options?.enabled ?? flashcardsEnabled,
+    enabled: current && (options?.enabled ?? flashcardsEnabled),
     refetchOnWindowFocus: options?.refetchOnWindowFocus
   })
+  return {
+    ...query,
+    data: current ? query.data : undefined,
+    isSuccess: current && query.isSuccess
+  }
 }
 
 export function useFlashcardAssistantQuery(
@@ -321,8 +417,10 @@ export function useEndFlashcardReviewSessionMutation() {
 
   return useMutation({
     mutationKey: ["flashcards:review-sessions:end"],
-    mutationFn: (reviewSessionId: number) => endFlashcardReviewSession(reviewSessionId),
-    onSuccess: async () => {
+    mutationFn: (params: number | { reviewSessionId: number; options?: FlashcardsRequestOptions }) =>
+      typeof params === "number" ? endFlashcardReviewSession(params) : endFlashcardReviewSession(params.reviewSessionId, params.options),
+    onSuccess: async (_result, params) => {
+      if (typeof params !== "number" && params.options?.signal?.aborted) return
       await invalidateFlashcardsQueries(queryClient)
     }
   })
@@ -369,6 +467,7 @@ export function useCramQueueQuery(
           deck_id: deckId ?? undefined,
           tag: tag || undefined,
           due_status: "all",
+          include_scheduler_preview: true,
           order_by: "due_at",
           limit,
           offset,
@@ -681,12 +780,18 @@ export function useCreateFlashcardMutation() {
 
   return useMutation({
     mutationKey: ["flashcards:create"],
-    mutationFn: (payload: FlashcardCreate) => createFlashcard(payload),
-    onSuccess: () => {
+    mutationFn: ({
+      requestOptions,
+      ...payload
+    }: FlashcardCreate & { requestOptions?: FlashcardsRequestOptions }) =>
+      createFlashcard(payload, requestOptions),
+    onSuccess: (_card, params) => {
+      if (params.requestOptions?.signal?.aborted) return
       invalidateFlashcardsQueries(qc)
     },
-    onError: (error) => {
-      console.error("Failed to create flashcard:", error)
+    onError: (error, params) => {
+      if (params.requestOptions?.signal?.aborted) return
+      reportFlashcardMutationError("Failed to create flashcard:", error)
     }
   })
 }
@@ -699,7 +804,8 @@ export function useCreateFlashcardsBulkMutation() {
 
   return useMutation({
     mutationKey: ["flashcards:create:bulk"],
-    mutationFn: (payload: FlashcardCreate[]) => createFlashcardsBulk(payload),
+    mutationFn: (payload: FlashcardCreate[] | { cards: FlashcardCreate[]; requestOptions?: FlashcardsRequestOptions }) =>
+      Array.isArray(payload) ? createFlashcardsBulk(payload) : createFlashcardsBulk(payload.cards, payload.requestOptions),
     onSuccess: () => {
       invalidateFlashcardsQueries(qc)
     },
@@ -724,6 +830,7 @@ export function useCreateDeckMutation() {
       review_prompt_side?: Deck["review_prompt_side"]
       scheduler_type?: Deck["scheduler_type"]
       scheduler_settings?: Deck["scheduler_settings"]
+      requestOptions?: FlashcardsRequestOptions
     }) => {
       const input: DeckCreateInput = {
         name: params.name.trim()
@@ -744,13 +851,13 @@ export function useCreateDeckMutation() {
       if (params.scheduler_settings !== undefined) {
         input.scheduler_settings = params.scheduler_settings
       }
-      return createDeck(input)
+      return createDeck(input, params.requestOptions)
     },
     onSuccess: () => {
       invalidateFlashcardsQueries(qc)
     },
     onError: (error) => {
-      console.error("Failed to create deck:", error)
+      reportFlashcardMutationError("Failed to create deck:", error)
     }
   })
 }
@@ -763,9 +870,19 @@ export function useUpdateDeckMutation() {
 
   return useMutation({
     mutationKey: ["flashcards:deck:update"],
-    mutationFn: (params: { deckId: number; update: DeckUpdate }) =>
-      updateDeck(params.deckId, params.update),
-    onSuccess: (deck) => {
+    mutationFn: async (params: { deckId: number; update: DeckUpdate; requestOptions?: FlashcardsRequestOptions }) => {
+      params.requestOptions?.signal?.throwIfAborted()
+      const deck = params.requestOptions
+        ? await updateDeck(params.deckId, params.update, params.requestOptions)
+        : await updateDeck(params.deckId, params.update)
+      params.requestOptions?.signal?.throwIfAborted()
+      return deck
+    },
+    onSuccess: (deck, params) => {
+      if (params.requestOptions?.requestScope) {
+        invalidateFlashcardsQueries(qc)
+        return
+      }
       qc.getQueriesData<Deck[]>({ queryKey: ["flashcards:decks"] }).forEach(([queryKey, current]) => {
         if (!current) return
         const params = queryKey[1] as UseFlashcardQueriesOptions | undefined
@@ -783,14 +900,42 @@ export function useUpdateDeckMutation() {
   })
 }
 
-export function useFlashcardTemplatesQuery(options?: UseFlashcardQueriesOptions) {
+export function useFlashcardTemplatesQuery(
+  options?: UseFlashcardQueriesOptions & {
+    scope?: ServicePromptSnapshot | null
+  }
+) {
   const { flashcardsEnabled } = useFlashcardsEnabled()
-
-  return useQuery({
-    queryKey: ["flashcards:templates"],
-    queryFn: () => listFlashcardTemplates({}),
-    enabled: options?.enabled ?? flashcardsEnabled
+  const scoped = options?.scope !== undefined
+  const scope = options?.scope
+  const current = !scoped || Boolean(scope && !scope.scopeSignal.aborted)
+  const query = useQuery({
+    queryKey: scoped
+      ? ["flashcards:templates:scoped", scope?.scopeKey ?? null]
+      : ["flashcards:templates"],
+    queryFn: async ({ signal }) => {
+      if (!scoped) return listFlashcardTemplates({})
+      if (!scope)
+        throw new DOMException(
+          "The template account is unresolved.",
+          "AbortError"
+        )
+      const combinedSignal = AbortSignal.any([signal, scope.scopeSignal])
+      combinedSignal.throwIfAborted()
+      const templates = await listFlashcardTemplates({
+        requestScope: scope.requestScope,
+        signal: combinedSignal
+      })
+      combinedSignal.throwIfAborted()
+      return templates
+    },
+    enabled: current && (options?.enabled ?? flashcardsEnabled)
   })
+  return {
+    ...query,
+    data: current ? query.data : undefined,
+    isSuccess: current && query.isSuccess
+  }
 }
 
 export function useFlashcardTemplateQuery(
@@ -936,17 +1081,21 @@ export function useReviewFlashcardMutation() {
 
   return useMutation({
     mutationKey: ["flashcards:review"],
-    mutationFn: (params: { cardUuid: string; rating: number; answerTimeMs?: number }) =>
+    mutationFn: (params: { cardUuid: string; rating: number; answerTimeMs?: number; reviewContext?: FlashcardReviewContext; reviewSessionId?: number; options?: FlashcardsRequestOptions }) =>
       reviewFlashcard({
         card_uuid: params.cardUuid,
         rating: params.rating,
-        answer_time_ms: params.answerTimeMs
-      }),
-    onSuccess: () => {
+        answer_time_ms: params.answerTimeMs,
+        ...(params.reviewContext ? { review_context: params.reviewContext } : {}),
+        ...(params.reviewSessionId != null ? { review_session_id: params.reviewSessionId } : {})
+      }, params.options),
+    onSuccess: (_result, params) => {
+      if (params.options?.signal?.aborted) return
       invalidateFlashcardsQueries(qc)
     },
-    onError: (error) => {
-      console.error("Failed to submit flashcard review:", error)
+    onError: (error, params) => {
+      if (params.options?.signal?.aborted) return
+      reportFlashcardMutationError("Failed to submit flashcard review:", error)
     }
   })
 }
@@ -994,7 +1143,7 @@ export function useFlashcardAssistantRespondMutation() {
       )
     },
     onError: (error) => {
-      console.error("Failed to respond with flashcard assistant:", error)
+      reportFlashcardMutationError("Failed to respond with flashcard assistant:", error)
     }
   })
 }
@@ -1014,21 +1163,27 @@ export function useGenerateFlashcardsMutation() {
       focusTopics?: string[]
       provider?: string
       model?: string
+      requestOptions?: FlashcardsRequestOptions
     }) => {
-      const hasCardPlan = Array.isArray(params.cardPlan) && params.cardPlan.length > 0
-      return generateFlashcards({
-        text: params.text,
-        num_cards: params.numCards,
-        card_type: hasCardPlan ? undefined : params.cardType,
-        card_plan: hasCardPlan ? params.cardPlan : undefined,
-        difficulty: params.difficulty,
-        focus_topics: params.focusTopics,
-        provider: params.provider,
-        model: params.model
-      })
+      const hasCardPlan =
+        Array.isArray(params.cardPlan) && params.cardPlan.length > 0
+      return generateFlashcards(
+        {
+          text: params.text,
+          num_cards: params.numCards,
+          card_type: hasCardPlan ? undefined : params.cardType,
+          card_plan: hasCardPlan ? params.cardPlan : undefined,
+          difficulty: params.difficulty,
+          focus_topics: params.focusTopics,
+          provider: params.provider,
+          model: params.model
+        },
+        params.requestOptions
+      )
     },
-    onError: (error) => {
-      console.error("Failed to generate flashcards:", error)
+    onError: (error, params) => {
+      if (params.requestOptions?.signal?.aborted) return
+      reportFlashcardMutationError("Failed to generate flashcards:", error)
     }
   })
 }
@@ -1145,6 +1300,13 @@ export function useFlashcardsEnabled() {
 }
 
 /**
+ * Stale window for due-count reads (WP-46). Until the server ships an
+ * aggregate due-counts endpoint (tracked on TASK-13515), the per-deck N+1
+ * fan-out runs at most once per minute instead of per observer mount.
+ */
+const DUE_COUNTS_STALE_TIME_MS = 60_000
+
+/**
  * Hook for fetching due counts across statuses
  */
 export function useDueCountsQuery(deckId?: number | null, options?: UseFlashcardQueriesOptions) {
@@ -1154,7 +1316,8 @@ export function useDueCountsQuery(deckId?: number | null, options?: UseFlashcard
   return useQuery({
     queryKey: ["flashcards:due-counts", deckId, visibilityParams],
     queryFn: () => fetchDueCounts(deckId, options),
-    enabled: options?.enabled ?? flashcardsEnabled
+    enabled: options?.enabled ?? flashcardsEnabled,
+    staleTime: DUE_COUNTS_STALE_TIME_MS
   })
 }
 
@@ -1174,7 +1337,8 @@ export function useDeckDueCountsQuery(options?: UseFlashcardQueriesOptions) {
       )
       return Object.fromEntries(entries) as Record<number, DueCounts>
     },
-    enabled: options?.enabled ?? flashcardsEnabled
+    enabled: options?.enabled ?? flashcardsEnabled,
+    staleTime: DUE_COUNTS_STALE_TIME_MS
   })
 }
 

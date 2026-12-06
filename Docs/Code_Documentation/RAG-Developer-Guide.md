@@ -9,7 +9,7 @@ Use this guide for architecture and extension decisions. Do not treat it as the 
 Primary ownership areas:
 
 - API surface: `tldw_Server_API/app/api/v1/endpoints/rag_unified.py` and `tldw_Server_API/app/api/v1/endpoints/rag_health.py`.
-- Public schemas: `tldw_Server_API/app/api/v1/schemas/rag_schemas_unified.py`.
+- Public schemas: defined in `tldw_Server_API/app/core/RAG/rag_schemas_unified.py`, re-exported from `tldw_Server_API/app/api/v1/schemas/rag_schemas_unified.py`.
 - Core orchestration: `tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py`.
 - Retrieval and indexing: `tldw_Server_API/app/core/RAG/rag_service/database_retrievers.py` and `tldw_Server_API/app/core/RAG/rag_service/vector_stores/`.
 - Profiles: `tldw_Server_API/app/core/RAG/rag_service/profiles.py`.
@@ -97,6 +97,43 @@ Important route variants:
 
 `profiles.py` owns named presets. Built-in profiles are `production`, `research`, `cheap`, `fast`, `balanced`, and `accuracy`. Public request-time `rag_profile` currently accepts `fast`, `balanced`, and `accuracy`; lower-level profile helpers can build kwargs for all registered profiles.
 
+## Pipeline Layout
+
+`unified_rag_pipeline(...)` in `unified_pipeline.py` is a kwargs shim. Its signature and `**kwargs` are a public contract (the request transport reads it with `inspect.signature`), so it keeps every keyword. Its body is a docstring plus one `return await run_rag_pipeline(RagRunConfig.from_call_locals(locals()))`; it does nothing else. New code calls `run_rag_pipeline(RagRunConfig.from_kwargs(**kw))` directly; the 14 in-tree callers (endpoints, workers, the MCP module and the like) do. Only the by-reference seams (the batch wrapper, `simple_search`, the streaming handoff) and external callers that pass keywords still go through the shim.
+
+`run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult`, defined right after the shim, is the orchestrator. It builds `state = PipelineState(rcfg)`, then calls the stage functions in order inside one `try` whose `finally` runs `finalize_run`. All of that sits in an outer `try`/`finally` that calls `state.release()`, which clears every slot so the state's reference cycle (the published closures capture it) cannot keep the retriever and its DB handles alive after the call. It keeps only the small inline pieces (the empty-query return, the outer error ladder and the result tail). It has no nested functions, lambdas or classes, and it reads no signature parameter by name; its only inputs are `rcfg` and `state`.
+
+The stage code lives in `rag_service/pipeline/`:
+
+| Module | Holds |
+|---|---|
+| `run_config.py` | `RagRunConfig`, a frozen dataclass of 17 frozen sub-configs, built with `RagRunConfig.from_kwargs(**kw)` (new code, and every direct caller) or `from_call_locals(locals())` (the shim) |
+| `run_state.py` | `PipelineState` (per-run mutable slots and the helper methods that used to be closures) and `EarlyReturn` |
+| `prepare.py` | `prepare_request`, `apply_search_depth_presets`, `init_run` |
+| `scope.py` | `resolve_sources` |
+| `query_prep.py` | clarification and spell check, classification, guardrail defaults, expansion, routing, HyDE and temporal filters |
+| `research.py` | the agentic research loop |
+| `retrieval.py` | cache lookup and `run_retrieval` with its leaves (retriever setup, HyDE merge, PRF, decomposition, diagnostics) |
+| `processing.py`, `augment.py`, `filters.py`, `self_correct.py` | document processing, passage augmentation, content and security filters, self-correction |
+| `rerank.py`, `post_retrieval.py` | reranking, web fallback, source explanation, citations |
+| `generation.py` | answer generation and multi-turn synthesis |
+| `verification.py`, `claims.py` | post-generation verification, adaptive rerun, claims |
+| `post_processing.py` | `finish_answer`, `store_and_observe`, `finalize_run` |
+
+Every stage function has the shape `[async] def run_x(rcfg: RagRunConfig, state: PipelineState) -> None`. A stage calls its own leaves by bare name and other modules through `from . import <module> as _<module>`.
+
+Three rules apply when you edit pipeline code:
+
+- **`up.<name>`**: a stage module reads anything defined in `unified_pipeline.py` (helpers, imported collaborators, `logger`) as `up.<name>`, through `from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up`. Never `from ...unified_pipeline import name`. Tests patch names on `unified_pipeline`, and a stage that bound the name locally would ignore the patch. A structure pin in `tests/lint/test_rag_pipeline_structure_pins.py` fails the build if a stage module does.
+- **`state.<slot>`**: a value that more than one stage reads or writes is a `PipelineState` slot, never a local. The 35 parameters the old body reassigned (`query`, `top_k`, `enable_reranking`, ...) are slots too. Reading an unset slot raises `UnboundLocalError`, as the old local did. Add a slot to `PipelineState.__slots__` before using it; a pin checks that every `state.<attr>` names a slot or method.
+- **`rcfg.<group>.<field>`**: request inputs that a run does not change are read from the frozen config, for example `rcfg.retrieval.search_mode` or `rcfg.scope.user_id`. The pin `test_every_rcfg_read_names_a_config_field` checks each read. Never write to `rcfg`, and never rebuild it with `dataclasses.replace` for the adaptive rerun: the rerun deliberately passes its fixed keyword list to `up.unified_rag_pipeline` so the knobs it resets stay reset.
+
+Stage moves are checked by `Helper_Scripts/rag_split/rag_split.py` (`shared`, `apply`, `verify`) against the manifests in `Helper_Scripts/rag_split/manifests/`. The golden test `tests/RAG_NEW/unit/test_unified_pipeline_golden.py` pins the observable behavior and must not change in a refactor.
+
+The research loop checks each planned action against the active query classification before execution or reuse. Local searches use the request's database handles, selected sources, ID filters, workspace, search mode, and minimum score. Repeated searches count each local document once toward the request's result limit. Requests that include SQL or claims use the ordinary retrieval pipeline for those sources' specialized configuration.
+
+Web search supplies snippets. The first successful scrape replaces a discovered snippet with article text. Later scrapes of the requested or final URL reuse that text. An unsuccessful scrape can be retried.
+
 ## Extension Points
 
 Retrieval source:
@@ -121,6 +158,7 @@ Reranker:
 2. Wire strategy selection through the pipeline.
 3. Expose only stable knobs in `UnifiedRAGRequest` and batch schema.
 4. Add tests for ordering, truncation, score metadata, and failure fallback.
+5. Keep model weights separate from request settings such as `top_k`. Each local loader retains up to four model configurations per server process and shares concurrent loads for the same configuration. A failed load can be retried. Async callers offload synchronous factories, and each loaded model runs inference serially on its own worker. Already-running inference can finish after a request is cancelled.
 
 Query expansion:
 

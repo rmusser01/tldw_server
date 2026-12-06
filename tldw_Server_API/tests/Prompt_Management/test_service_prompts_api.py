@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     DatabaseError,
     PromptsDatabase,
 )
+from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summarization
 
 pytestmark = pytest.mark.integration
 
@@ -87,12 +88,152 @@ def test_service_prompt_catalog_returns_exact_metadata_without_prompt_bodies(
     assert response.headers["cache-control"] == "no-store"
     assert response.json() == [
         {
+            "id": "writing.feedback.mood",
+            "label": "Writing feedback: Mood",
+            "description": "Controls mood classification guidance. The seven allowed moods, one-word response, passage and provider settings remain fixed.",
+            "parts": [
+                {
+                    "key": "system_semantics",
+                    "label": "Classifier guidance",
+                    "mode": "literal",
+                    "required_variables": []
+                },
+                {
+                    "key": "classification_semantics",
+                    "label": "Classification instructions",
+                    "mode": "literal",
+                    "required_variables": []
+                }
+            ],
+            "affected_workflows": [
+                {
+                    "id": "writing.feedback",
+                    "label": "Writing Playground feedback"
+                }
+            ]
+        },
+        {
+            "id": "writing.feedback.echo",
+            "label": "Writing feedback: Echo",
+            "description": "Controls the five reader reactions. Persona identities, rotation, passage and provider settings remain fixed.",
+            "parts": [
+                {
+                    "key": "alex_system",
+                    "label": "Alex instructions",
+                    "mode": "literal",
+                    "required_variables": []
+                },
+                {
+                    "key": "sam_system",
+                    "label": "Sam instructions",
+                    "mode": "literal",
+                    "required_variables": []
+                },
+                {
+                    "key": "max_system",
+                    "label": "Max instructions",
+                    "mode": "literal",
+                    "required_variables": []
+                },
+                {
+                    "key": "riley_system",
+                    "label": "Riley instructions",
+                    "mode": "literal",
+                    "required_variables": []
+                },
+                {
+                    "key": "jordan_system",
+                    "label": "Jordan instructions",
+                    "mode": "literal",
+                    "required_variables": []
+                }
+            ],
+            "affected_workflows": [
+                {
+                    "id": "writing.feedback",
+                    "label": "Writing Playground feedback"
+                }
+            ]
+        },
+        {
+            "id": "writing.agent.quick",
+            "label": "Writing Agent: Quick",
+            "description": "Controls writing assistance instructions. Manuscript context and provider settings remain fixed.",
+            "parts": [{"key": "system", "label": "System instructions", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [{"id": "writing.agent", "label": "Writing Playground AI Agent"}],
+        },
+        {
+            "id": "writing.agent.planning",
+            "label": "Writing Agent: Planning",
+            "description": "Controls writing assistance instructions. Manuscript context and provider settings remain fixed.",
+            "parts": [{"key": "system", "label": "System instructions", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [{"id": "writing.agent", "label": "Writing Playground AI Agent"}],
+        },
+        {
+            "id": "writing.agent.brainstorm",
+            "label": "Writing Agent: Brainstorm",
+            "description": "Controls writing assistance instructions. Manuscript context and provider settings remain fixed.",
+            "parts": [{"key": "system", "label": "System instructions", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [{"id": "writing.agent", "label": "Writing Playground AI Agent"}],
+        },
+        {
+            "id": "writing.continuation.predict",
+            "label": "Writing continuation: Predict",
+            "description": "Controls non-chat continuation instructions. Context, fill templates, stopping rules and provider settings remain fixed.",
+            "parts": [{"key": "system", "label": "System instructions", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [{"id": "writing.continuation", "label": "Writing Playground continuation"}],
+        },
+        {
+            "id": "writing.continuation.fill",
+            "label": "Writing continuation: Fill",
+            "description": "Controls non-chat continuation instructions. Context, fill templates, stopping rules and provider settings remain fixed.",
+            "parts": [{"key": "system", "label": "System instructions", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [{"id": "writing.continuation", "label": "Writing Playground continuation"}],
+        },
+        {
+            "id": "study.assistant.explain",
+            "label": "Study explanation",
+            "description": "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed.",
+            "parts": [{"key": "guidance", "label": "Guidance", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [
+                {"id": "study.assistant.flashcard", "label": "Flashcard Study Assistant"},
+                {"id": "study.assistant.quiz", "label": "Quiz Study Assistant"},
+            ],
+        },
+        {
+            "id": "study.assistant.mnemonic",
+            "label": "Study mnemonic",
+            "description": "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed.",
+            "parts": [{"key": "guidance", "label": "Guidance", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [
+                {"id": "study.assistant.flashcard", "label": "Flashcard Study Assistant"},
+                {"id": "study.assistant.quiz", "label": "Quiz Study Assistant"},
+            ],
+        },
+        {
+            "id": "study.assistant.followup",
+            "label": "Study follow-up",
+            "description": "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed.",
+            "parts": [{"key": "guidance", "label": "Guidance", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [
+                {"id": "study.assistant.flashcard", "label": "Flashcard Study Assistant"},
+                {"id": "study.assistant.quiz", "label": "Quiz Study Assistant"},
+            ],
+        },
+        {
+            "id": "study.assistant.freeform",
+            "label": "Study freeform response",
+            "description": "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed.",
+            "parts": [{"key": "guidance", "label": "Guidance", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [
+                {"id": "study.assistant.flashcard", "label": "Flashcard Study Assistant"},
+                {"id": "study.assistant.quiz", "label": "Quiz Study Assistant"},
+            ],
+        },
+        {
             "id": "chat.rag.answer",
             "label": "RAG answer",
-            "description": (
-                "Controls how retrieved context and the current question are "
-                "presented to the model."
-            ),
+            "description": ("Controls how retrieved context and the current question are presented to the model."),
             "parts": [
                 {
                     "key": "template",
@@ -111,10 +252,7 @@ def test_service_prompt_catalog_returns_exact_metadata_without_prompt_bodies(
         {
             "id": "chat.rag.question_rewrite",
             "label": "RAG follow-up rewrite",
-            "description": (
-                "Controls how a conversational follow-up is rewritten into a "
-                "standalone retrieval query."
-            ),
+            "description": ("Controls how a conversational follow-up is rewritten into a standalone retrieval query."),
             "parts": [
                 {
                     "key": "template",
@@ -132,10 +270,7 @@ def test_service_prompt_catalog_returns_exact_metadata_without_prompt_bodies(
         {
             "id": "chat.web_search.answer",
             "label": "Web-search answer",
-            "description": (
-                "Controls how normalized web-search results are presented for the "
-                "final answer."
-            ),
+            "description": ("Controls how normalized web-search results are presented for the final answer."),
             "parts": [
                 {
                     "key": "template",
@@ -152,9 +287,7 @@ def test_service_prompt_catalog_returns_exact_metadata_without_prompt_bodies(
         {
             "id": "chat.title.generation",
             "label": "Conversation title",
-            "description": (
-                "Controls the instruction used to generate automatic conversation titles."
-            ),
+            "description": ("Controls the instruction used to generate automatic conversation titles."),
             "parts": [
                 {
                     "key": "user_template",
@@ -163,16 +296,112 @@ def test_service_prompt_catalog_returns_exact_metadata_without_prompt_bodies(
                     "required_variables": ["query"],
                 }
             ],
-            "affected_workflows": [
-                {"id": "chat.title.generation", "label": "Automatic conversation titles"}
+            "affected_workflows": [{"id": "chat.title.generation", "label": "Automatic conversation titles"}],
+        },
+        {
+            "id": "image.prompt.refinement",
+            "label": "Image prompt refinement",
+            "description": ("Controls the semantic instructions used to refine image-generation prompt drafts."),
+            "parts": [
+                {
+                    "key": "system_semantics",
+                    "label": "Refinement guidance",
+                    "mode": "literal",
+                    "required_variables": [],
+                },
+                {
+                    "key": "rewrite_semantics",
+                    "label": "Rewrite guidance",
+                    "mode": "literal",
+                    "required_variables": [],
+                },
             ],
+            "affected_workflows": [{"id": "image.prompt.refinement", "label": "Image prompt refinement"}],
+        },
+        {
+            "id": "media.document.summarization",
+            "label": "Document summarization",
+            "description": "Controls system instructions for synchronous document analysis. Without a saved override, server defaults apply.",
+            "parts": [{"key": "system", "label": "System instructions", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [{"id": "media.document.summarization", "label": "Synchronous document analysis"}],
+        },
+        {
+            "id": "media.pdf.summarization",
+            "label": "PDF summarization",
+            "description": "Controls system instructions for synchronous PDF analysis. Without a saved override, server defaults apply.",
+            "parts": [{"key": "system", "label": "System instructions", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [{"id": "media.pdf.summarization", "label": "Synchronous PDF analysis"}],
+        },
+        {
+            "id": "media.ebook.summarization",
+            "label": "EPUB summarization",
+            "description": "Controls system instructions for synchronous EPUB analysis. Without a saved override, server defaults apply.",
+            "parts": [{"key": "system", "label": "System instructions", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [{"id": "media.ebook.summarization", "label": "Synchronous EPUB analysis"}],
+        },
+        {
+            "id": "media.email.summarization",
+            "label": "Email summarization",
+            "description": "Controls system instructions for synchronous email analysis. Without a saved override, server defaults apply.",
+            "parts": [{"key": "system", "label": "System instructions", "mode": "literal", "required_variables": []}],
+            "affected_workflows": [{"id": "media.email.summarization", "label": "Synchronous email analysis"}],
+        },
+        {
+            "id": "media.audio.analysis",
+            "label": "Audio summarization",
+            "description": "Controls system and user instructions for synchronous audio analysis. Without a saved override, server defaults apply.",
+            "parts": [
+                {"key": "system", "label": "System instructions", "mode": "literal", "required_variables": []},
+                {"key": "user", "label": "User instructions", "mode": "literal", "required_variables": []},
+            ],
+            "affected_workflows": [{"id": "media.audio.analysis", "label": "Synchronous audio analysis"}],
+        },
+        {
+            "id": "media.video.summarization",
+            "label": "Video summarization",
+            "description": "Controls system instructions and recursive final-summary instructions for synchronous video analysis. Without a saved override, server defaults apply.",
+            "parts": [
+                {"key": "system", "label": "System instructions", "mode": "literal", "required_variables": []},
+                {
+                    "key": "final_summary",
+                    "label": "Final-summary instructions",
+                    "mode": "literal",
+                    "required_variables": [],
+                },
+            ],
+            "affected_workflows": [{"id": "media.video.summarization", "label": "Synchronous video analysis"}],
+        },
+        {
+            "id": "media.web.summarization",
+            "label": "Web article summarization",
+            "description": "Controls summary instructions for synchronous web scraping and web-content ingestion. Reset restores each scraping engine's existing defaults; the displayed defaults are the deployed web-article prompts.",
+            "parts": [
+                {"key": "system", "label": "System instructions", "mode": "literal", "required_variables": []},
+                {"key": "user", "label": "User instructions", "mode": "literal", "required_variables": []},
+            ],
+            "affected_workflows": [
+                {"id": "media.web.summarization", "label": "Synchronous web scraping and ingestion"}
+            ],
+        },
+        {
+            "id": "media.document.insights",
+            "label": "Document Insights",
+            "description": "Controls analysis and presentation guidance for document insights. JSON output requirements and requested categories remain fixed.",
+            "parts": [
+                {"key": "analysis_guidance", "label": "Analysis guidance", "mode": "literal", "required_variables": []},
+                {
+                    "key": "presentation_guidance",
+                    "label": "Presentation guidance",
+                    "mode": "literal",
+                    "required_variables": [],
+                },
+            ],
+            "affected_workflows": [{"id": "media.document.insights", "label": "Document workspace insights"}],
         },
         {
             "id": "media.text.translation",
             "label": "Text translation",
-            "description": (
-                "Controls the visible instructions used by synchronous text translation."
-            ),
+            "description": ("Controls the visible instructions used by synchronous text translation."),
             "parts": [
                 {
                     "key": "system",
@@ -187,9 +416,7 @@ def test_service_prompt_catalog_returns_exact_metadata_without_prompt_bodies(
                     "required_variables": ["target_language", "text"],
                 },
             ],
-            "affected_workflows": [
-                {"id": "media.text.translation", "label": "Text translation"}
-            ],
+            "affected_workflows": [{"id": "media.text.translation", "label": "Text translation"}],
         },
         {
             "id": "notes.title.generate",
@@ -209,9 +436,7 @@ def test_service_prompt_catalog_returns_exact_metadata_without_prompt_bodies(
                     "required_variables": [],
                 },
             ],
-            "affected_workflows": [
-                {"id": "notes.title.generate", "label": "Automatic Notes titles"}
-            ],
+            "affected_workflows": [{"id": "notes.title.generate", "label": "Automatic Notes titles"}],
         },
     ]
     assert "You are a helpful AI assistant" not in response.text
@@ -228,6 +453,197 @@ def test_service_prompt_detail_returns_packaged_state_without_caching(api_contex
     assert body["saved_parts"] is None
     assert body["effective_parts"] == body["default_parts"]
     assert set(body["default_parts"]) == {"system", "user_template"}
+
+
+def test_web_settings_save_pair_atomically_and_reset_deployment_defaults(
+    api_context: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Web instructions share atomic updates and expose the deployed article defaults."""
+    from tldw_Server_API.app.core.Context_Integrity import prompt_loader
+
+    (tmp_path / "webscraping.prompts.yaml").write_text(
+        "article_summary_system: Deployment system\narticle_summary_user: Deployment summary\n"
+    )
+    monkeypatch.setattr(prompt_loader, "_prompts_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(prompt_loader, "get_global_context_integrity_resolver", lambda: None)
+    path = "/api/v1/service-prompts/media.web.summarization"
+    defaults = {"system": "Deployment system", "user": "Deployment summary"}
+    assert api_context.client.get(path).json()["effective_parts"] == defaults
+    parts = {"system": "System {literal}", "user": "Summary {literal}"}
+    saved = api_context.client.put(path, json={"parts": parts, "expected_revision": None})
+    assert saved.status_code == 200
+    revision = saved.json()["revision"]
+    partial = api_context.client.put(path, json={"parts": {"user": "Incomplete"}, "expected_revision": revision})
+    assert partial.status_code == 422
+    assert api_context.client.get(path).json()["effective_parts"] == parts
+    reset = api_context.client.delete(path, params={"expected_revision": revision})
+    assert reset.status_code == 200
+    assert reset.json()["effective_parts"] == defaults
+
+
+def test_video_settings_save_pair_atomically_and_reset_defaults(
+    api_context: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two video stages remain one atomic Settings value with effective defaults."""
+    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summary
+
+    monkeypatch.setattr(summary, "_resolve_default_system_prompt", lambda: "Deployment system")
+    path = "/api/v1/service-prompts/media.video.summarization"
+    defaults = {
+        "system": "Deployment system",
+        "final_summary": "Summarize the key points from the preceding text sections.",
+    }
+    detail = api_context.client.get(path)
+    assert detail.status_code == 200
+    assert detail.json()["effective_parts"] == defaults
+    parts = {"system": "System {literal}", "final_summary": "Final {literal}"}
+    saved = api_context.client.put(path, json={"parts": parts, "expected_revision": None})
+    assert saved.status_code == 200
+    revision = saved.json()["revision"]
+    partial = api_context.client.put(path, json={"parts": {"system": "Incomplete"}, "expected_revision": revision})
+    assert partial.status_code == 422
+    assert api_context.client.get(path).json()["effective_parts"] == parts
+    reset = api_context.client.delete(path, params={"expected_revision": revision})
+    assert reset.status_code == 200
+    assert reset.json()["effective_parts"] == defaults
+
+
+def test_audio_settings_save_pair_atomically_and_reset_deployment_defaults(
+    api_context: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Partial writes cannot replace either half; reset returns effective audio file defaults."""
+    from tldw_Server_API.app.core.Context_Integrity import prompt_loader
+
+    (tmp_path / "audio.prompts.yaml").write_text(
+        "system_prompt: Deployment system\ntranscription_analysis_summary: Deployment user\n"
+    )
+    monkeypatch.setattr(prompt_loader, "_prompts_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(prompt_loader, "get_global_context_integrity_resolver", lambda: None)
+    path = "/api/v1/service-prompts/media.audio.analysis"
+    defaults = {"system": "Deployment system", "user": "Deployment user"}
+    detail = api_context.client.get(path)
+    assert detail.status_code == 200
+    assert detail.json()["effective_parts"] == defaults
+    parts = {"system": "System {literal}", "user": "User {literal}"}
+    saved = api_context.client.put(path, json={"parts": parts, "expected_revision": None})
+    assert saved.status_code == 200
+    assert saved.json()["effective_parts"] == parts
+    revision = saved.json()["revision"]
+    partial = api_context.client.put(path, json={"parts": {"system": "Incomplete"}, "expected_revision": revision})
+    assert partial.status_code == 422
+    assert api_context.client.get(path).json()["effective_parts"] == parts
+    reset = api_context.client.delete(path, params={"expected_revision": revision})
+    assert reset.status_code == 200
+    assert reset.json()["effective_parts"] == defaults
+
+
+@pytest.mark.parametrize(
+    "prompt_id",
+    [
+        "media.document.summarization",
+        "media.pdf.summarization",
+        "media.ebook.summarization",
+        "media.email.summarization",
+    ],
+)
+def test_summary_prompt_can_be_saved_and_reset(api_context: SimpleNamespace, prompt_id: str) -> None:
+    """Exercise independent media guidance through the generic save/reset API."""
+    path = f"/api/v1/service-prompts/{prompt_id}"
+    parts = {"system": "Summarize in French. Preserve literal {braces}."}
+    saved = api_context.client.put(path, json={"parts": parts, "expected_revision": None})
+    assert saved.status_code == 200
+    assert saved.json()["effective_parts"] == parts
+    reset = api_context.client.delete(path, params={"expected_revision": saved.json()["revision"]})
+    assert reset.status_code == 200
+    assert reset.json()["source"] == "packaged"
+
+
+@pytest.mark.parametrize(
+    "prompt_id",
+    [
+        "media.document.summarization",
+        "media.pdf.summarization",
+        "media.ebook.summarization",
+        "media.email.summarization",
+    ],
+)
+def test_summary_settings_uses_deployment_default_for_detail_and_reset(
+    api_context: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, prompt_id: str
+) -> None:
+    """Saving an unchanged Settings draft must preserve the actual runtime default."""
+    monkeypatch.setattr(summarization, "load_prompt", lambda *args: "Deployment summary guidance.")
+    path = f"/api/v1/service-prompts/{prompt_id}"
+    detail = api_context.client.get(path)
+    assert detail.status_code == 200
+    assert detail.json()["effective_parts"] == {"system": "Deployment summary guidance."}
+    saved = api_context.client.put(path, json={"parts": detail.json()["effective_parts"], "expected_revision": None})
+    assert saved.status_code == 200
+    assert saved.json()["effective_parts"] == {"system": "Deployment summary guidance."}
+    reset = api_context.client.delete(path, params={"expected_revision": saved.json()["revision"]})
+    assert reset.status_code == 200
+    assert reset.json()["effective_parts"] == {"system": "Deployment summary guidance."}
+    assert reset.json()["saved_parts"] is None
+
+
+@pytest.mark.parametrize("mode", ["quick", "planning", "brainstorm"])
+def test_writing_agent_prompt_save_reset_and_mode_isolation(api_context: SimpleNamespace, mode: str) -> None:
+    """A writing-mode override stays literal and does not affect another mode."""
+    path = f"/api/v1/service-prompts/writing.agent.{mode}"
+    defaults = api_context.client.get(path).json()["default_parts"]
+    other_mode = "planning" if mode == "quick" else "quick"
+    other_path = f"/api/v1/service-prompts/writing.agent.{other_mode}"
+    other_defaults = api_context.client.get(other_path).json()["effective_parts"]
+    custom = {"system": "Advise in French {literally}."}
+    saved = api_context.client.put(path, json={"parts": custom, "expected_revision": None})
+    assert saved.status_code == 200
+    assert api_context.client.get(path).json()["effective_parts"] == custom
+    assert api_context.client.get(other_path).json()["effective_parts"] == other_defaults
+    reset = api_context.client.delete(path, params={"expected_revision": saved.json()["revision"]})
+    assert reset.status_code == 200
+    assert reset.json()["effective_parts"] == defaults
+
+
+@pytest.mark.parametrize("mode", ["predict", "fill"])
+def test_writing_continuation_prompt_save_reset_and_mode_isolation(
+    api_context: SimpleNamespace, mode: str
+) -> None:
+    """Continuation overrides stay literal and remain isolated by mode."""
+    path = f"/api/v1/service-prompts/writing.continuation.{mode}"
+    defaults = api_context.client.get(path).json()["default_parts"]
+    other_mode = "fill" if mode == "predict" else "predict"
+    other_path = f"/api/v1/service-prompts/writing.continuation.{other_mode}"
+    other_defaults = api_context.client.get(other_path).json()["effective_parts"]
+    custom = {"system": "Continue around {literal} braces."}
+    saved = api_context.client.put(path, json={"parts": custom, "expected_revision": None})
+    assert saved.status_code == 200
+    assert api_context.client.get(path).json()["effective_parts"] == custom
+    assert api_context.client.get(other_path).json()["effective_parts"] == other_defaults
+    reset = api_context.client.delete(path, params={"expected_revision": saved.json()["revision"]})
+    assert reset.status_code == 200
+    assert reset.json()["effective_parts"] == defaults
+
+
+@pytest.mark.parametrize(
+    "kind,keys",
+    [
+        ("mood", ["system_semantics", "classification_semantics"]),
+        ("echo", ["alex_system", "sam_system", "max_system", "riley_system", "jordan_system"]),
+    ],
+)
+def test_writing_feedback_prompt_atomic_save_and_reset(api_context: SimpleNamespace, kind: str, keys: list[str]) -> None:
+    """Feedback parts save atomically and reset through the existing generic API."""
+    path = f"/api/v1/service-prompts/writing.feedback.{kind}"
+    before = api_context.client.get(path)
+    assert before.status_code == 200
+    custom = {key: f"Custom {key} {{literal}}" for key in keys}
+    incomplete = api_context.client.put(path, json={"parts": {keys[0]: "Partial"}, "expected_revision": None})
+    assert incomplete.status_code == 422
+    saved = api_context.client.put(path, json={"parts": custom, "expected_revision": None})
+    assert saved.status_code == 200
+    assert api_context.client.get(path).json()["effective_parts"] == custom
+    reset = api_context.client.delete(path, params={"expected_revision": saved.json()["revision"]})
+    assert reset.status_code == 200
+    assert reset.json()["effective_parts"] == before.json()["default_parts"]
 
 
 def test_title_prompt_can_be_saved_and_reset_through_generic_api(api_context) -> None:
@@ -504,9 +920,7 @@ def test_service_prompt_semantic_validation_is_safe_and_field_keyed(api_context)
         "detail": {
             "code": "service_prompt_validation_failed",
             "message": "Service Prompt validation failed.",
-            "field_errors": {
-                "user_template": "Template variables must match the registered variables exactly once."
-            },
+            "field_errors": {"user_template": "Template variables must match the registered variables exactly once."},
         }
     }
     assert secret not in response.text
@@ -597,9 +1011,12 @@ def test_service_prompt_structural_validation_hides_authored_field_names(
 def test_service_prompt_validation_location_preserves_only_public_segments() -> None:
     sentinel = "STRUCTURAL-LOCATION-MUST-NOT-LEAK"
 
-    assert service_prompts_module._sanitize_validation_location(
-        ("body", "parts", sentinel, 3)
-    ) == ["body", "parts", "field", 3]
+    assert service_prompts_module._sanitize_validation_location(("body", "parts", sentinel, 3)) == [
+        "body",
+        "parts",
+        "field",
+        3,
+    ]
 
 
 def test_service_prompt_store_failure_is_content_free(api_context) -> None:
@@ -664,10 +1081,13 @@ def test_service_prompt_api_key_scopes_and_jwt_bypass(api_context) -> None:
         json={"parts": CUSTOM_PARTS, "expected_revision": None},
     )
     assert saved.status_code == 200
-    assert api_context.client.delete(
-        TRANSLATION_PATH,
-        params={"expected_revision": saved.json()["revision"]},
-    ).status_code == 200
+    assert (
+        api_context.client.delete(
+            TRANSLATION_PATH,
+            params={"expected_revision": saved.json()["revision"]},
+        ).status_code
+        == 200
+    )
 
     api_context.app.state.principal = _principal()
     api_context.app.state.api_key_scope = None

@@ -3,6 +3,7 @@
  * Manages state for ACP (Agent Client Protocol) sessions
  */
 
+import { createContext, useContext } from "react"
 import { createWithEqualityFn } from "zustand/traditional"
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware"
 import type {
@@ -19,12 +20,16 @@ import type {
   ACPMCPServerConfig,
 } from "@/services/acp/types"
 import { SESSION_CONFIG } from "@/services/acp/constants"
+import { ACP_MESSAGE_UPDATE_TYPES, countACPUpdateMessages } from "@/services/acp/update-projection"
 
 // -----------------------------------------------------------------------------
 // Storage Configuration
 // -----------------------------------------------------------------------------
 
-const STORAGE_KEY = "tldw-acp-sessions"
+const STORAGE_PREFIX = "tldw-acp-sessions:v2:"
+
+const sessionIsFresh = (updatedAt: Date, now: number) =>
+  now - updatedAt.getTime() < SESSION_CONFIG.SESSION_EXPIRY_MS
 
 const generateId = (): string => {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -40,8 +45,6 @@ const createMemoryStorage = (): StateStorage => ({
 })
 
 const DATE_FIELDS = new Set(["createdAt", "updatedAt", "requestedAt", "timestamp", "lastActivityAt"])
-
-const MESSAGE_UPDATE_TYPES = new Set(["text", "assistant_text", "user_text"])
 
 const toIsoDate = (value: string | null | undefined): Date | null => {
   if (!value) return null
@@ -149,13 +152,14 @@ const dateReviver = (key: string, value: unknown): unknown => {
   return value
 }
 
-const createACPStorage = (): StateStorage => {
+const createACPStorage = (isCurrent: () => boolean): StateStorage => {
   if (typeof window === "undefined") {
     return createMemoryStorage()
   }
 
   return {
     getItem: (name: string): string | null => {
+      if (!isCurrent()) return null
       const value = localStorage.getItem(name)
       if (!value) return null
       try {
@@ -166,10 +170,10 @@ const createACPStorage = (): StateStorage => {
       }
     },
     setItem: (name: string, value: string): void => {
-      localStorage.setItem(name, value)
+      if (isCurrent()) localStorage.setItem(name, value)
     },
     removeItem: (name: string): void => {
-      localStorage.removeItem(name)
+      if (isCurrent()) localStorage.removeItem(name)
     },
   }
 }
@@ -272,7 +276,10 @@ interface PersistedState {
   activeSessionId: string | null
 }
 
-export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
+export const createACPSessionsStore = (
+  owner: string | null,
+  isCurrent: () => boolean
+) => createWithEqualityFn<ACPSessionsStore>()(
   persist<ACPSessionsStore, [], [], PersistedState>(
     (set, get) => ({
       ...initialState,
@@ -290,7 +297,7 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
             const backendStatus = normalizeBackendSessionStatus(serverSession.status)
             const fallbackState = resolveStateFromBackendStatus(
               backendStatus,
-              serverSession.has_websocket
+              serverSession.runtime_available !== false && serverSession.has_websocket
             )
 
             const baseSession: ACPSession = existing ?? {
@@ -328,7 +335,7 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
             }
 
             const nextState =
-              existing && shouldKeepLiveState(existing.state) && backendStatus === "active"
+              existing && shouldKeepLiveState(existing.state) && backendStatus === "active" && serverSession.runtime_available !== false
                 ? existing.state
                 : fallbackState
 
@@ -362,6 +369,8 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
               policyRefreshError:
                 serverSession.policy_refresh_error ?? baseSession.policyRefreshError ?? null,
               backendStatus,
+              runtimeAvailable: serverSession.runtime_available,
+              pendingPermissions: serverSession.runtime_available === false ? [] : baseSession.pendingPermissions,
               messageCount: Math.max(baseSession.messageCount ?? 0, serverSession.message_count),
               usage: mergedUsage,
               lastActivityAt: toIsoDate(serverSession.last_activity_at),
@@ -385,10 +394,10 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
           const backendStatus = normalizeBackendSessionStatus(detail.status)
           const fallbackState = resolveStateFromBackendStatus(
             backendStatus,
-            detail.has_websocket
+            detail.runtime_available !== false && detail.has_websocket
           )
           const nextState =
-            existing && shouldKeepLiveState(existing.state) && backendStatus === "active"
+            existing && shouldKeepLiveState(existing.state) && backendStatus === "active" && detail.runtime_available !== false
               ? existing.state
               : fallbackState
 
@@ -426,11 +435,34 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
             updatedAt: toIsoDate(detail.last_activity_at) ?? new Date(),
           }
 
+          const hydrateHistory = existing?.state !== "running" && existing?.state !== "waiting_permission"
+            && Array.isArray(detail.messages)
+          const historyUpdates: ACPUpdate[] = hydrateHistory ? detail.messages.flatMap((message) => {
+            const timestamp = toIsoDate(typeof message.timestamp === "string" ? message.timestamp : null) ?? baseSession.createdAt
+            const result = message.raw_result as Record<string, unknown> | undefined
+            const cancelled = message.role === "assistant" && result?.stopReason === "cancelled"
+            const updates: ACPUpdate[] = typeof message.content === "string" ? [{
+              type: message.role === "assistant" ? "assistant_text" : message.role === "user" ? "user_text" : "system_text",
+              data: { text: message.content }, timestamp
+            }] : cancelled ? [] : [{ type: "history_diagnostic", data: message, timestamp }]
+            if (cancelled) updates.push({ type: "prompt_complete", data: { raw_result: result }, timestamp })
+            return updates
+          }) : []
+          const canonicalCancellation = historyUpdates.some((update) => update.type === "prompt_complete")
+          const retainedEvents = baseSession.updates.filter((update) =>
+            !ACP_MESSAGE_UPDATE_TYPES.has(update.type) && !["system_text", "history_diagnostic"].includes(update.type)
+          ).map((update) => {
+            const result = update.data.raw_result as Record<string, unknown> | undefined
+            const cancelled = update.type === "cancelled" || (update.type === "prompt_complete" && result?.stopReason === "cancelled")
+            return canonicalCancellation && cancelled ? { ...update, type: "history_turn_boundary" } : update
+          })
+
           return {
             sessions: {
               ...state.sessions,
               [sessionId]: {
                 ...baseSession,
+                updates: hydrateHistory ? [...historyUpdates, ...retainedEvents] : baseSession.updates,
                 name: detail.name || baseSession.name,
                 cwd: detail.cwd || baseSession.cwd,
                 forkParentSessionId: detail.forked_from ?? baseSession.forkParentSessionId ?? null,
@@ -456,7 +488,9 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
                 policyRefreshError:
                   detail.policy_refresh_error ?? baseSession.policyRefreshError ?? null,
                 backendStatus,
-                messageCount: Math.max(baseSession.messageCount ?? 0, detail.message_count),
+                runtimeAvailable: detail.runtime_available,
+                pendingPermissions: detail.runtime_available === false ? [] : baseSession.pendingPermissions,
+                messageCount: hydrateHistory ? detail.message_count : Math.max(baseSession.messageCount ?? 0, detail.message_count),
                 usage: mergeUsage(baseSession.usage, detail.usage),
                 lastActivityAt: toIsoDate(detail.last_activity_at),
                 createdAt: toIsoDate(detail.created_at) ?? baseSession.createdAt,
@@ -675,6 +709,7 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
 
           // Limit updates in memory
           let updates = [...session.updates, newUpdate]
+          const messageCountIncrement = Math.max(0, countACPUpdateMessages(updates) - countACPUpdateMessages(session.updates))
           if (updates.length > SESSION_CONFIG.MAX_UPDATES_PER_SESSION) {
             updates = updates.slice(-SESSION_CONFIG.MAX_UPDATES_PER_SESSION)
           }
@@ -694,7 +729,6 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
               }
             : session.usage ?? null
 
-          const messageCountIncrement = MESSAGE_UPDATE_TYPES.has(newUpdate.type) ? 1 : 0
           const nextMessageCount = (session.messageCount ?? 0) + messageCountIncrement
 
           return {
@@ -833,8 +867,7 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
           let activeSessionId = state.activeSessionId
 
           for (const [id, session] of Object.entries(state.sessions)) {
-            const age = now - session.updatedAt.getTime()
-            if (age < SESSION_CONFIG.SESSION_EXPIRY_MS) {
+            if (sessionIsFresh(session.updatedAt, now)) {
               sessions[id] = session
             } else {
               // Session expired
@@ -853,14 +886,14 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
       },
     }),
     {
-      name: STORAGE_KEY,
+      name: owner ? STORAGE_PREFIX + owner : "acp-session-memory",
       // Baseline version so future shape changes can migrate instead of discarding
       // persisted state (see apps/FRONTEND_AUDIT.md §6 / TASK-12102).
       version: 1,
       migrate: (persisted) => persisted as any,
-      storage: createJSONStorage(() => createACPStorage()),
+      storage: createJSONStorage(() => owner ? createACPStorage(isCurrent) : createMemoryStorage()),
       partialize: (state): PersistedState => ({
-        // Only persist session metadata, not transient state like updates
+        // Retain session metadata and recent transcript context.
         sessions: Object.fromEntries(
           Object.entries(state.sessions).map(([id, session]) => [
             id,
@@ -887,17 +920,17 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
         if (state) {
           // Convert date strings back to Date objects
           const sessions: Record<string, ACPSession> = {}
+          const now = Date.now()
           for (const [id, session] of Object.entries(state.sessions)) {
+            const updatedAt = typeof session.updatedAt === "string" ? new Date(session.updatedAt) : session.updatedAt
+            if (!sessionIsFresh(updatedAt, now)) continue
             sessions[id] = {
               ...session,
               createdAt:
                 typeof session.createdAt === "string"
                   ? new Date(session.createdAt)
                   : session.createdAt,
-              updatedAt:
-                typeof session.updatedAt === "string"
-                  ? new Date(session.updatedAt)
-                  : session.updatedAt,
+              updatedAt,
               lastActivityAt:
                 typeof session.lastActivityAt === "string"
                   ? new Date(session.lastActivityAt)
@@ -918,15 +951,25 @@ export const useACPSessionsStore = createWithEqualityFn<ACPSessionsStore>()(
           }
           state.sessions = sessions
 
-          // Cleanup expired sessions on load
-          setTimeout(() => {
-            useACPSessionsStore.getState().cleanupExpiredSessions()
-          }, 0)
+          if (state.activeSessionId && !sessions[state.activeSessionId]) state.activeSessionId = null
         }
       },
     }
   )
 )
+
+// Standalone panels can use an in-memory store. Only a verified owner gets persistent storage.
+const standaloneStore = createACPSessionsStore(null, () => true)
+export const ACPSessionsStoreContext = createContext(standaloneStore)
+export const useACPSessionsStoreApi = () => useContext(ACPSessionsStoreContext)
+
+function useSessionSelection<T>(selector: (state: ACPSessionsStore) => T, equality?: (a: T, b: T) => boolean): T {
+  const useStore = useACPSessionsStoreApi()
+  return useStore(selector, equality)
+}
+
+// Keep the existing imperative standalone API for isolated consumers.
+export const useACPSessionsStore = Object.assign(useSessionSelection, standaloneStore)
 
 // Expose for debugging
 if (typeof window !== "undefined") {

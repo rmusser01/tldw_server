@@ -4,11 +4,14 @@ Per-user rate limiting for Evaluations module.
 **Phase 2 Deprecation Notice**:
 - When ``RG_ENABLED=true``, evaluations/minute and evaluations/tokens daily
   caps are enforced by the ResourceGovernor via ``_maybe_enforce_with_rg_evaluations``.
-- Cost caps (``max_cost_per_day``, ``max_cost_per_month``) remain **legacy-only**
-  and are enforced regardless of RG status.
-- When RG is disabled or unavailable, minute/daily eval/token checks are
-  skipped (fail-open with deprecation warning). Only cost caps are enforced.
-- CUSTOM tier bypasses RG; only cost caps are enforced with a deprecation warning.
+- Evaluation cost caps were removed; LLM spend is capped by the general
+  ``limits.llm_cost_per_day_usd`` / ``limits.llm_cost_per_month_usd`` quotas,
+  which apply only with ``USAGE_QUOTAS_ENABLED`` on (see Docs/Operations/Usage_Quotas.md).
+- When RG is disabled or unavailable, the per-minute checks are skipped
+  (fail-open with deprecation warning). The per-user daily evaluations/tokens
+  quotas (``limits.evaluations_per_day``, ``limits.evaluation_tokens_per_day``)
+  are still enforced locally by ``_reserve_request_usage``.
+- CUSTOM tier bypasses RG with a deprecation warning.
 - This shim will be removed in a future release.
 """
 
@@ -28,6 +31,7 @@ from typing import Any, Optional
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthDatabaseError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.Evaluations.config_manager import (
@@ -35,6 +39,8 @@ from tldw_Server_API.app.core.Evaluations.config_manager import (
 )
 from tldw_Server_API.app.core.Evaluations.identity import canonical_evaluations_user_scope
 from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.Usage.quota_checks import as_quota_user_id
+from tldw_Server_API.app.core.Usage.quota_resolver import user_quota
 
 # Narrowed exception tuple for BLE001 fixes
 _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS = (
@@ -50,6 +56,8 @@ _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS = (
     sqlite3.Error,
     json.JSONDecodeError,
 )
+
+_LEDGER_ERRORS = _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS + (AuthDatabaseError,)
 
 # Optional Resource Governor integration (gated by global RG_ENABLED/config)
 try:  # pragma: no cover - RG is optional
@@ -76,11 +84,9 @@ except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - safe fallb
 # Optional generic daily ledger integration (v1.1 shadow + enforcement)
 try:  # pragma: no cover - ledger is optional during upgrades/tests
     from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import (  # type: ignore
-        LedgerEntry,
         ResourceDailyLedger,
     )
 except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - safe fallback
-    LedgerEntry = None  # type: ignore
     ResourceDailyLedger = None  # type: ignore
 
 # Import connection pool
@@ -121,8 +127,6 @@ class RateLimitConfig:
     evaluations_per_day: int
     total_tokens_per_day: int
     burst_size: int
-    max_cost_per_day: float
-    max_cost_per_month: float
 
     @classmethod
     def for_tier(cls, tier: UserTier) -> "RateLimitConfig":
@@ -138,8 +142,6 @@ class RateLimitConfig:
                 evaluations_per_day=tier_config.evaluations_per_day,
                 total_tokens_per_day=tier_config.total_tokens_per_day,
                 burst_size=tier_config.burst_size,
-                max_cost_per_day=tier_config.max_cost_per_day,
-                max_cost_per_month=tier_config.max_cost_per_month
             )
 
         # Fallback to hardcoded defaults if external config not available
@@ -151,8 +153,6 @@ class RateLimitConfig:
                 evaluations_per_day=100,
                 total_tokens_per_day=100_000,
                 burst_size=5,
-                max_cost_per_day=1.0,
-                max_cost_per_month=10.0
             ),
             UserTier.BASIC: cls(
                 tier=UserTier.BASIC,
@@ -161,8 +161,6 @@ class RateLimitConfig:
                 evaluations_per_day=1000,
                 total_tokens_per_day=1_000_000,
                 burst_size=10,
-                max_cost_per_day=10.0,
-                max_cost_per_month=100.0
             ),
             UserTier.PREMIUM: cls(
                 tier=UserTier.PREMIUM,
@@ -171,8 +169,6 @@ class RateLimitConfig:
                 evaluations_per_day=10000,
                 total_tokens_per_day=10_000_000,
                 burst_size=25,
-                max_cost_per_day=100.0,
-                max_cost_per_month=1000.0
             ),
             UserTier.ENTERPRISE: cls(
                 tier=UserTier.ENTERPRISE,
@@ -181,8 +177,6 @@ class RateLimitConfig:
                 evaluations_per_day=100000,
                 total_tokens_per_day=100_000_000,
                 burst_size=100,
-                max_cost_per_day=1000.0,
-                max_cost_per_month=10000.0
             ),
             UserTier.CUSTOM: cls(
                 tier=UserTier.CUSTOM,
@@ -191,8 +185,6 @@ class RateLimitConfig:
                 evaluations_per_day=100,
                 total_tokens_per_day=100_000,
                 burst_size=5,
-                max_cost_per_day=1.0,
-                max_cost_per_month=10.0
             )
         }
 
@@ -222,7 +214,7 @@ class UserRateLimiter:
         self._init_database()
 
         # In-memory cache for rate limit data (with TTL)
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: dict[str, dict[str, tuple[RateLimitConfig, float]]] = {}
         self._cache_ttl = 60  # seconds
 
     def _connect(
@@ -312,6 +304,7 @@ class UserRateLimiter:
                     endpoint TEXT NOT NULL,
                     timestamp TEXT NOT NULL,
                     tokens_used INTEGER DEFAULT 0,
+                    settled_actual_tokens INTEGER,
                     cost REAL DEFAULT 0.0
                 )
             """)
@@ -333,7 +326,43 @@ class UserRateLimiter:
                 )
             """)
 
+            # A committed local write remains discoverable until its exact revision is mirrored.
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS evaluation_ledger_pending (
+                    user_id TEXT NOT NULL, date TEXT NOT NULL, revision INTEGER NOT NULL,
+                    PRIMARY KEY (user_id, date)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS evaluation_ledger_history (
+                    user_id TEXT PRIMARY KEY, through_day TEXT
+                )
+            """)
+            # Old and current writers both insert their tracking row before updating
+            # daily_usage in the same transaction. Capture either writer at the source.
+            mark_daily_pending = """
+                ON daily_usage BEGIN
+                    INSERT INTO evaluation_ledger_pending (user_id, date, revision)
+                    VALUES (NEW.user_id, NEW.date, (SELECT COALESCE(MAX(id), 0) FROM rate_limit_tracking))
+                    ON CONFLICT (user_id, date) DO UPDATE SET revision = excluded.revision;
+                END
+            """
+            conn.execute("CREATE TRIGGER IF NOT EXISTS evaluation_ledger_daily_insert AFTER INSERT " + mark_daily_pending)
+            conn.execute(
+                "CREATE TRIGGER IF NOT EXISTS evaluation_ledger_daily_update AFTER UPDATE OF total_evaluations, total_tokens "
+                + mark_daily_pending
+            )
+            if not self._has_settlement_column(conn):
+                # Another provisioning step can already hold this transaction's writer lock.
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                if not self._has_settlement_column(conn):
+                    conn.execute("ALTER TABLE rate_limit_tracking ADD COLUMN settled_actual_tokens INTEGER")
             conn.commit()
+
+    @staticmethod
+    def _has_settlement_column(conn: sqlite3.Connection) -> bool:
+        return any(row[1] == "settled_actual_tokens" for row in conn.execute("PRAGMA table_info(rate_limit_tracking)"))
 
     async def check_rate_limit(
         self,
@@ -341,7 +370,7 @@ class UserRateLimiter:
         endpoint: str,
         is_batch: bool = False,
         tokens_requested: int = 0,
-        estimated_cost: float = 0.0
+        evaluations_requested: int = 1,
     ) -> tuple[bool, dict[str, Any]]:
         """
         Check if user can make request based on their tier limits.
@@ -351,7 +380,8 @@ class UserRateLimiter:
             endpoint: API endpoint being accessed
             is_batch: Whether this is a batch evaluation
             tokens_requested: Estimated tokens for request
-            estimated_cost: Estimated cost for request
+            evaluations_requested: How many evaluation units this call represents
+                against the daily evaluations cap (e.g. item count for a batch)
 
         Returns:
             Tuple of (is_allowed, metadata)
@@ -360,6 +390,12 @@ class UserRateLimiter:
         """
         config = await self._get_user_config(user_id)
 
+        quota_uid = as_quota_user_id(user_id)
+        daily_caps = {
+            "max_evaluations_per_day": await user_quota(quota_uid, "limits.evaluations_per_day"),
+            "max_tokens_per_day": await user_quota(quota_uid, "limits.evaluation_tokens_per_day"),
+        }
+
         if _rg_evaluations_enabled() and config.tier != UserTier.CUSTOM:
             policy_id = _policy_id_for_config(config, is_batch=is_batch)
             rg_decision = await _maybe_enforce_with_rg_evaluations(
@@ -367,11 +403,11 @@ class UserRateLimiter:
                 endpoint=endpoint,
                 is_batch=is_batch,
                 tokens_requested=tokens_requested,
-                estimated_cost=estimated_cost,
                 policy_id=policy_id,
             )
             if rg_decision is not None:
                 if not rg_decision["allowed"]:
+                    await self._flush_daily_usage(user_id)
                     retry_after = rg_decision.get("retry_after") or 1
                     return False, {
                         "error": "Rate limit exceeded (ResourceGovernor)",
@@ -380,349 +416,216 @@ class UserRateLimiter:
                         "rate_limit_source": "resource_governor",
                     }
 
-                # Enforce cost caps locally (RG does not handle cost limits)
-                # and reserve the estimated request usage atomically.
-                usage_ok, usage_meta = await self._reserve_request_usage(
-                    user_id,
-                    endpoint,
-                    tokens_requested,
-                    estimated_cost,
-                    config,
-                )
-                if not usage_ok:
-                    return False, usage_meta
-
                 metadata: dict[str, Any] = {
                     "policy_id": rg_decision.get("policy_id", policy_id),
                     "rate_limit_source": "resource_governor",
                 }
-                metadata.update(usage_meta)
-                return True, metadata
+            else:
+                _log_rg_evals_fallback("rg_decision_unavailable")
+                _emit_evals_legacy_deprecation("rg_decision_unavailable")
+                metadata = {
+                    "rate_limit_source": "legacy_local",
+                    "fallback_reason": "rg_decision_unavailable",
+                    "tier": config.tier.value,
+                }
+        else:
+            _emit_evals_legacy_deprecation("rg_disabled_or_custom_tier")
+            metadata = {"rate_limit_source": "legacy_local", "tier": config.tier.value}
 
-            _log_rg_evals_fallback("rg_decision_unavailable")
-            _emit_evals_legacy_deprecation("rg_decision_unavailable")
-            # Fail-open for eval/token caps; still enforce cost.
-            usage_ok, usage_meta = await self._reserve_request_usage(
-                user_id,
-                endpoint,
-                tokens_requested,
-                estimated_cost,
-                config,
-            )
-            if not usage_ok:
-                return False, usage_meta
-            return True, {
-                "policy_id": policy_id,
-                "rate_limit_source": "resource_governor",
-                **usage_meta,
-            }
-
-        # RG disabled or CUSTOM tier → skip minute/daily checks (Phase 2),
-        # enforce cost caps only.
-        _emit_evals_legacy_deprecation("rg_disabled_or_custom_tier")
+        # Every path still reserves its daily evaluation and token units locally.
         usage_ok, usage_meta = await self._reserve_request_usage(
             user_id,
             endpoint,
             tokens_requested,
-            estimated_cost,
-            config,
+            **daily_caps,
+            evaluations_requested=evaluations_requested,
         )
         if not usage_ok:
             return False, usage_meta
-        return True, {
-            "rate_limit_source": "legacy_cost_only",
-            "tier": config.tier.value,
-            **usage_meta,
-        }
+        return True, {**metadata, **usage_meta}
+
+    @staticmethod
+    def _store_user_config(
+        conn: sqlite3.Connection,
+        user_id: str,
+        tier: UserTier,
+        config: RateLimitConfig,
+        expires_at: datetime | None = None,
+    ) -> None:
+        """Store all effective tier limits together, preserving unrelated legacy columns."""
+        conn.execute(
+            """
+            INSERT INTO user_rate_limits (
+                user_id, tier, evaluations_per_minute, batch_evaluations_per_minute,
+                evaluations_per_day, total_tokens_per_day, burst_size, expires_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                tier = excluded.tier, evaluations_per_minute = excluded.evaluations_per_minute,
+                batch_evaluations_per_minute = excluded.batch_evaluations_per_minute,
+                evaluations_per_day = excluded.evaluations_per_day,
+                total_tokens_per_day = excluded.total_tokens_per_day, burst_size = excluded.burst_size,
+                expires_at = excluded.expires_at, updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                user_id,
+                tier.value,
+                config.evaluations_per_minute,
+                config.batch_evaluations_per_minute,
+                config.evaluations_per_day,
+                config.total_tokens_per_day,
+                config.burst_size,
+                expires_at,
+            ),
+        )
 
     async def _get_user_config(self, user_id: str) -> RateLimitConfig:
-        """Get user's rate limit configuration."""
-        # Check cache first
-        cache_key = f"config_{user_id}"
-        if cache_key in self._cache:
-            cached = self._cache[cache_key]
-            if time.time() - cached["timestamp"] < self._cache_ttl:
-                return cached["config"]
+        """Read the persisted entitlement and keep its cache lifetime within the grant."""
+        # An upgrade detaches this slot, including any reads still in flight.
+        slot = self._cache.setdefault(str(user_id), {})
+        cached = slot.get("entitlement")
+        if cached is not None and time.time() < cached[1]:
+            return cached[0]
 
-        # Query database
-        def _load(conn: sqlite3.Connection) -> RateLimitConfig:
-            cursor = conn.cursor()
-            cursor.execute("""
+        def read_active(conn: sqlite3.Connection) -> tuple[RateLimitConfig, float | None] | None:
+            row = conn.execute(
+                """
                 SELECT tier, evaluations_per_minute, batch_evaluations_per_minute,
-                       evaluations_per_day, total_tokens_per_day, burst_size,
-                       max_cost_per_day, max_cost_per_month, expires_at
-                FROM user_rate_limits
-                WHERE user_id = ?
-            """, (user_id,))
+                       evaluations_per_day, total_tokens_per_day, burst_size, expires_at
+                FROM user_rate_limits WHERE user_id = ?
+                """,
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            expires_at = None
+            if row[6]:
+                try:
+                    expiry = datetime.fromisoformat(row[6])
+                    if expiry.tzinfo is None:
+                        expiry = expiry.replace(tzinfo=timezone.utc)
+                    expires_at = expiry.timestamp()
+                except (ValueError, TypeError, OverflowError, OSError):
+                    pass  # Historical malformed timestamps have no enforceable expiry.
+            if expires_at is not None and expires_at <= time.time():
+                return None
+            return RateLimitConfig(UserTier(row[0]), *row[1:6]), expires_at
 
-            row = cursor.fetchone()
+        def load(conn: sqlite3.Connection) -> tuple[RateLimitConfig, float | None]:
+            active = read_active(conn)
+            if active is not None:
+                return active
 
-            if row:
-                # Check if custom limits have expired (tolerate naive or aware timestamps)
-                expired = False
-                if row[8]:
-                    try:
-                        _exp_raw = row[8]
-                        exp_dt = datetime.fromisoformat(_exp_raw)
-                        if exp_dt.tzinfo is None:
-                            # Compare naive timestamps in UTC
-                            expired = exp_dt < datetime.utcnow()
-                        else:
-                            expired = exp_dt < datetime.now(timezone.utc)
-                    except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:
-                        expired = False
-                if expired:
-                    # Reset to default tier
-                    tier = UserTier.FREE
-                    config = RateLimitConfig.for_tier(tier)
+            # Recheck while holding the write lock: a renewal can commit after
+            # our initial read. Active entitlements need only a normal SELECT.
+            conn.execute("BEGIN IMMEDIATE")
+            active = read_active(conn)
+            if active is not None:
+                return active
+            config = RateLimitConfig.for_tier(UserTier.FREE)
+            self._store_user_config(conn, user_id, UserTier.FREE, config)
+            return config, None
 
-                    # Update database
-                    cursor.execute("""
-                        UPDATE user_rate_limits
-                        SET tier = ?, expires_at = NULL
-                        WHERE user_id = ?
-                    """, (tier.value, user_id))
-                    conn.commit()
-                else:
-                    # Use stored configuration
-                    config = RateLimitConfig(
-                        tier=UserTier(row[0]),
-                        evaluations_per_minute=row[1],
-                        batch_evaluations_per_minute=row[2],
-                        evaluations_per_day=row[3],
-                        total_tokens_per_day=row[4],
-                        burst_size=row[5],
-                        max_cost_per_day=row[6],
-                        max_cost_per_month=row[7]
-                    )
-            else:
-                # Create default configuration for new user.
-                #
-                # The insert is idempotent because this runs in a worker thread:
-                # two first-time requests for the same user can both observe no
-                # row and both reach here, and user_id is the primary key. DO
-                # NOTHING plus a re-read makes both callers converge on whichever
-                # row actually persisted instead of one raising IntegrityError.
-                config = RateLimitConfig.for_tier(UserTier.FREE)
-
-                cursor.execute("""
-                    INSERT INTO user_rate_limits (
-                        user_id, tier, evaluations_per_minute, batch_evaluations_per_minute,
-                        evaluations_per_day, total_tokens_per_day, burst_size,
-                        max_cost_per_day, max_cost_per_month
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(user_id) DO NOTHING
-                """, (
-                    user_id, config.tier.value, config.evaluations_per_minute,
-                    config.batch_evaluations_per_minute, config.evaluations_per_day,
-                    config.total_tokens_per_day, config.burst_size,
-                    config.max_cost_per_day, config.max_cost_per_month
-                ))
-                conn.commit()
-
-                cursor.execute("""
-                    SELECT tier, evaluations_per_minute, batch_evaluations_per_minute,
-                           evaluations_per_day, total_tokens_per_day, burst_size,
-                           max_cost_per_day, max_cost_per_month
-                    FROM user_rate_limits
-                    WHERE user_id = ?
-                """, (user_id,))
-                persisted = cursor.fetchone()
-                if persisted:
-                    config = RateLimitConfig(
-                        tier=UserTier(persisted[0]),
-                        evaluations_per_minute=persisted[1],
-                        batch_evaluations_per_minute=persisted[2],
-                        evaluations_per_day=persisted[3],
-                        total_tokens_per_day=persisted[4],
-                        burst_size=persisted[5],
-                        max_cost_per_day=persisted[6],
-                        max_cost_per_month=persisted[7],
-                    )
-            return config
-
-        config = await self._run_db(_load)
-
-        # Cache the configuration
-        self._cache[cache_key] = {
-            "config": config,
-            "timestamp": time.time()
-        }
-
+        config, expires_at = await self._run_db(load)
+        valid_until = time.time() + self._cache_ttl
+        if expires_at is not None:
+            valid_until = min(valid_until, expires_at)
+        slot["entitlement"] = (config, valid_until)
         return config
 
-    async def _get_daily_ledger(self, user_id: str) -> Optional["ResourceDailyLedger"]:
-        """
-        Lazily initialize the shared ResourceDailyLedger and backfill today's
-        legacy daily_usage totals for this user once per process.
+    @staticmethod
+    def _pending_daily_usage(conn: sqlite3.Connection, user_id: str) -> list[tuple[str, int, int, int]]:
+        """Discover up to eight retained days per request, starting with today's cap."""
+        progress_sql = "SELECT through_day FROM evaluation_ledger_history WHERE user_id = ?"
+        progress = conn.execute(progress_sql, (user_id,)).fetchone()
+        if progress is None or progress[0] is not None:
+            # Recheck after acquiring the writer lock: two first readers can arrive together.
+            conn.execute("BEGIN IMMEDIATE")
+            progress = conn.execute(progress_sql, (user_id,)).fetchone()
+            if progress is None or progress[0] is not None:
+                through = progress[0] if progress else datetime.max.date().isoformat()
+                days = conn.execute("""
+                    SELECT date FROM daily_usage WHERE user_id = ? AND date <= ?
+                    ORDER BY date DESC LIMIT 9
+                """, (user_id, through)).fetchall()
+                conn.executemany("""
+                    INSERT INTO evaluation_ledger_pending (user_id, date, revision) VALUES (?, ?, 0)
+                    ON CONFLICT (user_id, date) DO NOTHING
+                """, ((user_id, day) for (day,) in days[:8]))
+                cursor = days[8][0] if len(days) > 8 else None
+                conn.execute("""
+                    INSERT INTO evaluation_ledger_history (user_id, through_day) VALUES (?, ?)
+                    ON CONFLICT (user_id) DO UPDATE SET through_day = excluded.through_day
+                """, (user_id, cursor))
+        return conn.execute("""
+            SELECT p.date, p.revision, d.total_evaluations, d.total_tokens
+            FROM evaluation_ledger_pending p
+            JOIN daily_usage d ON d.user_id = p.user_id AND d.date = p.date
+            WHERE p.user_id = ? ORDER BY p.date DESC LIMIT 8
+        """, (user_id,)).fetchall()
 
-        The ledger is used as the canonical store for daily evaluations/tokens
-        caps when available. Failures are best-effort and never block callers.
-        """
+    async def _flush_daily_usage(self, user_id: str) -> None:
+        """Publish committed daily totals; leave interrupted revisions pending for the next request."""
         global _evals_daily_ledger
-        if ResourceDailyLedger is None or LedgerEntry is None:
-            return None
-        if _evals_daily_ledger is None:
-            async with _evals_daily_ledger_lock:
-                if _evals_daily_ledger is None:
-                    try:
-                        ledger = ResourceDailyLedger()  # type: ignore[call-arg]
-                        await ledger.initialize()
-                        _evals_daily_ledger = ledger
-                    except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS as exc:  # pragma: no cover - defensive
-                        logger.debug(f"Evaluations: ResourceDailyLedger init failed; using legacy daily_usage: {exc}")
-                        _evals_daily_ledger = None
-                        return None
-        ledger = _evals_daily_ledger
-
-        # Best-effort one-time backfill for today's legacy totals.
-        try:
-            day = datetime.now(timezone.utc).date().isoformat()
-            if user_id not in _evals_legacy_backfill_done:
-                await self._backfill_legacy_daily_usage_to_ledger(ledger, user_id=user_id, day_utc=day)
-                _evals_legacy_backfill_done.add(user_id)
-        except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:
-            pass
-        return ledger
-
-    async def _backfill_legacy_daily_usage_to_ledger(
-        self,
-        ledger: "ResourceDailyLedger",
-        *,
-        user_id: str,
-        day_utc: str,
-    ) -> None:
-        """
-        Mirror today's legacy daily_usage totals into ResourceDailyLedger.
-
-        This preserves in-progress daily caps after upgrades. The backfill is
-        idempotent via deterministic op_id values.
-        """
-        if LedgerEntry is None:
+        if ResourceDailyLedger is None:
             return
         try:
-            row = await self._run_db(
-                lambda conn: conn.execute(
-                    "SELECT total_evaluations, total_tokens FROM daily_usage WHERE user_id = ? AND date = ?",
-                    (user_id, str(day_utc)),
-                ).fetchone()
-            )
-            if not row:
+            pending = await self._run_db(lambda conn: self._pending_daily_usage(conn, user_id))
+            if not pending:
                 return
-            total_evaluations = int(row[0] or 0)
-            total_tokens = int(row[1] or 0)
-            ts = datetime.now(timezone.utc)
-            if total_evaluations > 0:
-                entry = LedgerEntry(  # type: ignore[call-arg]
-                    entity_scope="user",
-                    entity_value=str(user_id),
-                    category="evaluations",
-                    units=total_evaluations,
-                    op_id=f"evals-legacy:{user_id}:{day_utc}",
-                    occurred_at=ts,
+            if _evals_daily_ledger is None:
+                async with _evals_daily_ledger_lock:
+                    if _evals_daily_ledger is None:
+                        ledger = ResourceDailyLedger()
+                        await ledger.initialize()
+                        _evals_daily_ledger = ledger
+            for day, revision, evaluations, tokens in pending:
+                await _evals_daily_ledger.publish_evaluation_totals(
+                    user_id, day, revision, evaluations, tokens
                 )
-                await ledger.add(entry)
-            if total_tokens > 0:
-                entry = LedgerEntry(  # type: ignore[call-arg]
-                    entity_scope="user",
-                    entity_value=str(user_id),
-                    category="tokens",
-                    units=total_tokens,
-                    op_id=f"evals-legacy-tokens:{user_id}:{day_utc}",
-                    occurred_at=ts,
+                await self._run_db(
+                    lambda conn, day=day, revision=revision: conn.execute(
+                        "DELETE FROM evaluation_ledger_pending WHERE user_id = ? AND date = ? AND revision = ?",
+                        (user_id, day, revision),
+                    ).rowcount
                 )
-                await ledger.add(entry)
-        except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS as exc:  # pragma: no cover - defensive
-            logger.debug(f"Evaluations: legacy daily_usage backfill skipped: {exc}")
-
-    async def _check_cost_limits(
-        self,
-        user_id: str,
-        estimated_cost: float,
-        config: RateLimitConfig,
-    ) -> tuple[bool, dict[str, Any]]:
-        """Check daily cost limits only (RG handles evaluations/tokens)."""
-        try:
-            cost = float(estimated_cost or 0.0)
-        except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:
-            cost = 0.0
-        if cost <= 0:
-            return True, {}
-
-        today = datetime.now(timezone.utc).date()
-        day_str = str(today)
-        row = await self._run_db(
-            lambda conn: conn.execute(
-                "SELECT total_cost FROM daily_usage WHERE user_id = ? AND date = ?",
-                (user_id, day_str),
-            ).fetchone()
-        )
-        total_cost = float(row[0] or 0.0) if row else 0.0
-
-        if total_cost + cost > float(config.max_cost_per_day):
-            reset_at = datetime.combine(
-                today + timedelta(days=1),
-                datetime.min.time(),
-                tzinfo=timezone.utc,
-            )
-            retry_after = max(1, int((reset_at - datetime.now(timezone.utc)).total_seconds()))
-            return False, {
-                "error": "Daily cost limit exceeded",
-                "limit": config.max_cost_per_day,
-                "used": total_cost,
-                "requested": cost,
-                "retry_after": retry_after,
-                "resets_at": reset_at.isoformat(),
-            }
-
-        return True, {
-            "cost_remaining": float(config.max_cost_per_day) - total_cost - cost,
-        }
+        except _LEDGER_ERRORS as exc:
+            logger.debug("Evaluations daily usage remains pending ({})", type(exc).__name__)
 
     async def _reserve_request_usage(
         self,
         user_id: str,
         endpoint: str,
         tokens_used: int,
-        cost: float,
-        config: RateLimitConfig,
+        *,
+        max_evaluations_per_day: float | None = None,
+        max_tokens_per_day: float | None = None,
+        evaluations_requested: int = 1,
     ) -> tuple[bool, dict[str, Any]]:
-        """Atomically enforce cost caps and record estimated request usage."""
-        allowed, metadata, now, normalized_tokens = await asyncio.to_thread(
+        """Atomically enforce the daily caps and record estimated request usage."""
+        allowed, metadata = await asyncio.to_thread(
             self._reserve_request_usage_sync,
             user_id,
             endpoint,
             tokens_used,
-            cost,
-            config,
+            max_evaluations_per_day,
+            max_tokens_per_day,
+            evaluations_requested,
         )
-        if not allowed:
-            return False, metadata
-
-        await self._shadow_write_daily_usage(
-            user_id=user_id,
-            endpoint=endpoint,
-            now=now,
-            tokens_used=normalized_tokens,
-        )
-        return True, metadata
+        await self._flush_daily_usage(user_id)
+        return allowed, metadata
 
     def _reserve_request_usage_sync(
         self,
         user_id: str,
         endpoint: str,
         tokens_used: int,
-        cost: float,
-        config: RateLimitConfig,
-    ) -> tuple[bool, dict[str, Any], datetime, int]:
+        max_evaluations_per_day: float | None = None,
+        max_tokens_per_day: float | None = None,
+        evaluations_requested: int = 1,
+    ) -> tuple[bool, dict[str, Any]]:
         now = datetime.now(timezone.utc)
         today = now.date()
-        try:
-            normalized_cost = float(cost or 0.0)
-        except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:
-            normalized_cost = 0.0
         normalized_tokens = max(0, int(tokens_used or 0))
-        cost_remaining: Optional[float] = None
 
         # Already dispatched to a worker thread by _reserve_request_usage();
         # keep it synchronous and only take the connection policy from _connect().
@@ -730,41 +633,39 @@ class UserRateLimiter:
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                if normalized_cost > 0:
+                if max_evaluations_per_day is not None or max_tokens_per_day is not None:
                     cursor = conn.cursor()
                     cursor.execute(
-                        "SELECT total_cost FROM daily_usage WHERE user_id = ? AND date = ?",
+                        "SELECT total_evaluations, total_tokens FROM daily_usage WHERE user_id = ? AND date = ?",
                         (user_id, str(today)),
                     )
                     row = cursor.fetchone()
-                    total_cost = float(row[0] or 0.0) if row else 0.0
-                    daily_limit = float(config.max_cost_per_day)
-                    if total_cost + normalized_cost > daily_limit:
+                    used_evaluations = int(row[0] or 0) if row else 0
+                    used_tokens = int(row[1] or 0) if row else 0
+                    breach = None
+                    if max_evaluations_per_day is not None and used_evaluations + evaluations_requested > max_evaluations_per_day:
+                        breach = ("Daily evaluation limit exceeded", max_evaluations_per_day, used_evaluations)
+                    elif max_tokens_per_day is not None and used_tokens + normalized_tokens > max_tokens_per_day:
+                        breach = ("Daily evaluation token limit exceeded", max_tokens_per_day, used_tokens)
+                    if breach is not None:
                         conn.rollback()
-                        reset_at = datetime.combine(
-                            today + timedelta(days=1),
-                            datetime.min.time(),
-                            tzinfo=timezone.utc,
-                        )
-                        retry_after = max(1, int((reset_at - datetime.now(timezone.utc)).total_seconds()))
+                        reset_at = datetime.combine(today + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
                         return False, {
-                            "error": "Daily cost limit exceeded",
-                            "limit": config.max_cost_per_day,
-                            "used": total_cost,
-                            "requested": normalized_cost,
-                            "retry_after": retry_after,
+                            "error": breach[0],
+                            "limit": breach[1],
+                            "used": breach[2],
+                            "retry_after": max(1, int((reset_at - datetime.now(timezone.utc)).total_seconds())),
                             "resets_at": reset_at.isoformat(),
-                        }, now, normalized_tokens
-                    cost_remaining = daily_limit - total_cost - normalized_cost
+                        }
 
-                self._write_request_usage(
+                reservation_id = self._write_request_usage(
                     conn,
                     user_id=user_id,
                     endpoint=endpoint,
                     now=now,
                     today=today,
                     tokens_used=normalized_tokens,
-                    cost=normalized_cost,
+                    evaluations_delta=evaluations_requested,
                 )
                 conn.commit()
             except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:
@@ -773,61 +674,49 @@ class UserRateLimiter:
         finally:
             conn.close()
 
-        if cost_remaining is None:
-            return True, {}, now, normalized_tokens
-        return True, {"cost_remaining": cost_remaining}, now, normalized_tokens
+        return True, {"reservation_id": reservation_id}
 
     async def _record_request(
-        self,
-        user_id: str,
-        endpoint: str,
-        tokens_used: int,
-        cost: float
-    ):
-        """Record a request for tracking."""
-        now, normalized_tokens = await asyncio.to_thread(
-            self._record_request_sync,
-            user_id,
-            endpoint,
-            tokens_used,
-            cost,
+        self, user_id: str, endpoint: str, tokens_used: int, *,
+        reserved_tokens: int = 0, reservation_id: int | None = None,
+    ) -> None:
+        await asyncio.to_thread(
+            self._record_request_sync, user_id, endpoint, max(0, int(tokens_used or 0)),
+            reserved_tokens, reservation_id,
         )
-        await self._shadow_write_daily_usage(
-            user_id=user_id,
-            endpoint=endpoint,
-            now=now,
-            tokens_used=normalized_tokens,
-        )
+        await self._flush_daily_usage(user_id)
 
     def _record_request_sync(
         self,
         user_id: str,
         endpoint: str,
         tokens_used: int,
-        cost: float,
-    ) -> tuple[datetime, int]:
+        reserved_tokens: int,
+        reservation_id: int | None,
+    ) -> None:
         now = datetime.now(timezone.utc)
-        today = now.date()
-        normalized_tokens = max(0, int(tokens_used or 0))
-        normalized_cost = float(cost or 0.0)
-
-        # Already dispatched to a worker thread by _record_request(); keep it
-        # synchronous and only take the connection policy from _connect().
+        day = now.date().isoformat()
         conn = self._connect()
-        try:
+        with contextlib.closing(conn), conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if reservation_id is not None:
+                reservation = conn.execute(
+                    """SELECT timestamp, tokens_used, settled_actual_tokens FROM rate_limit_tracking
+                       WHERE id = ? AND user_id = ? AND endpoint = ?""",
+                    (reservation_id, user_id, endpoint),
+                ).fetchone()
+                if reservation is None or reservation[2] is not None:
+                    return
+                conn.execute(
+                    "UPDATE rate_limit_tracking SET settled_actual_tokens = ? WHERE id = ?",
+                    (tokens_used, reservation_id),
+                )
+                day = datetime.fromisoformat(reservation[0]).date().isoformat()
+                reserved_tokens = reservation[1]
             self._write_request_usage(
-                conn,
-                user_id=user_id,
-                endpoint=endpoint,
-                now=now,
-                today=today,
-                tokens_used=normalized_tokens,
-                cost=normalized_cost,
+                conn, user_id=user_id, endpoint=endpoint, now=now, today=day,
+                tokens_used=tokens_used - max(0, int(reserved_tokens or 0)), evaluations_delta=0,
             )
-            conn.commit()
-        finally:
-            conn.close()
-        return now, normalized_tokens
 
     @staticmethod
     def _write_request_usage(
@@ -838,65 +727,29 @@ class UserRateLimiter:
         now: datetime,
         today: Any,
         tokens_used: int,
-        cost: float,
-    ) -> None:
-        # Record in tracking table
-        conn.execute(
-            "INSERT INTO rate_limit_tracking (user_id, endpoint, timestamp, tokens_used, cost) VALUES (?, ?, ?, ?, ?)",
-            (user_id, endpoint, now.isoformat(), tokens_used, cost)
+        evaluations_delta: int = 1,
+    ) -> int:
+        """Record one request's usage; `tokens_used`/`evaluations_delta` are deltas, not totals.
+
+        `tokens_used` may be negative (e.g. an actual-usage correction replacing an
+        estimate); the day's `total_tokens` is clamped so it never drops below 0.
+        """
+        # The tracking ID is a monotonically increasing revision across workers.
+        cursor = conn.execute(
+            "INSERT INTO rate_limit_tracking (user_id, endpoint, timestamp, tokens_used) VALUES (?, ?, ?, ?)",
+            (user_id, endpoint, now.isoformat(), tokens_used)
         )
 
         # Update daily usage
         conn.execute("""
-            INSERT INTO daily_usage (user_id, date, total_evaluations, total_tokens, total_cost)
-            VALUES (?, ?, 1, ?, ?)
+            INSERT INTO daily_usage (user_id, date, total_evaluations, total_tokens)
+            VALUES (?, ?, ?, MAX(0, ?))
             ON CONFLICT(user_id, date) DO UPDATE SET
-                total_evaluations = total_evaluations + 1,
-                total_tokens = total_tokens + ?,
-                total_cost = total_cost + ?
-        """, (user_id, str(today), tokens_used, cost, tokens_used, cost))
+                total_evaluations = total_evaluations + ?,
+                total_tokens = MAX(0, total_tokens + ?)
+        """, (user_id, str(today), evaluations_delta, tokens_used, evaluations_delta, tokens_used))
 
-    async def _shadow_write_daily_usage(
-        self,
-        *,
-        user_id: str,
-        endpoint: str,
-        now: datetime,
-        tokens_used: int,
-    ) -> None:
-        # Shadow-write daily usage into the shared ResourceDailyLedger so RG can
-        # enforce tokens/evaluations caps cross-module in v1.1.
-        try:
-            ledger = await self._get_daily_ledger(user_id)
-            if ledger is not None and LedgerEntry is not None:
-                base_oid = f"evals:{user_id}:{endpoint}:{int(now.timestamp())}:{time.time_ns()}"
-                try:
-                    entry_eval = LedgerEntry(  # type: ignore[call-arg]
-                        entity_scope="user",
-                        entity_value=str(user_id),
-                        category="evaluations",
-                        units=1,
-                        op_id=f"{base_oid}:eval",
-                        occurred_at=now,
-                    )
-                    await ledger.add(entry_eval)
-                except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:
-                    pass
-                if int(tokens_used or 0) > 0:
-                    try:
-                        entry_tokens = LedgerEntry(  # type: ignore[call-arg]
-                            entity_scope="user",
-                            entity_value=str(user_id),
-                            category="tokens",
-                            units=int(tokens_used),
-                            op_id=f"{base_oid}:tokens",
-                            occurred_at=now,
-                        )
-                        await ledger.add(entry_tokens)
-                    except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:
-                        pass
-        except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS as exc:  # pragma: no cover - defensive
-            logger.debug(f"Evaluations: ResourceDailyLedger shadow write failed; ignoring: {exc}")
+        return int(cursor.lastrowid)
 
     def _generate_rate_limit_headers(
         self,
@@ -916,7 +769,6 @@ class UserRateLimiter:
                 "X-RateLimit-Daily-Limit": str(config.evaluations_per_day),
                 "X-RateLimit-Daily-Remaining": str(daily_metadata.get("evaluations_remaining", 0)),
                 "X-RateLimit-Tokens-Remaining": str(daily_metadata.get("tokens_remaining", 0)),
-                "X-RateLimit-Cost-Remaining": f"{daily_metadata.get('cost_remaining', 0):.2f}"
             },
             "tier": config.tier.value,
             "limits": {
@@ -955,47 +807,17 @@ class UserRateLimiter:
                 for key, value in custom_limits.items():
                     if hasattr(config, key):
                         setattr(config, key, value)
+                    else:
+                        # e.g. the removed max_cost_per_day / max_cost_per_month
+                        logger.warning(f"Ignoring unknown custom limit {key!r} for user {user_id}")
 
             def _apply(conn: sqlite3.Connection) -> None:
-                cursor = conn.cursor()
-                cursor.execute("""
-                    UPDATE user_rate_limits
-                    SET tier = ?, evaluations_per_minute = ?, batch_evaluations_per_minute = ?,
-                        evaluations_per_day = ?, total_tokens_per_day = ?, burst_size = ?,
-                        max_cost_per_day = ?, max_cost_per_month = ?,
-                        expires_at = ?, updated_at = CURRENT_TIMESTAMP
-                    WHERE user_id = ?
-                """, (
-                    new_tier.value, config.evaluations_per_minute, config.batch_evaluations_per_minute,
-                    config.evaluations_per_day, config.total_tokens_per_day, config.burst_size,
-                    config.max_cost_per_day, config.max_cost_per_month,
-                    expires_at, user_id
-                ))
-
-                if cursor.rowcount == 0:
-                    # User doesn't exist, create new entry
-                    cursor.execute("""
-                        INSERT INTO user_rate_limits (
-                            user_id, tier, evaluations_per_minute, batch_evaluations_per_minute,
-                            evaluations_per_day, total_tokens_per_day, burst_size,
-                            max_cost_per_day, max_cost_per_month, expires_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (
-                        user_id, new_tier.value, config.evaluations_per_minute,
-                        config.batch_evaluations_per_minute, config.evaluations_per_day,
-                        config.total_tokens_per_day, config.burst_size,
-                        config.max_cost_per_day, config.max_cost_per_month,
-                        expires_at
-                    ))
-
+                self._store_user_config(conn, user_id, new_tier, config, expires_at)
                 conn.commit()
+                # The SQLite worker can commit even when its awaiting request is cancelled.
+                self._cache.pop(str(user_id), None)
 
             await self._run_db(_apply)
-
-            # Clear cache
-            cache_key = f"config_{user_id}"
-            if cache_key in self._cache:
-                del self._cache[cache_key]
 
             logger.info(f"Upgraded user {user_id} to tier {new_tier.value}")
             return True
@@ -1022,7 +844,7 @@ class UserRateLimiter:
 
             # Get today's usage
             cursor.execute("""
-                SELECT total_evaluations, total_tokens, total_cost
+                SELECT total_evaluations, total_tokens
                 FROM daily_usage
                 WHERE user_id = ? AND date = ?
             """, (user_id, str(today)))
@@ -1030,22 +852,22 @@ class UserRateLimiter:
             row = cursor.fetchone()
 
             if row:
-                total_evaluations, total_tokens, total_cost = row
+                total_evaluations, total_tokens = row
             else:
-                total_evaluations = total_tokens = total_cost = 0
+                total_evaluations = total_tokens = 0
 
-            # Get monthly cost
-            month_start = today.replace(day=1)
-            cursor.execute("""
-                SELECT SUM(total_cost)
-                FROM daily_usage
-                WHERE user_id = ? AND date >= ?
-            """, (user_id, str(month_start)))
+            return total_evaluations, total_tokens
 
-            monthly_cost = cursor.fetchone()[0] or 0.0
-            return total_evaluations, total_tokens, total_cost, monthly_cost
+        total_evaluations, total_tokens = await self._run_db(_summary)
 
-        total_evaluations, total_tokens, total_cost, monthly_cost = await self._run_db(_summary)
+        quota_uid = as_quota_user_id(user_id)
+        if quota_uid is None:
+            evals_cap = tokens_cap = None
+        else:
+            evals_cap = await user_quota(quota_uid, "limits.evaluations_per_day")
+            tokens_cap = await user_quota(quota_uid, "limits.evaluation_tokens_per_day")
+        evals_cap = None if evals_cap is None else int(evals_cap)
+        tokens_cap = None if tokens_cap is None else int(tokens_cap)
 
         return {
             "user_id": user_id,
@@ -1057,41 +879,37 @@ class UserRateLimiter:
                     "burst_size": config.burst_size
                 },
                 "daily": {
-                    "evaluations": config.evaluations_per_day,
-                    "tokens": config.total_tokens_per_day,
-                    "cost": config.max_cost_per_day
-                },
-                "monthly": {
-                    "cost": config.max_cost_per_month
+                    "evaluations": evals_cap,
+                    "tokens": tokens_cap
                 }
             },
             "usage": {
                 "today": {
                     "evaluations": total_evaluations,
-                    "tokens": total_tokens,
-                    "cost": total_cost
-                },
-                "month": {
-                    "cost": monthly_cost
+                    "tokens": total_tokens
                 }
             },
             "remaining": {
-                "daily_evaluations": config.evaluations_per_day - total_evaluations,
-                "daily_tokens": config.total_tokens_per_day - total_tokens,
-                "daily_cost": config.max_cost_per_day - total_cost,
-                "monthly_cost": config.max_cost_per_month - monthly_cost
+                "daily_evaluations": None if evals_cap is None else max(0, evals_cap - total_evaluations),
+                "daily_tokens": None if tokens_cap is None else max(0, tokens_cap - total_tokens)
             }
         }
 
-    async def record_actual_usage(self, user_id: str, endpoint: str, tokens_used: int, cost: float = 0.0) -> None:
-        """Record actual usage after a request completes (if provider returns usage).
-
-        Safe no-op on failure.
-        """
+    async def record_actual_usage(
+        self,
+        user_id: str,
+        endpoint: str,
+        tokens_used: int,
+        *,
+        reserved_tokens: int = 0,
+        reservation_id: int | None = None,
+    ) -> None:
+        """Settle a reservation on its original day; callers without a receipt use today's estimate."""
         try:
-            await self._record_request(user_id, endpoint, max(0, int(tokens_used or 0)), float(cost or 0.0))
+            await self._record_request(
+                user_id, endpoint, tokens_used, reserved_tokens=reserved_tokens, reservation_id=reservation_id
+            )
         except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:
-            # Non-fatal; logging here could be noisy for hot paths
             pass
 
 
@@ -1190,7 +1008,7 @@ def _log_rg_evals_init_failure(exc: Exception) -> None:
     _rg_evals_init_error_logged = True
     ctx = _rg_evals_context()
     logger.exception(
-        "Evaluations ResourceGovernor init failed; using diagnostics-only compatibility shim (no enforcement). "
+        "Evaluations ResourceGovernor init failed; using local daily evaluation and token limits. "
         "backend={backend} policy_path={policy_path} policy_path_resolved={policy_path_resolved} "
         "policy_store={policy_store} reload_enabled={policy_reload_enabled} "
         "reload_interval={policy_reload_interval} cwd={cwd}",
@@ -1205,7 +1023,7 @@ def _log_rg_evals_fallback(reason: str) -> None:
     _rg_evals_fallback_logged = True
     ctx = _rg_evals_context()
     logger.error(
-        "Evaluations ResourceGovernor unavailable; using diagnostics-only compatibility shim (no enforcement). "
+        "Evaluations ResourceGovernor unavailable; using local daily evaluation and token limits. "
         "reason={} init_error={} backend={backend} policy_path={policy_path} "
         "policy_path_resolved={policy_path_resolved} policy_store={policy_store} "
         "reload_enabled={policy_reload_enabled} reload_interval={policy_reload_interval} cwd={cwd}",
@@ -1218,8 +1036,6 @@ def _log_rg_evals_fallback(reason: str) -> None:
 # --- Generic daily ledger plumbing (optional) ------------------------------
 _evals_daily_ledger: Optional["ResourceDailyLedger"] = None  # type: ignore[name-defined]
 _evals_daily_ledger_lock = asyncio.Lock()
-# Track per-user backfill attempts for today's legacy daily_usage
-_evals_legacy_backfill_done: set[str] = set()
 
 
 def _rg_evaluations_enabled() -> bool:
@@ -1281,7 +1097,6 @@ async def _maybe_enforce_with_rg_evaluations(
     endpoint: str,
     is_batch: bool,
     tokens_requested: int,
-    estimated_cost: float,
     policy_id: str,
 ) -> Optional[dict[str, object]]:
     """
@@ -1304,9 +1119,6 @@ async def _maybe_enforce_with_rg_evaluations(
             tu = 0
         if tu > 0:
             categories["tokens"] = {"units": tu}
-        # Cost/day caps remain legacy-only (and unified eval endpoints currently
-        # pass estimated_cost=0.0). RG-first enforcement covers evaluations/tokens;
-        # keep estimated_cost in tags for observability only.
 
         decision, handle = await gov.reserve(
             RGRequest(
@@ -1318,7 +1130,6 @@ async def _maybe_enforce_with_rg_evaluations(
                     "endpoint": endpoint,
                     "is_batch": str(bool(is_batch)).lower(),
                     "tokens_est": str(int(tu)),
-                    "cost_est": str(float(estimated_cost or 0.0)),
                 },
             ),
             op_id=op_id,

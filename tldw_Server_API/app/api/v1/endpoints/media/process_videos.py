@@ -9,6 +9,7 @@ from fastapi import (
     Depends,
     File,
     HTTPException,
+    Request,
     Response,
     UploadFile,
     status,
@@ -20,7 +21,9 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import propagate_billing_headers, require_within_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.media_processing_deps import (
+    admit_media_analysis,
     get_process_videos_form,
+    media_analysis_requested,
 )
 from tldw_Server_API.app.api.v1.API_Deps.media_route_deps import (
     media_create_dependencies,
@@ -32,11 +35,11 @@ from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
 from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
 from tldw_Server_API.app.api.v1.API_Deps.validations_deps import file_validator_instance
 from tldw_Server_API.app.api.v1.endpoints import media as media_mod
-from tldw_Server_API.app.api.v1.endpoints.media.deprecation_signals import (
+from tldw_Server_API.app.api.v1.utils.media_deprecation_signals import (
     apply_media_legacy_headers,
     build_media_legacy_signal,
 )
-from tldw_Server_API.app.api.v1.endpoints.media.input_contracts import (
+from tldw_Server_API.app.api.v1.utils.media_input_contracts import (
     normalize_urls_field,
     validate_media_inputs,
 )
@@ -51,8 +54,10 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import (
     TempDirManager,
+    first_saved_filename,
     save_uploaded_files,
 )
+import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
 
 router = APIRouter()
 
@@ -69,6 +74,7 @@ router = APIRouter()
     ],
 )
 async def process_videos_endpoint(
+    request: Request,
     background_tasks: BackgroundTasks,
     injected_response: Response,
     db: Any = Depends(get_media_db_for_user),
@@ -79,7 +85,7 @@ async def process_videos_endpoint(
     ),
     current_user: User = Depends(get_request_user),
     usage_log: UsageEventLogger = Depends(get_usage_event_logger),
-):
+) -> JSONResponse:
     """
     Process videos without persisting to the Media DB.
 
@@ -93,6 +99,7 @@ async def process_videos_endpoint(
 
     # Lazy import to avoid import-time hard failures from optional transcriber backends.
     from tldw_Server_API.app.core.Ingestion_Media_Processing.video_batch import (
+        resolve_video_summary_prompts,
         run_video_batch,
     )
 
@@ -126,6 +133,14 @@ async def process_videos_endpoint(
         "video",
         form_data.urls,
         files,
+    )
+
+    if media_analysis_requested(form_data):
+        # Usage quotas (LLM usage accounting spec §4a), before any download or processing.
+        await admit_media_analysis(current_user.id, form_data)
+
+    final_summary_prompt = await resolve_video_summary_prompts(
+        form_data, lambda: _Prompts_DB_Deps.get_prompts_db_for_user(request, current_user)
     )
 
     batch_result: dict[str, Any] = {
@@ -224,6 +239,7 @@ async def process_videos_endpoint(
 
         # --- Call process_videos via helper ---
         batch_result = await run_video_batch(
+            final_summary_prompt=final_summary_prompt,
             all_inputs_to_process=all_inputs_to_process,
             form_data=form_data,
             current_user=current_user,
@@ -256,7 +272,7 @@ async def process_videos_endpoint(
     log_level = "INFO" if final_status_code == status.HTTP_200_OK else "WARNING"
     logger.log(
         log_level,
-        "/process-videos request finished with status {}. Results count: {}, " "Errors: {}",
+        "/process-videos request finished with status {}. Results count: {}, Errors: {}",
         final_status_code,
         total_items,
         final_error_count,
@@ -293,10 +309,8 @@ async def process_videos_endpoint(
     try:
         if form_data.perform_chunking:
             first_url = (form_data.urls or [None])[0]
-            first_filename = None
             try:
-                if saved_files_info:
-                    first_filename = saved_files_info[0].get("original_filename")
+                first_filename = first_saved_filename(saved_files_info)
             except Exception:
                 first_filename = None
 
@@ -315,6 +329,7 @@ async def process_videos_endpoint(
                     form_data=form_data,
                     db=db,
                     chunking_options_dict=chunk_options_dict,
+                    owner_user_id=getattr(current_user, "id", None),
                     TemplateClassifier=TemplateClassifier,
                     first_url=first_url,
                     first_filename=first_filename,

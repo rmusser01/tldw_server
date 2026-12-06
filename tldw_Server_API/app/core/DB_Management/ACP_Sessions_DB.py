@@ -15,7 +15,9 @@ from typing import Any
 
 from loguru import logger
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
-    configure_sqlite_connection,
+    execute_sqlite_schema,
+    open_versioned_sqlite_connection,
+    sqlite_schema_upgrade,
 )
 
 _SCHEMA_VERSION = 16
@@ -312,9 +314,7 @@ class ACPSessionsDB:
         conn: sqlite3.Connection | None = getattr(self._conn_local, "conn", None)
         if conn is None:
             os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
-            conn = sqlite3.connect(self._db_path, timeout=10)
-            conn.row_factory = sqlite3.Row
-            configure_sqlite_connection(conn)
+            conn = open_versioned_sqlite_connection(self._db_path, "ACP sessions", _SCHEMA_VERSION)
             self._conn_local.conn = conn
         self._ensure_schema()
         return conn
@@ -329,11 +329,19 @@ class ACPSessionsDB:
             conn: sqlite3.Connection | None = getattr(self._conn_local, "conn", None)
             if conn is None:
                 return  # _get_conn will call us again after creating conn
-            conn.executescript(_SCHEMA_SQL)
-            # Migrate schema forward as needed
-            current_version = conn.execute("PRAGMA user_version").fetchone()[0]
+            self._upgrade_schema(conn)
+            self._initialized = True
+            logger.debug("ACP Sessions DB schema initialized at {}", self._db_path)
+
+    @staticmethod
+    def _upgrade_schema(conn: sqlite3.Connection) -> None:
+        """Apply the base tables and migrations only for a supported, older schema."""
+        with sqlite_schema_upgrade(conn, "ACP sessions", _SCHEMA_VERSION) as current_version:
+            if current_version == _SCHEMA_VERSION:
+                return
+            execute_sqlite_schema(conn, _SCHEMA_SQL)
             if current_version < 2:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS agent_registry (
                         agent_type TEXT PRIMARY KEY,
                         name TEXT NOT NULL,
@@ -370,7 +378,7 @@ class ACPSessionsDB:
                     );
                 """)
             if current_version < 3:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS agent_health_history (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         agent_type TEXT NOT NULL,
@@ -489,7 +497,7 @@ class ACPSessionsDB:
                     "budget_exhausted INTEGER NOT NULL DEFAULT 0",
                 )
             if current_version < 8:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS permission_policies (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         name TEXT NOT NULL,
@@ -503,7 +511,7 @@ class ACPSessionsDB:
                     );
                 """)
             if current_version < 9:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS permission_decisions (
                         id TEXT PRIMARY KEY,
                         user_id INTEGER NOT NULL,
@@ -522,7 +530,7 @@ class ACPSessionsDB:
                         ON permission_decisions(tool_pattern);
                 """)
             if current_version < 10:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS webhook_triggers (
                         id TEXT PRIMARY KEY,
                         name TEXT NOT NULL,
@@ -539,7 +547,7 @@ class ACPSessionsDB:
                         ON webhook_triggers(owner_user_id);
                 """)
             if current_version < 11:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS config_templates (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         name TEXT NOT NULL,
@@ -662,10 +670,6 @@ class ACPSessionsDB:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id)"
                 )
-            conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
-            conn.commit()
-            self._initialized = True
-            logger.debug("ACP Sessions DB schema initialized at {}", self._db_path)
 
     # ------------------------------------------------------------------
     # Row conversion
@@ -1161,11 +1165,20 @@ class ACPSessionsDB:
     # Message recording
     # ------------------------------------------------------------------
 
+    @classmethod
+    def select_assistant_text(cls, result: dict[str, Any], assistant_text: str | None = None) -> str:
+        """Choose legacy final content first, then exact captured native text."""
+        final_text = cls._normalize_text_content(result.get("content"))
+        if final_text:
+            return final_text
+        return assistant_text if isinstance(assistant_text, str) else ""
+
     def record_prompt(
         self,
         session_id: str,
         prompt: list[dict[str, Any]],
         result: dict[str, Any],
+        *, assistant_text: str | None = None,
     ) -> dict[str, Any] | None:
         """Record a prompt+response exchange and update token counters.
 
@@ -1204,7 +1217,7 @@ class ACPSessionsDB:
                 inserted += 1
 
             # Insert assistant response
-            assistant_text = self._normalize_text_content(result.get("content")) or ""
+            assistant_text = self.select_assistant_text(result, assistant_text)
             conn.execute(
                 "INSERT INTO session_messages (session_id, message_index, role, content, timestamp, raw_data)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
@@ -1213,10 +1226,20 @@ class ACPSessionsDB:
             inserted += 1
 
             # Extract token usage
-            usage = result.get("usage") or {}
-            p_tokens = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
-            c_tokens = usage.get("completion_tokens") or usage.get("output_tokens") or 0
-            t_tokens = p_tokens + c_tokens
+            usage = result.get("usage")
+            usage = usage if isinstance(usage, dict) else {}
+
+            def reported_tokens(*names: str) -> int | None:
+                for name in names:
+                    value = usage.get(name)
+                    if type(value) is int and value >= 0:
+                        return value
+                return None
+
+            p_tokens = reported_tokens("prompt_tokens", "input_tokens", "inputTokens") or 0
+            c_tokens = reported_tokens("completion_tokens", "output_tokens", "outputTokens") or 0
+            reported_total = reported_tokens("total_tokens", "totalTokens")
+            t_tokens = reported_total if reported_total is not None else p_tokens + c_tokens
 
             # Update session counters
             conn.execute(

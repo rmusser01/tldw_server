@@ -23,7 +23,6 @@ from typing import Any, Optional
 #
 # Import Local libraries
 from tldw_Server_API.app.core.config import load_and_log_configs
-from tldw_Server_API.app.core.deprecations import log_runtime_deprecation
 
 #
 # Import 3rd-Party Libraries
@@ -54,6 +53,8 @@ from tldw_Server_API.app.core.Utils.Utils import logging
 # Session shim for non-streaming POST calls
 # - Preserves the public name `create_session_with_retries` so tests can
 #   monkeypatch it, while centralizing non-streaming requests via http_client.
+# - Returned in tests too: a pytest-only branch once handed tests the legacy
+#   facade, so no test exercised this shim's non-streaming path.
 # - For streaming (stream=True), falls back to the legacy session facade
 #   returned by http_helpers.create_session_with_retries to preserve
 #   iter_lines() semantics used in streaming paths.
@@ -76,19 +77,14 @@ class _SessionShim:
 
     def post(self, url, *, headers=None, json=None, stream: bool = False, timeout=None, **kwargs):
         if stream:
-            log_runtime_deprecation(
-                "llm_chat_legacy_session",
-                message=(
-                    "LLM chat streaming path used legacy requests Session compatibility "
-                    "facade for iter_lines behavior."
-                ),
-            )
-            # For streaming, use legacy requests session to preserve iter_lines semantics
+            # Streaming goes through the http_helpers facade (http_client underneath),
+            # which exposes the iter_lines() shape the provider stream readers expect.
             self._delegate_session = _legacy_create_session_with_retries(
                 total=1,
             )
             return self._delegate_session.post(url, headers=headers, json=json, stream=True, timeout=timeout)
         # Non-streaming via centralized http client (egress/pinning)
+        redirect_options = {"allow_redirects": False} if kwargs.get("allow_redirects") is False else {}
         resp = fetch(
             method="POST",
             url=url,
@@ -96,6 +92,7 @@ class _SessionShim:
             json=json,
             timeout=timeout,
             retry=self._retry,
+            **redirect_options,
         )
         return resp
 
@@ -114,26 +111,30 @@ def create_session_with_retries(
     status_forcelist: Optional[list[int]] = None,
     allowed_methods: Optional[list[str]] = None,
 ):
-    """Return a session object.
+    """Return a session facade for provider POSTs.
 
-    Provider POSTs are single-attempt until an idempotency contract exists.
-    - Under pytest, return the legacy session facade so tests can patch
-      `create_session_with_retries` directly.
-    - In production, return a shim that routes non-streaming POSTs through
-      the centralized HTTP client (egress policy, TLS pinning) and streaming
-      through the legacy session facade for iter_lines semantics.
+    Non-streaming POSTs go through the centralized HTTP client, which is what applies
+    egress policy and TLS pinning. Streaming delegates to the legacy session facade to
+    preserve ``iter_lines()`` semantics.
+
+    Args:
+        total: Accepted and ignored. Provider POSTs are single-attempt until an
+            idempotency contract exists, so no value here enables retries.
+        backoff_factor: Accepted and ignored, for the same reason.
+        status_forcelist: Accepted and ignored, for the same reason.
+        allowed_methods: Accepted and ignored, for the same reason.
+
+    All four exist only so callers written against the ``urllib3.Retry`` signature keep
+    working. ``_SessionShim`` pins ``RetryPolicy(attempts=1)`` regardless; a caller that
+    needs retries must establish idempotency first, not pass a number here.
+
+    Returns:
+        A ``_SessionShim``, always. This used to return the legacy facade instead
+        whenever ``PYTEST_CURRENT_TEST`` was set, which meant the object every production
+        call receives was never constructed by the test suite. Tests that need to control
+        the session monkeypatch this function directly, so that branch bought nothing the
+        seam did not already provide.
     """
-    import os as _os
-    if _os.getenv("PYTEST_CURRENT_TEST"):
-        log_runtime_deprecation(
-            "llm_chat_legacy_session",
-            message=(
-                "LLM chat used legacy session compatibility path under pytest runtime."
-            ),
-        )
-        return _legacy_create_session_with_retries(
-            total=1,
-        )
     return _SessionShim(
         total=total,
         backoff_factor=backoff_factor,
@@ -315,12 +316,18 @@ def get_openai_embeddings_batch(
     # Resolve OpenAI API base URL using shared helper
     api_base = _resolve_openai_api_base(openai_cfg)
     api_url = api_base.rstrip('/') + '/embeddings'
+    # OpenAI caps embedding input arrays (2048 items / 300k tokens); split at
+    # 2048 items so large ingests succeed instead of hard-failing with a 400.
+    _EMBEDDING_INPUT_CAP = 2048
+    timeout = _safe_cast(openai_cfg.get('api_timeout'), float, 90.0)
+    session = create_session_with_retries(total=1)
     try:
-        logging.debug(f"OpenAI Embeddings (batch): Posting batch request of {len(texts)} items to API: {api_url}")
-        session = create_session_with_retries(total=1)
-        timeout = _safe_cast(openai_cfg.get('api_timeout'), float, 90.0)
-        try:
-            response = session.post(api_url, headers=headers, json=request_data, timeout=timeout)
+        all_embeddings: list = []
+        for chunk_start in range(0, len(texts), _EMBEDDING_INPUT_CAP):
+            chunk_request = dict(request_data)
+            chunk_request["input"] = texts[chunk_start:chunk_start + _EMBEDDING_INPUT_CAP]
+            logging.debug(f"OpenAI Embeddings (batch): Posting batch request of {len(chunk_request['input'])} items to API: {api_url}")
+            response = session.post(api_url, headers=headers, json=chunk_request, timeout=timeout)
             logging.debug(f"OpenAI Embeddings (batch): API response status: {response.status_code}")
 
             response.raise_for_status()  # Raises HTTPError for bad responses (4xx or 5xx)
@@ -328,10 +335,11 @@ def get_openai_embeddings_batch(
             response_data = response.json()
 
             if 'data' in response_data and isinstance(response_data['data'], list):
+                chunk_texts = chunk_request["input"]
                 # Ensure the number of embeddings matches the number of input texts
-                if len(response_data['data']) != len(texts):
+                if len(response_data['data']) != len(chunk_texts):
                     logging.error(
-                        f"OpenAI Embeddings (batch): Mismatch in count. Input: {len(texts)}, Output: {len(response_data['data'])}")
+                        f"OpenAI Embeddings (batch): Mismatch in count. Input: {len(chunk_texts)}, Output: {len(response_data['data'])}")
                     raise ValueError(
                         "OpenAI Embeddings (batch): API returned a different number of embeddings than texts provided.")
 
@@ -342,7 +350,7 @@ def get_openai_embeddings_batch(
                     if isinstance(item, dict) and 'index' in item
                 ]
                 if indexed_items:
-                    expected_indices = set(range(len(texts)))
+                    expected_indices = set(range(len(chunk_texts)))
                     if (
                         len(indexed_items) != len(response_items)
                         or any(isinstance(index, bool) or not isinstance(index, int) for index in indexed_items)
@@ -362,13 +370,13 @@ def get_openai_embeddings_batch(
                         raise ValueError("OpenAI Embeddings (batch): API response contained malformed embedding data.")
 
                 logging.debug(f"OpenAI Embeddings (batch): {len(embeddings_list)} embeddings retrieved successfully.")
-                return embeddings_list
+                all_embeddings.extend(embeddings_list)
             else:
                 logging.warning(
                     f"OpenAI Embeddings (batch): 'data' field not found or not a list in response: {response_data}")
                 raise ValueError("OpenAI Embeddings (batch): 'data' field not available or malformed in the API response.")
-        finally:
-            session.close()
+        logging.debug(f"OpenAI Embeddings (batch): {len(all_embeddings)} total embeddings across sub-batches.")
+        return all_embeddings
 
     except Exception as e:
         if is_http_status_error(e):
@@ -393,3 +401,5 @@ def get_openai_embeddings_batch(
             raise
         logging.error(f"OpenAI Embeddings (batch): Unexpected error: {str(e)}", exc_info=True)
         raise ValueError(f"OpenAI Embeddings (batch): Unexpected error occurred: {str(e)}") from e
+    finally:
+        session.close()

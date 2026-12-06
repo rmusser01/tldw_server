@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import sqlite3
-from collections.abc import Iterable
+import time
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -24,10 +27,20 @@ def _is_in_memory_connection(conn: Any) -> bool:
     if not rows:
         return False
 
-    for row in rows:
-        if len(row) >= 3 and not row[2]:
-            return True
-    return False
+    return any(len(row) >= 3 and not row[2] for row in rows)
+
+
+def _wal_retry_delay(exc: sqlite3.OperationalError, deadline: float) -> float | None:
+    """Retry only SQLite lock contention while the WAL setup budget remains."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    remaining = deadline - time.monotonic()
+    if (
+        type(code) is not int
+        or code & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+        or remaining <= 0
+    ):
+        return None
+    return min(0.01, remaining)
 
 
 def configure_sqlite_connection(
@@ -44,7 +57,17 @@ def configure_sqlite_connection(
     is_memory = _is_in_memory_connection(conn)
 
     if use_wal and (enable_on_memory or not is_memory):
-        conn.execute("PRAGMA journal_mode=WAL")
+        deadline = time.monotonic() + max(0, int(busy_timeout_ms)) / 1000
+        while True:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError as exc:
+                delay = _wal_retry_delay(exc, deadline)
+                if delay is None:
+                    raise
+                time.sleep(delay)
+            else:
+                break
 
     if synchronous:
         conn.execute(f"PRAGMA synchronous={synchronous}")
@@ -57,6 +80,56 @@ def configure_sqlite_connection(
 
     if cache_size is not None:
         conn.execute(f"PRAGMA cache_size={int(cache_size)}")
+
+
+def _supported_user_version(conn: sqlite3.Connection, name: str, supported: int) -> int:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > supported:
+        raise sqlite3.DatabaseError(f"{name} schema version {version} is newer than supported version {supported}")
+    return version
+
+
+def open_versioned_sqlite_connection(path: str, name: str, supported: int) -> sqlite3.Connection:
+    """Open an agent store, checking compatibility before changing its journal mode."""
+    conn = sqlite3.connect(path, timeout=10)
+    try:
+        _supported_user_version(conn, name, supported)
+        conn.row_factory = sqlite3.Row
+        configure_sqlite_connection(conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+@contextmanager
+def sqlite_schema_upgrade(conn: sqlite3.Connection, name: str, supported: int) -> Iterator[int]:
+    """Skip the write lock on current stores and serialize older-schema upgrades."""
+    current = _supported_user_version(conn, name, supported)
+    if current == supported:
+        yield current
+        return
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        # A different binary may have finished migrating while this connection waited.
+        current = _supported_user_version(conn, name, supported)
+        yield current
+        if current < supported:
+            conn.execute(f"PRAGMA user_version={int(supported)}")
+
+
+def execute_sqlite_schema(conn: sqlite3.Connection, schema: str) -> None:
+    """Execute schema SQL without implicitly committing a caller's transaction."""
+    if not conn.in_transaction:
+        conn.executescript(schema)
+        return
+    start = 0
+    for end, character in enumerate(schema, 1):
+        if character == ";" and sqlite3.complete_statement(schema[start:end]):
+            conn.execute(schema[start:end])
+            start = end
+    if schema[start:].strip():
+        conn.execute(schema[start:])
 
 
 def _sqlite_readonly_uri(db_path: Path) -> str:
@@ -117,10 +190,7 @@ async def _is_in_memory_connection_async(conn: Any) -> bool:
     if not rows:
         return False
 
-    for row in rows:
-        if len(row) >= 3 and not row[2]:
-            return True
-    return False
+    return any(len(row) >= 3 and not row[2] for row in rows)
 
 
 async def configure_sqlite_connection_async(
@@ -137,7 +207,17 @@ async def configure_sqlite_connection_async(
     is_memory = await _is_in_memory_connection_async(conn)
 
     if use_wal and (enable_on_memory or not is_memory):
-        await conn.execute("PRAGMA journal_mode=WAL")
+        deadline = time.monotonic() + max(0, int(busy_timeout_ms)) / 1000
+        while True:
+            try:
+                await conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError as exc:
+                delay = _wal_retry_delay(exc, deadline)
+                if delay is None:
+                    raise
+                await asyncio.sleep(delay)
+            else:
+                break
 
     if synchronous:
         await conn.execute(f"PRAGMA synchronous={synchronous}")

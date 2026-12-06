@@ -212,11 +212,24 @@ test('manages the canonical webhook lifecycle without leaking one-time secrets',
 
     if (method === 'GET' && path === '/admin/webhooks') {
       const offset = Number(url.searchParams.get('offset') ?? '0');
+      const items = registration && offset === 0 ? [registration] : [];
+      const total = registration ? 1 : 0;
+      const hasMore = offset + items.length < total && offset + 20 <= 1_000;
       await fulfillJson(route, {
-        items: registration && offset === 0 ? [registration] : [],
-        total: registration ? 1 : 0,
+        items,
+        total,
         limit: 20,
         offset,
+        pagination: {
+          mode: 'offset',
+          limit: 20,
+          offset,
+          total,
+          has_more: hasMore,
+          next_offset: hasMore ? offset + 20 : null,
+        },
+        has_more: hasMore,
+        next_offset: hasMore ? offset + 20 : null,
       });
       return;
     }
@@ -270,6 +283,16 @@ test('manages the canonical webhook lifecycle without leaking one-time secrets',
         total: 1,
         limit: 50,
         offset: 0,
+        pagination: {
+          mode: 'offset',
+          limit: 50,
+          offset: 0,
+          total: 1,
+          has_more: false,
+          next_offset: null,
+        },
+        has_more: false,
+        next_offset: null,
       });
       return;
     }

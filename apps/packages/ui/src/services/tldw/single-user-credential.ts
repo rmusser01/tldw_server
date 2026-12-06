@@ -5,6 +5,8 @@ import type {
 import { isExactOriginCookieSessionConfig } from "@/services/tldw/browser-networking"
 import { servicePromptTargetsMatch } from "@/services/tldw/service-prompt-scope-error"
 import { deriveScopedUserId } from "@/utils/media-navigation-scope"
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 
 export type ApiKeyPersistence = "device" | "session"
 export type CredentialSource = "manual" | "cookie-session"
@@ -26,8 +28,61 @@ export interface CredentialStorage {
   remove(key: string): Promise<void>
 }
 
+/**
+ * Optional bulk/notify capabilities the production storage (chrome.storage via
+ * @plasmohq/storage) provides. Consumers that only implement
+ * {@link CredentialStorage} keep working through the sequential fallbacks.
+ */
+type BatchedCredentialStorage = CredentialStorage & {
+  /** One storage round-trip for several keys (chrome.storage.local.get([...])). */
+  getMany?: <T>(keys: string[]) => Promise<Record<string, T | undefined | null>>
+  /** storage.onChanged subscription surface; returns false when unsupported. */
+  watch?: (callbackMap: Record<string, () => void>) => boolean
+  unwatch?: (callbackMap: Record<string, () => void>) => void
+}
+
 export const MANUAL_SESSION_KEY = "tldwManualSessionApiKey"
 export const REFRESH_ROTATION_KEY = "tldwRefreshRotation"
+export const REFRESH_SESSION_INVALIDATION_PREFIX = "tldwInvalidRefreshSession:"
+
+export const getBuildTimeApiKey = (): string | null => {
+  try {
+    const env = (import.meta.env || {}) as {
+      VITE_TLDW_API_KEY?: string
+      VITE_TLDW_DEFAULT_API_KEY?: string
+    }
+    const raw = env.VITE_TLDW_API_KEY ?? env.VITE_TLDW_DEFAULT_API_KEY ??
+      (typeof process === "undefined" ? undefined : process.env?.NEXT_PUBLIC_X_API_KEY)
+    return typeof raw === "string" ? raw.trim() || null : null
+  } catch {
+    return null
+  }
+}
+
+/** Compare decoded session records by the credential and its binding metadata. */
+export const manualSessionCredentialsMatch = (
+  previous: Partial<TldwConfig> | null | undefined,
+  current: Partial<TldwConfig> | null | undefined
+): boolean => {
+  const key = (value: typeof current) => typeof value?.apiKey === "string" ? value.apiKey.trim() : null
+  return key(previous) === key(current) &&
+    previous?.credentialSource === current?.credentialSource &&
+    previous?.apiKeyPersistence === current?.apiKeyPersistence &&
+    previous?.apiKeyServerOrigin === current?.apiKeyServerOrigin
+}
+
+/**
+ * A possibly-untrusted request-scope target (e.g. parsed from a runtime
+ * message). Fields are `unknown` on purpose: the helpers below only ever
+ * compare them against the stored config via `servicePromptTargetsMatch`
+ * and fail safe on any mismatch, so no field type may be assumed.
+ */
+type ServicePromptTargetLock = Readonly<{
+  serverUrl?: unknown
+  authMode?: unknown
+  authSource?: unknown
+  orgId?: unknown
+}>
 
 type RefreshRotationRecord = Readonly<{
   version: 1
@@ -109,7 +164,7 @@ const applicableRefreshRotation = (
   return record
 }
 
-const applyRefreshRotation = (
+export const applyRefreshRotation = (
   stored: TldwConfig,
   value: unknown
 ): TldwConfig => {
@@ -123,6 +178,88 @@ const applyRefreshRotation = (
     : stored
 }
 
+export const refreshSessionInvalidationKey = (config: TldwConfig): string | null => {
+  if (config.authMode !== "multi-user" || !config.accessToken || !config.refreshToken) return null
+  const identity = JSON.stringify([
+    String(config.serverUrl || "").trim().replace(/\/+$/, ""),
+    config.authSource || "manual", config.orgId ?? null,
+    config.accessToken.trim(), config.refreshToken.trim()
+  ])
+  return REFRESH_SESSION_INVALIDATION_PREFIX + bytesToHex(sha256(utf8ToBytes(identity)))
+}
+
+export const hasInvalidatedRefreshSession = async (
+  persistent: CredentialStorage,
+  config: TldwConfig
+): Promise<boolean> => {
+  const key = refreshSessionInvalidationKey(config)
+  return Boolean(key && await persistent.get(key) === true)
+}
+
+/**
+ * Read the shared connection config and its rotation overlay. When the store
+ * supports batched reads both keys are fetched in ONE storage round-trip;
+ * otherwise the sequential per-key reads are kept. `swallowReadErrors` keeps
+ * the resolveEffective error semantics (an unreadable key reads as null),
+ * while callers that propagate read failures leave it off.
+ */
+const readPersistentConfigScope = async (
+  persistent: CredentialStorage,
+  swallowReadErrors = false
+): Promise<{ stored: TldwConfig | null; rotation: unknown }> => {
+  const getMany = (persistent as BatchedCredentialStorage).getMany
+  if (typeof getMany === "function") {
+    const values = await getMany
+      .call(persistent, ["tldwConfig", REFRESH_ROTATION_KEY])
+      .catch(() => null)
+    if (values && typeof values === "object" && !Array.isArray(values)) {
+      return {
+        stored: (values["tldwConfig"] as TldwConfig | undefined | null) ?? null,
+        rotation: values[REFRESH_ROTATION_KEY] ?? null
+      }
+    }
+    // A failed batched read falls back to the per-key reads below so one
+    // unreadable key cannot null out the other.
+  }
+  const stored = swallowReadErrors
+    ? await persistent.get<TldwConfig>("tldwConfig").catch(() => null)
+    : await persistent.get<TldwConfig>("tldwConfig")
+  const rotation = swallowReadErrors
+    ? await persistent.get<unknown>(REFRESH_ROTATION_KEY).catch(() => null)
+    : await persistent.get<unknown>(REFRESH_ROTATION_KEY)
+  return { stored: stored ?? null, rotation }
+}
+
+/** An immutable marker cannot overwrite another tab's login or successful rotation. */
+export const invalidateRefreshSessionIfCurrent = async (
+  persistent: CredentialStorage,
+  checked: TldwConfig,
+  assertCurrent?: () => void
+): Promise<boolean> => {
+  assertCurrent?.()
+  const key = refreshSessionInvalidationKey(checked)
+  if (!key) return false
+  const currentKey = async () => {
+    const stored = await persistent.get<TldwConfig>("tldwConfig")
+    if (!stored) return null
+    return refreshSessionInvalidationKey(applyRefreshRotation(
+      stored, await persistent.get(REFRESH_ROTATION_KEY)
+    ))
+  }
+  if (await currentKey() !== key) return false
+  assertCurrent?.()
+  await persistent.set(key, true)
+  const invalidated = await currentKey() === key
+  if (invalidated && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("tldw:config-updated", {
+      // This is a revalidation hint. Storage reads can finish after a newer
+      // login, so only a consumer's current authority can decide to sign out.
+      detail: { refreshSessionInvalidated: true }
+    }))
+  }
+  return invalidated
+}
+
 export const hasNewerCurrentRefreshRotation = async (
   persistent: CredentialStorage,
   checked: ServicePromptTargetConfig,
@@ -130,7 +267,7 @@ export const hasNewerCurrentRefreshRotation = async (
 ): Promise<boolean> => {
   const captured = nonEmptySecret(capturedAccessToken)
   if (!captured) return false
-  const stored = await persistent.get<TldwConfig>("tldwConfig")
+  const { stored, rotation } = await readPersistentConfigScope(persistent)
   if (
     !stored ||
     typeof stored !== "object" ||
@@ -138,58 +275,66 @@ export const hasNewerCurrentRefreshRotation = async (
   ) {
     return false
   }
-  const record = applicableRefreshRotation(
-    stored,
-    await persistent.get<unknown>(REFRESH_ROTATION_KEY)
-  )
+  const record = applicableRefreshRotation(stored, rotation)
   return Boolean(record && record.accessToken !== captured)
+}
+
+/** Decoded principal of a token that carries no recognizable user claim. */
+const UNKNOWN_MULTI_USER_PRINCIPAL = deriveScopedUserId({
+  userId: null,
+  authMode: "multi-user",
+  accessToken: null
+})
+
+const multiUserPrincipalForToken = (accessToken: string): string =>
+  deriveScopedUserId({
+    userId: null,
+    authMode: "multi-user",
+    accessToken
+  })
+
+const hasNewerCurrentAccessTokenForPrincipal = async (
+  persistent: CredentialStorage,
+  checked: ServicePromptTargetLock,
+  captured: string,
+  capturedPrincipal: string
+): Promise<boolean> => {
+  const { stored, rotation } = await readPersistentConfigScope(persistent)
+  if (
+    !stored ||
+    typeof stored !== "object" ||
+    !servicePromptTargetsMatch(stored, checked)
+  ) {
+    return false
+  }
+  const record = applicableRefreshRotation(stored, rotation)
+  // An applicable rotation owns the effective credential. Its unchanged source
+  // JWT is older, even when it identifies the same account as the captured JWT.
+  if (record) return record.accessToken !== captured
+  const current = nonEmptySecret(stored.accessToken)
+  if (!current || current === captured) return false
+  return capturedPrincipal !== UNKNOWN_MULTI_USER_PRINCIPAL &&
+    multiUserPrincipalForToken(current) === capturedPrincipal
 }
 
 export const hasNewerCurrentAccessToken = async (
   persistent: CredentialStorage,
-  checked: ServicePromptTargetConfig,
+  checked: ServicePromptTargetLock,
   capturedAccessToken: string
 ): Promise<boolean> => {
   const captured = nonEmptySecret(capturedAccessToken)
   if (!captured) return false
-  const stored = await persistent.get<TldwConfig>("tldwConfig")
-  if (
-    !stored ||
-    typeof stored !== "object" ||
-    !servicePromptTargetsMatch(stored, checked)
-  ) {
-    return false
-  }
-  const record = applicableRefreshRotation(
-    stored,
-    await persistent.get<unknown>(REFRESH_ROTATION_KEY)
+  return hasNewerCurrentAccessTokenForPrincipal(
+    persistent,
+    checked,
+    captured,
+    multiUserPrincipalForToken(captured)
   )
-  if (record && record.accessToken !== captured) {
-    return true
-  }
-  const current = nonEmptySecret(stored.accessToken)
-  if (!current || current === captured) return false
-  const unknownPrincipal = deriveScopedUserId({
-    userId: null,
-    authMode: "multi-user",
-    accessToken: null
-  })
-  const capturedPrincipal = deriveScopedUserId({
-    userId: null,
-    authMode: "multi-user",
-    accessToken: captured
-  })
-  return capturedPrincipal !== unknownPrincipal &&
-    deriveScopedUserId({
-      userId: null,
-      authMode: "multi-user",
-      accessToken: current
-    }) === capturedPrincipal
 }
 
 export const waitForNewerCurrentAccessToken = async (
   persistent: CredentialStorage,
-  checked: ServicePromptTargetConfig,
+  checked: ServicePromptTargetLock,
   capturedAccessToken: string,
   options: Readonly<{
     timeoutMs?: number
@@ -197,14 +342,69 @@ export const waitForNewerCurrentAccessToken = async (
   }> = {}
 ): Promise<boolean> => {
   const timeoutMs = Math.max(0, options.timeoutMs ?? 1_000)
+  const captured = nonEmptySecret(capturedAccessToken)
+  if (!captured) return false
+  // The captured JWT is decoded once per wait and reused by every re-check.
+  const capturedPrincipal = multiUserPrincipalForToken(captured)
+  const checkOnce = () => hasNewerCurrentAccessTokenForPrincipal(
+    persistent,
+    checked,
+    captured,
+    capturedPrincipal
+  )
+
+  const watchCapable = persistent as BatchedCredentialStorage
+  if (typeof watchCapable.watch === "function") {
+    let signalChange: () => void = () => {}
+    let changed = new Promise<void>((resolve) => { signalChange = resolve })
+    const listenerMap: Record<string, () => void> = {
+      tldwConfig: () => signalChange(),
+      [REFRESH_ROTATION_KEY]: () => signalChange()
+    }
+    let watched = false
+    try {
+      watched = watchCapable.watch(listenerMap) !== false
+    } catch {
+      watched = false
+    }
+    if (watched) {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined
+      try {
+        if (await checkOnce()) return true
+        const deadline = Date.now() + timeoutMs
+        while (true) {
+          const remaining = deadline - Date.now()
+          if (remaining <= 0) return await checkOnce()
+          let timedOut = false
+          const timeout = new Promise<void>((resolve) => {
+            // Clear the superseded timer; otherwise only the last iteration's
+            // handle is cleared in finally and earlier timers run to deadline.
+            if (timeoutHandle !== undefined) clearTimeout(timeoutHandle)
+            timeoutHandle = setTimeout(() => { timedOut = true; resolve() }, remaining)
+          })
+          await Promise.race([changed, timeout])
+          if (timedOut) return await checkOnce()
+          // Arm the next signal before re-checking so a change landing during
+          // the check still wakes the next iteration.
+          changed = new Promise<void>((resolve) => { signalChange = resolve })
+          if (await checkOnce()) return true
+        }
+      } finally {
+        if (timeoutHandle !== undefined) clearTimeout(timeoutHandle)
+        try {
+          watchCapable.unwatch?.(listenerMap)
+        } catch {
+          // A failed unsubscribe cannot keep the wait alive.
+        }
+      }
+    }
+  }
+
+  // Legacy fallback for stores without a change subscription: poll.
   const pollIntervalMs = Math.max(1, options.pollIntervalMs ?? 25)
   const deadline = Date.now() + timeoutMs
   do {
-    if (await hasNewerCurrentAccessToken(
-      persistent,
-      checked,
-      capturedAccessToken
-    )) {
+    if (await checkOnce()) {
       return true
     }
     if (Date.now() >= deadline) return false
@@ -222,10 +422,12 @@ export const waitForNewerCurrentAccessToken = async (
  */
 export const storeRefreshRotationIfCurrent = async (
   persistent: CredentialStorage,
-  checked: ServicePromptTargetConfig & Readonly<{ accessToken?: string }>,
+  checked: ServicePromptTargetLock & Readonly<{ accessToken?: unknown }>,
   expectedRefreshToken: string,
-  tokens: Readonly<{ accessToken: string; refreshToken: string }>
+  tokens: Readonly<{ accessToken: string; refreshToken: string }>,
+  assertCurrent?: () => void
 ): Promise<boolean> => {
+  assertCurrent?.()
   const expected = nonEmptySecret(expectedRefreshToken)
   const accessToken = nonEmptySecret(tokens.accessToken)
   const refreshToken = nonEmptySecret(tokens.refreshToken)
@@ -259,6 +461,7 @@ export const storeRefreshRotationIfCurrent = async (
     !sourceRefreshToken
   ) return false
 
+  assertCurrent?.()
   await persistent.set<RefreshRotationRecord>(REFRESH_ROTATION_KEY, {
     version: 1,
     ...(nonEmptySecret(stored.serverUrl)
@@ -272,6 +475,7 @@ export const storeRefreshRotationIfCurrent = async (
     accessToken,
     refreshToken
   })
+  assertCurrent?.()
   return true
 }
 
@@ -305,6 +509,20 @@ const isCompleteSessionRecord = (
   )
 }
 
+export const resolveManualSessionCredential = (
+  config: TldwConfig | null | undefined,
+  record: unknown
+): string | null => {
+  if (
+    config?.authMode !== "single-user" ||
+    config.credentialSource !== "manual" ||
+    config.apiKeyPersistence !== "session"
+  ) return null
+  const origin = normalizeServerOrigin(config.serverUrl)
+  if (!origin || origin !== config.apiKeyServerOrigin) return null
+  return isCompleteSessionRecord(record, origin) ? nonEmptySecret(record.apiKey) : null
+}
+
 export const resolveManualCredential = async (
   config: TldwConfig | null | undefined,
   stores: { session: CredentialStorage }
@@ -325,9 +543,7 @@ export const resolveManualCredential = async (
   const record = await stores.session
     .get<ManualSessionCredential>(MANUAL_SESSION_KEY)
     .catch(() => null)
-  return isCompleteSessionRecord(record, origin)
-    ? nonEmptySecret(record.apiKey)
-    : null
+  return resolveManualSessionCredential(config, record)
 }
 
 export const resolveEffectiveTldwConfig = async (
@@ -340,9 +556,13 @@ export const resolveEffectiveTldwConfig = async (
     expectedCookieOrigin?: string | null
   }
 ): Promise<TldwConfig | null> => {
-  const stored = await stores.persistent
-    .get<TldwConfig>("tldwConfig")
-    .catch(() => null)
+  // The config and its rotation overlay come from ONE batched storage read
+  // when the store supports it (chrome.storage.local.get([k1, k2])); the
+  // per-key fallback keeps the original sequential, error-swallowing reads.
+  const { stored, rotation } = await readPersistentConfigScope(
+    stores.persistent,
+    true
+  )
   const cookieSession = cookie?.cookieSession
 
   if (
@@ -367,10 +587,11 @@ export const resolveEffectiveTldwConfig = async (
 
   if (!stored || typeof stored !== "object") return null
 
-  const refreshRotation = await stores.persistent
-    .get<unknown>(REFRESH_ROTATION_KEY)
-    .catch(() => null)
-  const effective = { ...applyRefreshRotation(stored, refreshRotation) }
+  const effective = { ...applyRefreshRotation(stored, rotation) }
+  if (await hasInvalidatedRefreshSession(stores.persistent, effective)) {
+    delete effective.accessToken
+    delete effective.refreshToken
+  }
   const apiKey = await resolveManualCredential(effective, {
     session: stores.session
   })

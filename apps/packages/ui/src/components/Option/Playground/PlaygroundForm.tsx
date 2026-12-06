@@ -1,7 +1,23 @@
+import type { ChatDropResult } from "@/components/Chat/composer/hooks/useComposerAttachments";
+import { useCasualComposerDisclosure } from "./hooks/useCasualComposerDisclosure";
+import { useModelSelectorOpenRequests } from "./hooks/useModelSelectorOpenRequests";
+import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
+import { shallow } from "zustand/shallow";
+import { SelectedModelSaveFeedback } from "@/components/Common/SelectedModelSaveFeedback";
+import { useExplicitStopFocus } from "@/hooks/useExplicitStopFocus"
+import { captureChatDraftSource, hasTemporaryChatContent } from "@/hooks/chat/chat-draft-transition";
+import { useChatModelCatalog } from "@/hooks/useChatModelCatalog"
+import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
+import { ChatGreetingPicker } from "@/components/Common/ChatGreetingPicker";
+import { useCharacterGreetingStart } from "@/hooks/useCharacterGreetingStart";
+import { ChatDraftRecovery, type RestoreChatDraft } from "@/components/Chat/composer/ChatDraftRecovery";
+import { watchChatAccountChanges } from "@/services/chat-account-boundary";
+import { useDefaultCharacterSelection } from "@/hooks/useDefaultCharacterSelection";
 import {
   ChatComposer,
   useComposerVariantPreference,
 } from "@/components/Chat/composer/ChatComposer";
+import { PromptAssistComposerAction } from "@/components/Chat/composer/PromptAssistComposerAction";
 import { useComposerEnabledPreference } from "@/components/Chat/composer/hooks/useComposerEnabledPreference";
 import { AudioSourcePicker } from "@/components/Common/AudioSourcePicker";
 import { BetaTag } from "@/components/Common/Beta";
@@ -13,12 +29,45 @@ import type { SlashCommandItem } from "@/components/Sidepanel/Chat/SlashCommandM
 import { isFirefoxTarget } from "@/config/platform";
 import { STT_DEFAULTS } from "@/config/ui-constants";
 import { getDesignSystemState } from "@/design-system";
-import { generateID, getAllPrompts } from "@/db/dexie/helpers";
+import { generateID } from "@/db/dexie/helpers";
+import { usePromptInventory } from "@/hooks/usePromptInventory";
 import type {
   DocumentProcessingTurnMetadata,
   UploadedFile,
 } from "@/db/dexie/types";
 import { useChatSettingsRecord } from "@/hooks/chat/useChatSettingsRecord";
+import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection";
+import { validateNativeCharacterConfiguration, nativeCharacterPreflightMessage } from "@/hooks/chat/native-character-preflight";
+import { useMcpToolsStore } from "@/store/mcp-tools";
+import {
+  getActorSceneForChat,
+  type ActorSceneRead
+} from "@/services/actor-settings"
+import { captureCurrentActorSceneTarget } from "@/hooks/chat/actor-scene-source"
+import {
+  captureActorSettingsTarget,
+  type ActorSettingsTarget
+} from "@/utils/actor-settings-target"
+import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
+import { freshChatDraftAddress } from "@/utils/chat-draft-address"
+import { loadServicePromptSnapshot } from "@/services/service-prompts";
+import { requestSettingsNavigation } from "@/utils/settings-return";
+import { dispatchChatRouteReplacement } from "@/utils/character-chat-mode-intent";
+import { buildChatModelUsability } from "@/utils/chat-model-availability";
+import {
+  captureModelSettingsOperation,
+  type ModelSettingsOperation
+} from "@/hooks/chat/model-settings-operation"
+import { resolveModelSelectorSelection } from "@/hooks/playground/modelSelectorUtils"
+import { resolveExplicitProviderForSelectedModel } from "@/utils/resolve-api-provider"
+import { PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY, resolveOutputFormattingGuideSuffix } from "@/utils/output-formatting-guide";
+import { resolveMessageSteering } from "@/utils/message-steering";
+import type { AssistantSetupApplyOptions } from "./hooks/usePromptTemplates";
+import { captureSelectedModelGuard, createSelectedModelGuard } from "@/hooks/chat/useSelectedModel";
+import type {
+  RolePlayApplyContext,
+  RolePlayApplyGuard
+} from "./RolePlaySetupDrawer"
 import { resolveEffectiveAssistantState } from "@/hooks/chat/effective-assistant-state";
 import {
   type CollapsedRange,
@@ -33,8 +82,13 @@ import {
 } from "@/hooks/playground";
 // TldwButton moved to extracted sub-components
 import { useAntdNotification } from "@/hooks/useAntdNotification";
+import { startSavedChat } from "@/hooks/chat/start-saved-chat";
 import { useAudioSourceCatalog } from "@/hooks/useAudioSourceCatalog";
+import { usePlaygroundSessionStore } from "@/store/playground-session";
+import { useHomeMilestoneScope } from "@/hooks/useHomeMilestoneScope";
+import { useMilestoneStore } from "@/store/milestones";
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig";
+import { usePromptLocalAuthority } from "@/hooks/usePromptLocalAuthority";
 import { useChatMoodBadgePreference } from "@/hooks/useChatMoodBadgePreference";
 import {
   resolveStickyComposerTextareaMaxHeight,
@@ -45,7 +99,8 @@ import type { DictationModePreference } from "@/hooks/useDictationStrategy";
 import { useMcpTools } from "@/hooks/useMcpTools";
 import { useMobile } from "@/hooks/useMediaQuery";
 // isMac moved to PlaygroundSendControl
-import { useSelectedAssistant } from "@/hooks/useSelectedAssistant";
+import { hasAcknowledgedServerChatMirror, serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror";
+import { getSelectedAssistantOperationRevision, useSelectedAssistant } from "@/hooks/useSelectedAssistant";
 import { useServerCapabilities } from "@/hooks/useServerCapabilities";
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus";
 import { useVoiceChatMessages } from "@/hooks/useVoiceChatMessages";
@@ -54,16 +109,18 @@ import { useVoiceChatStream } from "@/hooks/useVoiceChatStream";
 // useQueuedRequests moved to usePlaygroundQueueManagement
 import type { ChatDocuments } from "@/models/ChatTypes";
 import { clearSetting, getSetting } from "@/services/settings/registry";
-import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope";
 import {
-  DISCUSS_MEDIA_PROMPT_SETTING,
+  buildChatSurfaceScopeKeyFromConfig,
+  derivePromptAssistAuthorizationRevision,
+} from "@/services/chat-surface-scope";
+import {
   DISCUSS_WATCHLIST_PROMPT_SETTING,
 } from "@/services/settings/ui-settings";
 import {
   isChatSubmitSuccess,
   normalizeChatSubmitResult,
 } from "@/hooks/chat/chat-action-utils";
-import { fetchChatModels, fetchImageModels } from "@/services/tldw-server";
+import { fetchImageModels } from "@/services/tldw-server";
 import {
   type ResearchRunCreateRequest,
   type ResearchRunFollowUpBackground,
@@ -73,8 +130,11 @@ import {
 import {
   buildDiscussMediaHint,
   getMediaChatHandoffMode,
-  normalizeMediaChatHandoffPayload,
   parseMediaIdAsNumber,
+  consumeMediaChatHandoff,
+  removeMediaChatHandoff,
+  MEDIA_CHAT_HANDOFF_PARAM,
+  type MediaChatHandoffPayload,
 } from "@/services/tldw/media-chat-handoff";
 import {
   normalizeVoiceConversationRuntimeError,
@@ -105,18 +165,19 @@ import { DEFAULT_CHAT_SETTINGS } from "@/types/chat-settings";
 import {
   assistantSelectionToCharacter,
   characterToAssistantSelection,
+  isProtectedTrackedPersonaUnavailable,
   getAssistantSelectionMode,
+  type AssistantSelection,
 } from "@/types/assistant-selection";
 import { ConnectionPhase, deriveConnectionUxState } from "@/types/connection";
 import { PASTED_TEXT_CHAR_LIMIT } from "@/utils/constant";
 import {
   normalizeFocusSelector,
+  focusFirstVisibleElement,
   scheduleFocusFirstVisibleElement,
 } from "@/utils/focus-return";
 // resolveApiProviderForModel moved to usePlaygroundRawPreview and usePlaygroundImageGen
 import {
-  DEFAULT_CHARACTER_STORAGE_KEY,
-  defaultCharacterStorage,
   isFreshChatState,
   resolveCharacterSelectionId,
   shouldApplyDefaultCharacter,
@@ -136,10 +197,11 @@ import { isFireFoxPrivateMode } from "@/utils/is-private-mode";
 import { handleChatInputKeyDown } from "@/utils/key-down";
 import { dispatchOpenAssistantSelect } from "@/utils/assistant-select-events";
 import { resolveStartupSelectedModel } from "@/utils/model-startup-selection";
+import { useComposerModelReadiness } from "./hooks/useComposerModelReadiness";
 import { trackOnboardingChatSubmitSuccess } from "@/utils/onboarding-ingestion-telemetry";
 import type { ChatModelUsability } from "@/utils/chat-model-availability";
 import { getProviderDisplayName } from "@/utils/provider-registry";
-import { getVariable } from "@/utils/select-variable";
+import { QuickPromptInsertionReview } from "@/components/Chat/composer/QuickPromptInsertionReview";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -163,13 +225,18 @@ import {
 } from "lucide-react";
 import React from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { useStorage } from "@plasmohq/storage/hook";
 
 import { useFocusShortcuts } from "~/hooks/keyboard";
+import { isFreshChatSelectionPending } from "~/hooks/chat/fresh-chat-selection";
 import { useMessageOption } from "~/hooks/useMessageOption";
 import { useTabMentions } from "~/hooks/useTabMentions";
+import { composerMentionsAvailable } from "./composer-shortcut-hint";
+import { sendablePins } from "@/utils/note-pins";
+import { isAwaitingFirstConnectionCheck, notifySendNeedsConnection } from "./composer-connection";
+import { hasSendableDraft } from "./composer-draft-content";
 import { useWebUI } from "~/store/webui";
 
 import { AttachedResearchContextChip } from "./AttachedResearchContextChip";
@@ -188,6 +255,7 @@ import {
   usePlaygroundChatErrorBanner,
 } from "./PlaygroundChatErrorBanner";
 import { PlaygroundKnowledgeSection } from "./PlaygroundKnowledgeSection";
+import { SHORT_VIEWPORT_COMPOSER_ROW, SHORT_VIEWPORT_INPUT, SHORT_VIEWPORT_TOOLBAR_SLOT } from "./composer-short-viewport";
 import { PlaygroundMcpControl } from "./PlaygroundMcpControl";
 import { PlaygroundModelCatalogControls } from "./PlaygroundModelCatalogControls";
 import { PlaygroundModeLauncher } from "./PlaygroundModeLauncher";
@@ -198,6 +266,7 @@ import {
 } from "./PlaygroundSendControl";
 import { SidepanelImportedContextBanner } from "./SidepanelImportedContextBanner";
 import { PlaygroundToolsPopover } from "./PlaygroundToolsPopover";
+import { openModelSelector } from "./playground-cockpit-actions";
 import type { RolePlaySetupApplyPayload } from "./RolePlaySetupDrawer";
 import { TokenProgressBar } from "./TokenProgressBar";
 import { VoiceChatIndicator } from "./VoiceChatIndicator";
@@ -207,20 +276,18 @@ import {
   OPEN_KNOWLEDGE_PANEL_EVENT,
   OPEN_MCP_SETTINGS_EVENT,
   OPEN_MCP_TOOLS_EVENT,
-  OPEN_MODEL_SELECTOR_EVENT,
   OPEN_MODEL_SETTINGS_EVENT,
   OPEN_TURN_TOOLS_EVENT,
   SET_TEMPORARY_CHAT_EVENT,
   TOGGLE_WEB_SEARCH_EVENT,
   type McpSettingsOpenDetail,
-  type ModelSelectorOpenDetail,
   type ModelSettingsOpenDetail,
 } from "./playground-cockpit-actions";
 import { deriveRolePlayState, type RolePlayIdentity } from "./role-play-state";
 import { summarizeRolePlayScene } from "./role-play-scene";
 import { getPromptTemplateById } from "./SystemPromptTemplates";
 // buildImagePromptRefineMessages, extractImagePromptRefineCandidate moved to usePlaygroundImageGen
-// QueuedRequest moved to usePlaygroundQueueManagement
+import { blockQueuedRequest } from "@/utils/chat-request-queue";
 // WeightedImagePromptContextEntry moved to usePlaygroundImageGen
 // CompareResponseDiff moved to usePlaygroundImageGen
 import {
@@ -257,8 +324,12 @@ import {
 } from "./startup-template-bundles";
 import { useMobileComposerViewport } from "./useMobileComposerViewport";
 
+export type ApplyCharacterRoute = (characterId: string, isCurrent: () => boolean) => Promise<"applied" | "missing" | "load-error" | "failed" | "retired">;
+
 type Props = {
   droppedFiles: File[];
+  onDroppedFilesProcessed?: (result: ChatDropResult | null) => void;
+  onCharacterRouteApplyReady?: (apply: ApplyCharacterRoute | null) => void;
   attachedResearchContext?: AttachedResearchContext | null;
   attachedResearchContextBaseline?: AttachedResearchContext | null;
   attachedResearchContextPinned?: AttachedResearchContext | null;
@@ -281,6 +352,7 @@ type Props = {
   forceWideMode?: boolean;
   onComposerLayoutChange?: (metrics: ComposerDockLayoutMetrics) => void;
   onDraftPresenceChange?: (hasDraft: boolean) => void;
+  connectionSetupInTimeline?: boolean;
   composerMessageCount?: number;
   composerMessageCountLabel?: string | null;
   characterWorkflowActive?: boolean;
@@ -290,9 +362,7 @@ type Props = {
   characterChatModelUsabilityTitle?: string | null;
 };
 
-type DefaultCharacterPreferenceQueryResult = {
-  defaultCharacterId: string | null;
-};
+
 
 type PlaygroundQueuedSourceContext = {
   documents?: ChatDocuments;
@@ -462,6 +532,8 @@ const useIsomorphicLayoutEffect =
 
 export const PlaygroundForm = ({
   droppedFiles,
+  onDroppedFilesProcessed,
+  onCharacterRouteApplyReady,
   attachedResearchContext = null,
   attachedResearchContextBaseline = null,
   attachedResearchContextPinned = null,
@@ -480,6 +552,7 @@ export const PlaygroundForm = ({
   forceWideMode = false,
   onComposerLayoutChange,
   onDraftPresenceChange,
+  connectionSetupInTimeline = false,
   composerMessageCount = 0,
   composerMessageCountLabel = null,
   characterWorkflowActive = false,
@@ -500,6 +573,7 @@ export const PlaygroundForm = ({
   );
   const notificationApi = useAntdNotification();
   const navigate = useNavigate();
+  const location = useLocation();
   const [attachedResearchContextDraft, setAttachedResearchContextDraft] =
     React.useState<AttachedResearchContext | null>(null);
   const [followUpResearchModalOpen, setFollowUpResearchModalOpen] =
@@ -530,17 +604,24 @@ export const PlaygroundForm = ({
     [attachedResearchContext],
   );
   const {
-    onSubmit,
+    onSubmit: submitMessageAction,
+    regenerateLastMessage,
     messages,
     setMessages,
     selectedModel,
     selectedModelIsLoading,
+    selectedModelSaveFailed,
+    retrySelectedModelSave,
+    selectedAssistant: resolvedAssistantSelection,
+    effectiveAssistantState,
     setSelectedModel,
+    beginSelectedModelSave,
     chatMode,
     setChatMode,
     compareMode,
     setCompareMode,
     compareFeatureEnabled,
+    compareFeatureReady,
     setCompareFeatureEnabled,
     compareSelectedModels,
     setCompareSelectedModels,
@@ -564,7 +645,6 @@ export const PlaygroundForm = ({
     useOCR,
     setUseOCR,
     defaultInternetSearchOn,
-    setHistory,
     historyId,
     history,
     uploadedFiles,
@@ -602,6 +682,22 @@ export const PlaygroundForm = ({
       inflightToolCallIds: [],
     },
   } = useMessageOption();
+  const greetingSubmitGateRef = React.useRef<() => boolean>(() => false);
+  const personaSubmitDisabledReasonRef = React.useRef<string | null>(null);
+  const characterSubmitBlockerRef = React.useRef(characterChatSendBlocker);
+  characterSubmitBlockerRef.current = characterChatSendBlocker;
+  React.useLayoutEffect(() => {
+    if (!characterChatSendBlocker?.active || !queuedMessages.some(item => item.status === "queued")) return;
+    setQueuedMessages(previous => previous.map(item => item.status === "queued"
+      ? blockQueuedRequest(item, "chat_setup_changed") : item));
+  }, [characterChatSendBlocker?.active, queuedMessages, setQueuedMessages]);
+  const getSubmitDisabledReason = React.useCallback(() => personaSubmitDisabledReasonRef.current ?? (characterSubmitBlockerRef.current?.active
+    ? characterSubmitBlockerRef.current.title
+    : greetingSubmitGateRef.current() ? t("sidepanel:greetingPicker.startingHelp", "Saving the character’s opening. Your message has not been sent.") : null), [t]);
+  const onSubmit = React.useCallback((input: Parameters<typeof submitMessageAction>[0]) => {
+    const reason = getSubmitDisabledReason();
+    return reason ? Promise.resolve({ status: "skipped" as const, reason }) : submitMessageAction(input);
+  }, [getSubmitDisabledReason, submitMessageAction]);
   const setUploadedFiles = useStoreMessageOption((s) => s.setUploadedFiles);
   const setRagMediaIds = useStoreMessageOption((s) => s.setRagMediaIds);
   const setRagPinnedResults = useStoreMessageOption(
@@ -649,26 +745,53 @@ export const PlaygroundForm = ({
 
   const [autoSubmitVoiceMessage] = useStorage("autoSubmitVoiceMessage", false);
   const isMobileViewport = useMobile();
-  const suppressComposerToolbarForMobileCockpit =
-    mobileCockpitModeActive && isMobileViewport;
   const mobileComposerViewport = useMobileComposerViewport(isMobileViewport);
   const [viewportHeightPx, setViewportHeightPx] = React.useState(() =>
     typeof window === "undefined" ? 0 : window.innerHeight,
   );
-  const [openModelSettings, setOpenModelSettings] = React.useState(false);
+  const modelSettingsDialog = useModelSettingsOverlayState();
+  const { open: openModelSettings, setOpen: setModelSettingsOpen, afterClose: finishModelSettingsClose, isCurrent: modelSettingsCloseIsCurrent } = modelSettingsDialog;
   const [modelSettingsScopeOverride, setModelSettingsScopeOverride] =
     React.useState<string | null>(null);
-  const modelSettingsReturnFocusSelectorRef = React.useRef<string | null>(null);
+  const modelSettingsReturnFocusRef = React.useRef<{ selector: string; isCurrent: () => boolean } | null>(null);
+  const captureModelSettingsFocusSourceRef = React.useRef<(() => (() => boolean)) | null>(null);
+  const setOpenModelSettings = React.useCallback<React.Dispatch<React.SetStateAction<boolean>>>((requested) => {
+    setModelSettingsOpen(current => {
+      const nextOpen = typeof requested === "function" ? requested(current) : requested;
+      if (nextOpen) {
+        setModelSettingsScopeOverride(null);
+        modelSettingsReturnFocusRef.current = null;
+      }
+      return nextOpen;
+    });
+  }, [setModelSettingsOpen]);
   const modelSelectorReturnFocusSelectorRef = React.useRef<string | null>(null);
+  const modelSelectorFocusFrameRef = React.useRef<number | null>(null);
   const mcpSettingsReturnFocusSelectorRef = React.useRef<string | null>(null);
   const [openActorSettings, setOpenActorSettings] = React.useState(false);
   const [rolePlaySetupOpen, setRolePlaySetupOpen] = React.useState(false);
+  const rolePlaySetupReturnFocusRef = React.useRef<HTMLElement | null>(null);
+  const openRolePlaySetup = React.useCallback(() => {
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      !active.closest('[role="dialog"]')
+    ) {
+      rolePlaySetupReturnFocusRef.current = active;
+    } else if (!rolePlaySetupReturnFocusRef.current?.isConnected) {
+      rolePlaySetupReturnFocusRef.current =
+        document.querySelector<HTMLElement>(
+          '[data-testid="composer-role-play-setup"]',
+        ) ??
+        document.querySelector<HTMLElement>('[data-testid="composer-casual-advanced-chip"]') ??
+        textareaRef.current;
+    }
+    setRolePlaySetupOpen(true);
+  }, [textareaRef]);
   const [noticesExpanded, setNoticesExpanded] = React.useState(false);
   const actorSettings = useActorStore((state) => state.settings);
-  const setActorSettings = useActorStore((state) => state.setSettings);
-  const setActorPreviewAndTokens = useActorStore(
-    (state) => state.setPreviewAndTokens,
-  );
+  const applyActorScene = useActorStore((state) => state.applyScene);
   const systemPrompt = useStoreChatModelSettings((state) => state.systemPrompt);
   const setSystemPrompt = useStoreChatModelSettings(
     (state) => state.setSystemPrompt,
@@ -695,7 +818,7 @@ export const PlaygroundForm = ({
     llamaGrammarOverride: state.llamaGrammarOverride,
     jsonMode: state.jsonMode,
     systemPromptTemplateId: state.systemPromptTemplateId,
-  }));
+  }), shallow);
   const numCtx = useStoreChatModelSettings((state) => state.numCtx);
   const updateChatModelSetting = useStoreChatModelSettings(
     (state) => state.updateSetting,
@@ -706,10 +829,8 @@ export const PlaygroundForm = ({
   const setActiveChatModelSettingsScope = useStoreChatModelSettings(
     (state) => state.setActiveSettingsScope,
   );
-  const { data: promptLibrary = [] } = useQuery({
-    queryKey: ["playgroundStartupPromptLibrary"],
-    queryFn: getAllPrompts,
-  });
+  const { data: promptLibrary = [] } = usePromptInventory("playgroundStartupPromptLibrary");
+  const startupPromptAuthority = usePromptLocalAuthority();
   const {
     voiceChatEnabled,
     setVoiceChatEnabled,
@@ -732,11 +853,21 @@ export const PlaygroundForm = ({
     config: canonicalConnectionConfig,
     loading: canonicalConnectionLoading,
   } = useCanonicalConnectionConfig();
+  const homeScope = useHomeMilestoneScope();
+  const homeScopeRef = React.useRef(homeScope);
+  homeScopeRef.current = homeScope;
   const promptAssistBackendKey = React.useMemo(
     () =>
       canonicalConnectionLoading || !canonicalConnectionConfig
         ? null
         : buildChatSurfaceScopeKeyFromConfig(canonicalConnectionConfig),
+    [canonicalConnectionConfig, canonicalConnectionLoading],
+  );
+  const promptAssistAuthorizationRevision = React.useMemo(
+    () =>
+      canonicalConnectionLoading || !canonicalConnectionConfig
+        ? null
+        : derivePromptAssistAuthorizationRevision(canonicalConnectionConfig),
     [canonicalConnectionConfig, canonicalConnectionLoading],
   );
   const [ttsProvider] = useStorage("ttsProvider", "browser");
@@ -757,12 +888,15 @@ export const PlaygroundForm = ({
     setVoiceChatTriggerInput((prev) => (prev === next ? prev : next));
   }, [voiceChatTriggerPhrases]);
 
-  const connectionState = useConnectionState();
-  const { phase, isConnected } = connectionState;
-  const connectionUxState = React.useMemo(
-    () => deriveConnectionUxState(connectionState),
-    [connectionState],
-  );
+  // Derive inside the selector: isChecking and lastCheckedAt change on every
+  // health poll, so select what the form reads, not the raw fields.
+  const { phase, isConnected, connectionUxState, connectionPending } =
+    useConnectionState((s) => ({
+      phase: s.phase,
+      isConnected: s.isConnected,
+      connectionUxState: deriveConnectionUxState(s),
+      connectionPending: isAwaitingFirstConnectionCheck(s),
+    }));
   const setOptionalPanelVisible = useChatSurfaceCoordinatorStore(
     (state) => state.setPanelVisible,
   );
@@ -775,10 +909,8 @@ export const PlaygroundForm = ({
   const audioHealthEnabled = useChatSurfaceCoordinatorStore((state) =>
     shouldEnableOptionalResource(state, "audio-health"),
   );
-  const modelCatalogEnabled = useChatSurfaceCoordinatorStore((state) =>
-    shouldEnableOptionalResource(state, "model-catalog"),
-  );
   const isConnectionReady = isConnected && phase === ConnectionPhase.CONNECTED;
+  const needsConnectionSetup = ["unconfigured", "configuring_url", "configuring_auth"].includes(connectionUxState);
   const { capabilities, loading: capsLoading } = useServerCapabilities();
   const {
     hasMcp,
@@ -974,6 +1106,8 @@ export const PlaygroundForm = ({
     React.useState(false);
   const [modeLauncherOpen, setModeLauncherOpen] = React.useState(false);
   const [openUIRequestMode, setOpenUIRequestMode] = React.useState(false);
+  const openUIRequestRevisionRef = React.useRef(0);
+  const openUIRequestRevision = openUIRequestRevisionRef.current;
   const [modeAnnouncement, setModeAnnouncement] = React.useState<string | null>(
     null,
   );
@@ -1016,14 +1150,21 @@ export const PlaygroundForm = ({
   );
   const [sttSegEmbeddingsProvider] = useStorage("sttSegEmbeddingsProvider", "");
   const [sttSegEmbeddingsModel] = useStorage("sttSegEmbeddingsModel", "");
-  const [selectedAssistant, setSelectedAssistant] = useSelectedAssistant(null);
+  const [selectedAssistant, setSelectedAssistant, assistantMeta] = useSelectedAssistant(null);
   const selectedAssistantMode = React.useMemo(
     () => getAssistantSelectionMode(selectedAssistant),
     [selectedAssistant]
   );
-  const selectedCharacter = React.useMemo(
+  const storedCharacter = React.useMemo(
     () => assistantSelectionToCharacter<Character>(selectedAssistant),
     [selectedAssistant]
+  );
+  const activeAssistantSelection = effectiveAssistantState?.mode === "plain"
+    ? null
+    : resolvedAssistantSelection;
+  const selectedCharacter = React.useMemo(
+    () => assistantSelectionToCharacter<Character>(activeAssistantSelection),
+    [activeAssistantSelection]
   );
   const setSelectedCharacter = React.useCallback(
     async (next: Character | null) => {
@@ -1048,25 +1189,8 @@ export const PlaygroundForm = ({
       }),
     [chatSettings, selectedAssistant]
   );
-  const [defaultCharacter, setDefaultCharacter] = useStorage<Character | null>(
-    {
-      key: DEFAULT_CHARACTER_STORAGE_KEY,
-      instance: defaultCharacterStorage,
-    },
-    null,
-  );
-  const { data: defaultCharacterPreference } =
-    useQuery<DefaultCharacterPreferenceQueryResult>({
-      queryKey: ["tldw:defaultCharacterPreference:playground"],
-      queryFn: async () => {
-        await tldwClient.initialize();
-        const defaultCharacterId =
-          await tldwClient.getDefaultCharacterPreference();
-        return { defaultCharacterId };
-      },
-      staleTime: 60 * 1000,
-      throwOnError: false,
-    });
+  const [defaultCharacter, setDefaultCharacter, defaultCharacterMeta] = useDefaultCharacterSelection();
+  const defaultCharacterPreference = defaultCharacterMeta.preference;
   const [showMoodConfidence, setShowMoodConfidence] = useStorage(
     "chatShowMoodConfidence",
     Boolean(selectedCharacter?.id) && !compareMode,
@@ -1146,8 +1270,8 @@ export const PlaygroundForm = ({
     : "";
 
   const storedCharacterId = React.useMemo(
-    () => resolveCharacterSelectionId(selectedCharacter),
-    [selectedCharacter],
+    () => resolveCharacterSelectionId(storedCharacter),
+    [storedCharacter],
   );
   const localDefaultCharacterId = React.useMemo(
     () => resolveCharacterSelectionId(defaultCharacter),
@@ -1212,7 +1336,7 @@ export const PlaygroundForm = ({
   }, [isFreshChat]);
 
   React.useEffect(() => {
-    if (!effectiveDefaultCharacter || !effectiveDefaultCharacterId) return;
+    if (assistantMeta?.isLoading || defaultCharacterMeta.isLoading || !effectiveDefaultCharacter || !effectiveDefaultCharacterId) return;
     if (
       !shouldApplyDefaultCharacter({
         defaultCharacterId: effectiveDefaultCharacterId,
@@ -1227,6 +1351,8 @@ export const PlaygroundForm = ({
     defaultCharacterBootstrapAppliedRef.current = true;
     void setSelectedCharacter(effectiveDefaultCharacter);
   }, [
+    assistantMeta?.isLoading,
+    defaultCharacterMeta.isLoading,
     effectiveDefaultCharacter,
     effectiveDefaultCharacterId,
     isFreshChat,
@@ -1235,23 +1361,19 @@ export const PlaygroundForm = ({
   ]);
 
   const restoreModelSettingsFocus = React.useCallback(() => {
-    const returnFocusSelector = modelSettingsReturnFocusSelectorRef.current;
-    if (!returnFocusSelector) return;
-    modelSettingsReturnFocusSelectorRef.current = null;
+    const target = modelSettingsReturnFocusRef.current;
+    if (!target) return;
+    modelSettingsReturnFocusRef.current = null;
+    const closeIsCurrent = modelSettingsCloseIsCurrent;
+    scheduleFocusFirstVisibleElement(target.selector, undefined, () =>
+      closeIsCurrent() && target.isCurrent());
+  }, [modelSettingsCloseIsCurrent]);
 
-    scheduleFocusFirstVisibleElement(returnFocusSelector);
-  }, []);
-
-  const setOpenModelSettingsWithFocusRestore = React.useCallback(
-    (nextOpen: boolean) => {
-      setOpenModelSettings(nextOpen);
-      if (!nextOpen) {
-        setModelSettingsScopeOverride(null);
-        restoreModelSettingsFocus();
-      }
-    },
-    [restoreModelSettingsFocus],
-  );
+  const completeModelSettingsClose = React.useCallback(() => {
+    if (!finishModelSettingsClose()) return;
+    setModelSettingsScopeOverride(null);
+    restoreModelSettingsFocus();
+  }, [finishModelSettingsClose, restoreModelSettingsFocus]);
 
   React.useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1266,21 +1388,21 @@ export const PlaygroundForm = ({
     if (typeof window === "undefined") return;
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<ModelSettingsOpenDetail>).detail;
-      modelSettingsReturnFocusSelectorRef.current = normalizeFocusSelector(
-        detail?.returnFocusSelector,
-      );
+      const selector = normalizeFocusSelector(detail?.returnFocusSelector);
+      const isCurrent = captureModelSettingsFocusSourceRef.current?.();
+      modelSettingsReturnFocusRef.current = selector && isCurrent ? { selector, isCurrent } : null;
       setModelSettingsScopeOverride(
         typeof detail?.settingsScope === "string" && detail.settingsScope.trim()
           ? detail.settingsScope.trim()
           : null,
       );
-      setOpenModelSettings(true);
+      setModelSettingsOpen(true);
     };
     window.addEventListener(OPEN_MODEL_SETTINGS_EVENT, handler);
     return () => {
       window.removeEventListener(OPEN_MODEL_SETTINGS_EVENT, handler);
     };
-  }, []);
+  }, [setModelSettingsOpen]);
 
   React.useEffect(() => {
     if (!modeAnnouncement) return;
@@ -1326,15 +1448,11 @@ export const PlaygroundForm = ({
     handleMentionsOpen,
   } = useTabMentions(textareaRef);
 
-  const { data: composerModels, isFetching: composerModelsFetching } = useQuery({
-    queryKey: ["playground:chatModels"],
-    queryFn: () => fetchChatModels({ returnEmpty: true }),
-    enabled: modelCatalogEnabled,
-  });
+  const { data: composerModels, isFetching: composerModelsFetching, isError: composerModelsFailed, refetch: retryComposerModels } = useChatModelCatalog(isConnectionReady);
   // True while the catalog is actively being fetched and none have arrived yet.
   // Used to show a loading affordance instead of a "connect your server" error.
   const composerModelsLoading =
-    modelCatalogEnabled &&
+    isConnectionReady &&
     composerModelsFetching &&
     ((composerModels as any[] | undefined)?.length ?? 0) === 0;
   const { data: imageModels = [] } = useQuery({
@@ -1353,7 +1471,7 @@ export const PlaygroundForm = ({
     modelListScope = "configured",
     setModelListScope = () => undefined,
     selectedModelMeta,
-    selectedModelKey,
+    selectedModelSettingsScope,
     modelContextLength,
     modelCapabilities,
     resolvedMaxContext,
@@ -1375,26 +1493,42 @@ export const PlaygroundForm = ({
     setSelectedModel,
     navigate,
     modelsLoading: composerModelsLoading,
+    modelsError: composerModelsFailed,
+    onRetryModels: () => { void retryComposerModels() },
   });
-  const restoreModelSelectorFocus = React.useCallback(() => {
+  const composerModelReadiness = useComposerModelReadiness({ composerModels, selectedModel, selectedModelMeta, providerKey: resolvedProviderKey, onSelectModel: setSelectedModel });
+  const cancelModelSelectorFocus = React.useCallback(() => {
+    if (modelSelectorFocusFrameRef.current == null) return;
+    window.cancelAnimationFrame(modelSelectorFocusFrameRef.current);
+    modelSelectorFocusFrameRef.current = null;
+  }, []);
+  React.useEffect(() => cancelModelSelectorFocus, [cancelModelSelectorFocus]);
+  const restoreModelSelectorFocus = React.useCallback((restoreFocus = true) => {
     const returnFocusSelector = modelSelectorReturnFocusSelectorRef.current;
     if (!returnFocusSelector) return;
     modelSelectorReturnFocusSelectorRef.current = null;
-
-    scheduleFocusFirstVisibleElement(returnFocusSelector);
-  }, []);
+    cancelModelSelectorFocus();
+    if (!restoreFocus) return;
+    const closingFocus = document.activeElement;
+    if (closingFocus !== document.body &&
+      !(closingFocus instanceof HTMLElement && closingFocus.matches("[data-testid='model-selector']"))) return;
+    modelSelectorFocusFrameRef.current = window.requestAnimationFrame(() => {
+      modelSelectorFocusFrameRef.current = null;
+      if (document.activeElement !== closingFocus && document.activeElement !== document.body) return;
+      focusFirstVisibleElement(returnFocusSelector);
+    });
+  }, [cancelModelSelectorFocus]);
   const setModelDropdownOpenWithFocusRestore = React.useCallback(
-    (nextOpen: boolean) => {
+    (nextOpen: boolean, restoreFocus = true) => {
+      if (nextOpen) cancelModelSelectorFocus();
       setModelDropdownOpen(nextOpen);
-      if (!nextOpen) {
-        restoreModelSelectorFocus();
-      }
+      if (!nextOpen) restoreModelSelectorFocus(restoreFocus);
     },
-    [restoreModelSelectorFocus, setModelDropdownOpen],
+    [cancelModelSelectorFocus, restoreModelSelectorFocus, setModelDropdownOpen],
   );
   React.useEffect(() => {
-    setActiveChatModelSettingsScope(selectedModelKey ?? null);
-  }, [selectedModelKey, setActiveChatModelSettingsScope]);
+    setActiveChatModelSettingsScope(selectedModelSettingsScope ?? null);
+  }, [selectedModelSettingsScope, setActiveChatModelSettingsScope]);
 
   const closeComposerPopoversExcept = React.useCallback(
     (activePopover: ComposerPopoverKey) => {
@@ -1491,7 +1625,7 @@ export const PlaygroundForm = ({
   }, [markOptionalPanelEngaged, setOptionalPanelVisible, voiceChatEnabled]);
 
   // Auto-select model on initial load when no model is selected
-  // Priority: 1) First favorite model, 2) First available model
+  // Priority: available favorite, verified server default, then available fallback.
   React.useEffect(() => {
     const nextModel = resolveStartupSelectedModel({
       currentModel: selectedModel,
@@ -1515,9 +1649,8 @@ export const PlaygroundForm = ({
   const hasPromptContext = React.useMemo(
     () =>
       Boolean(selectedSystemPrompt) ||
-      Boolean(selectedQuickPrompt) ||
       String(systemPrompt || "").trim().length > 0,
-    [selectedQuickPrompt, selectedSystemPrompt, systemPrompt],
+    [selectedSystemPrompt, systemPrompt],
   );
 
   const modelComparison = useModelComparison({
@@ -1525,6 +1658,7 @@ export const PlaygroundForm = ({
     selectedModel,
     setSelectedModel,
     compareFeatureEnabled,
+    compareFeatureReady,
     compareMode,
     setCompareMode,
     compareSelectedModels,
@@ -1573,7 +1707,624 @@ export const PlaygroundForm = ({
     return options;
   }, [composerModels, t]);
 
+  const assistantActionMountedRef = React.useRef(true);
+  const composerImageRef = React.useRef("");
+  const assistantComposerRef = React.useRef<{
+    getRevision: () => number
+    getSetupInputRevision: () => number
+    retainCurrentDraft: () => Promise<boolean>
+    draftReady: boolean
+  } | null>(null)
+  const assistantConnectionRevisionRef = React.useRef(0);
+  React.useLayoutEffect(() => { assistantConnectionRevisionRef.current++; }, [phase, isConnected, canonicalConnectionConfig, canonicalConnectionLoading]);
+  const [appendFormattingGuidePrompt] = useStorage(PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY, false);
+  const assistantPreparationViewRef = React.useRef({ researchContext, openUIRequestMode, appendFormattingGuidePrompt, isConnectionReady, composerModels, composerModelsLoading });
+  React.useLayoutEffect(() => {
+    assistantPreparationViewRef.current = { researchContext, openUIRequestMode, appendFormattingGuidePrompt, isConnectionReady, composerModels, composerModelsLoading };
+  }, [researchContext, openUIRequestMode, appendFormattingGuidePrompt, isConnectionReady, composerModels, composerModelsLoading]);
+  const historySelection = useHistorySelectionContext();
+  const personaHistoryUnavailable = isProtectedTrackedPersonaUnavailable(Boolean(historySelection),
+    effectiveAssistantState?.mode === "tracked_persona" ? "persona" : null, "tracked");
+  const personaSubmitDisabledReason = personaHistoryUnavailable
+    ? t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null;
+  personaSubmitDisabledReasonRef.current = personaSubmitDisabledReason;
+  const captureSelectionFence = historySelection?.fence;
+  const resetSelectedHistory = historySelection?.reset;
+  const assistantOwnerIsCurrent = assistantMeta?.isCurrent;
+  captureModelSettingsFocusSourceRef.current = () => {
+    const historyIsCurrent = captureSelectionFence?.() ?? (() => true);
+    const owner = historySelection?.getCurrent().owner;
+    const modelRevision = useStoreMessageOption.getState().selectedModelRevision;
+    return captureChatDraftSource(() => assistantActionMountedRef.current &&
+      historyIsCurrent() && (assistantOwnerIsCurrent?.() ?? true) &&
+      (owner?.kind !== "native" || owner.validate_lease()) &&
+      useStoreMessageOption.getState().selectedModelRevision === modelRevision).isCurrent;
+  }
+  const assistantActionRevisionRef = React.useRef(0);
+  React.useLayoutEffect(() => {
+    if (characterChatSendBlocker?.active) assistantActionRevisionRef.current++;
+  }, [characterChatSendBlocker?.active]);
+  React.useEffect(() => {
+    assistantActionMountedRef.current = true;
+    return () => { assistantActionMountedRef.current = false; };
+  }, []);
+  const captureAssistantActionGuard =
+    React.useCallback((): RolePlayApplyGuard => {
+      const selectionIsCurrent = captureSelectionFence?.() ?? (() => true)
+      let actionRevision = assistantActionRevisionRef.current
+      const address = useStoreMessageOption.getState().chatDraftAddress
+      const source = captureChatDraftSource(
+        () =>
+          assistantActionMountedRef.current &&
+          selectionIsCurrent() &&
+          (assistantOwnerIsCurrent?.() ?? true),
+        (current, original) => address?.kind === "native" || current === original
+      )
+      return Object.assign(
+        () =>
+          assistantActionRevisionRef.current === actionRevision &&
+          source.isCurrent(),
+        {
+          acceptNextAction: (revision: number) => {
+            if (
+              !Number.isSafeInteger(revision) ||
+              revision !== actionRevision + 1 ||
+              assistantActionRevisionRef.current !== revision ||
+              !source.isCurrent()
+            )
+              return false
+            actionRevision = revision
+            return true
+          },
+          acceptRestoreCancelled: (revision: number) =>
+            assistantActionRevisionRef.current === actionRevision &&
+            source.acceptRestoreCancelled(revision)
+        }
+      )
+    }, [captureSelectionFence, assistantOwnerIsCurrent])
+  const captureAssistantPreparationGuard = React.useCallback(() => {
+    const sourceIsCurrent = captureAssistantActionGuard()
+    const inputRevision = assistantComposerRef.current?.getRevision()
+    const connectionRevision = assistantConnectionRevisionRef.current
+    const inputsAreCurrent = () =>
+      assistantComposerRef.current?.getRevision() === inputRevision &&
+      assistantConnectionRevisionRef.current === connectionRevision
+    return Object.assign(() => inputsAreCurrent() && sourceIsCurrent(), {
+      acceptRestoreCancelled: (revision: number) =>
+        inputsAreCurrent() &&
+        sourceIsCurrent.acceptRestoreCancelled?.(revision) === true
+    })
+  }, [captureAssistantActionGuard])
+  const readAssistantPreparationInputs = React.useCallback(() => {
+    const chat = useStoreMessageOption.getState();
+    const view = assistantPreparationViewRef.current;
+    return [chat.selectedModel, chat.toolChoice, chat.temporaryChat, chat.history, chat.messages, chat.webSearch,
+      chat.selectedSystemPrompt, chat.uploadedFiles, chat.contextFiles, chat.documentContext, chat.selectedKnowledge,
+      chat.ragMediaIds, chat.ragPinnedResults, chat.replyTarget, chat.messageSteeringMode, chat.messageSteeringForceNarrate, chat.messageSteeringRevision,
+      chat.isProcessing, chat.isLoading, chat.streaming, composerImageRef.current, view.researchContext, view.openUIRequestMode,
+      view.appendFormattingGuidePrompt, view.isConnectionReady, view.composerModels, view.composerModelsLoading];
+  }, []);
+  const applyAssistantSelection = React.useCallback(
+    async (
+      selection: AssistantSelection | null,
+      options: AssistantSetupApplyOptions = {}
+    ): Promise<boolean> => {
+      const settingsOperation =
+        options.settingsOperation ?? captureModelSettingsOperation()
+      if (options.isCurrent?.() === false || !settingsOperation.isCurrent())
+        return false
+      if (options.applyIdentity !== false && isProtectedTrackedPersonaUnavailable(
+        Boolean(historySelection), selection?.kind, getAssistantSelectionMode(selection)
+      )) throw new Error("native_history_persona_unsupported")
+      const activeChat = useStoreMessageOption.getState()
+      let modelIsCurrent = captureSelectedModelGuard()
+      const toolsState = useMcpToolsStore.getState()
+      const toolChoice = activeChat.toolChoice
+      const configurationIsCurrent = () =>
+        useStoreMessageOption.getState().toolChoice === toolChoice &&
+        useMcpToolsStore.getState() === toolsState
+      const publicationInputsAreCurrent = () =>
+        modelIsCurrent() && configurationIsCurrent()
+      const initialSceneTarget = captureCurrentActorSceneTarget(historySelection)
+      const savedSettingsOnly = options.applyIdentity === false && initialSceneTarget?.address?.kind === "native"
+      const mirrorOwnerKey = savedSettingsOnly && initialSceneTarget.account ? serverChatMirrorOwnerKey({ requestScope: initialSceneTarget.account.requestScope }) : null
+      const sourceHistoryIdCurrent = (current: string | null, original: string | null) => current === original || Boolean(mirrorOwnerKey && initialSceneTarget?.address?.kind === "native" && hasAcknowledgedServerChatMirror({ historyId: current, ownerKey: mirrorOwnerKey, chatId: initialSceneTarget.address.id, scope: initialSceneTarget.address.scope }))
+      const entrySource = captureChatDraftSource(undefined, sourceHistoryIdCurrent)
+      const actionRevision = ++assistantActionRevisionRef.current
+      if (
+        options.onActionStarted?.(actionRevision) === false ||
+        assistantActionRevisionRef.current !== actionRevision ||
+        !entrySource.isCurrent() ||
+        !publicationInputsAreCurrent() ||
+        !settingsOperation.isCurrent() ||
+        options.isCurrent?.() === false
+      )
+        return false
+      const sourceAddress = activeChat.chatDraftAddress
+      const sourceRevision = activeChat.chatDraftRevision
+      const originalSceneTarget = savedSettingsOnly ? captureCurrentActorSceneTarget(historySelection, () => true, sourceHistoryIdCurrent) : initialSceneTarget
+      const savedSettingsAreCurrent = () => !savedSettingsOnly || Boolean(
+        originalSceneTarget?.address?.kind === "native" &&
+        originalSceneTarget.isCurrent() &&
+        historySelection?.settingsMode(activeChat.serverChatId,
+          originalSceneTarget.address?.scope) !== "pending"
+      )
+      const draftAccount = historySelection?.draftAccount
+      const originalAccount =
+        draftAccount?.requestScope && draftAccount.isCurrent()
+          ? {
+              requestScope: structuredClone(draftAccount.requestScope),
+              isCurrent: draftAccount.isCurrent
+            }
+          : !draftAccount
+            ? originalSceneTarget?.account
+            : undefined
+      const explicitScene = options.sceneSettings
+        ? structuredClone(options.sceneSettings)
+        : undefined
+      const inputRevision = assistantComposerRef.current?.getSetupInputRevision()
+      const connectionRevision = assistantConnectionRevisionRef.current
+      const sourceSession = usePlaygroundSessionStore.getState()
+      const sourcePreparationIsCurrent = captureAssistantPreparationGuard()
+      let sourceRestoreRevision = sourceSession.restoreRevision
+      let routeReceiptRejected = false
+      const sourceIsCurrent = () =>
+        settingsOperation.isCurrent() &&
+        savedSettingsAreCurrent() &&
+        !routeReceiptRejected &&
+        sourcePreparationIsCurrent() &&
+        publicationInputsAreCurrent() &&
+        originalAccount?.isCurrent() !== false
+      let destinationIsCurrent = () =>
+        settingsOperation.isCurrent() &&
+        savedSettingsAreCurrent() &&
+        !routeReceiptRejected &&
+        sourcePreparationIsCurrent() &&
+        configurationIsCurrent() &&
+        originalAccount?.isCurrent() !== false
+      const publicationIsCurrent = () =>
+        destinationIsCurrent() && publicationInputsAreCurrent()
+      let sceneTarget = originalSceneTarget
+      let destinationHistoryId = activeChat.historyId
+      let destinationServerChatId = activeChat.serverChatId
+      const matchesActiveChat =
+        selection?.kind === "character"
+          ? activeChat.serverChatAssistantKind === "character" &&
+            String(activeChat.serverChatCharacterId) === selection.id
+          : selection?.kind === "persona"
+            ? activeChat.serverChatAssistantKind === "persona" &&
+              String(activeChat.serverChatAssistantId) === selection.id
+            : activeChat.serverChatMetaLoaded &&
+              (activeChat.serverChatAssistantKind === null ||
+                activeChat.serverChatAssistantKind === undefined) &&
+              (activeChat.serverChatAssistantId === null ||
+                activeChat.serverChatAssistantId === undefined) &&
+              (activeChat.serverChatCharacterId === null ||
+                activeChat.serverChatCharacterId === undefined)
+      const nativeCharacter = Boolean(
+        !savedSettingsOnly && historySelection &&
+          selection?.kind === "character" &&
+          getAssistantSelectionMode(selection) !== "overlay"
+      )
+      const replacing = !savedSettingsOnly && (
+        Boolean(
+          nativeCharacter &&
+            (options.freshCharacterRoute ||
+              activeChat.temporaryChat ||
+              historySelection?.getCurrent().owner?.kind === "local")
+        ) ||
+        (!matchesActiveChat &&
+          getAssistantSelectionMode(selection) !== "overlay" &&
+          Boolean(
+            activeChat.serverChatId ||
+              (nativeCharacter &&
+                (activeChat.historyId || historySelection?.getCurrent().owner))
+          )))
+      let snapshot:
+        | Awaited<ReturnType<typeof loadServicePromptSnapshot>>
+        | undefined
+      let preparationIsCurrent = () =>
+        sourceIsCurrent() && options.isCurrent?.() !== false
+      let preparedModelScope: string | null = null
+      const proposedModel = options.model || activeChat.selectedModel || ""
+      const replaceRoute = (
+        detail: Parameters<typeof dispatchChatRouteReplacement>[0]
+      ) => {
+        let receiving = true
+        let accepted = false
+        try {
+          dispatchChatRouteReplacement({
+            ...detail,
+            onRestoreCancelled: (revision) => {
+              if (!receiving || accepted) return false
+              if (
+                revision !== sourceRestoreRevision + 1 ||
+                !sourcePreparationIsCurrent.acceptRestoreCancelled(revision) ||
+                options.onRestoreCancelled?.(revision) === false
+              ) {
+                routeReceiptRejected = true
+                return false
+              }
+              sourceRestoreRevision = revision
+              accepted = true
+              if (!preparationIsCurrent()) {
+                routeReceiptRejected = true
+                return false
+              }
+              return true
+            }
+          })
+        } finally {
+          receiving = false
+        }
+      }
+      try {
+        if (nativeCharacter) {
+          if (
+            activeChat.isProcessing ||
+            activeChat.isLoading ||
+            activeChat.streaming
+          )
+            throw new Error("native_history_response_pending")
+          const settingsState = useStoreChatModelSettings.getState()
+          const capturedInputs = readAssistantPreparationInputs()
+          const sourceAssistantRevision = getSelectedAssistantOperationRevision()
+          let writingIdentity = false
+          preparationIsCurrent = () =>
+            sourceIsCurrent() &&
+            options.isCurrent?.() !== false &&
+            (getSelectedAssistantOperationRevision() ===
+              sourceAssistantRevision ||
+              (writingIdentity &&
+                getSelectedAssistantOperationRevision() ===
+                  sourceAssistantRevision + 1)) &&
+            !snapshot?.scopeSignal.aborted &&
+            !snapshot?.scopeInvalidatedSignal.aborted &&
+            useStoreChatModelSettings.getState() === settingsState &&
+            useMcpToolsStore.getState() === toolsState &&
+            readAssistantPreparationInputs().every(
+              (value, index) => value === capturedInputs[index]
+            )
+          const proposedProvider = resolveExplicitProviderForSelectedModel({
+            currentSelectedModel: activeChat.selectedModel,
+            requestedSelectedModel: proposedModel,
+            explicitProvider:
+              options.settings?.apiProvider ?? settingsState.apiProvider
+          })
+          preparedModelScope = resolveModelSelectorSelection(
+            composerModels,
+            proposedModel,
+            proposedProvider,
+            {
+              scope: settingsState.activeSettingsScope,
+              providerOverride: settingsState.activeSettingsScope
+                ? settingsState.scopedSettingsByModelKey[
+                    settingsState.activeSettingsScope
+                  ]?.apiProvider
+                : undefined
+            }
+          ).settingsScope
+          const proposedSettings = settingsState.getEffectiveSettings(
+            preparedModelScope,
+            options.settings
+          )
+          if (!explicitScene && !replacing && !originalSceneTarget)
+            throw new Error("actor_settings_unavailable")
+          let actor = explicitScene ?? createDefaultActorSettings()
+          if (!explicitScene && !replacing) {
+            try {
+              actor = (
+                await getActorSceneForChat({
+                  target: originalSceneTarget!,
+                  validate_lease: preparationIsCurrent
+                })
+              ).settings
+            } catch (error) {
+              if (!preparationIsCurrent()) return false
+              throw error
+            }
+          }
+          if (!preparationIsCurrent()) return false
+          const steering = resolveMessageSteering({
+            mode: activeChat.messageSteeringMode,
+            forceNarrate: activeChat.messageSteeringForceNarrate
+          })
+          const prepared = validateNativeCharacterConfiguration({
+            temporary:
+              Boolean(
+                activeChat.temporaryChat &&
+                  (activeChat.history.length || activeChat.messages.length)
+              ) || activeChat.historyId === "temp",
+            image: composerImageRef.current,
+            unsupportedContext: Boolean(
+              activeChat.webSearch ||
+                (options.selectedSystemPrompt !== undefined
+                  ? options.selectedSystemPrompt
+                  : activeChat.selectedSystemPrompt) ||
+                activeChat.uploadedFiles?.length ||
+                activeChat.contextFiles?.length ||
+                activeChat.documentContext?.length ||
+                activeChat.selectedKnowledge ||
+                activeChat.ragMediaIds?.length ||
+                (options.hasExplicitContext ??
+                  Boolean(activeChat.ragPinnedResults?.length)) ||
+                activeChat.replyTarget ||
+                steering.continueAsUser ||
+                steering.impersonateUser ||
+                steering.forceNarrate ||
+                researchContext ||
+                openUIRequestMode ||
+                resolveOutputFormattingGuideSuffix(
+                  Boolean(appendFormattingGuidePrompt)
+                )
+            ),
+            toolChoice: activeChat.toolChoice,
+            clientToolCount: toolsState.tools.length,
+            actorEnabled: actor?.isEnabled,
+            model: proposedModel,
+            currentModel: activeChat.selectedModel,
+            settings: proposedSettings
+          })
+          if (!isConnectionReady)
+            throw new Error("native_history_server_unavailable")
+          const usability = buildChatModelUsability({
+            selectedModel: `${prepared.provider}:${prepared.model}`,
+            availableModels: composerModels,
+            modelsLoading: composerModelsLoading,
+            isServerConnected: isConnectionReady
+          })
+          if (!usability.canSend)
+            throw new Error("native_history_model_unavailable")
+          const owner = historySelection?.getCurrent().owner
+          snapshot = await loadServicePromptSnapshot([], {
+            requestScope:
+              originalAccount?.requestScope ??
+              (!replacing && owner?.kind === "native"
+                ? owner.request_scope
+                : undefined)
+          })
+          if (!preparationIsCurrent()) return false
+          if (!(await assistantComposerRef.current?.retainCurrentDraft()))
+            throw new Error("native_history_draft_not_retained")
+          if (
+            !preparationIsCurrent() ||
+            (replacing && !requestSettingsNavigation("/chat"))
+          )
+            return false
+          if (!preparationIsCurrent()) return false
+          writingIdentity = options.applyIdentity !== false
+          // A failed identity write must not release the acknowledged source owner.
+          if (
+            options.applyIdentity !== false &&
+            !(await setSelectedAssistant(selection, {
+              isCurrent: preparationIsCurrent
+            }))
+          )
+            return false
+          if (!preparationIsCurrent()) return false
+        }
+        if (replacing) {
+          if (!preparationIsCurrent()) return false
+          if (!nativeCharacter || !options.freshCharacterRoute)
+            replaceRoute({
+              serverChatId: activeChat.serverChatId,
+              historyId: activeChat.historyId,
+              restoreRevision:
+                usePlaygroundSessionStore.getState().restoreRevision,
+              characterId:
+                selection?.kind === "character" ? String(selection.id) : null
+            })
+          if (
+            !preparationIsCurrent() ||
+            (nativeCharacter && !originalAccount?.isCurrent())
+          )
+            return false
+          const address = freshChatDraftAddress(
+            nativeCharacter ? false : activeChat.temporaryChat
+          )
+          const revision = sourceRevision + 1
+          if (
+            !activeChat.setChatDraftAddress(address, {
+              sourceAddress,
+              expectedRevision: sourceRevision
+            })
+          )
+            return false
+          let restoreRevision = sourceRestoreRevision
+          let selectionIsCurrent = () => true
+          destinationIsCurrent = () => {
+            const current = useStoreMessageOption.getState()
+            const session = usePlaygroundSessionStore.getState()
+            return (
+              assistantActionMountedRef.current &&
+              settingsOperation.isCurrent() &&
+              configurationIsCurrent() &&
+              assistantActionRevisionRef.current === actionRevision &&
+              (assistantOwnerIsCurrent?.() ?? true) &&
+              originalAccount?.isCurrent() !== false &&
+              selectionIsCurrent() &&
+              assistantComposerRef.current?.getSetupInputRevision() ===
+                inputRevision &&
+              assistantConnectionRevisionRef.current === connectionRevision &&
+              current.chatDraftAddress === address &&
+              current.chatDraftRevision === revision &&
+              current.historyId === destinationHistoryId &&
+              current.serverChatId === destinationServerChatId &&
+              session.restoreRevision === restoreRevision &&
+              session.sourceSelectionRevision ===
+                sourceSession.sourceSelectionRevision &&
+              !snapshot?.scopeSignal.aborted &&
+              !snapshot?.scopeInvalidatedSignal.aborted
+            )
+          }
+          if (!publicationIsCurrent()) return false
+          if (nativeCharacter)
+            activeChat.setQueuedMessages((previous) =>
+              previous.map((item) =>
+                blockQueuedRequest(item, "chat_setup_changed")
+              )
+            )
+          if (!publicationIsCurrent()) return false
+          resetSelectedHistory?.()
+          if (!publicationIsCurrent()) return false
+          selectionIsCurrent = captureSelectionFence?.() ?? (() => true)
+          restoreRevision++
+          usePlaygroundSessionStore.getState().clearSession()
+          if (!publicationIsCurrent()) return false
+          destinationHistoryId = null
+          activeChat.setHistoryId(null, { preserveServerChatId: false })
+          if (!publicationIsCurrent()) return false
+          destinationServerChatId = null
+          activeChat.setServerChatId(null)
+          if (!publicationIsCurrent()) return false
+          for (const publish of [
+            () => activeChat.setHistory([]),
+            () => activeChat.setMessages([]),
+            () => activeChat.setServerChatCharacterId(null),
+            () => activeChat.setServerChatAssistantKind(null),
+            () => activeChat.setServerChatAssistantId(null),
+            () => activeChat.setServerChatPersonaMemoryMode(null),
+            () => activeChat.setServerChatMetaLoaded(false)
+          ]) {
+            if (!publicationIsCurrent()) return false
+            publish()
+          }
+          if (!publicationIsCurrent()) return false
+          sceneTarget = captureActorSettingsTarget({
+            address,
+            requestScope: originalAccount?.requestScope,
+            accountIsCurrent: originalAccount?.isCurrent,
+            isCurrent: () => {
+              const current = useStoreMessageOption.getState()
+              return (
+                current.chatDraftAddress === address &&
+                current.chatDraftRevision === revision &&
+                current.historyId === null &&
+                current.serverChatId === null
+              )
+            }
+          })
+        }
+        if (nativeCharacter && !replacing && !options.freshCharacterRoute) {
+          const target = useStoreMessageOption.getState()
+          const owner = historySelection?.getCurrent().owner
+          replaceRoute({
+            serverChatId: target.serverChatId,
+            historyId: target.historyId,
+            restoreRevision: usePlaygroundSessionStore.getState().restoreRevision,
+            characterId: String(selection!.id),
+            nextChatId:
+              owner?.kind === "native" &&
+              owner.conversation_id === target.serverChatId
+                ? target.serverChatId
+                : null
+          })
+        }
+        if (!publicationIsCurrent()) return false
+        if (nativeCharacter) {
+          activeChat.setTemporaryChat(false)
+          if (!publicationIsCurrent()) return false
+          if (options.model) {
+            const revision =
+              useStoreMessageOption.getState().selectedModelRevision + 1
+            modelIsCurrent = createSelectedModelGuard(options.model, revision)
+            activeChat.setSelectedModel(options.model)
+          }
+          if (!publicationIsCurrent() || !modelIsCurrent()) return false
+          if (
+            !settingsOperation.write(() =>
+              useStoreChatModelSettings
+                .getState()
+                .setActiveSettingsScope(preparedModelScope)
+            )
+          )
+            return false
+          if (!publicationIsCurrent() || !modelIsCurrent()) return false
+        }
+        if (!publicationIsCurrent() || !modelIsCurrent()) return false
+        const actionIsCurrent = captureAssistantActionGuard()
+        const isCurrent = () => destinationIsCurrent() && actionIsCurrent()
+        options.onDestination?.({
+          historyId: destinationHistoryId,
+          serverChatId: destinationServerChatId,
+          sceneTarget: sceneTarget ?? undefined,
+          settingsOperation,
+          isCurrent
+        })
+        if (
+          !nativeCharacter &&
+          options.applyIdentity !== false &&
+          !(await setSelectedAssistant(selection, {
+            isCurrent: () => isCurrent() && publicationInputsAreCurrent()
+          }))
+        )
+          return false
+        return (
+          isCurrent() &&
+          publicationInputsAreCurrent() &&
+          options.isCurrent?.() !== false
+        )
+      } finally {
+        snapshot?.release()
+      }
+    },
+    [
+      appendFormattingGuidePrompt,
+      assistantOwnerIsCurrent,
+      captureSelectionFence,
+      captureAssistantActionGuard,
+      captureAssistantPreparationGuard,
+      composerModels,
+      composerModelsLoading,
+      historySelection,
+      isConnectionReady,
+      openUIRequestMode,
+      readAssistantPreparationInputs,
+      researchContext,
+      resetSelectedHistory,
+      setSelectedAssistant
+    ]
+  )
+  const applyTrackedAssistantSelection = React.useCallback(async (selection: AssistantSelection, callerIsCurrent?: () => boolean) => {
+    try { return await applyAssistantSelection(selection, { isCurrent: callerIsCurrent }); }
+    catch (error) {
+      notificationApi.error({ message: t("common:error", "Error"),
+        description: nativeCharacterPreflightMessage(error, t) ?? t("playground:composer.rolePlayApplyError", "Settings could not be applied. Your draft is still here; retry Apply.") });
+      return false;
+    }
+  }, [applyAssistantSelection, notificationApi, t]);
+
+  const captureStartupTemplateSource = React.useCallback(() => {
+    const selectionIsCurrent = captureSelectionFence?.() ?? (() => true)
+    const inputRevision = assistantComposerRef.current?.getRevision()
+    const inputEditRevision =
+      assistantComposerRef.current?.getSetupInputRevision()
+    const connectionRevision = assistantConnectionRevisionRef.current
+    const source = captureChatDraftSource(
+      () =>
+        assistantActionMountedRef.current &&
+        selectionIsCurrent() &&
+        (assistantOwnerIsCurrent?.() ?? true) &&
+        assistantComposerRef.current?.getRevision() === inputRevision &&
+        assistantConnectionRevisionRef.current === connectionRevision
+    )
+    return {
+      isCurrent: source.isCurrent,
+      acceptRestoreCancelled: source.acceptRestoreCancelled,
+      continuationIsCurrent: () =>
+        assistantActionMountedRef.current &&
+        (assistantOwnerIsCurrent?.() ?? true) &&
+        assistantComposerRef.current?.getSetupInputRevision() ===
+          inputEditRevision &&
+        assistantConnectionRevisionRef.current === connectionRevision
+    }
+  }, [captureSelectionFence, assistantOwnerIsCurrent])
+
+  const startupTemplateOwnerReady = startupPromptAuthority.ready || startupPromptAuthority.localOnlyReady;
   const promptTemplates = usePromptTemplates({
+    promptOwnerId: startupPromptAuthority.ownerId,
+    promptOwnerReady: startupTemplateOwnerReady,
+    promptOwnerBoundaryKey: startupPromptAuthority.boundaryKey,
     startupTemplatesRaw,
     setStartupTemplatesRaw,
     promptLibrary,
@@ -1584,12 +2335,14 @@ export const PlaygroundForm = ({
     selectedCharacter,
     ragPinnedResults,
     currentChatModelSettings,
+    composerModels,
+    captureStartupTemplateSource,
     setSelectedModel,
+    beginSelectedModelSave,
     setSelectedSystemPrompt,
     setSelectedQuickPrompt,
     setSystemPrompt,
-    setSelectedCharacter,
-    setSelectedAssistant,
+    applyAssistantSelection,
     setRagPinnedResults,
     updateChatModelSettings,
     compareModeActive,
@@ -1604,17 +2357,19 @@ export const PlaygroundForm = ({
     startupTemplateDraftName,
     setStartupTemplateDraftName,
     startupTemplatePreview,
+    startupTemplatePreviewLease,
     setStartupTemplatePreview,
     startupTemplateNameFallback,
     selectedSystemPromptRecord,
     handleSaveStartupTemplate,
     handleOpenStartupTemplatePreview,
-    handleApplyStartupTemplate,
+    applyStartupTemplateBundle,
     handleDeleteStartupTemplate,
     handleTemplateSelect,
     promptSummaryLabel,
     handleSaveRolePlaySetup,
     handleApplySavedRolePlaySetup,
+    handleSavedRolePlaySetupApplied,
     handleRenameStartupTemplate,
   } = promptTemplates;
   React.useEffect(() => {
@@ -1697,6 +2452,7 @@ export const PlaygroundForm = ({
   }, [selectedCharacter?.name, t]);
   const connectionStatusLabel = React.useMemo(() => {
     if (!isConnectionReady) {
+      if (connectionPending) return t("playground:composer.providerStatusConnecting", "Connecting\u2026");
       return t("playground:composer.providerStatusOffline", "Offline");
     }
     if (connectionUxState === "connected_degraded") {
@@ -1705,8 +2461,8 @@ export const PlaygroundForm = ({
         getDesignSystemState("degraded")?.label ?? "",
       );
     }
-    return t("playground:composer.providerStatusHealthy", "Healthy");
-  }, [connectionUxState, isConnectionReady, t]);
+    return t("playground:composer.serverStatusConnected", "Server connected");
+  }, [connectionPending, connectionUxState, isConnectionReady, t]);
   const isSessionDegraded = React.useMemo(
     () => !isConnectionReady || connectionUxState === "connected_degraded",
     [connectionUxState, isConnectionReady],
@@ -1822,7 +2578,7 @@ export const PlaygroundForm = ({
 
   const [pasteLargeTextAsFile] = useStorage("pasteLargeTextAsFile", false);
 
-  const msgCollapse = useMessageCollapse({ textareaRef });
+  const msgCollapse = useMessageCollapse();
   const {
     isMessageCollapsed,
     setIsMessageCollapsed,
@@ -1897,12 +2653,16 @@ export const PlaygroundForm = ({
     messageRevision,
     promptAssistMutation,
     beginPromptAssistReset,
+    restorePromptAssistAttempt,
     markPromptAssistAttemptSaved,
     promptAssistSavedAttemptId,
+    captureDraftOwnership,
     typing,
+    getSetupInputRevision,
     setMessageValue,
     restoreMessageValue,
     messageDisplayValue,
+    attachTextarea,
     collapsedDisplayMeta,
     textAreaFocus,
     syncCollapsedCaret,
@@ -1919,22 +2679,153 @@ export const PlaygroundForm = ({
     onComposerRenderProfile,
     wrapComposerProfile,
     draftSaved,
+    draftReady,
+    draftOwnerVerificationState,
+    retryDraftOwnerVerification,
+    draftOwnerKey,
+    isDraftOwnerCurrent,
+    captureCompletionGuard,
+    captureStopGuard,
+    retainCurrentDraft,
+    creationRecovery,
+    reviewCreatedChat,
+    copyCreationText,
+    listRetainedDrafts,
+    copyRetainedDraft,
   } = composerInput;
+  const stopStreamingFromUi = useExplicitStopFocus(
+    stopStreamingRequest,
+    captureStopGuard
+  )
+  React.useLayoutEffect(() => {
+    composerImageRef.current = form.values.image
+    assistantComposerRef.current = {
+      getRevision: form.getRevision,
+      getSetupInputRevision: getSetupInputRevision ?? form.getRevision,
+      retainCurrentDraft,
+      draftReady
+    }
+  }, [
+    form.getRevision,
+    getSetupInputRevision,
+    form.values.image,
+    retainCurrentDraft,
+    draftReady
+  ])
 
+  const applyCharacterRoute = React.useCallback<ApplyCharacterRoute>(async (characterId, routeIsCurrent) => {
+    let sourceIsCurrent = captureAssistantPreparationGuard();
+    const selectionRevision = getSelectedAssistantOperationRevision();
+    const inputs = readAssistantPreparationInputs();
+    const settings = useStoreChatModelSettings.getState();
+    const tools = useMcpToolsStore.getState();
+    const sourceCurrent = () => sourceIsCurrent() && routeIsCurrent() &&
+      assistantComposerRef.current?.draftReady === true &&
+      useStoreChatModelSettings.getState() === settings && useMcpToolsStore.getState() === tools &&
+      readAssistantPreparationInputs().every((value, index) => value === inputs[index]);
+    let snapshot: Awaited<ReturnType<typeof loadServicePromptSnapshot>> | undefined;
+    const loadIsCurrent = () => sourceCurrent() && getSelectedAssistantOperationRevision() === selectionRevision &&
+      !snapshot?.scopeSignal.aborted && !snapshot?.scopeInvalidatedSignal.aborted;
+    let cardLoaded = false;
+    try {
+      if (!loadIsCurrent()) return "retired";
+      snapshot = await loadServicePromptSnapshot([]);
+      if (!loadIsCurrent()) return "retired";
+      const character = await tldwClient.getCharacter(characterId, { requestScope: snapshot.requestScope, signal: snapshot.scopeSignal });
+      if (!loadIsCurrent()) return "retired";
+      if (!character || String(character.id) !== characterId) return "missing";
+      cardLoaded = true;
+      const application = applyAssistantSelection(characterToAssistantSelection({ ...character, metadata: { ...character.metadata, selectionMode: "tracked" } }), {
+        freshCharacterRoute: true,
+        isCurrent: () => routeIsCurrent() && !snapshot?.scopeSignal.aborted && !snapshot?.scopeInvalidatedSignal.aborted,
+      });
+      // Apply starts its own action revision synchronously, before preparation awaits.
+      sourceIsCurrent = captureAssistantPreparationGuard();
+      const accepted = await application;
+      if (accepted) return "applied";
+      return sourceCurrent() ? "failed" : "retired";
+    } catch (error) {
+      if (!sourceCurrent()) return "retired";
+      if (!cardLoaded) return "load-error";
+      notificationApi.error({ message: t("common:error", "Error"),
+        description: nativeCharacterPreflightMessage(error, t) ?? t("playground:composer.rolePlayApplyError", "Settings could not be applied. Your draft is still here; retry Apply.") });
+      return "failed";
+    } finally { snapshot?.release(); }
+  }, [applyAssistantSelection, captureAssistantPreparationGuard, notificationApi, readAssistantPreparationInputs, t]);
+  const characterRouteApplyRef = React.useRef(applyCharacterRoute);
+  React.useLayoutEffect(() => { characterRouteApplyRef.current = applyCharacterRoute; }, [applyCharacterRoute]);
+  React.useEffect(() => {
+    if (!onCharacterRouteApplyReady || !draftReady) return;
+    onCharacterRouteApplyReady((...args) => characterRouteApplyRef.current(...args));
+    return () => onCharacterRouteApplyReady(null);
+  }, [onCharacterRouteApplyReady, draftReady]);
+
+  const restoreRetainedDraft: RestoreChatDraft = async (draft, copy) => {
+    const source = useStoreMessageOption.getState();
+    const current = () => useStoreMessageOption.getState().chatDraftAddress === source.chatDraftAddress &&
+      useStoreMessageOption.getState().chatDraftRevision === source.chatDraftRevision;
+    if (!requestSettingsNavigation("/") || !(await copy(draft.surfaceKey)) || !current()) return false;
+    if (clearChat() === false) return false;
+    return useStoreMessageOption.getState().setChatDraftAddress(draft.handle.address);
+  };
+
+  const receiverDraftAddress = useStoreMessageOption(state => state.chatDraftAddress);
+  const receiverDraftRevision = useStoreMessageOption(state => state.chatDraftRevision);
+  const handoffDestinationKey = JSON.stringify([draftOwnerKey, historyId, serverChatId, receiverDraftAddress, receiverDraftRevision]);
+  const captureHandoffGuard = React.useCallback(() => {
+    const selectionIsCurrent = historySelection?.fence() ?? (() => true);
+    const expected = useStoreMessageOption.getState();
+    return () => {
+      const current = useStoreMessageOption.getState();
+      return assistantActionMountedRef.current && isDraftOwnerCurrent() && selectionIsCurrent() &&
+        current.chatDraftAddress === expected.chatDraftAddress && current.chatDraftRevision === expected.chatDraftRevision &&
+        current.historyId === expected.historyId && current.serverChatId === expected.serverChatId;
+    };
+  }, [historySelection, isDraftOwnerCurrent]);
   const hasDraft = (form.values.message || "").trim().length > 0;
   const {
     importedContext: importedSidepanelContext,
     removeImportedContext: clearImportedSidepanelContext,
     conflict: sidepanelHandoffConflict,
+    importPending: sidepanelImportPending,
+    conflictFeedback: sidepanelImportFeedback,
+    skippedFeedback: sidepanelSkippedFeedback,
+    importReceipt: sidepanelImportReceipt,
+    dismissImportReceipt: dismissSidepanelImportReceipt,
+    literalOptionsReview: sidepanelOptionReview,
+    includeLiteralOptions: includeSidepanelOptions,
+    setIncludeLiteralOptions: setIncludeSidepanelOptions,
+    applyHandoffOptions: applySidepanelOptions,
     insertHandoffDraft,
     replaceWithHandoffDraft,
     cancelHandoffImport,
   } = useSidepanelChatHandoffImport({
+    ready: draftReady,
+    destinationKey: handoffDestinationKey,
+    captureGuard: captureHandoffGuard,
     draftValue: form.values.message || "",
+    getDraftRevision: form.getRevision,
+    literalOptions: {
+      current: { selectedModel, chatMode, webSearch, toolChoice, useOCR },
+      setSelectedModel, setChatMode, setWebSearch, setToolChoice, setUseOCR,
+      canApply: () => historySelection?.settingsMode(serverChatId) !== "pending",
+    },
     setMessageValue,
     notificationApi,
     t,
   });
+  const sidepanelContextOnlyCopy = Boolean(
+    sidepanelHandoffConflict?.handoff.pageContext &&
+    sidepanelHandoffConflict.handoff.hasText !== false &&
+    sidepanelHandoffConflict.handoff.draft.text.length === 0,
+  );
+  const sidepanelCopyShortened = Boolean(
+    sidepanelHandoffConflict?.handoff.draft.truncated ||
+    sidepanelHandoffConflict?.handoff.pageContext?.truncated ||
+    sidepanelHandoffConflict?.handoff.pageContext?.snippets.some(
+      (snippet) => snippet.truncated,
+    ),
+  );
   useIsomorphicLayoutEffect(() => {
     onDraftPresenceChange?.(hasDraft);
   }, [hasDraft, onDraftPresenceChange]);
@@ -2055,21 +2946,7 @@ export const PlaygroundForm = ({
     closeComposerPopoversExcept("model");
     setModelDropdownOpenWithFocusRestore(true);
   }, [closeComposerPopoversExcept, setModelDropdownOpenWithFocusRestore]);
-  React.useEffect(() => {
-    if (typeof window === "undefined") return;
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<ModelSelectorOpenDetail>).detail;
-      modelSelectorReturnFocusSelectorRef.current = normalizeFocusSelector(
-        detail?.returnFocusSelector,
-      );
-      openModelApiSelector();
-      scheduleFocusFirstVisibleElement("[data-testid='model-selector']");
-    };
-    window.addEventListener(OPEN_MODEL_SELECTOR_EVENT, handler);
-    return () => {
-      window.removeEventListener(OPEN_MODEL_SELECTOR_EVENT, handler);
-    };
-  }, [openModelApiSelector]);
+  useModelSelectorOpenRequests({ openModelApiSelector, returnFocusSelectorRef: modelSelectorReturnFocusSelectorRef, pickerOpen: modelDropdownOpen });
   const getModelRecommendationActionLabel = React.useCallback(
     (action: ModelRecommendationAction) => {
       if (action === "enable_json_mode") {
@@ -2094,17 +2971,36 @@ export const PlaygroundForm = ({
     },
     [t],
   );
-  const clearPromptContext = React.useCallback(() => {
-    setSelectedQuickPrompt(null);
-    setSelectedSystemPrompt("");
-    setSystemPrompt("");
-    updateChatModelSetting("systemPromptTemplateId", undefined);
-  }, [
-    setSelectedQuickPrompt,
-    setSelectedSystemPrompt,
-    setSystemPrompt,
-    updateChatModelSetting,
-  ]);
+  const clearPromptContext = React.useCallback(
+    (
+      isCurrent: () => boolean = () => true,
+      settingsOperation?: ModelSettingsOperation
+    ) => {
+      for (const clear of [
+        () => setSelectedQuickPrompt(null),
+        () => setSelectedSystemPrompt("")
+      ]) {
+        if (!isCurrent()) return false
+        clear()
+      }
+      for (const clear of [
+        () => setSystemPrompt(""),
+        () => updateChatModelSetting("systemPromptTemplateId", undefined)
+      ]) {
+        if (!isCurrent()) return false
+        if (settingsOperation) {
+          if (!settingsOperation.write(clear)) return false
+        } else clear()
+      }
+      return isCurrent()
+    },
+    [
+      setSelectedQuickPrompt,
+      setSelectedSystemPrompt,
+      setSystemPrompt,
+      updateChatModelSetting
+    ]
+  )
   const clearBehaviorTemplateIdentity = React.useCallback(() => {
     updateChatModelSetting("systemPromptTemplateId", undefined);
   }, [updateChatModelSetting]);
@@ -2130,70 +3026,371 @@ export const PlaygroundForm = ({
     [clearBehaviorTemplateIdentity, setSelectedQuickPrompt],
   );
   const clearRolePlayIdentity = React.useCallback(() => {
-    void setSelectedCharacter(null);
-    void setSelectedAssistant(null);
-  }, [setSelectedAssistant, setSelectedCharacter]);
-  const resetRolePlayGenerationStyle = React.useCallback(() => {
-    const preset = getPresetByKey("balanced");
-    if (!preset) return;
-    updateChatModelSettings(preset.settings);
-  }, [updateChatModelSettings]);
+    void applyAssistantSelection(null);
+  }, [applyAssistantSelection]);
+  const resetRolePlayGenerationStyle = React.useCallback(
+    (
+      isCurrent: () => boolean = () => true,
+      settingsOperation?: ModelSettingsOperation
+    ) => {
+      const preset = getPresetByKey("balanced")
+      if (!preset || !isCurrent()) return false
+      if (settingsOperation) {
+        if (
+          !settingsOperation.write(() => updateChatModelSettings(preset.settings))
+        )
+          return false
+      } else updateChatModelSettings(preset.settings)
+      return isCurrent()
+    },
+    [updateChatModelSettings]
+  )
   const handleApplyRolePlaySetup = React.useCallback(
-    async (payload: RolePlaySetupApplyPayload) => {
-      if (payload.clearIdentity) {
-        clearRolePlayIdentity();
+    async (
+      original: RolePlaySetupApplyPayload,
+      context?: RolePlayApplyContext
+    ) => {
+      const payload = structuredClone(original)
+      let destination:
+        | Parameters<NonNullable<RolePlayApplyContext["onDestination"]>>[0]
+        | null = null
+      let modelIsCurrent = () => false
+      const isCurrent = () =>
+        destination?.isCurrent() === true &&
+        modelIsCurrent() &&
+        context?.isCurrent?.() !== false
+      const preset = payload.resetGenerationStyle
+        ? getPresetByKey("balanced")
+        : payload.generationPresetKey
+          ? getPresetByKey(payload.generationPresetKey)
+          : undefined
+      const settings = {
+        ...(preset && preset.key !== "custom" ? preset.settings : {}),
+        ...(payload.clearBehavior
+          ? { systemPrompt: "", systemPromptTemplateId: undefined }
+          : payload.behaviorTemplate
+            ? {
+                systemPrompt: payload.behaviorTemplate.content,
+                systemPromptTemplateId: payload.behaviorTemplate.id
+              }
+            : {})
       }
+      const active = useStoreMessageOption.getState()
+      const existingIdentity =
+        resolvedAssistantSelection ??
+        selectedAssistant ??
+        (active.serverChatAssistantKind === "character" &&
+        active.serverChatCharacterId != null
+          ? {
+              kind: "character" as const,
+              id: String(active.serverChatCharacterId),
+              name: String(active.serverChatCharacterId)
+            }
+          : null)
+      if (
+        !(await applyAssistantSelection(
+          payload.clearIdentity
+            ? null
+            : payload.identitySelection ?? existingIdentity,
+          {
+            ...context,
+            settings,
+            sceneSettings: payload.sceneSettings,
+            onDestination: (next) => {
+              modelIsCurrent = captureSelectedModelGuard()
+              destination = {
+                ...next,
+                isCurrent: () => next.isCurrent() && modelIsCurrent()
+              }
+              context?.onDestination?.(destination)
+            },
+            applyIdentity: Boolean(
+              payload.clearIdentity || payload.identitySelection
+            ),
+            ...(payload.clearBehavior || payload.behaviorTemplate
+              ? { selectedSystemPrompt: null }
+              : {})
+          }
+        ))
+      )
+        return false
+      if (!isCurrent()) return false
       if (payload.clearBehavior) {
-        clearPromptContext();
+        if (!clearPromptContext(isCurrent, destination?.settingsOperation))
+          return false
       } else if (payload.behaviorTemplate) {
-        handleTemplateSelect(payload.behaviorTemplate);
+        if (
+          !handleTemplateSelect(
+            payload.behaviorTemplate,
+            isCurrent,
+            destination?.settingsOperation
+          )
+        )
+          return false
       }
       if (payload.resetGenerationStyle) {
-        resetRolePlayGenerationStyle();
+        if (
+          !resetRolePlayGenerationStyle(isCurrent, destination?.settingsOperation)
+        )
+          return false
       } else if (payload.generationPresetKey) {
-        const preset = getPresetByKey(payload.generationPresetKey);
+        const preset = getPresetByKey(payload.generationPresetKey)
         if (preset && preset.key !== "custom") {
-          updateChatModelSettings(preset.settings);
+          if (!isCurrent()) return false
+          if (
+            !destination?.settingsOperation?.write(() =>
+              updateChatModelSettings(preset.settings)
+            )
+          )
+            return false
         }
       }
+      return isCurrent()
     },
     [
       clearPromptContext,
-      clearRolePlayIdentity,
       handleTemplateSelect,
       resetRolePlayGenerationStyle,
-      updateChatModelSettings,
-    ],
-  );
+      applyAssistantSelection,
+      resolvedAssistantSelection,
+      selectedAssistant,
+      updateChatModelSettings
+    ]
+  )
+  const startupTemplateProgressRef = React.useRef<{
+    leaseId: object
+    template: StartupTemplateBundle
+    originalScene: ActorSceneRead | null
+    originalAccount: ActorSettingsTarget["account"]
+    settingsOperation: ModelSettingsOperation
+    destination: {
+      historyId: string | null
+      serverChatId: string | null
+      isCurrent: () => boolean
+      sceneTarget: ActorSettingsTarget | null
+      expectedRecord: ActorSceneRead["originalRecord"] | undefined
+    }
+    settingsAccepted: boolean
+  } | null>(null)
+  const startupTemplateAttemptRef = React.useRef<{
+    leaseId: object
+    id: object
+  } | null>(null)
+  const [startupTemplateBusyLease, setStartupTemplateBusyLease] = React.useState<object | null>(null);
+  const startupTemplateApplying = Boolean(
+    startupTemplatePreviewLease &&
+      startupTemplateBusyLease === startupTemplatePreviewLease.id
+  )
   const handleApplyStartupTemplatePreview = React.useCallback(async () => {
-    if (!startupTemplatePreview?.rolePlay) {
-      handleApplyStartupTemplate();
-      return;
+    const lease = startupTemplatePreviewLease
+    if (
+      !startupTemplatePreview ||
+      !lease?.isCurrent() ||
+      startupTemplateAttemptRef.current?.leaseId === lease.id
+    )
+      return false
+    let progress = startupTemplateProgressRef.current
+    if (progress?.leaseId !== lease.id) {
+      if (!lease.sourceIsCurrent()) return false
+      const destination = useStoreMessageOption.getState()
+      const settingsOperation = captureModelSettingsOperation()
+      const modelIsCurrent = captureSelectedModelGuard()
+      const toolChoice = destination.toolChoice
+      const toolsState = useMcpToolsStore.getState()
+      const sceneTarget = startupTemplatePreview.rolePlay
+        ? captureCurrentActorSceneTarget(historySelection)
+        : null
+      const draftAccount = historySelection?.draftAccount
+      const originalAccount =
+        draftAccount?.requestScope &&
+        draftAccount.isCurrent() &&
+        chatDraftOwnerKey(draftAccount.requestScope) === sceneTarget?.accountKey
+          ? {
+              requestScope: structuredClone(draftAccount.requestScope),
+              isCurrent: draftAccount.isCurrent
+            }
+          : !draftAccount
+            ? sceneTarget?.account
+            : undefined
+      progress = {
+        leaseId: lease.id,
+        originalScene: null,
+        originalAccount,
+        settingsOperation,
+        template: JSON.parse(
+          JSON.stringify(startupTemplatePreview)
+        ) as StartupTemplateBundle,
+        destination: {
+          historyId: destination.historyId,
+          serverChatId: destination.serverChatId,
+          isCurrent: () =>
+            lease.sourceIsCurrent() &&
+            settingsOperation.isCurrent() &&
+            modelIsCurrent() &&
+            useStoreMessageOption.getState().toolChoice === toolChoice &&
+            useMcpToolsStore.getState() === toolsState,
+          sceneTarget,
+          expectedRecord: undefined
+        },
+        settingsAccepted: false
+      }
+      startupTemplateProgressRef.current = progress
     }
-
-    if (startupTemplatePreview.rolePlay.source === "role-play-setup") {
-      const nextScene =
-        startupTemplatePreview.rolePlay.scene ?? createDefaultActorSettings();
-      await saveActorSettingsForChat({
-        historyId,
-        serverChatId,
-        settings: nextScene,
-      });
-      setActorSettings(nextScene);
-      const preview = summarizeRolePlayScene(nextScene);
-      setActorPreviewAndTokens(preview.prompt, preview.tokenCount);
+    if (!progress.destination.isCurrent()) return false
+    const proposal = progress
+    const attempt = {}
+    startupTemplateAttemptRef.current = { leaseId: lease.id, id: attempt }
+    setStartupTemplateBusyLease(lease.id)
+    const isCurrent = () =>
+      assistantActionMountedRef.current &&
+      lease.isCurrent() &&
+      lease.continuationIsCurrent() &&
+      startupTemplateAttemptRef.current?.id === attempt &&
+      proposal.settingsOperation.isCurrent() &&
+      proposal.destination.isCurrent()
+    try {
+      if (proposal.template.rolePlay && !proposal.originalScene) {
+        const target = proposal.destination.sceneTarget
+        if (!target) throw new Error("actor_settings_unavailable")
+        const read = await getActorSceneForChat({
+          target,
+          validate_lease: isCurrent
+        })
+        if (!isCurrent()) return false
+        proposal.originalScene = read
+        proposal.destination.expectedRecord = read.originalRecord
+      }
+      if (!proposal.settingsAccepted) {
+        const applied = await applyStartupTemplateBundle(proposal.template, {
+          applicationId: lease.id,
+          settingsOperation: proposal.settingsOperation,
+          isCurrent,
+          onRestoreCancelled: (revision) => {
+            if (
+              !assistantActionMountedRef.current ||
+              !lease.isCurrent() ||
+              !lease.continuationIsCurrent() ||
+              startupTemplateAttemptRef.current?.id !== attempt ||
+              !proposal.settingsOperation.isCurrent() ||
+              proposal.originalAccount?.isCurrent() === false ||
+              proposal.destination.sceneTarget?.isCurrent() === false ||
+              lease.acceptRestoreCancelled?.(revision) !== true
+            )
+              return false
+            return isCurrent()
+          },
+          onDestination: (next) => {
+            const original = proposal.originalScene
+            const sameTarget =
+              !next.sceneTarget || next.sceneTarget.key === original?.target.key
+            const target = sameTarget
+              ? original?.target ?? null
+              : next.sceneTarget!
+            if (
+              original &&
+              (!target?.isCurrent() ||
+                (!sameTarget &&
+                  (target.address?.kind !== "fresh" ||
+                    proposal.originalAccount?.isCurrent() !== true ||
+                    target.accountKey !== original.target.accountKey)))
+            ) {
+              proposal.destination.isCurrent = () => false
+              return
+            }
+            proposal.destination = {
+              ...next,
+              sceneTarget: target,
+              expectedRecord: sameTarget ? original?.originalRecord : null,
+              isCurrent: () =>
+                lease.isCurrent() &&
+                next.isCurrent() &&
+                (!original || target?.isCurrent() === true) &&
+                proposal.originalAccount?.isCurrent() !== false
+            }
+          }
+        })
+        if (applied === false || !isCurrent()) return false
+        proposal.settingsAccepted = true
+      }
+      if (!isCurrent()) return false
+      if (proposal.template.rolePlay) {
+        const target = proposal.destination.sceneTarget
+        if (!target) throw new Error("actor_settings_unavailable")
+        const nextScene =
+          proposal.template.rolePlay.scene ?? createDefaultActorSettings()
+        const saved = await saveActorSettingsForChat({
+          historyId: proposal.destination.historyId,
+          serverChatId: proposal.destination.serverChatId,
+          settings: nextScene,
+          target,
+          expectedRecord: proposal.destination.expectedRecord,
+          validate_lease: isCurrent
+        })
+        if (!isCurrent()) return false
+        if (!saved) throw new Error("Scene settings save failed")
+        const preview = summarizeRolePlayScene(nextScene)
+        if (
+          !applyActorScene({
+            target,
+            settings: nextScene,
+            preview: preview.prompt,
+            tokenCount: preview.tokenCount
+          })
+        )
+          return false
+        if (!isCurrent()) return false
+      }
+      setModeAnnouncement(
+        proposal.template.rolePlay
+          ? t(
+              "playground:composer.rolePlaySetupAppliedNotice",
+              "Role-play setup applied."
+            )
+          : t(
+              "playground:composer.startupTemplateAppliedNotice",
+              "Startup template applied."
+            )
+      )
+      if (!isCurrent()) return false
+      setStartupTemplatePreview(null)
+      return true
+    } catch (error) {
+      if (!isCurrent()) return false
+      notificationApi.error({
+        message: t("common:error", "Error"),
+        description:
+          nativeCharacterPreflightMessage(error, t) ??
+          (proposal.settingsAccepted && proposal.template.rolePlay
+            ? t(
+                "playground:composer.rolePlayScenePartialSaveError",
+                "Identity and behavior were applied, but scene settings could not be saved. Your draft is still here; retry Apply."
+              )
+            : t(
+                "playground:composer.rolePlayApplyError",
+                "Settings could not be applied. Your draft is still here; retry Apply."
+              ))
+      })
+      return false
+    } finally {
+      if (startupTemplateAttemptRef.current?.id === attempt) {
+        startupTemplateAttemptRef.current = null
+        if (assistantActionMountedRef.current)
+          setStartupTemplateBusyLease((current) =>
+            current === lease.id ? null : current
+          )
+      }
     }
-
-    await handleApplySavedRolePlaySetup(startupTemplatePreview);
   }, [
-    handleApplySavedRolePlaySetup,
-    handleApplyStartupTemplate,
-    historyId,
-    serverChatId,
-    setActorPreviewAndTokens,
-    setActorSettings,
+    applyStartupTemplateBundle,
+    notificationApi,
+    setModeAnnouncement,
+    setStartupTemplatePreview,
+    t,
+    applyActorScene,
+    historySelection,
     startupTemplatePreview,
-  ]);
+    startupTemplatePreviewLease
+  ])
   const clearPinnedSourceContext = React.useCallback(() => {
     setRagPinnedResults([]);
   }, [setRagPinnedResults]);
@@ -2264,18 +3461,21 @@ export const PlaygroundForm = ({
   );
 
   const modelSelectButton = (
+    <>
+    <SelectedModelSaveFeedback failed={selectedModelSaveFailed} onRetry={retrySelectedModelSave} />
     <ChatModelSelectorDropdown
       apiModelLabel={apiModelLabel}
       catalogControls={modelCatalogControls}
       connectionStatusLabel={connectionStatusLabel}
-      connectionStatusWarning={
-        !isConnectionReady || connectionUxState === "connected_degraded"
-      }
+      connectionStatusWarning={!isConnectionReady && !connectionPending}
+      connectionStatusPending={connectionPending}
+      connectionDegraded={connectionUxState === "connected_degraded"}
       modelUsabilityLabel={characterChatModelUsabilityLabel ?? undefined}
       modelUsabilityTitle={characterChatModelUsabilityTitle ?? undefined}
       modelUsabilityWarning={Boolean(
         characterChatModelUsability && !characterChatModelUsability.canSend
       )}
+      modelReadiness={composerModelReadiness}
       modelDropdownMenuItems={modelDropdownMenuItems}
       modelDropdownOpen={modelDropdownOpen}
       modelSearchQuery={modelSearchQuery}
@@ -2287,6 +3487,7 @@ export const PlaygroundForm = ({
       setModelSearchQuery={setModelSearchQuery}
       setModelSortMode={setModelSortMode}
     />
+    </>
   );
 
   const modelUsageBadge = wrapComposerProfile(
@@ -2406,65 +3607,110 @@ export const PlaygroundForm = ({
     };
   }, [toggleCompareMode]);
 
-  const applyDiscussMediaPayload = React.useCallback(
-    (
-      rawPayload: unknown,
-      options?: {
-        clearAfterUse?: boolean;
-      },
-    ) => {
-      const payload = normalizeMediaChatHandoffPayload(rawPayload);
-      if (!payload) {
-        if (options?.clearAfterUse) {
-          void clearSetting(DISCUSS_MEDIA_PROMPT_SETTING);
-        }
-        return;
-      }
-      if (options?.clearAfterUse) {
-        void clearSetting(DISCUSS_MEDIA_PROMPT_SETTING);
-      }
+  const mediaHandoffToken = new URLSearchParams(location.search).get(MEDIA_CHAT_HANDOFF_PARAM);
+  const mediaDestinationRef = React.useRef({ token: mediaHandoffToken, owner: homeScope, draftReady, text: form.values.message });
+  mediaDestinationRef.current = { token: mediaHandoffToken, owner: homeScope, draftReady, text: form.values.message };
+  const handoffBoundaryRevision = React.useRef(0);
+  React.useLayoutEffect(() => watchChatAccountChanges(invalidated => {
+    if (invalidated) handoffBoundaryRevision.current += 1;
+  }), []);
+  const mediaLifetime = React.useRef<AbortController | null>(null);
+  React.useLayoutEffect(() => {
+    const lifetime = new AbortController();
+    mediaLifetime.current = lifetime;
+    return () => lifetime.abort();
+  }, []);
+  const handledMediaHandoffs = React.useRef(new Set<string>());
+  const [mediaHandoffConflict, setMediaHandoffConflict] = React.useState<{ token: string; owner: string } | null>(null);
+  const cleanMediaHandoffRoute = () => {
+    const params = new URLSearchParams(location.search);
+    params.delete(MEDIA_CHAT_HANDOFF_PARAM);
+    navigate({ pathname: location.pathname, search: params.toString() ? `?${params}` : "", hash: location.hash }, { replace: true });
+  };
+
+  const applyDiscussMediaPayload = (
+    payload: MediaChatHandoffPayload,
+    message: string,
+  ) => {
+      useStoreMessageOption.getState().setSelectedKnowledge(null);
       const mode = getMediaChatHandoffMode(payload);
       if (mode === "rag_media") {
         const mediaId = parseMediaIdAsNumber(payload);
-        if (mediaId != null) {
+        const mediaIds = payload.mediaIds || (mediaId == null ? [] : [mediaId]);
+        if (mediaIds.length) {
+          usePlaygroundSessionStore.getState().markSourceSelectionIntent();
           setChatMode("rag");
-          setRagMediaIds([mediaId]);
+          setRagMediaIds(mediaIds);
+          setFileRetrievalEnabled(true);
         }
       } else {
+        usePlaygroundSessionStore.getState().markSourceSelectionIntent();
         setChatMode("normal");
         setRagMediaIds(null);
       }
-      const hint = buildDiscussMediaHint(payload);
-      if (!hint) return;
-      setMessageValue(hint, { collapseLarge: true, forceCollapse: true });
+      if (!message) return;
+      setMessageValue(message, { collapseLarge: true, forceCollapse: true });
       textAreaFocus();
-    },
-    [setChatMode, setMessageValue, setRagMediaIds, textAreaFocus],
-  );
+  };
+  const applyMediaRef = React.useRef(applyDiscussMediaPayload);
+  applyMediaRef.current = applyDiscussMediaPayload;
+  const cleanMediaRouteRef = React.useRef(cleanMediaHandoffRoute);
+  cleanMediaRouteRef.current = cleanMediaHandoffRoute;
 
-  // Seed composer when a media item requests discussion (e.g., from Quick ingest or Review page)
+  const acceptMediaHandoff = React.useCallback(async (
+    token: string, owner: string, action: "auto" | "insert" | "replace", current: () => boolean = () => true,
+  ) => {
+    const boundaryRevision = handoffBoundaryRevision.current;
+    const lifetime = mediaLifetime.current;
+    if (!lifetime || lifetime.signal.aborted) return;
+    await consumeMediaChatHandoff(token, owner, payload => {
+      const destination = mediaDestinationRef.current;
+      if (boundaryRevision !== handoffBoundaryRevision.current || lifetime.signal.aborted || !current() || !destination.draftReady || destination.token !== token || destination.owner !== owner || handledMediaHandoffs.current.has(token)) return false;
+      const hint = buildDiscussMediaHint(payload);
+      if (action === "auto" && destination.text.trim()) {
+        setMediaHandoffConflict({ token, owner });
+        return false;
+      }
+      const text = action === "insert" && destination.text ? `${destination.text}\n\n${hint}` : hint;
+      handledMediaHandoffs.current.add(token);
+      applyMediaRef.current(payload, text);
+      setMediaHandoffConflict(null);
+      cleanMediaRouteRef.current();
+      return true;
+    });
+  }, []);
+
+  // Only this tab's explicit destination token may deliver source text. Legacy
+  // shared pending settings and unaddressed window events are never consumed.
   React.useEffect(() => {
+    if (!mediaHandoffToken || !homeScope || !draftReady || handledMediaHandoffs.current.has(mediaHandoffToken)) return;
     let cancelled = false;
-    void (async () => {
-      const payload = await getSetting(DISCUSS_MEDIA_PROMPT_SETTING);
-      if (cancelled || !payload) return;
-      applyDiscussMediaPayload(payload, { clearAfterUse: true });
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [applyDiscussMediaPayload]);
+    void acceptMediaHandoff(mediaHandoffToken, homeScope, "auto", () => !cancelled);
+    return () => { cancelled = true; };
+  }, [acceptMediaHandoff, mediaHandoffToken, homeScope, draftReady]);
 
-  React.useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent).detail;
-      applyDiscussMediaPayload(detail);
-    };
-    window.addEventListener("tldw:discuss-media", handler as any);
-    return () => {
-      window.removeEventListener("tldw:discuss-media", handler as any);
-    };
-  }, [applyDiscussMediaPayload]);
+  const previousMediaOwner = React.useRef(homeScope);
+  React.useLayoutEffect(() => {
+    const previous = previousMediaOwner.current;
+    previousMediaOwner.current = homeScope;
+    if (previous && previous !== homeScope) {
+      setMediaHandoffConflict(null);
+      if (mediaHandoffToken) {
+        handledMediaHandoffs.current.add(mediaHandoffToken);
+        // Drop this destination request without clearing another owner’s token.
+        // Expiration handles a transfer abandoned across an account boundary.
+        cleanMediaRouteRef.current();
+      }
+    }
+  }, [homeScope, mediaHandoffToken]);
+
+  const cancelMediaHandoff = () => {
+    if (!mediaHandoffConflict) return;
+    handledMediaHandoffs.current.add(mediaHandoffConflict.token);
+    void removeMediaChatHandoff(mediaHandoffConflict.token).catch(() => undefined);
+    setMediaHandoffConflict(null);
+    cleanMediaHandoffRoute();
+  };
 
   const applyDiscussWatchlistPayload = React.useCallback(
     (rawPayload: unknown, options?: { clearAfterUse?: boolean }) => {
@@ -2531,16 +3777,20 @@ export const PlaygroundForm = ({
       ),
       description: t(
         "playground:attachments.imageDisabledBody",
-        "Disable Knowledge Search to attach images.",
+        "Images can't be attached while answers come from Search & Context. Type /search to turn that off.",
       ),
     });
   }, [notificationApi, t]);
 
   const attachments = usePlaygroundAttachments({
     chatMode,
+    captureImageOwnership: () => captureDraftOwnership().isImageCurrent,
     setFieldValue: form.setFieldValue,
     handleFileUpload,
     notifyImageAttachmentDisabled,
+    notifyImageReadError: () => notificationApi.error({
+      message: t("playground:composer.invalidImage", "This image could not be opened. Choose a valid image file."),
+    }),
   });
   const {
     inputRef,
@@ -2553,7 +3803,11 @@ export const PlaygroundForm = ({
   } = attachments;
 
   // Process dropped files
-  useDroppedFiles(droppedFiles);
+  const dropPending = useDroppedFiles(droppedFiles, {
+    hasImage: () => Boolean(form.getValues().image),
+    captureOwner: () => captureDraftOwnership().isOwnerCurrent,
+    onComplete: onDroppedFilesProcessed,
+  });
 
   const handlePaste = React.useCallback(
     async (e: React.ClipboardEvent) => {
@@ -2808,76 +4062,6 @@ export const PlaygroundForm = ({
   } = voiceChatHook;
   const { sendWhenEnter, setSendWhenEnter } = useWebUI();
 
-  React.useEffect(() => {
-    if (!selectedQuickPrompt) {
-      return;
-    }
-
-    const currentMessage = form.values.message || "";
-    const promptText = selectedQuickPrompt;
-
-    const applyOverwrite = () => {
-      const word = getVariable(promptText);
-      setMessageValue(promptText, { collapseLarge: true });
-      if (word) {
-        textareaRef.current?.focus();
-        const interval = setTimeout(() => {
-          textareaRef.current?.setSelectionRange(word.start, word.end);
-          setSelectedQuickPrompt(null);
-        }, 100);
-        return () => {
-          clearInterval(interval);
-        };
-      }
-      setSelectedQuickPrompt(null);
-      return;
-    };
-
-    const applyAppend = () => {
-      const next =
-        currentMessage.trim().length > 0
-          ? `${currentMessage}\n\n${promptText}`
-          : promptText;
-      setMessageValue(next, { collapseLarge: true });
-      setSelectedQuickPrompt(null);
-    };
-
-    if (!currentMessage.trim()) {
-      applyOverwrite();
-      return;
-    }
-
-    Modal.confirm({
-      title: t("option:promptInsert.confirmTitle", {
-        defaultValue: "Use prompt in chat?",
-      }),
-      content: t("option:promptInsert.confirmDescription", {
-        defaultValue:
-          "Your message already has text. Do you want to overwrite it with this prompt or append the prompt below it?",
-      }),
-      okText: t("option:promptInsert.overwrite", {
-        defaultValue: "Overwrite message",
-      }),
-      cancelText: t("option:promptInsert.append", {
-        defaultValue: "Append",
-      }),
-      closable: false,
-      maskClosable: false,
-      onOk: () => {
-        applyOverwrite();
-      },
-      onCancel: () => {
-        applyAppend();
-      },
-    });
-  }, [
-    selectedQuickPrompt,
-    form.values.message,
-    setMessageValue,
-    setSelectedQuickPrompt,
-    t,
-    textareaRef,
-  ]);
 
   const queryClient = useQueryClient();
   const invalidateServerChatHistory = React.useCallback(() => {
@@ -2893,53 +4077,37 @@ export const PlaygroundForm = ({
     mutationFn: onSubmit,
     onMutate: () => ({
       errorKeyToDismiss: chatErrorBanner?.key ?? null,
+      ownerScope: homeScope,
+      isCurrent: captureCompletionGuard(),
+      canFocus: captureCompletionGuard(true),
     }),
     onSuccess: (data, _variables, context) => {
       const result = normalizeChatSubmitResult(data);
       if (isChatSubmitSuccess(result)) {
+        if (context?.ownerScope) {
+          useMilestoneStore.getState().markScopedMilestone(context.ownerScope, "first_chat");
+        }
+        if (!context?.isCurrent()) return;
         dismissChatErrorAfterSuccessfulSubmit(context?.errorKeyToDismiss ?? null);
         void trackOnboardingChatSubmitSuccess(
           typeof window !== "undefined" ? window.location.pathname : "/chat",
+          context.isCurrent,
         );
       }
-      textAreaFocus();
+      if (!context?.isCurrent()) return;
+      if (context.canFocus()) textAreaFocus();
       queryClient.invalidateQueries({
         queryKey: ["fetchChatHistory"],
       });
     },
-    onError: (error) => {
-      textAreaFocus();
+    onError: (_error, _variables, context) => {
+      if (context?.canFocus()) textAreaFocus();
     },
   });
 
   const handleRetryChatError = React.useCallback(() => {
-    let lastUserMessage: any = null
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const entry = messages[i]
-      const role = typeof entry?.role === "string" ? entry.role.toLowerCase() : ""
-      if (role === "user" || entry?.isBot === false) {
-        lastUserMessage = entry
-        break
-      }
-    }
-    const retryText =
-      typeof lastUserMessage?.message === "string"
-        ? lastUserMessage.message
-        : typeof lastUserMessage?.content === "string"
-          ? lastUserMessage.content
-          : ""
-    const trimmed = retryText.trim()
-    if (!trimmed) {
-      textAreaFocus()
-      return
-    }
-
-    void sendMessage({
-      message: trimmed,
-      image: "",
-      docs: [],
-    })
-  }, [messages, sendMessage, textAreaFocus])
+    void regenerateLastMessage().catch(() => textAreaFocus())
+  }, [regenerateLastMessage, textAreaFocus])
 
   const handleEditChatProvider = React.useCallback(() => {
     setOpenModelSettings(true)
@@ -3031,8 +4199,14 @@ export const PlaygroundForm = ({
     temporaryChat,
   ]);
 
+  const queuedCompletionIsCurrent = React.useMemo(captureCompletionGuard, [captureCompletionGuard]);
   const queueMgmt = usePlaygroundQueueManagement({
+    historySelection,
+    canCommitDispatchResult: queuedCompletionIsCurrent,
+    getDispatchDisabledReason: getSubmitDisabledReason,
+    captureDispatchFence: captureAssistantActionGuard,
     composerModels,
+    composerModelsLoading,
     isConnectionReady,
     isSending,
     selectedModel,
@@ -3066,7 +4240,6 @@ export const PlaygroundForm = ({
     setCompareMode,
     setCompareSelectedModels,
     setSelectedSystemPrompt,
-    setSelectedQuickPrompt,
     setToolChoice,
     setUseOCR,
     compareModelsSupportCapability,
@@ -3089,19 +4262,29 @@ export const PlaygroundForm = ({
     queuedRequestActions,
     queueSubmission,
     cancelCurrentAndRunDisabledReason,
-    handleRunQueuedRequest,
-    handleRunNextQueuedRequest,
+    handleRunQueuedRequest: runQueuedRequest,
+    handleRunNextQueuedRequest: runNextQueuedRequest,
     validateSelectedChatModelsAvailability,
   } = queueMgmt;
+  const handleRunQueuedRequest = (...args: Parameters<typeof runQueuedRequest>) => {
+    if (getSubmitDisabledReason()) return;
+    return runQueuedRequest(...args);
+  };
+  const handleRunNextQueuedRequest = () => {
+    if (getSubmitDisabledReason()) return;
+    return runNextQueuedRequest();
+  };
 
   const handleToggleWebSearch = React.useCallback(() => {
     setWebSearch(!webSearch);
   }, [setWebSearch, webSearch]);
   const handleOpenModelSettings = React.useCallback(() => {
-    modelSettingsReturnFocusSelectorRef.current = null;
+    modelSettingsReturnFocusRef.current = null;
     closeComposerPopoversExcept("model");
     setOpenModelSettings(true);
   }, [closeComposerPopoversExcept, setOpenModelSettings]);
+  // `/new` takes the header's New chat path (CC-11).
+  const startNewChat = React.useCallback(() => void startSavedChat({ clearChat, setTemporaryChat, setSelectedCharacter }), [clearChat, setSelectedCharacter, setTemporaryChat]);
   const {
     showSlashMenu,
     slashActiveIndex,
@@ -3110,16 +4293,10 @@ export const PlaygroundForm = ({
     resolveSubmissionIntent,
     activeImageCommand,
     handleSlashCommandSelect: slashHandleSelect,
+    runStandaloneCommand,
   } = useSlashCommands({
-    chatMode,
-    setChatMode,
-    webSearch,
-    setWebSearch,
-    handleImageUpload,
-    imageBackendDefaultTrimmed,
-    imageBackendLabel,
-    setOpenModelSettings,
-    currentMessage: form.values.message,
+    chatMode, setChatMode, webSearch, setWebSearch, handleImageUpload, imageBackendDefaultTrimmed, imageBackendLabel,
+    currentMessage: form.values.message, onNewChat: startNewChat, clearSourceDraft: composerInput.clearDraft,
   });
 
   const handleSlashCommandSelect = React.useCallback(
@@ -3178,12 +4355,23 @@ export const PlaygroundForm = ({
   );
 
   const { submitForm, submitFormRef, isPreparingDocuments } = usePlaygroundSubmit({
+    dropPending,
+    historySelection,
+    captureCompletionGuard,
     form,
+    draftReady,
     beginPromptAssistReset,
+    restorePromptAssistAttempt,
     markPromptAssistAttemptSaved,
+    captureDraftOwnership,
+    captureHistorySelection: () => historySelection?.fence() ?? (() => false),
     isSending,
     isConnectionReady,
     webSearch,
+    chatMode,
+    systemPrompt,
+    selectedSystemPrompt,
+    systemPromptTemplateId: currentChatModelSettings.systemPromptTemplateId,
     compareModeActive,
     compareSelectedModels,
     selectedModel,
@@ -3204,7 +4392,11 @@ export const PlaygroundForm = ({
     importedSidepanelContext,
     clearImportedSidepanelContext,
     sendMessage,
-    clearOpenUIRequestMode: () => setOpenUIRequestMode(false),
+    clearOpenUIRequestMode: () => {
+      if (openUIRequestRevisionRef.current !== openUIRequestRevision) return;
+      openUIRequestRevisionRef.current++;
+      setOpenUIRequestMode(false);
+    },
     clearSelectedDocuments,
     clearUploadedFiles,
     reserveDocumentProcessingTurn,
@@ -3213,25 +4405,60 @@ export const PlaygroundForm = ({
     setLastSubmittedContext,
     estimateTokensForText: estimateTokensForText as any,
     resolveSubmissionIntent,
+    runStandaloneCommand,
     queueSubmission,
+    getSubmitDisabledReason,
     validateSelectedChatModelsAvailability,
     compareModelsSupportCapability,
     notificationApi,
     t,
   });
+  // CS-01 (#3106): a chat that addresses no conversation (after New chat or
+  // Clear, or while a restored one is still loading) sends only once its
+  // history-selection controller is idle; until then Send stays disabled and
+  // the draft stays in the composer.
+  // CS-04: the same while any chat's selected history is loading, such as the
+  // view that follows a stopped or interrupted reply. The send path refuses a
+  // selection that is not ready, which used to drop the draft.
+  const historySelectionPending =
+    !isSending &&
+    (historySelection?.status === "loading" ||
+      isFreshChatSelectionPending(historySelection, {
+        historyId,
+        serverChatId,
+      }));
   const runCharacterChatSendBlocker = React.useCallback(() => {
     if (characterChatSendBlocker?.active) {
       stopListening();
       characterChatSendBlocker.onAction();
     }
   }, [characterChatSendBlocker, stopListening]);
+  const greetingDraftAddress = useStoreMessageOption(state => state.chatDraftAddress);
+  const greetingDraftRevision = useStoreMessageOption(state => state.chatDraftRevision);
+  const { starting: greetingStarting, isPreparing: isGreetingPreparing, start: startCharacterGreeting } = useCharacterGreetingStart({
+    form, retainCurrentDraft, submit: submitMessageAction, controller: historySelection, focusComposer: () => textareaRef.current?.focus(),
+    ready: draftReady, isConnectionReady, busy: isSending || isPreparingDocuments,
+    readContext: () => [isConnectionReady, Boolean(characterSubmitBlockerRef.current?.active), composerModels, composerModelsLoading, JSON.stringify(activeAssistantSelection),
+      chatMode, compareModeActive, selectedDocuments, importedSidepanelContext, researchContext, openUIRequestMode, appendFormattingGuidePrompt],
+    preflight: () => {
+      if (!isConnectionReady) throw new Error("native_history_server_unavailable");
+      if (!buildChatModelUsability({ selectedModel, availableModels: composerModels,
+        modelsLoading: composerModelsLoading, isServerConnected: isConnectionReady }).canSend)
+        throw new Error("native_history_model_unavailable");
+      if (chatMode !== "normal" || compareModeActive || selectedDocuments.length || importedSidepanelContext ||
+          researchContext || openUIRequestMode || resolveOutputFormattingGuideSuffix(Boolean(appendFormattingGuidePrompt)))
+        throw new Error("native_history_explicit_context_unsupported");
+    },
+  });
+  greetingSubmitGateRef.current = isGreetingPreparing;
   const handleComposerSend = React.useCallback(() => {
+    if (greetingStarting || historySelectionPending || personaSubmitDisabledReason) return;
     if (characterChatSendBlocker?.active) {
       runCharacterChatSendBlocker();
       return;
     }
     submitForm();
-  }, [characterChatSendBlocker, runCharacterChatSendBlocker, submitForm]);
+  }, [personaSubmitDisabledReason, greetingStarting, historySelectionPending, characterChatSendBlocker, runCharacterChatSendBlocker, submitForm]);
   React.useEffect(() => {
     voiceChatSubmitFormRef.current = () => {
       handleComposerSend();
@@ -3243,6 +4470,8 @@ export const PlaygroundForm = ({
       const trimmed = text.trim();
       if (!trimmed) return;
       setMessageValue(trimmed, { collapseLarge: true });
+      // The question stays in the composer until the selection is idle.
+      if (historySelectionPending) return;
       queueMicrotask(() => {
         if (characterChatSendBlocker?.active) {
           runCharacterChatSendBlocker();
@@ -3255,6 +4484,7 @@ export const PlaygroundForm = ({
     },
     [
       characterChatSendBlocker,
+      historySelectionPending,
       runCharacterChatSendBlocker,
       setMessageValue,
       submitFormRef,
@@ -3274,11 +4504,14 @@ export const PlaygroundForm = ({
     serverChatSource,
     setServerChatSource,
     setServerChatVersion,
+    setServerChatMetaLoaded: useStoreMessageOption.getState().setServerChatMetaLoaded,
     setServerChatCharacterId,
     setServerChatAssistantKind,
     setServerChatAssistantId,
     setServerChatPersonaMemoryMode,
     history,
+    messages,
+    setMessages,
     clearChat,
     selectedCharacter,
     selectedAssistantMode,
@@ -3294,12 +4527,10 @@ export const PlaygroundForm = ({
   const {
     persistenceTooltip,
     focusConnectionCard,
-    getPersistenceModeLabel,
     privateChatLocked,
     showServerPersistenceHint,
     handleToggleTemporaryChat,
     handleSaveChatToServer,
-    persistChatMetadata,
     handleDismissServerPersistenceHint,
   } = persistence;
 
@@ -3331,6 +4562,24 @@ export const PlaygroundForm = ({
       return;
     }
 
+    const source = captureChatDraftSource(captureAssistantPreparationGuard());
+    const clear = () => {
+      if (!source.isCurrent()) return;
+      // CS-05 (#3106): reset both transcript and request history together.
+      if (clearChat() === false) return;
+      notificationApi.success({
+        message: t(
+          "playground:composer.clearContextSuccess",
+          "Conversation cleared",
+        ),
+        duration: 2,
+      });
+    };
+    if (hasTemporaryChatContent(useStoreMessageOption.getState())) {
+      clear();
+      return;
+    }
+
     Modal.confirm({
       title: t(
         "playground:composer.clearContextConfirmTitle",
@@ -3343,18 +4592,9 @@ export const PlaygroundForm = ({
       okText: t("common:confirm", "Confirm"),
       okButtonProps: { danger: true },
       cancelText: t("common:cancel", "Cancel"),
-      onOk: () => {
-        setHistory([]);
-        notificationApi.success({
-          message: t(
-            "playground:composer.clearContextSuccess",
-            "Conversation cleared",
-          ),
-          duration: 2,
-        });
-      },
+      onOk: clear,
     });
-  }, [history.length, notificationApi, setHistory, t]);
+  }, [captureAssistantPreparationGuard, clearChat, history.length, notificationApi, t]);
 
   const requestKnowledgePanelTab = React.useCallback((tab: KnowledgeTab) => {
     setKnowledgePanelTab(tab);
@@ -3504,6 +4744,7 @@ export const PlaygroundForm = ({
     };
   }, [
     compareFeatureEnabled,
+    compareFeatureReady,
     compareSelectedModels.length,
     form,
     notificationApi,
@@ -3658,6 +4899,9 @@ export const PlaygroundForm = ({
     currentApiProvider: currentChatModelSettings.apiProvider,
     formMessage: form.values.message || "",
     sendMessage,
+    draftOwnerKey,
+    isDraftOwnerCurrent,
+    captureCompletionGuard,
     textAreaFocus,
     notificationApi,
     t,
@@ -3697,6 +4941,8 @@ export const PlaygroundForm = ({
     setImageGenerateSyncPolicy,
     referenceImageCandidates,
     referenceImageCandidatesLoading,
+    referenceImageCandidatesFailed,
+    retryReferenceImageCandidates,
     imagePromptContextBreakdown,
     imagePromptRefineSubmitting,
     imagePromptRefineBaseline,
@@ -3785,6 +5031,7 @@ export const PlaygroundForm = ({
   const {
     rawRequestModalOpen,
     setRawRequestModalOpen,
+    closeRawRequestModal,
     rawRequestSnapshot,
     rawRequestJson,
     refreshRawRequestSnapshot,
@@ -3872,6 +5119,7 @@ export const PlaygroundForm = ({
     navigate("/settings");
   }, [navigate]);
 
+  const composerDraftSendable = hasSendableDraft({ message: form.values.message, image: form.values.image, attachmentCount: selectedDocuments.length + uploadedFiles.length, hasImportedContext: Boolean(importedSidepanelContext), pinnedResultCount: sendablePins(ragPinnedResults, { fileRetrievalEnabled }).length });
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (!isFirefoxTarget) {
       if (e.key === "Process" || e.key === "229") return;
@@ -3924,8 +5172,9 @@ export const PlaygroundForm = ({
     }
 
     if (!isConnectionReady) {
-      if (e.key === "Enter") {
+      if (handleChatInputKeyDown({ e, sendWhenEnter, typing, isSending: false })) {
         e.preventDefault();
+        if (composerDraftSendable) notifySendNeedsConnection(notificationApi, t, connectionPending);
       }
       return;
     }
@@ -4189,13 +5438,13 @@ export const PlaygroundForm = ({
     : 0;
   const rolePlayIdentity = React.useMemo<RolePlayIdentity | null>(() => {
     if (
-      selectedAssistant?.kind === "character" ||
-      selectedAssistant?.kind === "persona"
+      activeAssistantSelection?.kind === "character" ||
+      activeAssistantSelection?.kind === "persona"
     ) {
       return {
-        kind: selectedAssistant.kind,
-        id: selectedAssistant.id,
-        name: selectedAssistant.name,
+        kind: activeAssistantSelection.kind,
+        id: activeAssistantSelection.id,
+        name: activeAssistantSelection.name,
       };
     }
     if (selectedCharacter?.id || selectedCharacter?.name) {
@@ -4209,7 +5458,7 @@ export const PlaygroundForm = ({
       };
     }
     return null;
-  }, [selectedAssistant, selectedCharacter]);
+  }, [activeAssistantSelection, selectedCharacter]);
   const rolePlayState = React.useMemo(
     () =>
       deriveRolePlayState({
@@ -4308,10 +5557,10 @@ export const PlaygroundForm = ({
     rolePlayState,
     rolePlayCompatibility: rawPreview.rolePlayCompatibility,
     onClearRolePlayIdentity: clearRolePlayIdentity,
-    onClearRolePlayBehavior: clearPromptContext,
-    onResetRolePlayGenerationStyle: resetRolePlayGenerationStyle,
+    onClearRolePlayBehavior: () => { clearPromptContext(); },
+    onResetRolePlayGenerationStyle: () => { resetRolePlayGenerationStyle(); },
     onDisableCompareMode: compareModeActive ? toggleCompareMode : undefined,
-    onOpenRolePlaySetup: () => setRolePlaySetupOpen(true),
+    onOpenRolePlaySetup: openRolePlaySetup,
     t,
   });
 
@@ -4369,23 +5618,12 @@ export const PlaygroundForm = ({
       onToggleCompare={toggleCompareMode}
       selectedCharacterName={selectedCharacter?.name || null}
       onOpenActorSettings={() => setOpenActorSettings(true)}
-      contextToolsOpen={contextToolsOpen}
-      onToggleKnowledgePanel={toggleKnowledgePanel}
-      voiceChatEnabled={voiceChatEnabled}
-      voiceChatAvailable={voiceChatAvailable}
-      voiceChatUnavailableReason={voiceChatUnavailableReason}
-      isSending={isSending}
-      onVoiceChatToggle={handleVoiceChatToggle}
-      webSearch={webSearch}
-      hasWebSearch={!!capabilities?.hasWebSearch}
-      onToggleWebSearch={handleToggleWebSearch}
       onModeAnnouncement={setModeAnnouncement}
       t={t}
     />
   );
 
-  const externalPinSources =
-    contextToolsOpen ||
+  const composerOverlayOpen =
     contextWindowModalOpen ||
     sessionInsightsOpen ||
     imageGenerateModalOpen ||
@@ -4401,20 +5639,16 @@ export const PlaygroundForm = ({
     toolsPopoverOpen ||
     attachmentMenuOpen ||
     sendMenuOpen;
+  const externalPinSources = contextToolsOpen || composerOverlayOpen;
 
   const {
     actionBarVisible,
-    composerFocusWithin,
-    actionBarVisibilityClass,
+    composerTextareaExpanded,
     handlers: actionBarHandlers,
   } = useActionBarVisibility({ externalPinSources });
-  const keepComposerToolbarVisible = !isMobileViewport;
-  const [composerOptionsExpanded, setComposerOptionsExpanded] = useStorage(
-    "playgroundComposerOptionsExpanded",
-    true,
-  );
+  const { open: composerOptionsExpanded, setExplicitOpen: setComposerOptionsExpanded, loading: composerOptionsLoading, unavailable: composerOptionsUnavailable } = useCasualComposerDisclosure("playgroundComposerOptionsExpanded");
   const shouldCompactComposerTextarea =
-    !composerFocusWithin &&
+    !composerTextareaExpanded &&
     !contextToolsOpen &&
     !showSlashMenu &&
     !showMentions &&
@@ -4423,53 +5657,24 @@ export const PlaygroundForm = ({
     messageDisplayValue.trim().length === 0;
   const composerShellRef = React.useRef<HTMLDivElement>(null);
 
-  const keepComposerBottomInView = React.useCallback(() => {
-    if (stickyDockEnabled) return;
-    if (typeof window === "undefined") return;
-    const composerEl = composerShellRef.current;
-    if (!composerEl) return;
-
-    const bottomPadding = 8;
-    const scrollingElement = document.scrollingElement as HTMLElement | null;
-
-    const adjustAncestor = (ancestor: HTMLElement | null) => {
-      if (!ancestor) return;
-      const composerRect = composerEl.getBoundingClientRect();
-
-      if (ancestor === scrollingElement) {
-        const viewportBottom = window.innerHeight - bottomPadding;
-        const overflow = composerRect.bottom - viewportBottom;
-        if (overflow > 0) {
-          window.scrollBy({ top: overflow, behavior: "auto" });
-        }
-        return;
-      }
-
-      const ancestorRect = ancestor.getBoundingClientRect();
-      const overflow =
-        composerRect.bottom - (ancestorRect.bottom - bottomPadding);
-      if (overflow > 0) {
-        ancestor.scrollTop += overflow;
-      }
-    };
-
-    let parent = composerEl.parentElement;
-    while (parent) {
-      const style = window.getComputedStyle(parent);
-      const allowsVerticalScroll = /(auto|scroll|overlay)/.test(
-        `${style.overflowY} ${style.overflow}`,
-      );
-      if (
-        allowsVerticalScroll &&
-        parent.scrollHeight > parent.clientHeight + 1
-      ) {
-        adjustAncestor(parent);
-      }
-      parent = parent.parentElement;
+  const keepComposerFocusInView = React.useCallback(() => {
+    if (typeof document === "undefined") return
+    const composerEl = composerShellRef.current
+    if (!composerEl) return
+    const focused = document.activeElement
+    const railHasFocus = isMobileViewport && mobileCockpitModeActive &&
+      focused instanceof HTMLElement && Boolean(focused.closest('[data-testid="playground-cockpit-mobile-rails"]'))
+    if (stickyDockEnabled && !railHasFocus) return
+    const target =
+      focused && composerEl.contains(focused)
+        ? focused
+        : !focused || focused === document.body || railHasFocus
+          ? textareaRef.current
+          : null
+    if (target && composerEl.contains(target)) {
+      target.scrollIntoView?.({ block: "nearest", inline: "nearest" })
     }
-
-    adjustAncestor(scrollingElement);
-  }, [stickyDockEnabled]);
+  }, [isMobileViewport, mobileCockpitModeActive, stickyDockEnabled, textareaRef])
 
   const notifyComposerLayoutChange = React.useCallback(() => {
     if (!onComposerLayoutChange) return;
@@ -4548,9 +5753,9 @@ export const PlaygroundForm = ({
 
     let timeoutId: number | null = null;
     const rafId = window.requestAnimationFrame(() => {
-      keepComposerBottomInView();
+      keepComposerFocusInView();
       timeoutId = window.setTimeout(() => {
-        keepComposerBottomInView();
+        keepComposerFocusInView();
       }, 220);
     });
 
@@ -4560,7 +5765,7 @@ export const PlaygroundForm = ({
         window.clearTimeout(timeoutId);
       }
     };
-  }, [actionBarVisible, keepComposerBottomInView]);
+  }, [actionBarVisible, keepComposerFocusInView]);
 
   const previousKeyboardOpenRef = React.useRef(false);
   React.useEffect(() => {
@@ -4576,9 +5781,9 @@ export const PlaygroundForm = ({
 
     let timeoutId: number | null = null;
     const rafId = window.requestAnimationFrame(() => {
-      keepComposerBottomInView();
+      keepComposerFocusInView();
       timeoutId = window.setTimeout(() => {
-        keepComposerBottomInView();
+        keepComposerFocusInView();
       }, 120);
     });
 
@@ -4590,7 +5795,7 @@ export const PlaygroundForm = ({
     };
   }, [
     isMobileViewport,
-    keepComposerBottomInView,
+    keepComposerFocusInView,
     mobileComposerViewport.keyboardInsetPx,
     mobileComposerViewport.keyboardOpen,
   ]);
@@ -4601,11 +5806,14 @@ export const PlaygroundForm = ({
     const handleFocusIn = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
-      if (!composerShellRef.current?.contains(target)) return;
-      keepComposerBottomInView();
+      if (!composerShellRef.current?.contains(target) && !(
+        isMobileViewport && mobileCockpitModeActive && target instanceof HTMLElement &&
+        target.closest('[data-testid="playground-cockpit-mobile-rails"]')
+      )) return;
+      keepComposerFocusInView();
       if (typeof window !== "undefined") {
         window.setTimeout(() => {
-          keepComposerBottomInView();
+          keepComposerFocusInView();
         }, 80);
       }
     };
@@ -4614,7 +5822,7 @@ export const PlaygroundForm = ({
     return () => {
       document.removeEventListener("focusin", handleFocusIn);
     };
-  }, [keepComposerBottomInView]);
+  }, [isMobileViewport, mobileCockpitModeActive, keepComposerFocusInView]);
 
   const previousSendStateRef = React.useRef(isSending);
   React.useEffect(() => {
@@ -4636,9 +5844,9 @@ export const PlaygroundForm = ({
 
     let timeoutId: number | null = null;
     const rafId = window.requestAnimationFrame(() => {
-      keepComposerBottomInView();
+      keepComposerFocusInView();
       timeoutId = window.setTimeout(() => {
-        keepComposerBottomInView();
+        keepComposerFocusInView();
       }, 100);
     });
 
@@ -4648,7 +5856,7 @@ export const PlaygroundForm = ({
         window.clearTimeout(timeoutId);
       }
     };
-  }, [isMobileViewport, isSending, keepComposerBottomInView]);
+  }, [isMobileViewport, isSending, keepComposerFocusInView]);
 
   const toolRunStatusLabel = React.useMemo(() => {
     if (chatLoopState.pendingApprovals.length > 0) {
@@ -4740,7 +5948,7 @@ export const PlaygroundForm = ({
     >
       <button
         type="button"
-        onClick={() => setOpenUIRequestMode((current) => !current)}
+        onClick={() => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); }}
         disabled={isSending}
         aria-pressed={openUIRequestMode}
         aria-label={t("playground:composer.openuiMode", "OpenUI") as string}
@@ -4793,12 +6001,9 @@ export const PlaygroundForm = ({
       onToolsPopoverChange={handleToolsPopoverChange}
       isProMode={isProMode}
       onOpenImageGenerate={openImageGenerateModal}
-      onOpenKnowledgePanel={openKnowledgePanel}
       useOCR={useOCR}
       onUseOCRChange={setUseOCR}
       hasWebSearch={!!capabilities?.hasWebSearch}
-      webSearch={webSearch}
-      onWebSearchChange={setWebSearch}
       simpleInternetSearch={simpleInternetSearch}
       onSimpleInternetSearchChange={setSimpleInternetSearch}
       defaultInternetSearchOn={defaultInternetSearchOn}
@@ -4831,7 +6036,6 @@ export const PlaygroundForm = ({
   const attachmentButton = (
     <PlaygroundAttachmentButton
       isProMode={isProMode}
-      isMobileViewport={isMobileViewport}
       chatMode={chatMode}
       onImageUpload={handleImageUpload}
       onDocumentUpload={handleDocumentUpload}
@@ -4841,24 +6045,61 @@ export const PlaygroundForm = ({
       t={t}
     />
   );
+  const modelCatalogSubmitDisabledReason = composerModelsLoading && !activeImageCommand &&
+    !isSavedRoleplayConversation(historySelection)
+    ? toText(t("playground:composer.modelsLoading", "Loading models…")) : null;
   const sendControl = (
     <PlaygroundSendControl
       isProMode={isProMode}
       isMobileViewport={isMobileViewport}
       isSending={isSending}
       isPreparingDocuments={isPreparingDocuments}
+      isHistorySelectionPending={historySelectionPending}
       isConnectionReady={isConnectionReady}
       sendWhenEnter={sendWhenEnter}
       onSendWhenEnterChange={setSendWhenEnter}
-      sendLabel={sendLabel}
+      sendLabel={modelCatalogSubmitDisabledReason ?? sendLabel}
       compareNeedsMoreModels={compareNeedsMoreModels}
-      onStopStreaming={stopStreamingRequest}
+      onStopStreaming={stopStreamingFromUi}
       onStopListening={stopListening}
       onSubmitForm={handleComposerSend}
       characterChatSendBlocker={characterChatSendBlocker}
+      submitDisabledReason={dropPending ? t("playground:drop.preparing", "Preparing dropped files…") : personaSubmitDisabledReason ?? modelCatalogSubmitDisabledReason}
+      hasDraftContent={composerDraftSendable}
+      connectionPending={connectionPending}
       sendMenuOpen={sendMenuOpen}
       onSendMenuChange={handleSendMenuChange}
       t={t}
+    />
+  );
+  const promptAssistAction = (
+    <PromptAssistComposerAction
+      form={form}
+      messageRevision={messageRevision}
+      promptAssistMutation={promptAssistMutation}
+      promptAssistSavedAttemptId={promptAssistSavedAttemptId}
+      modelSelection={selectedModel?.trim()
+        ? {
+            selected_model: selectedModel,
+            provider_hint: currentChatModelSettings.apiProvider,
+          }
+        : null}
+      promptAssistContextKey={serverChatId
+        ? `server:${serverChatId}`
+        : historyId
+          ? `local:${historyId}`
+          : "local:playground-draft"}
+      promptAssistBackendKey={promptAssistBackendKey}
+      promptAssistAuthorizationRevision={promptAssistAuthorizationRevision}
+      sending={isSending}
+      surfaceOpen
+      narrow={isMobileViewport}
+      onSelectModel={() =>
+        openModelSelector({
+          returnFocusSelector: "[aria-label='Improve prompt']",
+        })
+      }
+      onReturnFocus={textAreaFocus}
     />
   );
 
@@ -4987,6 +6228,16 @@ export const PlaygroundForm = ({
       onRender={onComposerRenderProfile}
     >
       <div className="flex w-full flex-col items-center px-2 pb-0 sm:px-4 sm:pb-0">
+        {!needsConnectionSetup && <div className="flex w-full justify-end"><ChatDraftRecovery creationRecovery={creationRecovery} onReviewCreatedChat={reviewCreatedChat} onCopyCreationText={copyCreationText} onFindConversations={() => window.dispatchEvent(new Event("tldw:open-chat-sidebar"))} listDrafts={listRetainedDrafts} copyDraft={copyRetainedDraft} onRestore={restoreRetainedDraft} disabled={!draftReady} draftOwnerVerificationState={draftOwnerVerificationState} retryDraftOwnerVerification={retryDraftOwnerVerification} /></div>}
+        <ChatGreetingPicker selectedCharacter={selectedCharacter} selectedCharacterMode={getAssistantSelectionMode(activeAssistantSelection)}
+          messages={messages} historyId={historyId} serverChatId={serverChatId}
+          ready={draftReady && !assistantMeta?.isLoading && !temporaryChat && historySelection?.getCurrent().status === "idle" && !historySelection.getCurrent().owner}
+          scope={greetingDraftAddress?.kind === "fresh" ? greetingDraftAddress.scope : undefined}
+          viewKey={String(greetingDraftRevision)}
+          disabled={isSending || isPreparingDocuments || greetingStarting || Boolean(characterChatSendBlocker?.active)}
+          blockedReason={creationRecovery.unavailable || (creationRecovery.active && !["prepared", "settled"].includes(creationRecovery.active.state)) ? t("sidepanel:greetingPicker.reviewCreation", "Review the previous save in Recover drafts before saving another opening.") : null}
+          inputRevision={form.getRevision()} onStartGreeting={startCharacterGreeting} onStartWithMessage={() => textareaRef.current?.focus()}
+          className="mb-3 max-w-[64rem]" />
         <div
           data-checkwidemode={effectiveWideMode}
           data-ui-mode={uiMode}
@@ -5021,9 +6272,7 @@ export const PlaygroundForm = ({
                     }
                   : undefined
               }
-              className={`relative w-full rounded-xl border border-transparent bg-surface/95 p-2 text-text shadow-sm backdrop-blur-lg transition-all duration-200 data-[istemporary-chat='true']:border-t-4 data-[istemporary-chat='true']:border-t-purple-500 data-[istemporary-chat='true']:border-dashed data-[istemporary-chat='true']:opacity-90 sm:rounded-3xl sm:p-3 sm:shadow-card ${
-                !isConnectionReady ? "opacity-80" : ""
-              }`}
+              className="relative w-full rounded-2xl border border-border bg-surface p-3 text-text transition-colors duration-150 focus-within:border-focus focus-within:ring-2 focus-within:ring-focus/20 motion-reduce:transition-none data-[istemporary-chat='true']:border-dashed sm:p-4"
             >
               {importedSidepanelContext
                 ? wrapComposerProfile(
@@ -5062,12 +6311,25 @@ export const PlaygroundForm = ({
                     />,
                   )
                 : null}
+              <QuickPromptInsertionReview form={form} ready={draftReady} destinationKey={handoffDestinationKey}
+                captureGuard={captureHandoffGuard} textareaRef={textareaRef}
+                setMessageValue={(value) => restoreMessageValue(value, { wasExpanded: true })} />
+              {mediaHandoffConflict ? (
+                <div role="status" aria-label={t("mediaHandoff.conflictLabel", "Media handoff conflict")} className="mb-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
+                  <p>{t("mediaHandoff.conflict", "Your composer already has a draft. Insert the media source, replace your draft, or cancel the import.")}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className="min-h-7 rounded border border-border px-3 py-1" onClick={() => { void acceptMediaHandoff(mediaHandoffConflict.token, mediaHandoffConflict.owner, "insert"); }}>{t("mediaHandoff.insert", "Insert media source")}</button>
+                    <button type="button" className="min-h-7 rounded border border-border px-3 py-1" onClick={() => { void acceptMediaHandoff(mediaHandoffConflict.token, mediaHandoffConflict.owner, "replace"); }}>{t("mediaHandoff.replace", "Replace current draft")}</button>
+                    <button type="button" className="min-h-7 rounded border border-border px-3 py-1" onClick={cancelMediaHandoff}>{t("mediaHandoff.cancel", "Cancel import")}</button>
+                  </div>
+                </div>
+              ) : null}
               {sidepanelHandoffConflict ? (
                 <div
-                  role="status"
+                  role="region"
                   aria-label={t(
                     "playground:sidepanelHandoff.conflictLabel",
-                    "Sidepanel handoff conflict",
+                    "Review copied chat",
                   )}
                   className="mb-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text"
                 >
@@ -5075,47 +6337,204 @@ export const PlaygroundForm = ({
                     <div className="min-w-0">
                       <div className="font-medium">
                         {t(
-                          "playground:sidepanelHandoff.conflictTitle",
-                          "Import sidepanel draft?",
+                          sidepanelHandoffConflict.handoff.hasText === false ? "playground:sidepanelHandoff.noTextTitle" : sidepanelContextOnlyCopy ? "playground:sidepanelHandoff.contextOnlyTitle" : "playground:sidepanelHandoff.conflictTitle",
+                          sidepanelHandoffConflict.handoff.hasText === false ? "Copy contains no draft text" : sidepanelContextOnlyCopy ? "Import page references?" : "Import sidepanel draft?",
                         )}
                       </div>
                       <div className="text-text-muted">
                         {t(
-                          "playground:sidepanelHandoff.conflictDescription",
-                          "Your composer already has a draft. Insert the sidepanel draft, replace yours, or cancel the import.",
+                          sidepanelHandoffConflict.handoff.hasText === false ? sidepanelOptionReview.length > 0 ? "playground:sidepanelHandoff.settingsOnlyDescription" : "playground:sidepanelHandoff.noTextDescription" : sidepanelContextOnlyCopy ? "playground:sidepanelHandoff.contextOnlyDescription" : "playground:sidepanelHandoff.conflictDescription",
+                          sidepanelHandoffConflict.handoff.hasText === false ? sidepanelOptionReview.length > 0 ? "Your draft remains here. Review the copied settings below, apply them if wanted, or dismiss this copy." : "Your draft remains here. Dismiss this copy, then choose the settings or attachments you need." : sidepanelContextOnlyCopy ? "Review the copied page references, add them to this chat, or cancel. Your current draft will be kept." : "Review the copied draft below. Insert it, replace your current draft, or cancel the import.",
                         )}
                       </div>
                     </div>
+                    {!sidepanelHandoffConflict.route.webUi ? (
+                      <p role="status" className="basis-full text-text-muted">
+                        {t(
+                          "playground:sidepanelHandoff.sourceAccountUnverified",
+                          "This copy does not identify its source account. Review the content before importing.",
+                        )}
+                      </p>
+                    ) : null}
+                    {sidepanelCopyShortened ? (
+                      <p className="basis-full text-text-muted">
+                        {t(
+                          "playground:sidepanelHandoff.copyShortened",
+                          "Some copied text or page references were shortened.",
+                        )}
+                      </p>
+                    ) : null}
+                    {sidepanelHandoffConflict.handoff.hasText !== false && !sidepanelContextOnlyCopy ? <div className="basis-full min-w-0">
+                      <p className="font-medium">{t("playground:sidepanelHandoff.copiedDraft", "Copied draft")}</p>
+                      <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-sans text-sm text-text">{sidepanelHandoffConflict.handoff.draft.text}</pre>
+                    </div> : null}
+                    {sidepanelHandoffConflict.handoff.pageContext ? (
+                      <details className="basis-full min-w-0">
+                        <summary className="min-h-11 cursor-pointer py-3 font-medium focus-visible:ring-2 focus-visible:ring-focus">
+                          {t(
+                            "playground:sidepanelHandoff.copiedPageReferences",
+                            "Copied page references",
+                          )}
+                        </summary>
+                        <div
+                          role="region"
+                          aria-label={t(
+                            "playground:sidepanelHandoff.copiedPageReferences",
+                            "Copied page references",
+                          )}
+                          tabIndex={0}
+                          className="mt-1 max-h-48 space-y-2 overflow-auto rounded border border-border p-2 focus-visible:ring-2 focus-visible:ring-focus"
+                        >
+                          {sidepanelHandoffConflict.handoff.pageContext.title ? (
+                            <p className="break-words font-medium">
+                              {sidepanelHandoffConflict.handoff.pageContext.title}
+                            </p>
+                          ) : null}
+                          {sidepanelHandoffConflict.handoff.pageContext.url ? (
+                            <p className="break-all text-text-muted">
+                              {sidepanelHandoffConflict.handoff.pageContext.url}
+                            </p>
+                          ) : null}
+                          {sidepanelHandoffConflict.handoff.pageContext.snippets.map(
+                            (snippet, index) => (
+                              <div key={index}>
+                                <p className="font-medium">
+                                  {snippet.label ||
+                                    t(
+                                      "playground:sidepanelHandoff.copiedSnippet",
+                                      "Snippet {{number}}",
+                                      { number: index + 1 },
+                                    )}
+                                </p>
+                                <pre className="whitespace-pre-wrap break-words font-sans text-sm">
+                                  {snippet.text}
+                                </pre>
+                              </div>
+                            ),
+                          )}
+                        </div>
+                      </details>
+                    ) : null}
+                    {sidepanelOptionReview.length > 0 ? (
+                      <div className="basis-full min-w-0 space-y-2">
+                        <table
+                          aria-label={t(
+                            "playground:sidepanelHandoff.copiedSettings",
+                            "Copied settings"
+                          )}
+                          className="w-full table-fixed text-left"
+                        >
+                          <thead>
+                            <tr>
+                              <th scope="col">
+                                {t("playground:sidepanelHandoff.setting", "Setting")}
+                              </th>
+                              <th scope="col">
+                                {t("playground:sidepanelHandoff.currentValue", "Current")}
+                              </th>
+                              <th scope="col">
+                                {t("playground:sidepanelHandoff.copiedValue", "Copied")}
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {sidepanelOptionReview.map((row) => (
+                              <tr key={row.key}>
+                                <th scope="row" className="py-1 pr-2 font-normal">
+                                  {row.label}
+                                </th>
+                                {[row.current, row.copied].map((value, index) => (
+                                  <td key={index} className="break-words py-1 pr-2">
+                                    {typeof value === "boolean"
+                                      ? value
+                                        ? t("common:on", "On")
+                                        : t("common:off", "Off")
+                                      : (value ?? t("common:none", "None"))}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        <label className="flex min-h-11 items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={includeSidepanelOptions}
+                            disabled={sidepanelImportPending}
+                            onChange={(event) =>
+                              setIncludeSidepanelOptions(event.target.checked)
+                            }
+                          />
+                          {t(
+                            "playground:sidepanelHandoff.applySupportedSettings",
+                            "Apply supported settings"
+                          )}
+                        </label>
+                        <p className="text-text-muted">
+                          {t(
+                            "playground:sidepanelHandoff.settingsIntent",
+                            "These preferences do not copy prompts, chat privacy, attachments or retrieval sources. Availability is checked when sending."
+                          )}
+                        </p>
+                      </div>
+                    ) : null}
+                    {sidepanelSkippedFeedback ? <p className="basis-full text-text-muted">{sidepanelSkippedFeedback}</p> : null}
+                    {(sidepanelImportPending || sidepanelImportFeedback) ? (
+                      <p role="status" className="basis-full text-text-muted">
+                        {sidepanelImportPending
+                          ? t("playground:sidepanelHandoff.checkingCopy", "Checking the copy…")
+                          : sidepanelImportFeedback}
+                      </p>
+                    ) : null}
                     <div className="flex flex-wrap items-center gap-2">
+                      {sidepanelHandoffConflict.handoff.hasText !== false ? <>
                       <button
                         type="button"
                         onClick={insertHandoffDraft}
-                        className="min-h-7 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-surface3 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        disabled={sidepanelImportPending}
+                        aria-busy={sidepanelImportPending || undefined}
+                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-surface3 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {t(
-                          "playground:sidepanelHandoff.insert",
-                          "Insert handoff draft",
+                          sidepanelContextOnlyCopy ? "playground:sidepanelHandoff.addPageReferences" : "playground:sidepanelHandoff.insert",
+                          sidepanelContextOnlyCopy ? "Add page references" : "Insert handoff draft",
                         )}
                       </button>
-                      <button
+                      {!sidepanelContextOnlyCopy ? <button
                         type="button"
                         onClick={replaceWithHandoffDraft}
-                        className="min-h-7 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-surface3 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        disabled={sidepanelImportPending}
+                        aria-busy={sidepanelImportPending || undefined}
+                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-surface3 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {t(
                           "playground:sidepanelHandoff.replace",
                           "Replace current draft",
                         )}
-                      </button>
+                      </button> : null}
+                      </> : null}
+                      {sidepanelHandoffConflict.handoff.hasText === false && sidepanelOptionReview.length > 0 ? <button
+                        type="button" onClick={applySidepanelOptions} disabled={sidepanelImportPending || !includeSidepanelOptions}
+                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text focus-visible:ring-2 focus-visible:ring-focus">
+                        {t("playground:sidepanelHandoff.applySettings", "Apply settings")}
+                      </button> : null}
                       <button
                         type="button"
                         onClick={cancelHandoffImport}
-                        className="min-h-7 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-surface3 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-surface3 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
-                        {t("playground:sidepanelHandoff.cancel", "Cancel import")}
+                        {sidepanelHandoffConflict.handoff.hasText === false ? t("playground:sidepanelHandoff.dismissCopy", "Dismiss copy") : t("playground:sidepanelHandoff.cancel", "Cancel import")}
                       </button>
                     </div>
                   </div>
+                </div>
+              ) : null}
+              {sidepanelImportReceipt ? (
+                <div role="status" className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
+                  <p className="min-w-0 flex-1">{sidepanelImportReceipt.description}</p>
+                  <button type="button" onClick={dismissSidepanelImportReceipt} className="min-h-7 rounded border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus">
+                    {t("playground:sidepanelHandoff.dismissReceipt", "Dismiss notice")}
+                  </button>
                 </div>
               ) : null}
               {/* Attachments summary (collapsed context management) */}
@@ -5123,6 +6542,7 @@ export const PlaygroundForm = ({
                 "attachments-summary",
                 <AttachmentsSummary
                   image={form.values.image}
+                  imageFilename={form.values.imageFilename}
                   documents={selectedDocuments}
                   files={uploadedFiles}
                   onRemoveImage={() => form.setFieldValue("image", "")}
@@ -5192,11 +6612,7 @@ export const PlaygroundForm = ({
                     />
 
                     <div
-                      className={`w-full flex flex-col px-0 sm:px-2 ${
-                        !isConnectionReady
-                          ? "rounded-md border border-dashed border-border bg-surface2"
-                          : ""
-                      }`}
+                      className="flex w-full min-w-0 flex-col"
                     >
                       <PlaygroundChatErrorBanner
                         error={chatErrorBanner}
@@ -5547,9 +6963,11 @@ export const PlaygroundForm = ({
                         onAddFile={handleKnowledgeAddFile}
                         onRemoveFile={removeUploadedFile}
                         onClearFiles={clearUploadedFiles}
-                        onFileRetrievalChange={setFileRetrievalEnabled}
+                        onFileRetrievalChange={(enabled) => {
+                          usePlaygroundSessionStore.getState().markSourceSelectionIntent();
+                          setFileRetrievalEnabled(enabled);
+                        }}
                         wrapComposerProfile={wrapComposerProfile}
-                        t={t}
                       />
                       {(() => {
                         const replyTargetNode =
@@ -5582,77 +7000,13 @@ export const PlaygroundForm = ({
                           ) : null;
 
                         const composerTextareaNode = (
-                          <div className="relative">
+                          <div className={`relative min-w-0 ${SHORT_VIEWPORT_INPUT}`}>
                             {replyTargetNode}
-                            <div
-                              className={
-                                isMobileViewport
-                                  ? "grid grid-cols-[auto_minmax(0,1fr)] items-end gap-2"
-                                  : "flex items-end gap-2"
-                              }
-                            >
-                              <button
-                                type="button"
-                                data-testid="composer-options-toggle"
-                                aria-controls="composer-options-panel"
-                                aria-expanded={composerOptionsExpanded}
-                                aria-label={
-                                  composerOptionsExpanded
-                                    ? (t(
-                                        "playground:composer.hideOptions",
-                                        "Hide composer options",
-                                      ) as string)
-                                    : (t(
-                                        "playground:composer.showOptions",
-                                        "Show composer options",
-                                      ) as string)
-                                }
-                                title={
-                                  composerOptionsExpanded
-                                    ? (t(
-                                        "playground:composer.hideOptions",
-                                        "Hide composer options",
-                                      ) as string)
-                                    : (t(
-                                        "playground:composer.showOptions",
-                                        "Show composer options",
-                                      ) as string)
-                                }
-                                onClick={() =>
-                                  setComposerOptionsExpanded(
-                                    !composerOptionsExpanded,
-                                  )
-                                }
-                                className={`${
-                                  suppressComposerToolbarForMobileCockpit
-                                    ? "hidden"
-                                    : "inline-flex"
-                                } h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-border/70 bg-surface/80 text-text-muted transition hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus/40 ${
-                                  composerOptionsExpanded
-                                    ? "border-primary/40 text-primaryStrong"
-                                    : ""
-                                }`}
-                              >
-                                <ChevronRight
-                                  className={`h-4 w-4 transition-transform ${
-                                    composerOptionsExpanded ? "rotate-90" : ""
-                                  }`}
-                                  aria-hidden="true"
-                                />
-                              </button>
-                              <div
-                                className={
-                                  isMobileViewport
-                                    ? suppressComposerToolbarForMobileCockpit
-                                      ? "col-span-2 min-w-0"
-                                      : "min-w-0"
-                                    : "min-w-0 flex-1"
-                                }
-                              >
                                 {wrapComposerProfile(
                                   "composer-textarea",
                                   <ComposerTextarea
                                     textareaRef={textareaRef}
+                                    attachTextarea={attachTextarea}
                                     value={form.values.message}
                                     displayValue={messageDisplayValue}
                                     onChange={handleTextareaChange}
@@ -5665,27 +7019,20 @@ export const PlaygroundForm = ({
                                     onMouseDown={handleTextareaMouseDown}
                                     onMouseUp={handleTextareaMouseUp}
                                     placeholder={t(
-                                      "playground:composer.placeholderWithMentions",
-                                      "Type a message... (/ commands, @ mentions)",
+                                      "playground:composer.calmPlaceholder",
+                                      "Write a message…",
                                     )}
                                     isProMode={isProMode}
                                     isMobile={isMobileViewport}
                                     isConnectionReady={isConnectionReady}
                                     isCollapsed={isMessageCollapsed}
-                                    ariaExpanded={!isMessageCollapsed}
-                                    compactWhenInactive={
-                                      shouldCompactComposerTextarea
-                                    }
-                                    formInputProps={form.getInputProps(
-                                      "message",
-                                    )}
+                                    compactWhenInactive={shouldCompactComposerTextarea}
+                                    formInputProps={form.getInputProps("message")}
                                     showSlashMenu={showSlashMenu}
                                     slashCommands={filteredSlashCommands}
                                     slashActiveIndex={slashActiveIndex}
                                     onSlashSelect={handleSlashCommandSelect}
-                                    onSlashActiveIndexChange={
-                                      setSlashActiveIndex
-                                    }
+                                    onSlashActiveIndexChange={setSlashActiveIndex}
                                     slashEmptyLabel={t(
                                       "common:commandPalette.noResults",
                                       "No results found",
@@ -5698,25 +7045,15 @@ export const PlaygroundForm = ({
                                     onMentionRefetch={handleMentionRefetch}
                                     onMentionsOpen={handleMentionsOpen}
                                     draftSaved={draftSaved}
+                                    onSetMessage={setMessageValue}
                                   />,
                                 )}
-                              </div>
-                              <div
-                                data-testid="composer-inline-send-control"
-                                className={
-                                  isMobileViewport
-                                    ? "col-span-2 flex shrink-0 justify-end self-end"
-                                    : "flex shrink-0 items-end self-end"
-                                }
-                              >
-                                {sendControl}
-                              </div>
-                            </div>
                           </div>
                         );
 
                         const composerInlineMessagesNode = (
                           <>
+                            {personaSubmitDisabledReason && <p role="status" className="px-2 py-1 text-sm text-text-muted">{personaSubmitDisabledReason}</p>}
                             {form.errors.message && (
                               <div
                                 role="alert"
@@ -5873,11 +7210,14 @@ export const PlaygroundForm = ({
                               currentChatModelSettings.jsonMode,
                             )}
                             isConnectionReady={isConnectionReady}
+                            connectionPending={connectionPending}
+                            showDisconnectedNotice={!(needsConnectionSetup && connectionSetupInTimeline)}
                             connectionUxState={connectionUxState}
                             isProMode={isProMode}
                             selectedModel={selectedModel}
                             systemPrompt={systemPrompt}
                             selectedCharacter={selectedCharacter}
+                            deferCharacterAppearanceSetup={Boolean(selectedCharacter && getAssistantSelectionMode(activeAssistantSelection) === "tracked" && !historyId && !serverChatId && messages.length === 0)}
                             serverScope={canonicalConnectionConfig?.serverUrl}
                             userScope={
                               canonicalConnectionConfig
@@ -5919,34 +7259,32 @@ export const PlaygroundForm = ({
                         );
 
                         const composerToolbarNode = (
-                          <div
-                            id="composer-options-panel"
-                            aria-hidden={
-                              keepComposerToolbarVisible
-                                ? false
-                                : !actionBarVisible
-                            }
-                            className={`w-full transition-all duration-200 overflow-hidden ${
-                              keepComposerToolbarVisible
-                                ? "max-h-[480px] opacity-100 visible"
-                                : actionBarVisibilityClass
-                            }`}
-                          >
+                          <div className={`w-full ${SHORT_VIEWPORT_TOOLBAR_SLOT}`}>
                             {wrapComposerProfile(
                               "composer-toolbar",
                               <ComposerToolbar
                                 isProMode={isProMode}
                                 isMobile={isMobileViewport}
                                 isConnectionReady={isConnectionReady}
+                                mentionsAvailable={composerMentionsAvailable(tabMentionsEnabled, undefined, Boolean(capabilities?.hasNotes))}
                                 isSending={isSending}
                                 optionsExpanded={composerOptionsExpanded}
+                                optionsLoading={composerOptionsLoading}
+                                optionsUnavailable={composerOptionsUnavailable}
+                                onToggleOptions={() => setComposerOptionsExpanded(!composerOptionsExpanded)}
+                                onRolePlayTriggerCapture={(element) => { rolePlaySetupReturnFocusRef.current = element; }}
+                                promptAssistAction={promptAssistAction}
                                 modeLauncherButton={modeLauncherButton}
                                 compareControl={compareControl}
                                 openUIRequestButton={openUIRequestButton}
+                                openUIRequestMode={openUIRequestMode}
+                                toolChoice={toolChoice}
+                                nestedDisclosureOpen={composerOverlayOpen}
+                                focusFallbackRef={textareaRef}
                                 modelSelectButton={modelSelectButton}
                                 mcpControl={mcpControl}
                                 sendControl={sendControl}
-                                sendControlPlacement="external"
+                                sendControlPlacement="toolbar"
                                 attachmentButton={attachmentButton}
                                 toolsButton={toolsButton}
                                 voiceChatButton={voiceChatButton}
@@ -5969,6 +7307,7 @@ export const PlaygroundForm = ({
                                 persistenceTooltip={persistenceTooltip}
                                 contextToolsOpen={contextToolsOpen}
                                 onToggleKnowledgePanel={toggleKnowledgePanel}
+                                onOpenKnowledgePanel={openKnowledgePanel}
                                 webSearch={webSearch}
                                 onToggleWebSearch={handleToggleWebSearch}
                                 hasWebSearch={!!capabilities?.hasWebSearch}
@@ -6008,28 +7347,9 @@ export const PlaygroundForm = ({
                                       : "local:playground-draft"
                                 }
                                 promptAssistBackendKey={promptAssistBackendKey}
-                                promptAssistComposer={{
-                                  form,
-                                  messageRevision,
-                                  promptAssistMutation,
-                                  promptAssistSavedAttemptId,
-                                  modelSelection: selectedModel?.trim()
-                                    ? {
-                                        selected_model: selectedModel,
-                                        provider_hint:
-                                          currentChatModelSettings.apiProvider,
-                                      }
-                                    : null,
-                                  promptAssistContextKey: serverChatId
-                                    ? `server:${serverChatId}`
-                                    : historyId
-                                      ? `local:${historyId}`
-                                      : "local:playground-draft",
-                                  promptAssistBackendKey,
-                                  sending: isSending,
-                                  surfaceOpen: true,
-                                  onReturnFocus: textAreaFocus,
-                                }}
+                                promptAssistAuthorizationRevision={
+                                  promptAssistAuthorizationRevision
+                                }
                                 showServerPersistenceHint={
                                   showServerPersistenceHint
                                 }
@@ -6039,19 +7359,15 @@ export const PlaygroundForm = ({
                                 onFocusConnectionCard={focusConnectionCard}
                                 contextItems={contextItems}
                                 rolePlayActions={{
-                                  onOpenRolePlaySetup: () =>
-                                    setRolePlaySetupOpen(true),
+                                  onOpenRolePlaySetup: openRolePlaySetup,
                                 }}
+                                onTrackedAssistantSelection={applyTrackedAssistantSelection}
+                                trackedAssistantSelectionLoading={Boolean(historySelection && composerModelsLoading)}
                               />,
                             )}
                           </div>
                         );
-                        const composerToolbarSlot =
-                          suppressComposerToolbarForMobileCockpit
-                            ? (
-                                <div className="hidden">{composerToolbarNode}</div>
-                              )
-                            : composerToolbarNode;
+                        const composerToolbarSlot = composerToolbarNode;
 
                         if (nextgenComposerEnabled) {
                           const sharedNoticesSlot = (
@@ -6112,7 +7428,7 @@ export const PlaygroundForm = ({
                                   uploadedFiles.length >
                                 0,
                               onClick: () => toggleKnowledgePanel(),
-                              "aria-label": "Open knowledge panel",
+                              "aria-label": "Open Search & Context",
                             },
                             {
                               id: "web",
@@ -6137,13 +7453,14 @@ export const PlaygroundForm = ({
                             nextgenComposerVariant === "v5" ? (
                               <ChatComposer
                                 variant="v5"
+                                sendSlot={<></>}
                                 message={form.values.message}
                                 onMessageChange={(value) =>
                                   form.setFieldValue("message", value)
                                 }
                                 onSend={handleComposerSend}
                                 sending={isSending}
-                                stopStreaming={stopStreamingRequest}
+                                stopStreaming={stopStreamingFromUi}
                                 tokens={tokensProp}
                                 onPaletteTrigger={() => {
                                   // V5 design: ⌘K injects `/` into the
@@ -6172,7 +7489,7 @@ export const PlaygroundForm = ({
                                 }
                                 onSend={handleComposerSend}
                                 sending={isSending}
-                                stopStreaming={stopStreamingRequest}
+                                stopStreaming={stopStreamingFromUi}
                                 tokens={tokensProp}
                                 briefSections={briefSections}
                                 textareaSlot={composerTextareaNode}
@@ -6188,7 +7505,7 @@ export const PlaygroundForm = ({
                                 }
                                 onSend={handleComposerSend}
                                 sending={isSending}
-                                stopStreaming={stopStreamingRequest}
+                                stopStreaming={stopStreamingFromUi}
                                 tokens={tokensProp}
                                 textareaSlot={composerTextareaNode}
                                 bottomBarSlot={composerToolbarSlot}
@@ -6205,17 +7522,20 @@ export const PlaygroundForm = ({
 
                         return (
                           <>
-                            {composerTextareaNode}
-                            {composerToolbarSlot}
+                            <div data-composer-row className={`flex w-full min-w-0 flex-col ${SHORT_VIEWPORT_COMPOSER_ROW}`}>
+                              {composerTextareaNode}
+                              {composerToolbarSlot}
+                            </div>
                             {composerInlineMessagesNode}
                             {composerNoticesNode}
                           </>
                         );
                       })()}
                       <ChatQueuePanel
+                        dispatchDisabledReason={getSubmitDisabledReason()}
                         queue={queuedMessages}
                         isConnectionReady={isConnectionReady}
-                        isStreaming={isSending}
+                        isStreaming={isSending || greetingStarting}
                         onRunNext={handleRunNextQueuedRequest}
                         onRunNow={handleRunQueuedRequest}
                         onDelete={queuedRequestActions.remove}
@@ -6296,6 +7616,8 @@ export const PlaygroundForm = ({
               onReferenceFileIdChange={setImageGenerateReferenceFileId}
               referenceImageCandidates={referenceImageCandidates}
               referenceImageCandidatesLoading={referenceImageCandidatesLoading}
+              referenceImageCandidatesFailed={referenceImageCandidatesFailed}
+              onRetryReferenceImages={retryReferenceImageCandidates}
               submitting={imageGenerateSubmitting}
               onSubmit={submitImageGenerateModal}
               t={t}
@@ -6363,7 +7685,7 @@ export const PlaygroundForm = ({
           <React.Suspense fallback={null}>
             <LazyPlaygroundRawRequestModal
               open={rawRequestModalOpen}
-              onClose={() => setRawRequestModalOpen(false)}
+              onClose={closeRawRequestModal}
               snapshot={rawRequestSnapshot}
               json={rawRequestJson}
               onRefresh={refreshRawRequestSnapshot}
@@ -6381,6 +7703,7 @@ export const PlaygroundForm = ({
               onClose={() => setStartupTemplatePreview(null)}
               onDelete={handleDeleteStartupTemplate}
               onApply={handleApplyStartupTemplatePreview}
+              busy={startupTemplateApplying}
               promptDescription={startupTemplatePromptDescription}
               promptResolution={startupTemplatePromptResolution}
               preset={startupTemplatePreset}
@@ -6408,7 +7731,7 @@ export const PlaygroundForm = ({
               tokenBudgetRisk={tokenBudgetRisk}
               contextFootprintRows={contextFootprintRows}
               formatContextWindowValue={formatContextWindowValue}
-              onClearPromptContext={clearPromptContext}
+              onClearPromptContext={() => { clearPromptContext(); }}
               onClearPinnedSourceContext={clearPinnedSourceContext}
               onClearHistoryContext={clearHistoryContext}
               onCreateSummaryCheckpoint={insertSummaryCheckpointPrompt}
@@ -6453,11 +7776,12 @@ export const PlaygroundForm = ({
             />
           </React.Suspense>
         )}
-        {openModelSettings && (
+        {modelSettingsDialog.present && (
           <React.Suspense fallback={null}>
             <LazyCurrentChatModelSettings
               open={openModelSettings}
-              setOpen={setOpenModelSettingsWithFocusRestore}
+              setOpen={setOpenModelSettings}
+              afterClose={completeModelSettingsClose}
               settingsScope={modelSettingsScopeOverride}
               isOCREnabled={useOCR}
             />
@@ -6475,6 +7799,7 @@ export const PlaygroundForm = ({
           <React.Suspense fallback={null}>
             <LazyRolePlaySetupDrawer
               open={rolePlaySetupOpen}
+              returnFocusRef={rolePlaySetupReturnFocusRef}
               beforeState={rolePlayState}
               historyId={historyId}
               serverChatId={serverChatId}
@@ -6493,10 +7818,12 @@ export const PlaygroundForm = ({
               savedSetupNameFallback={startupTemplateNameFallback}
               onClose={() => setRolePlaySetupOpen(false)}
               onApply={handleApplyRolePlaySetup}
+              captureApplyGuard={captureAssistantActionGuard}
               onSavedSetupDraftNameChange={setStartupTemplateDraftName}
               onSaveRolePlaySetup={handleSaveRolePlaySetup}
               onPreviewSavedSetup={handleOpenStartupTemplatePreview}
               onApplySavedSetup={handleApplySavedRolePlaySetup}
+              onSavedSetupApplied={handleSavedRolePlaySetupApplied}
               onRenameSavedSetup={handleRenameStartupTemplate}
               onDeleteSavedSetup={handleDeleteStartupTemplate}
             />

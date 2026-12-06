@@ -1167,7 +1167,7 @@
     "message": "Guardar después de revisar"
   },
   "quickIngest_reviewBeforeStorage": {
-    "message": "Revisar antes de guardar"
+    "message": "Revisar el contenido extraído antes de guardar"
   },
   "quickIngest_reviewBeforeStorageHint": {
     "message": "Procesa ahora y luego edita los borradores localmente antes de confirmarlos en tu servidor."
@@ -2755,5 +2755,11 @@
   },
   "header_connectionCard_connectedCaption": {
     "message": "El chat y las herramientas ya están disponibles en Opciones y en la barra lateral."
+  },
+  "notesSearch_offlineSaveUnavailable": {
+    "message": "El guardado sin conexión no está disponible hasta que se confirmen tu cuenta y el almacenamiento local. Tus cambios siguen sin guardarse."
+  },
+  "quickIngest_wizard_addPurpose": {
+    "message": "Add URLs or files. Saved items appear in Media. Knowledge readiness requires confirmed indexing; analysis and chunking settings alone do not confirm it."
   }
 }

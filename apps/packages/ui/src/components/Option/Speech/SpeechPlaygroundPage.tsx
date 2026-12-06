@@ -1,5 +1,6 @@
 import React from "react"
 import { useStorage } from "@plasmohq/storage/hook"
+import { useSpeechHistory } from "@/hooks/useSpeechHistory"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 import {
@@ -57,7 +58,7 @@ import {
   setResponseSplitting as persistResponseSplitting
 } from "@/services/tts"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
-import { buildAuthenticatedAudioWebSocketUrl } from "@/services/tldw/voice-conversation"
+import { buildWebSocketBaseFromHttpOrigin } from "@/services/tldw/browser-networking"
 import { resolveCookieSessionWebSocketBase } from "@/services/tldw/browser-websocket"
 import { copyToClipboard } from "@/utils/clipboard"
 import { estimateTtsDurationSeconds, splitMessageContent } from "@/utils/tts"
@@ -250,10 +251,12 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   const queryClient = useQueryClient()
 
   const [mode, setMode] = useStorage<SpeechMode>("speechPlaygroundMode", "roundtrip")
-  const [historyItems, setHistoryItems] = useStorage<SpeechHistoryItem[]>(
-    "speechPlaygroundHistory",
-    []
-  )
+  const [historyItems, setHistoryItems] = useSpeechHistory<SpeechHistoryItem>(() => {
+    clearSegments()
+    stopStreaming()
+    stopTtsJob()
+    setTtsText("")
+  })
   const [historyFilter, setHistoryFilter] = React.useState<"all" | "stt" | "tts">(
     "all"
   )
@@ -265,6 +268,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   const { devices: audioInputDevices } = useAudioSourceCatalog()
   const isLockedTtsRoute = lockedMode === "listen"
   const effectiveMode = lockedMode ?? mode
+  const recorderVisible = effectiveMode !== "listen"
   const effectiveHistoryFilter = isLockedTtsRoute ? "tts" : historyFilter
 
   React.useEffect(() => {
@@ -348,7 +352,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   } = useTranscriptionModelsCatalog({
     activeModel,
     defaultModel: sttModel,
-    enabled: effectiveMode !== "listen",
+    enabled: recorderVisible,
     warnLabel: "Speech Playground"
   })
   const [isRecording, setIsRecording] = React.useState(false)
@@ -361,7 +365,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   const [recordingStream, setRecordingStream] = React.useState<MediaStream | null>(null)
   const recorderRef = React.useRef<MediaRecorder | null>(null)
   const recordingStreamRef = React.useRef<MediaStream | null>(null)
-  const startingRecordingRef = React.useRef(false)
+  const pendingRecordingStartRef = React.useRef<symbol | null>(null)
   const captureOwnerRef = React.useRef(false)
   const chunksRef = React.useRef<BlobPart[]>([])
   const startedAtRef = React.useRef<number | null>(null)
@@ -468,6 +472,16 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     resolvedAudioSource.sourceKind === "mic_device"
       ? resolvedAudioSource.deviceId ?? capturePlan.resolvedDeviceId
       : null
+
+  React.useLayoutEffect(() => {
+    if (!recorderVisible) return
+    return () => {
+      if (pendingRecordingStartRef.current) {
+        pendingRecordingStartRef.current = null
+        releaseCaptureOwner()
+      }
+    }
+  }, [recorderVisible, releaseCaptureOwner])
 
   React.useEffect(() => {
     return () => {
@@ -597,11 +611,9 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       setIsTranscribing(true)
       return
     }
-    // Synchronous re-entry guard: a double-clicked record button must not run a
-    // second getUserMedia (and orphan the first stream) while a start is still
-    // in flight. Checked/set synchronously before the first await.
-    if (startingRecordingRef.current) return
-    startingRecordingRef.current = true
+    if (pendingRecordingStartRef.current) return
+    const request = Symbol()
+    pendingRecordingStartRef.current = request
     try {
       setRecordingError(null)
       reserveCaptureOwner()
@@ -610,6 +622,11 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
           ? { deviceId: { exact: captureDeviceId } }
           : true
       })
+      // The browser permission prompt can outlive its recording controls.
+      if (pendingRecordingStartRef.current !== request) {
+        stream.getTracks().forEach((track) => track.stop())
+        return
+      }
       // Assign the stream ref BEFORE constructing the recorder so a ctor throw
       // is caught below and stopRecordingStreamTracks() can stop its tracks.
       recordingStreamRef.current = stream
@@ -748,6 +765,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       recorder.start(useLongRunning ? 5000 : undefined)
       setIsRecording(true)
     } catch (e: unknown) {
+      if (pendingRecordingStartRef.current !== request) return
       const classified = classifyAudioError(e)
       const description =
         classified.recovery ||
@@ -768,7 +786,9 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       setIsRecording(false)
       setIsTranscribing(false)
     } finally {
-      startingRecordingRef.current = false
+      if (pendingRecordingStartRef.current === request) {
+        pendingRecordingStartRef.current = null
+      }
     }
   }
 
@@ -811,6 +831,18 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     getBufferedBlob
   } = useStreamingAudioPlayer()
   const wsRef = React.useRef<WebSocket | null>(null)
+  const streamRunRef = React.useRef(0)
+  const retireStreamingSocket = React.useCallback(() => {
+    streamRunRef.current++
+    const ws = wsRef.current
+    wsRef.current = null
+    if (!ws) return
+    ws.onopen = null
+    ws.onmessage = null
+    ws.onerror = null
+    ws.onclose = null
+    try { ws.close() } catch {}
+  }, [])
   const streamMetaRef = React.useRef<{
     provider: string
     model?: string
@@ -1059,7 +1091,9 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         localStorage.setItem(
           "tts-last-render-config",
           JSON.stringify({
-            ...selection,
+            provider: selection.provider,
+            voice: selection.voice,
+            model: selection.model,
             backend:
               selection.backend ??
               (selection.provider === "tldw" ? selectedTldwBackend || undefined : undefined),
@@ -1141,6 +1175,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
 
   React.useEffect(() => {
     return () => {
+      retireStreamingSocket()
       if (ttsJobAbortRef.current) {
         try {
           ttsJobAbortRef.current.abort()
@@ -1148,7 +1183,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         ttsJobAbortRef.current = null
       }
     }
-  }, [])
+  }, [retireStreamingSocket])
 
   React.useEffect(() => {
     if (!ttsSettings) return
@@ -1504,19 +1539,14 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   }, [])
 
   const stopStreaming = React.useCallback(() => {
-    if (wsRef.current) {
-      try {
-        wsRef.current.close()
-      } catch {}
-      wsRef.current = null
-    }
+    retireStreamingSocket()
     streamMetaRef.current = null
     streamStop()
     setStreamStatus("idle")
     setStreamErrorSafe(null)
     setStreamChunks(0)
     setStreamBytes(0)
-  }, [setStreamErrorSafe, streamStop])
+  }, [retireStreamingSocket, setStreamErrorSafe, streamStop])
 
   const stopTtsJob = React.useCallback(() => {
     if (ttsJobAbortRef.current) {
@@ -1536,6 +1566,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   const handleStreamPlay = React.useCallback(async () => {
     if (!ttsText.trim()) return
     stopStreaming()
+    const run = streamRunRef.current
     clearSegments()
     setActiveSegmentIndex(null)
     setCurrentTime(0)
@@ -1544,8 +1575,15 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     setStreamErrorSafe(null)
 
     const config = await tldwClient.getConfig()
+    if (streamRunRef.current !== run) return
     const serverUrl = String(config?.serverUrl || "").trim()
-    if (!serverUrl) {
+    const cookieBase = resolveCookieSessionWebSocketBase({
+      serverUrl,
+      authMode: config?.authMode,
+      authSource: config?.authSource
+    })
+    const socketBase = serverUrl && (cookieBase || buildWebSocketBaseFromHttpOrigin(serverUrl))
+    if (!socketBase) {
       const classified = classifyAudioError("tldw server not configured")
       setStreamStatus("error")
       setStreamErrorSafe(classified.recovery)
@@ -1555,32 +1593,39 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       config?.authMode === "multi-user"
         ? String(config?.accessToken || "").trim()
         : String(config?.apiKey || "").trim()
-    const cookieSession = Boolean(
-      resolveCookieSessionWebSocketBase({
-        serverUrl,
-        authMode: config?.authMode,
-        authSource: config?.authSource
-      })
-    )
-    if (!token && !cookieSession) {
+    if (!token && !cookieBase) {
       const classified = classifyAudioError("Missing authentication token")
       setStreamStatus("error")
       setStreamErrorSafe(classified.recovery)
       return
     }
 
-    const wsUrl = buildAuthenticatedAudioWebSocketUrl({
-      serverUrl,
-      token,
-      authMode: config?.authMode,
-      authSource: config?.authSource,
-      path: "/api/v1/audio/stream/tts"
-    })
-    const ws = new WebSocket(wsUrl)
+    const ws = new WebSocket(`${socketBase}/api/v1/audio/stream/tts`)
     ws.binaryType = "arraybuffer"
     wsRef.current = ws
 
+    const reportConnectionError = () => {
+      if (wsRef.current !== ws) return
+      const classified = classifyAudioError("Streaming connection error")
+      setStreamStatus("error")
+      setStreamErrorSafe(classified.recovery)
+    }
+
+    const sendFrame = (frame: object): boolean => {
+      try {
+        ws.send(JSON.stringify(frame))
+        return true
+      } catch {
+        reportConnectionError()
+        ws.close()
+        return false
+      }
+    }
+
     ws.onopen = () => {
+      if (wsRef.current !== ws) return
+      // Authenticate before awaiting provider settings and preparing the prompt.
+      if (!cookieBase && !sendFrame({ type: "auth", token })) return
       void (async () => {
         const requestedFormat = (tldwFormat || ttsSettings?.tldwTtsResponseFormat || "mp3").toLowerCase()
         const format = STREAMING_FORMATS.has(requestedFormat) ? requestedFormat : "mp3"
@@ -1608,6 +1653,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         } catch {
           // fallback to markdownToText
         }
+        if (wsRef.current !== ws || streamErrorRef.current !== null) return
         streamMetaRef.current = {
           provider: "tldw",
           model,
@@ -1624,13 +1670,14 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
           lang_code: langCode || undefined,
           extra_params: extraParams
         }
+        if (!sendFrame(payload)) return
         streamStart(format, true)
         setStreamStatus("streaming")
-        ws.send(JSON.stringify(payload))
       })()
     }
 
     ws.onmessage = (event) => {
+      if (wsRef.current !== ws) return
       if (typeof event.data === "string") {
         try {
           const payload = JSON.parse(event.data)
@@ -1651,13 +1698,11 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       }
     }
 
-    ws.onerror = () => {
-      const classified = classifyAudioError("Streaming connection error")
-      setStreamStatus("error")
-      setStreamErrorSafe(classified.recovery)
-    }
+    ws.onerror = reportConnectionError
 
     ws.onclose = () => {
+      if (wsRef.current !== ws) return
+      wsRef.current = null
       streamFinish()
       setStreamStatus((prev) => (prev === "error" ? prev : "complete"))
       const blob = getBufferedBlob()
@@ -1720,7 +1765,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
 
   const handlePlay = async () => {
     const effectiveText = useDraftEditor ? transcriptDraft : ttsText
-    if (!effectiveText.trim() || isTtsDisabled) return
+    if (!effectiveText.trim() || isTtsDisabled || isPlayDisabled) return
     if (useDraftEditor) {
       const nextErrors: { outline?: string; transcript?: string } = {}
       if (!outlineDraft.trim()) nextErrors.outline = "Outline is required."
@@ -1891,6 +1936,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         openAiVoice
       })
 
+      if (created.length === 0) return
       if (created.length > 0) {
         const nowIso = new Date().toISOString()
         addHistoryItem({
@@ -1963,6 +2009,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   }
 
   const handleStop = () => {
+    if (isGenerating) clearSegments()
     stopStreaming()
     stopTtsJob()
     const el = audioRef.current
@@ -2242,8 +2289,6 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   const selectedTldwProviderMissing =
     isTldw &&
     hasAudio &&
-    Boolean(providersInfo) &&
-    Boolean(selectedTldwBackend || inferredProviderKey) &&
     !activeProviderCaps
   const selectedTldwVoiceCatalogMissing =
     isTldw &&
@@ -2255,20 +2300,17 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     !!elevenLabsData &&
     (!elevenLabsData.voices?.length || !elevenLabsData.models?.length)
 
-  const playDisabledReason = (() => {
-    if (isTtsDisabled) {
-      return t(
-        "playground:tts.playDisabledTtsOff",
-        "Enable text-to-speech above to play audio."
-      )
-    }
-    if (!(useDraftEditor ? transcriptDraft : ttsText).trim()) {
-      return t("playground:tts.playDisabledNoText", "Enter text to enable Play.")
-    }
+  const serverTtsDisabledReason = (() => {
     if (provider !== "browser" && provider !== "elevenlabs" && !hasAudio) {
       return t(
         "playground:tts.playDisabledServerAudioUnavailable",
         "Open Settings -> Speech to connect the tldw audio/speech API before generating server TTS."
+      )
+    }
+    if (isTldw && providersInfo === undefined) {
+      return t(
+        "playground:tts.playDisabledProviderLoading",
+        "Loading server TTS providers before generating."
       )
     }
     if (selectedTldwProviderMissing) {
@@ -2287,6 +2329,20 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         `No voices reported for ${selectedTldwProviderLabel}. Configure voices in Settings -> Speech before generating.`
       )
     }
+    return null
+  })()
+
+  const playDisabledReason = (() => {
+    if (isTtsDisabled) {
+      return t(
+        "playground:tts.playDisabledTtsOff",
+        "Enable text-to-speech above to play audio."
+      )
+    }
+    if (!(useDraftEditor ? transcriptDraft : ttsText).trim()) {
+      return t("playground:tts.playDisabledNoText", "Enter text to enable Play.")
+    }
+    if (serverTtsDisabledReason) return serverTtsDisabledReason
     if (provider === "elevenlabs" && !hasElevenLabsKey) {
       return t(
         "playground:tts.playDisabledElevenLabsKeyMissing",
@@ -2322,7 +2378,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   const isStreamingActive = streamStatus === "connecting" || streamStatus === "streaming"
   const isTtsJobRunning = ttsJobStatus === "running"
   const isPlayDisabled = isGenerating || isStreamingActive || isTtsJobRunning || Boolean(playDisabledReason)
-  const canStop = Boolean(segments.length || audioRef.current || isStreamingActive || isTtsJobRunning)
+  const canStop = Boolean(isGenerating || segments.length || audioRef.current || isStreamingActive || isTtsJobRunning)
   const stopDisabledReason =
     !canStop && t("playground:tts.stopDisabled", "Stop activates after audio starts.")
   const showElevenLabsHint =
@@ -2755,7 +2811,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         )}
 
         <div className={effectiveMode === "roundtrip" ? "grid gap-4 lg:grid-cols-2" : "space-y-4"}>
-          {effectiveMode !== "listen" && (
+          {recorderVisible && (
             <Card className="h-full">
               <Space orientation="vertical" className="w-full" size="middle">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3526,6 +3582,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                   voiceTab={
                     <TtsVoiceTab
                       provider={provider}
+                      previewDisabledReason={serverTtsDisabledReason}
                       model={currentTtsSelection.model}
                       voice={currentTtsSelection.voice}
                       onProviderChange={(val) => {

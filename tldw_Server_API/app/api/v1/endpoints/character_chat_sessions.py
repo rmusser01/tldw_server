@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from functools import lru_cache, partial
 from types import SimpleNamespace
@@ -39,20 +39,42 @@ from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    User,
+    get_request_user,
+    require_expected_user,
+)
 
 # Database and authentication dependencies
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.document_chat_scope import (
+    DocumentChatQuery,
+    DocumentChatRequest,
+    document_chat_unavailable,
+    get_document_chat_request,
+)
 from tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps import (
     get_request_routing_decision_store,
 )
+from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import (
+    enforce_llm_quota,
+    enforce_llm_quota_if_the_router_was_refused,
+)
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.chat_import_transport import ChatImportRoute
+from tldw_Server_API.app.api.v1.utils.workspace_chat_startup_transport import WorkspaceStartupRoute
 
 # Schemas
 from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
     ConversationScopeParams,
 )
+from tldw_Server_API.app.api.v1.schemas.chat_import_schemas import ChatImportRequest
+from tldw_Server_API.app.api.v1.schemas.document_chat_schemas import validate_document_chat_citations
 from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
-    AuthorNoteInfoResponse,
     AssistantOverlaySettings,
+    AuthorNoteInfoResponse,
     CharacterChatCompletionPrepRequest,
     CharacterChatCompletionPrepResponse,
     CharacterChatCompletionV2Request,
@@ -61,6 +83,7 @@ from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
     CharacterChatStreamPersistResponse,
     ChatLinkedResearchRunsListResponse,
     ChatSessionCreate,
+    ChatSessionListItem,
     ChatSessionListResponse,
     ChatSessionResponse,
     ChatSessionUpdate,
@@ -73,78 +96,108 @@ from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
     GreetingSelectResponse,
     LorebookDiagnosticExportResponse,
     MessageResponse,
-    PromptPreviewResponse,
     PresetCreate,
     PresetDetail,
     PresetListResponse,
     PresetTokenInfo,
     PresetUpdate,
+    PromptPreviewResponse,
 )
-from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import (
-    DEFAULT_LLM_PROVIDER,
+from tldw_Server_API.app.api.v1.schemas.workspace_chat_startup_schemas import (
+    STARTUP_IDEMPOTENCY_KEY_PATTERN,
+    WorkspaceChatStartupRequest,
 )
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.chat_message_images import (
+    _complete_message_images,
+    _detect_image_mime_type,
+    format_message_content,
+    message_image_pixel_count,
+    read_messages_with_images,
+)
 from tldw_Server_API.app.api.v1.utils.deprecation import build_deprecation_headers
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import (
-    apply_llm_provider_overrides_to_listing,
-    capture_provider_override_call_snapshot,
-    get_llm_provider_overrides_snapshot,
-    get_override_model_priority,
-)
-from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
-    ByokResolutionError,
-    record_byok_missing_credentials,
-)
-from tldw_Server_API.app.core.AuthNZ.byok_helpers import derive_trusted_credential_scope
-from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
-    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-    ProviderCredentialRuntime,
-)
-from tldw_Server_API.app.core.exceptions import raise_detached_error
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
-    User,
-    get_request_user,
-    require_expected_user,
-)
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 
 # Character chat helpers
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
     map_sender_to_role,
-    post_message_to_conversation,
     replace_placeholders,
+)
+from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import (
+    PENDING_GREETING_SETTINGS_KEY,
+    PROMPT_COMPLETION_SETTING_CLASSIFICATION,
+    build_pending_greeting_authority,
+    collect_character_greeting_texts,
+    create_character_conversation,
+    load_character_greeting_source,
+    materialize_roleplay_behavior_settings,
+    reject_resumable_behavior_credentials,
+    validate_resumable_behavior_boole,
 )
 
 # Rate limiting
 from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import (
     get_character_rate_limiter,
 )
-from tldw_Server_API.app.core.Character_Chat.world_book_prompt_context import (
-    apply_world_book_prompt_context,
-    build_world_book_prompt_context,
+from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
+    INTERNAL_CHAT_SETTINGS_KEYS,
+    ChatSettingsSizeError,
 )
 
 # Import shared constants
 from tldw_Server_API.app.core.Character_Chat.constants import (
-    MAX_STREAMING_BYTES,
-    MAX_STREAMING_CHUNKS,
+    MAX_MESSAGE_IMAGE_BYTES,
+    MAX_PERSIST_CONTENT_LENGTH,
     MAX_TOOL_CALLS_COUNT,
     MAX_TOOL_CALLS_SIZE,
     THROTTLE_CACHE_MAX_KEYS,
     THROTTLE_STALE_SECONDS,
 )
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
+    _extract_character_default_author_note as _extract_character_default_author_note,
+    _extract_character_memory_note as _extract_character_memory_note,
+    _inject_author_note_from_settings as _inject_author_note_from_settings,
+    _insert_author_note_at_depth as _insert_author_note_at_depth,
+    _insert_author_note_message as _insert_author_note_message,
+    _normalize_memory_scope as _normalize_memory_scope,
+    _normalize_note_text as _normalize_note_text,
+    _resolve_author_note_position as _resolve_author_note_position,
+    _resolve_author_note_text as _resolve_author_note_text,
+    inject_character_memory_rows,
+    insert_character_greeting,
+)
+from tldw_Server_API.app.core.Character_Chat.world_book_prompt_context import (
+    apply_world_book_prompt_context,
+    build_world_book_prompt_context,
+)
+from tldw_Server_API.app.core.config_llm_providers import get_default_provider
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    ByokResolutionError,
+    record_byok_missing_credentials,
+)
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+    apply_llm_provider_overrides_to_listing,
+    capture_provider_override_call_snapshot,
+    get_llm_provider_overrides_snapshot,
+    get_override_model_priority,
+)
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+    ProviderCredentialRuntime,
+)
 
 MAX_STREAM_PERSIST_USAGE_BYTES = 4_096
-from tldw_Server_API.app.core.testing import is_truthy
-from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
-    resolve_character_generation_settings,
-)
 from tldw_Server_API.app.core.Character_Chat.emote_directives import (
     CharacterEmoteEvent,
     append_character_emote_prompt_instruction,
     resolve_character_emote_completion,
     validate_emote_events_for_text,
+)
+from tldw_Server_API.app.core.Character_Chat.modules.character_chat import _content_length_for_guardrails
+from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
+    resolve_character_generation_settings,
 )
 from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets import (
     DEFAULT_PROMPT_PRESET,
@@ -155,92 +208,109 @@ from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets im
 from tldw_Server_API.app.core.Character_Chat.modules.character_utils import (
     sanitize_sender_name,
 )
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
-from tldw_Server_API.app.core.Persona.exemplar_prompt_assembly import (
-    PersonaExemplarPromptAssembly,
-    assemble_persona_exemplar_prompt,
+from tldw_Server_API.app.core.Chat import conversation_import
+from tldw_Server_API.app.core.Chat.bounded_daemon import (
+    STREAM_CLEANUP_DAEMON_POOL,
+    await_owned_worker,
 )
+from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 
 # Chat helpers and utilities
 # For chat completions
-from tldw_Server_API.app.core.Chat.chat_service import (
-    is_model_known_for_provider,
-    perform_chat_api_call,
-    perform_chat_api_call_async,
-    resolve_provider_and_model,
-)
-from tldw_Server_API.app.core.Chat.bounded_daemon import (
-    STREAM_CLEANUP_DAEMON_POOL,
-    STREAM_DAEMON_POOL,
-    await_bounded_daemon_with_timeout,
-    await_owned_worker,
+from tldw_Server_API.app.core.Chat.conversation_create_idempotency import (
+    CHAT_DELETED,
+    CHAT_ID_CONFLICT,
+    ClientChatIdError,
+    conversation_create_fingerprint,
+    resolve_client_chat_replay,
 )
 from tldw_Server_API.app.core.Chat.prompt_cost_envelope import build_prompt_cost_envelope
-from tldw_Server_API.app.core.Chat.prompt_cost_guardrails import (
-    evaluate_prompt_cost_guardrails,
-    load_prompt_cost_guardrail_config,
-)
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     StreamTaskCapacityError,
     await_bounded_owned_operation,
-    invoke_owned_stream_close,
     invoke_stream_close_bounded,
+    is_empty_choices_usage_chunk,
     normalize_provider_stream_error,
     provider_stream_error_payload,
     sanitized_provider_stream_exception,
 )
+from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.chacha.message_store import MAX_CHAT_ATTACHMENT_READ_BYTES
+from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceStartupError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
-from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
-from tldw_Server_API.app.core.Sync.v2.server_origin import (
-    SyncServerOriginIdempotencyConflictError,
-    SyncServerOriginMaterializationError,
-    SyncServerOriginMutationNotSupportedError,
-    capture_server_origin_mutation,
-    get_active_server_origin_sync_service_for_user,
-    server_origin_object_id,
-    server_origin_stable_key,
-)
-from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.LLM_Calls.routing import (
     InMemoryRoutingDecisionStore,
     RouterRequest,
     RoutingPolicy,
     RoutingUsageContext,
-    build_provider_order_for_routing,
     extract_router_choice,
-    flatten_provider_listing_for_routing,
-    log_model_router_usage,
-    resolve_routing_policy,
     route_model,
-    select_llm_router_choice,
 )
-from tldw_Server_API.app.core.LLM_Calls.routing.candidate_pool import (
-    build_candidate_pool,
+from tldw_Server_API.app.core.LLM_Calls.routing import auto_select as _auto_select
+from tldw_Server_API.app.core.LLM_Calls.sse import (
+    ensure_sse_line,
+    is_done_line,
+    normalize_provider_line,
+    sse_data,
+    sse_done,
 )
-from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
-from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
-from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
+from tldw_Server_API.app.core.Persona.conversation_admission import require_current_persona
+from tldw_Server_API.app.core.Persona.exemplar_prompt_assembly import (
+    PersonaExemplarPromptAssembly,
+    assemble_persona_exemplar_prompt,
+)
 from tldw_Server_API.app.core.Research.service import ResearchService
-from tldw_Server_API.app.core.LLM_Calls.sse import ensure_sse_line, normalize_provider_line, sse_done
 
 # Completion schemas centralized in schemas/chat_session_schemas.py
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
-from tldw_Server_API.app.core.Utils.common import parse_boolean
+from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    AppliedServerOriginObject,
+    SyncServerOriginIdempotencyConflictError,
+    SyncServerOriginMaterializationError,
+    SyncServerOriginMutationNotSupportedError,
+    capture_applied_server_origin_write,
+    capture_server_origin_mutation,
+    delete_unenrolled_server_origin_objects,
+    get_active_server_origin_sync_service_for_user,
+    server_origin_object_id,
+    server_origin_stable_key,
+)
+from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+from tldw_Server_API.app.core.testing import is_test_context, is_truthy
+from tldw_Server_API.app.core.Usage.llm_call_context import llm_call_context
+from tldw_Server_API.app.core.Utils.image_validation import MAX_IMAGE_PIXELS
 from tldw_Server_API.app.core.Visual_Identities.service import VisualIdentityService
-from tldw_Server_API.app.core.config import load_and_log_configs
+from tldw_Server_API.app.core.Workspaces.assistant_defaults import project_assistant_startup
 
 from .llm_providers import get_configured_providers
+import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_images
+import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
+import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
+import tldw_Server_API.app.core.Character_Chat.constants as _constants
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.Chat.prompt_cost_guardrails as _prompt_cost_guardrails
+import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.LLM_Calls.routing as _routing
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Utils.common as _common
+import tldw_Server_API.app.core.Workspaces.chat_startup as _chat_startup
+import tldw_Server_API.app.core.config as _config
 
 _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS = (
     ChatAPIError,
-    asyncio.CancelledError,
     asyncio.TimeoutError,
     AssertionError,
     AttributeError,
@@ -270,7 +340,6 @@ CHARACTER_STREAM_NEXT_TIMEOUT_SECONDS = 300.0
 CHARACTER_STREAM_CLOSE_TIMEOUT_SECONDS = 5.0
 
 THROTTLE_WINDOW_SIZE = 100
-MAX_CHAT_SETTINGS_BYTES = 200_000
 MAX_AUTHOR_NOTE_CHARS = 20_000
 MAX_ASSISTANT_OVERLAY_TEXT_CHARS = MAX_AUTHOR_NOTE_CHARS
 DEFAULT_AUTO_SUMMARY_THRESHOLD_MESSAGES = 40
@@ -283,7 +352,7 @@ MAX_AUTO_SUMMARY_CONTENT_CHARS = 8_000
 def _character_credential_http_exception(exc: ByokResolutionError) -> HTTPException:
     """Map typed credential failures to bounded character-chat responses."""
     code = getattr(exc, "policy_code", exc.code)
-    if code in {"provider_disabled", "model_not_allowed", "credential_scope_revoked"}:
+    if code in ADMIN_POLICY_CODES | {"credential_scope_revoked"}:
         return HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
@@ -310,7 +379,7 @@ def _new_character_credential_runtime(
 ) -> ProviderCredentialRuntime:
     """Build one credential runtime from trusted authenticated request state."""
     user_id, team_ids, org_ids, trusted_base_url_override = (
-        derive_trusted_credential_scope(request, current_user)
+        _byok_helpers.derive_trusted_credential_scope(request, current_user)
     )
     return ProviderCredentialRuntime(
         user_id=user_id,
@@ -401,7 +470,7 @@ def _character_stream_line_has_semantic_output(line: str) -> bool:
         if not stripped.lower().startswith("data:"):
             continue
         payload_text = stripped.partition(":")[2].strip()
-        if not payload_text or payload_text.lower() == "[done]":
+        if not payload_text or is_done_line(stripped):
             continue
         try:
             payload = json.loads(payload_text)
@@ -456,10 +525,10 @@ async def _run_bounded_character_sync_call(
     cleanup_claimed: threading.Event | None = None,
 ) -> Any:
     """Run one blocking character adapter operation with capacity and a deadline."""
-    pool = STREAM_CLEANUP_DAEMON_POOL if cleanup else STREAM_DAEMON_POOL
+    pool = STREAM_CLEANUP_DAEMON_POOL if cleanup else _bounded_daemon.STREAM_DAEMON_POOL
     worker_released = threading.Event()
     return await await_bounded_owned_operation(
-        await_bounded_daemon_with_timeout(
+        _bounded_daemon.await_bounded_daemon_with_timeout(
             call,
             pool=pool,
             name=name,
@@ -476,6 +545,100 @@ async def _run_bounded_character_sync_call(
         on_cancel_success=on_cancel_success,
         on_cancel_result=on_cancel_result,
     )
+
+
+async def _execute_character_provider_call(
+    call: Callable[[], Any],
+    *,
+    credential_runtime: ProviderCredentialRuntime,
+    provider_credentials: Any,
+    credential_runtime_cleanup_claimed: threading.Event,
+) -> Any:
+    """Run the real adapter with the shared deadline and late-result ownership."""
+    try:
+        provider_result_holder: dict[str, Any] = {}
+        late_cleanup_lock = asyncio.Lock()
+        late_cleanup_done = False
+
+        def _invoke_provider_call() -> Any:
+            result = call()
+            provider_result_holder["value"] = result
+            return result
+
+        async def _cleanup_abandoned_provider() -> None:
+            nonlocal late_cleanup_done
+            async with late_cleanup_lock:
+                if late_cleanup_done:
+                    return
+                completed_result = provider_result_holder.get("value")
+                try:
+                    if _is_character_lazy_stream(completed_result):
+                        await _close_character_provider_stream(
+                            completed_result,
+                            owned_cleanup=True,
+                        )
+                    elif _character_response_has_nonempty_content(completed_result):
+                        await credential_runtime.mark_used(provider_credentials)
+                finally:
+                    await credential_runtime.close()
+                    late_cleanup_done = True
+
+        async def _await_and_store(candidate: Any) -> Any:
+            result = await candidate
+            provider_result_holder["value"] = result
+            return result
+
+        async def _execute_provider_call() -> Any:
+            result = await _run_bounded_character_sync_call(
+                _invoke_provider_call,
+                name="character-provider-call",
+                timeout_seconds=CHARACTER_PROVIDER_CALL_TIMEOUT_SECONDS,
+                on_abandoned=_cleanup_abandoned_provider,
+                cleanup_claimed=credential_runtime_cleanup_claimed,
+            )
+            if inspect.isawaitable(result):
+                result = await await_bounded_owned_operation(
+                    _await_and_store(result),
+                    timeout_seconds=CHARACTER_PROVIDER_CALL_TIMEOUT_SECONDS,
+                    timeout_message="character-provider-call timed out",
+                    on_abandoned=_cleanup_abandoned_provider,
+                    cleanup_claimed=credential_runtime_cleanup_claimed,
+                )
+            return result
+
+        return await _execute_provider_call()
+    except asyncio.CancelledError:
+        raise
+    except (LLMQuotaExceededError, LLMPolicyRefusal):
+        raise  # the user's limit (402) or a moderation refusal (400), refused at the call
+    except ChatAPIError as e:
+        logger.error(
+            "Character chat provider call failed error_type={}",
+            type(e).__name__,
+        )
+        try:
+            provider_status_code = int(getattr(e, "status_code", status.HTTP_502_BAD_GATEWAY))
+        except (TypeError, ValueError):
+            provider_status_code = status.HTTP_502_BAD_GATEWAY
+        if not 400 <= provider_status_code <= 599:
+            provider_status_code = status.HTTP_502_BAD_GATEWAY
+        raise_detached_error(
+            HTTPException(
+                status_code=provider_status_code,
+                detail=provider_stream_error_payload(e),
+            )
+        )
+    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:
+        logger.error(
+            "Character chat provider call failed error_type={}",
+            type(e).__name__,
+        )
+        raise_detached_error(
+            HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Chat provider error",
+            )
+        )
 
 
 async def _iterate_character_provider_stream(
@@ -561,7 +724,7 @@ async def _close_character_provider_stream(
             continue
         try:
             if owned_cleanup:
-                await invoke_owned_stream_close(
+                await _streaming_utils.invoke_owned_stream_close(
                     close,
                     timeout=CHARACTER_STREAM_CLOSE_TIMEOUT_SECONDS,
                 )
@@ -648,6 +811,7 @@ def _build_character_stream_cleanup(
 
     return cleanup
 
+
 # Preserve the legacy patch point used by greeting tests without routing selection
 # through the insecure stdlib PRNG.
 _greeting_random = SimpleNamespace(choice=secrets.choice)
@@ -657,7 +821,7 @@ random = _greeting_random
 @lru_cache(maxsize=1)
 def _config_default_llm_provider() -> str | None:
     """Read default provider from config sections used by chat endpoints."""
-    cfg = load_and_log_configs()
+    cfg = _config.load_and_log_configs()
     if not isinstance(cfg, dict):
         return None
 
@@ -674,20 +838,8 @@ def _config_default_llm_provider() -> str | None:
     return _extract("llm_api_settings") or _extract("API")
 
 
-def _is_char_chat_test_mode() -> bool:
-    """Return True when running under test-mode semantics."""
-    for env_key in ("TEST_MODE", "TLDW_TEST_MODE", "PYTEST_CURRENT_TEST"):
-        raw = os.getenv(env_key)
-        if isinstance(raw, str) and raw.strip():
-            if env_key == "PYTEST_CURRENT_TEST":
-                return True
-            if is_truthy(raw):
-                return True
-    return False
-
-
 def _get_default_provider() -> str:
-    """Resolve default provider: config, then env, then test fallback, then schema default."""
+    """Resolve default provider: config, then env, then test fallback, then get_default_provider()."""
     cfg_default = _config_default_llm_provider()
     if cfg_default:
         return cfg_default
@@ -696,10 +848,10 @@ def _get_default_provider() -> str:
     if isinstance(env_default, str) and env_default.strip():
         return env_default.strip()
 
-    if _is_char_chat_test_mode():
+    if is_test_context():
         return "local-llm"
 
-    return DEFAULT_LLM_PROVIDER
+    return get_default_provider()
 
 
 def _should_enforce_char_chat_strict_model_selection() -> bool:
@@ -707,7 +859,8 @@ def _should_enforce_char_chat_strict_model_selection() -> bool:
     raw = os.getenv("CHAT_ENFORCE_STRICT_MODEL_SELECTION")
     if raw is not None:
         return is_truthy(raw)
-    return not _is_char_chat_test_mode()
+    return not is_test_context()
+
 
 def _safe_replace_placeholders(value: Any, char_name: str, user_name: str) -> str:
     if value is None:
@@ -971,34 +1124,39 @@ async def _select_auto_character_llm_router_choice(
             trusted_base_url_override=False,
             override_snapshot_resolver=capture_provider_override_call_snapshot,
         )
+    router_credential_source: Optional[str] = None  # whose key the router call used, for its usage row
 
     async def _execute_router_call(router_model, router_messages):
+        nonlocal router_credential_source
         provider_credentials = await credential_runtime.resolve(
             router_model.provider,
             model=router_model.model,
         )
+        router_credential_source = getattr(provider_credentials, "credential_source", None)
 
         async def _mark_late_router_choice(result: Any) -> None:
             if _extract_semantic_character_router_choice(result) is not None:
                 await credential_runtime.mark_used(provider_credentials)
 
-        result = await await_owned_worker(
-            perform_chat_api_call_async(
-                api_endpoint=router_model.provider,
-                messages_payload=router_messages,
-                api_key=provider_credentials.api_key,
-                model=router_model.model,
-                max_tokens=64,
-                streaming=False,
-                user_identifier=str(getattr(current_user, "id", "auto-router")),
-                app_config=provider_credentials.app_config,
-                credentials_resolved=provider_credentials.credentials_resolved,
-                **{
-                    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials,
-                },
-            ),
-            on_cancel_result=_mark_late_router_choice,
-        )
+        with llm_call_context(records_itself=True):
+            result = await await_owned_worker(
+                _chat_service.perform_chat_api_call_async(
+                    api_endpoint=router_model.provider,
+                    messages_payload=router_messages,
+                    api_key=provider_credentials.api_key,
+                    model=router_model.model,
+                    max_tokens=64,
+                    streaming=False,
+                    llm_surface="character.router",
+                    user_identifier=str(getattr(current_user, "id", "auto-router")),
+                    app_config=provider_credentials.app_config,
+                    credentials_resolved=provider_credentials.credentials_resolved,
+                    **{
+                        PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials,
+                    },
+                ),
+                on_cancel_result=_mark_late_router_choice,
+            )
         if _extract_semantic_character_router_choice(result) is None:
             raise sanitized_provider_stream_exception(result)
         await await_owned_worker(credential_runtime.mark_used(provider_credentials))
@@ -1006,7 +1164,7 @@ async def _select_auto_character_llm_router_choice(
 
     async def _log_router_usage(router_model, usage, latency_ms):
         try:
-            await log_model_router_usage(
+            await _routing.log_model_router_usage(
                 context=RoutingUsageContext(
                     surface="character_chat",
                     endpoint="POST:/api/v1/chats/{chat_id}/complete-v2",
@@ -1020,6 +1178,7 @@ async def _select_auto_character_llm_router_choice(
                 total_tokens=usage["total_tokens"],
                 latency_ms=latency_ms,
                 estimated=usage["total_tokens"] == 0,
+                credential_source=router_credential_source,
             )
         except asyncio.CancelledError:
             raise
@@ -1031,7 +1190,7 @@ async def _select_auto_character_llm_router_choice(
 
     try:
         try:
-            return await select_llm_router_choice(
+            return await _routing.select_llm_router_choice(
                 router_request=router_request,
                 policy=policy,
                 candidates=candidates,
@@ -1041,6 +1200,8 @@ async def _select_auto_character_llm_router_choice(
             )
         except asyncio.CancelledError:
             raise
+        except LLMPolicyRefusal:
+            raise  # a moderation block of the router prompt: the caller's 400, not "router failed"
         except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(
                 "Auto character-chat LLM router call failed error_type={}",
@@ -1065,80 +1226,46 @@ async def _resolve_auto_character_chat_routing_decision(
     """Resolve `model='auto'` into a canonical provider/model pair for character chat."""
     provider_overrides = get_llm_provider_overrides_snapshot()
     provider_listing = apply_llm_provider_overrides_to_listing(
-        get_configured_providers(),
+        await asyncio.to_thread(get_configured_providers),
         overrides=provider_overrides,
     )
     default_provider = str(
         provider_listing.get("default_provider") or _get_default_provider()
     ).strip().lower() or _get_default_provider()
-    policy = resolve_routing_policy(
+    return await _auto_select.select_auto_route(
+        surface="character_chat",
         request_model=str(body.model or ""),
         explicit_provider=raw_provider,
         routing_override=body.routing,
+        provider_listing=provider_listing,
         server_default_provider=default_provider,
-    )
-    requested_capabilities = _extract_character_routing_requested_capabilities(
-        body=body,
-        formatted_messages=formatted_messages,
-    )
-    candidates = build_candidate_pool(
-        boundary_mode=policy.boundary_mode,
-        pinned_provider=policy.pinned_provider,
-        server_default_provider=policy.server_default_provider,
-        requested_capabilities=requested_capabilities,
-        catalog=flatten_provider_listing_for_routing(provider_listing),
-    )
-    router_request = RouterRequest(
-        model="auto",
-        surface="character_chat",
+        priority_resolver=partial(
+            get_override_model_priority,
+            overrides=provider_overrides,
+        ),
+        requested_capabilities=_extract_character_routing_requested_capabilities(
+            body=body,
+            formatted_messages=formatted_messages,
+        ),
         latest_user_turn=_extract_character_latest_user_turn_text(
             formatted_messages,
             appended_user_message=body.append_user_message,
         ),
         scope=chat_id,
-        requested_capabilities=requested_capabilities,
         routing_context={
             "stream": bool(body.stream),
             "include_character_context": bool(body.include_character_context),
             "directed_character_id": body.directed_character_id,
         },
-    )
-    llm_router_choice, llm_router_debug = await _select_auto_character_llm_router_choice(
-        router_request=router_request,
-        policy=policy,
-        candidates=candidates,
-        provider_listing=provider_listing,
-        current_user=current_user,
-        credential_runtime=credential_runtime,
-    )
-    decision = route_model(
-        request=router_request,
-        policy=policy,
-        candidates=candidates,
         sticky_store=sticky_store,
-        llm_router_choice=llm_router_choice,
-        provider_order=build_provider_order_for_routing(
-            provider_listing,
-            objective=policy.objective,
-            priority_resolver=partial(
-                get_override_model_priority,
-                overrides=provider_overrides,
-            ),
+        select_choice=partial(
+            _select_auto_character_llm_router_choice,
+            current_user=current_user,
+            credential_runtime=credential_runtime,
         ),
+        route_model_fn=route_model,
     )
-    return decision, {
-        "policy": {
-            "boundary_mode": policy.boundary_mode,
-            "pinned_provider": policy.pinned_provider,
-            "server_default_provider": policy.server_default_provider,
-            "objective": policy.objective,
-            "mode": policy.mode,
-            "strategy": policy.strategy,
-            "failure_mode": policy.failure_mode,
-        },
-        "candidate_count": len(candidates),
-        "llm_router": llm_router_debug,
-    }
+
 
 def _validate_and_truncate_tool_calls(tool_calls: Any) -> Optional[list]:
     """
@@ -1178,6 +1305,31 @@ def _validate_and_truncate_tool_calls(tool_calls: Any) -> Optional[list]:
         return None
 
     return tool_calls
+
+
+def _validate_character_answer(assistant_text: str, assistant_tool_calls: Any) -> Optional[list]:
+    """Reject empty provider answers before any conversation writes."""
+    validated_tool_calls = (
+        _validate_and_truncate_tool_calls(assistant_tool_calls)
+        if assistant_tool_calls
+        else None
+    )
+    has_usable_tool_call = any(
+        isinstance(call, dict)
+        and isinstance(call.get("function"), dict)
+        and isinstance(call["function"].get("name"), str)
+        and call["function"]["name"].strip()
+        for call in validated_tool_calls or []
+    )
+    if not assistant_text.strip() and not has_usable_tool_call:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={
+                "error_code": "empty_provider_response",
+                "message": "The provider returned no usable answer. No new messages were saved; please retry.",
+            },
+        )
+    return validated_tool_calls
 
 
 def _build_stream_persist_fingerprint(
@@ -1652,6 +1804,7 @@ def _get_research_service() -> ResearchService:
     """Return the default deep research service for chat-linked status reads."""
     return ResearchService(research_db_path=None, outputs_dir=None, job_manager=None)
 
+
 # Simple per-chat throttle used for legacy /complete endpoint in tests (TEST_MODE only)
 # Bounded to prevent unbounded memory growth - uses constants from Character_Chat.constants
 class _BoundedThrottleCache:
@@ -1723,6 +1876,7 @@ class _BoundedThrottleCache:
                 self._data.pop(k, None)
                 self._last_access.pop(k, None)
 
+
 _complete_windows = _BoundedThrottleCache()
 
 _MAX_DEEP_RESEARCH_ATTACHMENT_CLAIMS = 5
@@ -1748,47 +1902,120 @@ def reset_complete_windows() -> None:
     global _complete_windows
     _complete_windows = _BoundedThrottleCache()
 
+
 # ========================================================================
 # Helper Functions
 # ========================================================================
 
-def _convert_db_conversation_to_response(
+
+def _conversation_list_item_fields(
     conv_data: dict[str, Any],
     *,
+    db: CharactersRAGDB,
+    user_id: str,
+    workspace_visibility_cache: dict[str, bool] | None = None,
     settings: Optional[dict[str, Any]] = None,
-) -> ChatSessionResponse:
-    """Convert database conversation to response model."""
+) -> dict[str, Any]:
+    """Build fields shared by list and detail conversation responses."""
     character_id = conv_data.get('character_id')
     assistant_kind = conv_data.get('assistant_kind')
     assistant_id = conv_data.get('assistant_id')
     if assistant_id is None and assistant_kind == "character" and character_id is not None:
         assistant_id = str(character_id)
-    return ChatSessionResponse(
-        id=conv_data.get('id', ''),
-        scope_type=conv_data.get("scope_type") or "global",
-        workspace_id=conv_data.get("workspace_id"),
-        character_id=character_id,
-        character_name=conv_data.get('character_name'),
-        assistant_kind=assistant_kind,
-        assistant_id=assistant_id,
-        assistant_name=conv_data.get('assistant_name'),
-        persona_memory_mode=conv_data.get('persona_memory_mode'),
-        title=conv_data.get('title'),
-        rating=conv_data.get('rating'),
-        state=conv_data.get('state', 'in-progress'),
-        topic_label=conv_data.get('topic_label'),
-        cluster_id=conv_data.get('cluster_id'),
-        source=conv_data.get('source'),
-        external_ref=conv_data.get('external_ref'),
-        created_at=conv_data.get('created_at', datetime.now(timezone.utc)),
-        last_modified=conv_data.get('last_modified', datetime.now(timezone.utc)),
-        message_count=conv_data.get('message_count', 0),
-        version=conv_data.get('version', 1),
-        parent_conversation_id=conv_data.get('parent_conversation_id'),
-        root_id=conv_data.get('root_id'),
-        forked_from_message_id=conv_data.get('forked_from_message_id'),
-        settings=settings,
+    return {
+        "id": conv_data.get('id', ''),
+        "assistant_startup": project_assistant_startup(
+            db, raw=conv_data.get("assistant_startup_json"), user_id=user_id,
+            workspace_visibility_cache=workspace_visibility_cache,
+        ),
+        "scope_type": conv_data.get("scope_type") or "global",
+        "workspace_id": conv_data.get("workspace_id"),
+        "character_id": character_id,
+        "character_name": conv_data.get('character_name'),
+        "assistant_kind": assistant_kind,
+        "assistant_id": assistant_id,
+        "assistant_name": conv_data.get('assistant_name'),
+        "persona_memory_mode": conv_data.get('persona_memory_mode'),
+        "title": conv_data.get('title'),
+        "rating": conv_data.get('rating'),
+        "state": conv_data.get('state', 'in-progress'),
+        "topic_label": conv_data.get('topic_label'),
+        "cluster_id": conv_data.get('cluster_id'),
+        "source": conv_data.get('source'),
+        "external_ref": conv_data.get('external_ref'),
+        "created_at": conv_data.get('created_at', datetime.now(timezone.utc)),
+        "last_modified": conv_data.get('last_modified', datetime.now(timezone.utc)),
+        "version": conv_data.get('version', 1),
+        "parent_conversation_id": conv_data.get('parent_conversation_id'),
+        "root_id": conv_data.get('root_id'),
+        "forked_from_message_id": conv_data.get('forked_from_message_id'),
+        "settings": settings,
+        "message_count": conv_data.get('message_count', 0),
+    }
+
+
+def _convert_db_conversation_to_response(
+    conv_data: dict[str, Any],
+    *,
+    db: CharactersRAGDB,
+    user_id: str,
+    settings: Optional[dict[str, Any]] = None,
+    resume_state: Optional[dict[str, Any]] = None,
+    include_document_record: bool = False,
+) -> ChatSessionResponse:
+    """Convert database conversation to detail response model."""
+    state = resume_state or {}
+    snapshot = state.get("behavior_snapshot") or {"status": "missing"}
+    tail = state.get("tail") or {"message_id": None, "message_version": None}
+    detail_fields = _conversation_list_item_fields(conv_data, db=db, user_id=user_id, settings=settings)
+    detail_fields["message_count"] = state.get(
+        "message_count",
+        conv_data.get('message_count', 0),
     )
+    participants = ((state.get("materialized_settings") or {}).get("values") or {}).get(
+        "participants", (snapshot.get("payload") or {}).get("participants")
+    )
+    if snapshot.get("status") == "valid" and isinstance(participants, list) and len(participants) == 1:
+        name = participants[0]["identity"]["name"]
+        detail_fields["character_name"] = name
+        detail_fields["assistant_name"] = name
+    effective = state.get("effective_completion")
+    return ChatSessionResponse(
+        **detail_fields,
+        document_chat_record=db.conversation_store.document_chat_record(conv_data) if include_document_record else None,
+        resume_completion=(
+            {"provider": effective["provider"], "model": effective["model"]}
+            if state.get("resume_eligible") is True and isinstance(effective, dict)
+            else None
+        ),
+        behavior_snapshot={
+            "status": snapshot.get("status", "missing"),
+            "schema_version": snapshot.get("schema_version"),
+            "digest": snapshot.get("digest"),
+        },
+        resume_eligible=bool(state.get("resume_eligible", False)),
+        resume_ineligible_reason=state.get(
+            "resume_ineligible_reason", "behavior_snapshot_missing"
+        ),
+        settings_version=state.get("settings_version"),
+        history_version=state.get("history_version"),
+        tail=tail,
+    )
+
+
+def _convert_db_conversation_to_list_item(
+    conv_data: dict[str, Any],
+    *,
+    db: CharactersRAGDB,
+    user_id: str,
+    workspace_visibility_cache: dict[str, bool] | None = None,
+    settings: Optional[dict[str, Any]] = None,
+) -> ChatSessionListItem:
+    """Convert a conversation without materializing detail-only resume authority."""
+    return ChatSessionListItem(**_conversation_list_item_fields(
+        conv_data, db=db, user_id=user_id, settings=settings,
+        workspace_visibility_cache=workspace_visibility_cache,
+    ))
 
 
 def _assistant_display_name(record: Mapping[str, Any] | None) -> str | None:
@@ -1968,6 +2195,7 @@ def _convert_db_message_to_response(msg_data: dict[str, Any]) -> MessageResponse
         version=msg_data.get('version', 1)
     )
 
+
 def _validate_chat_settings_payload(
     settings: dict[str, Any],
     *,
@@ -1975,20 +2203,26 @@ def _validate_chat_settings_payload(
     strip_invalid_deep_research: bool = False,
 ) -> dict[str, Any]:
     """Validate settings payload size, shape, and known enum fields."""
-    settings = dict(settings)
     try:
-        encoded = json.dumps(settings).encode("utf-8")
-    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid settings payload: {exc}"
-        ) from exc
-
-    if len(encoded) > MAX_CHAT_SETTINGS_BYTES:
+        settings = _chat_settings_validation.validate_chat_settings_storage(settings)
+    except ChatSettingsSizeError as exc:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"Settings payload exceeds {MAX_CHAT_SETTINGS_BYTES} bytes"
-        )
+            detail=str(exc),
+        ) from exc
+    except InputError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    try:
+        validate_resumable_behavior_boole(settings)
+    except InputError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
 
     author_note = settings.get("authorNote")
     if isinstance(author_note, str) and len(author_note) > MAX_AUTHOR_NOTE_CHARS:
@@ -2243,18 +2477,17 @@ def _validate_chat_settings_payload(
                 detail="Invalid summary.updatedAt. Expected ISO timestamp string"
             )
     try:
-        normalized_encoded = json.dumps(settings).encode("utf-8")
-    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid settings payload: {exc}"
-        ) from exc
-    if len(normalized_encoded) > MAX_CHAT_SETTINGS_BYTES:
+        return _chat_settings_validation.validate_chat_settings_storage(settings)
+    except ChatSettingsSizeError as exc:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"Settings payload exceeds {MAX_CHAT_SETTINGS_BYTES} bytes"
-        )
-    return settings
+            detail=str(exc),
+        ) from exc
+    except InputError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
 
 
 def _parse_iso_timestamp(value: Any) -> Optional[float]:
@@ -2283,7 +2516,7 @@ def _load_owned_research_attachment_run(
     run_id: str,
 ) -> Any | None:
     try:
-        db = ResearchSessionsDB(DatabasePaths.get_research_sessions_db_path(owner_user_id))
+        db = ResearchSessionsDB.for_user(owner_user_id)
         session = db.get_session(run_id)
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
         return None
@@ -2751,6 +2984,16 @@ def _merge_character_memory_by_id(
     return merged
 
 
+def _incoming_settings_timestamp_wins(
+    server_updated_at_epoch: float | None,
+    incoming_updated_at_epoch: float | None,
+) -> bool:
+    """Reuse top-level settings LWW, including intentional untimestamped patches."""
+    if incoming_updated_at_epoch is not None and server_updated_at_epoch is not None:
+        return incoming_updated_at_epoch > server_updated_at_epoch
+    return True
+
+
 def _merge_conversation_settings(
     server_settings_raw: Any,
     incoming_settings_raw: Any,
@@ -2771,13 +3014,9 @@ def _merge_conversation_settings(
     server_has_updated_at = isinstance(server_settings.get("updatedAt"), str) and server_updated_at_epoch is not None
     incoming_has_updated_at = isinstance(incoming_settings.get("updatedAt"), str) and incoming_updated_at_epoch is not None
 
-    if incoming_has_updated_at and server_has_updated_at:
-        incoming_wins = incoming_updated_at_epoch > server_updated_at_epoch
-    elif incoming_has_updated_at:
-        incoming_wins = True
-    else:
-        # Untimestamped writes are treated as direct patch updates.
-        incoming_wins = True
+    incoming_wins = _incoming_settings_timestamp_wins(
+        server_updated_at_epoch, incoming_updated_at_epoch,
+    )
 
     if incoming_wins:
         merged = {**server_settings, **incoming_settings}
@@ -2875,68 +3114,48 @@ def _merge_conversation_settings(
     return merged
 
 
-def _normalize_note_text(value: Any) -> str:
-    if not isinstance(value, str):
-        return ""
-    return value.strip()
+_INTERNAL_CHAT_SETTINGS_KEYS = INTERNAL_CHAT_SETTINGS_KEYS
+_BEHAVIOR_SETTING_KEYS = frozenset(
+    key
+    for key, classification in PROMPT_COMPLETION_SETTING_CLASSIFICATION.items()
+    if classification == "behavior"
+)
 
 
-def _extract_character_default_author_note(character: dict[str, Any]) -> str:
-    if not isinstance(character, dict):
-        return ""
-
-    # Support direct fields and extension-based storage.
-    for key in ("author_note", "authorNote", "memory_note", "memoryNote"):
-        direct = _normalize_note_text(character.get(key))
-        if direct:
-            return direct
-
-    extensions = character.get("extensions")
-    if isinstance(extensions, str):
-        try:
-            extensions = json.loads(extensions)
-        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-            extensions = {}
-    if not isinstance(extensions, dict):
-        return ""
-
-    for key in (
-        "author_note",
-        "authorNote",
-        "default_author_note",
-        "defaultAuthorNote",
-        "memory_note",
-        "memoryNote",
-    ):
-        ext_value = _normalize_note_text(extensions.get(key))
-        if ext_value:
-            return ext_value
-    return ""
+def _public_chat_settings(settings: Any) -> dict[str, Any]:
+    """Return a detached settings payload without internal resume-contract state."""
+    public = dict(settings) if isinstance(settings, Mapping) else {}
+    for key in _INTERNAL_CHAT_SETTINGS_KEYS:
+        public.pop(key, None)
+    return public
 
 
-def _extract_character_memory_note(settings: dict[str, Any], character_id: Any) -> str:
-    memory_by_id = settings.get("characterMemoryById")
-    if not isinstance(memory_by_id, dict):
-        return ""
-
-    # Accept both raw and stringified keys for robustness across clients.
-    lookup_keys = [character_id]
-    if character_id is not None:
-        lookup_keys.append(str(character_id))
-
-    for key in lookup_keys:
-        if key not in memory_by_id:
-            continue
-        entry = memory_by_id.get(key)
-        if isinstance(entry, dict):
-            note = _normalize_note_text(entry.get("note"))
-            if note:
-                return note
-        else:
-            note = _normalize_note_text(entry)
-            if note:
-                return note
-    return ""
+def _validate_final_chat_settings_storage(
+    settings: Mapping[str, Any],
+    *,
+    resume_state: Mapping[str, Any],
+    conversation: Mapping[str, Any],
+) -> dict[str, Any]:
+    snapshot = resume_state.get("behavior_snapshot")
+    snapshot_valid = isinstance(snapshot, Mapping) and snapshot.get("status") == "valid"
+    try:
+        return _chat_settings_validation.validate_chat_settings_storage(
+            settings,
+            reject_credentials=snapshot_valid,
+            allow_internal=True,
+            behavior_snapshot=snapshot,
+            conversation=conversation,
+        )
+    except ChatSettingsSizeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=str(exc),
+        ) from exc
+    except InputError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
 
 
 def _normalize_greeting_scope(settings: dict[str, Any]) -> str:
@@ -2951,14 +3170,6 @@ def _normalize_preset_scope(settings: dict[str, Any]) -> str:
     if isinstance(scope_raw, str) and scope_raw.strip().lower() == "chat":
         return "chat"
     return "character"
-
-
-def _normalize_memory_scope(settings: dict[str, Any]) -> str:
-    scope_raw = settings.get("memoryScope")
-    scope = str(scope_raw).strip().lower() if isinstance(scope_raw, str) else ""
-    if scope in {"shared", "character", "both"}:
-        return scope
-    return "shared"
 
 
 def _normalize_turn_taking_mode(settings: dict[str, Any]) -> str:
@@ -3286,59 +3497,8 @@ def _resolve_chat_turn_context(
     }
 
 
-def _normalize_greeting_values(value: Any) -> list[str]:
-    def _normalize_string_entries(entries: list[Any]) -> list[str]:
-        normalized: list[str] = []
-        for entry in entries:
-            if not isinstance(entry, str):
-                continue
-            trimmed_entry = entry.strip()
-            if trimmed_entry:
-                normalized.append(trimmed_entry)
-        return normalized
-
-    if isinstance(value, str):
-        trimmed = value.strip()
-        if not trimmed:
-            return []
-        try:
-            parsed = json.loads(trimmed)
-        except json.JSONDecodeError:
-            return [trimmed]
-        if isinstance(parsed, list):
-            return _normalize_string_entries(parsed)
-        if isinstance(parsed, str):
-            try:
-                nested_parsed = json.loads(parsed)
-            except json.JSONDecodeError:
-                return [trimmed]
-            if isinstance(nested_parsed, list):
-                return _normalize_string_entries(nested_parsed)
-        return [trimmed]
-    if isinstance(value, list):
-        return _normalize_string_entries(value)
-    return []
-
-
 def _collect_character_greeting_texts(character: dict[str, Any]) -> list[str]:
-    greeting_fields = (
-        "greeting",
-        "first_message",
-        "firstMessage",
-        "greet",
-        "alternate_greetings",
-        "alternateGreetings",
-    )
-    greetings: list[str] = []
-    seen: set[str] = set()
-    for field_name in greeting_fields:
-        values = _normalize_greeting_values(character.get(field_name))
-        for value in values:
-            if value in seen:
-                continue
-            seen.add(value)
-            greetings.append(value)
-    return greetings
+    return collect_character_greeting_texts(character)
 
 
 def _compute_greetings_checksum(character: dict[str, Any]) -> str:
@@ -3346,6 +3506,22 @@ def _compute_greetings_checksum(character: dict[str, Any]) -> str:
     greetings = _collect_character_greeting_texts(character)
     joined = "\n---\n".join(greetings)
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def _refresh_created_chat_greetings(
+    db: CharactersRAGDB, chat_id: str, conversation: dict[str, Any], character: dict[str, Any],
+) -> dict[str, Any]:
+    """Persist the greeting checksum and return the updated conversation version."""
+    try:
+        checksum = _compute_greetings_checksum(character)
+        updated = db.upsert_conversation_settings(chat_id, {"greetingsChecksum": checksum})
+        if updated:
+            latest = db.get_conversation_by_id(chat_id)
+            if isinstance(latest, dict):
+                return latest
+    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+        logger.debug("Could not record the greeting checksum for chat {}", chat_id)
+    return conversation
 
 
 def _check_greeting_staleness(
@@ -3550,158 +3726,7 @@ def _inject_character_scoped_greeting_from_settings(
     if not greeting_text:
         return messages
 
-    insert_idx = len(messages)
-    for idx in range(len(messages) - 1, -1, -1):
-        role = str(messages[idx].get("role", "")).strip().lower()
-        if role == "user":
-            insert_idx = idx
-            break
-
-    if insert_idx == len(messages):
-        insert_idx = 0
-        while insert_idx < len(messages):
-            role = str(messages[insert_idx].get("role", "")).strip().lower()
-            if role != "system":
-                break
-            insert_idx += 1
-
-    if insert_idx > 0:
-        prev_message = messages[insert_idx - 1]
-        prev_role = str(prev_message.get("role", "")).strip().lower()
-        prev_content = str(prev_message.get("content", "")).strip()
-        if prev_role == "assistant" and prev_content == greeting_text:
-            return messages
-
-    greeting_message = {
-        "role": "assistant",
-        "content": greeting_text,
-    }
-    return [*messages[:insert_idx], greeting_message, *messages[insert_idx:]]
-
-
-def _resolve_author_note_text(
-    settings: dict[str, Any],
-    character: dict[str, Any],
-    *,
-    for_prompt: bool = True,
-) -> str:
-    # Optional toggles reserved for Stage D2 behavior; defaults keep note enabled.
-    if settings.get("authorNoteEnabled") is False:
-        return ""
-    # GM-only and exclude-from-prompt flags suppress injection into LLM context
-    # but the note text should still be resolvable for UI display (for_prompt=False).
-    if for_prompt:
-        if settings.get("authorNoteGmOnly") is True:
-            return ""
-        if settings.get("authorNoteExcludeFromPrompt") is True:
-            return ""
-
-    shared_note = _normalize_note_text(settings.get("authorNote"))
-    character_note = _extract_character_memory_note(settings, character.get("id"))
-    if not character_note:
-        character_note = _extract_character_default_author_note(character)
-
-    scope = _normalize_memory_scope(settings)
-
-    if scope == "character":
-        note = character_note
-    elif scope == "both":
-        note = "\n\n".join(part for part in (shared_note, character_note) if part)
-    else:
-        # Shared scope: keep chat note precedence, fallback to character default.
-        note = shared_note or character_note
-
-    return note.strip()
-
-
-def _resolve_author_note_position(settings: dict[str, Any]) -> Any:
-    for key in (
-        "authorNotePosition",
-        "authorNotePlacement",
-        "authorNoteInjectionPosition",
-    ):
-        if key in settings:
-            return settings.get(key)
-    return "before_system"
-
-
-def _insert_author_note_at_depth(
-    messages: list[dict[str, Any]],
-    author_note_message: dict[str, Any],
-    depth: int,
-) -> list[dict[str, Any]]:
-    if depth <= 0:
-        return [author_note_message, *messages]
-
-    non_system_count = 0
-    for idx, message in enumerate(messages):
-        role = str(message.get("role", "")).strip().lower()
-        if role == "system":
-            continue
-        if non_system_count >= depth:
-            return [*messages[:idx], author_note_message, *messages[idx:]]
-        non_system_count += 1
-    return [*messages, author_note_message]
-
-
-def _insert_author_note_message(
-    messages: list[dict[str, Any]],
-    author_note_message: dict[str, Any],
-    position: Any,
-) -> list[dict[str, Any]]:
-    if isinstance(position, int):
-        return _insert_author_note_at_depth(messages, author_note_message, position)
-
-    if isinstance(position, dict):
-        mode = str(position.get("mode", "")).strip().lower()
-        if mode in {"depth", "at_depth"}:
-            depth = position.get("depth")
-            if isinstance(depth, int):
-                return _insert_author_note_at_depth(messages, author_note_message, depth)
-        if mode in {"before_system", "before-system", "before"}:
-            return [author_note_message, *messages]
-
-    if isinstance(position, str):
-        normalized = position.strip().lower()
-        if normalized in {"before_system", "before-system", "before system", "before"}:
-            return [author_note_message, *messages]
-        if normalized.startswith("depth"):
-            suffix = normalized.replace("depth", "", 1).strip()
-            if suffix.startswith(":"):
-                suffix = suffix[1:].strip()
-            if suffix.isdigit():
-                return _insert_author_note_at_depth(messages, author_note_message, int(suffix))
-
-    return [author_note_message, *messages]
-
-
-def _inject_author_note_from_settings(
-    messages: list[dict[str, Any]],
-    settings_row: Any,
-    character: dict[str, Any],
-    char_name: str,
-    user_name: str,
-) -> list[dict[str, Any]]:
-    if not isinstance(settings_row, dict):
-        return messages
-    settings = settings_row.get("settings")
-    if not isinstance(settings, dict):
-        return messages
-
-    note_text = _resolve_author_note_text(settings, character)
-    if not note_text:
-        return messages
-
-    resolved_note = _safe_replace_placeholders(note_text, char_name, user_name).strip()
-    if not resolved_note:
-        return messages
-
-    author_note_message = {
-        "role": "system",
-        "content": f"Author's note:\n{resolved_note}",
-    }
-    position = _resolve_author_note_position(settings)
-    return _insert_author_note_message(messages, author_note_message, position)
+    return insert_character_greeting(messages, greeting_text)
 
 
 # ---------------------------------------------------------------------------
@@ -3744,55 +3769,25 @@ def _inject_character_memory_from_db(
     if not rows:
         return messages
 
-    # Sort by salience DESC, then last_modified DESC
-    rows.sort(key=lambda r: (float(r.get("salience", 0)), r.get("last_modified", "")), reverse=True)
-
-    # Group by category
-    categories: dict[str, list[str]] = {}
-    for row in rows:
-        cat = row.get("memory_type", "manual")
-        content = row.get("content", "").strip()
-        if content:
-            categories.setdefault(cat, []).append(content)
-
-    # Build text block
-    category_labels = {
-        "fact": "Facts",
-        "relationship": "Relationship",
-        "event": "Events",
-        "preference": "Preferences",
-        "manual": "Notes",
-    }
-    lines: list[str] = [f"Character memory about {user_name}:"]
-    char_budget = token_budget * 4  # approximate chars
-    total_chars = len(lines[0])
-
-    for cat, label in category_labels.items():
-        entries = categories.get(cat)
-        if not entries:
-            continue
-        header = f"[{label}]"
-        lines.append(header)
-        total_chars += len(header) + 1
-        for entry in entries:
-            line = f"- {entry}"
-            if total_chars + len(line) + 1 > char_budget:
-                break
-            lines.append(line)
-            total_chars += len(line) + 1
-        if total_chars >= char_budget:
-            break
-
-    if len(lines) <= 1:
-        return messages
-
-    memory_block = "\n".join(lines)
-    memory_message = {"role": "system", "content": memory_block}
-    return [*messages, memory_message]
+    return inject_character_memory_rows(messages, rows, user_name, token_budget)
 
 
 # In-memory counters for extraction trigger (avoids extra DB write per message)
 _extraction_message_counters: dict[str, int] = {}
+
+
+async def _enforce_character_reply_quota(user_id: Any, provider: str, settings_row: Any, will_persist: bool) -> None:
+    """The LLM quota check, once the reply's provider is known (LLM usage accounting spec §4a, TASK-13956).
+
+    An over-limit user whose reply runs on their own key is let through unmarked, so each call is
+    checked where its key is known. Not when the turn may start memory extraction (a saved reply in
+    a chat that has it on): extraction runs on the server's key, so the check refuses as before.
+    """
+    settings = (settings_row.get("settings") or {}) if isinstance(settings_row, dict) else {}
+    extraction = settings.get("characterMemoryExtraction") if isinstance(settings, dict) else None
+    extracts = will_persist and isinstance(extraction, dict) and bool(extraction.get("enabled"))
+    # ponytail: refuses every turn of such a chat, not only the turns that reach the extraction interval.
+    await enforce_llm_quota(user_id, provider=None if extracts else provider)
 
 
 def _maybe_trigger_character_memory_extraction(
@@ -3834,13 +3829,16 @@ def _maybe_trigger_character_memory_extraction(
     provider = extraction_cfg.get("provider") or "openai"
     model = extraction_cfg.get("model")
 
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
+
+    @owns_chacha_checkouts(independent=True)
     def _run_extraction() -> None:
         from tldw_Server_API.app.api.v1.endpoints.character_memory import (
             get_or_create_character_persona_profile,
-            _persona_id_for_character,
         )
         from tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction import (
             extract_character_memories,
+            persist_extracted_memories,
         )
 
         try:
@@ -3848,8 +3846,7 @@ def _maybe_trigger_character_memory_extraction(
             existing = db.list_persona_memory_entries(
                 user_id=user_id, persona_id=persona_id, include_archived=True, include_deleted=False, limit=1000,
             )
-            messages = db.get_messages_for_conversation(chat_id, limit=50, offset=0) or []
-            messages = [m for m in messages if not m.get("deleted")]
+            messages = db.get_recent_memory_messages(chat_id, 50, conversation_client_id=conversation["client_id"])
             if not messages:
                 return
 
@@ -3861,25 +3858,13 @@ def _maybe_trigger_character_memory_extraction(
                 api_endpoint=provider,
                 model=model,
             )
-            for mem in extraction.unique:
-                try:
-                    db.add_persona_memory_entry({
-                        "persona_id": persona_id,
-                        "user_id": user_id,
-                        "memory_type": mem["category"],
-                        "content": mem["content"],
-                        "salience": mem["salience"],
-                        "source_conversation_id": chat_id,
-                    })
-                except Exception as exc:
-                    logger.debug("Failed to persist auto-extracted memory: {}", exc)
-            if extraction.unique:
-                logger.info(
-                    "Auto-extracted {} character memories for chat {} (char={})",
-                    len(extraction.unique), chat_id, char_name,
-                )
+            saved = persist_extracted_memories(
+                db, extraction.unique, user_id=user_id, persona_id=persona_id, chat_id=chat_id,
+            )
+            if saved:
+                logger.info("Auto-extracted {} character memories for chat {} (char={})", len(saved), chat_id, char_name)
         except Exception as exc:
-            logger.warning("Background character memory extraction failed: {}", exc)
+            logger.warning("Background character memory extraction failed ({})", type(exc).__name__)
 
     background_tasks.add_task(_run_extraction)
 
@@ -4069,6 +4054,26 @@ def _summary_matches_existing(
     return _safe_int(existing_summary.get("compressedCount")) == compressed_count
 
 
+def _get_completion_settings_row(
+    db: CharactersRAGDB,
+    chat_id: str,
+    *,
+    owner_user_id: str,
+) -> dict[str, Any] | None:
+    """Read settings with the history fence observed before prompt derivation."""
+    if not callable(getattr(getattr(db, "conversation_resume_store", None), "get_roleplay_resume_state", None)):
+        return db.get_conversation_settings(chat_id)
+    state = db.conversation_resume_store.get_roleplay_resume_state(
+        chat_id,
+        owner_client_id=owner_user_id,
+    )
+    return {
+        "settings": dict(state.get("settings") or {}),
+        "settings_version": state.get("settings_version") or 0,
+        "history_version": state.get("history_version") or 0,
+    }
+
+
 def _persist_auto_summary_to_settings(
     db: CharactersRAGDB,
     chat_id: str,
@@ -4079,6 +4084,8 @@ def _persist_auto_summary_to_settings(
     threshold: int,
     window: int,
     compressed_count: int,
+    expected_settings_version: int | None = None,
+    expected_history_version: int | None = None,
 ) -> None:
     existing_summary = settings.get("summary")
     if _summary_matches_existing(
@@ -4110,8 +4117,88 @@ def _persist_auto_summary_to_settings(
     merged_settings["updatedAt"] = now_iso
 
     try:
-        merged_settings = _validate_chat_settings_payload(merged_settings)
-        db.upsert_conversation_settings(chat_id, merged_settings)
+        # The caller-supplied summary fields are public settings. Existing
+        # roleplay authority is server-owned and is validated coherently below
+        # after locking the resume state.
+        _validate_chat_settings_payload(_public_chat_settings(merged_settings))
+        if callable(getattr(getattr(db, "conversation_resume_store", None), "get_roleplay_resume_state", None)) and callable(
+            getattr(db, "transaction", None)
+        ):
+            with db.transaction() as conn:
+                resume_state = db.conversation_resume_store.get_roleplay_resume_state(
+                    chat_id,
+                    conn=conn,
+                    lock_for_update=True,
+                    owner_client_id=str(getattr(db, "client_id", "") or ""),
+                )
+                conversation = resume_state.get("conversation")
+                if not isinstance(conversation, Mapping):
+                    return
+                if expected_settings_version is None or expected_history_version is None:
+                    return
+                if int(resume_state.get("settings_version") or 0) != int(
+                    expected_settings_version
+                ):
+                    return
+                if int(resume_state.get("history_version") or 0) != int(
+                    expected_history_version
+                ):
+                    return
+                current_settings = dict(resume_state.get("settings") or {})
+                if _summary_matches_existing(
+                    current_settings.get("summary"),
+                    content=content,
+                    source_from_id=source_from_id,
+                    source_to_id=source_to_id,
+                    threshold=threshold,
+                    window=window,
+                    compressed_count=compressed_count,
+                ):
+                    return
+                current_settings["summary"] = merged_settings["summary"]
+                current_settings["schemaVersion"] = merged_settings["schemaVersion"]
+                current_settings["updatedAt"] = merged_settings["updatedAt"]
+                snapshot = resume_state.get("behavior_snapshot")
+                if isinstance(snapshot, Mapping) and snapshot.get("status") == "valid":
+                    materialized = materialize_roleplay_behavior_settings(
+                        conn,
+                        conversation=conversation,
+                        resume_state=resume_state,
+                        merged_settings=current_settings,
+                        owner_user_id=str(conversation.get("client_id") or ""),
+                        changed_keys={"summary"},
+                    )
+                    if materialized is not None:
+                        current_settings["roleplayBehaviorV1"] = materialized
+                        current_settings["roleplayResumeV1"] = {
+                            "resumeEligible": True,
+                            "resumeIneligibleReason": None,
+                            "effectiveCompletion": materialized["values"][
+                                "effective_completion"
+                            ],
+                        }
+                current_settings = _chat_settings_validation.validate_chat_settings_storage(
+                    current_settings,
+                    reject_credentials=(
+                        isinstance(resume_state.get("behavior_snapshot"), Mapping)
+                        and resume_state["behavior_snapshot"].get("status") == "valid"
+                    ),
+                    allow_internal=True,
+                    behavior_snapshot=resume_state.get("behavior_snapshot"),
+                    conversation=conversation,
+                )
+                db.upsert_conversation_settings(
+                    chat_id,
+                    current_settings,
+                    conn=conn,
+                    expected_settings_version=resume_state["settings_version"] or 0,
+                )
+        else:
+            db.upsert_conversation_settings(
+                chat_id,
+                merged_settings,
+                expected_settings_version=expected_settings_version,
+            )
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug(
             "Non-fatal: failed to persist auto-summary settings for chat {}: {}",
@@ -4208,6 +4295,16 @@ def _apply_auto_summary_to_prompt_messages(
             threshold=threshold,
             window=window,
             compressed_count=len(compressible),
+            expected_settings_version=(
+                (settings_row or {}).get("settings_version") or 0
+            )
+            if isinstance(settings_row, Mapping)
+            else 0,
+            expected_history_version=(
+                (settings_row or {}).get("history_version") or 0
+            )
+            if isinstance(settings_row, Mapping)
+            else 0,
         )
 
     return summarized_messages, summary_content
@@ -4326,20 +4423,217 @@ def _inject_message_steering_instruction(
 
     return [*messages, steering_message], had_conflict
 
+
 """Role mapping provided by Character_Chat utility: map_sender_to_role"""
 
 # ========================================================================
 # Chat Session Endpoints
 # ========================================================================
 
+
+async def create_workspace_chat_startup(
+    session_data: WorkspaceChatStartupRequest,
+    response: Response,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+    idempotency_key: str = Header(
+        alias="Idempotency-Key", min_length=1, max_length=128, pattern=f"^{STARTUP_IDEMPOTENCY_KEY_PATTERN}$",
+    ),
+) -> ChatSessionResponse:
+    """Accept or replay one committed Workspace chat without legacy/Sync/greeting effects.
+
+    Args:
+        session_data: Closed Workspace selection and metadata contract.
+        response: Receives 201 for acceptance or 200 and a replay header.
+        db: Authenticated owner's ChaCha store; startup owns its idle transaction.
+        current_user: Authenticated owner, not mutable writer/device attribution.
+        idempotency_key: Bounded retry key; only its owner-bound digest is retained.
+
+    Returns:
+        Current chat metadata projected after acceptance has committed.
+
+    Raises:
+        HTTPException: Authentication/rate-limit, input, current-access/Persona,
+            version/capacity/lifecycle, configuration or storage rejection.
+    """
+    rate_limiter = get_character_rate_limiter()
+    await rate_limiter.check_rate_limit(current_user.id, "chat_create")
+    try:
+        receipt_limit = int(os.getenv("WORKSPACE_CHAT_STARTUP_RECEIPT_LIMIT_PER_USER", "10000"))
+    except ValueError:
+        raise HTTPException(503, {"code": "workspace_chat_startup_configuration_invalid"}) from None
+    owner_id = str(current_user.id)
+
+    def start_and_project() -> tuple[ChatSessionResponse, bool]:
+        """Keep synchronous acceptance and post-commit reads on the same worker."""
+        result = _chat_startup.start_workspace_chat(
+            db, owner_id=owner_id, request=session_data, idempotency_key=idempotency_key,
+            receipt_limit=receipt_limit, chat_limit=rate_limiter._limits.max_chats_per_user,
+            title_timestamp=datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S"),
+        )
+        # Settle projection-only reads too: cached PostgreSQL handles must be
+        # idle before a later startup can own its acceptance transaction.
+        with db.transaction():
+            projected = _convert_db_conversation_to_response(
+                _attach_conversation_assistant_names(db, dict(result.conversation), owner_id),
+                resume_state=db.conversation_resume_store.get_roleplay_resume_state(result.conversation["id"]), db=db, user_id=owner_id,
+            )
+        return projected, result.replayed
+
+    try:
+        projected, replayed = await run_in_threadpool(start_and_project)
+    except WorkspaceStartupError as error:
+        detail = {"code": error.code}
+        if error.reason is not None:
+            detail["reason"] = error.reason
+        raise HTTPException(error.status_code, detail) from None
+    except (CharactersRAGDBError, BackendDatabaseError) as error:
+        # Driver messages and traceback locals may contain private receipt inputs.
+        logger.error("Workspace chat startup database failure")
+        raise map_db_error_to_http(
+            error, default_detail="Workspace chat startup failed", input_detail="Invalid Workspace chat startup",
+            conflict_detail="Workspace chat startup conflict", log_error=False,
+        ) from error
+    response.status_code = 200 if replayed else 201
+    if replayed:
+        response.headers["Idempotency-Replayed"] = "true"
+    return projected
+
+
+router.add_api_route(
+    "/workspace-startup", create_workspace_chat_startup, methods=["POST"], response_model=ChatSessionResponse,
+    status_code=status.HTTP_201_CREATED, summary="Start a Workspace chat with strict retry semantics",
+    tags=["Chat Sessions"], dependencies=[Depends(require_expected_user)], route_class_override=WorkspaceStartupRoute,
+    responses={200: {
+        "description": "Matching accepted replay", "model": ChatSessionResponse,
+        "headers": {"Idempotency-Replayed": {"schema": {"type": "string", "enum": ["true"]}}},
+    }, 409: {"description": "Startup or replay rejected by current version, binding, admission or lifetime capacity"},
+    410: {"description": "The accepted conversation is deleted; the key remains consumed"},
+    413: {"description": "Raw startup body exceeds 65536 bytes"},
+    429: {"description": "Creation rate limit or Workspace live-chat quota exceeded"}},
+)
+
+
+_CLIENT_CHAT_ID_MESSAGES = {
+    CHAT_ID_CONFLICT: "This chat id is already in use. Retry with the original request, or use a new id.",
+    CHAT_DELETED: "The chat created with this id is in trash. Restore it, or start a new chat with a new id.",
+}
+
+
+def _client_chat_id_http_error(code: str, status_code: int) -> HTTPException:
+    """Describe a refused client chat id without any detail of the existing chat."""
+    return HTTPException(
+        status_code=status_code,
+        detail={"error_code": code, "message": _CLIENT_CHAT_ID_MESSAGES[code]},
+    )
+
+
+def _applied_conversation_object(db: CharactersRAGDB, chat_id: str) -> AppliedServerOriginObject:
+    """Describe a stored chat as the ``chat.conversation`` upsert other devices receive."""
+    row = db.get_conversation_by_id(chat_id)
+    if row is None:
+        raise CharactersRAGDBError(f"Chat session {chat_id} is unavailable for Sync capture.")
+    return AppliedServerOriginObject(
+        domain="chat.conversation",
+        operation="upsert",
+        object_id=chat_id,
+        payload=_conversation_sync_payload(row),
+    )
+
+
+def _publish_client_chat(
+    sync_service: SyncV2Service,
+    db: CharactersRAGDB,
+    *,
+    owner_id: str,
+    chat_id: str,
+    create: Callable[[], str],
+) -> str:
+    """Run a client-id chat create inside the Sync projection fence and publish the chat.
+
+    The conversation INSERT stays the single place that claims the id and stores
+    the create fingerprint, so replay, 409 and 410 mean the same with and without
+    Sync v2. The stored chat then reaches other devices as an applied
+    ``chat.conversation`` upsert. A chat that is already published is left alone.
+    """
+    return capture_applied_server_origin_write(
+        sync_service,
+        user_id=owner_id,
+        source="server_api",
+        claims=[("chat.conversation", chat_id)],
+        write=create,
+        describe=lambda created_id: [_applied_conversation_object(db, created_id)],
+    )
+
+
+async def _replay_client_chat(
+    db: CharactersRAGDB,
+    sync_service: SyncV2Service | None,
+    conversation: dict[str, Any],
+    owner_id: str,
+    response: Response,
+    *,
+    include_document_record: bool = False,
+) -> ChatSessionResponse:
+    """Answer a repeated client-id create, first publishing a chat whose Sync capture was lost."""
+    if sync_service is not None:
+        chat_id = str(conversation["id"])
+        try:
+            await run_in_threadpool(
+                _publish_client_chat, sync_service, db, owner_id=owner_id, chat_id=chat_id, create=lambda: chat_id,
+            )
+        except SyncStoreError as sync_exc:
+            raise _chat_sync_http_error(sync_exc) from sync_exc
+    return _client_chat_replay_response(
+        db, conversation, owner_id, response, include_document_record=include_document_record,
+    )
+
+
+def _find_client_chat_replay(
+    db: CharactersRAGDB, chat_id: str, owner_id: str, fingerprint: str,
+) -> dict[str, Any] | None:
+    """Return the caller's matching chat for this client id, None if the id is free, or raise 409/410."""
+    existing = db.get_conversation_by_id(chat_id, include_deleted=True)
+    try:
+        replay = resolve_client_chat_replay(existing, owner_id=owner_id, fingerprint=fingerprint)
+    except ClientChatIdError as error:
+        raise _client_chat_id_http_error(error.code, error.status_code) from None
+    return dict(replay) if replay is not None else None
+
+
+def _client_chat_replay_response(
+    db: CharactersRAGDB, conversation: dict[str, Any], owner_id: str, response: Response,
+    *, include_document_record: bool = False,
+) -> ChatSessionResponse:
+    """Return the current state of an already created chat as a 200 replay."""
+    response.status_code = status.HTTP_200_OK
+    response.headers["Idempotency-Replayed"] = "true"
+    logger.debug("Replayed chat session {} for user {}", conversation["id"], owner_id)
+    return _convert_db_conversation_to_response(
+        _attach_conversation_assistant_names(db, conversation, owner_id),
+        resume_state=db.conversation_resume_store.get_roleplay_resume_state(conversation["id"]),
+        db=db, user_id=owner_id,
+        include_document_record=include_document_record,
+    )
+
+
 @router.post("/", response_model=ChatSessionResponse, status_code=status.HTTP_201_CREATED,
              summary="Create a new chat session", tags=["Chat Sessions"],
-             dependencies=[Depends(require_expected_user)])
+             dependencies=[Depends(require_expected_user)],
+             responses={
+                 200: {
+                     "description": "Replay: the same owner repeated a create with this client id and request",
+                     "model": ChatSessionResponse,
+                     "headers": {"Idempotency-Replayed": {"schema": {"type": "string", "enum": ["true"]}}},
+                 },
+                 409: {"description": "The client id is taken by a different request or chat"},
+                 410: {"description": "The chat created with this client id is in trash; the id stays taken"},
+             })
 async def create_chat_session(
     session_data: ChatSessionCreate,
     response: Response,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
-    current_user: User = Depends(get_request_user),
+    chat_request: DocumentChatRequest = Depends(get_document_chat_request),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     seed_first_message: bool = Query(False, description="If true, seed the chat with an initial assistant greeting"),
     greeting_strategy: Literal["default", "alternate_random", "alternate_index"] = Query("default", description="How to choose the initial assistant greeting when seeding"),
@@ -4351,24 +4645,67 @@ async def create_chat_session(
     Args:
         session_data: Chat session creation data
         db: Database instance
-        current_user: Authenticated user
+        chat_request: Authenticated user and optional document target
 
     Notes:
         This API does not automatically create a first assistant message. Clients
         should POST a first user/assistant message after chat creation. The library
         helper `start_new_chat_session` can seed a first message when used directly.
 
+        With a client ``id`` (D7 P3) the chat is created under that id. The
+        same owner repeating the same request (body fields as sent, plus the
+        seeding query options) gets the existing chat back with 200 and
+        ``Idempotency-Replayed: true``; any other use of the id is 409, and a
+        repeat after the chat was trashed is 410. The conversation primary key
+        keeps concurrent duplicates to one chat. With an active Sync v2 profile
+        the same rules hold, and the new chat is published to the other devices.
+
     Returns:
         Created chat session details
 
     Raises:
-        HTTPException: 404 if character not found, 429 if rate limited
+        HTTPException: 404 if character not found, 409/410 for an unavailable
+            client id, 429 if rate limited
     """
+    current_user, document = chat_request.user, chat_request.document
+    owner_id = str(current_user.id)
+    client_chat_id = session_data.id
+    create_fingerprint: str | None = None
+    sync_service: SyncV2Service | None = None
     try:
         scope = _resolve_chat_scope(session_data.scope_type, session_data.workspace_id)
+        if document and scope.scope_type != "global":
+            raise document_chat_unavailable()
+        from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup
+        from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
+            create_workspace_persona_conversation,
+            require_workspace_for_chat_creation,
+        )
+
+        if scope.scope_type == "workspace":
+            await run_in_threadpool(require_workspace_for_chat_creation, db, scope.workspace_id)
         # Check rate limits
         rate_limiter = get_character_rate_limiter()
         await rate_limiter.check_rate_limit(current_user.id, "chat_create")
+        sync_service = _active_chat_sync_service(current_user, scope)
+        if document and sync_service is not None:
+            raise HTTPException(409, detail={"code": "sync_owner_unsupported", "message": "Document chats cannot be saved with this Sync v2 profile."})
+        if client_chat_id is not None:
+            create_fingerprint = conversation_create_fingerprint(
+                session_data.model_dump(mode="json", exclude_unset=True, exclude={"id"}),
+                {
+                    "seed_first_message": seed_first_message,
+                    "greeting_strategy": greeting_strategy,
+                    "alternate_index": alternate_index,
+                    **({"document_media_uuid": str(document.media_uuid)} if document else {}),
+                },
+            )
+            # A replay is answered before quota checks: it creates nothing.
+            existing = _find_client_chat_replay(db, client_chat_id, owner_id, create_fingerprint)
+            if existing is not None:
+                return await _replay_client_chat(
+                    db, sync_service, existing, owner_id, response, include_document_record=document is not None,
+                )
         # Enforce per-user chat count limit (approximate by scanning conversations per character)
         try:
             # Use DB-layer count for efficiency/accuracy. The helper expects
@@ -4446,7 +4783,6 @@ async def create_chat_session(
                 source_message.get("id") or session_data.forked_from_message_id
             )
 
-        sync_service = _active_chat_sync_service(current_user, scope)
         stable_key = server_origin_stable_key(
             source="server_api",
             domain="chat.conversation",
@@ -4455,7 +4791,7 @@ async def create_chat_session(
         )
 
         # Generate chat ID and title
-        chat_id = (
+        chat_id = client_chat_id or (
             server_origin_object_id("chat.conversation", idempotency_key)
             if sync_service is not None
             else None
@@ -4492,7 +4828,29 @@ async def create_chat_session(
             'workspace_id': session_data.workspace_id,
         }
 
-        if sync_service is not None:
+        created_with_factory = False
+        seed_status: Optional[str] = None
+        if sync_service is not None and create_fingerprint is not None:
+            # A client id is claimed by the conversation INSERT, which also stores the
+            # fingerprint. The Sync materializer cannot do either, so the row is
+            # written here, inside the Sync fence, and published as an applied envelope.
+            def _create_client_chat() -> str:
+                native_id = db.add_conversation(conv_data, create_request_fingerprint=create_fingerprint)
+                if not native_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail="Failed to create chat session"
+                    )
+                return native_id
+
+            try:
+                created_id = await run_in_threadpool(
+                    _publish_client_chat, sync_service, db,
+                    owner_id=owner_id, chat_id=chat_id, create=_create_client_chat,
+                )
+            except SyncStoreError as sync_exc:
+                raise _chat_sync_http_error(sync_exc) from sync_exc
+        elif sync_service is not None:
             try:
                 capture_server_origin_mutation(
                     sync_service,
@@ -4507,9 +4865,61 @@ async def create_chat_session(
             except Exception as sync_exc:
                 raise _chat_sync_http_error(sync_exc) from sync_exc
             created_id = chat_id
+        elif character is not None:
+            created_id = create_character_conversation(
+                db,
+                conversation_data=conv_data,
+                participant_character_ids=session_data.participant_character_ids,
+                prompt_preset_id=session_data.prompt_preset_id,
+                memory_by_character_id=session_data.memory_by_character_id,
+                provider=session_data.provider,
+                model=session_data.model,
+                sampling={
+                    field: getattr(session_data, field)
+                    for field in (
+                        "temperature",
+                        "top_p",
+                        "repetition_penalty",
+                        "stop",
+                    )
+                    if field in session_data.model_fields_set
+                }
+                or None,
+                seed_first_message=seed_first_message,
+                greeting_strategy=greeting_strategy,
+                greeting_alternate_index=alternate_index,
+                **({"assistant_startup": AssistantStartup(
+                    source="fork" if validated_parent_id else "explicit",
+                )} if scope.scope_type == "workspace" else {}),
+                create_request_fingerprint=create_fingerprint,
+            )
+            if seed_first_message:
+                created_state = db.conversation_resume_store.get_roleplay_resume_state(created_id)
+                snapshot_payload = (
+                    (created_state.get("behavior_snapshot") or {}).get("payload")
+                    or {}
+                )
+                snapshot_participants = snapshot_payload.get("participants") or []
+                accepted_greeting = (
+                    snapshot_participants[0].get("greeting")
+                    if snapshot_participants
+                    else {}
+                )
+                seed_status = (
+                    "ok"
+                    if str((accepted_greeting or {}).get("content") or "").strip()
+                    else "no_greeting"
+                )
+            created_with_factory = True
+        elif scope.scope_type == "workspace":
+            created_id = create_workspace_persona_conversation(
+                db, user_id=str(current_user.id), request=session_data,
+                conversation_data=conv_data, title_timestamp=timestamp,
+                create_request_fingerprint=create_fingerprint,
+            )
         else:
             # Add to database
-            created_id = db.add_conversation(conv_data)
+            created_id = db.add_conversation(conv_data, create_request_fingerprint=create_fingerprint)
             if not created_id:
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -4525,8 +4935,12 @@ async def create_chat_session(
             )
 
         # Optionally seed the chat with a greeting (first_message or alternate)
-        seed_status: Optional[str] = None
-        if seed_first_message and character is not None and sync_service is None:
+        if (
+            seed_first_message
+            and character is not None
+            and sync_service is None
+            and not created_with_factory
+        ):
             try:
                 raw_name = character.get('name') or 'Assistant'
                 choice_text: Optional[str] = None
@@ -4543,7 +4957,7 @@ async def create_chat_session(
                         choice_text = fm
                 if isinstance(choice_text, str) and choice_text.strip():
                     content = choice_text
-                    post_message_to_conversation(
+                    _Character_Chat_Lib_facade.post_message_to_conversation(
                         db=db,
                         conversation_id=created_id,
                         character_name=raw_name,
@@ -4563,21 +4977,8 @@ async def create_chat_session(
         elif seed_first_message:
             seed_status = "no_greeting"
 
-        # Persist a greetings checksum so staleness can be detected later.
-        if character is not None and sync_service is None:
-            try:
-                checksum = _compute_greetings_checksum(character)
-                updated_settings = db.upsert_conversation_settings(
-                    created_id,
-                    {"greetingsChecksum": checksum},
-                )
-                # Keep optimistic-locking version in response in sync with DB.
-                if updated_settings:
-                    latest_conv = db.get_conversation_by_id(created_id)
-                    if isinstance(latest_conv, dict):
-                        created_conv = latest_conv
-            except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-                pass  # best-effort; staleness detection degrades gracefully
+        if character is not None and sync_service is None and not created_with_factory:
+            created_conv = _refresh_created_chat_greetings(db, created_id, created_conv, character)
 
         if response is not None and seed_status is not None:
             try:
@@ -4599,17 +5000,383 @@ async def create_chat_session(
                 db,
                 created_conv,
                 str(current_user.id),
-            )
+            ),
+            resume_state=db.conversation_resume_store.get_roleplay_resume_state(created_id),
+            db=db, user_id=str(current_user.id),
+            include_document_record=document is not None,
         )
 
     except HTTPException:
         raise
+    except ConflictError as e:
+        if (
+            create_fingerprint is None
+            or getattr(e, "entity", None) != "conversations"
+            or getattr(e, "entity_id", None) != client_chat_id
+        ):
+            logger.error(f"Error creating chat session: {e}", exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="An unexpected error occurred while creating chat session"
+            ) from e
+        # Another request inserted this id after our read. The primary key decided the
+        # winner and this creation rolled back, so answer as a replay or a conflict.
+        existing = _find_client_chat_replay(db, client_chat_id, owner_id, create_fingerprint)
+        if existing is None:
+            # Taken by a row the caller cannot see, such as another owner's under PostgreSQL RLS.
+            raise _client_chat_id_http_error(CHAT_ID_CONFLICT, status.HTTP_409_CONFLICT) from None
+        return await _replay_client_chat(
+            db, sync_service, existing, owner_id, response, include_document_record=document is not None,
+        )
+    except InputError as e:
+        logger.warning("Invalid chat-session creation input: {}", e)
+        raise map_db_error_to_http(e) from e
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Error creating chat session: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An unexpected error occurred while creating chat session"
         ) from e
+
+
+# ========================================================================
+# Local chat import (D7 P8)
+# ========================================================================
+
+ChatImportError = conversation_import.ChatImportError
+PreparedChatImport = conversation_import.PreparedChatImport
+
+# One import may carry as many image bytes as one message page or one history
+# capture can read back, so an imported chat can always be loaded.
+MAX_CHAT_IMPORT_IMAGE_BYTES = MAX_CHAT_ATTACHMENT_READ_BYTES
+# Every image is decoded once on import. A small file can hold a very large
+# picture, so the decoding work is bounded as well: 32 pictures of the largest
+# size the message API accepts.
+MAX_CHAT_IMPORT_IMAGE_PIXELS = 32 * MAX_IMAGE_PIXELS
+
+
+def _chat_import_setting(name: str, default: int) -> int:
+    """Read a positive integer limit from settings, falling back to its default."""
+    try:
+        configured = int(app_settings.get(name, default))
+    except (TypeError, ValueError):
+        return default
+    return configured if configured > 0 else default
+
+
+def _chat_import_limits() -> conversation_import.ChatImportLimits:
+    """Apply the limits ordinary message creation applies, plus the import image budget."""
+    return conversation_import.ChatImportLimits(
+        max_content_chars=_chat_import_setting("MAX_PERSIST_CONTENT_LENGTH", MAX_PERSIST_CONTENT_LENGTH),
+        max_image_bytes=_chat_import_setting("MAX_MESSAGE_IMAGE_BYTES", MAX_MESSAGE_IMAGE_BYTES),
+        max_total_image_bytes=MAX_CHAT_IMPORT_IMAGE_BYTES,
+    )
+
+
+def _chat_import_image_inspector() -> Callable[[bytes], str]:
+    """Return a check for one import that accepts only images the message API can serve back.
+
+    The message API refuses to return a chat page that holds a damaged image, so
+    an import runs the same checks up front: one bad image would otherwise make
+    the saved chat unreadable. The returned function keeps a running pixel
+    total, read from each header before the picture is decoded.
+    """
+    pixels = 0
+
+    def inspect(data: bytes) -> str:
+        """Return the image's MIME type, or refuse it."""
+        nonlocal pixels
+        mime = _detect_image_mime_type(data)
+        if mime is None:
+            raise ChatImportError(
+                "invalid_image", 422, "An image is not in a supported format (PNG, JPEG, GIF, WebP, BMP or ICO)."
+            )
+        try:
+            pixels += message_image_pixel_count(data)
+            if pixels > MAX_CHAT_IMPORT_IMAGE_PIXELS:
+                raise ChatImportError(
+                    "images_too_large",
+                    413,
+                    "The pictures in this chat are larger in total than one import may carry.",
+                    limit_pixels=MAX_CHAT_IMPORT_IMAGE_PIXELS,
+                )
+            _complete_message_images({"images": [{"image_data": data, "image_mime_type": mime}]})
+        except HTTPException as error:
+            if error.status_code == status.HTTP_413_CONTENT_TOO_LARGE:
+                raise ChatImportError("image_too_large", 413, "An image is larger than the server allows.") from None
+            raise ChatImportError("invalid_image", 422, "An image is damaged or cannot be decoded.") from None
+        return mime
+
+    return inspect
+
+
+def _find_chat_import_replay(
+    db: CharactersRAGDB, prepared: PreparedChatImport, owner_id: str,
+) -> dict[str, Any] | None:
+    """Return the caller's matching imported chat, None if the id is free, or raise 409/410."""
+    existing, stored_fingerprint = db.chat_imports.get_import_state(prepared.conversation_id)
+    replay = conversation_import.resolve_import_replay(
+        existing, owner_id=owner_id, stored_fingerprint=stored_fingerprint, fingerprint=prepared.fingerprint
+    )
+    return dict(replay) if replay is not None else None
+
+
+def _resolve_chat_import_lineage(
+    db: CharactersRAGDB, prepared: PreparedChatImport, owner_id: str,
+) -> dict[str, Any]:
+    """Check the assistant binding and fork lineage against the caller's own data.
+
+    A parent that is missing, in trash or owned by someone else is reported the
+    same way, so the answer says nothing about other accounts.
+    """
+    conversation = prepared.conversation
+    kind = conversation["assistant_kind"]
+    if kind == "persona" and not db.get_persona_profile(conversation["assistant_id"] or "", user_id=owner_id):
+        raise ChatImportError("persona_not_found", 404, "The persona this chat is bound to was not found.")
+    if kind == "character" and not db.get_character_card_by_id(conversation["character_id"]):
+        raise ChatImportError("character_not_found", 404, "The character this chat is bound to was not found.")
+
+    lineage: dict[str, Any] = {
+        "root_id": prepared.conversation_id,
+        "parent_conversation_id": None,
+        "forked_from_message_id": None,
+    }
+    parent_id = conversation["parent_conversation_id"]
+    if parent_id is None:
+        return lineage
+    parent = db.get_conversation_by_id(parent_id)
+    if (
+        not parent
+        or str(parent.get("client_id") or "").strip() != owner_id
+        or (parent.get("scope_type") or "global") != "global"
+    ):
+        raise ChatImportError(
+            "parent_conversation_not_found",
+            404,
+            "The chat this one was forked from is not on the server. Save that chat first, or import without it.",
+        )
+    lineage.update(root_id=parent.get("root_id") or parent["id"], parent_conversation_id=parent["id"])
+    fork_message_id = conversation["forked_from_message_id"]
+    if fork_message_id is not None:
+        source = db.get_message_by_id(fork_message_id)
+        if not source or source.get("conversation_id") != parent["id"]:
+            raise ChatImportError(
+                "invalid_fork_source", 422, "forked_from_message_id must be a message of the parent chat."
+            )
+        lineage["forked_from_message_id"] = source["id"]
+    return lineage
+
+
+def _project_imported_chat(
+    db: CharactersRAGDB, conversation_id: str, owner_id: str, include_document_record: bool = False,
+) -> ChatSessionResponse:
+    """Return the current state of an imported chat."""
+    conversation = db.get_conversation_by_id(conversation_id)
+    if not conversation:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve imported chat session",
+        )
+    return _convert_db_conversation_to_response(
+        _attach_conversation_assistant_names(db, dict(conversation), owner_id),
+        resume_state=db.conversation_resume_store.get_roleplay_resume_state(conversation_id),
+        db=db, user_id=owner_id,
+        include_document_record=include_document_record,
+    )
+
+
+async def import_chat_session(
+    import_data: ChatImportRequest,
+    response: Response,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+    document: DocumentChatQuery = None,
+) -> ChatSessionResponse:
+    """Save a chat that exists only on a device to the signed-in account, losslessly (D7 P8).
+
+    The body is one conversation and its whole message graph. Conversation and
+    message ids, parent links, roles, text, timestamps and images are stored as
+    sent, in one transaction: either the whole chat is imported or nothing is.
+    Timestamps are never replaced with the time of the import. The result is an
+    ordinary server chat that can be read, branched and continued.
+
+    Ownership: the chat always goes to the authenticated account, in the global
+    chat scope. The body has no owner, scope, version or deleted field, and any
+    unknown field is refused.
+
+    Idempotency: the same owner repeating the same import gets the existing
+    chat back with 200 and ``Idempotency-Replayed: true``, even after the chat
+    was renamed, edited or continued. Any other use of the id is 409
+    ``chat_id_conflict``; a repeat after the chat was trashed is 410
+    ``chat_deleted``; a message id already used on the server is 409
+    ``message_id_conflict``.
+
+    Compared with sending the messages one by one:
+
+    * Text, role, per-message size and image limits are the same as
+      ``POST /chats/{chat_id}/messages``. Images are additionally decoded once,
+      as the message API does when it returns them, and one import is limited
+      in total image bytes and total image pixels.
+    * Moderation is not run, as on that route: it applies to generation.
+    * One import counts once against the chat-creation rate limit, not once per
+      message. The per-chat message limit applies and is checked before
+      anything is decoded; the chat count quota applies to new imports.
+    * No greeting is seeded, no auto-tagging is scheduled and no character
+      behavior snapshot is taken: the import is exactly the messages sent.
+    * Generation metadata is accepted only for assistant messages and only the
+      allow-listed keys; an empty message is refused.
+
+    Sync v2: refused with 409 ``sync_chat_import_unsupported`` while a Sync v2
+    profile is active. Sync envelopes are written one mutation at a time and
+    carry no images or generation metadata, so an import through them would be
+    neither atomic nor lossless.
+
+    Args:
+        import_data: The conversation and its messages.
+        response: Receives 200 and the replay header for a repeated import.
+        db: The authenticated owner's ChaCha store.
+        current_user: The authenticated owner of the imported chat.
+
+    Returns:
+        The imported chat, or the existing chat on a replay.
+
+    Raises:
+        HTTPException: 403 for the message or chat quota, 404 for an unknown
+            character, persona or fork parent, 409/410 as above, 413 for a
+            message, image or image total that is too large, 422 for an invalid
+            graph, metadata, timestamp or image, 429 when rate limited.
+    """
+    owner_id = str(current_user.id)
+    rate_limiter = get_character_rate_limiter()
+    await rate_limiter.check_rate_limit(current_user.id, "chat_create")
+    try:
+        if _active_chat_sync_service(current_user, ConversationScopeParams()) is not None:
+            raise ChatImportError(
+                "sync_chat_import_unsupported",
+                409,
+                "Saving a local chat to the server is not supported while Sync v2 is active.",
+            )
+        limits = rate_limiter._limits
+        # Checked on the count alone, before any text or image is examined.
+        try:
+            await rate_limiter.check_message_limit(import_data.id, len(import_data.messages))
+        except HTTPException as error:
+            raise ChatImportError(
+                "message_limit_exceeded", error.status_code, str(error.detail), limit=limits.max_messages_per_chat
+            ) from None
+        request_body = import_data.model_dump()
+        for source, message in zip(import_data.messages, request_body["messages"], strict=True):
+            if source.document_chat_sources_v1 is None:
+                continue
+            if document is None or source.role != "assistant":
+                raise ChatImportError(
+                    "invalid_document_chat_sources", 422, "Document sources require a document-scoped assistant reply."
+                )
+            try:
+                message["document_chat_sources_v1"] = validate_document_chat_citations(
+                    source.document_chat_sources_v1, document.media_uuid,
+                )
+            except ValueError as error:
+                raise ChatImportError("invalid_document_chat_sources", 422, str(error)) from None
+        prepared = await run_in_threadpool(
+            conversation_import.prepare_chat_import,
+            request_body,
+            limits=_chat_import_limits(),
+            now=datetime.now(timezone.utc),
+            inspect_image=_chat_import_image_inspector(),
+            content_length=_content_length_for_guardrails,
+            **({"document_media_uuid": str(document.media_uuid)} if document else {}),
+        )
+        chat_id = prepared.conversation_id
+
+        # A replay is answered before the chat quota is checked: it creates nothing.
+        if await run_in_threadpool(_find_chat_import_replay, db, prepared, owner_id) is not None:
+            response.status_code = status.HTTP_200_OK
+            response.headers["Idempotency-Replayed"] = "true"
+            logger.debug("Replayed chat import {} for user {}", chat_id, owner_id)
+            return await run_in_threadpool(_project_imported_chat, db, chat_id, owner_id, document is not None)
+
+        try:
+            chat_count = await run_in_threadpool(
+                db.count_conversations_for_user, owner_id, scope_type="global", workspace_id=None
+            )
+        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as error:
+            # Fail closed: quota enforcement must work to prevent resource exhaustion.
+            logger.error("Chat limit enforcement failed, denying import: {}", error)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Quota enforcement unavailable. Please try again later.",
+            ) from error
+        try:
+            await rate_limiter.check_chat_limit(current_user.id, chat_count)
+        except HTTPException as error:
+            raise ChatImportError(
+                "chat_limit_exceeded", error.status_code, str(error.detail), limit=limits.max_chats_per_user
+            ) from None
+
+        lineage = await run_in_threadpool(_resolve_chat_import_lineage, db, prepared, owner_id)
+        try:
+            await run_in_threadpool(
+                db.chat_imports.import_conversation,
+                {**prepared.conversation, **lineage, "id": chat_id},
+                prepared.messages,
+                owner_client_id=owner_id,
+                request_fingerprint=prepared.fingerprint,
+            )
+        except ConflictError as error:
+            if getattr(error, "entity", None) == "messages":
+                raise ChatImportError(
+                    conversation_import.MESSAGE_ID_CONFLICT,
+                    409,
+                    "A message id in this chat is already in use on the server.",
+                    message_id=getattr(error, "entity_id", None),
+                ) from None
+            # Another request imported this id after our read, or a chat the caller cannot see
+            # holds it. The primary key decided, and this import rolled back.
+            if await run_in_threadpool(_find_chat_import_replay, db, prepared, owner_id) is None:
+                raise conversation_import.chat_id_conflict() from None
+            response.status_code = status.HTTP_200_OK
+            response.headers["Idempotency-Replayed"] = "true"
+            return await run_in_threadpool(_project_imported_chat, db, chat_id, owner_id, document is not None)
+
+        logger.info(
+            "Imported chat session {} with {} messages for user {}", chat_id, len(prepared.messages), owner_id
+        )
+        return await run_in_threadpool(_project_imported_chat, db, chat_id, owner_id, document is not None)
+    except ChatImportError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.detail()) from None
+    except HTTPException:
+        raise
+    except InputError as e:
+        logger.warning("Invalid chat import input: {}", e)
+        raise map_db_error_to_http(e) from e
+    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:
+        logger.error(f"Error importing chat session: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An unexpected error occurred while importing chat session"
+        ) from e
+
+
+router.add_api_route(
+    "/import", import_chat_session, methods=["POST"], response_model=ChatSessionResponse,
+    status_code=status.HTTP_201_CREATED, summary="Import a local chat with its whole message graph",
+    tags=["Chat Sessions"], dependencies=[Depends(require_expected_user)], route_class_override=ChatImportRoute,
+    responses={
+        200: {
+            "description": "Replay: the same owner repeated this import",
+            "model": ChatSessionResponse,
+            "headers": {"Idempotency-Replayed": {"schema": {"type": "string", "enum": ["true"]}}},
+        },
+        403: {"description": "The chat has more messages than a chat may hold, or the chat quota is used up"},
+        404: {"description": "The character, persona or fork parent named by the import was not found"},
+        409: {"description": "The chat id or a message id is already in use, or Sync v2 is active"},
+        410: {"description": "The chat imported with this id is in trash; the id stays taken"},
+        413: {"description": "The body, a message, an image or the images in total are too large"},
+        422: {"description": "The message graph, metadata, a timestamp or an image is not valid"},
+        429: {"description": "Chat creation rate limit exceeded"},
+    },
+)
 
 
 # ========================================================================
@@ -4711,6 +5478,7 @@ async def list_presets(
     response_model=PresetDetail,
     status_code=status.HTTP_201_CREATED,
     summary="Create a custom prompt preset",
+    responses={409: {"description": "An active or deleted custom preset already uses this ID."}},
     tags=["Presets"],
 )
 async def create_preset(
@@ -4718,13 +5486,17 @@ async def create_preset(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
-    """Create a new user-defined prompt preset."""
-    created = db.upsert_prompt_preset(
-        preset_id=body.preset_id,
-        name=body.name,
-        section_order=body.section_order,
-        section_templates=body.section_templates,
-    )
+    """Create a custom preset. Deleted preset IDs remain reserved."""
+    try:
+        created = db.upsert_prompt_preset(
+            preset_id=body.preset_id,
+            name=body.name,
+            section_order=body.section_order,
+            section_templates=body.section_templates,
+            create_only=True,
+        )
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Preset ID is already in use") from exc
     if not created:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -4835,8 +5607,10 @@ async def delete_preset(
 # Chat Session Detail Endpoints
 # ========================================================================
 
+
 @router.get("/{chat_id}", response_model=ChatSessionResponse,
-            summary="Get chat session details", tags=["Chat Sessions"])
+            summary="Get chat session details", tags=["Chat Sessions"],
+            dependencies=[Depends(require_expected_user)])
 async def get_chat_session(
     chat_id: str = Path(..., description="Chat session ID"),
     include_settings: bool = Query(
@@ -4846,7 +5620,8 @@ async def get_chat_session(
     scope_type: Literal["global", "workspace"] | None = Query(None, description="Conversation scope type"),
     workspace_id: str | None = Query(None, description="Workspace ID when scope_type='workspace'"),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
-    current_user: User = Depends(get_request_user)
+    current_user: User = Depends(get_request_user),
+    document: DocumentChatQuery = None,
 ):
     """
     Get details of a specific chat session.
@@ -4865,19 +5640,19 @@ async def get_chat_session(
     try:
         scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)
+        if document and (
+            not conversation or str(conversation["client_id"]) != str(current_user.id)
+            or conversation["scope_type"] != "global" or scope.scope_type != "global"
+        ):
+            raise document_chat_unavailable()
         _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
-
-        # Get message count efficiently
-        try:
-            conversation['message_count'] = db.count_messages_for_conversation(chat_id)
-        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-            messages = db.get_messages_for_conversation(chat_id, limit=1000)
-            conversation['message_count'] = len(messages) if messages else 0
+        resume_state = db.conversation_resume_store.get_roleplay_resume_state(chat_id)
 
         settings_payload: Optional[dict[str, Any]] = None
         if include_settings:
-            settings_row = db.get_conversation_settings(chat_id)
-            settings_payload = (settings_row or {}).get("settings") or {}
+            settings_payload = _public_chat_settings(
+                resume_state.get("settings")
+            )
 
         return _convert_db_conversation_to_response(
             _attach_conversation_assistant_names(
@@ -4886,6 +5661,9 @@ async def get_chat_session(
                 str(current_user.id),
             ),
             settings=settings_payload,
+            resume_state=resume_state,
+            db=db, user_id=str(current_user.id),
+            include_document_record=document is not None,
         )
 
     except HTTPException:
@@ -4950,7 +5728,9 @@ async def get_chat_context(
         _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
 
         settings_row = db.get_conversation_settings(chat_id)
-        history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
+        history_messages, attachment_urls = await run_in_threadpool(
+            _chat_message_images.read_messages_with_images, db, chat_id, limit=1000, for_completions=True,
+        )
         history_messages = [m for m in history_messages if not m.get('deleted')]
         turn_context = _resolve_chat_turn_context(
             db=db,
@@ -4974,7 +5754,7 @@ async def get_chat_context(
                 participant_aliases,
             )
             content = _safe_replace_placeholders(m.get('content'), char_name, user_name)
-            formatted.append({"role": role, "content": content})
+            formatted.append({"role": role, "content": format_message_content(content, attachment_urls.get(m["id"], []), m.get("image_details"))})
 
         # If no messages, include first_message as an initial assistant message (with placeholders resolved)
         if not formatted and character.get('first_message'):
@@ -5071,8 +5851,15 @@ async def complete_chat_legacy(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="An unexpected error occurred during completion") from e
 
 
+def _reject_session_workspace_scope(request: Request) -> None:
+    """Allow the global client form, rejecting unsupported or ambiguous scope."""
+    if request.query_params.getlist("scope_type") not in ([], ["global"]) or "workspace_id" in request.query_params:
+        raise HTTPException(status_code=422, detail={"code": "session_scope_unsupported"})
+
+
 @router.post("/{chat_id}/completions", response_model=CharacterChatCompletionPrepResponse,
-             summary="Prepare messages for chat completion (rate-limited)", tags=["Chat Sessions"])
+             summary="Prepare messages for chat completion (rate-limited)", tags=["Chat Sessions"],
+             dependencies=[Depends(_reject_session_workspace_scope)])
 async def prepare_chat_completion(
     chat_id: str = Path(..., description="Chat session ID"),
     body: CharacterChatCompletionPrepRequest = None,
@@ -5091,6 +5878,9 @@ async def prepare_chat_completion(
         conversation = db.get_conversation_by_id(chat_id)
         _verify_chat_ownership(conversation, current_user.id, chat_id)
 
+        if require_current_persona(db, owner_id=str(current_user.id), conversation=conversation) is not None:
+            raise HTTPException(status_code=409, detail={"code": "persona_session_generation_unsupported"})
+
         # Per-minute completion limiter (global per-user)
         rate_limiter = get_character_rate_limiter()
         await rate_limiter.check_chat_completion_rate(current_user.id)
@@ -5101,9 +5891,15 @@ async def prepare_chat_completion(
         # Fields are validated by Pydantic; avoid redundant int() casting
         limit = body.limit
         offset = body.offset
-        settings_row = db.get_conversation_settings(chat_id)
+        settings_row = _get_completion_settings_row(
+            db,
+            chat_id,
+            owner_user_id=str(current_user.id),
+        )
 
-        messages = db.get_messages_for_conversation(chat_id, limit=limit, offset=offset) or []
+        messages, attachment_urls = await run_in_threadpool(
+            _chat_message_images.read_messages_with_images, db, chat_id, limit=limit, offset=offset, for_completions=True,
+        )
         # Filter deleted
         messages = [m for m in messages if not m.get('deleted')]
         paginated = messages
@@ -5175,7 +5971,11 @@ async def prepare_chat_completion(
                     primary_character_name,
                     participant_aliases,
                 ),
-                "content": _safe_replace_placeholders(msg.get('content'), char_label, user_name)
+                "content": format_message_content(
+                    _safe_replace_placeholders(msg.get('content'), char_label, user_name),
+                    attachment_urls.get(msg["id"], []),
+                    msg.get("image_details"),
+                )
             })
 
         if body.append_user_message:
@@ -5474,12 +6274,161 @@ def _extract_directive_conflicts(text: str) -> list[dict[str, str]]:
     return conflicts
 
 
+def _saved_native_lore_preview(
+    chat_id: str,
+    body: CharacterChatCompletionPrepRequest,
+    db: CharactersRAGDB,
+    owner_id: str,
+) -> dict[str, Any]:
+    """Preview only faithful saved lore; never turn a refused native read into live context."""
+    from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import replace_placeholders
+    from tldw_Server_API.app.core.Character_Chat.frozen_dictionary_context import transform_frozen_user_content
+    from tldw_Server_API.app.core.Character_Chat.modules.character_utils import map_sender_to_role
+    from tldw_Server_API.app.core.Character_Chat.world_book_prompt_context import (
+        WorldBookPromptContext,
+        build_frozen_world_book_prompt_context,
+    )
+    from tldw_Server_API.app.core.Chat.history_context import project_history_context
+    from tldw_Server_API.app.core.Chat.history_selection import (
+        HistorySelectionError,
+        resolve_history_selection,
+        snapshot_to_wire,
+    )
+
+    try:
+        if (
+            body.offset
+            or not body.include_character_context
+            or body.prompt_preset is not None
+            or body.continue_as_user
+            or body.impersonate_user
+            or body.force_narrate
+            or body.message_steering_prompts is not None
+        ):
+            raise HistorySelectionError("unsupported_history_context_preview_controls")
+        with db.transaction() as conn:
+            snapshot = db.get_conversation_history_snapshot(
+                chat_id,
+                owner_client_id=owner_id,
+                conn=conn,
+                lock_for_update=True,
+            )
+            state = db.conversation_resume_store.get_roleplay_resume_state(chat_id, owner_client_id=owner_id, conn=conn)
+            _verify_chat_ownership(state["conversation"], owner_id, chat_id)
+            if snapshot.interpretation_status.get("kind") != "parent_graph_v1":
+                raise HistorySelectionError("unsupported_history_context_preview_interpretation")
+            parents = {row["parent_id"] for row in snapshot.nodes if row["parent_id"] is not None}
+            leaves = [row["id"] for row in snapshot.nodes if row["id"] not in parents]
+            if snapshot.nodes and len(leaves) != 1:
+                raise HistorySelectionError("unsupported_history_context_preview_partial_history")
+            tail = leaves[0] if leaves else None
+            view = {
+                "owner_key": snapshot.owner_key,
+                "conversation_id": chat_id,
+                "interpretation": {"kind": "parent_graph_v1"},
+                "selection_revision": 1,
+                "cursor": {"kind": "after_message", "message_id": tail} if tail else {"kind": "empty"},
+            }
+            resolved = resolve_history_selection(snapshot_to_wire(snapshot), view, "send", "")
+            if resolved["status"] != "ready":
+                raise HistorySelectionError(resolved["code"])
+            if len(resolved["rows"]) != len(snapshot.nodes) or len(snapshot.nodes) > body.limit:
+                raise HistorySelectionError("unsupported_history_context_preview_partial_history")
+            character, character_id, context = project_history_context(
+                state,
+                character_override=str(body.directed_character_id) if body.directed_character_id else None,
+            )
+            plan = context.get("history_world_book_plan")
+            if character is None or character_id is None:
+                raise HistorySelectionError("unsupported_history_context_preview_character")
+            selected = db.get_conversation_history_selected_content(
+                chat_id,
+                [row["id"] for row in resolved["rows"]],
+                snapshot=snapshot,
+                owner_client_id=owner_id,
+                conn=conn,
+            )
+        nodes = {row["id"]: row for row in snapshot.nodes}
+        messages = []
+        for item in selected:
+            extra = item.get("extra_metadata") or {}
+            role = extra.get("sender_role") or map_sender_to_role(nodes[item["id"]]["role"], character.get("name"))
+            if (
+                item["images"]
+                or item.get("tool_calls") is not None
+                or role not in {"user", "assistant", "system"}
+                or any(extra.get(key) is not None for key in ("function_call", "tool_call_id"))
+                or extra.get("content_placeholder_reason") in {"tool_calls", "function_call"}
+            ):
+                raise HistorySelectionError("unsupported_history_context_preview_media_or_tools")
+            text = item["message"]
+            if text:
+                text = replace_placeholders(text, character.get("name", "Char"), "User")
+            messages.append({"role": role, "content": text})
+        if body.append_user_message:
+            current = {"role": "user", "content": body.append_user_message}
+            dictionary_plan = context.get("history_dictionary_plan")
+            if dictionary_plan is not None:
+                if any(
+                    entry["enabled"] and (entry["probability"] != 1.0 or any(entry["timed_effects"].values()))
+                    for step in dictionary_plan["passes"]
+                    for entry in step["entries"]
+                ):
+                    raise HistorySelectionError("unsupported_history_context_preview_nondeterministic_dictionary")
+                try:
+                    current["content"] = transform_frozen_user_content([current], dictionary_plan)[0]
+                except InputError as exc:
+                    raise HistorySelectionError("unsupported_history_context_dictionaries") from exc
+            messages.append(current)
+        lore = build_frozen_world_book_prompt_context(messages, plan) if plan is not None else WorldBookPromptContext()
+    except HistorySelectionError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "status": "unsupported_history_capability"
+                if exc.code.startswith("unsupported_")
+                else "stale_selection",
+                "code": exc.code,
+            },
+        ) from exc
+    text = lore.text
+    bounded = _truncate_to_budget(text, _TOKEN_BUDGET_LOREBOOK) if text else ""
+    estimated = _estimate_tokens(text)
+    effective = _estimate_tokens(bounded)
+    return {
+        "chat_id": chat_id,
+        "character_id": character_id,
+        "character_name": character.get("name"),
+        "sections": [
+            {
+                "name": "lorebook",
+                "content": bounded,
+                "tokens_estimated": estimated,
+                "tokens_effective": effective,
+                "budget": _TOKEN_BUDGET_LOREBOOK,
+                "truncated": bounded != text,
+                "diagnostics": list(lore.legacy_diagnostics),
+            }
+        ],
+        "total_supplemental_tokens": estimated,
+        "total_supplemental_effective_tokens": effective,
+        "supplemental_budget": _TOKEN_BUDGET_LOREBOOK,
+        "budget_status": "caution" if bounded != text else "ok",
+        "message_tokens_estimated": sum(_estimate_tokens(message["content"]) for message in messages),
+        "message_count": len(messages),
+        "warnings": ["Saved native lore only; other prompt sections are not included."],
+        "conflicts": None,
+        "examples": [],
+    }
+
+
 @router.post(
     "/{chat_id}/prompt-preview",
     response_model=PromptPreviewResponse,
     response_model_exclude_unset=True,
     summary="Preview assembled prompt with token budget breakdown",
     tags=["Chat Sessions"],
+    dependencies=[Depends(_reject_session_workspace_scope)],
 )
 async def prompt_assembly_preview(
     chat_id: str = Path(..., description="Chat session ID"),
@@ -5498,10 +6447,18 @@ async def prompt_assembly_preview(
 
         conversation = db.get_conversation_by_id(chat_id)
         _verify_chat_ownership(conversation, current_user.id, chat_id)
+        require_current_persona(db, owner_id=str(current_user.id), conversation=conversation)
+        if body.saved_native_lore:
+            return _saved_native_lore_preview(chat_id, body, db, str(current_user.id))
+
 
         user_name = conversation.get("user_name", "User")
         include_ctx = bool(body.include_character_context)
-        settings_row = db.get_conversation_settings(chat_id)
+        settings_row = _get_completion_settings_row(
+            db,
+            chat_id,
+            owner_user_id=str(current_user.id),
+        )
         settings = _extract_settings(settings_row) if isinstance(settings_row, dict) else {}
 
         messages = db.get_messages_for_conversation(chat_id, limit=body.limit, offset=body.offset) or []
@@ -5790,6 +6747,221 @@ async def prompt_assembly_preview(
         ) from e
 
 
+def _roleplay_nonstream_text(result: Any) -> str | None:
+    """Accept actual provider text, never stringify errors or unknown payloads."""
+    if normalize_provider_stream_error(result) is not None:
+        return None
+    if isinstance(result, (bytes, bytearray)):
+        try:
+            result = result.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    if isinstance(result, dict):
+        choices = result.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            message = choices[0].get("message")
+            if not isinstance(message, dict) or message.get("tool_calls") or message.get("function_call"):
+                return None
+            result = message.get("content")
+        else:
+            result = result.get("text")
+    return result if isinstance(result, str) and result.strip() else None
+
+
+async def _complete_roleplay_resume(
+    chat_id: str,
+    body: CharacterChatCompletionV2Request,
+    db: CharactersRAGDB,
+    current_user: User,
+    http_request: Request | None,
+) -> CharacterChatCompletionV2Response:
+    """Dispatch saved behavior, then retain the reply even when its commit is refused."""
+    from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
+        RoleplayResumeConflictError,
+    )
+    from tldw_Server_API.app.core.Character_Chat.roleplay_resume_prompt import (
+        prepare_roleplay_resume,
+    )
+    from tldw_Server_API.app.core.LLM_Calls.capability_registry import (
+        ProviderCallPolicy,
+    )
+
+    contract = body.tldw_roleplay_resume_v1.model_dump(mode="json")
+    try:
+        prepared = await run_in_threadpool(
+            prepare_roleplay_resume,
+            db,
+            chat_id,
+            contract,
+            owner_client_id=str(current_user.id),
+        )
+        if "completed" in prepared:
+            return CharacterChatCompletionV2Response.model_validate(prepared["completed"])
+        if _active_chat_sync_service(current_user, ConversationScopeParams()) is not None:
+            raise RoleplayResumeConflictError("resume_sync_unsupported")
+    except RoleplayResumeConflictError as exc:
+        raise HTTPException(status_code=409, detail=exc.to_detail()) from exc
+
+    effective = prepared["effective_completion"]
+    provider, model = effective["provider"], effective["model"]
+    # An over-limit user whose saved provider runs on their own key is let through unmarked (TASK-13956).
+    await enforce_llm_quota(current_user.id, provider=provider)
+    limiter = get_character_rate_limiter()
+    current_count = await run_in_threadpool(db.count_messages_for_conversation, chat_id)
+    await limiter.check_message_limit(chat_id, current_count + 1)
+    provider_arguments = prepared["context"]["provider_arguments"]
+    try:
+        guardrail_config = _prompt_cost_guardrails.load_prompt_cost_guardrail_config()
+        if guardrail_config.enabled:
+            decision = _prompt_cost_guardrails.evaluate_prompt_cost_guardrails(
+                build_prompt_cost_envelope(
+                    prepared["context"]["guardrail_messages"],
+                    world_book_text=prepared["context"]["world_book_text"],
+                ),
+                request_options={"max_tokens": None, "streaming": False},
+                config=guardrail_config,
+            )
+            if decision.action == "block":
+                raise HTTPException(
+                    status_code=413,
+                    detail={
+                        "type": "prompt_cost_guardrail_block",
+                        "message": "Prompt cost guardrail blocked request before provider dispatch.",
+                        "prompt_guardrails": decision.to_response_metadata(),
+                    },
+                )
+    except HTTPException:
+        raise
+    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "type": "prompt_cost_guardrail_error",
+                "message": "Prompt cost guardrail evaluation failed before provider dispatch.",
+            },
+        ) from exc
+
+    runtime: ProviderCredentialRuntime | None = None
+    cleanup_claimed = threading.Event()
+    try:
+        runtime = _new_character_credential_runtime(http_request, current_user)
+        credentials = await runtime.resolve(provider, model=model)
+        provider_key = canonical_provider_name(provider)
+        if _provider_metadata.provider_requires_api_key(provider_key) and not provider_auth_is_resolved(
+            provider_key,
+            api_key=credentials.api_key,
+            app_config=credentials.app_config,
+            credentials_resolved=credentials.credentials_resolved,
+        ):
+            record_byok_missing_credentials(provider_key, operation="character_chat")
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error_code": "missing_provider_credentials",
+                    "message": "The saved provider requires credentials.",
+                },
+            )
+        await limiter.check_chat_completion_rate(current_user.id)
+        result = await _execute_character_provider_call(
+            partial(
+                _chat_service.perform_chat_api_call,
+                api_endpoint=provider, llm_surface="character.roleplay_resume",
+                **provider_arguments,
+                api_key=credentials.api_key,
+                call_policy=ProviderCallPolicy(
+                    allow_streaming=False,
+                    allow_tools=False,
+                    allow_response_format=False,
+                    allow_sampling_modifiers=False,
+                    candidate_count=1,
+                ),
+                model=model,
+                streaming=False,
+                user_identifier=str(current_user.id),
+                app_config=credentials.app_config,
+                credentials_resolved=credentials.credentials_resolved,
+                timeout=CHARACTER_PROVIDER_CALL_TIMEOUT_SECONDS,
+                **{PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: credentials},
+            ),
+            credential_runtime=runtime,
+            provider_credentials=credentials,
+            credential_runtime_cleanup_claimed=cleanup_claimed,
+        )
+        if _is_character_lazy_stream(result):
+            await _close_character_provider_stream(result, owned_cleanup=True)
+        content = _roleplay_nonstream_text(result)
+        if content is None:
+            raise HTTPException(
+                status_code=502,
+                detail="The provider returned no usable assistant text.",
+            )
+        try:
+            await await_owned_worker(runtime.mark_used(credentials))
+        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug(
+                "Character credential usage tracking failed error_type={}",
+                type(exc).__name__,
+            )
+
+        def validate_persist(count: int) -> None:
+            if _active_chat_sync_service(current_user, ConversationScopeParams()) is not None:
+                raise RoleplayResumeConflictError("resume_sync_unsupported")
+            limiter.validate_message_limit(chat_id, count)
+
+        unsaved_reason = "reply_too_large" if len(content) > MAX_PERSIST_CONTENT_LENGTH else None
+        if unsaved_reason is None:
+            try:
+                receipt = await await_owned_worker(
+                    run_in_threadpool(
+                        db.conversation_resume_store.commit_roleplay_resume_generation,
+                        chat_id,
+                        prepared,
+                        content,
+                        owner_client_id=str(current_user.id),
+                        validate_message_count=validate_persist,
+                    )
+                )
+            except RoleplayResumeConflictError as exc:
+                unsaved_reason = exc.code
+            except HTTPException as exc:
+                unsaved_reason = "message_limit_reached" if exc.status_code == 403 else "persistence_unavailable"
+            except (
+                BackendDatabaseError,
+                NotFoundError,
+                *_CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS,
+            ) as exc:
+                logger.warning(
+                    "Roleplay reply persistence failed error_type={}",
+                    type(exc).__name__,
+                )
+                unsaved_reason = "persistence_unavailable"
+            else:
+                return CharacterChatCompletionV2Response.model_validate(receipt)
+        context = prepared["context"]
+        return CharacterChatCompletionV2Response.model_validate(
+            {
+                "chat_id": chat_id,
+                "character_id": context["character_id"],
+                "provider": provider,
+                "model": model,
+                "saved": False,
+                "user_message_id": contract["input_message_id"],
+                "assistant_message_id": None,
+                "assistant_content": content,
+                "speaker_character_id": context["character_id"],
+                "speaker_character_name": context["card"]["name"],
+                "lorebook_diagnostics": context.get("lorebook_diagnostics"),
+                "tldw_roleplay_resume_v1": {
+                    **contract,
+                    "unsaved_reason": unsaved_reason,
+                },
+            }
+        )
+    finally:
+        if runtime is not None and not cleanup_claimed.is_set():
+            await await_owned_worker(runtime.close())
+
+
 @router.post(
     "/{chat_id}/complete-v2",
     response_model=CharacterChatCompletionV2Response,
@@ -5806,6 +6978,7 @@ async def prompt_assembly_preview(
         },
     },
     tags=["Chat Sessions"],
+    dependencies=[Depends(_reject_session_workspace_scope)],
 )
 async def character_chat_completion(
     chat_id: str = Path(..., description="Chat session ID"),
@@ -5835,25 +7008,42 @@ async def character_chat_completion(
     stream_cleanup: Any = None
     try:
         import os
+
         body = body or CharacterChatCompletionV2Request()
+
+        if body.tldw_roleplay_resume_v1 is not None:
+            return await _complete_roleplay_resume(
+                chat_id,
+                body,
+                db,
+                current_user,
+                http_request,
+            )
 
         # Validate and ownership
         conversation = db.get_conversation_by_id(chat_id)
         _verify_chat_ownership(conversation, current_user.id, chat_id)
 
+        if require_current_persona(db, owner_id=str(current_user.id), conversation=conversation) is not None:
+            raise HTTPException(status_code=409, detail={"code": "persona_session_generation_unsupported"})
+
         # Prepare rate limiter
         rate_limiter = get_character_rate_limiter()
 
         # Gather character and context
-        user_name = conversation.get('user_name', 'User')
+        user_name = conversation.get("user_name", "User")
         include_ctx = bool(body.include_character_context)
         limit = body.limit
         offset = body.offset
         stream_requested = bool(body.stream)
         save_to_db = body.save_to_db
-        settings_row = db.get_conversation_settings(chat_id)
+        settings_row = _get_completion_settings_row(
+            db,
+            chat_id,
+            owner_user_id=str(current_user.id),
+        )
         history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
-        history_messages = [m for m in history_messages if not m.get('deleted')]
+        history_messages = [m for m in history_messages if not m.get("deleted")]
         turn_context = _resolve_chat_turn_context(
             db=db,
             conversation=conversation,
@@ -5892,6 +7082,10 @@ async def character_chat_completion(
             if body.repetition_penalty is not None
             else character_generation_settings.get("repetition_penalty")
         )
+        # Creation snapshots include 1.0 even for adapters without this optional
+        # sampler. Neutral repetition must not turn a valid completion into 400.
+        if resolved_repetition_penalty == 1.0:
+            resolved_repetition_penalty = None
         resolved_stop = (
             body.stop
             if body.stop is not None
@@ -5913,8 +7107,10 @@ async def character_chat_completion(
             if _active_chat_sync_service(current_user, conversation_scope) is not None:
                 raise _chat_completion_persist_sync_unsupported_error()
 
-        messages = db.get_messages_for_conversation(chat_id, limit=limit, offset=offset) or []
-        messages = [m for m in messages if not m.get('deleted')]
+        messages, attachment_urls = await run_in_threadpool(
+            _chat_message_images.read_messages_with_images, db, chat_id, limit=limit, offset=offset, for_completions=True,
+        )
+        messages = [m for m in messages if not m.get("deleted")]
         paginated = messages
         summary_content = ""
         paginated, summary_content = _apply_auto_summary_to_prompt_messages(
@@ -5950,7 +7146,10 @@ async def character_chat_completion(
                 formatted.append({"role": "system", "content": sys_text.strip()})
         if summary_content:
             formatted.append(
-                {"role": "system", "content": f"Conversation summary:\n{summary_content}"}
+                {
+                    "role": "system",
+                    "content": f"Conversation summary:\n{summary_content}",
+                }
             )
 
         for msg in paginated:
@@ -5960,7 +7159,11 @@ async def character_chat_completion(
                     primary_character_name,
                     participant_aliases,
                 ),
-                "content": _safe_replace_placeholders(msg.get('content'), char_label, user_name)
+                "content": format_message_content(
+                    _safe_replace_placeholders(msg.get('content'), char_label, user_name),
+                    attachment_urls.get(msg["id"], []),
+                    msg.get("image_details"),
+                )
             })
 
         # Optional appended user message
@@ -6075,6 +7278,7 @@ async def character_chat_completion(
             if routing_decision is None:
                 candidate_count = int((routing_debug or {}).get("candidate_count") or 0)
                 if candidate_count > 0:
+                    await enforce_llm_quota_if_the_router_was_refused(current_user.id, routing_debug)
                     raise HTTPException(
                         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                         detail={
@@ -6102,7 +7306,7 @@ async def character_chat_completion(
                 selected_provider,
                 selected_model,
                 provider_debug,
-            ) = resolve_provider_and_model(
+            ) = _chat_service.resolve_provider_and_model(
                 request_data=resolution_req,
                 metrics_default_provider=default_provider,
                 normalize_default_provider=default_provider,
@@ -6120,9 +7324,10 @@ async def character_chat_completion(
                     "message": "Failed to resolve provider and model for character chat completion.",
                 },
             ) from exc
+        await _enforce_character_reply_quota(current_user.id, provider, settings_row, will_persist)
 
         if strict_model_selection and explicit_model_requested:
-            availability = is_model_known_for_provider(provider, model)
+            availability = _chat_service.is_model_known_for_provider(provider, model)
             if availability is False:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -6154,15 +7359,15 @@ async def character_chat_completion(
 
         # Attempt provider call; allow offline simulation for local-llm in test/dev.
         # Offline simulation toggle (supports new flags for clarity, backward compatible with ALLOW_LOCAL_LLM_CALLS)
-        enable_local_llm = parse_boolean(os.getenv("ENABLE_LOCAL_LLM_PROVIDER"))
-        disable_offline_sim = parse_boolean(os.getenv("DISABLE_OFFLINE_SIM"))
-        legacy_allow_local = parse_boolean(os.getenv("ALLOW_LOCAL_LLM_CALLS"))
+        enable_local_llm = _common.parse_boolean(os.getenv("ENABLE_LOCAL_LLM_PROVIDER"))
+        disable_offline_sim = _common.parse_boolean(os.getenv("DISABLE_OFFLINE_SIM"))
+        legacy_allow_local = _common.parse_boolean(os.getenv("ALLOW_LOCAL_LLM_CALLS"))
         offline_sim = provider == "local-llm" and not (enable_local_llm or disable_offline_sim or legacy_allow_local)
         streams_unified = str(os.getenv("STREAMS_UNIFIED", "0")).strip().lower() in {"1", "true", "on", "yes"}
         turn_prompt_guardrail_diagnostics: Optional[dict[str, Any]] = None
         prompt_guardrails_enabled = False
         try:
-            prompt_guardrail_config = load_prompt_cost_guardrail_config()
+            prompt_guardrail_config = _prompt_cost_guardrails.load_prompt_cost_guardrail_config()
             prompt_guardrails_enabled = prompt_guardrail_config.enabled
             if prompt_guardrail_config.enabled:
                 prompt_guardrail_envelope = build_prompt_cost_envelope(
@@ -6173,7 +7378,7 @@ async def character_chat_completion(
                     ),
                     world_book_text=turn_lorebook_text_for_guardrails,
                 )
-                prompt_guardrail_decision = evaluate_prompt_cost_guardrails(
+                prompt_guardrail_decision = _prompt_cost_guardrails.evaluate_prompt_cost_guardrails(
                     prompt_guardrail_envelope,
                     request_options={"max_tokens": body.max_tokens, "streaming": bool(body.stream)},
                     config=prompt_guardrail_config,
@@ -6237,7 +7442,7 @@ async def character_chat_completion(
                     model=model,
                 )
                 provider_key = canonical_provider_name(provider)
-                if provider_requires_api_key(provider_key) and not provider_auth_is_resolved(
+                if _provider_metadata.provider_requires_api_key(provider_key) and not provider_auth_is_resolved(
                     provider_key,
                     api_key=provider_credentials.api_key,
                     app_config=provider_credentials.app_config,
@@ -6254,114 +7459,35 @@ async def character_chat_completion(
 
                 # Enforce per-minute completion rate only for real provider calls.
                 await rate_limiter.check_chat_completion_rate(current_user.id)
-                try:
-                    provider_result_holder: dict[str, Any] = {}
-                    late_cleanup_lock = asyncio.Lock()
-                    late_cleanup_done = False
-
-                    def _invoke_provider_call() -> Any:
-                        result = perform_chat_api_call(
-                            api_endpoint=provider,
-                            messages_payload=formatted,
-                            api_key=provider_credentials.api_key,
-                            temp=resolved_temperature,
-                            top_p=resolved_top_p,
-                            repetition_penalty=resolved_repetition_penalty,
-                            stop=resolved_stop,
-                            model=model,
-                            max_tokens=body.max_tokens,
-                            tools=body.tools,
-                            tool_choice=body.tool_choice,
-                            billing_prompt_cache_intent=body.billing_prompt_cache_intent,
-                            inference_prefix_cache_intent=body.inference_prefix_cache_intent,
-                            streaming=bool(body.stream),
-                            user_identifier=str(current_user.id),
-                            app_config=provider_credentials.app_config,
-                            credentials_resolved=provider_credentials.credentials_resolved,
-                            timeout=CHARACTER_PROVIDER_CALL_TIMEOUT_SECONDS,
-                            **{
-                                PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials,
-                            },
-                        )
-                        provider_result_holder["value"] = result
-                        return result
-
-                    async def _cleanup_abandoned_provider() -> None:
-                        nonlocal late_cleanup_done
-                        async with late_cleanup_lock:
-                            if late_cleanup_done:
-                                return
-                            completed_result = provider_result_holder.get("value")
-                            try:
-                                if _is_character_lazy_stream(completed_result):
-                                    await _close_character_provider_stream(
-                                        completed_result,
-                                        owned_cleanup=True,
-                                    )
-                                elif _character_response_has_nonempty_content(
-                                    completed_result
-                                ):
-                                    await credential_runtime.mark_used(provider_credentials)
-                            finally:
-                                await credential_runtime.close()
-                                late_cleanup_done = True
-
-                    async def _await_and_store(candidate: Any) -> Any:
-                        result = await candidate
-                        provider_result_holder["value"] = result
-                        return result
-
-                    async def _execute_provider_call() -> Any:
-                        result = await _run_bounded_character_sync_call(
-                            _invoke_provider_call,
-                            name="character-provider-call",
-                            timeout_seconds=CHARACTER_PROVIDER_CALL_TIMEOUT_SECONDS,
-                            on_abandoned=_cleanup_abandoned_provider,
-                            cleanup_claimed=credential_runtime_cleanup_claimed,
-                        )
-                        if inspect.isawaitable(result):
-                            result = await await_bounded_owned_operation(
-                                _await_and_store(result),
-                                timeout_seconds=CHARACTER_PROVIDER_CALL_TIMEOUT_SECONDS,
-                                timeout_message="character-provider-call timed out",
-                                on_abandoned=_cleanup_abandoned_provider,
-                                cleanup_claimed=credential_runtime_cleanup_claimed,
-                            )
-                        return result
-
-                    llm_resp = await _execute_provider_call()
-                except asyncio.CancelledError:
-                    raise
-                except ChatAPIError as e:
-                    logger.error(
-                        "Character chat provider call failed error_type={}",
-                        type(e).__name__,
-                    )
-                    try:
-                        provider_status_code = int(
-                            getattr(e, "status_code", status.HTTP_502_BAD_GATEWAY)
-                        )
-                    except (TypeError, ValueError):
-                        provider_status_code = status.HTTP_502_BAD_GATEWAY
-                    if not 400 <= provider_status_code <= 599:
-                        provider_status_code = status.HTTP_502_BAD_GATEWAY
-                    raise_detached_error(
-                        HTTPException(
-                            status_code=provider_status_code,
-                            detail="Chat provider error",
-                        )
-                    )
-                except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error(
-                        "Character chat provider call failed error_type={}",
-                        type(e).__name__,
-                    )
-                    raise_detached_error(
-                        HTTPException(
-                            status_code=status.HTTP_502_BAD_GATEWAY,
-                            detail="Chat provider error",
-                        )
-                    )
+                llm_resp = await _execute_character_provider_call(
+                    partial(
+                        _chat_service.perform_chat_api_call,
+                        api_endpoint=provider, llm_surface="character.completion",
+                        messages_payload=formatted,
+                        api_key=provider_credentials.api_key,
+                        temp=resolved_temperature,
+                        top_p=resolved_top_p,
+                        repetition_penalty=resolved_repetition_penalty,
+                        stop=resolved_stop,
+                        model=model,
+                        max_tokens=body.max_tokens,
+                        tools=body.tools,
+                        tool_choice=body.tool_choice,
+                        billing_prompt_cache_intent=body.billing_prompt_cache_intent,
+                        inference_prefix_cache_intent=body.inference_prefix_cache_intent,
+                        streaming=bool(body.stream),
+                        user_identifier=str(current_user.id),
+                        app_config=provider_credentials.app_config,
+                        credentials_resolved=provider_credentials.credentials_resolved,
+                        timeout=CHARACTER_PROVIDER_CALL_TIMEOUT_SECONDS,
+                        **{
+                            PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials,
+                        },
+                    ),
+                    credential_runtime=credential_runtime,
+                    provider_credentials=provider_credentials,
+                    credential_runtime_cleanup_claimed=credential_runtime_cleanup_claimed,
+                )
                 if bool(body.stream) and _is_character_lazy_stream(llm_resp):
                     stream_cleanup = _build_character_stream_cleanup(
                         runtime=credential_runtime,
@@ -6402,24 +7528,24 @@ async def character_chat_completion(
                     payload = provider_stream_error_payload(
                         normalized_error or "provider_unavailable"
                     )
-                    return ensure_sse_line(f"data: {json.dumps(payload)}"), True
+                    return sse_data(payload), True
                 if any(
                     line.lower().startswith("event:")
                     and line.partition(":")[2].strip().lower() == "error"
                     for line in lines
                 ):
                     payload = provider_stream_error_payload("provider_unavailable")
-                    return ensure_sse_line(f"data: {json.dumps(payload)}"), True
+                    return sse_data(payload), True
 
                 for line in lines:
                     if not line.lower().startswith("data:"):
                         continue
                     payload_text = line.partition(":")[2].strip()
-                    if not payload_text or payload_text.lower() == "[done]":
+                    if not payload_text or is_done_line(line):
                         continue
                     if payload_text.lower().startswith("error:"):
                         payload = provider_stream_error_payload("provider_unavailable")
-                        return ensure_sse_line(f"data: {json.dumps(payload)}"), True
+                        return sse_data(payload), True
                     try:
                         decoded = json.loads(payload_text)
                     except (TypeError, ValueError, json.JSONDecodeError):
@@ -6431,7 +7557,7 @@ async def character_chat_completion(
                     ).strip().lower() != "error":
                         continue
                     payload = provider_stream_error_payload(decoded)
-                    return ensure_sse_line(f"data: {json.dumps(payload)}"), True
+                    return sse_data(payload), True
 
                 # If line looks like SSE control or data, keep as-is; otherwise normalize
                 lower = stripped.lower()
@@ -6477,6 +7603,9 @@ async def character_chat_completion(
                 return []
             return [text[i : i + size] for i in range(0, len(text), size)]
 
+        # Intermediaries must deliver SSE frames without compression buffering.
+        sse_headers = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
+
         def _stream_text_as_sse(text: str) -> StreamingResponse:
             async def _stream_text():
                 try:
@@ -6493,7 +7622,7 @@ async def character_chat_completion(
                             {"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}
                         ],
                     }
-                    yield f"data: {json.dumps(head)}\n\n"
+                    yield sse_data(head)
 
                     for chunk in _chunk_text(text):
                         data = {
@@ -6505,7 +7634,7 @@ async def character_chat_completion(
                                 {"index": 0, "delta": {"content": chunk}, "finish_reason": None}
                             ],
                         }
-                        yield f"data: {json.dumps(data)}\n\n"
+                        yield sse_data(data)
 
                     tail = {
                         "id": stream_id,
@@ -6516,16 +7645,17 @@ async def character_chat_completion(
                             {"index": 0, "delta": {}, "finish_reason": "stop"}
                         ],
                     }
-                    yield f"data: {json.dumps(tail)}\n\n"
-                    yield "data: [DONE]\n\n"
+                    yield sse_data(tail)
+                    yield sse_done()
                 except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:
-                    yield f"data: {json.dumps({'error': str(e)})}\n\n"
-                    yield "data: [DONE]\n\n"
+                    logger.debug(
+                        "Character buffered stream failure error_type={}",
+                        type(e).__name__,
+                    )
+                    yield sse_data({'error': 'An internal error has occurred.'})
+                    yield sse_done()
 
-            headers = {}
-            if streams_unified:
-                headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
-            return StreamingResponse(_stream_text(), media_type="text/event-stream", headers=headers)
+            return StreamingResponse(_stream_text(), media_type="text/event-stream", headers=sse_headers)
 
         # Initialize assistant_text to avoid potential UnboundLocalError in edge cases
         assistant_text = ""
@@ -6535,7 +7665,7 @@ async def character_chat_completion(
             last_user = None
             for m in reversed(formatted):
                 if m.get("role") == "user":
-                    last_user = m.get("content")
+                    last_user = _extract_character_latest_user_turn_text([m])
                     break
             assistant_text = (last_user or "OK").strip()
             assistant_tool_calls = []
@@ -6597,11 +7727,11 @@ async def character_chat_completion(
                 async def _handle_chunk(chunk: Any) -> bool:
                     nonlocal chunk_count, total_bytes
                     chunk_count += 1
-                    if chunk_count > MAX_STREAMING_CHUNKS:
+                    if chunk_count > _constants.MAX_STREAMING_CHUNKS:
                         stream_success_state["successful"] = False
                         logger.warning(
                             "Streaming chunk limit exceeded ({})",
-                            MAX_STREAMING_CHUNKS,
+                            _constants.MAX_STREAMING_CHUNKS,
                         )
                         await _emit_stream_limit_error("Streaming limit exceeded.")
                         return False
@@ -6611,11 +7741,11 @@ async def character_chat_completion(
                         return True
 
                     total_bytes += len(line.encode("utf-8"))
-                    if total_bytes > MAX_STREAMING_BYTES:
+                    if total_bytes > _constants.MAX_STREAMING_BYTES:
                         stream_success_state["successful"] = False
                         logger.warning(
                             "Streaming byte limit exceeded ({})",
-                            MAX_STREAMING_BYTES,
+                            _constants.MAX_STREAMING_BYTES,
                         )
                         await _emit_stream_limit_error("Streaming size limit exceeded.")
                         return False
@@ -6626,9 +7756,13 @@ async def character_chat_completion(
                         await stream.done()
                         return False
 
-                    if line.strip().lower() == "data: [done]":
+                    if is_done_line(line):
                         await stream.done()
                         return False
+
+                    if is_empty_choices_usage_chunk(line):
+                        # OpenAI's usage chunk, which this request cannot ask for: not sent (TASK-13951).
+                        return True
 
                     if _character_stream_line_has_semantic_output(line):
                         stream_success_state["successful"] = True
@@ -6659,7 +7793,9 @@ async def character_chat_completion(
                             "Character stream provider failure error_type={}",
                             type(exc).__name__,
                         )
-                        await stream.error("provider_error", "Chat provider error")
+                        payload = provider_stream_error_payload(exc)
+                        await stream.send_json(payload)
+                        await stream.done()
                     except Exception as exc:  # noqa: BLE001 - lazy adapter failures are terminal frames
                         stream_success_state["successful"] = False
                         logger.debug(
@@ -6684,14 +7820,10 @@ async def character_chat_completion(
                             await producer
                         await stream_cleanup()
 
-                headers = {
-                    "Cache-Control": "no-cache",
-                    "X-Accel-Buffering": "no",
-                }
                 response = StreamingResponse(
                     _generator(),
                     media_type="text/event-stream",
-                    headers=headers,
+                    headers=sse_headers,
                     background=BackgroundTask(stream_cleanup),
                 )
                 credential_runtime_owned_by_stream = True
@@ -6713,13 +7845,13 @@ async def character_chat_completion(
                         ),
                     ):
                         chunk_count += 1
-                        if chunk_count > MAX_STREAMING_CHUNKS:
+                        if chunk_count > _constants.MAX_STREAMING_CHUNKS:
                             stream_success_state["successful"] = False
                             logger.warning(
                                 "Streaming chunk limit exceeded ({})",
-                                MAX_STREAMING_CHUNKS,
+                                _constants.MAX_STREAMING_CHUNKS,
                             )
-                            yield f"data: {json.dumps({'error': 'Streaming limit exceeded.'})}\n\n"
+                            yield sse_data({'error': 'Streaming limit exceeded.'})
                             break
 
                         line, terminal_error = _coerce_sse_line(chunk)
@@ -6727,13 +7859,13 @@ async def character_chat_completion(
                             continue
 
                         total_bytes += len(line.encode("utf-8"))
-                        if total_bytes > MAX_STREAMING_BYTES:
+                        if total_bytes > _constants.MAX_STREAMING_BYTES:
                             stream_success_state["successful"] = False
                             logger.warning(
                                 "Streaming byte limit exceeded ({})",
-                                MAX_STREAMING_BYTES,
+                                _constants.MAX_STREAMING_BYTES,
                             )
-                            yield f"data: {json.dumps({'error': 'Streaming size limit exceeded.'})}\n\n"
+                            yield sse_data({'error': 'Streaming size limit exceeded.'})
                             break
 
                         if terminal_error:
@@ -6741,13 +7873,16 @@ async def character_chat_completion(
                             yield ensure_sse_line(line)
                             break
 
-                        normalized = line.strip().lower()
-                        done_sent = normalized == "data: [done]"
+                        if is_done_line(line):
+                            done_sent = True
+                            yield sse_done()
+                            break
+                        if is_empty_choices_usage_chunk(line):
+                            # OpenAI's usage chunk, which this request cannot ask for: not sent (TASK-13951).
+                            continue
                         if _character_stream_line_has_semantic_output(line):
                             stream_success_state["successful"] = True
                         yield ensure_sse_line(line)
-                        if done_sent:
-                            break
                 except asyncio.CancelledError:
                     raise
                 except ChatAPIError as exc:
@@ -6756,22 +7891,23 @@ async def character_chat_completion(
                         "Character stream provider failure error_type={}",
                         type(exc).__name__,
                     )
-                    yield f"data: {json.dumps({'error': 'Chat provider error'})}\n\n"
+                    yield sse_data(provider_stream_error_payload(exc))
                 except Exception as exc:  # noqa: BLE001 - lazy adapter failures are terminal frames
                     stream_success_state["successful"] = False
                     logger.debug(
                         "Character stream failure error_type={}",
                         type(exc).__name__,
                     )
-                    yield f"data: {json.dumps({'error': 'An internal error has occurred.'})}\n\n"
+                    yield sse_data({'error': 'An internal error has occurred.'})
                 finally:
                     await stream_cleanup()
                 if not done_sent:
-                    yield "data: [DONE]\n\n"
+                    yield sse_done()
 
             response = StreamingResponse(
                 _sse_provider(),
                 media_type="text/event-stream",
+                headers=sse_headers,
                 background=BackgroundTask(stream_cleanup),
             )
             credential_runtime_owned_by_stream = True
@@ -6799,6 +7935,7 @@ async def character_chat_completion(
             fallback_mood_topic=resolved_mood_topic,
         )
         assistant_text = resolved_emotes.clean_text
+        validated_tool_calls = _validate_character_answer(assistant_text, assistant_tool_calls)
         resolved_mood_label = resolved_emotes.mood_label
         resolved_mood_confidence = resolved_emotes.mood_confidence
         resolved_mood_topic = resolved_emotes.mood_topic
@@ -6814,7 +7951,7 @@ async def character_chat_completion(
             )
             # Persist appended user message first, if any
             if body.append_user_message:
-                appended_user_id = post_message_to_conversation(
+                appended_user_id = _Character_Chat_Lib_facade.post_message_to_conversation(
                     db=db,
                     conversation_id=chat_id,
                     character_name=char_label,
@@ -6831,7 +7968,7 @@ async def character_chat_completion(
 
             # Persist assistant response (tool_calls stored in metadata only)
             assistant_content_for_storage = assistant_text if assistant_text else " "
-            assistant_msg_id = post_message_to_conversation(
+            assistant_msg_id = _Character_Chat_Lib_facade.post_message_to_conversation(
                 db=db,
                 conversation_id=chat_id,
                 character_name=char_label,
@@ -6868,11 +8005,6 @@ async def character_chat_completion(
                 metadata_extra["prompt_guardrails"] = turn_prompt_guardrail_diagnostics
             if visual_identity_metadata:
                 metadata_extra.update(visual_identity_metadata)
-            validated_tool_calls = (
-                _validate_and_truncate_tool_calls(assistant_tool_calls)
-                if assistant_tool_calls
-                else None
-            )
             try:
                 db.add_message_metadata(
                     assistant_msg_id,
@@ -7072,8 +8204,12 @@ async def list_chat_sessions(
                     conv["message_count"] = message_counts.get(conv_id, 0)
                     continue
 
-                messages = db.get_messages_for_conversation(conv["id"], limit=1000)
-                conv["message_count"] = len(messages) if messages else 0
+                # Bounded fallback: a per-conversation COUNT(*) — never
+                # materialize message rows just to count them.
+                try:
+                    conv["message_count"] = db.count_messages_for_conversation(conv_id)
+                except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+                    conv["message_count"] = 0
         else:
             for conv in user_conversations:
                 conv["message_count"] = None
@@ -7083,21 +8219,38 @@ async def list_chat_sessions(
             user_conversations,
             user_id_str,
         )
-
-        chats: list[ChatSessionResponse] = []
+        chats: list[ChatSessionListItem] = []
+        workspace_visibility_cache: dict[str, bool] = {}
+        settings_map: dict[str, dict[str, Any]] = {}
+        if include_settings:
+            settings_ids = [str(conv["id"]) for conv in user_conversations if conv.get("id")]
+            if settings_ids:
+                if hasattr(db, "get_conversation_settings_for_ids"):
+                    settings_map = db.get_conversation_settings_for_ids(settings_ids)
+                else:
+                    # Compatibility fallback for DB objects exposing only the
+                    # per-conversation API.
+                    settings_map = {
+                        conv_id: row
+                        for conv_id in settings_ids
+                        if (row := db.get_conversation_settings(conv_id)) is not None
+                    }
         for conv in user_conversations:
             settings_payload: Optional[dict[str, Any]] = None
             if include_settings:
-                settings_row = db.get_conversation_settings(conv['id'])
-                settings_payload = (settings_row or {}).get("settings") or {}
+                settings_row = settings_map.get(str(conv['id']))
+                stored_settings = (settings_row or {}).get("settings")
+                settings_payload = _public_chat_settings(stored_settings)
             chats.append(
-                _convert_db_conversation_to_response(
+                _convert_db_conversation_to_list_item(
                     _attach_conversation_assistant_names_from_lookups(
                         conv,
                         character_names=character_names,
                         persona_names=persona_names,
                     ),
                     settings=settings_payload,
+                    db=db, user_id=user_id_str,
+                    workspace_visibility_cache=workspace_visibility_cache,
                 )
             )
 
@@ -7203,7 +8356,9 @@ async def update_chat_session(
                 db,
                 updated_conv,
                 str(current_user.id),
-            )
+            ),
+            resume_state=db.conversation_resume_store.get_roleplay_resume_state(chat_id),
+            db=db, user_id=str(current_user.id),
         )
 
     except ConflictError as e:
@@ -7227,6 +8382,7 @@ async def update_chat_session(
     "/{chat_id}/settings",
     response_model=ChatSettingsResponse,
     summary="Get chat settings",
+    dependencies=[Depends(require_expected_user)],
     tags=["Chat Sessions"],
 )
 async def get_chat_settings(
@@ -7236,13 +8392,26 @@ async def get_chat_settings(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
+    return await run_in_threadpool(_get_chat_settings_sync, chat_id, scope_type, workspace_id, db, current_user)
+
+
+def _get_chat_settings_sync(
+    chat_id: str,
+    scope_type: Literal["global", "workspace"] | None,
+    workspace_id: str | None,
+    db: CharactersRAGDB,
+    current_user: User,
+) -> ChatSettingsResponse:
+    """Keep attachment lookups and the settings operation on one worker thread."""
     try:
         scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)
         _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
 
         settings_row = db.get_conversation_settings(chat_id)
-        settings = (settings_row.get("settings") or {}) if settings_row else {}
+        settings = _public_chat_settings(
+            (settings_row.get("settings") or {}) if settings_row else {}
+        )
         # Internal bootstrap metadata alone should not count as user-visible settings.
         if settings and set(settings.keys()) <= {"greetingsChecksum"}:
             settings = {}
@@ -7303,6 +8472,7 @@ async def get_chat_settings(
     "/{chat_id}/settings",
     response_model=ChatSettingsResponse,
     summary="Update chat settings",
+    dependencies=[Depends(require_expected_user)],
     tags=["Chat Sessions"],
 )
 async def update_chat_settings(
@@ -7313,36 +8483,155 @@ async def update_chat_settings(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
+    return await run_in_threadpool(_update_chat_settings_sync, payload, chat_id, scope_type, workspace_id, db, current_user)
+
+
+def _update_chat_settings_sync(
+    payload: ChatSettingsUpdate,
+    chat_id: str,
+    scope_type: Literal["global", "workspace"] | None,
+    workspace_id: str | None,
+    db: CharactersRAGDB,
+    current_user: User,
+) -> ChatSettingsResponse:
+    """Keep attachment lookups and the settings operation on one worker thread."""
     try:
         scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)
         _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
+
+        reserved_keys = _INTERNAL_CHAT_SETTINGS_KEYS.intersection(
+            (payload.settings or {}).keys()
+        )
+        if reserved_keys:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{sorted(reserved_keys)[0]} is reserved resume-contract state",
+            )
 
         incoming_settings = _validate_chat_settings_payload(
             payload.settings or {},
             owner_user_id=str(current_user.id),
         )
 
-        existing_row = db.get_conversation_settings(chat_id)
-        existing_settings = (existing_row or {}).get("settings") or {}
-        merged_settings = _merge_conversation_settings(existing_settings, incoming_settings)
-        merged_settings = _validate_chat_settings_payload(
-            merged_settings,
-            owner_user_id=str(current_user.id),
-        )
+        with db.transaction() as conn:
+            resume_state = db.conversation_resume_store.get_roleplay_resume_state(
+                chat_id,
+                conn=conn,
+                lock_for_update=True,
+                owner_client_id=str(current_user.id),
+            )
+            conversation = resume_state.get("conversation")
+            _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
+            existing_settings = resume_state.get("settings") or {}
+            merged_settings = _merge_conversation_settings(
+                existing_settings,
+                incoming_settings,
+            )
+            internal_settings = {
+                key: existing_settings[key]
+                for key in _INTERNAL_CHAT_SETTINGS_KEYS
+                if key in existing_settings
+            }
+            merged_settings = _validate_chat_settings_payload(
+                _public_chat_settings(merged_settings),
+                owner_user_id=str(current_user.id),
+            )
+            merged_settings.update(internal_settings)
 
-        if not db.upsert_conversation_settings(chat_id, merged_settings):
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update chat settings")
+            snapshot = resume_state.get("behavior_snapshot")
+            snapshot_valid = (
+                isinstance(snapshot, Mapping) and snapshot.get("status") == "valid"
+            )
+            if snapshot_valid:
+                reject_resumable_behavior_credentials(incoming_settings)
+            if snapshot_valid and _BEHAVIOR_SETTING_KEYS.intersection(incoming_settings):
+                materialization_keys = set(incoming_settings)
+                if not _incoming_settings_timestamp_wins(
+                    _parse_iso_timestamp(existing_settings.get("updatedAt")),
+                    _parse_iso_timestamp(incoming_settings.get("updatedAt")),
+                ):
+                    # A discarded assignment cannot refresh frozen catalog content.
+                    # Previously absent fields still survive the existing merge.
+                    materialization_keys.difference_update(
+                        {"chat_dictionary_id", "chat_dictionary_ids", "conversationContext"}.intersection(existing_settings)
+                    )
+                materialized = materialize_roleplay_behavior_settings(
+                    conn,
+                    conversation=conversation,
+                    resume_state=resume_state,
+                    merged_settings=merged_settings,
+                    owner_user_id=str(current_user.id),
+                    changed_keys=materialization_keys,
+                )
+                if materialized is not None:
+                    merged_settings["roleplayBehaviorV1"] = materialized
+                    merged_settings.pop(PENDING_GREETING_SETTINGS_KEY, None)
+                    merged_settings["roleplayResumeV1"] = {
+                        "resumeEligible": True,
+                        "resumeIneligibleReason": None,
+                        "effectiveCompletion": materialized["values"][
+                            "effective_completion"
+                        ],
+                    }
+                elif "greetingSelectionId" in incoming_settings or (
+                    incoming_settings.get("useCharacterDefault") is True
+                ):
+                    selection_id = merged_settings.get("greetingSelectionId")
+                    if (
+                        incoming_settings.get("useCharacterDefault") is True
+                        and "greetingSelectionId" not in incoming_settings
+                    ):
+                        selection_id = None
+                        merged_settings["greetingSelectionId"] = None
+                    if isinstance(selection_id, str) and selection_id.strip():
+                        pending_greeting = build_pending_greeting_authority(
+                            conn,
+                            conversation=conversation,
+                            resume_state=resume_state,
+                            selection_id=selection_id,
+                        )
+                        merged_settings[PENDING_GREETING_SETTINGS_KEY] = pending_greeting
+                        merged_settings["greetingsChecksum"] = pending_greeting["values"][
+                            "greetings_checksum"
+                        ]
+                    else:
+                        merged_settings.pop(PENDING_GREETING_SETTINGS_KEY, None)
+
+            merged_settings = _validate_final_chat_settings_storage(
+                merged_settings,
+                resume_state=resume_state,
+                conversation=conversation,
+            )
+
+            if not db.upsert_conversation_settings(
+                chat_id,
+                merged_settings,
+                conn=conn,
+                expected_settings_version=resume_state["settings_version"] or 0,
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to update chat settings",
+                )
 
         settings_row = db.get_conversation_settings(chat_id)
 
         return ChatSettingsResponse(
             conversation_id=chat_id,
-            settings=(settings_row or {}).get("settings") or merged_settings,
+            settings=_public_chat_settings(
+                (settings_row or {}).get("settings") or merged_settings
+            ),
             last_modified=(settings_row or {}).get("last_modified") or datetime.now(timezone.utc),
         )
     except HTTPException:
         raise
+    except ConflictError as exc:
+        logger.warning(f"Concurrent settings update for {chat_id}: {exc}")
+        raise map_db_error_to_http(exc) from exc
+    except InputError as exc:
+        logger.warning(f"Invalid behavior settings for {chat_id}: {exc}")
+        raise map_db_error_to_http(exc) from exc
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
         logger.error(f"Error updating chat settings for {chat_id}: {exc}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update chat settings") from exc
@@ -7365,7 +8654,13 @@ async def delete_chat_session(
     current_user: User = Depends(get_request_user)
 ) -> Response:
     """
-    Soft delete a chat session.
+    Soft delete a chat session (move it to Trash), or permanently delete a trashed one.
+
+    Moving a chat to Trash only marks the conversation row deleted. Its messages
+    are left untouched: every message read joins on the conversation's
+    ``deleted`` flag, so they are hidden while the chat is in Trash, and
+    ``POST /{chat_id}/restore`` brings the transcript back exactly as it was.
+    Messages the user deleted individually before trashing stay deleted.
 
     Args:
         chat_id: Chat session ID
@@ -7433,99 +8728,125 @@ async def delete_chat_session(
                         break
                     fetch_offset += fetch_limit
 
-                for message in child_messages:
-                    message_id = str(message.get("id") or "")
-                    if not message_id:
+                # Rows Sync never saw (the chat predates the profile, or a message was saved
+                # by a path that publishes nothing) are deleted directly, as without a
+                # profile (#3181), and then published by id, so a device that kept a copy
+                # outside Sync deletes it too (Q8). Published rows are tombstoned as before.
+                # Either way every message goes first, then the chat.
+                message_versions = {
+                    str(message["id"]): message.get("version", 1) for message in child_messages if message.get("id")
+                }
+                chat_object = ("chat.conversation", chat_id)
+                owner = str(current_user.id)
+
+                def message_tombstone_payload(message_id: str) -> dict[str, object]:
+                    return {
+                        "id": message_id,
+                        "deleted": True,
+                        "conversation_id": chat_id,
+                        "client_id": owner,
+                        "owner_user_id": owner,
+                    }
+
+                chat_tombstone_payload: dict[str, object] = {
+                    "id": chat_id,
+                    "deleted": True,
+                    "client_id": owner,
+                    "owner_user_id": owner,
+                }
+
+                def delete_messages_directly(unpublished: Sequence[tuple[str, str]]) -> None:
+                    # The chat is in the list when it is unpublished too. It goes last, below.
+                    with db.transaction() as conn:
+                        for domain, message_id in unpublished:
+                            if domain == "chat.message":
+                                db.soft_delete_message(message_id, message_versions[message_id], conn=conn)
+
+                def delete_chat_directly(_unpublished: Sequence[tuple[str, str]]) -> None:
+                    db.soft_delete_conversation(
+                        chat_id,
+                        expected_version if expected_version is not None else conversation.get('version', 1),
+                    )
+
+                # One check covers the whole chat, so a dataset that cannot take a needed
+                # tombstone refuses the request before anything is deleted.
+                published = await run_in_threadpool(
+                    delete_unenrolled_server_origin_objects,
+                    sync_service,
+                    user_id=owner,
+                    objects=[*(("chat.message", message_id) for message_id in message_versions), chat_object],
+                    delete=delete_messages_directly,
+                    # The chat is not deleted by this call, so only its messages are published here.
+                    tombstones=[
+                        AppliedServerOriginObject(
+                            domain="chat.message",
+                            operation="tombstone",
+                            object_id=message_id,
+                            parent_id=chat_id,
+                            payload=message_tombstone_payload(message_id),
+                        )
+                        for message_id in message_versions
+                    ],
+                    source="server_api",
+                )
+                for domain, message_id in published:
+                    if domain != "chat.message":
                         continue
                     capture_server_origin_mutation(
                         sync_service,
-                        user_id=str(current_user.id),
+                        user_id=owner,
                         domain="chat.message",
                         operation="tombstone",
                         object_id=message_id,
                         parent_id=chat_id,
-                        payload={
-                            "id": message_id,
-                            "deleted": True,
-                            "conversation_id": chat_id,
-                            "client_id": str(current_user.id),
-                            "owner_user_id": str(current_user.id),
-                        },
+                        payload=message_tombstone_payload(message_id),
                         source="server_api",
                     )
-                capture_server_origin_mutation(
-                    sync_service,
-                    user_id=str(current_user.id),
-                    domain="chat.conversation",
-                    operation="tombstone",
-                    object_id=chat_id,
-                    payload={
-                        "id": chat_id,
-                        "deleted": True,
-                        "client_id": str(current_user.id),
-                        "owner_user_id": str(current_user.id),
-                    },
-                    source="server_api",
-                )
+                chat_is_published = chat_object in published
+                if not chat_is_published:
+                    # Checked again under the fence: the chat is deleted directly only if it
+                    # still has no Sync history.
+                    chat_is_published = bool(
+                        await run_in_threadpool(
+                            delete_unenrolled_server_origin_objects,
+                            sync_service,
+                            user_id=owner,
+                            objects=[chat_object],
+                            delete=delete_chat_directly,
+                            tombstones=[
+                                AppliedServerOriginObject(
+                                    domain="chat.conversation",
+                                    operation="tombstone",
+                                    object_id=chat_id,
+                                    payload=chat_tombstone_payload,
+                                )
+                            ],
+                            source="server_api",
+                        )
+                    )
+                if chat_is_published:
+                    capture_server_origin_mutation(
+                        sync_service,
+                        user_id=owner,
+                        domain="chat.conversation",
+                        operation="tombstone",
+                        object_id=chat_id,
+                        payload=chat_tombstone_payload,
+                        source="server_api",
+                    )
+            except (ConflictError, CharactersRAGDBError):
+                # A refused direct delete is the owner database's answer, not a Sync failure.
+                raise
             except Exception as sync_exc:
                 raise _chat_sync_http_error(sync_exc) from sync_exc
             logger.info(f"Soft deleted chat session {chat_id} by user {current_user.id}")
             return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-        # Delete messages in batches using offset-based pagination to avoid unbounded memory
-        # Track failed message IDs to prevent infinite loops when deletions fail
-        batch_size = 100
-        max_batches = 1000  # Safety limit: max 100,000 messages per conversation
-        total_deleted = 0
-        consecutive_empty_batches = 0
-        max_empty_batches = 3  # Stop after consecutive empty batches (indicates completion)
-        failed_message_ids: set = set()  # Track messages that failed to delete
-
-        for _batch_num in range(max_batches):
-            # Fetch non-deleted messages only (include_deleted=False is default)
-            batch = db.get_messages_for_conversation(chat_id, limit=batch_size, offset=0)
-
-            # Filter out messages that previously failed to delete to prevent infinite loops
-            batch = [m for m in batch if m.get("id") not in failed_message_ids]
-
-            if not batch:
-                consecutive_empty_batches += 1
-                if consecutive_empty_batches >= max_empty_batches:
-                    break
-                continue
-
-            consecutive_empty_batches = 0  # Reset counter on successful batch
-
-            # Delete messages in this batch
-            batch_deleted = 0
-            for msg in batch:
-                msg_id = msg.get("id")
-                if not msg_id:
-                    continue
-                try:
-                    db.soft_delete_message(msg_id, msg.get("version", 1))
-                    batch_deleted += 1
-                except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-                    logger.warning("Failed to soft-delete message {} during conversation delete.", msg_id)
-                    failed_message_ids.add(msg_id)  # Track failed deletions
-
-            total_deleted += batch_deleted
-
-            # If we couldn't delete any messages in this batch, we might be stuck
-            if batch_deleted == 0:
-                consecutive_empty_batches += 1
-                if consecutive_empty_batches >= max_empty_batches:
-                    logger.warning(f"Stopping message deletion for {chat_id} after {total_deleted} messages - possible stuck state")
-                    break
-
-        if failed_message_ids:
-            logger.warning(f"Failed to delete {len(failed_message_ids)} messages from conversation {chat_id}: {failed_message_ids}")
-
-        logger.debug(f"Deleted {total_deleted} messages from conversation {chat_id}")
-
-        # Soft delete conversation via DB abstraction (optimistic locking)
+        # Trash only the conversation row. Its messages stay as they are, hidden by
+        # the conversation's deleted flag, so restore returns the same transcript
+        # and never resurrects messages that were deleted individually beforehand
+        # (CS-N2, #3104).
         exp_ver = expected_version if expected_version is not None else conversation.get('version', 1)
-        # Finally soft delete the conversation
         db.soft_delete_conversation(chat_id, exp_ver)
 
         logger.info(f"Soft deleted chat session {chat_id} by user {current_user.id}")
@@ -7568,6 +8889,11 @@ async def restore_chat_session(
 
         # Already active: return current state as idempotent success.
         if not conversation.get("deleted"):
+            db.restore_conversation(
+                chat_id,
+                expected_version if expected_version is not None else conversation.get("version", 1),
+                require_already_active=True,
+            )
             try:
                 conversation['message_count'] = db.count_messages_for_conversation(chat_id)
             except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
@@ -7577,7 +8903,9 @@ async def restore_chat_session(
                     db,
                     conversation,
                     str(current_user.id),
-                )
+                ),
+                resume_state=db.conversation_resume_store.get_roleplay_resume_state(chat_id),
+                db=db, user_id=str(current_user.id),
             )
 
         if _active_chat_sync_service(current_user, scope) is not None:
@@ -7597,7 +8925,9 @@ async def restore_chat_session(
                 db,
                 restored,
                 str(current_user.id),
-            )
+            ),
+            resume_state=db.conversation_resume_store.get_roleplay_resume_state(chat_id),
+            db=db, user_id=str(current_user.id),
         )
 
     except ConflictError as e:
@@ -7847,6 +9177,7 @@ async def export_chat_history(
 # Persist streamed assistant content
 # ========================================================================
 
+
 @router.post(
     "/{chat_id}/completions/persist",
     response_model=CharacterChatStreamPersistResponse,
@@ -7858,6 +9189,7 @@ async def export_chat_history(
     tags=["Chat Sessions"],
 )
 async def persist_streamed_assistant_message(
+    request: Request,
     chat_id: str = Path(..., description="Chat session ID"),
     body: CharacterChatStreamPersistRequest = Body(...),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
@@ -7873,102 +9205,110 @@ async def persist_streamed_assistant_message(
         if _active_chat_sync_service(current_user, conversation_scope) is not None:
             raise _chat_completion_persist_sync_unsupported_error()
 
-        settings_row = db.get_conversation_settings(chat_id)
-        history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
-        history_messages = [m for m in history_messages if not m.get("deleted")]
+        if body.tldw_history_admission_v1 is not None:
+            # Client-composed result provenance is stable across later branch,
+            # participant, and live-card changes. These are display metadata,
+            # never an authorization or conversation-selection authority.
+            resolved_speaker_id = body.speaker_character_id
+            resolved_speaker_name = (body.speaker_character_name or "").strip() or "Assistant"
+            resolved_turn_mode = "single"
+        else:
+            settings_row = db.get_conversation_settings(chat_id)
+            history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
+            history_messages = [m for m in history_messages if not m.get("deleted")]
 
-        turn_context = _resolve_chat_turn_context(
-            db=db,
-            conversation=conversation,
-            settings_row=settings_row,
-            history_messages=history_messages,
-            directed_character_id=body.speaker_character_id,
-        )
-        if (
-            body.speaker_character_id is not None
-            and not turn_context.get("directed_character_applied")
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="speaker_character_id must reference a selected participant in this chat",
+            turn_context = _resolve_chat_turn_context(
+                db=db,
+                conversation=conversation,
+                settings_row=settings_row,
+                history_messages=history_messages,
+                directed_character_id=body.speaker_character_id,
             )
-
-        participants = turn_context.get("participants") or []
-        participants_by_alias: dict[str, dict[str, Any]] = {}
-        for participant in participants:
-            aliases = _normalize_sender_aliases([participant.get("name", "")])
-            for alias in aliases:
-                participants_by_alias.setdefault(alias, participant)
-
-        resolved_participant: Optional[dict[str, Any]] = None
-        requested_speaker_name = (
-            body.speaker_character_name.strip()
-            if isinstance(body.speaker_character_name, str)
-            else ""
-        )
-
-        if body.speaker_character_id is not None:
-            requested_id = _normalize_character_id(body.speaker_character_id)
-            resolved_participant = next(
-                (
-                    participant
-                    for participant in participants
-                    if _normalize_character_id(participant.get("id")) == requested_id
-                ),
-                None,
-            )
-
-        if requested_speaker_name:
-            requested_aliases = _normalize_sender_aliases([requested_speaker_name])
-            matched_by_name = next(
-                (
-                    participants_by_alias.get(alias)
-                    for alias in requested_aliases
-                    if alias in participants_by_alias
-                ),
-                None,
-            )
-            if matched_by_name is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="speaker_character_name must reference a selected participant in this chat",
-                )
             if (
-                resolved_participant is not None
-                and _normalize_character_id(matched_by_name.get("id"))
-                != _normalize_character_id(resolved_participant.get("id"))
+                body.speaker_character_id is not None
+                and not turn_context.get("directed_character_applied")
             ):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="speaker_character_id and speaker_character_name must reference the same participant",
+                    detail="speaker_character_id must reference a selected participant in this chat",
                 )
-            resolved_participant = matched_by_name
 
-        if resolved_participant is None:
-            active_character_id = _normalize_character_id(turn_context.get("active_character_id"))
-            resolved_participant = next(
-                (
-                    participant
-                    for participant in participants
-                    if _normalize_character_id(participant.get("id")) == active_character_id
-                ),
-                None,
+            participants = turn_context.get("participants") or []
+            participants_by_alias: dict[str, dict[str, Any]] = {}
+            for participant in participants:
+                aliases = _normalize_sender_aliases([participant.get("name", "")])
+                for alias in aliases:
+                    participants_by_alias.setdefault(alias, participant)
+
+            resolved_participant: Optional[dict[str, Any]] = None
+            requested_speaker_name = (
+                body.speaker_character_name.strip()
+                if isinstance(body.speaker_character_name, str)
+                else ""
             )
-        if resolved_participant is None and participants:
-            resolved_participant = participants[0]
 
-        resolved_speaker_id = (
-            _normalize_character_id(resolved_participant.get("id"))
-            if isinstance(resolved_participant, dict)
-            else _normalize_character_id(turn_context.get("active_character_id"))
-        )
-        resolved_speaker_name = (
-            str((resolved_participant or {}).get("name") or turn_context.get("active_character_name") or "").strip()
-        )
-        if not resolved_speaker_name:
-            char_card = db.get_character_card_by_id(conversation.get("character_id")) or {}
-            resolved_speaker_name = str(char_card.get("name") or "Assistant").strip() or "Assistant"
-        resolved_turn_mode = str(turn_context.get("turn_taking_mode") or "single").strip() or "single"
+            if body.speaker_character_id is not None:
+                requested_id = _normalize_character_id(body.speaker_character_id)
+                resolved_participant = next(
+                    (
+                        participant
+                        for participant in participants
+                        if _normalize_character_id(participant.get("id")) == requested_id
+                    ),
+                    None,
+                )
+
+            if requested_speaker_name:
+                requested_aliases = _normalize_sender_aliases([requested_speaker_name])
+                matched_by_name = next(
+                    (
+                        participants_by_alias.get(alias)
+                        for alias in requested_aliases
+                        if alias in participants_by_alias
+                    ),
+                    None,
+                )
+                if matched_by_name is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="speaker_character_name must reference a selected participant in this chat",
+                    )
+                if (
+                    resolved_participant is not None
+                    and _normalize_character_id(matched_by_name.get("id"))
+                    != _normalize_character_id(resolved_participant.get("id"))
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="speaker_character_id and speaker_character_name must reference the same participant",
+                    )
+                resolved_participant = matched_by_name
+
+            if resolved_participant is None:
+                active_character_id = _normalize_character_id(turn_context.get("active_character_id"))
+                resolved_participant = next(
+                    (
+                        participant
+                        for participant in participants
+                        if _normalize_character_id(participant.get("id")) == active_character_id
+                    ),
+                    None,
+                )
+            if resolved_participant is None and participants:
+                resolved_participant = participants[0]
+
+            resolved_speaker_id = (
+                _normalize_character_id(resolved_participant.get("id"))
+                if isinstance(resolved_participant, dict)
+                else _normalize_character_id(turn_context.get("active_character_id"))
+            )
+            resolved_speaker_name = (
+                str((resolved_participant or {}).get("name") or turn_context.get("active_character_name") or "").strip()
+            )
+            if not resolved_speaker_name:
+                char_card = db.get_character_card_by_id(conversation.get("character_id")) or {}
+                resolved_speaker_name = str(char_card.get("name") or "Assistant").strip() or "Assistant"
+            resolved_turn_mode = str(turn_context.get("turn_taking_mode") or "single").strip() or "single"
         requested_assistant_message_id = (
             body.assistant_message_id.strip()
             if isinstance(body.assistant_message_id, str)
@@ -7995,12 +9335,14 @@ async def persist_streamed_assistant_message(
         resolved_visual_mood = (
             emote_events[-1].state if emote_events else resolved_emotes.mood_label
         )
-        visual_identity_metadata = _safe_resolve_character_visual_identity(
-            db=db,
-            current_user=current_user,
-            actor_id=resolved_speaker_id,
-            mood_label=_optional_text_metadata(resolved_visual_mood),
-        )
+        visual_identity_metadata = None
+        if body.tldw_history_admission_v1 is None:
+            visual_identity_metadata = _safe_resolve_character_visual_identity(
+                db=db,
+                current_user=current_user,
+                actor_id=resolved_speaker_id,
+                mood_label=_optional_text_metadata(resolved_visual_mood),
+            )
         persist_fingerprint = None
         if not requested_assistant_message_id and getattr(body, "user_message_id", None):
             persist_fingerprint = _build_stream_persist_fingerprint(
@@ -8026,7 +9368,7 @@ async def persist_streamed_assistant_message(
                 )
 
         existing_persist = None
-        if requested_assistant_message_id:
+        if requested_assistant_message_id and body.tldw_history_admission_v1 is None:
             existing_persist = _load_existing_stream_persist_message_by_id(
                 db,
                 chat_id,
@@ -8096,9 +9438,42 @@ async def persist_streamed_assistant_message(
             visual_identity=visual_identity_metadata,
         )
 
+        if body.tldw_history_admission_v1 is not None:
+            from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
+            from tldw_Server_API.app.core.Chat.persistence_service import native_history_owner_key
+            normalized_tool_calls = _validate_and_truncate_tool_calls(body.tool_calls)
+            payload = {
+                "id": requested_assistant_message_id,
+                "sender": "assistant",
+                "content": assistant_content,
+                "tool_calls": normalized_tool_calls,
+                "extra_metadata": metadata_extra,
+                "ranking": body.ranking,
+            }
+            if "user_message_id" in body.model_fields_set:
+                payload["parent_message_id"] = body.user_message_id
+            try:
+                assistant_msg_id = db.settle_history_admission(
+                    chat_id,
+                    body.tldw_history_admission_v1.model_dump(mode="json"),
+                    payload,
+                    owner_client_id=str(current_user.id),
+                    owner_key=native_history_owner_key(request, current_user.id),
+                )
+            except HistorySelectionError as exc:
+                raise HTTPException(409, detail={"status": "stale_selection", "code": exc.code}) from exc
+            # Metadata is normalized and protected in the settlement transaction.
+            # Only the independent conversation rating remains a later side effect.
+            _update_chat_rating_after_stream_persist(
+                db,
+                chat_id=chat_id,
+                chat_rating=body.chat_rating,
+            )
+            return CharacterChatStreamPersistResponse(chat_id=chat_id, assistant_message_id=assistant_msg_id, saved=True)
+
         # Persist assistant response via Character_Chat guardrails
         try:
-            assistant_msg_id = post_message_to_conversation(
+            assistant_msg_id = _Character_Chat_Lib_facade.post_message_to_conversation(
                 db=db,
                 conversation_id=chat_id,
                 character_name=resolved_speaker_name,
@@ -8135,7 +9510,7 @@ async def persist_streamed_assistant_message(
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail=_build_persist_validation_degraded_detail(existing_id),
-                )
+                ) from None
             return CharacterChatStreamPersistResponse(
                 chat_id=chat_id,
                 assistant_message_id=existing_id,
@@ -8184,6 +9559,7 @@ async def persist_streamed_assistant_message(
 # ========================================================================
 # Greeting List Picker Endpoints (PRD 1 Stage A2)
 # ========================================================================
+
 
 @router.get(
     "/{chat_id}/greetings",
@@ -8245,25 +9621,129 @@ async def select_greeting(
     """Select a specific greeting by index and update the chat settings."""
     conversation = db.get_conversation_by_id(chat_id)
     _verify_chat_ownership(conversation, current_user.id, chat_id)
-
-    character_id = conversation.get("character_id")
-    character = db.get_character_card_by_id(character_id) if character_id else {}
-    if not character:
-        character = {}
-
-    greetings_texts = _collect_character_greeting_texts(character)
-    if body.index < 0 or body.index >= len(greetings_texts):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Greeting index {body.index} out of range (0..{len(greetings_texts) - 1})",
-        )
-
-    settings_row = db.get_conversation_settings(chat_id)
-    settings = (settings_row or {}).get("settings") or {}
-    checksum = _compute_greetings_checksum(character)
-    settings["greetingSelectionId"] = f"greeting:{body.index}:selected"
-    settings["greetingsChecksum"] = checksum
-    if not db.upsert_conversation_settings(chat_id, settings):
+    selected_greeting_text = ""
+    try:
+        if callable(getattr(getattr(db, "conversation_resume_store", None), "get_roleplay_resume_state", None)) and callable(
+            getattr(db, "transaction", None)
+        ):
+            with db.transaction() as conn:
+                resume_state = db.conversation_resume_store.get_roleplay_resume_state(
+                    chat_id,
+                    conn=conn,
+                    lock_for_update=True,
+                    owner_client_id=str(current_user.id),
+                )
+                conversation = resume_state.get("conversation")
+                _verify_chat_ownership(conversation, current_user.id, chat_id)
+                character_id = conversation.get("character_id")
+                if character_id is None:
+                    raise InputError("Conversation has no primary character.")
+                character = load_character_greeting_source(
+                    conn,
+                    character_id=int(character_id),
+                    lock_for_update=True,
+                )
+                greetings_texts = _collect_character_greeting_texts(character)
+                if body.index < 0 or body.index >= len(greetings_texts):
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=(
+                            f"Greeting index {body.index} out of range "
+                            f"(0..{len(greetings_texts) - 1})"
+                        ),
+                    )
+                selected_greeting_text = greetings_texts[body.index]
+                checksum = _compute_greetings_checksum(character)
+                settings = dict(resume_state.get("settings") or {})
+                settings["greetingSelectionId"] = f"greeting:{body.index}:selected"
+                settings["greetingsChecksum"] = checksum
+                snapshot = resume_state.get("behavior_snapshot")
+                if isinstance(snapshot, Mapping) and snapshot.get("status") == "valid":
+                    materialized = materialize_roleplay_behavior_settings(
+                        conn,
+                        conversation=conversation,
+                        resume_state=resume_state,
+                        merged_settings=settings,
+                        owner_user_id=str(current_user.id),
+                        changed_keys={"greetingSelectionId", "greetingsChecksum"},
+                    )
+                    if materialized is not None:
+                        settings["roleplayBehaviorV1"] = materialized
+                        settings.pop(PENDING_GREETING_SETTINGS_KEY, None)
+                        stored_greeting = materialized["values"].get("greeting")
+                        if isinstance(stored_greeting, Mapping):
+                            selected_greeting_text = str(
+                                stored_greeting.get("content") or selected_greeting_text
+                            )
+                        settings["roleplayResumeV1"] = {
+                            "resumeEligible": True,
+                            "resumeIneligibleReason": None,
+                            "effectiveCompletion": materialized["values"][
+                                "effective_completion"
+                            ],
+                        }
+                    else:
+                        pending_greeting = build_pending_greeting_authority(
+                            conn,
+                            conversation=conversation,
+                            resume_state=resume_state,
+                            selection_id=settings["greetingSelectionId"],
+                        )
+                        settings[PENDING_GREETING_SETTINGS_KEY] = pending_greeting
+                        pending_value = pending_greeting["values"].get("greeting")
+                        if isinstance(pending_value, Mapping):
+                            selected_greeting_text = str(
+                                pending_value.get("content") or selected_greeting_text
+                            )
+                        settings["greetingsChecksum"] = pending_greeting["values"][
+                            "greetings_checksum"
+                        ]
+                settings = _validate_final_chat_settings_storage(
+                    settings,
+                    resume_state=resume_state,
+                    conversation=conversation,
+                )
+                updated = db.upsert_conversation_settings(
+                    chat_id,
+                    settings,
+                    conn=conn,
+                    expected_settings_version=resume_state["settings_version"] or 0,
+                )
+        else:
+            character_id = conversation.get("character_id")
+            character = db.get_character_card_by_id(character_id) if character_id else {}
+            if not character:
+                character = {}
+            greetings_texts = _collect_character_greeting_texts(character)
+            if body.index < 0 or body.index >= len(greetings_texts):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=(
+                        f"Greeting index {body.index} out of range "
+                        f"(0..{len(greetings_texts) - 1})"
+                    ),
+                )
+            selected_greeting_text = greetings_texts[body.index]
+            checksum = _compute_greetings_checksum(character)
+            settings_row = db.get_conversation_settings(chat_id)
+            settings = dict((settings_row or {}).get("settings") or {})
+            settings["greetingSelectionId"] = f"greeting:{body.index}:selected"
+            settings["greetingsChecksum"] = checksum
+            updated = db.upsert_conversation_settings(
+                chat_id,
+                settings,
+                expected_settings_version=(settings_row or {}).get(
+                    "settings_version"
+                )
+                or 0,
+            )
+    except ConflictError as exc:
+        raise map_db_error_to_http(exc) from exc
+    except InputError as exc:
+        raise map_db_error_to_http(exc) from exc
+    except (CharactersRAGDBError, NotFoundError) as exc:
+        raise map_db_error_to_http(exc) from exc
+    if not updated:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to persist greeting selection",
@@ -8272,7 +9752,7 @@ async def select_greeting(
     return GreetingSelectResponse(
         chat_id=chat_id,
         selected_index=body.index,
-        greeting_preview=greetings_texts[body.index][:120],
+        greeting_preview=selected_greeting_text[:120],
         checksum_updated=True,
     )
 
@@ -8280,6 +9760,7 @@ async def select_greeting(
 # ========================================================================
 # Author Note Info Endpoint (PRD 4 Stage D2)
 # ========================================================================
+
 
 @router.get(
     "/{chat_id}/author-note/info",
@@ -8356,6 +9837,7 @@ async def get_author_note_info(
 # Lorebook Diagnostic Export Endpoint (PRD 6 Stage F2)
 # ========================================================================
 
+
 @router.get(
     "/{chat_id}/diagnostics/lorebook",
     response_model=LorebookDiagnosticExportResponse,
@@ -8370,12 +9852,15 @@ async def export_lorebook_diagnostics(
         "asc",
         description="Sort order for turns by assistant turn number",
     ),
+    scope_type: Literal["global", "workspace"] | None = Query(None, description="Conversation scope type"),
+    workspace_id: str | None = Query(None, description="Workspace ID when scope_type='workspace'"),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
     """Iterate assistant messages and collect lorebook_diagnostics from message metadata."""
+    scope = _resolve_chat_scope(scope_type, workspace_id)
     conversation = db.get_conversation_by_id(chat_id)
-    _verify_chat_ownership(conversation, current_user.id, chat_id)
+    _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
 
     character_id = conversation.get("character_id")
     settings_row = db.get_conversation_settings(chat_id)
@@ -8416,9 +9901,12 @@ async def export_lorebook_diagnostics(
             continue
 
         content = msg.get("content") or ""
+        timestamp = msg.get("timestamp")
+        if isinstance(timestamp, datetime):
+            timestamp = timestamp.isoformat()
         turns_with_diags.append(DiagnosticTurnEntry(
             message_id=msg["id"],
-            timestamp=msg.get("timestamp"),
+            timestamp=timestamp,
             turn_number=turn_counter,
             message_preview=content[:120],
             diagnostics=diags,

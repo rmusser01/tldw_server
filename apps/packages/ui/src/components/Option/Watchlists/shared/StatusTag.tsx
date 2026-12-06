@@ -11,7 +11,7 @@ interface StatusTagProps {
   size?: "small" | "default"
 }
 
-type StatusIconToken = "pending" | "running" | "completed" | "failed" | "cancelled" | "unknown"
+type StatusIconToken = "pending" | "running" | "completed" | "partial" | "failed" | "cancelled" | "unknown"
 
 const STATUS_CONFIG: Record<string, {
   stateKey: DesignSystemStateKey
@@ -47,6 +47,13 @@ const STATUS_CONFIG: Record<string, {
     fallbackLabel: "Completed",
     iconToken: "completed",
     icon: CheckCircle2
+  },
+  partial: {
+    stateKey: "degraded",
+    labelKey: "watchlists:runs.statusLabels.partial",
+    fallbackLabel: "Partly completed",
+    iconToken: "partial",
+    icon: AlertTriangle
   },
   failed: {
     stateKey: "error",

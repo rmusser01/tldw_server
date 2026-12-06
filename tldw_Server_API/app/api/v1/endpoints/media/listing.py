@@ -1,7 +1,8 @@
+import asyncio
 import json
 from collections.abc import Mapping
 from math import ceil
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import (
     APIRouter,
@@ -16,12 +17,12 @@ from fastapi import (
 )
 from loguru import logger
 
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import (
     get_media_db_for_user,
     try_get_media_db_for_user,
 )
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.media_request_models import SearchRequest
 from tldw_Server_API.app.api.v1.schemas.media_response_models import (
     MediaListItem,
@@ -30,18 +31,19 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
 )
 from tldw_Server_API.app.api.v1.utils.cache import generate_etag, is_not_modified
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_DELETE
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
+    count_trashed_media,
     fetch_keywords_for_media_batch,
-    get_paginated_files,
-    get_paginated_trash_files,
-    search_media,
+    list_trashed_media_ids,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
+from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
 
 from .....core.DB_Management.media_db.legacy_maintenance import (
@@ -84,16 +86,7 @@ except AttributeError:  # Starlette < 0.27
     HTTP_422_UNPROCESSABLE = status.HTTP_422_UNPROCESSABLE_ENTITY
 
 
-def _is_test_mode() -> bool:
-    try:
-        from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode_impl
-
-        return bool(_is_test_mode_impl())
-    except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS:
-        return False
-
-
-_SEARCH_RATE_LIMIT = "600/minute" if _is_test_mode() else "30/minute"
+_SEARCH_RATE_LIMIT = "600/minute" if is_test_mode() else "30/minute"
 
 _EMAIL_MEDIA_SEARCH_DELEGATION_MODES = {"opt_in", "auto_email"}
 
@@ -236,20 +229,17 @@ async def list_media_keywords(
     limit: int = Query(100, ge=1, le=500, description="Maximum number of keywords to return."),
     db: Any = Depends(get_media_db_for_user),
 ) -> dict[str, list[str]]:
+    normalized_query = str(query or "").strip()
     try:
-        keywords = db.fetch_all_keywords()
+        keywords = _api.search_keywords(db, query=normalized_query, limit=limit)
     except (DatabaseError, InputError) as exc:
-        logger.error("Failed to list media keywords")
+        logger.error("Failed to search media keywords" if normalized_query else "Failed to list media keywords")
         raise map_db_error_to_http(
             exc,
             default_detail="Failed to load media keywords",
         ) from exc
 
-    normalized_query = str(query or "").strip().lower()
-    if normalized_query:
-        keywords = [keyword for keyword in keywords if normalized_query in str(keyword).lower()]
-
-    return {"keywords": keywords[:limit]}
+    return {"keywords": keywords}
 
 
 def _should_delegate_media_search_to_email(
@@ -292,6 +282,81 @@ def _should_delegate_media_search_to_email(
 # redirect_slashes would 307 `/api/v1/media` -> `/api/v1/media/`, which turns
 # every media-list call into a redirect round-trip for clients that send the
 # no-slash form. Registering both paths on the same handler avoids that.
+def _media_listing_response(
+    rows: list[Any],
+    *,
+    db: Any,
+    response: Response,
+    if_none_match: str | None,
+    current_page: int,
+    results_per_page: int,
+    total_items: int,
+    total_pages: int,
+    include_keywords: bool,
+    trash: bool,
+    include_media_types: bool = False,
+) -> dict[str, Any]:
+    """Project a single active or trash page and validate its complete representation."""
+    items: list[dict[str, Any]] = []
+    skipped_count = 0
+    for row in rows or []:
+        record = row if isinstance(row, Mapping) else None
+        try:
+            media_id = int(record["id"] if record is not None else row[0])
+            title = record["title"] if record is not None else row[1]
+            kind = record["type"] if record is not None else row[2]
+        except (LookupError, TypeError, ValueError, OverflowError):
+            logger.error("Skipping trashed media row with invalid id" if trash else "Skipping media row with invalid id")
+            skipped_count += 1
+            continue
+        item = {"id": media_id, "title": str(title), "type": str(kind), "url": f"/api/v1/media/{media_id}"}
+        if trash:
+            deleted_at = record.get("trash_date") if record is not None else (row[4] if len(row) > 4 else None)
+            if deleted_at is not None:
+                item["deleted_at"] = deleted_at
+        else:
+            item.update(_source_picker_metadata(record))
+        items.append(item)
+
+    pagination = PaginationInfo(
+        results_per_page=results_per_page,
+        total_items=total_items,
+        **build_page_pagination_meta(
+            page=current_page, per_page=results_per_page, total=total_items, total_pages=total_pages,
+        ).model_dump(),
+    )
+    payload: dict[str, Any] = {"items": items, "pagination": pagination.model_dump()}
+    if include_keywords:
+        keywords_map: dict[int, list[str]] = {}
+        payload["keywords_available"] = True
+        if items:
+            try:
+                keywords_map = fetch_keywords_for_media_batch(db, [item["id"] for item in items])
+            except Exception as exc:  # noqa: BLE001 - optional hydration must not discard a readable page
+                logger.error(
+                    "Keyword lookup failed for {} media page {} ({} per page): {}",
+                    "trashed" if trash else "active", current_page, results_per_page, type(exc).__name__,
+                )
+                payload["keywords_available"] = False
+        for item in items:
+            item["keywords"] = keywords_map.get(item["id"], [])
+
+    if include_media_types:
+        try:
+            payload["media_types"] = _api.get_distinct_media_types(db, limit=500)
+        except (DatabaseError, InputError, TypeError) as exc:
+            logger.warning("Media type lookup unavailable for listing: {}", type(exc).__name__)
+    if skipped_count:
+        payload["skipped_count"] = skipped_count
+
+    etag = generate_etag(payload)
+    response.headers["ETag"] = etag
+    if is_not_modified(etag, if_none_match):
+        response.status_code = status.HTTP_304_NOT_MODIFIED
+        return {}
+    return payload
+
+
 @router.get(
     "",
     summary="List Media",
@@ -315,6 +380,9 @@ async def list_media_endpoint(
     ),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
+    include_media_types: Annotated[
+        bool, Query(description="Include up to 500 distinct types from the current user's active library.")
+    ] = False,
 ) -> dict[str, Any]:
     """
     Return paginated list of active media items (basic fields only).
@@ -325,7 +393,7 @@ async def list_media_endpoint(
     try:
         # TEST_MODE diagnostics (headers + log messages)
         try:
-            if _is_test_mode():
+            if is_test_mode():
                 db_path = getattr(db, "db_path_str", getattr(db, "db_path", "?"))
                 headers = getattr(request, "headers", {}) or {}
                 logger.warning(
@@ -339,7 +407,8 @@ async def list_media_endpoint(
         except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS:
             pass
 
-        rows, total_pages, current_page, total_items = get_paginated_files(
+        results_per_page = _api.bounded_media_page_size(results_per_page)
+        rows, total_pages, current_page, total_items = _api.get_paginated_files(
             db,
             page=page,
             results_per_page=results_per_page,
@@ -347,7 +416,7 @@ async def list_media_endpoint(
 
         # Additional TEST_MODE summary + headers
         try:
-            if _is_test_mode():
+            if is_test_mode():
                 logger.warning(
                     "TEST_MODE: list_media summary page={} rpp={} total_items={} rows_returned={}",
                     page,
@@ -365,117 +434,12 @@ async def list_media_endpoint(
         except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS:
             pass
 
-        # Build base items and collect IDs for keyword lookup
-        base_items: list[dict[str, Any]] = []
-        media_ids: list[int] = []
-        skipped_count = 0
-        for r in rows or []:
-            row_record = r if isinstance(r, Mapping) else None
-            rid_raw = r["id"] if isinstance(r, Mapping) else r[0]
-            title = r["title"] if isinstance(r, Mapping) else r[1]
-            rtype = r["type"] if isinstance(r, Mapping) else r[2]
-            try:
-                rid = int(rid_raw)
-            except (TypeError, ValueError):
-                # Skip rows with invalid IDs rather than failing the entire listing
-                logger.error("Skipping media row with invalid id")
-                skipped_count += 1
-                continue
-            media_ids.append(rid)
-            base_items.append(
-                {
-                    "id": rid,
-                    "title": str(title),
-                    "type": str(rtype),
-                    **_source_picker_metadata(row_record),
-                }
-            )
-
-        # Optionally fetch keywords for all media items on this page in a single batch.
-        # keywords_available has three states:
-        #   None  -> keywords not requested (omitted from response)
-        #   True  -> keywords successfully retrieved or no items to fetch
-        #   False -> keyword retrieval failed (graceful degradation)
-        keywords_map: dict[int, list[str]] = {}
-        keywords_available: Optional[bool] = None
-        if include_keywords and media_ids:
-            try:
-                keywords_map = fetch_keywords_for_media_batch(
-                    db,
-                    media_ids,
-                )
-                keywords_available = True
-            except (TypeError, InputError, DatabaseError) as exc:
-                # Log and degrade gracefully for known keyword lookup failures
-                logger.error(
-                    "Error fetching keywords for media list page={} rpp={}: {}",
-                    page,
-                    results_per_page,
-                    exc,
-                    exc_info=True,
-                )
-                keywords_map = {}
-                # Surface failure via a coarse availability flag so clients can
-                # distinguish "no keywords" from "keyword lookup failed".
-                keywords_available = False
-            except Exception as exc:  # noqa: BLE001  # pragma: no cover - unexpected failures
-                # Preserve graceful degradation for unexpected errors while
-                # still logging with full context for observability.
-                logger.error(
-                    "Unexpected error fetching keywords for media list page={} rpp={}: {}",
-                    page,
-                    results_per_page,
-                    exc,
-                    exc_info=True,
-                )
-                keywords_map = {}
-                keywords_available = False
-        elif include_keywords:
-            # Keywords were requested but there were no media_ids to look up;
-            # treat this as a successful (no-op) lookup.
-            keywords_available = True
-
-        # Build response items, including keywords only when requested
-        items: list[dict[str, Any]] = []
-        for item in base_items:
-            mid = item["id"]
-            base_payload: dict[str, Any] = {
-                **item,
-                "url": f"/api/v1/media/{mid}",
-            }
-            if include_keywords:
-                base_payload["keywords"] = keywords_map.get(mid, [])
-            items.append(base_payload)
-
-        pagination_info = PaginationInfo(
-            results_per_page=int(results_per_page),
-            total_items=int(total_items),
-            **build_page_pagination_meta(
-                page=int(current_page),
-                per_page=int(results_per_page),
-                total=int(total_items),
-                total_pages=int(total_pages),
-            ).model_dump(),
+        return _media_listing_response(
+            rows, db=db, response=response, if_none_match=if_none_match,
+            current_page=current_page, results_per_page=results_per_page,
+            total_items=total_items, total_pages=total_pages, include_keywords=include_keywords,
+            trash=False, include_media_types=include_media_types,
         )
-
-        payload: dict[str, Any] = {
-            "items": items,
-            "pagination": pagination_info.model_dump(),
-        }
-
-        if include_keywords and keywords_available is not None:
-            payload["keywords_available"] = keywords_available
-
-        if skipped_count > 0:
-            payload["skipped_count"] = skipped_count
-
-        etag = generate_etag(payload)
-        response.headers["ETag"] = etag
-        if is_not_modified(etag, if_none_match):
-            response.status_code = status.HTTP_304_NOT_MODIFIED
-            return {}
-
-        return payload
     except HTTPException:
         raise
     except Exception as exc:
@@ -503,13 +467,16 @@ async def list_media_trash_endpoint(
     ),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
+    search: Annotated[
+        str | None, Query(description="Case-insensitive substring of title, type, ID, or source URL.")
+    ] = None,
 ) -> dict[str, Any]:
     """
     Return paginated list of trashed media items (basic fields only).
     """
     try:
         try:
-            if _is_test_mode():
+            if is_test_mode():
                 db_path = getattr(db, "db_path_str", getattr(db, "db_path", "?"))
                 headers = getattr(request, "headers", {}) or {}
                 logger.warning(
@@ -523,14 +490,16 @@ async def list_media_trash_endpoint(
         except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS:
             pass
 
-        rows, total_pages, current_page, total_items = get_paginated_trash_files(
+        results_per_page = _api.bounded_media_page_size(results_per_page)
+        rows, total_pages, current_page, total_items = _api.get_paginated_trash_files(
             db,
             page=page,
             results_per_page=results_per_page,
+            **({"search": search} if search else {}),
         )
 
         try:
-            if _is_test_mode():
+            if is_test_mode():
                 logger.warning(
                     "TEST_MODE: list_media_trash summary page={} rpp={} total_items={} rows_returned={}",
                     page,
@@ -548,102 +517,12 @@ async def list_media_trash_endpoint(
         except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS:
             pass
 
-        base_items: list[dict[str, Any]] = []
-        media_ids: list[int] = []
-        skipped_count = 0
-        for r in rows or []:
-            rid_raw = r["id"] if isinstance(r, dict) else r[0]
-            title = r["title"] if isinstance(r, dict) else r[1]
-            rtype = r["type"] if isinstance(r, dict) else r[2]
-            try:
-                rid = int(rid_raw)
-            except (TypeError, ValueError):
-                logger.error("Skipping trashed media row with invalid id")
-                skipped_count += 1
-                continue
-            media_ids.append(rid)
-            base_items.append(
-                {
-                    "id": rid,
-                    "title": str(title),
-                    "type": str(rtype),
-                }
-            )
-
-        keywords_map: dict[int, list[str]] = {}
-        keywords_available: Optional[bool] = None
-        if include_keywords and media_ids:
-            try:
-                keywords_map = fetch_keywords_for_media_batch(
-                    db,
-                    media_ids,
-                )
-                keywords_available = True
-            except (TypeError, InputError, DatabaseError) as exc:
-                logger.error(
-                    "Error fetching keywords for media trash list page={} rpp={}: {}",
-                    page,
-                    results_per_page,
-                    exc,
-                    exc_info=True,
-                )
-                keywords_map = {}
-                keywords_available = False
-            except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS as exc:  # pragma: no cover
-                logger.error(
-                    "Unexpected error fetching keywords for media trash list page={} rpp={}: {}",
-                    page,
-                    results_per_page,
-                    exc,
-                    exc_info=True,
-                )
-                keywords_map = {}
-                keywords_available = False
-        elif include_keywords:
-            keywords_available = True
-
-        items: list[dict[str, Any]] = []
-        for item in base_items:
-            mid = item["id"]
-            base_payload: dict[str, Any] = {
-                "id": mid,
-                "title": item["title"],
-                "type": item["type"],
-                "url": f"/api/v1/media/{mid}",
-            }
-            if include_keywords:
-                base_payload["keywords"] = keywords_map.get(mid, [])
-            items.append(base_payload)
-
-        pagination_info = PaginationInfo(
-            results_per_page=int(results_per_page),
-            total_items=int(total_items),
-            **build_page_pagination_meta(
-                page=int(current_page),
-                per_page=int(results_per_page),
-                total=int(total_items),
-                total_pages=int(total_pages),
-            ).model_dump(),
+        return _media_listing_response(
+            rows, db=db, response=response, if_none_match=if_none_match,
+            current_page=current_page, results_per_page=results_per_page,
+            total_items=total_items, total_pages=total_pages, include_keywords=include_keywords,
+            trash=True,
         )
-
-        payload: dict[str, Any] = {
-            "items": items,
-            "pagination": pagination_info.model_dump(),
-        }
-
-        if include_keywords and keywords_available is not None:
-            payload["keywords_available"] = keywords_available
-
-        if skipped_count > 0:
-            payload["skipped_count"] = skipped_count
-
-        etag = generate_etag(payload)
-        response.headers["ETag"] = etag
-        if is_not_modified(etag, if_none_match):
-            response.status_code = status.HTTP_304_NOT_MODIFIED
-            return {}
-
-        return payload
     except HTTPException:
         raise
     except Exception as exc:
@@ -671,39 +550,35 @@ async def empty_media_trash_endpoint(
     Permanently delete all items currently in trash.
     """
     try:
-        cursor = db.execute_query(
-            "SELECT id FROM Media "
-            "WHERE deleted = 0 AND is_trash = 1 AND system_operation_id IS NULL"
-        )
-        rows = cursor.fetchall()
-        media_ids = [row["id"] for row in rows] if rows else []
+        media_ids = list_trashed_media_ids(db)
 
-        deleted_count = 0
-        failed_ids: list[int] = []
-        for media_id in media_ids:
-            try:
-                deleted = permanently_delete_item(db, int(media_id))
-                if deleted:
-                    deleted_count += 1
-                else:
-                    failed_ids.append(int(media_id))
-            except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS as exc:
-                logger.error(
-                    "Error permanently deleting trashed media {}: {}",
-                    media_id,
-                    exc,
-                    exc_info=True,
-                )
-                failed_ids.append(int(media_id))
+        # Chunked batch delete off the event loop (was one transaction + FTS
+        # cleanup + RAG invalidation per item, synchronously on the loop).
+        requested_ids = [int(mid) for mid in media_ids]
+        deleted_ids: list[int] = []
+        try:
+            deleted_count = await asyncio.to_thread(
+                _api.permanently_delete_items,
+                db,
+                requested_ids,
+                deleted_ids_out=deleted_ids,
+            )
+            if deleted_ids:
+                deleted_set = set(deleted_ids)
+                failed_ids = [mid for mid in requested_ids if mid not in deleted_set]
+            elif deleted_count == len(requested_ids):
+                failed_ids = []
+            else:
+                failed_ids = requested_ids[deleted_count:]
+        except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Error permanently deleting trashed media batch: {}", exc, exc_info=True)
+            deleted_set = set(deleted_ids)
+            deleted_count = len(deleted_set)
+            failed_ids = [mid for mid in requested_ids if mid not in deleted_set]
 
         remaining_count = -1
         try:
-            count_cursor = db.execute_query(
-                "SELECT COUNT(*) AS total_items FROM Media "
-                "WHERE deleted = 0 AND is_trash = 1 AND system_operation_id IS NULL"
-            )
-            count_row = count_cursor.fetchone()
-            remaining_count = count_row["total_items"] if count_row else 0
+            remaining_count = count_trashed_media(db)
         except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS:
             pass
 
@@ -1140,7 +1015,7 @@ async def search_media_items(
                     }
                 )
         else:
-            items_data, total_items = search_media(
+            items_data, total_items = _api.search_media(
                 db,
                 search_query=query_text_for_match,
                 search_fields=search_params.fields,

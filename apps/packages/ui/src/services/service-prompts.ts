@@ -1,7 +1,10 @@
 import { createSafeStorage } from "@/utils/safe-storage"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { bgRequest } from "@/services/background-proxy"
+import { fetchCurrentPrincipal } from "@/services/tldw/verified-principal"
 import { deriveScopedUserId } from "@/utils/media-navigation-scope"
 import {
   buildChatSurfaceScopeKeyFromConfig,
@@ -10,6 +13,7 @@ import {
 import { ServicePromptApiError } from "@/services/tldw/domains/service-prompts"
 import type {
   KnownServicePromptId,
+  ServicePromptCatalogItem,
   ServicePromptDetail,
   ServicePromptRequestScope,
   ServicePromptSource
@@ -256,7 +260,7 @@ const unresolvedServicePromptScopeError = () => Object.assign(
 export type ServicePromptSnapshot = Readonly<{
   scopeKey: string
   requestScope: ServicePromptRequestScope
-  capability: "supported" | "legacy-404"
+  capability: "supported" | "legacy-404" | "unchecked"
   definitions: Readonly<
     Partial<Record<KnownServicePromptId, Readonly<{
       definition: ServicePromptRenderDefinition
@@ -289,6 +293,43 @@ const freezeRenderDefinition = (
 })
 
 const LEGACY_RENDER_DEFINITIONS = Object.freeze({
+  "writing.feedback.mood": freezeRenderDefinition({
+    id: "writing.feedback.mood",
+    parts: [
+      { key: "system_semantics", mode: "literal", required_variables: [] },
+      { key: "classification_semantics", mode: "literal", required_variables: [] },
+    ]
+  }),
+  "writing.feedback.echo": freezeRenderDefinition({
+    id: "writing.feedback.echo",
+    parts: [
+      { key: "alex_system", mode: "literal", required_variables: [] },
+      { key: "sam_system", mode: "literal", required_variables: [] },
+      { key: "max_system", mode: "literal", required_variables: [] },
+      { key: "riley_system", mode: "literal", required_variables: [] },
+      { key: "jordan_system", mode: "literal", required_variables: [] },
+    ]
+  }),
+  "writing.agent.quick": freezeRenderDefinition({
+    id: "writing.agent.quick",
+    parts: [{ key: "system", mode: "literal", required_variables: [] }]
+  }),
+  "writing.agent.planning": freezeRenderDefinition({
+    id: "writing.agent.planning",
+    parts: [{ key: "system", mode: "literal", required_variables: [] }]
+  }),
+  "writing.agent.brainstorm": freezeRenderDefinition({
+    id: "writing.agent.brainstorm",
+    parts: [{ key: "system", mode: "literal", required_variables: [] }]
+  }),
+  "writing.continuation.predict": freezeRenderDefinition({
+    id: "writing.continuation.predict",
+    parts: [{ key: "system", mode: "literal", required_variables: [] }]
+  }),
+  "writing.continuation.fill": freezeRenderDefinition({
+    id: "writing.continuation.fill",
+    parts: [{ key: "system", mode: "literal", required_variables: [] }]
+  }),
   "chat.rag.answer": freezeRenderDefinition({
     id: "chat.rag.answer",
     parts: [{
@@ -320,7 +361,44 @@ const LEGACY_RENDER_DEFINITIONS = Object.freeze({
       mode: "template",
       required_variables: ["query"]
     }]
+  }),
+  "image.prompt.refinement": freezeRenderDefinition({
+    id: "image.prompt.refinement",
+    parts: [
+      {
+        key: "system_semantics",
+        mode: "literal",
+        required_variables: []
+      },
+      {
+        key: "rewrite_semantics",
+        mode: "literal",
+        required_variables: []
+      }
+    ]
   })
+})
+
+// These features shipped before their Service Prompts definitions.
+const PACKAGED_FALLBACK_IDS = [
+  "writing.feedback.mood",
+  "writing.feedback.echo",
+  "image.prompt.refinement",
+  "writing.agent.quick",
+  "writing.agent.planning",
+  "writing.agent.brainstorm",
+  "writing.continuation.predict",
+  "writing.continuation.fill"
+] as const
+type PackagedFallbackId = typeof PACKAGED_FALLBACK_IDS[number]
+const hasPackagedFallback = (id: KnownServicePromptId): id is PackagedFallbackId =>
+  PACKAGED_FALLBACK_IDS.some((candidate) => candidate === id)
+
+const packagedFallback = (id: PackagedFallbackId): SnapshotDefinition => ({
+  definition: LEGACY_RENDER_DEFINITIONS[id],
+  parts: { ...LEGACY_SERVICE_PROMPT_DEFAULTS[id] },
+  source: "packaged",
+  revision: null
 })
 
 const legacyLocalStorage = createSafeStorage({ area: "local" })
@@ -406,7 +484,7 @@ export const clearLegacyServicePromptCandidate = async (
 }
 
 export const resolveServicePromptScope = async (
-  options: SignalOptions = {}
+  options: SignalOptions & { verifyBrowserPrincipal?: boolean } = {}
 ): Promise<ServicePromptScope> => {
   throwIfAborted(options.signal)
   await tldwClient.initialize()
@@ -438,16 +516,27 @@ export const resolveServicePromptScope = async (
 
   let userId: string | number | null = null
   let resolvedConfig = initialConfig
-  if (isHostedTldwDeployment() || initialConfig.authMode === "multi-user") {
-    const user = await tldwAuth.getCurrentUser().catch((error) => {
-      if (error && typeof error === "object" &&
-        (error as { status?: unknown }).status === 401) {
+  const hosted = isHostedTldwDeployment()
+  if (hosted || initialConfig.authMode === "multi-user" ||
+      (options.verifyBrowserPrincipal && initialConfig.authSource === "cookie-session")) {
+    // An explicit browser-principal check is always verified afresh. The other
+    // reads this scope guards carry X-TLDW-Expected-User-ID, which the server
+    // enforces, so the principal verified moments earlier for the same
+    // credential and stored-auth generation will do (decision 27, XP-16).
+    const identity = options.verifyBrowserPrincipal && !hosted
+      ? fetchCurrentPrincipal(path => bgRequest({ path: `/api/v1${path}`, method: "GET" }))
+      : tldwAuth.getCurrentUser({
+        reuseRecentVerification: !options.verifyBrowserPrincipal
+      })
+    const user = await identity.catch((error) => {
+      const status = (error as { status?: unknown } | null)?.status
+      if (status === 401 || (options.verifyBrowserPrincipal && status === 403)) {
         throw unresolvedServicePromptScopeError()
       }
       throw error
     })
     throwIfAborted(options.signal)
-    if (user?.id === null || user?.id === undefined) {
+    if (user?.id === null || user?.id === undefined || (options.verifyBrowserPrincipal && user.is_active === false)) {
       throw unresolvedServicePromptScopeError()
     }
     await tldwClient.initialize()
@@ -458,7 +547,7 @@ export const resolveServicePromptScope = async (
       throw new Error("tldw server is not configured.")
     }
     if (!servicePromptTargetsMatch(initialConfig, refreshedConfig)) {
-      throw new Error("Authenticated Service Prompt scope changed while resolving.")
+      throw createServicePromptScopeChangedError()
     }
     resolvedConfig = refreshedConfig
     userId = user.id
@@ -526,7 +615,7 @@ const storedConfigMatchesScope = (
   return currentUser === expectedUser
 }
 
-const createServicePromptScopeLease = (
+export const createServicePromptScopeLease = (
   parentSignal?: AbortSignal
 ): ServicePromptScopeLease => {
   const controller = new AbortController()
@@ -546,12 +635,7 @@ const createServicePromptScopeLease = (
     active = false
     parentSignal?.removeEventListener("abort", abortRequest)
     if (bound) legacyLocalStorage.unwatch(storageWatch)
-    if (typeof window !== "undefined") {
-      window.removeEventListener(
-        "tldw:auth-credentials-changed",
-        invalidateScope
-      )
-    }
+    releaseAccount()
   }
   const abortRequest = () => {
     if (!controller.signal.aborted) controller.abort()
@@ -561,16 +645,13 @@ const createServicePromptScopeLease = (
     abortRequest()
   }
 
+  const releaseAccount = watchChatAccountChanges((invalidated) => {
+    if (invalidated) invalidateScope()
+  })
   if (parentSignal?.aborted) {
     abortRequest()
   } else {
     parentSignal?.addEventListener("abort", abortRequest, { once: true })
-    if (typeof window !== "undefined") {
-      window.addEventListener(
-        "tldw:auth-credentials-changed",
-        invalidateScope
-      )
-    }
   }
 
   return Object.freeze({
@@ -690,6 +771,10 @@ const legacySnapshot = async (
     }
   }
 
+  for (const id of PACKAGED_FALLBACK_IDS) {
+    if (requested.has(id)) definitions[id] = packagedFallback(id)
+  }
+
   throwIfAborted(lease.signal)
   return freezeSnapshot(scope, "legacy-404", definitions, lease)
 }
@@ -703,6 +788,7 @@ export const loadServicePromptSnapshot = async (
 ): Promise<ServicePromptSnapshot> => {
   const lease = createServicePromptScopeLease(options.signal)
   try {
+    const requested = [...new Set(ids)]
     throwIfAborted(lease.signal)
     const scope = await resolveServicePromptScope({ signal: lease.signal })
     const expectedRequestScope = options.requestScope
@@ -721,8 +807,12 @@ export const loadServicePromptSnapshot = async (
     }
     lease.bind(scope)
     throwIfAborted(lease.signal)
+    if (requested.length === 0) {
+      return freezeSnapshot(scope, "unchecked", {}, lease)
+    }
+    let catalog: ServicePromptCatalogItem[]
     try {
-      await tldwClient.listServicePrompts({
+      catalog = await tldwClient.listServicePrompts({
         signal: lease.signal,
         requestScope: scope
       })
@@ -741,13 +831,17 @@ export const loadServicePromptSnapshot = async (
       throw error
     }
 
-    const requested = [...new Set(ids)]
-    const candidates = await readLegacyServicePromptCandidates({
-      signal: lease.signal
-    })
+    const advertisedIds = new Set(catalog.map((definition) => definition.id))
+    const fallbackIds = new Set(requested.filter((id) => hasPackagedFallback(id) && !advertisedIds.has(id)))
+    const requestedFromServer = requested.filter(
+      (id) => !fallbackIds.has(id)
+    )
+    const candidates = requestedFromServer.length > 0
+      ? await readLegacyServicePromptCandidates({ signal: lease.signal })
+      : []
     throwIfAborted(lease.signal)
     const unresolved = candidates.filter((candidate) =>
-      requested.includes(candidate.definitionId)
+      requestedFromServer.includes(candidate.definitionId)
     )
     if (unresolved.length > 0) {
       const error = new Error(
@@ -759,21 +853,37 @@ export const loadServicePromptSnapshot = async (
       throw error
     }
 
-    const details = await Promise.all(requested.map((id) =>
-      tldwClient.getServicePrompt(id, {
-        signal: lease.signal,
-        requestScope: scope
-      })
-    ))
+    const details = await Promise.all(requestedFromServer.map(async (id) => {
+      try {
+        return await tldwClient.getServicePrompt(id, {
+          signal: lease.signal,
+          requestScope: scope
+        })
+      } catch (error) {
+        if (
+          hasPackagedFallback(id) &&
+          error instanceof ServicePromptApiError &&
+          error.status === 404
+        ) {
+          fallbackIds.add(id)
+          return null
+        }
+        throw error
+      }
+    }))
     throwIfAborted(lease.signal)
     const definitions: Partial<Record<KnownServicePromptId, SnapshotDefinition>> = {}
     for (const detail of details) {
+      if (!detail) continue
       definitions[detail.id as KnownServicePromptId] = {
         definition: detail,
         parts: { ...detail.effective_parts },
         source: detail.source,
         revision: detail.revision
       }
+    }
+    for (const id of fallbackIds) {
+      if (hasPackagedFallback(id)) definitions[id] = packagedFallback(id)
     }
     return freezeSnapshot(scope, "supported", definitions, lease)
   } catch (error) {

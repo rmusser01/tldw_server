@@ -22,7 +22,7 @@
   - Send test notification: tldw_Server_API/app/api/v1/endpoints/monitoring.py:118
   - Tail recent notifications: tldw_Server_API/app/api/v1/endpoints/monitoring.py:141
 - Related Schemas/DB
-  - Schemas: tldw_Server_API/app/api/v1/schemas/monitoring_schemas.py:1
+  - Schemas: tldw_Server_API/app/api/v1/schemas/monitoring_schemas.py:1 (`Watchlist` and `WatchlistRule` are defined in tldw_Server_API/app/core/Monitoring/monitoring_schemas.py:1 and re-exported)
   - DB layer: tldw_Server_API/app/core/DB_Management/TopicMonitoring_DB.py:1
 
 ## 2. Technical Details of Features
@@ -44,6 +44,7 @@
   - Topic monitor:
     - `MONITORING_WATCHLISTS_FILE`: path to watchlists JSON (default `tldw_Server_API/Config_Files/monitoring_watchlists.json`).
     - `MONITORING_ALERTS_DB`: path to alerts SQLite DB (default `Databases/monitoring_alerts.db`).
+    - A watchlist header and its rules commit together. Reload applies all validated definitions and requested removals in one transaction. A failed reload keeps the active definitions. An explicitly empty list can prune every eligible watchlist.
     - `TOPIC_MONITOR_MAX_SCAN_CHARS`: max scanned characters per text (default `200000`).
     - `TOPIC_MONITOR_DEDUP_SECONDS`: duplicate suppression window (default `300`).
   - Notifications:

@@ -1,11 +1,14 @@
 """Tests for NoteGraphService."""
 
 import base64
+import hashlib
 import json
 import uuid
 from unittest.mock import MagicMock
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     EdgeType,
@@ -35,7 +38,8 @@ def _uid():
 
 def _mock_db(notes=None, edges=None, tag_edges=None, tag_counts=None,
              source_info=None, note_count=0, all_ids=None,
-             tag_seed_ids=None, source_seed_ids=None):
+             tag_seed_ids=None, source_seed_ids=None,
+             projection_state="ready", projection_dirty=0):
     """Build a MagicMock CharactersRAGDB with graph helpers."""
     db = MagicMock()
     _notes = notes or []
@@ -43,13 +47,13 @@ def _mock_db(notes=None, edges=None, tag_edges=None, tag_counts=None,
 
     class _ProjectionStore:
         def get_projection_status(self):
-            return ProjectionStatus(1, "ready", None)
+            return ProjectionStatus(1, projection_state, None)
 
         def get_revision(self):
             return 0
 
         def count_dirty(self):
-            return 0
+            return projection_dirty
 
         def list_live_edges_for_notes(self, note_ids):
             wanted_ids = set(note_ids)
@@ -456,6 +460,22 @@ class TestLimitHardCaps:
         assert resp.limits.max_edges == 4
         assert resp.limits.max_degree == 2
 
+    def test_a_library_request_reports_the_configured_all_notes_cap(self, monkeypatch):
+        """With no focus note and no operator limit, the node limit is the larger of MAX_NODES and the library budget (NL-11)."""
+        monkeypatch.delenv("NOTES_GRAPH_MAX_NODES", raising=False)
+        monkeypatch.delenv("NOTES_GRAPH_MAX_EDGES", raising=False)
+        monkeypatch.setenv("NOTES_GRAPH_ALL_NOTES_NOTE_CAP", "10")
+        n1 = _uid()
+        db = _mock_db(notes=[_note(n1)], note_count=1, all_ids=[n1])
+        svc = NoteGraphService(user_id="u1", db=db)
+
+        resp = svc.generate_graph(NoteGraphRequest(radius=1, max_nodes=999, max_edges=999))
+
+        budget = 10 + graph_service_module._TAG_CAP + graph_service_module._SOURCE_CAP
+        assert resp.limits.max_nodes == max(graph_service_module.MAX_NODES(), budget)
+        assert resp.limits.max_edges == 999
+        assert resp.all_notes_note_cap == 10
+
 
 class TestMaxNodesTruncation:
     def test_truncated_true(self):
@@ -534,6 +554,28 @@ class TestEdgeTypeFilter:
         assert EdgeType.wikilink not in types
         assert EdgeType.tag_membership not in types
 
+    def test_omitted_edges_keep_legacy_projection_readiness_behavior(self):
+        note_id = _uid()
+        db = _mock_db(
+            notes=[_note(note_id)],
+            note_count=1,
+            all_ids=[note_id],
+            projection_state="rebuilding",
+        )
+        service = NoteGraphService(user_id="u1", db=db)
+
+        with pytest.raises(graph_service_module.GraphProjectionNotReadyError):
+            service.generate_graph(NoteGraphRequest(center_note_id=note_id))
+
+        semantic_only = service.generate_graph(
+            NoteGraphRequest(
+                center_note_id=note_id,
+                edge_types=[EdgeType.semantic],
+            )
+        )
+        assert [node.id for node in semantic_only.nodes] == [note_id]
+        assert semantic_only.edges == []
+
 
 class TestDeletedNotesFlagged:
     def test_soft_deleted_in_graph(self):
@@ -553,6 +595,7 @@ class TestCacheHit:
         n1 = _uid()
         notes = [_note(n1)]
         db = _mock_db(notes=notes, note_count=1, all_ids=[n1])
+        db.note_semantic_store = MagicMock()
         cache = GraphCache(ttl_seconds=60, max_keys=100)
         svc = NoteGraphService(user_id="u1", db=db, cache=cache)
         req = NoteGraphRequest(radius=1)
@@ -562,7 +605,329 @@ class TestCacheHit:
         resp2 = svc.generate_graph(req)
         # Second call should not hit DB
         db.get_notes_batch.assert_not_called()
+        db.note_semantic_store.assert_not_called()
         assert resp1 == resp2
+
+    def test_omitted_edge_cursor_keeps_the_pre_semantic_request_hash(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setenv("NOTES_GRAPH_MAX_NODES", "300")
+        monkeypatch.setenv("NOTES_GRAPH_MAX_EDGES", "1200")
+        monkeypatch.setenv("NOTES_GRAPH_MAX_DEGREE", "40")
+        center = _uid()
+        neighbors = sorted(_uid() for _ in range(3))
+        service = NoteGraphService(
+            user_id="u1",
+            db=_mock_db(
+                notes=[_note(center), *(_note(note_id) for note_id in neighbors)],
+                edges=[_manual_edge(center, note_id) for note_id in neighbors],
+                note_count=4,
+            ),
+        )
+        response = service.generate_graph(
+            NoteGraphRequest(center_note_id=center, max_nodes=2)
+        )
+        legacy_query = {
+            "center": center,
+            "radius": 1,
+            "edge_types": None,
+            "tag": None,
+            "source": None,
+            "time_range": None,
+            "time_range_field": "updated_at",
+            "max_nodes": 2,
+            "max_edges": 1_200,
+            "max_degree": 40,
+            "allow_heavy": False,
+        }
+        expected_hash = hashlib.sha256(
+            json.dumps(legacy_query, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
+        assert response.cursor is not None
+        assert _decode_cursor(response.cursor)["request"] == expected_hash
+
+    def test_semantic_binding_does_not_fragment_ordinary_continuation_cache(self):
+        center = _uid()
+        neighbors = sorted(_uid() for _ in range(3))
+        db = _mock_db(
+            notes=[_note(center), *(_note(note_id) for note_id in neighbors)],
+            edges=[_manual_edge(center, note_id) for note_id in neighbors],
+            note_count=4,
+        )
+        cache = GraphCache(ttl_seconds=60, max_keys=100)
+        service = NoteGraphService(user_id="u1", db=db, cache=cache)
+        request = NoteGraphRequest(
+            center_note_id=center,
+            edge_types=[EdgeType.manual, EdgeType.semantic],
+            max_nodes=2,
+        )
+        first = service.generate_graph(request)
+        cursor_a = graph_service_module.bind_semantic_cursor(
+            first.cursor,
+            semantic_binding="semantic-binding-a",
+        )
+        cursor_b = graph_service_module.bind_semantic_cursor(
+            first.cursor,
+            semantic_binding="semantic-binding-b",
+        )
+
+        continuation_a = service.generate_graph(
+            request.model_copy(update={"cursor": cursor_a})
+        )
+        cache_size = cache.stats()["size"]
+        db.get_notes_batch.reset_mock()
+        continuation_b = service.generate_graph(
+            request.model_copy(update={"cursor": cursor_b})
+        )
+
+        assert continuation_b == continuation_a
+        assert cache.stats()["size"] == cache_size
+        db.get_notes_batch.assert_not_called()
+
+
+class TestSemanticCandidateGeneration:
+    def test_candidate_generation_preserves_public_graph_and_exposes_bounded_pool(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setenv("NOTES_GRAPH_MAX_DEGREE", "100")
+        center = _uid()
+        neighbors = sorted(_uid() for _ in range(60))
+        notes = [_note(center), *(_note(note_id) for note_id in neighbors)]
+        edges = [_manual_edge(center, note_id) for note_id in neighbors]
+        request = NoteGraphRequest(
+            center_note_id=center,
+            edge_types=[EdgeType.manual, EdgeType.semantic],
+            max_nodes=2,
+            max_edges=1,
+            max_degree=100,
+        )
+
+        service = NoteGraphService(
+            user_id="u1",
+            db=_mock_db(notes=notes, edges=edges, note_count=len(notes)),
+        )
+        ordinary = service.generate_graph(request)
+        candidates = service.generate_semantic_candidates(
+            request,
+            additional_nodes=10_000,
+            additional_edges=10_000,
+        )
+
+        assert isinstance(
+            candidates,
+            graph_service_module.SemanticGraphCandidateResult,
+        )
+        assert candidates.public_graph == ordinary
+        assert ordinary.limits.max_nodes == 2
+        assert ordinary.limits.max_edges == 1
+        # The All-notes cap (500 by default), not this focused graph's max_nodes (NL-11).
+        assert ordinary.all_notes_note_cap == graph_service_module._all_notes_note_cap()
+        assert ordinary.all_notes_eligible is True
+        assert len([node for node in ordinary.nodes if node.type == "note"]) <= 2
+        assert len(ordinary.edges) <= 1
+        assert candidates.candidate_limits.max_nodes == 52
+        assert candidates.candidate_limits.max_edges == 51
+        assert len(
+            [node for node in candidates.candidate_nodes if node.type == "note"]
+        ) == 52
+        assert len(candidates.candidate_edges) == 51
+
+    @pytest.mark.parametrize(
+        (
+            "max_nodes",
+            "max_edges",
+            "additional_nodes",
+            "additional_edges",
+            "public_node_count",
+            "public_edge_count",
+            "candidate_node_count",
+            "candidate_edge_count",
+        ),
+        [
+            (2, 10, 3, 0, 2, 1, 5, 4),
+            (7, 1, 0, 3, 7, 1, 7, 4),
+        ],
+    )
+    def test_each_candidate_cap_separates_public_and_candidate_cache_entries(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        max_nodes: int,
+        max_edges: int,
+        additional_nodes: int,
+        additional_edges: int,
+        public_node_count: int,
+        public_edge_count: int,
+        candidate_node_count: int,
+        candidate_edge_count: int,
+    ):
+        monkeypatch.setenv("NOTES_GRAPH_MAX_DEGREE", "100")
+        center = _uid()
+        neighbors = sorted(_uid() for _ in range(6))
+        cache = GraphCache(ttl_seconds=60, max_keys=10)
+        service = NoteGraphService(
+            user_id="u1",
+            db=_mock_db(
+                notes=[_note(center), *(_note(note_id) for note_id in neighbors)],
+                edges=[_manual_edge(center, note_id) for note_id in neighbors],
+                note_count=7,
+            ),
+            cache=cache,
+        )
+        request = NoteGraphRequest(
+            center_note_id=center,
+            edge_types=[EdgeType.manual, EdgeType.semantic],
+            max_nodes=max_nodes,
+            max_edges=max_edges,
+            max_degree=100,
+        )
+
+        result = service.generate_semantic_candidates(
+            request,
+            additional_nodes=additional_nodes,
+            additional_edges=additional_edges,
+        )
+
+        assert result.public_graph.limits.max_nodes == max_nodes
+        assert result.public_graph.limits.max_edges == max_edges
+        assert result.candidate_limits.max_nodes == max_nodes + additional_nodes
+        assert result.candidate_limits.max_edges == max_edges + additional_edges
+        assert len(result.public_graph.nodes) == public_node_count
+        assert len(result.public_graph.edges) == public_edge_count
+        assert len(result.candidate_nodes) == candidate_node_count
+        assert len(result.candidate_edges) == candidate_edge_count
+        assert cache.stats()["size"] == 2
+        assert service.generate_graph(request) == result.public_graph
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("additional_nodes", -1),
+            ("additional_nodes", True),
+            ("additional_nodes", 1.5),
+            ("additional_edges", -1),
+            ("additional_edges", True),
+            ("additional_edges", 1.5),
+        ],
+    )
+    def test_candidate_generation_rejects_invalid_allowances(
+        self,
+        field: str,
+        value: object,
+    ):
+        service = NoteGraphService(user_id="u1", db=_mock_db())
+        kwargs: dict[str, object] = {
+            "additional_nodes": 1,
+            "additional_edges": 1,
+            field: value,
+        }
+
+        with pytest.raises(InputError, match="allowance"):
+            service.generate_semantic_candidates(
+                NoteGraphRequest(
+                    center_note_id=_uid(),
+                    edge_types=[EdgeType.semantic],
+                ),
+                **kwargs,
+            )
+
+    @pytest.mark.parametrize(
+        ("graph_request", "message"),
+        [
+            (
+                NoteGraphRequest(
+                    center_note_id=_uid(),
+                    edge_types=[EdgeType.manual],
+                ),
+                "semantic",
+            ),
+            (NoteGraphRequest(edge_types=[EdgeType.semantic]), "center"),
+            (
+                NoteGraphRequest(
+                    center_note_id=_uid(),
+                    edge_types=[EdgeType.semantic],
+                    cursor="later-page",
+                ),
+                "first page",
+            ),
+        ],
+    )
+    def test_candidate_generation_requires_semantic_focus_and_first_page(
+        self,
+        graph_request: NoteGraphRequest,
+        message: str,
+    ):
+        service = NoteGraphService(user_id="u1", db=_mock_db())
+
+        with pytest.raises(InputError, match=message):
+            service.generate_semantic_candidates(
+                graph_request,
+                additional_nodes=1,
+                additional_edges=1,
+            )
+
+    def test_candidate_generation_keeps_public_cursor_on_public_traversal(self):
+        center = _uid()
+        neighbors = sorted(_uid() for _ in range(5))
+        notes = [_note(center), *(_note(note_id) for note_id in neighbors)]
+        edges = [_manual_edge(center, note_id) for note_id in neighbors]
+        request = NoteGraphRequest(
+            center_note_id=center,
+            edge_types=[EdgeType.manual, EdgeType.semantic],
+            max_nodes=2,
+            max_edges=10,
+        )
+        service = NoteGraphService(
+            user_id="u1",
+            db=_mock_db(notes=notes, edges=edges, note_count=len(notes)),
+        )
+
+        expected_public = service.generate_graph(request)
+        candidates = service.generate_semantic_candidates(
+            request,
+            additional_nodes=3,
+            additional_edges=3,
+        )
+        assert candidates.public_graph.cursor == expected_public.cursor
+
+        continuation = service.generate_graph(
+            request.model_copy(update={"cursor": candidates.public_graph.cursor})
+        )
+        continuation_note_ids = {
+            node.id for node in continuation.nodes if node.type == "note"
+        }
+
+        assert continuation_note_ids == {center, neighbors[1]}
+
+    def test_candidate_generation_rejects_revision_change_between_passes(self):
+        center = _uid()
+        neighbor = _uid()
+        db = _mock_db(
+            notes=[_note(center), _note(neighbor)],
+            edges=[_manual_edge(center, neighbor)],
+            note_count=2,
+        )
+        db.note_graph_projection_store.get_revision = MagicMock(
+            side_effect=[7, 7, 8, 8]
+        )
+        service = NoteGraphService(user_id="u1", db=db)
+        request = NoteGraphRequest(
+            center_note_id=center,
+            edge_types=[EdgeType.manual, EdgeType.semantic],
+            max_nodes=1,
+        )
+
+        with pytest.raises(
+            graph_service_module.GraphProjectionNotReadyError,
+            match="changed",
+        ):
+            service.generate_semantic_candidates(
+                request,
+                additional_nodes=1,
+                additional_edges=1,
+            )
 
 
 class TestCursorRoundtrip:
@@ -615,6 +980,67 @@ class TestCursorRoundtrip:
         encoded = base64.urlsafe_b64encode(json.dumps(oversized_json).encode()).decode()
         with pytest.raises(InputError, match="too large"):
             _decode_cursor(encoded)
+
+    def test_semantic_binding_mismatch_fails_closed_and_matching_cursor_continues(self):
+        center = _uid()
+        neighbors = sorted(_uid() for _ in range(3))
+        db = _mock_db(
+            notes=[_note(center), *(_note(note_id) for note_id in neighbors)],
+            edges=[_manual_edge(center, note_id) for note_id in neighbors],
+            note_count=4,
+        )
+        db.note_semantic_store = MagicMock()
+        service = NoteGraphService(user_id="u1", db=db)
+        request = NoteGraphRequest(
+            center_note_id=center,
+            edge_types=[EdgeType.manual, EdgeType.semantic],
+            semantic_top_k=2,
+            semantic_threshold=0.75,
+            max_nodes=2,
+        )
+        first = service.generate_graph(request)
+        bound_cursor = graph_service_module.bind_semantic_cursor(
+            first.cursor,
+            semantic_binding="semantic-binding-a",
+        )
+        assert _decode_cursor(
+            bound_cursor,
+            expected_semantic_binding="semantic-binding-a",
+        )["semantic"] == "semantic-binding-a"
+
+        with pytest.raises(InputError, match="stale or mismatched"):
+            _decode_cursor(
+                bound_cursor,
+                expected_semantic_binding="semantic-binding-b",
+            )
+
+        continuation = service.generate_graph(
+            request.model_copy(update={"cursor": bound_cursor})
+        )
+
+        assert continuation.nodes
+        db.note_semantic_store.assert_not_called()
+
+    def test_semantic_binding_rejects_rebinding(self):
+        ordinary = _encode_cursor(
+            1,
+            2,
+            "abc-123",
+            dataset_hash="dataset-hash",
+            graph_revision=7,
+            parser_version=2,
+            request_hash="request-hash",
+        )
+        bound = graph_service_module.bind_semantic_cursor(
+            ordinary,
+            semantic_binding="semantic-binding-a",
+        )
+
+        with pytest.raises(InputError, match="already.*semantic"):
+            graph_service_module.bind_semantic_cursor(
+                bound,
+                semantic_binding="semantic-binding-b",
+            )
 
 
 class TestDeterministicOrdering:
@@ -918,6 +1344,89 @@ class TestCursorResumeForRadius2:
                     cursor=tampered,
                 )
             )
+
+    @pytest.mark.property
+    @settings(max_examples=60, deadline=None)
+    @given(
+        links=st.sets(st.sampled_from([(i, j) for i in range(7) for j in range(i + 1, 7)])),
+        radius=st.integers(1, 2),
+        size=st.integers(2, 5),
+        degree=st.integers(1, 6),
+    )
+    def test_pages_cover_the_unpaged_graph(self, links, radius, size, degree):
+        ids = [f"00000000-0000-4000-8000-{i:012d}" for i in range(7)]
+        db = _mock_db(
+            notes=[_note(nid) for nid in ids],
+            edges=[_manual_edge(ids[i], ids[j]) for i, j in sorted(links)],
+            note_count=len(ids),
+        )
+        service = NoteGraphService(user_id="u1", db=db)
+        query = NoteGraphRequest(center_note_id=ids[0], radius=radius, max_degree=degree, edge_types=[EdgeType.manual])
+        expected = {n.id for n in service.generate_graph(query).nodes}
+        seen = {ids[0]}
+        query = query.model_copy(update={"max_nodes": size})
+        for _ in ids:
+            page = service.generate_graph(query)
+            nodes = {n.id for n in page.nodes}
+            assert ids[0] in nodes and len(nodes) <= size
+            assert (nodes - {ids[0]}).isdisjoint(seen)
+            seen.update(nodes)
+            if not page.has_more:
+                assert page.cursor is None and seen == expected
+                return
+            assert page.cursor and len(nodes) > 1
+            query = query.model_copy(update={"cursor": page.cursor})
+        pytest.fail("Stable graph traversal never reached a terminal page")
+
+    def test_focused_note_cap_is_a_page_boundary(self, monkeypatch):
+        # A smaller per-type cap exercises the same boundary as a heavy
+        # request whose total node budget exceeds the 250-note focus cap.
+        monkeypatch.setattr(graph_service_module, "_NOTE_CAP", 3)
+        center = _uid()
+        neighbors = [_uid() for _ in range(5)]
+        db = _mock_db(
+            notes=[_note(center), *(_note(nid) for nid in neighbors)],
+            edges=[_manual_edge(center, nid) for nid in neighbors],
+            note_count=6,
+        )
+        service = NoteGraphService(user_id="u1", db=db)
+        request = NoteGraphRequest(center_note_id=center, max_nodes=5, edge_types=[EdgeType.manual])
+        seen = set()
+        for _ in range(3):
+            page = service.generate_graph(request)
+            added = {node.id for node in page.nodes} - {center}
+            assert len(page.nodes) <= 3 and added.isdisjoint(seen)
+            seen.update(added)
+            if not page.has_more:
+                break
+            request = request.model_copy(update={"cursor": page.cursor})
+        assert seen == set(neighbors) and not page.has_more
+
+    def test_page_boundary_in_first_layer_precedes_second_layer(self):
+        center, first, second, third, leaf = [f"00000000-0000-4000-8000-{i:012d}" for i in range(5)]
+        db = _mock_db(
+            notes=[_note(nid) for nid in (center, first, second, third, leaf)],
+            edges=[_manual_edge(center, nid) for nid in (first, second, third)] + [_manual_edge(first, leaf)],
+            note_count=5,
+        )
+        service = NoteGraphService(user_id="u1", db=db)
+        request = NoteGraphRequest(center_note_id=center, radius=2, max_nodes=3)
+        page = service.generate_graph(request)
+        assert {n.id for n in page.nodes} == {center, first, second}
+        assert page.cursor and page.has_more
+        last = service.generate_graph(request.model_copy(update={"cursor": page.cursor}))
+        assert {n.id for n in last.nodes} == {center, third, leaf}
+        assert last.cursor is None and not last.has_more
+
+    def test_page_that_can_only_contain_the_center_has_no_continuation(self):
+        center, other = _uid(), _uid()
+        db = _mock_db(notes=[_note(center), _note(other)], edges=[_manual_edge(center, other)], note_count=2)
+        result = NoteGraphService(user_id="u1", db=db).generate_graph(
+            NoteGraphRequest(center_note_id=center, radius=1, max_nodes=1)
+        )
+        assert [node.id for node in result.nodes] == [center]
+        assert result.truncated and "max_nodes" in result.truncated_by
+        assert not result.has_more and result.cursor is None
 
     def test_resume_from_second_layer_reconstructs_prior_frontier(self):
         center = "00000000-0000-4000-8000-000000000000"

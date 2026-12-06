@@ -5,15 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.byok_runtime import resolve_byok_credentials
-from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import (
-    apply_llm_provider_overrides_to_listing,
-    get_override_model_priority,
-)
 from tldw_Server_API.app.core.Chat.chat_service import (
     perform_chat_api_call_async,
     resolve_provider_and_model,
@@ -24,19 +20,24 @@ from tldw_Server_API.app.core.LLM_Calls.routing import (
     RouterRequest,
     RoutingDecision,
     RoutingUsageContext,
-    build_provider_order_for_routing,
-    flatten_provider_listing_for_routing,
     log_model_router_usage,
-    resolve_routing_policy,
     route_model,
     select_llm_router_choice,
 )
-from tldw_Server_API.app.core.LLM_Calls.routing.candidate_pool import (
-    build_candidate_pool,
+from tldw_Server_API.app.core.LLM_Calls.routing import auto_select as _auto_select
+from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import (
+    extract_latest_user_turn_text as _extract_latest_user_turn_text,
+    extract_routing_requested_capabilities,
 )
+from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import load_server_config_snapshot
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import resolve_byok_credentials
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+    apply_llm_provider_overrides_to_listing,
+    get_override_model_priority,
+)
+from tldw_Server_API.app.core.Usage.llm_call_context import billed_credential_source, llm_call_context
 
 _NONCRITICAL_EXCEPTIONS = (
-    asyncio.CancelledError,
     asyncio.TimeoutError,
     AssertionError,
     AttributeError,
@@ -78,70 +79,6 @@ class ChatRouteResolutionError(RuntimeError):
         self.debug = debug or {}
 
 
-def _request_uses_vision_input(messages: list[Any]) -> bool:
-    """Return whether messages contain an image-content part."""
-    for message in messages or []:
-        content = getattr(message, "content", None) if not isinstance(message, dict) else message.get("content")
-        if isinstance(content, dict):
-            content = [content]
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if isinstance(part, dict):
-                if str(part.get("type") or "").strip().lower() == "image_url":
-                    return True
-                continue
-            if str(getattr(part, "type", "") or "").strip().lower() == "image_url":
-                return True
-    return False
-
-
-def extract_routing_requested_capabilities(request_data: Any) -> dict[str, Any]:
-    """Derive hard capability filters from a chat-compatible request."""
-    response_format = getattr(request_data, "response_format", None)
-    if isinstance(response_format, dict):
-        response_type = str(response_format.get("type") or "").strip().lower()
-    else:
-        response_type = str(getattr(response_format, "type", "") or "").strip().lower()
-
-    return {
-        "tools": bool(getattr(request_data, "tools", None)),
-        "vision": _request_uses_vision_input(getattr(request_data, "messages", [])),
-        "json_mode": response_type in {"json_object", "json_schema"},
-        "reasoning": bool(getattr(request_data, "thinking_budget_tokens", None)),
-    }
-
-
-def _extract_text_from_message_content(content: Any) -> str:
-    if isinstance(content, str):
-        return content.strip()
-    if not isinstance(content, list):
-        return ""
-
-    text_parts: list[str] = []
-    for part in content:
-        if isinstance(part, dict):
-            if part.get("type") == "text" and isinstance(part.get("text"), str):
-                text_parts.append(part["text"].strip())
-            continue
-        if getattr(part, "type", None) == "text" and isinstance(getattr(part, "text", None), str):
-            text_parts.append(part.text.strip())
-    return "\n".join(part for part in text_parts if part).strip()
-
-
-def _extract_latest_user_turn_text(messages: list[Any]) -> str:
-    """Return the most recent textual user turn from request messages."""
-    for message in reversed(messages or []):
-        role = getattr(message, "role", None) if not isinstance(message, dict) else message.get("role")
-        if role != "user":
-            continue
-        content = getattr(message, "content", None) if not isinstance(message, dict) else message.get("content")
-        text = _extract_text_from_message_content(content)
-        if text:
-            return text
-    return ""
-
-
 async def _select_auto_llm_router_choice(
     *,
     router_request: RouterRequest,
@@ -177,24 +114,36 @@ async def _select_auto_llm_router_choice(
         user_id = None
         api_key_id = None
 
+    router_credential_source: str | None = None  # whose key the router call used, for its usage row
+
     async def execute_router_call(router_model: Any, router_messages: list[dict[str, str]]) -> Any:
+        nonlocal router_credential_source
         byok_resolution = await resolve_byok_credentials_fn(
             router_model.provider,
             user_id=user_id_int,
             request=request,
             fallback_resolver=fallback_resolver,
         )
+        # The adapter takes a raw key here, so its base URL is the app_config's or else the environment's
+        # (in the snapshot): both decide whether a user key is the user's own spend (ADR-083).
+        router_credential_source = billed_credential_source(
+            router_model.provider,
+            getattr(byok_resolution, "source", None),
+            getattr(byok_resolution, "app_config", None),
+            load_server_config_snapshot(),
+        )
         try:
-            return await perform_chat_api_call_async_fn(
-                api_endpoint=router_model.provider,
-                messages_payload=router_messages,
-                api_key=byok_resolution.api_key,
-                model=router_model.model,
-                max_tokens=64,
-                streaming=False,
-                user_identifier=str(getattr(current_user, "id", "auto-router")),
-                app_config=byok_resolution.app_config,
-            )
+            with llm_call_context(records_itself=True, credential_source=router_credential_source):
+                return await perform_chat_api_call_async_fn(
+                    api_endpoint=router_model.provider,
+                    messages_payload=router_messages,
+                    api_key=byok_resolution.api_key,
+                    model=router_model.model,
+                    max_tokens=64,
+                    streaming=False,
+                    user_identifier=str(getattr(current_user, "id", "auto-router")),
+                    app_config=byok_resolution.app_config,
+                )
         finally:
             await byok_resolution.touch_last_used()
 
@@ -216,6 +165,7 @@ async def _select_auto_llm_router_choice(
                 total_tokens=usage["total_tokens"],
                 latency_ms=latency_ms,
                 estimated=usage["total_tokens"] == 0,
+                credential_source=router_credential_source,
             )
         except _NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Auto chat router usage logging skipped: {}", exc)
@@ -253,7 +203,9 @@ async def resolve_chat_route(
     resolve_provider_and_model_fn: Callable[..., tuple[str, str, str, str, dict[str, Any]]] = resolve_provider_and_model,
     resolve_provider_api_key_fn: Callable[..., tuple[str | None, dict[str, Any]]] = resolve_provider_api_key,
     resolve_byok_credentials_fn: Callable[..., Any] = resolve_byok_credentials,
-    perform_chat_api_call_async_fn: Callable[..., Any] = perform_chat_api_call_async,
+    perform_chat_api_call_async_fn: Callable[..., Any] = partial(
+        perform_chat_api_call_async, llm_surface="chat.prompt_improvement"
+    ),
     log_model_router_usage_fn: Callable[..., Any] = log_model_router_usage,
     priority_resolver: Callable[..., list[str] | None] = get_override_model_priority,
     apply_provider_overrides_fn: Callable[[dict[str, Any]], dict[str, Any]] = apply_llm_provider_overrides_to_listing,
@@ -270,78 +222,43 @@ async def resolve_chat_route(
         resolved_default_provider = str(
             provider_listing.get("default_provider") or default_provider or ""
         ).strip().lower()
-        policy = resolve_routing_policy(
+        decision, debug = await _auto_select.select_auto_route(
+            surface=surface,
             request_model="auto",
             explicit_provider=getattr(request_data, "api_provider", None),
             routing_override=getattr(request_data, "routing", None),
+            provider_listing=provider_listing,
             server_default_provider=resolved_default_provider,
-        )
-        candidates = build_candidate_pool(
-            boundary_mode=policy.boundary_mode,
-            pinned_provider=policy.pinned_provider,
-            server_default_provider=policy.server_default_provider,
+            priority_resolver=priority_resolver,
             requested_capabilities=capabilities,
-            catalog=flatten_provider_listing_for_routing(provider_listing),
-        )
-        router_request = RouterRequest(
-            model="auto",
-            surface=surface,
             latest_user_turn=(
                 latest_user_turn
                 if latest_user_turn is not None
                 else _extract_latest_user_turn_text(getattr(request_data, "messages", []))
             ),
             scope=route_scope,
-            requested_capabilities=capabilities,
             routing_context={
                 "stream": bool(getattr(request_data, "stream", False)),
                 "response_format": bool(getattr(request_data, "response_format", None)),
             },
-        )
-        llm_router_choice, llm_router_debug = await _select_auto_llm_router_choice(
-            router_request=router_request,
-            policy=policy,
-            candidates=candidates,
-            provider_listing=provider_listing,
-            request=request,
-            current_user=current_user,
-            request_id=request_id,
-            surface=surface,
-            endpoint=endpoint,
-            resolve_provider_api_key_fn=resolve_provider_api_key_fn,
-            resolve_byok_credentials_fn=resolve_byok_credentials_fn,
-            perform_chat_api_call_async_fn=perform_chat_api_call_async_fn,
-            log_model_router_usage_fn=log_model_router_usage_fn,
-        )
-        decision = route_model_fn(
-            request=router_request,
-            policy=policy,
-            candidates=candidates,
             sticky_store=sticky_store,
-            llm_router_choice=llm_router_choice,
-            provider_order=build_provider_order_for_routing(
-                provider_listing,
-                objective=policy.objective,
-                priority_resolver=priority_resolver,
+            select_choice=partial(
+                _select_auto_llm_router_choice,
+                request=request,
+                current_user=current_user,
+                request_id=request_id,
+                surface=surface,
+                endpoint=endpoint,
+                resolve_provider_api_key_fn=resolve_provider_api_key_fn,
+                resolve_byok_credentials_fn=resolve_byok_credentials_fn,
+                perform_chat_api_call_async_fn=perform_chat_api_call_async_fn,
+                log_model_router_usage_fn=log_model_router_usage_fn,
             ),
+            route_model_fn=route_model_fn,
         )
-        route_debug.update(
-            {
-                "policy": {
-                    "boundary_mode": policy.boundary_mode,
-                    "pinned_provider": policy.pinned_provider,
-                    "server_default_provider": policy.server_default_provider,
-                    "objective": policy.objective,
-                    "mode": policy.mode,
-                    "strategy": policy.strategy,
-                    "failure_mode": policy.failure_mode,
-                },
-                "candidate_count": len(candidates),
-                "llm_router": llm_router_debug,
-            }
-        )
+        route_debug.update(debug)
         if decision is None:
-            if candidates:
+            if debug["candidate_count"]:
                 raise ChatRouteResolutionError(
                     "auto_routing_failed",
                     "Auto-routing failed and the current routing policy did not allow deterministic fallback.",

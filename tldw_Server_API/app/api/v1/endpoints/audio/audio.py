@@ -2,7 +2,6 @@
 # Description: Aggregate audio endpoints and WebSocket routes.
 import asyncio as asyncio
 import importlib
-import os
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -11,7 +10,6 @@ from starlette import status
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import get_usage_event_logger
-from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import get_api_keys
 from tldw_Server_API.app.core.Audio.streaming_service import (
     CHAT_HISTORY_MAX_MESSAGES,
     _audio_ws_authenticate,
@@ -20,9 +18,12 @@ from tldw_Server_API.app.core.Audio.streaming_service import (
 from tldw_Server_API.app.core.Chat.chat_service import (
     perform_chat_api_call_async as chat_api_call_async,
 )
+from tldw_Server_API.app.core.config_llm_providers import get_api_keys
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.Metrics.metrics_manager import (
     get_metrics_registry,
 )
+import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
 
 from . import (
     audio_health,
@@ -110,15 +111,13 @@ check_rate_limit = check_rate_limit
 from tldw_Server_API.app.core.Audio.tts_service import (
     _tts_fallback_resolver,
 )
-from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
-    ByokResolutionError,
-    ResolvedByokCredentials,
-)
-from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
-    resolve_byok_credentials as _default_resolve_byok_credentials,
-)
 from tldw_Server_API.app.core.config import load_comprehensive_config as _load_comprehensive_config
 from tldw_Server_API.app.core.exceptions import TTSPublicHTTPException
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    ByokResolutionError,
+    ResolvedByokCredentials,
+    resolve_byok_credentials as _default_resolve_byok_credentials,
+)
 
 # Re-export config loader for tests to monkeypatch
 load_comprehensive_config = _load_comprehensive_config
@@ -131,6 +130,7 @@ _TTS_CREDENTIAL_ERROR_MESSAGES = {
     "credential_scope_revoked": "The selected provider credential scope is no longer available.",
     "provider_disabled": "The selected provider is disabled by administrator policy.",
     "model_not_allowed": "The selected model is not allowed for this provider.",
+    "model_denied": "The selected model is disabled by administrator policy.",
 }
 
 
@@ -144,7 +144,7 @@ def _tts_credential_http_exception(exc: ByokResolutionError) -> HTTPException:
     return TTSPublicHTTPException(
         status_code=(
             status.HTTP_403_FORBIDDEN
-            if code in {"provider_disabled", "model_not_allowed", "credential_scope_revoked"}
+            if code in ADMIN_POLICY_CODES | {"credential_scope_revoked"}
             else status.HTTP_503_SERVICE_UNAVAILABLE
         ),
         detail={"error_code": code, "message": message},
@@ -153,17 +153,11 @@ def _tts_credential_http_exception(exc: ByokResolutionError) -> HTTPException:
 
 def _resolve_tts_byok_resolver():
     local_resolver = resolve_byok_credentials
-    package_resolver = _default_resolve_byok_credentials
-    try:
-        from tldw_Server_API.app.api.v1.endpoints import audio as _audio_pkg
-
-        package_resolver = getattr(_audio_pkg, "resolve_byok_credentials", _default_resolve_byok_credentials)
-    except (AttributeError, ImportError):
-        logger.debug("Falling back to default BYOK resolver after audio package resolver lookup failed")
+    home_resolver = _byok_runtime.resolve_byok_credentials
     if local_resolver is not _default_resolve_byok_credentials:
         return local_resolver
-    if package_resolver is not _default_resolve_byok_credentials:
-        return package_resolver
+    if home_resolver is not _default_resolve_byok_credentials:
+        return home_resolver
     try:
         from tldw_Server_API.app.core.Audio import tts_service as core_tts_service
 
@@ -204,51 +198,6 @@ async def _resolve_tts_byok(
         return await core_tts_service._resolve_tts_byok(**kwargs)
     except ByokResolutionError as exc:
         raise _tts_credential_http_exception(exc) from None
-
-
-def _get_failopen_cap_minutes() -> float:
-    """Return per-connection fail-open cap in minutes for streaming quotas.
-
-    Resolution order:
-      1) Env var AUDIO_FAILOPEN_CAP_MINUTES (>0)
-      2) Config [Audio-Quota] failopen_cap_minutes (>0)
-      3) Config [Audio] failopen_cap_minutes (>0)
-      4) Default 5.0
-    """
-    v = os.getenv("AUDIO_FAILOPEN_CAP_MINUTES")
-    if v is not None:
-        try:
-            f = float(v)
-            if f > 0:
-                return f
-        except (ValueError, TypeError):
-            logger.debug("AUDIO_FAILOPEN_CAP_MINUTES parse failed")
-    try:
-        try:
-            from tldw_Server_API.app.api.v1.endpoints import audio as _audio_pkg
-
-            cfg_loader = getattr(_audio_pkg, "load_comprehensive_config", load_comprehensive_config)
-        except Exception:
-            cfg_loader = load_comprehensive_config
-        cfg = cfg_loader()
-        if cfg is not None:
-            if cfg.has_section("Audio-Quota"):
-                try:
-                    f = float(cfg.get("Audio-Quota", "failopen_cap_minutes", fallback=""))
-                    if f > 0:
-                        return f
-                except (ValueError, TypeError):
-                    logger.debug("[Audio-Quota].failopen_cap_minutes parse failed")
-            if cfg.has_section("Audio"):
-                try:
-                    f = float(cfg.get("Audio", "failopen_cap_minutes", fallback=""))
-                    if f > 0:
-                        return f
-                except (ValueError, TypeError):
-                    logger.debug("[Audio].failopen_cap_minutes parse failed")
-    except Exception:
-        logger.debug("Config read for failopen cap failed")
-    return 5.0
 
 
 async def audio_chat_turn(*args, **kwargs):
@@ -301,41 +250,20 @@ def SileroTurnDetector(*args, **kwargs):
 # Re-export quota helpers for tests/monkeypatching
 from tldw_Server_API.app.core.Usage.audio_quota import (
     add_daily_minutes as add_daily_minutes,
-)
-from tldw_Server_API.app.core.Usage.audio_quota import (
     bytes_to_seconds as bytes_to_seconds,
-)
-from tldw_Server_API.app.core.Usage.audio_quota import (
     can_start_stream as can_start_stream,
-)
-from tldw_Server_API.app.core.Usage.audio_quota import (
     check_daily_minutes_allow as check_daily_minutes_allow,
-)
-from tldw_Server_API.app.core.Usage.audio_quota import (
     consume_daily_minutes as consume_daily_minutes,
-)
-from tldw_Server_API.app.core.Usage.audio_quota import (
     finish_stream as finish_stream,
 )
 
 # Optional helpers for status/limits and TTL heartbeat
 try:
     from tldw_Server_API.app.core.Usage.audio_quota import (
-        active_streams_count as active_streams_count,
-    )
-    from tldw_Server_API.app.core.Usage.audio_quota import (
         get_daily_minutes_used as get_daily_minutes_used,
-    )
-    from tldw_Server_API.app.core.Usage.audio_quota import (
         get_job_heartbeat_interval_seconds as get_job_heartbeat_interval_seconds,
-    )
-    from tldw_Server_API.app.core.Usage.audio_quota import (
         get_user_tier as get_user_tier,
-    )
-    from tldw_Server_API.app.core.Usage.audio_quota import (
         heartbeat_jobs as heartbeat_jobs,
-    )
-    from tldw_Server_API.app.core.Usage.audio_quota import (
         heartbeat_stream as heartbeat_stream,
     )
 except ImportError:
@@ -345,14 +273,8 @@ except ImportError:
 try:
     from tldw_Server_API.app.core.Usage.audio_quota import (
         can_start_job as can_start_job,
-    )
-    from tldw_Server_API.app.core.Usage.audio_quota import (
         finish_job as finish_job,
-    )
-    from tldw_Server_API.app.core.Usage.audio_quota import (
         get_limits_for_user as get_limits_for_user,
-    )
-    from tldw_Server_API.app.core.Usage.audio_quota import (
         increment_jobs_started as increment_jobs_started,
     )
 except ImportError:

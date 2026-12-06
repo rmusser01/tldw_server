@@ -7,6 +7,7 @@ import { EmptyState, LoadingState as DesignSystemLoadingState } from "@/componen
 import { Alert as DesignSystemAlert } from "@/components/ui/primitives"
 import { RecoveryCallout, buildCapabilityState } from "@/components/ui/state"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
+import { getServerPathMethods, type ServerPathMethods } from "@/services/tldw/capability-probe"
 import {
   archiveScheduledTaskDefinition,
   createScheduledTaskDefinition,
@@ -17,6 +18,7 @@ import {
   duplicateScheduledTaskDefinition,
   getScheduledTaskCapabilities,
   getScheduledTaskDefinition,
+  getScheduledTaskResult,
   listScheduledTaskDefinitionAudit,
   listScheduledTaskPreviews,
   listScheduledTaskResults,
@@ -220,7 +222,7 @@ export const ScheduledTasksPage: React.FC = () => {
     boolean | null
   >(null)
   const [scheduledTasksOpenApiPaths, setScheduledTasksOpenApiPaths] =
-    useState<Record<string, unknown> | null>(null)
+    useState<ServerPathMethods | null>(null)
   const routeState = React.useMemo(
     () =>
       parseScheduledTaskRouteState(searchParams, {
@@ -271,57 +273,26 @@ export const ScheduledTasksPage: React.FC = () => {
       return
     }
 
-    let cancelled = false
-    const controller = new AbortController()
-    const timeoutId = window.setTimeout(() => {
-      controller.abort()
-    }, SCHEDULED_TASKS_SUPPORT_PROBE_TIMEOUT_MS)
-
-    const probeScheduledTasksSupport = async () => {
-      try {
-        const response = await fetch(`${serverUrl}/openapi.json`, {
-          signal: controller.signal
-        })
-        if (!response.ok) {
-          if (!cancelled) {
-            setScheduledTasksSupported(true)
-            setScheduledTasksOpenApiPaths(null)
-          }
-          return
-        }
-
-        const spec = await response.json()
-        const paths =
-          spec && typeof spec === "object" && spec.paths && typeof spec.paths === "object"
-            ? (spec.paths as Record<string, unknown>)
-            : null
-
-        if (!cancelled) {
-          setScheduledTasksSupported(Boolean(paths && SCHEDULED_TASKS_PATH in paths))
-          setScheduledTasksOpenApiPaths(paths)
-        }
-      } catch {
-        if (!cancelled) {
-          setScheduledTasksSupported(true)
-          setScheduledTasksOpenApiPaths(null)
-        }
-      } finally {
-        window.clearTimeout(timeoutId)
-      }
+    let active = true
+    const finish = (paths: ServerPathMethods | null) => {
+      if (!active) return
+      active = false
+      window.clearTimeout(timeoutId)
+      setScheduledTasksSupported(paths === null || Object.hasOwn(paths, SCHEDULED_TASKS_PATH))
+      setScheduledTasksOpenApiPaths(paths)
     }
-
-    void probeScheduledTasksSupport()
+    const timeoutId = window.setTimeout(() => finish(null), SCHEDULED_TASKS_SUPPORT_PROBE_TIMEOUT_MS)
+    void getServerPathMethods(serverUrl).then(finish)
 
     return () => {
-      cancelled = true
+      active = false
       window.clearTimeout(timeoutId)
-      controller.abort()
     }
   }, [connectionConfig?.serverUrl, connectionConfigLoading])
 
   const tasksQuery = useQuery({
     queryKey: ["scheduled-tasks"],
-    queryFn: listScheduledTasks,
+    queryFn: () => listScheduledTasks(),
     enabled: scheduledTasksSupported === true
   })
   const automationCapabilitiesQuery = useQuery({
@@ -333,12 +304,12 @@ export const ScheduledTasksPage: React.FC = () => {
     () => resolveScheduledTaskResultsCapabilityMode(scheduledTasksOpenApiPaths),
     [scheduledTasksOpenApiPaths]
   )
+  const canReadResults = scheduledTasksSupported === true && resultsCapabilityMode !== "projected_signals"
+  const destination = routeState.tab === "tasks" ? undefined : "results"
   const normalizedResultsQuery = useQuery({
-    queryKey: ["scheduled-task-results", resultsCapabilityMode],
-    queryFn: () => listScheduledTaskResults({ limit: 100 }),
-    enabled:
-      scheduledTasksSupported === true &&
-      resultsCapabilityMode !== "projected_signals"
+    queryKey: ["scheduled-task-results", resultsCapabilityMode, destination],
+    queryFn: () => listScheduledTaskResults({ limit: 100, destination }),
+    enabled: canReadResults
   })
 
   const tasks = tasksQuery.data?.items ?? []
@@ -365,12 +336,31 @@ export const ScheduledTasksPage: React.FC = () => {
 
     return projectedResults
   }, [normalizedResults, normalizedResultsQuery.isSuccess, projectedResults])
-  const selectedResult = React.useMemo(
+  const resultsList = React.useMemo(
+    () => displayedResults.filter((result) => result.resultsVisible !== false),
+    [displayedResults]
+  )
+  const linkedResultId = routeState.tab === "results" ? routeState.resultId : null
+  const selectedListedResult = React.useMemo(
     () =>
       routeState.tab === "results"
-        ? findScheduledTaskResultByRouteState(displayedResults, routeState)
+        ? findScheduledTaskResultByRouteState(linkedResultId ? displayedResults : resultsList, routeState)
         : null,
-    [displayedResults, routeState]
+    [displayedResults, linkedResultId, resultsList, routeState]
+  )
+  const linkedResultQuery = useQuery({
+    queryKey: ["scheduled-task-results", "detail", linkedResultId],
+    queryFn: () => getScheduledTaskResult(linkedResultId ?? ""),
+    enabled: canReadResults && Boolean(linkedResultId) && normalizedResultsQuery.isFetched && !selectedListedResult
+  })
+  const selectedResult = React.useMemo(
+    () => {
+      if (selectedListedResult || !linkedResultQuery.data) return selectedListedResult
+      return mapScheduledTaskApiResults([linkedResultQuery.data], {
+        capabilityMode: resultsCapabilityMode
+      })[0] ?? null
+    },
+    [linkedResultQuery.data, resultsCapabilityMode, selectedListedResult]
   )
   const selectedTask = React.useMemo(
     () => {
@@ -810,6 +800,9 @@ export const ScheduledTasksPage: React.FC = () => {
       if (resultsCapabilityMode !== "projected_signals") {
         await normalizedResultsQuery.refetch()
       }
+      if (linkedResultQuery.data?.id === result.resultId) {
+        await linkedResultQuery.refetch()
+      }
     } catch (error) {
       const messageText = readScheduledTaskControlPlaneError(
         error,
@@ -890,6 +883,7 @@ export const ScheduledTasksPage: React.FC = () => {
     hasLoadedTasks &&
     hasLoadedResultData &&
     hasResultRouteTarget &&
+    !linkedResultQuery.isFetching &&
     selectedResult === null
 
   const renderOverviewTab = () => (
@@ -898,7 +892,7 @@ export const ScheduledTasksPage: React.FC = () => {
         <ScheduledTaskOverview
           tasks={tasks}
           partial={Boolean(tasksQuery.data?.partial)}
-          results={displayedResults}
+          results={resultsList}
           onOpenResult={openResultSignal}
         />
       ) : null}
@@ -931,7 +925,7 @@ export const ScheduledTasksPage: React.FC = () => {
         <DesignSystemAlert variant="warning" title="Result signal not found." />
       ) : null}
       <ScheduledTaskResultsPanel
-        results={displayedResults}
+        results={resultsList}
         taskCount={tasks.length}
         capabilityMode={
           normalizedResultsQuery.isSuccess
@@ -965,7 +959,7 @@ export const ScheduledTasksPage: React.FC = () => {
       {hasLoadedTasks && tasks.length > 0 ? (
         <ScheduledTaskTable
           tasks={tasks}
-          results={displayedResults}
+          results={resultsList}
           onCreateReminder={openCreateReminder}
           onInspectTask={openTaskDetail}
           onOpenTaskResults={openTaskResults}

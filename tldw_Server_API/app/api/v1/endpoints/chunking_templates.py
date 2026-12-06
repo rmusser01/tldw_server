@@ -9,8 +9,12 @@ import os
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
+from fastapi.exceptions import RequestValidationError
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+
+import tldw_Server_API.app.core.Chunking.templates as _templates
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 
 # Dependencies for user-specific database access
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
@@ -25,16 +29,10 @@ from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import (
     TemplateValidationError,
     TemplateValidationResponse,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
-from tldw_Server_API.app.core.Chunking.chunker import Chunker
-from tldw_Server_API.app.core.Chunking.regex_safety import check_pattern as _rx_check
-from tldw_Server_API.app.core.Chunking.regex_safety import compile_flags as _rx_flags
-from tldw_Server_API.app.core.Chunking.regex_safety import warn_ambiguity as _rx_warn
 from tldw_Server_API.app.core.Chunking.templates import (
     ChunkingTemplate,
     TemplateClassifier,
     TemplateLearner,
-    TemplateProcessor,
     TemplateStage,
 )
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
@@ -62,11 +60,44 @@ def _now_iso() -> str:
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
         return ""
 
+def _resolve_owner(requested_user_id: Any, current_user: Any) -> str:
+    """Return the owner id to use, refusing to act for another user.
+
+    `user_id` reaches these handlers from the request -- a query parameter when
+    listing, a body field when creating. Both must resolve to the caller: a
+    listing that trusts it reads another user's templates, and a create that
+    trusts it stamps a row with someone else's name. Called directly rather
+    than through FastAPI the unfilled default is a `Query` object, so the
+    request value is recognised by type rather than by identity.
+    """
+    caller = str(getattr(current_user, 'id', '') or '').strip()
+    if not caller:
+        raise HTTPException(status_code=401, detail="Authenticated template owner required")
+    requested = requested_user_id if isinstance(requested_user_id, str) else None
+    if requested is not None and requested != caller:
+        raise HTTPException(
+            status_code=403,
+            detail="Cannot act on another user's chunking templates",
+        )
+    return caller
+
+
 def _fb_bucket(user_id: Optional[str]) -> dict[str, dict[str, Any]]:
     uid = str(user_id or "default")
     if uid not in _FALLBACK_TEMPLATES:
         _FALLBACK_TEMPLATES[uid] = {}
     return _FALLBACK_TEMPLATES[uid]
+
+def _fb_visible_buckets(owner_user_id: str):
+    """Expose only active owned customs and the public built-in catalog."""
+    for bucket in _FALLBACK_TEMPLATES.values():
+        yield {
+            name: rec for name, rec in bucket.items()
+            if not rec.get("deleted") and (
+                rec.get("is_builtin") or str(rec.get("user_id") or "") == owner_user_id
+            )
+        }
+
 
 def _supports(obj: Any, method: str) -> bool:
     return hasattr(obj, method) and callable(getattr(obj, method, None))
@@ -176,25 +207,36 @@ async def list_templates(
         List of chunking templates matching the filter criteria
     """
     try:
+        owner_user_id = _resolve_owner(user_id, current_user)
         if response is not None:
             _emit_db_capability_headers(response, db, ["list_chunking_templates"])
             _set_db_capability_gauge(response)
         _ensure_fallback_policy(db, ["list_chunking_templates"])  # Enforce prod safeguard
+        # `user_id` arrives from the query string. It used to be passed straight
+        # through, so ?user_id=<someone else> read their templates and omitting
+        # it read everyone's -- the in-memory fallback below is a process-global
+        # dict keyed by user id, so that held on SQLite too, not just on a
+        # shared PostgreSQL content backend.
+        scoped_user_id = owner_user_id
         if _supports(db, 'list_chunking_templates'):
             templates = db.list_chunking_templates(
                 include_builtin=include_builtin,
                 include_custom=include_custom,
                 tags=tags,
-                user_id=user_id,
+                user_id=scoped_user_id,
                 include_deleted=False
             )
         else:
             increment_counter("chunking_templates_fallback_list_total", labels={"mode": "fallback"})
             # Fallback: aggregate from in-memory store
             templates = []
-            buckets = [_fb_bucket(user_id)] if user_id is not None else list(_FALLBACK_TEMPLATES.values())
+            buckets = _fb_visible_buckets(owner_user_id)
             for bucket in buckets:
                 for _, rec in bucket.items():
+                    if rec.get("is_builtin") and not include_builtin:
+                        continue
+                    if not rec.get("is_builtin") and not include_custom:
+                        continue
                     if tags and not any(t in (rec.get('tags') or []) for t in tags):
                         continue
                     templates.append(rec)
@@ -246,12 +288,13 @@ async def get_template(
         404: Template not found
     """
     try:
+        owner_user_id = _resolve_owner(None, current_user)
         template = None
         if _supports(db, 'get_chunking_template'):
-            template = db.get_chunking_template(name=template_name)
+            template = db.get_chunking_template(name=template_name, owner_user_id=owner_user_id)
         if not template:
             # Fallback search across in-memory buckets
-            for bucket in _FALLBACK_TEMPLATES.values():
+            for bucket in _fb_visible_buckets(owner_user_id):
                 if template_name in bucket:
                     template = bucket[template_name]
                     break
@@ -301,6 +344,7 @@ async def create_template(
         409: Template with same name already exists
     """
     try:
+        owner_user_id = _resolve_owner(template_data.user_id, current_user)
         # Convert template config to JSON string
         tmpl_dict = model_dump_compat(template_data.template)
         template_json = json.dumps(tmpl_dict)
@@ -310,6 +354,9 @@ async def create_template(
             _emit_db_capability_headers(response, db, ["create_chunking_template", "get_chunking_template"])
             _set_db_capability_gauge(response)
         _ensure_fallback_policy(db, ["create_chunking_template", "get_chunking_template"])  # Enforce prod safeguard
+        # Ownership comes from the authenticated caller, never from the body.
+        # Listing is scoped to the owner, so a row stored with a null or foreign
+        # owner would be invisible to the client that just created it.
         # Create template in database (or fallback)
         if _supports(db, 'create_chunking_template'):
             created = db.create_chunking_template(
@@ -318,14 +365,14 @@ async def create_template(
                 description=template_data.description,
                 is_builtin=False,
                 tags=template_data.tags,
-                user_id=template_data.user_id
+                user_id=owner_user_id
             )
-            stored = db.get_chunking_template(name=created['name'])
+            stored = db.get_chunking_template(name=created['name'], owner_user_id=owner_user_id)
         else:
             increment_counter("chunking_templates_create_total", labels={"mode": "fallback"})
             # In-memory fallback
             from uuid import uuid4
-            uid = str(template_data.user_id or getattr(current_user, 'id', ''))
+            uid = owner_user_id
             bucket = _fb_bucket(uid)
             if template_data.name in bucket:
                 raise HTTPException(status_code=409, detail={
@@ -399,6 +446,7 @@ async def update_template(
         404: Template not found
     """
     try:
+        owner_user_id = _resolve_owner(None, current_user)
         # Emit DB capability headers for diagnostics
         if response is not None:
             _emit_db_capability_headers(response, db, [
@@ -414,7 +462,7 @@ async def update_template(
         # Fast path: use list() to detect built-ins deterministically when available
         if _supports(db, 'list_chunking_templates'):
             try:
-                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=None, include_deleted=False) if t.get('name') == template_name]
+                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == template_name]
                 if matches:
                     ex0 = matches[0]
                     if ex0.get('is_builtin'):
@@ -427,21 +475,23 @@ async def update_template(
         existing = None
         if _supports(db, 'get_chunking_template'):
             try:
-                existing = db.get_chunking_template(name=template_name)
+                existing = db.get_chunking_template(name=template_name, owner_user_id=owner_user_id)
             except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                 existing = None
         if not existing and _supports(db, 'list_chunking_templates'):
             try:
-                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=None, include_deleted=False) if t.get('name') == template_name]
+                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == template_name]
                 existing = matches[0] if matches else None
             except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                 existing = None
         if not existing:
             # Fallback store (best-effort). If still missing, continue; disambiguate later.
-            for bucket in _FALLBACK_TEMPLATES.values():
+            for bucket in _fb_visible_buckets(owner_user_id):
                 if template_name in bucket:
                     existing = bucket[template_name]
                     break
+        if not existing:
+            raise HTTPException(status_code=404, detail={"success": False, "error": f"Template '{template_name}' not found", "error_code": "NOT_FOUND"})
         if existing and existing.get('is_builtin'):
             raise HTTPException(status_code=400, detail="Cannot modify built-in templates")
 
@@ -465,7 +515,8 @@ async def update_template(
                     name=template_name,
                     template_json=template_json,
                     description=template_update.description,
-                    tags=template_update.tags
+                    tags=template_update.tags,
+                    owner_user_id=owner_user_id,
                 )
             except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                 # Conservatively treat DB-layer exceptions as a protected/bad update
@@ -473,7 +524,7 @@ async def update_template(
         else:
             # In-memory update
             success = False
-            for bucket in _FALLBACK_TEMPLATES.values():
+            for bucket in _fb_visible_buckets(owner_user_id):
                 if template_name in bucket:
                     rec = bucket[template_name]
                     if rec.get('is_builtin'):
@@ -493,12 +544,12 @@ async def update_template(
             existing = None
             try:
                 if hasattr(db, 'get_chunking_template'):
-                    existing = db.get_chunking_template(name=template_name)
+                    existing = db.get_chunking_template(name=template_name, owner_user_id=owner_user_id)
             except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                 existing = None
             if existing is None and hasattr(db, 'list_chunking_templates'):
                 try:
-                    matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=None, include_deleted=False) if t.get('name') == template_name]
+                    matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == template_name]
                     existing = matches[0] if matches else None
                 except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                     existing = None
@@ -512,17 +563,17 @@ async def update_template(
         updated = None
         try:
             if hasattr(db, 'get_chunking_template'):
-                updated = db.get_chunking_template(name=template_name)
+                updated = db.get_chunking_template(name=template_name, owner_user_id=owner_user_id)
         except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
             updated = None
         if updated is None and hasattr(db, 'list_chunking_templates'):
             try:
-                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=None, include_deleted=False) if t.get('name') == template_name]
+                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == template_name]
                 updated = matches[0] if matches else None
             except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                 updated = None
         if updated is None:
-            for bucket in _FALLBACK_TEMPLATES.values():
+            for bucket in _fb_visible_buckets(owner_user_id):
                 if template_name in bucket:
                     updated = bucket[template_name]
                     break
@@ -570,6 +621,7 @@ async def delete_template(
         404: Template not found
     """
     try:
+        owner_user_id = _resolve_owner(None, current_user)
         # Emit DB capability headers for diagnostics
         if response is not None:
             _emit_db_capability_headers(response, db, [
@@ -586,17 +638,17 @@ async def delete_template(
         existing = None
         if _supports(db, 'get_chunking_template'):
             try:
-                existing = db.get_chunking_template(name=template_name)
+                existing = db.get_chunking_template(name=template_name, owner_user_id=owner_user_id)
             except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                 existing = None
         if not existing and _supports(db, 'list_chunking_templates'):
             try:
-                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=None, include_deleted=False) if t.get('name') == template_name]
+                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == template_name]
                 existing = matches[0] if matches else None
             except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                 existing = None
         if not existing:
-            for bucket in _FALLBACK_TEMPLATES.values():
+            for bucket in _fb_visible_buckets(owner_user_id):
                 if template_name in bucket:
                     existing = bucket[template_name]
                     break
@@ -610,15 +662,16 @@ async def delete_template(
             try:
                 success = db.delete_chunking_template(
                     name=template_name,
-                    hard_delete=hard_delete
+                    hard_delete=hard_delete,
+                    owner_user_id=owner_user_id,
                 )
             except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                 raise HTTPException(status_code=400, detail={"success": False, "error": "Cannot delete built-in templates or invalid delete", "error_code": "BAD_REQUEST"}) from None
         else:
             success = False
-            for bucket in _FALLBACK_TEMPLATES.values():
+            for bucket in _fb_visible_buckets(owner_user_id):
                 if template_name in bucket:
-                    del bucket[template_name]
+                    del _fb_bucket(owner_user_id)[template_name]
                     success = True
                     break
 
@@ -627,18 +680,18 @@ async def delete_template(
             existing = None
             try:
                 if hasattr(db, 'get_chunking_template'):
-                    existing = db.get_chunking_template(name=template_name)
+                    existing = db.get_chunking_template(name=template_name, owner_user_id=owner_user_id)
             except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                 existing = None
             if existing is None and hasattr(db, 'list_chunking_templates'):
                 try:
-                    matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=None, include_deleted=False) if t.get('name') == template_name]
+                    matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == template_name]
                     existing = matches[0] if matches else None
                 except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                     existing = None
             if not existing:
                 # Probe fallback store
-                for bucket in _FALLBACK_TEMPLATES.values():
+                for bucket in _fb_visible_buckets(owner_user_id):
                     if template_name in bucket:
                         existing = bucket[template_name]
                         break
@@ -679,6 +732,7 @@ async def apply_template(
         400: Template application error
     """
     try:
+        owner_user_id = _resolve_owner(None, current_user)
         # Emit DB capability headers for diagnostics
         if response is not None:
             _emit_db_capability_headers(response, db, ["get_chunking_template", "list_chunking_templates"])
@@ -688,17 +742,17 @@ async def apply_template(
         template_data = None
         if _supports(db, 'get_chunking_template'):
             try:
-                template_data = db.get_chunking_template(name=request.template_name)
+                template_data = db.get_chunking_template(name=request.template_name, owner_user_id=owner_user_id)
             except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                 template_data = None
         if template_data is None and _supports(db, 'list_chunking_templates'):
             try:
-                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=None, include_deleted=False) if t.get('name') == request.template_name]
+                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == request.template_name]
                 template_data = matches[0] if matches else None
             except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
                 template_data = None
         if template_data is None:
-            for bucket in _FALLBACK_TEMPLATES.values():
+            for bucket in _fb_visible_buckets(owner_user_id):
                 if request.template_name in bucket:
                     template_data = bucket[request.template_name]
                     break
@@ -744,7 +798,7 @@ async def apply_template(
         )
 
         # Apply template using TemplateProcessor
-        processor = TemplateProcessor()
+        processor = _templates.TemplateProcessor()
 
         # Override options if provided
         options = {}
@@ -781,7 +835,8 @@ async def apply_template(
 
 @router.post("/validate", response_model=TemplateValidationResponse)
 async def validate_template(
-    template_config: dict[str, Any] = Body(..., description="Template configuration to validate")
+    template_config: dict[str, Any] = Body(..., description="Template configuration to validate"),
+    current_user: User = Depends(get_request_user),
 ) -> TemplateValidationResponse:
     """
     Validate a template configuration without saving it.
@@ -792,195 +847,17 @@ async def validate_template(
     Returns:
         Validation results with any errors or warnings
     """
-    errors = []
-    warnings = []
-
     try:
-        # First pass: try structured validation using TemplateConfig.
-        # Do not expose 422; convert validation errors into a 200 response payload.
-        from pydantic import ValidationError
-        try:
-            parsed = TemplateConfig.model_validate(template_config)  # type: ignore[arg-type]
-            # Use normalized dict for the remaining checks
-            template_config = model_dump_compat(parsed)  # type: ignore[assignment]
-        except ValidationError as ve:
-            for err in ve.errors():
-                loc = err.get('loc') or []
-                field = '.'.join(str(x) for x in loc) if isinstance(loc, (list, tuple)) else str(loc)
-                msg = err.get('msg') or 'Invalid value'
-                errors.append(TemplateValidationError(field=field or 'template_config', message=str(msg)))
-            return TemplateValidationResponse(valid=False, errors=errors, warnings=warnings or None)
-
-        # Check required fields
-        if 'chunking' not in template_config:
-            errors.append(TemplateValidationError(
-                field='chunking',
-                message='Chunking configuration is required'
-            ))
-        else:
-            chunking = template_config['chunking']
-            if 'method' not in chunking:
-                errors.append(TemplateValidationError(
-                    field='chunking.method',
-                    message='Chunking method is required'
-                ))
-            else:
-                # Validate chunking method against actual available methods
-                try:
-                    available_methods = Chunker().get_available_methods()
-                except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                    available_methods = ['words', 'sentences', 'paragraphs', 'tokens', 'semantic', 'json', 'xml', 'ebook_chapters', 'rolling_summarize', 'structure_aware', 'propositions']
-                if chunking['method'] not in available_methods:
-                    errors.append(TemplateValidationError(
-                        field='chunking.method',
-                        message=f"Unknown chunking method '{chunking['method']}'. Valid methods: {', '.join(sorted(available_methods))}"
-                    ))
-
-        # Validate hierarchical options (either top-level or inside chunking.config)
-        def _get_cfg_path(cfg: dict[str, Any], path: list[str]) -> Optional[Any]:
-            cur = cfg
-            for key in path:
-                if not isinstance(cur, dict) or key not in cur:
-                    return None
-                cur = cur[key]
-            return cur
-
-        hier_flag = _get_cfg_path(template_config, ['chunking', 'config', 'hierarchical'])
-        hier_tpl = _get_cfg_path(template_config, ['chunking', 'config', 'hierarchical_template'])
-        if hier_flag is not None and not isinstance(hier_flag, bool):
-            errors.append(TemplateValidationError(
-                field='chunking.config.hierarchical',
-                message='hierarchical must be a boolean'
-            ))
-        # Validate boundaries with limits
-        if isinstance(hier_tpl, dict) and 'boundaries' in hier_tpl:
-            boundaries = hier_tpl.get('boundaries')
-            if not isinstance(boundaries, list):
-                errors.append(TemplateValidationError(
-                    field='chunking.config.hierarchical_template.boundaries',
-                    message='boundaries must be a list'
-                ))
-            else:
-                if len(boundaries) > 20:
-                    errors.append(TemplateValidationError(
-                        field='chunking.config.hierarchical_template.boundaries',
-                        message='Too many boundary rules (max 20)'
-                    ))
-                for i, rule in enumerate(boundaries[:20]):
-                    if not isinstance(rule, dict) or 'pattern' not in rule:
-                        errors.append(TemplateValidationError(
-                            field=f'chunking.config.hierarchical_template.boundaries[{i}]',
-                            message='Each boundary must include a pattern'
-                        ))
-                        continue
-                    pat = str(rule.get('pattern') or '')
-                    # Safety check (length + nested quantifier guard + compile test)
-                    err = _rx_check(pat, max_len=256)
-                    if err:
-                        with contextlib.suppress(_CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS):
-                            increment_counter("chunking_templates_regex_reject_total", labels={"reason": "safety_check"})
-                        errors.append(TemplateValidationError(
-                            field=f'chunking.config.hierarchical_template.boundaries[{i}].pattern',
-                            message=err
-                        ))
-                    flags_str = str(rule.get('flags') or '').lower()
-                    re_flags, ferr = _rx_flags(flags_str)
-                    if ferr:
-                        with contextlib.suppress(_CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS):
-                            increment_counter("chunking_templates_regex_reject_total", labels={"reason": "flags"})
-                        errors.append(TemplateValidationError(
-                            field=f'chunking.config.hierarchical_template.boundaries[{i}].flags',
-                            message=ferr
-                        ))
-                    # Ambiguity warning (non-fatal)
-                    w = _rx_warn(pat)
-                    if w:
-                        warnings.append(TemplateValidationError(
-                            field=f'chunking.config.hierarchical_template.boundaries[{i}].pattern',
-                            message=w
-                        ))
-
-        # Validate classifier
-        classifier = template_config.get('classifier') or _get_cfg_path(template_config, ['chunking', 'config', 'classifier'])
-        if classifier is not None and not isinstance(classifier, dict):
-            errors.append(TemplateValidationError(
-                field='classifier',
-                message='classifier must be an object'
-            ))
-        elif isinstance(classifier, dict):
-            ms = classifier.get('min_score')
-            if ms is not None:
-                try:
-                    f = float(ms)
-                    if f < 0 or f > 1:
-                        raise ValueError
-                except (TypeError, ValueError):
-                    errors.append(TemplateValidationError(field='classifier.min_score', message='min_score must be in [0,1]'))
-            pr = classifier.get('priority')
-            if pr is not None and not isinstance(pr, int):
-                errors.append(TemplateValidationError(field='classifier.priority', message='priority must be integer'))
-            # Validate classifier regex patterns with light guardrails
-            for key in ('filename_regex', 'title_regex', 'url_regex'):
-                pat = classifier.get(key)
-                if pat is None:
-                    continue
-                if not isinstance(pat, str):
-                    errors.append(TemplateValidationError(field=f'classifier.{key}', message='must be a string'))
-                    continue
-                if len(pat) > 128:
-                    errors.append(TemplateValidationError(field=f'classifier.{key}', message='Pattern too long (max 128)'))
-                    continue
-                perr = _rx_check(pat, max_len=128)
-                if perr:
-                    with contextlib.suppress(_CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS):
-                        increment_counter("chunking_templates_regex_reject_total", labels={"reason": "classifier"})
-                    errors.append(TemplateValidationError(field=f'classifier.{key}', message=perr))
-
-        # Validate preprocessing operations
-        if 'preprocessing' in template_config:
-            if not isinstance(template_config['preprocessing'], list):
-                errors.append(TemplateValidationError(
-                    field='preprocessing',
-                    message='Preprocessing must be a list of operations'
-                ))
-            else:
-                for i, op in enumerate(template_config['preprocessing']):
-                    if not isinstance(op, dict) or 'operation' not in op:
-                        errors.append(TemplateValidationError(
-                            field=f'preprocessing[{i}]',
-                            message='Each preprocessing operation must have an "operation" field'
-                        ))
-
-        # Validate postprocessing operations
-        if 'postprocessing' in template_config:
-            if not isinstance(template_config['postprocessing'], list):
-                errors.append(TemplateValidationError(
-                    field='postprocessing',
-                    message='Postprocessing must be a list of operations'
-                ))
-            else:
-                for i, op in enumerate(template_config['postprocessing']):
-                    if not isinstance(op, dict) or 'operation' not in op:
-                        errors.append(TemplateValidationError(
-                            field=f'postprocessing[{i}]',
-                            message='Each postprocessing operation must have an "operation" field'
-                        ))
-
-        # Try to serialize as JSON to catch any serialization issues
-        try:
-            json.dumps(template_config)
-        except (TypeError, ValueError) as e:
-            errors.append(TemplateValidationError(
-                field='template_config',
-                message=f'Template configuration is not JSON serializable: {str(e)}'
-            ))
-
-        return TemplateValidationResponse(
-            valid=len(errors) == 0,
-            errors=errors if errors else None,
-            warnings=warnings if warnings else None
-        )
-
+        parsed = TemplateConfig.model_validate(template_config)
+        return TemplateValidationResponse(valid=True, warnings=parsed.warnings() or None)
+    except ValidationError as exc:
+        errors = []
+        for error in exc.errors():
+            field = "".join(
+                f"[{part}]" if isinstance(part, int) else f".{part}" for part in error["loc"]
+            ).lstrip(".")
+            errors.append(TemplateValidationError(field=field or "template_config", message=error["msg"]))
+        return TemplateValidationResponse(valid=False, errors=errors)
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error validating template")
         return TemplateValidationResponse(
@@ -1003,16 +880,17 @@ async def match_templates(
 ):
     """Return templates ranked by a simple metadata-based score for auto-apply."""
     try:
-        templates = db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=None, include_deleted=False)
+        owner_user_id = _resolve_owner(None, current_user)
+        templates = db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False)
         ranked = []
         for t in templates:
             try:
                 cfg = json.loads(t['template_json']) if isinstance(t.get('template_json'), str) else (t.get('template_json') or {})
             except (TypeError, ValueError, json.JSONDecodeError):
                 cfg = {}
-            s = TemplateClassifier.score(cfg, media_type=media_type, title=title, url=url, filename=filename)
-            if s > 0:
-                ranked.append({"name": t['name'], "score": s, "priority": (cfg.get('classifier') or {}).get('priority', 0)})
+            score, priority = TemplateClassifier.rank(cfg, media_type=media_type, title=title, url=url, filename=filename)
+            if score > 0:
+                ranked.append({"name": t['name'], "score": score, "priority": priority})
         # sort by score desc then priority desc
         ranked.sort(key=lambda x: (x['score'], x.get('priority', 0)), reverse=True)
         return {"matches": ranked}
@@ -1027,6 +905,30 @@ class LearnTemplateRequest(BaseModel):
     save: bool = False
     classifier: Optional[dict[str, Any]] = None
 
+    def build_template(self) -> dict[str, Any]:
+        """Generate the preview and validate the complete configuration before a requested save."""
+        boundaries = TemplateLearner.learn_boundaries(self.example_text or "")
+        tmpl = {
+            "name": self.name,
+            "description": self.description or "Learned template",
+            "chunking": {
+                "method": "sentences",
+                "config": {
+                    "hierarchical": True,
+                    "hierarchical_template": boundaries,
+                    "classifier": self.classifier or {},
+                }
+            }
+        }
+        if self.save:
+            try:
+                validated = TemplateConfig.model_validate(tmpl)
+            except ValidationError as exc:
+                errors = [{**error, "loc": ("body", *error["loc"])} for error in exc.errors(include_context=False)]
+                raise RequestValidationError(errors) from exc
+            tmpl.update(validated.model_dump(exclude_unset=True))
+        return tmpl
+
 
 @router.post("/learn")
 async def learn_template(
@@ -1036,21 +938,10 @@ async def learn_template(
 ):
     """Learn a basic hierarchical boundary template from an example text and optionally save it."""
     try:
-        boundaries = TemplateLearner.learn_boundaries(req.example_text or "")
-        tmpl = {
-            "name": req.name,
-            "description": req.description or "Learned template",
-            "chunking": {
-                "method": "sentences",
-                "config": {
-                    "hierarchical": True,
-                    "hierarchical_template": boundaries,
-                    "classifier": req.classifier or {},
-                }
-            }
-        }
+        owner_user_id = _resolve_owner(None, current_user)
+        tmpl = req.build_template()
         if req.save:
-            uid = str(getattr(current_user, 'id', ''))
+            uid = owner_user_id
             if _supports(db, 'create_chunking_template'):
                 db.create_chunking_template(name=req.name, template_json=json.dumps(tmpl), description=req.description or "Learned", is_builtin=False, tags=["learned"], user_id=uid)
             else:

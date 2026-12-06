@@ -12,11 +12,13 @@ import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Literal
+from time import monotonic_ns
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import RFC_4122, UUID, uuid4
 
 from loguru import logger
 from tldw_profile_core import SERIALIZED_SCHEMA_VERSION
+from tldw_profile_core.canonical import canonical_json_bytes
 
 from tldw_Server_API.app.core.Notes.attachment_policy import (
     NoteAttachmentPolicyError,
@@ -113,10 +115,13 @@ from .models import (
     SyncRestoreCompletenessStatus,
     SyncRestoreDomainCompleteness,
     _sync_v2_internal_domain_schemas,
+    blob_upload_expires_at,
+    blob_upload_session_is_expired,
     client_private_server_frontend_limitation_warning,
     normalize_supported_adapter_versions,
     normalize_sync_timestamp,
     normalize_sync_v2_requested_domains,
+    resolve_personal_context_ingress_result_revision,
     sync_v2_advertised_domain_schemas,
     sync_v2_attachment_ref_v2_is_writable,
     sync_v2_dataset_writable_adapter_versions,
@@ -142,6 +147,18 @@ from .notes_task_readiness import (
     NOTES_TASK_SERVER_METADATA_KEYS,
     notes_task_sync_is_ready,
     redact_notes_task_server_metadata,
+)
+from .personal_context_ongoing_contract import (
+    PersonalContextActivationReceipt,
+    PersonalContextAuthorityMetadata,
+    PersonalContextExchangeProof,
+    PersonalContextRelayContinuation,
+)
+from .personal_context_relay import (
+    PersonalContextRecoveryBudget as _PersonalContextRecoveryBudget,
+)
+from .personal_context_relay import (
+    PersonalContextRelayResult,
 )
 from .profile import (
     PersonalContextBootstrap,
@@ -171,7 +188,17 @@ from .security import (
     server_trusted_encryption_status_from_env,
     validate_private_payload,
 )
-from .store import SyncV2Store
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncRetentionDevice
+    from tldw_Server_API.app.core.Personalization.personal_context_publication import (
+        AuthorityStageReceipt,
+        CanonicalApplyReceipt,
+        PersonalContextPublicationRelayStore,
+        PublicationSourceRow,
+    )
+
+from .store import PersonalContextAuthorityScan, SyncRetentionAcknowledgments, SyncV2Store
 
 SYNC_PULL_TOKEN_MAX_ENCODED_BYTES = 32_768
 SYNC_PULL_TOKEN_MAX_DECODED_BYTES = 24_576
@@ -183,6 +210,185 @@ SYNC_RETENTION_BINDING_PAGE_SIZE = 1000
 SYNC_DATASET_RECOVERY_KEY_PURPOSE = "dataset_recovery"
 SYNC_KEY_RECOVERY_MAX_WRAPPED_KEY_BYTES = 64 * 1024
 _SERVER_ORIGIN_DEVICE_ID = "server-origin"
+_AUTHORITY_ENVELOPE_TAG_KEY = "authority_envelope_tag"
+# Recorded on a conflict the service settles itself, so that it can be told apart from a
+# reviewer's decision.
+STRANDED_TOMBSTONE_RESOLUTION_NOTE = "server_origin_tombstone_of_object_without_sync_history"
+# The action recorded when a conflicted envelope's retried projection applies after all.
+APPLIED_ON_RETRY_RESOLUTION_ACTION = "apply_on_retry"
+# A dataset holds at most one projection blocker at a time, so this only bounds the loop
+# against a settlement that does not take effect.
+_MAX_STRANDED_TOMBSTONE_SETTLEMENTS = 8
+# The conflict each materializer used to record for a tombstone of an object the dataset
+# holds no state for (#3198 for messages; §5.4 Q7 for chats and notes). Such a tombstone
+# is now applied as satisfied, so a conflict of this shape is one the old rule stranded.
+_STRANDED_TOMBSTONE_CONFLICTS: dict[str, tuple[str, str]] = {
+    "chat.message": ("message_base_conflict", "missing_server_message"),
+    "chat.conversation": ("whole_object_conflict", "missing_server_object"),
+    "notes.note": ("whole_object_conflict", "missing_server_object"),
+}
+
+
+def _routing_metadata_without_authority_tag(
+    metadata: Mapping[str, object],
+) -> dict[str, object]:
+    """Return immutable authority routing without its self-authenticating tag."""
+
+    normalized = dict(metadata)
+    normalized.pop(_AUTHORITY_ENVELOPE_TAG_KEY, None)
+    return normalized
+
+
+def _normalized_authority_encryption_metadata(
+    metadata: Mapping[str, object],
+) -> dict[str, object]:
+    """Keep stable encryption facts; randomized AEAD bytes authenticate on restore."""
+
+    normalized: dict[str, object] = {}
+    if "policy" in metadata:
+        normalized["policy"] = metadata["policy"]
+    at_rest = metadata.get("personal_context_at_rest")
+    if isinstance(at_rest, Mapping):
+        normalized["personal_context_at_rest"] = {
+            key: at_rest.get(key)
+            for key in ("version", "algorithm", "key_version")
+        }
+    return normalized
+
+
+def _authority_source_receipt_identity(
+    *,
+    ingress_cursor: int | None,
+    canonical_receipt: CanonicalApplyReceipt | None,
+    sync_receipt: Mapping[str, object] | None,
+) -> tuple[object, ...] | None:
+    """Normalize an optional cross-store ingress receipt for authority attestation."""
+
+    if canonical_receipt is None and sync_receipt is None:
+        return None
+    canonical_identity = (
+        None
+        if canonical_receipt is None
+        else (
+            canonical_receipt.dataset_id,
+            canonical_receipt.device_id,
+            canonical_receipt.client_envelope_id,
+            canonical_receipt.canonical_payload_digest,
+            canonical_receipt.purge_generation,
+            canonical_receipt.resulting_object_id,
+            canonical_receipt.resulting_version_id,
+            canonical_receipt.manifest_revision,
+            canonical_receipt.manifest_version_id,
+            canonical_receipt.publication_batch_id,
+            canonical_receipt.profile_publication_sequence,
+            canonical_receipt.receipt_id,
+            canonical_receipt.wire_entity_version,
+        )
+    )
+    sync_identity = (
+        None
+        if sync_receipt is None
+        else tuple(
+            sync_receipt.get(field)
+            for field in (
+                "server_sequence",
+                "dataset_id",
+                "device_id",
+                "client_envelope_id",
+                "canonical_payload_digest",
+                "purge_generation",
+                "resulting_object_id",
+                "resulting_internal_version_id",
+                "manifest_revision",
+                "manifest_version_id",
+                "publication_batch_id",
+                "profile_publication_sequence",
+                "receipt_id",
+                "wire_entity_version",
+            )
+        )
+    )
+    return (ingress_cursor, canonical_identity, sync_identity)
+
+
+def _authority_attested_fields(
+    envelope: SyncEnvelope | SyncEnvelopeCreate,
+    authority: PersonalContextAuthorityMetadata,
+    *,
+    canonical_payload_digest: str,
+    source_role: str,
+    source_version_id: str,
+    source_receipt_identity: tuple[object, ...] | None,
+) -> tuple[object, ...]:
+    """Return every stable stage-derived field bound to authority reuse."""
+
+    return (
+        envelope.dataset_id,
+        envelope.client_envelope_id,
+        envelope.device_id,
+        envelope.client_profile_id,
+        envelope.domain,
+        envelope.operation,
+        envelope.object_id,
+        envelope.base_server_cursor,
+        envelope.base_object_revision,
+        envelope.base_object_hash,
+        envelope.object_revision,
+        envelope.stable_key,
+        envelope.parent_id,
+        envelope.base_version,
+        envelope.entity_version,
+        envelope.schema_version,
+        envelope.adapter_version,
+        envelope.client_sequence,
+        normalize_sync_timestamp(envelope.client_timestamp),
+        tuple(envelope.dependencies),
+        envelope.mutation_group_id,
+        envelope.mutation_step,
+        envelope.mutation_step_count,
+        envelope.mutation_plan_hash,
+        envelope.deleted,
+        envelope.payload_hash,
+        envelope.payload_size_bytes,
+        _normalized_authority_encryption_metadata(envelope.encryption_metadata),
+        _routing_metadata_without_authority_tag(envelope.routing_metadata),
+        authority.role,
+        authority.publication_batch_id,
+        authority.profile_publication_sequence,
+        authority.batch_ordinal,
+        authority.batch_size,
+        canonical_payload_digest,
+        source_role,
+        source_version_id,
+        source_receipt_identity,
+    )
+
+
+def _authority_envelope_tag(
+    integrity_key: bytes,
+    envelope: SyncEnvelope | SyncEnvelopeCreate,
+    authority: PersonalContextAuthorityMetadata,
+    *,
+    canonical_payload_digest: str,
+    source_role: str,
+    source_version_id: str,
+    source_receipt_identity: tuple[object, ...] | None,
+) -> str:
+    """Authenticate a complete, normalized authority-envelope identity."""
+
+    fields = _authority_attested_fields(
+        envelope,
+        authority,
+        canonical_payload_digest=canonical_payload_digest,
+        source_role=source_role,
+        source_version_id=source_version_id,
+        source_receipt_identity=source_receipt_identity,
+    )
+    return "hmac-sha256-v1:" + hmac.new(
+        integrity_key,
+        canonical_json_bytes(list(fields)),
+        hashlib.sha256,
+    ).hexdigest()
 
 
 def _require_client_device_id(device_id: str) -> None:
@@ -378,7 +584,7 @@ def _decode_pull_token_segment(segment: str) -> bytes:
 
 
 def _device_supports_adapter_version(
-    device: SyncDevice,
+    device: SyncDevice | SyncRetentionDevice,
     domain: SyncDomain,
     adapter_version: int,
 ) -> bool:
@@ -602,6 +808,10 @@ class PersonalContextSyncCapabilities:
 
     available: bool = False
     blockers: tuple[str, ...] = ("personal_context_profile_key_unavailable",)
+    ongoing_sync_version: Literal[0, 1] = 0
+    ongoing_sync_blockers: tuple[str, ...] = ()
+    activation_epoch: str | None = None
+    continuity_token: str | None = None
     authorization_policy: Literal["server_trusted_v1"] = "server_trusted_v1"
     min_schema_version: int = 1
     max_schema_version: int = 1
@@ -651,6 +861,11 @@ class SyncV2Settings:
     max_blob_bytes: int | None = None
     max_chunk_bytes: int = 4_194_304
     max_active_blob_uploads: int = 8
+    # How long a started upload holds its quota reservation. 0 disables expiry, which
+    # restores the pre-TASK-13321 behaviour where an abandoned upload held its slot and
+    # its bytes forever. 24h is long enough for a resumable upload over a poor link and
+    # short enough that a crashed client recovers the same day.
+    blob_upload_session_ttl_seconds: int = 86_400
     user_blob_quota_bytes: int | None = None
     reserved_blob_bytes: int = 0
     used_blob_bytes: int = 0
@@ -928,6 +1143,9 @@ class SyncPushConflict:
     entity_id: str
     server_sequence: int | None = None
     message: str | None = None
+    expected_local_envelope_id: str | None = None
+    expected_remote_envelope_id: str | None = None
+    authority_candidate: SyncEnvelope | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -937,6 +1155,7 @@ class SyncPushResult:
     rejected: list[SyncPushRejected] = field(default_factory=list)
     conflicts: list[SyncPushConflict] = field(default_factory=list)
     next_cursor: str | None = None
+    personal_context_exchange: PersonalContextExchangeProof | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -946,6 +1165,8 @@ class SyncPullResult:
     envelopes: list[SyncEnvelope] = field(default_factory=list)
     next_cursor: str | None = None
     has_more: bool = False
+    personal_context_relay: PersonalContextRelayContinuation | None = None
+    personal_context_exchange: PersonalContextExchangeProof | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1103,6 +1324,35 @@ class SyncRestorePreview:
     metadata_only_allowed: bool = True
 
 
+def _safe_pull_boundary(
+    *,
+    raw_envelopes: Sequence[Any],
+    page: Sequence[Any],
+    has_visible_lookahead: bool,
+    blocker_cursor: int | None,
+    restore_barrier: int | None,
+    default: int,
+) -> int:
+    """Highest server_sequence a pull cursor may advance to.
+
+    A cursor may never pass an envelope that was WITHHELD rather than delivered.
+    Advancing past an ordering blocker (ADR-034) or a restore barrier skips those
+    envelopes permanently while telling the client it is caught up.
+
+    Both pull paths derive their boundary here. The legacy adapter-v1 path previously
+    took ``max()`` over the raw list, which includes withheld envelopes.
+    """
+    safe = [
+        envelope
+        for envelope in raw_envelopes
+        if (blocker_cursor is None or envelope.server_sequence < blocker_cursor)
+        and (restore_barrier is None or envelope.server_sequence < restore_barrier)
+    ]
+    if has_visible_lookahead and page and restore_barrier is None:
+        return page[-1].server_sequence
+    return max((envelope.server_sequence for envelope in safe), default=default)
+
+
 class SyncV2Service:
     """Core Sync v2 service with injected persistence and adapter dependencies."""
 
@@ -1126,10 +1376,17 @@ class SyncV2Service:
         personal_context_key_wrapper: Callable[..., str] | None = None,
         personal_context_key_fingerprint: Callable[..., str] | None = None,
         personal_context_authority_id: str = "tldw-server",
+        personal_context_relay: object | None = None,
+        recovery_clock_ns: Callable[[], int] | None = None,
     ) -> None:
         self.store = store
         self.adapters = adapters
         self.materializers = dict(materializers or {})
+        from .materializers.notes import NotesMaterializer
+        from .notes_provenance import NotesProvenanceMaterializer
+        core_notes = self.materializers.get("notes.note")
+        if isinstance(core_notes, NotesMaterializer) and self.adapters.has_domain("notes.provenance"):
+            self.materializers.setdefault("notes.provenance", NotesProvenanceMaterializer(core_notes.note_db))
         self.clock = clock or (lambda: datetime.now(timezone.utc).isoformat())
         self.id_factory = id_factory or (lambda prefix: f"{prefix}-{uuid4().hex}")
         self.blob_store = blob_store
@@ -1146,6 +1403,1180 @@ class SyncV2Service:
         self.personal_context_authority_id = (
             str(personal_context_authority_id).strip() or "tldw-server"
         )
+        self.personal_context_relay = personal_context_relay
+        self._recovery_clock_ns = recovery_clock_ns
+
+    def shred_authorized_personal_context_history(
+        self,
+        claim: object,
+    ) -> object:
+        """Execute only a live repository-verified direct-purge capability."""
+
+        from tldw_Server_API.app.core.DB_Management.Personal_Context_Repository import (
+            _validate_direct_purge_cleanup_claim,
+        )
+
+        try:
+            _validate_direct_purge_cleanup_claim(
+                claim,
+                expected_store=self.store,
+                expected_database=self.store.db,
+            )
+        except PermissionError as exc:
+            raise SyncStoreError("Personal Context cleanup intent is unauthorized") from exc
+        return self.store._shred_authorized_personal_context_history(claim)
+
+    def require_active_exchange(
+        self,
+        *,
+        dataset: SyncDataset,
+        user_id: str,
+        exchange: object | None,
+        device_id: str | None = None,
+        store: SyncV2Store | None = None,
+    ) -> PersonalContextExchangeProof:
+        """Return only a verified persisted version-one activation proof."""
+
+        active_store = store or self.store
+        state = dataset.metadata.get("personal_context")
+        device = (
+            active_store.get_device(user_id, device_id)
+            if isinstance(device_id, str) and device_id
+            else None
+        )
+        try:
+            if not isinstance(state, Mapping):
+                raise ValueError("Personal Context activation state is unavailable")
+            if (
+                type(state.get("ongoing_sync_version")) is not int
+                or type(getattr(exchange, "ongoing_sync_version", None)) is not int
+            ):
+                raise ValueError("Personal Context activation version is invalid")
+            stored = PersonalContextExchangeProof.model_validate(
+                {
+                    "ongoing_sync_version": state.get("ongoing_sync_version"),
+                    "activation_epoch": state.get("activation_epoch"),
+                    "continuity_token": state.get("continuity_token"),
+                }
+            )
+            supplied = PersonalContextExchangeProof.model_validate(
+                {
+                    "ongoing_sync_version": getattr(exchange, "ongoing_sync_version", None),
+                    "activation_epoch": getattr(exchange, "activation_epoch", None),
+                    "continuity_token": getattr(exchange, "continuity_token", None),
+                }
+            )
+            canonical = self._personal_context_service_for_user(user_id)
+            persisted = canonical._repository.validate_activation_exchange(
+                profile_id=state.get("profile_id"),
+                dataset_id=dataset.dataset_id,
+                device_id=device_id,
+                activation_epoch=supplied.activation_epoch,
+                continuity_token=supplied.continuity_token,
+            )
+            proof_matches = (
+                hmac.compare_digest(
+                    persisted.activation_epoch.encode("ascii"),
+                    supplied.activation_epoch.encode("ascii"),
+                )
+                and hmac.compare_digest(
+                    persisted.continuity_token.encode("ascii"),
+                    supplied.continuity_token.encode("ascii"),
+                )
+                and hmac.compare_digest(
+                    stored.activation_epoch.encode("ascii"),
+                    supplied.activation_epoch.encode("ascii"),
+                )
+                and hmac.compare_digest(
+                    stored.continuity_token.encode("ascii"),
+                    supplied.continuity_token.encode("ascii"),
+                )
+            )
+        except (AttributeError, KeyError, RuntimeError, SyncStoreError, TypeError, UnicodeError, ValueError):
+            proof_matches = False
+        if (
+            not isinstance(state, Mapping)
+            or state.get("link_state") != "complete"
+            or device is None
+            or device.status != "active"
+            or device.revoked_at is not None
+            or not proof_matches
+            or not _personal_context_link_is_complete(
+                active_store,
+                dataset,
+                user_id=user_id,
+                device_id=device_id,
+            )
+        ):
+            raise SyncStoreError("personal_context_activation_required")
+        return persisted
+
+    def verified_active_exchange(
+        self,
+        *,
+        user_id: str,
+        dataset_id: str,
+        exchange: object | None,
+        device_id: str | None = None,
+    ) -> PersonalContextExchangeProof:
+        """Resolve a dataset and return its persisted verified exchange proof."""
+
+        return self.require_active_exchange(
+            dataset=self._require_dataset_access(
+                user_id=user_id,
+                dataset_id=dataset_id,
+            ),
+            user_id=user_id,
+            device_id=device_id,
+            exchange=exchange,
+        )
+
+    def verified_active_exchange_if_enrolled(
+        self,
+        *,
+        user_id: str,
+        dataset_id: str,
+        exchange: object | None,
+        device_id: str | None = None,
+    ) -> PersonalContextExchangeProof | None:
+        """Preserve legacy conflict listing for datasets without PC domains."""
+
+        dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
+        if not any(domain in PERSONAL_CONTEXT_SYNC_DOMAINS for domain in dataset.domains):
+            return None
+        return self.require_active_exchange(
+            dataset=dataset,
+            user_id=user_id,
+            device_id=device_id,
+            exchange=exchange,
+        )
+
+    def _verify_personal_context_authority_receipt(
+        self,
+        *,
+        dataset: SyncDataset,
+        stored: SyncEnvelope,
+        row: object,
+        user_id: str,
+        sync_store: SyncV2Store,
+        source_claim_guarded: bool = False,
+        recovery_budget: _PersonalContextRecoveryBudget | None = None,
+    ) -> int:
+        """Verify one stored authority row against its live source and receipts."""
+
+        from tldw_Server_API.app.core.Personalization.personal_context_publication import (
+            PersonalContextPublicationRelayStore,
+            PublicationRelayLease,
+        )
+
+        invalid = "Personal Context authority receipt is invalid"
+        if recovery_budget is not None and not recovery_budget.deadline_open():
+            raise SyncStoreError(invalid)
+        domain = str(getattr(row, "domain", ""))
+        if domain not in PERSONAL_CONTEXT_SYNC_DOMAINS:
+            raise SyncStoreError(invalid)
+        try:
+            payload = json.loads(bytes(row.canonical).decode("utf-8"))
+        except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise SyncStoreError(invalid) from exc
+        state = dataset.metadata.get("personal_context")
+        if not isinstance(payload, dict) or not isinstance(state, Mapping):
+            raise SyncStoreError(invalid)
+        profile_id = state.get("profile_id")
+        integrity_key_id = state.get("integrity_key_id")
+        purge_generation = state.get("purge_generation")
+        relay_token = getattr(row, "relay_owner_token", None)
+        if (
+            not isinstance(profile_id, str)
+            or profile_id != getattr(row, "profile_id", None)
+            or not isinstance(integrity_key_id, str)
+            or type(purge_generation) is not int
+            or purge_generation != getattr(row, "purge_generation", None)
+            or (
+                not source_claim_guarded
+                and (not isinstance(relay_token, str) or not relay_token)
+            )
+        ):
+            raise SyncStoreError(invalid)
+        try:
+            canonical_service = self._personal_context_service_for_user(user_id)
+            resolved_key_id, integrity_key = canonical_service.sync_integrity_key(
+                profile_id
+            )
+            publication_store = PersonalContextPublicationRelayStore(
+                canonical_service._repository.database
+            )
+            if recovery_budget is not None and not recovery_budget.deadline_open():
+                raise SyncStoreError(invalid)
+            if not source_claim_guarded and not publication_store.row_is_current(
+                row, PublicationRelayLease(profile_id, relay_token)
+            ):
+                raise SyncStoreError("Personal Context authority relay claim is stale")
+        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError) as exc:
+            raise SyncStoreError(invalid) from exc
+        if resolved_key_id != integrity_key_id or len(integrity_key) != 32:
+            raise SyncStoreError(invalid)
+
+        canonical = canonical_json_bytes(payload)
+        canonical_payload_digest = "sha256:" + hashlib.sha256(canonical).hexdigest()
+        payload_hash = "hmac-sha256-v1:" + hmac.new(
+            integrity_key, canonical, hashlib.sha256
+        ).hexdigest()
+        journal_integrity_tag = "hmac-sha256-v1:" + hmac.new(
+            integrity_key,
+            canonical_json_bytes(
+                {"canonical": canonical.decode("utf-8"), "domain": domain}
+            ),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(
+            journal_integrity_tag,
+            str(getattr(row, "integrity_tag", "")),
+        ):
+            raise SyncStoreError(invalid)
+        parent_id = (
+            payload.get("profile_id")
+            if domain == "personal_context.scope"
+            else payload.get("scope_id")
+            if domain in {"personal_context.record", "personal_context.proposal"}
+            else None
+        )
+        if domain == "personal_context.manifest":
+            entity_version = payload.get("current_version_id")
+        elif domain == "personal_context.proposal":
+            entity_version = (
+                "sync-proposal-sha256:" + hashlib.sha256(canonical).hexdigest()
+            )
+        elif domain == "personal_context.purge":
+            entity_version = payload.get("purge_generation")
+        else:
+            entity_version = payload.get("version_id")
+
+        authority = stored.authority
+        (
+            receipt_ingress_cursor,
+            canonical_receipt,
+            sync_ingress_receipt,
+        ) = self._personal_context_authority_source_receipts(
+            dataset=dataset,
+            row=row,
+            authority_envelope=stored,
+            publication_store=publication_store,
+            sync_store=sync_store,
+            recovery_budget=recovery_budget,
+        )
+        if recovery_budget is not None and not recovery_budget.deadline_open():
+            raise SyncStoreError(invalid)
+        source_receipt_identity = _authority_source_receipt_identity(
+            ingress_cursor=receipt_ingress_cursor,
+            canonical_receipt=canonical_receipt,
+            sync_receipt=sync_ingress_receipt,
+        )
+        try:
+            if recovery_budget is not None and not recovery_budget.deadline_open():
+                raise SyncStoreError(invalid)
+            restored = self._restore_personal_context_from_storage(dataset, stored)
+            if recovery_budget is not None and not recovery_budget.deadline_open():
+                raise SyncStoreError(invalid)
+            stored_canonical = canonical_json_bytes(restored.payload)
+            expected_authority_tag = (
+                None
+                if authority is None
+                else _authority_envelope_tag(
+                    integrity_key,
+                    stored,
+                    authority,
+                    canonical_payload_digest=(
+                        "sha256:" + hashlib.sha256(stored_canonical).hexdigest()
+                    ),
+                    source_role=str(getattr(row, "role", "")),
+                    source_version_id=str(getattr(row, "version_id", "")),
+                    source_receipt_identity=source_receipt_identity,
+                )
+            )
+        except (SyncStoreError, TypeError, ValueError) as exc:
+            raise SyncStoreError(invalid) from exc
+        stored_authority_tag = stored.routing_metadata.get(
+            _AUTHORITY_ENVELOPE_TAG_KEY
+        )
+        deterministic_id = str(getattr(row, "deterministic_envelope_id", ""))
+        if (
+            stored.dataset_id != dataset.dataset_id
+            or stored.client_envelope_id != deterministic_id
+            or stored.device_id != _SERVER_ORIGIN_DEVICE_ID
+            or stored.domain != domain
+            or stored.operation != str(getattr(row, "operation", ""))
+            or stored.object_id != str(getattr(row, "object_id", ""))
+            or stored.entity_version != entity_version
+            or stored.payload_hash != payload_hash
+            or stored.payload_size_bytes != len(canonical)
+            or stored.parent_id != parent_id
+            or stored.base_version != payload.get("parent_version_id")
+            or stored.schema_version != 1
+            or stored.adapter_version != 1
+            or stored.deleted
+            != (str(getattr(row, "operation", "")) == "tombstone")
+            or stored.status != "accepted"
+            or stored.apply_status not in {"pending", "applied"}
+            or stored_canonical != canonical
+            or stored.routing_metadata.get("profile_id") != profile_id
+            or stored.routing_metadata.get("integrity_key_id") != integrity_key_id
+            or stored.routing_metadata.get("purge_generation") != purge_generation
+            or authority is None
+            or authority.role != "home_authority"
+            or authority.publication_batch_id
+            != str(getattr(row, "publication_batch_id", ""))
+            or authority.profile_publication_sequence
+            != int(getattr(row, "profile_publication_sequence", 0))
+            or authority.batch_ordinal != int(getattr(row, "batch_ordinal", -1))
+            or authority.batch_size != int(getattr(row, "batch_size", 0))
+            or not isinstance(stored_authority_tag, str)
+            or not isinstance(expected_authority_tag, str)
+            or not hmac.compare_digest(stored_authority_tag, expected_authority_tag)
+            or stored.server_cursor is None
+            or canonical_payload_digest
+            != "sha256:" + hashlib.sha256(stored_canonical).hexdigest()
+        ):
+            raise SyncStoreError(invalid)
+        if recovery_budget is not None and not recovery_budget.deadline_open():
+            raise SyncStoreError(invalid)
+        return stored.server_cursor
+
+    def _personal_context_authority_source_receipts(
+        self,
+        *,
+        dataset: SyncDataset,
+        row: object,
+        authority_envelope: SyncEnvelope | SyncEnvelopeCreate,
+        publication_store: PersonalContextPublicationRelayStore,
+        sync_store: SyncV2Store,
+        recovery_budget: _PersonalContextRecoveryBudget | None = None,
+    ) -> tuple[
+        int | None,
+        CanonicalApplyReceipt | None,
+        Mapping[str, object] | None,
+    ]:
+        """Resolve any ingress receipt shared by one authority publication batch."""
+
+        if recovery_budget is not None and not recovery_budget.deadline_open():
+            raise SyncStoreError("Personal Context authority receipt is invalid")
+
+        def returned_proof(proof: object | None) -> object | None:
+            if recovery_budget is None:
+                return proof
+            if proof is not None and not recovery_budget.consume_returned():
+                raise SyncStoreError(
+                    "Personal Context authority receipt is invalid"
+                )
+            if not recovery_budget.deadline_open():
+                raise SyncStoreError(
+                    "Personal Context authority receipt is invalid"
+                )
+            return proof
+
+        def sync_envelope(cursor: int) -> SyncEnvelope | None:
+            if recovery_budget is not None and not recovery_budget.can_inspect():
+                raise SyncStoreError(
+                    "Personal Context authority receipt is invalid"
+                )
+            return returned_proof(
+                sync_store.get_envelope_by_server_cursor(cursor)
+            )  # type: ignore[return-value]
+
+        def sync_receipt(cursor: int) -> Mapping[str, object] | None:
+            if recovery_budget is not None and not recovery_budget.can_inspect():
+                raise SyncStoreError(
+                    "Personal Context authority receipt is invalid"
+                )
+            return returned_proof(
+                sync_store.get_personal_context_ingress_receipt(cursor)
+            )  # type: ignore[return-value]
+
+        ingress_cursor = authority_envelope.base_server_cursor
+        origin_proof = None
+        if getattr(row, "role", None) == "manifest":
+            if (
+                int(getattr(row, "batch_size", 0)) == 1
+                and int(getattr(row, "batch_ordinal", -1)) == 0
+            ):
+                return None, None, None
+            origin_proof = publication_store.originating_authority_for_source(
+                row,
+                budget=recovery_budget,
+            )
+            if recovery_budget is not None and not recovery_budget.deadline_open():
+                raise SyncStoreError("Personal Context authority receipt is invalid")
+            origin_cursor = (
+                None
+                if origin_proof is None
+                else origin_proof.sync_server_cursor
+            )
+            origin = None if origin_cursor is None else sync_envelope(origin_cursor)
+            origin_authority = None if origin is None else origin.authority
+            if origin_cursor is None:
+                raise SyncStoreError("Personal Context authority receipt is invalid")
+            if (
+                origin is None
+                or origin.device_id != _SERVER_ORIGIN_DEVICE_ID
+                or origin.apply_status != "applied"
+                or origin_authority is None
+                or origin_authority.role != "home_authority"
+                or origin_authority.publication_batch_id
+                != str(getattr(row, "publication_batch_id", ""))
+                or origin_authority.profile_publication_sequence
+                != int(getattr(row, "profile_publication_sequence", 0))
+                or origin_authority.batch_ordinal
+                >= int(getattr(row, "batch_ordinal", -1))
+            ):
+                raise SyncStoreError("Personal Context authority receipt is invalid")
+            ingress_cursor = origin.base_server_cursor
+            if ingress_cursor is None:
+                return None, None, None
+            origin_base = sync_envelope(ingress_cursor)
+            origin_base_authority = (
+                None if origin_base is None else origin_base.authority
+            )
+            if (
+                origin_base is not None
+                and origin_base_authority is not None
+                and origin_base_authority.role == "home_authority"
+            ):
+                if (
+                    origin_base.device_id != _SERVER_ORIGIN_DEVICE_ID
+                    or origin_base.status != "accepted"
+                    or origin_base.apply_status != "applied"
+                    or origin_base.dataset_id != origin.dataset_id
+                    or origin_base.domain != origin.domain
+                    or origin_base.object_id != origin.object_id
+                    or origin.base_object_revision != origin_base.object_revision
+                    or origin.base_object_hash != origin_base.payload_hash
+                    or origin.base_version != origin_base.entity_version
+                    or origin.object_revision
+                    != (origin_base.object_revision or 0) + 1
+                ):
+                    raise SyncStoreError(
+                        "Personal Context authority receipt is invalid"
+                    )
+                return None, None, None
+            if (
+                origin_base is None
+                or origin_base_authority is None
+                or origin_base_authority.role != "client_ingress"
+            ):
+                raise SyncStoreError("Personal Context authority receipt is invalid")
+        resolved_sync_receipt = (
+            None
+            if ingress_cursor is None
+            else sync_receipt(ingress_cursor)
+        )
+        if recovery_budget is not None and not recovery_budget.deadline_open():
+            raise SyncStoreError("Personal Context authority receipt is invalid")
+        canonical_receipt = (
+            None
+            if resolved_sync_receipt is None
+            else publication_store.canonical_ingress_receipt_for_source(
+                row,
+                dataset_id=str(resolved_sync_receipt.get("dataset_id", "")),
+                device_id=str(resolved_sync_receipt.get("device_id", "")),
+                client_envelope_id=str(
+                    resolved_sync_receipt.get("client_envelope_id", "")
+                ),
+                origin_proof=origin_proof,
+                budget=recovery_budget,
+            )
+        )
+        if recovery_budget is not None and not recovery_budget.deadline_open():
+            raise SyncStoreError("Personal Context authority receipt is invalid")
+        if getattr(row, "role", None) == "manifest" and (
+            canonical_receipt is None
+            or resolved_sync_receipt is None
+            or origin is None
+            or ingress_cursor is None
+        ):
+            raise SyncStoreError("Personal Context authority receipt is invalid")
+        if getattr(row, "role", None) == "manifest":
+            try:
+                if recovery_budget is not None and not recovery_budget.deadline_open():
+                    raise SyncStoreError(
+                        "Personal Context authority receipt is invalid"
+                    )
+                origin_canonical = canonical_json_bytes(
+                    self._restore_personal_context_from_storage(dataset, origin).payload
+                )
+                if recovery_budget is not None and not recovery_budget.deadline_open():
+                    raise SyncStoreError(
+                        "Personal Context authority receipt is invalid"
+                    )
+            except (SyncStoreError, TypeError, ValueError) as exc:
+                raise SyncStoreError(
+                    "Personal Context authority receipt is invalid"
+                ) from exc
+            if not self._is_exact_ingress_confirmation(
+                dataset=dataset,
+                current_head=origin_base,
+                envelope=origin,
+                canonical=origin_canonical,
+                source_row=row,
+                canonical_receipt=canonical_receipt,
+                sync_ingress_receipt=resolved_sync_receipt,
+            ):
+                raise SyncStoreError("Personal Context authority receipt is invalid")
+        return ingress_cursor, canonical_receipt, resolved_sync_receipt
+
+    def stage_personal_context_authority(
+        self,
+        row: object,
+        dataset_id: str,
+        user_id: str,
+    ) -> AuthorityStageReceipt:
+        """Persist one authenticated journal row as internal home-authority egress."""
+
+        from tldw_Server_API.app.core.exceptions import PersonalContextAuthoritySourceError
+        from tldw_Server_API.app.core.Personalization.personal_context_publication import (
+            AuthorityStageReceipt,
+        )
+
+        from .server_origin import insert_personal_context_authority
+
+        dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
+        domain = str(getattr(row, "domain", ""))
+        if domain not in PERSONAL_CONTEXT_SYNC_DOMAINS:
+            raise PersonalContextAuthoritySourceError("Personal Context authority source is invalid")
+        try:
+            payload = json.loads(bytes(row.canonical).decode("utf-8"))
+        except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise PersonalContextAuthoritySourceError("Personal Context authority source is invalid") from exc
+        if not isinstance(payload, dict):
+            raise PersonalContextAuthoritySourceError("Personal Context authority source is invalid")
+        state = dataset.metadata.get("personal_context")
+        if not isinstance(state, Mapping):
+            raise SyncStoreError("Personal Context authority source is invalid")
+        profile_id = state.get("profile_id")
+        integrity_key_id = state.get("integrity_key_id")
+        purge_generation = state.get("purge_generation")
+        if (
+            not isinstance(profile_id, str)
+            or profile_id != getattr(row, "profile_id", None)
+            or not isinstance(integrity_key_id, str)
+            or type(purge_generation) is not int
+            or purge_generation != getattr(row, "purge_generation", None)
+        ):
+            raise SyncStoreError("Personal Context authority source binding is stale")
+        relay_token = getattr(row, "relay_owner_token", None)
+        if not isinstance(relay_token, str) or not relay_token:
+            raise SyncStoreError("Personal Context authority relay claim is invalid")
+        try:
+            canonical_service = self._personal_context_service_for_user(user_id)
+            _key_id, integrity_key = canonical_service.sync_integrity_key(profile_id)
+            from tldw_Server_API.app.core.Personalization.personal_context_publication import (
+                PersonalContextPublicationRelayStore,
+                PublicationRelayLease,
+            )
+
+            publication_store = PersonalContextPublicationRelayStore(
+                canonical_service._repository.database
+            )
+            lease = PublicationRelayLease(profile_id, relay_token)
+            if not publication_store.row_is_current(row, lease):
+                raise SyncStoreError("Personal Context authority relay claim is stale")
+        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError) as exc:
+            raise SyncStoreError("Personal Context authority integrity is unavailable") from exc
+        if _key_id != integrity_key_id or len(integrity_key) != 32:
+            raise SyncStoreError("Personal Context authority integrity is unavailable")
+        canonical = canonical_json_bytes(payload)
+        canonical_payload_digest = "sha256:" + hashlib.sha256(canonical).hexdigest()
+        payload_hash = "hmac-sha256-v1:" + hmac.new(
+            integrity_key, canonical, hashlib.sha256
+        ).hexdigest()
+        journal_integrity_tag = "hmac-sha256-v1:" + hmac.new(
+            integrity_key,
+            canonical_json_bytes(
+                {"canonical": canonical.decode("utf-8"), "domain": domain}
+            ),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(
+            journal_integrity_tag, str(getattr(row, "integrity_tag", ""))
+        ):
+            raise PersonalContextAuthoritySourceError(
+                "Personal Context authority source integrity is invalid"
+            )
+        parent_id = (
+            payload.get("profile_id")
+            if domain == "personal_context.scope"
+            else payload.get("scope_id")
+            if domain in {"personal_context.record", "personal_context.proposal"}
+            else None
+        )
+        if domain == "personal_context.manifest":
+            entity_version = payload.get("current_version_id")
+        elif domain == "personal_context.proposal":
+            entity_version = "sync-proposal-sha256:" + hashlib.sha256(canonical).hexdigest()
+        elif domain == "personal_context.purge":
+            entity_version = payload.get("purge_generation")
+        else:
+            entity_version = payload.get("version_id")
+        if parent_id is not None and not isinstance(parent_id, str):
+            raise PersonalContextAuthoritySourceError("Personal Context authority source is invalid")
+        deterministic_id = str(getattr(row, "deterministic_envelope_id", ""))
+
+        def stage_receipt(server_cursor: int) -> AuthorityStageReceipt:
+            return AuthorityStageReceipt(
+                server_cursor=server_cursor,
+                deterministic_envelope_id=deterministic_id,
+                publication_batch_id=str(getattr(row, "publication_batch_id", "")),
+                profile_publication_sequence=int(
+                    getattr(row, "profile_publication_sequence", 0)
+                ),
+                batch_ordinal=int(getattr(row, "batch_ordinal", -1)),
+                batch_size=int(getattr(row, "batch_size", 0)),
+                purge_generation=int(getattr(row, "purge_generation", -1)),
+            )
+
+        try:
+            with self.store.personal_context_authority_guard(
+                dataset_id, profile_id
+            ) as guarded:
+                with publication_store.authority_staging_guard(row, lease=lease):
+                    try:
+                        current_head = guarded.get_current_head(
+                            dataset_id,
+                            domain,  # type: ignore[arg-type]
+                            str(getattr(row, "object_id", "")),
+                        )
+                    except (OverflowError, TypeError, ValueError) as exc:
+                        raise SyncStoreError(
+                            "Personal Context authority receipt is invalid"
+                        ) from exc
+                    existing = guarded.get_envelope_by_client_id(
+                        dataset_id, deterministic_id
+                    )
+                    current_authority = (
+                        None if current_head is None else current_head.authority
+                    )
+                    if (
+                        existing is None
+                        and current_head is not None
+                        and current_authority is not None
+                        and current_authority.role == "home_authority"
+                        and current_authority.publication_batch_id
+                        == str(getattr(row, "publication_batch_id", ""))
+                        and current_authority.profile_publication_sequence
+                        == int(getattr(row, "profile_publication_sequence", 0))
+                        and current_authority.batch_ordinal
+                        == int(getattr(row, "batch_ordinal", -1))
+                    ):
+                        existing = current_head
+                    if existing is not None:
+                        server_cursor = self._verify_personal_context_authority_receipt(
+                            dataset=dataset,
+                            stored=existing,
+                            row=row,
+                            user_id=user_id,
+                            sync_store=guarded,
+                            source_claim_guarded=True,
+                        )
+                        return stage_receipt(server_cursor)
+
+                    base_server_cursor = None
+                    base_object_revision = None
+                    base_object_hash = None
+                    object_revision = 1
+                    if current_head is not None:
+                        base_server_cursor = current_head.server_cursor
+                        base_object_revision = resolve_personal_context_ingress_result_revision(
+                            object_revision=current_head.object_revision,
+                            base_server_cursor=current_head.base_server_cursor,
+                            base_object_revision=current_head.base_object_revision,
+                            base_object_hash=current_head.base_object_hash,
+                            base_version=current_head.base_version,
+                        )
+                        if base_object_revision is None:
+                            raise SyncStoreError(
+                                "Personal Context authority receipt is invalid"
+                            )
+                        base_object_hash = current_head.payload_hash
+                        object_revision = base_object_revision + 1
+                    envelope = SyncEnvelopeCreate(
+                        dataset_id=dataset_id,
+                        client_envelope_id=deterministic_id,
+                        domain=domain,  # type: ignore[arg-type]
+                        operation=str(getattr(row, "operation", "")),  # type: ignore[arg-type]
+                        object_id=str(getattr(row, "object_id", "")),
+                        device_id=_SERVER_ORIGIN_DEVICE_ID,
+                        base_server_cursor=base_server_cursor,
+                        base_object_revision=base_object_revision,
+                        base_object_hash=base_object_hash,
+                        object_revision=object_revision,
+                        parent_id=parent_id,
+                        base_version=payload.get("parent_version_id"),
+                        entity_version=entity_version,
+                        schema_version=1,
+                        payload=payload,
+                        payload_hash=payload_hash,
+                        payload_size_bytes=len(canonical),
+                        deleted=str(getattr(row, "operation", "")) == "tombstone",
+                        encryption_metadata={"policy": "server_trusted_v1"},
+                        routing_metadata={
+                            "integrity_key_id": integrity_key_id,
+                            "profile_id": profile_id,
+                            "purge_generation": purge_generation,
+                        },
+                    )
+                    outcome = self._evaluate_envelope(dataset, envelope)
+                    (
+                        receipt_ingress_cursor,
+                        canonical_receipt,
+                        sync_ingress_receipt,
+                    ) = self._personal_context_authority_source_receipts(
+                        dataset=dataset,
+                        row=row,
+                        authority_envelope=envelope,
+                        publication_store=publication_store,
+                        sync_store=guarded,
+                    )
+                    if not isinstance(outcome, AdapterAccepted) and not (
+                        current_head is not None
+                        and self._is_exact_ingress_confirmation(
+                            dataset=dataset,
+                            current_head=current_head,
+                            envelope=envelope,
+                            canonical=canonical,
+                            source_row=row,
+                            canonical_receipt=canonical_receipt,
+                            sync_ingress_receipt=sync_ingress_receipt,
+                        )
+                    ):
+                        raise SyncStoreError(
+                            "Personal Context authority receipt is invalid"
+                        )
+                    source_receipt_identity = _authority_source_receipt_identity(
+                        ingress_cursor=receipt_ingress_cursor,
+                        canonical_receipt=canonical_receipt,
+                        sync_receipt=sync_ingress_receipt,
+                    )
+                    authority = PersonalContextAuthorityMetadata(
+                        role="home_authority",
+                        publication_batch_id=str(
+                            getattr(row, "publication_batch_id", "")
+                        ),
+                        profile_publication_sequence=int(
+                            getattr(row, "profile_publication_sequence", 0)
+                        ),
+                        batch_ordinal=int(getattr(row, "batch_ordinal", -1)),
+                        batch_size=int(getattr(row, "batch_size", 0)),
+                    )
+                    protected = self._protect_personal_context_for_storage(
+                        dataset, envelope
+                    )
+                    protected = replace(
+                        protected,
+                        routing_metadata={
+                            **protected.routing_metadata,
+                            "personal_context_authority": authority.model_dump(
+                                mode="json"
+                            ),
+                        },
+                    )
+                    authority_tag = _authority_envelope_tag(
+                        integrity_key,
+                        protected,
+                        authority,
+                        canonical_payload_digest=canonical_payload_digest,
+                        source_role=str(getattr(row, "role", "")),
+                        source_version_id=str(getattr(row, "version_id", "")),
+                        source_receipt_identity=source_receipt_identity,
+                    )
+                    protected = replace(
+                        protected,
+                        routing_metadata={
+                            **protected.routing_metadata,
+                            _AUTHORITY_ENVELOPE_TAG_KEY: authority_tag,
+                        },
+                    )
+                    stored = insert_personal_context_authority(
+                        self,
+                        envelope=protected,
+                        authority=authority,
+                        sync_store=guarded,
+                    )
+                    guarded.commit_personal_context_authority()
+        except RuntimeError as exc:
+            if str(exc) == "publication authority staging claim changed":
+                raise SyncStoreError(
+                    "Personal Context authority relay claim is stale"
+                ) from exc
+            raise
+        if stored.server_cursor is None:
+            raise SyncStoreError("Personal Context authority receipt is unavailable")
+        return stage_receipt(stored.server_cursor)
+
+    def _is_exact_ingress_confirmation(
+        self,
+        *,
+        dataset: SyncDataset,
+        current_head: SyncEnvelope | None,
+        envelope: SyncEnvelopeCreate,
+        canonical: bytes,
+        source_row: PublicationSourceRow,
+        canonical_receipt: CanonicalApplyReceipt | None,
+        sync_ingress_receipt: Mapping[str, object] | None,
+    ) -> bool:
+        """Allow only canonical authority confirmation of an identical ingress head."""
+
+        if (
+            current_head is None
+            or current_head.server_cursor is None
+            or canonical_receipt is None
+            or sync_ingress_receipt is None
+        ):
+            return False
+        current_revision = resolve_personal_context_ingress_result_revision(
+            object_revision=current_head.object_revision,
+            base_server_cursor=current_head.base_server_cursor,
+            base_object_revision=current_head.base_object_revision,
+            base_object_hash=current_head.base_object_hash,
+            base_version=current_head.base_version,
+        )
+        if current_revision is None:
+            return False
+        authority = current_head.authority
+        canonical_digest = "sha256:" + hashlib.sha256(canonical).hexdigest()
+        source_receipt_result_matches = (
+            source_row.role == "semantic"
+            and canonical_receipt.resulting_object_id == source_row.object_id
+            and canonical_receipt.resulting_version_id == source_row.version_id
+        ) or (
+            source_row.role == "manifest"
+            and canonical_receipt.manifest_version_id == source_row.version_id
+        ) or (
+            source_row.role == "purge_barrier"
+            and canonical_receipt.resulting_object_id == source_row.object_id
+        )
+        receipt_matches = (
+            sync_ingress_receipt.get("server_sequence") == current_head.server_cursor
+            and sync_ingress_receipt.get("dataset_id") == canonical_receipt.dataset_id
+            and sync_ingress_receipt.get("device_id") == canonical_receipt.device_id
+            and sync_ingress_receipt.get("client_envelope_id")
+            == canonical_receipt.client_envelope_id
+            and sync_ingress_receipt.get("canonical_payload_digest")
+            == canonical_receipt.canonical_payload_digest
+            and sync_ingress_receipt.get("purge_generation")
+            == canonical_receipt.purge_generation
+            and sync_ingress_receipt.get("resulting_object_id")
+            == canonical_receipt.resulting_object_id
+            and sync_ingress_receipt.get("resulting_internal_version_id")
+            == canonical_receipt.resulting_version_id
+            and sync_ingress_receipt.get("manifest_revision")
+            == canonical_receipt.manifest_revision
+            and sync_ingress_receipt.get("manifest_version_id")
+            == canonical_receipt.manifest_version_id
+            and sync_ingress_receipt.get("publication_batch_id")
+            == canonical_receipt.publication_batch_id
+            and sync_ingress_receipt.get("profile_publication_sequence")
+            == canonical_receipt.profile_publication_sequence
+            and sync_ingress_receipt.get("receipt_id") == canonical_receipt.receipt_id
+            and sync_ingress_receipt.get("wire_entity_version")
+            == canonical_receipt.wire_entity_version
+        )
+        if (
+            not receipt_matches
+            or canonical_receipt.dataset_id != envelope.dataset_id
+            or canonical_receipt.device_id != current_head.device_id
+            or canonical_receipt.client_envelope_id
+            != current_head.client_envelope_id
+            or canonical_receipt.canonical_payload_digest != canonical_digest
+            or canonical_receipt.purge_generation != source_row.purge_generation
+            or not source_receipt_result_matches
+            or canonical_receipt.publication_batch_id
+            != source_row.publication_batch_id
+            or canonical_receipt.profile_publication_sequence
+            != source_row.profile_publication_sequence
+            or canonical_receipt.wire_entity_version
+            != str(current_head.entity_version)
+            or source_row.profile_id
+            != envelope.routing_metadata.get("profile_id")
+            or source_row.profile_id
+            != current_head.routing_metadata.get("profile_id")
+            or envelope.base_server_cursor != current_head.server_cursor
+            or envelope.base_object_revision != current_revision
+            or envelope.base_object_hash != current_head.payload_hash
+            or envelope.object_revision != current_revision + 1
+            or current_head.dataset_id != envelope.dataset_id
+            or current_head.domain != envelope.domain
+            or current_head.object_id != envelope.object_id
+            or current_head.operation != envelope.operation
+            or current_head.entity_version != envelope.entity_version
+            or current_head.parent_id != envelope.parent_id
+            or current_head.base_version != envelope.base_version
+            or current_head.payload_hash != envelope.payload_hash
+            or current_head.payload_size_bytes != envelope.payload_size_bytes
+            or current_head.schema_version != envelope.schema_version
+            or current_head.adapter_version != envelope.adapter_version
+            or current_head.deleted != envelope.deleted
+            or current_head.status != "accepted"
+            or current_head.apply_status not in {"pending", "applied"}
+            or current_head.routing_metadata.get("profile_id")
+            != envelope.routing_metadata.get("profile_id")
+            or current_head.routing_metadata.get("integrity_key_id")
+            != envelope.routing_metadata.get("integrity_key_id")
+            or current_head.routing_metadata.get("purge_generation")
+            != envelope.routing_metadata.get("purge_generation")
+            or current_head.routing_metadata.get("purge_generation")
+            != canonical_receipt.purge_generation
+            or authority is None
+            or authority.role != "client_ingress"
+        ):
+            return False
+        try:
+            restored = self._restore_personal_context_from_storage(dataset, current_head)
+            return hmac.compare_digest(canonical_json_bytes(restored.payload), canonical)
+        except (SyncStoreError, TypeError, ValueError):
+            return False
+
+    def finalize_personal_context_authority(
+        self,
+        row: object,
+        receipt: AuthorityStageReceipt,
+        dataset_id: str,
+        user_id: str,
+    ) -> None:
+        """Expose one staged authority row only while its source lease still owns it."""
+
+        from tldw_Server_API.app.core.Personalization.personal_context_publication import (
+            AuthorityStageReceipt,
+            PersonalContextPublicationRelayStore,
+            PublicationRelayLease,
+        )
+
+        dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
+        if not isinstance(receipt, AuthorityStageReceipt):
+            raise SyncStoreError("Personal Context authority receipt is invalid")
+        relay_token = getattr(row, "relay_owner_token", None)
+        if not isinstance(relay_token, str) or not relay_token:
+            raise SyncStoreError("Personal Context authority receipt is invalid")
+        canonical_service = self._personal_context_service_for_user(user_id)
+        publication_store = PersonalContextPublicationRelayStore(
+            canonical_service._repository.database
+        )
+        lease = PublicationRelayLease(str(getattr(row, "profile_id", "")), relay_token)
+        staged = self.store.get_envelope_by_server_cursor(receipt.server_cursor)
+        if staged is None:
+            raise SyncStoreError("Personal Context authority receipt is invalid")
+        try:
+            with self.store.materialization_guard(
+                [staged],
+                require_predecessors=False,
+            ) as guarded:
+                with publication_store.authority_finalization_guard(
+                    row, receipt, lease=lease
+                ):
+                    stored = guarded.get_envelope_by_server_cursor(
+                        receipt.server_cursor
+                    )
+                    if stored is None:
+                        raise SyncStoreError(
+                            "Personal Context authority receipt is invalid"
+                        )
+                    self._verify_personal_context_authority_receipt(
+                        dataset=dataset,
+                        stored=stored,
+                        row=row,
+                        user_id=user_id,
+                        sync_store=guarded,
+                        source_claim_guarded=True,
+                    )
+                    guarded.mark_personal_context_authority_applied(
+                        receipt.server_cursor,
+                        dataset_id=dataset_id,
+                        client_envelope_id=receipt.deterministic_envelope_id,
+                        profile_id=str(getattr(row, "profile_id", "")),
+                        purge_generation=receipt.purge_generation,
+                        publication_batch_id=receipt.publication_batch_id,
+                        profile_publication_sequence=receipt.profile_publication_sequence,
+                        batch_ordinal=receipt.batch_ordinal,
+                        batch_size=receipt.batch_size,
+                    )
+                    guarded.commit_personal_context_authority()
+        except RuntimeError as exc:
+            if str(exc) == "publication authority finalization claim changed":
+                raise SyncStoreError(
+                    "Personal Context authority source is not acknowledged"
+                ) from exc
+            raise
+
+    def cancel_personal_context_authority(
+        self,
+        row: object,
+        receipt: AuthorityStageReceipt | None,
+        dataset_id: str,
+        user_id: str,
+    ) -> Literal["removed", "absent", "applied"]:
+        """Reconcile one exact hidden authority row under source authorization."""
+
+        from tldw_Server_API.app.core.Personalization.personal_context_publication import (
+            AuthorityStageReceipt,
+            PersonalContextPublicationRelayStore,
+            PublicationRelayLease,
+        )
+
+        self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
+        relay_token = getattr(row, "relay_owner_token", None)
+        if not isinstance(relay_token, str) or not relay_token:
+            raise SyncStoreError("Personal Context authority cancellation is not authorized")
+        canonical_service = self._personal_context_service_for_user(user_id)
+        publication_store = PersonalContextPublicationRelayStore(
+            canonical_service._repository.database
+        )
+        profile_id = str(getattr(row, "profile_id", ""))
+        deterministic_id = str(getattr(row, "deterministic_envelope_id", ""))
+        lease = PublicationRelayLease(profile_id, relay_token)
+        try:
+            with self.store.personal_context_authority_guard(
+                dataset_id, profile_id
+            ) as guarded:
+                with publication_store.authority_compensation_guard(row, lease=lease):
+                    by_id = guarded.get_envelope_by_client_id(
+                        dataset_id, deterministic_id
+                    )
+                    if receipt is None:
+                        source_cursor = getattr(row, "sync_server_cursor", None)
+                        by_cursor = (
+                            guarded.get_envelope_by_server_cursor(source_cursor)
+                            if isinstance(source_cursor, int)
+                            else by_id
+                        )
+                        if by_cursor is None and by_id is None:
+                            return "absent"
+                        if (
+                            by_cursor is None
+                            or by_id is None
+                            or by_cursor.server_cursor != by_id.server_cursor
+                            or by_cursor.server_cursor is None
+                        ):
+                            raise SyncStoreError(
+                                "Personal Context authority cancellation raced"
+                            )
+                        receipt = AuthorityStageReceipt(
+                            server_cursor=by_cursor.server_cursor,
+                            deterministic_envelope_id=deterministic_id,
+                            publication_batch_id=str(
+                                getattr(row, "publication_batch_id", "")
+                            ),
+                            profile_publication_sequence=int(
+                                getattr(row, "profile_publication_sequence", 0)
+                            ),
+                            batch_ordinal=int(getattr(row, "batch_ordinal", -1)),
+                            batch_size=int(getattr(row, "batch_size", 0)),
+                            purge_generation=int(
+                                getattr(row, "purge_generation", -1)
+                            ),
+                        )
+                    else:
+                        by_cursor = guarded.get_envelope_by_server_cursor(
+                            receipt.server_cursor
+                        )
+                        if by_cursor is None and by_id is None:
+                            return "absent"
+                        if (
+                            by_cursor is None
+                            or by_id is None
+                            or by_cursor.server_cursor != by_id.server_cursor
+                        ):
+                            raise SyncStoreError(
+                                "Personal Context authority cancellation raced"
+                            )
+                    if (
+                        receipt.deterministic_envelope_id
+                        != getattr(row, "deterministic_envelope_id", None)
+                        or receipt.publication_batch_id
+                        != getattr(row, "publication_batch_id", None)
+                        or receipt.profile_publication_sequence
+                        != getattr(row, "profile_publication_sequence", None)
+                        or receipt.batch_ordinal
+                        != getattr(row, "batch_ordinal", None)
+                        or receipt.batch_size != getattr(row, "batch_size", None)
+                        or receipt.purge_generation
+                        != getattr(row, "purge_generation", None)
+                    ):
+                        raise SyncStoreError(
+                            "Personal Context authority cancellation raced"
+                        )
+                    outcome = guarded.discard_pending_personal_context_authority(
+                        server_cursor=receipt.server_cursor,
+                        dataset_id=dataset_id,
+                        client_envelope_id=receipt.deterministic_envelope_id,
+                        profile_id=profile_id,
+                        purge_generation=receipt.purge_generation,
+                        publication_batch_id=receipt.publication_batch_id,
+                        profile_publication_sequence=(
+                            receipt.profile_publication_sequence
+                        ),
+                        batch_ordinal=receipt.batch_ordinal,
+                        batch_size=receipt.batch_size,
+                    )
+                    if outcome == "removed":
+                        guarded.commit_personal_context_authority()
+        except RuntimeError as exc:
+            if str(exc) == "publication authority cancellation is not authorized":
+                raise SyncStoreError(
+                    "Personal Context authority cancellation is not authorized"
+                ) from exc
+            raise
+        if outcome == "mismatch":
+            raise SyncStoreError("Personal Context authority cancellation raced")
+        return outcome
+
+    def prepare_notes_suggestion_authority(
+        self,
+        *,
+        user_id: str,
+        dataset: SyncDataset,
+        note_db: Any | None = None,
+        require_default: bool = True,
+        store: Any | None = None,
+    ) -> None:
+        """Fence prior local review state before a real Notes default snapshot.
+
+        Ownership and personal scope are always required -- they are what keep one
+        user's Notes suggestion scope out of another's.
+
+        ``require_default`` additionally demands the chatbook default markers. It is
+        True by default, but must be False when the dataset is ALREADY the bound
+        Personal Context authority: Sync_DB.personal_context_bootstrap_transaction
+        deliberately selects ``bound_rows[0]`` whatever its markers, and carries an
+        explicit ``require_chatbook_default`` flag that it relaxes for exactly this
+        case. Applying the default requirement there refused a legitimately bound
+        non-default authority and failed six tests, surfacing as the unhelpful
+        ``personal_context_snapshot_unavailable`` because profile.py maps any other
+        SyncStoreError to it.
+        """
+
+        # Read through the caller's store when one is given. During bootstrap the
+        # dataset is created inside the guard's transaction, and self.store holds no
+        # connection to it -- on PostgreSQL that uncommitted row is invisible to any
+        # other connection, so this lookup returned None and the fence refused a
+        # dataset that plainly existed. SQLite hid the bug.
+        reader = store if store is not None else self.store
+        actual = reader.get_dataset(dataset.dataset_id)
+        if (
+            actual is None
+            or actual.owner_user_id != user_id
+            or actual.scope_type != "personal"
+        ):
+            raise SyncStoreError("Notes suggestion authority requires the owned default dataset")
+        if require_default and (
+            actual.metadata.get("default_personal") is not True
+            or actual.metadata.get("client_family") != "chatbook"
+        ):
+            raise SyncStoreError("Notes suggestion authority requires the owned default dataset")
+        product_db = note_db if note_db is not None else getattr(self.materializers.get("notes.note"), "note_db", None)
+        if product_db is None:
+            # A service without a Notes materializer owns no local Notes state.
+            return
+        if str(product_db.client_id) != str(user_id):
+            raise SyncStoreError("Notes suggestion product owner does not match")
+        product_db.note_graph_suggestion_store.reserve_canonical_scope(dataset_id=actual.dataset_id)
 
     def _notes_task_domains_ready(self, dataset: SyncDataset | None) -> bool:
         """Return the single service-level task/activity activation predicate."""
@@ -1948,6 +3379,43 @@ class SyncV2Service:
                 offline_restore_window_seconds=offline_restore_window_seconds,
             )
         )
+        if apply_blob_gc:
+            # Reap upload sessions that timed out mid-upload. Their slot counts against
+            # max_active_blob_uploads and their reserved_quota_bytes counts against the
+            # user's quota, and nothing else releases them: the upload_id is minted
+            # server-side and never returned, so the cancel endpoint cannot reach an
+            # orphan. Eight transient failures used to disable attachments for good.
+            try:
+                expired_sessions = self.store.expire_blob_upload_sessions(
+                    dataset_id=dataset_id,
+                )
+            except SyncStoreError as error:
+                logger.bind(
+                    operation="sync_retention_blob_upload_expiry",
+                    dataset_id=dataset_id,
+                    exception_type=type(error).__name__,
+                ).warning("Blob upload session expiry failed (error={})", type(error).__name__)
+            else:
+                # Staged chunk files are otherwise only removed by complete and cancel.
+                for upload_id in expired_sessions if self.blob_store is not None else ():
+                    try:
+                        self.blob_store.discard_upload(upload_id)
+                    except (OSError, SyncBlobStoreError) as error:
+                        logger.bind(
+                            operation="sync_retention_blob_upload_expiry",
+                            dataset_id=dataset_id,
+                            upload_id=upload_id,
+                        ).warning("Expired upload chunk cleanup failed (error={})", type(error).__name__)
+                if expired_sessions:
+                    logger.bind(
+                        operation="sync_retention_blob_upload_expiry",
+                        dataset_id=dataset_id,
+                        expired_session_count=len(expired_sessions),
+                    ).info(
+                        "Expired {} stale blob upload session(s)",
+                        len(expired_sessions),
+                    )
+
         blob_gc, revalidated_blob_blocked, blob_fence_mutated = (
             self._apply_retention_blob_gc(
                 dataset=dataset,
@@ -2020,20 +3488,22 @@ class SyncV2Service:
         selected_domains = [
             domain for domain in dataset.domains if domains is None or domain in domains
         ]
-        active_devices = self._retention_active_devices(dataset)
-        envelopes = self.store.list_accepted_envelopes_for_replay(
-            dataset_id,
-            since_cursor=0,
-            limit=scan_limit,
+        pinned_envelopes = self.store.list_conflict_pinned_envelopes(dataset_id, limit=scan_limit)
+        remaining_limit = scan_limit - len(pinned_envelopes)
+        envelopes = (
+            self.store.list_accepted_envelopes_for_replay(
+                dataset_id,
+                since_cursor=0,
+                limit=remaining_limit,
+            )
+            if remaining_limit
+            else []
         )
         latest_by_object = self._retention_latest_envelopes_by_object(envelopes)
-        restore_window_blocked = self._retention_restore_window_active(
-            active_devices,
-            offline_restore_window_seconds,
-        )
-        workspace_ack_scope_blocked = self._retention_workspace_ack_scope_blocked(dataset)
-        candidates: list[SyncRetentionCandidate] = []
-
+        pinned_cursors = {item.server_cursor for item in pinned_envelopes}
+        seen_cursors = {item.server_cursor for item in envelopes}
+        envelopes.extend(item for item in pinned_envelopes if item.server_cursor not in seen_cursors)
+        envelope_candidates: list[tuple[SyncEnvelope, str]] = []
         for envelope in envelopes:
             if envelope.domain not in selected_domains:
                 continue
@@ -2041,9 +3511,35 @@ class SyncV2Service:
                 envelope,
                 latest_by_object=latest_by_object,
             )
-            if candidate_type is None:
-                continue
+            if envelope.server_cursor in pinned_cursors:
+                # Preserve informational pins without inventing eligible compaction work.
+                candidate_type = candidate_type or "conflict_pin"
+            if candidate_type is not None:
+                envelope_candidates.append((envelope, candidate_type))
+
+        remaining = scan_limit - len(envelopes) if "attachment.ref" in selected_domains else 0
+        bindings = self._retention_unreleased_bindings(dataset, remaining)
+        blobs = self._retention_blob_page(dataset.dataset_id, remaining - len(bindings))
+        acknowledgments = self.store.retention_acknowledgments(
+            dataset,
+            domain_versions={
+                (envelope.domain, envelope.adapter_version) for envelope, _ in envelope_candidates
+            },
+            bindings=bindings,
+            blobs=blobs,
+        )
+        active_devices = acknowledgments.devices
+        restore_window_blocked = self._retention_restore_window_active(
+            active_devices,
+            offline_restore_window_seconds,
+        )
+        workspace_ack_scope_blocked = self._retention_workspace_ack_scope_blocked(dataset)
+        candidates: list[SyncRetentionCandidate] = []
+
+        for envelope, candidate_type in envelope_candidates:
             blockers: list[str] = []
+            if envelope.server_cursor in pinned_cursors:
+                blockers.append("retention_conflict_pinned")
             if audit_mode:
                 blockers.append("retention_audit_mode")
             window_seconds = (
@@ -2063,7 +3559,7 @@ class SyncV2Service:
             if workspace_ack_scope_blocked:
                 blockers.append("retention_workspace_ack_scope_unknown")
             unacknowledged = self._retention_unacknowledged_devices(
-                dataset_id=dataset_id,
+                acknowledgments=acknowledgments,
                 domain=envelope.domain,
                 adapter_version=envelope.adapter_version,
                 server_sequence=envelope.server_sequence,
@@ -2090,37 +3586,40 @@ class SyncV2Service:
                     required_device_ids=[device.device_id for device in active_devices],
                     unacknowledged_device_ids=unacknowledged,
                     reason=(
-                        "superseded envelope"
+                        "unresolved conflict envelope"
+                        if candidate_type == "conflict_pin"
+                        else "superseded envelope"
                         if candidate_type == "envelope_compaction"
                         else "tombstone retained for deletion window"
                     ),
                 )
             )
 
-        remaining_budget = scan_limit - len(envelopes)
-        if "attachment.ref" in selected_domains and remaining_budget > 0:
-            binding_candidates = self._retention_binding_release_candidates(
+        candidates.extend(
+            self._retention_binding_release_candidate(
                 dataset=dataset,
+                binding=binding,
+                acknowledgments=acknowledgments,
                 active_devices=active_devices,
                 audit_mode=audit_mode,
                 restore_window_blocked=restore_window_blocked,
                 minimum_envelope_age_seconds=minimum_envelope_age_seconds,
                 minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
-                limit=remaining_budget,
             )
-            candidates.extend(binding_candidates)
-            remaining_budget -= len(binding_candidates)
-        if "attachment.ref" in selected_domains and remaining_budget > 0:
-            candidates.extend(
-                self._retention_blob_candidates(
-                    dataset=dataset,
-                    active_devices=active_devices,
-                    audit_mode=audit_mode,
-                    restore_window_blocked=restore_window_blocked,
-                    minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
-                    limit=remaining_budget,
-                )
+            for binding in bindings
+        )
+        candidates.extend(
+            self._retention_blob_candidate(
+                dataset=dataset,
+                blob=blob,
+                acknowledgments=acknowledgments,
+                active_devices=active_devices,
+                audit_mode=audit_mode,
+                restore_window_blocked=restore_window_blocked,
+                minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
             )
+            for blob in blobs
+        )
 
         blocker_counts = _retention_blocker_counts(candidates)
         return SyncRetentionDryRunResult(
@@ -2152,6 +3651,7 @@ class SyncV2Service:
         reserved_metadata = {
             "notes_organization_v1",
             "notes_link_v1",
+            "notes_provenance_v1",
             "notes_attachment_v2",
             "default_personal",
             "client_family",
@@ -2164,6 +3664,7 @@ class SyncV2Service:
                 {
                     *NOTES_ORGANIZATION_DOMAINS,
                     *NOTES_LINK_DOMAINS,
+                    "notes.provenance",
                     *PERSONAL_CONTEXT_SYNC_DOMAINS,
                 }
             )
@@ -2351,8 +3852,41 @@ class SyncV2Service:
         required_schema_version: int | None = None,
         required_quotas: Mapping[str, int] | None = None,
         expected_purge_generation: int | None = None,
+        ongoing_sync_version: int | None = None,
     ) -> PersonalContextBootstrap:
-        """Return an authenticated device's canonical first-link snapshot."""
+        """Dispatch first linking or activation under the current rollout gate.
+
+        Args:
+            user_id: Authenticated owner of the profile and registered device.
+            device_id: Device requesting the baseline.
+            required_schema_version: Optional client schema requirement.
+            required_quotas: Optional client quota requirements.
+            expected_purge_generation: Optional generation the client expects.
+            ongoing_sync_version: None or zero for first linking; one for activation.
+
+        Returns:
+            The canonical snapshot and its protected device delivery metadata.
+
+        Raises:
+            SyncStoreError: The requested ongoing version is unavailable or
+                activation cannot establish valid continuity.
+            PersonalContextBootstrapError: Device, schema, quota, generation,
+                custody, or snapshot requirements cannot be satisfied.
+        """
+
+        if ongoing_sync_version not in (None, 0):
+            if (
+                ongoing_sync_version != 1
+                or self.capabilities(user_id=user_id).personal_context.ongoing_sync_version != 1
+            ):
+                raise SyncStoreError("personal_context_ongoing_sync_unavailable")
+            return self.prepare_personal_context_activation(
+                user_id=user_id,
+                device_id=device_id,
+                required_schema_version=required_schema_version,
+                required_quotas=required_quotas,
+                expected_purge_generation=expected_purge_generation,
+            )
 
         return self._profile_manager().bootstrap_personal_context(
             user_id=user_id,
@@ -2362,6 +3896,72 @@ class SyncV2Service:
             required_quotas=required_quotas,
             expected_purge_generation=expected_purge_generation,
         )
+
+    def prepare_personal_context_activation(
+        self,
+        *,
+        user_id: str,
+        device_id: str,
+        required_schema_version: int | None = None,
+        required_quotas: Mapping[str, int] | None = None,
+        expected_purge_generation: int | None = None,
+    ) -> PersonalContextBootstrap:
+        """Install a canonical activation baseline through protected Sync storage."""
+
+        from tldw_Server_API.app.core.exceptions import PersonalContextActivationError
+
+        from .personal_context_activation import prepare_activation
+
+        try:
+            return prepare_activation(
+                self,
+                user_id=user_id,
+                device_id=device_id,
+                required_schema_version=required_schema_version,
+                required_quotas=required_quotas,
+                expected_purge_generation=expected_purge_generation,
+            )
+        except PersonalContextActivationError as exc:
+            raise SyncStoreError("personal_context_activation_required") from exc
+        except (ValueError, RuntimeError) as exc:
+            if isinstance(exc, SyncStoreError):
+                raise
+            raise SyncStoreError("personal_context_activation_required") from exc
+
+    def acknowledge_personal_context_activation(
+        self,
+        *,
+        user_id: str,
+        dataset_id: str,
+        device_id: str,
+        activation_id: str,
+        baseline_digest: str,
+        local_receipt_id: str,
+        exchange: PersonalContextExchangeProof,
+    ) -> tuple[PersonalContextActivationReceipt, PersonalContextExchangeProof]:
+        """Record an exact device acknowledgment across both durable journals."""
+
+        from tldw_Server_API.app.core.exceptions import PersonalContextActivationError
+
+        from .personal_context_activation import acknowledge_activation
+
+        try:
+            return acknowledge_activation(
+                self,
+                user_id=user_id,
+                dataset_id=dataset_id,
+                device_id=device_id,
+                activation_id=activation_id,
+                baseline_digest=baseline_digest,
+                local_receipt_id=local_receipt_id,
+                exchange=exchange,
+            )
+        except PersonalContextActivationError as exc:
+            raise SyncStoreError("personal_context_activation_required") from exc
+        except (ValueError, RuntimeError) as exc:
+            if isinstance(exc, SyncStoreError):
+                raise
+            raise SyncStoreError("personal_context_activation_required") from exc
 
     def complete_personal_context_link(
         self,
@@ -3038,6 +4638,7 @@ class SyncV2Service:
         envelopes: Sequence[SyncEnvelopeCreate],
         base_server_cursor: int | None = None,
         stop_on_conflict: bool = False,
+        personal_context_exchange: object | None = None,
     ) -> SyncPushResult:
         # The top-level cursor is a client dataset checkpoint; object conflict checks use envelope bases.
         _ = base_server_cursor
@@ -3053,7 +4654,6 @@ class SyncV2Service:
                     for envelope in envelopes
                 ],
             )
-        device = self._require_registered_device(user_id, device_id)
         try:
             dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
         except SyncStoreError:
@@ -3068,6 +4668,24 @@ class SyncV2Service:
                     for envelope in envelopes
                 ],
             )
+
+        verified_exchange = (
+            self.require_active_exchange(
+                dataset=dataset,
+                user_id=user_id,
+                device_id=device_id,
+                exchange=personal_context_exchange,
+            )
+            if any(
+                envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
+                for envelope in envelopes
+            )
+            else None
+        )
+        device = self._require_registered_device(user_id, device_id)
+        # A stranded tombstone would refuse every envelope below. Settling it here lets a
+        # user who writes only from devices recover without a server write.
+        self.recover_stranded_tombstones(user_id=user_id, dataset_id=dataset.dataset_id)
 
         accepted: list[SyncPushAccepted] = []
         rejected: list[SyncPushRejected] = []
@@ -3112,6 +4730,23 @@ class SyncV2Service:
                     )
                 )
                 continue
+            if envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
+                if "personal_context_authority" in envelope.routing_metadata:
+                    rejected.append(
+                        SyncPushRejected(
+                            client_envelope_id=envelope.client_envelope_id,
+                            error_code="reserved_routing_metadata",
+                            message="Sync envelope contains reserved routing metadata",
+                        )
+                    )
+                    continue
+                envelope = replace(
+                    envelope,
+                    routing_metadata={
+                        **envelope.routing_metadata,
+                        "personal_context_authority": {"role": "client_ingress"},
+                    },
+                )
             if envelope.domain not in dataset.domains:
                 rejected.append(
                     SyncPushRejected(
@@ -3129,6 +4764,15 @@ class SyncV2Service:
                         client_envelope_id=envelope.client_envelope_id,
                         error_code="personal_context_link_incomplete",
                         message="Personal Context reconciliation is not complete",
+                    )
+                )
+                continue
+            if envelope.domain == "personal_context.manifest":
+                rejected.append(
+                    SyncPushRejected(
+                        client_envelope_id=envelope.client_envelope_id,
+                        error_code="personal_context_manifest_client_forbidden",
+                        message="Linked profile manifests are server-authored",
                     )
                 )
                 continue
@@ -3238,10 +4882,58 @@ class SyncV2Service:
                     continue
             if (
                 existing is not None
+                and existing.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
+                and existing.apply_status == "superseded"
+            ):
+                rejected.append(
+                    SyncPushRejected(
+                        client_envelope_id=envelope.client_envelope_id,
+                        error_code="personal_context_conflict_resolved",
+                        message="Personal Context conflict was already resolved",
+                    )
+                )
+                continue
+            if (
+                existing is not None
                 and existing.status == "accepted"
                 and existing.apply_status in {"applied", "superseded"}
             ):
                 accepted.append(self._push_accepted_from_envelope(existing))
+                continue
+            recorded_personal_context_conflict = False
+            if existing is not None and existing.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
+                from tldw_Server_API.app.core.exceptions import ConcurrentProfileUpdateError
+
+                from .personal_context_conflicts import PersonalContextConflictService
+
+                try:
+                    self._personal_context_service_for_user(user_id).get_sync_conflict(
+                        PersonalContextConflictService.conflict_id(dataset_id, device_id, existing.client_envelope_id)
+                    )
+                except ConcurrentProfileUpdateError:
+                    pass
+                else:
+                    # Canonical capture can survive rollback of Sync's conflict status.
+                    # Recovery still rechecks activation inside capture and staging.
+                    recorded_personal_context_conflict = True
+            if (
+                existing is not None
+                and existing.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
+                and (existing.apply_status == "conflict" or existing.status == "conflict" or recorded_personal_context_conflict)
+            ):
+                try:
+                    conflicts.append(self._ensure_personal_context_conflict_candidate(dataset, existing, self.store, exchange=verified_exchange))
+                except PersonalContextStorageEncryptionUnavailableError:
+                    rejected.append(
+                        SyncPushRejected(
+                            client_envelope_id=envelope.client_envelope_id,
+                            error_code="personal_context_storage_unavailable",
+                            message="Personal Context conflict recovery is unavailable",
+                            retryable=True,
+                        )
+                    )
+                if stop_on_conflict and conflicts:
+                    stopped_after_conflict = True
                 continue
             try:
                 outcome = self._evaluate_envelope(
@@ -3274,6 +4966,8 @@ class SyncV2Service:
                     )
                 )
                 continue
+            if isinstance(outcome, AdapterAccepted):
+                outcome = self._foreign_device_tombstone_conflict(envelope) or outcome
 
             if isinstance(outcome, AdapterRejected):
                 rejected.append(
@@ -3298,7 +4992,7 @@ class SyncV2Service:
             if isinstance(outcome, AdapterConflict):
                 try:
                     conflicts.append(
-                        self._store_preflight_conflict(dataset, envelope, outcome)
+                        self._store_preflight_conflict(dataset, envelope, outcome, exchange=verified_exchange)
                     )
                 except SyncIdempotencyConflictError:
                     rejected.append(
@@ -3369,6 +5063,16 @@ class SyncV2Service:
                 )
                 continue
             except SyncHeadConflictError:
+                if envelope.domain == "personal_context.purge":
+                    rejected.append(
+                        SyncPushRejected(
+                            client_envelope_id=envelope.client_envelope_id,
+                            error_code="personal_context_purge_reconfirmation_required",
+                            message="Refresh Personal Context and explicitly reconfirm delete-everywhere.",
+                            retryable=False,
+                        )
+                    )
+                    continue
                 outcome = AdapterConflict(
                     client_envelope_id=envelope.client_envelope_id,
                     domain=envelope.domain,
@@ -3378,7 +5082,7 @@ class SyncV2Service:
                 )
                 try:
                     conflicts.append(
-                        self._store_preflight_conflict(dataset, envelope, outcome)
+                        self._store_preflight_conflict(dataset, envelope, outcome, exchange=verified_exchange)
                     )
                 except SyncIdempotencyConflictError:
                     rejected.append(
@@ -3436,7 +5140,7 @@ class SyncV2Service:
                     stopped_after_conflict = True
                 continue
             if inserted.apply_status not in {"applied", "superseded"}:
-                materialization = self._materialize_envelope(inserted)
+                materialization = self._materialize_envelope(inserted, exchange=verified_exchange)
                 inserted = self._envelope_snapshot(inserted)
                 if materialization.status == "conflict":
                     conflicts.append(
@@ -3444,6 +5148,7 @@ class SyncV2Service:
                             dataset,
                             inserted,
                             materialization,
+                            exchange=verified_exchange,
                         )
                     )
                     if stop_on_conflict:
@@ -3460,6 +5165,7 @@ class SyncV2Service:
             rejected=rejected,
             conflicts=conflicts,
             next_cursor=str(next_sequence) if next_sequence is not None else None,
+            personal_context_exchange=verified_exchange,
         )
 
     def pull(
@@ -3472,28 +5178,207 @@ class SyncV2Service:
         domains: Sequence[SyncDomain] | None = None,
         page_size: int | None = None,
         include_own_changes: bool = False,
+        personal_context_exchange: object | None = None,
     ) -> SyncPullResult:
-        device = self._require_registered_device(user_id, device_id)
         if page_size is not None and page_size < 1:
             raise SyncStoreError("Sync pull page_size must be greater than zero")
         dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
 
-        selected_domains = self._selected_pull_domains(dataset, device, domains)
+        candidate_device = self.store.get_device(user_id, device_id)
+        candidate_is_active = bool(
+            candidate_device is not None
+            and candidate_device.status == "active"
+            and candidate_device.revoked_at is None
+        )
+        selected_domains = (
+            self._selected_pull_domains(dataset, candidate_device, domains)
+            if candidate_is_active and candidate_device is not None
+            else ()
+        )
+        requested_domains = (
+            selected_domains
+            if candidate_is_active
+            else (domains if domains is not None else dataset.domains)
+        )
+        requested_personal_context = any(
+            domain in PERSONAL_CONTEXT_SYNC_DOMAINS for domain in requested_domains
+        )
+        preverified_exchange = (
+            self.require_active_exchange(
+                dataset=dataset,
+                user_id=user_id,
+                device_id=device_id,
+                exchange=personal_context_exchange,
+            )
+            if requested_personal_context
+            else None
+        )
+        device = self._require_registered_device(user_id, device_id)
+        verified_exchange = preverified_exchange
         streams = self._pull_adapter_streams(device, selected_domains)
-        if any(adapter_version != 1 for _domain, adapter_version in streams) or (
+        versioned_mode = any(adapter_version != 1 for _domain, adapter_version in streams) or (
             isinstance(cursor, str) and "." in cursor
-        ):
-            return self._pull_versioned(
+        )
+        personal_context_selected = any(
+            domain in PERSONAL_CONTEXT_SYNC_DOMAINS for domain in selected_domains
+        )
+        recovery = self._coordinate_personal_context_recovery(
+            dataset=dataset,
+            user_id=user_id,
+            after_server_cursor=(
+                None
+                if versioned_mode
+                else self._resolve_cursor(
+                    dataset_id,
+                    device_id,
+                    cursor,
+                    selected_domains,
+                )
+            ),
+            enabled=personal_context_selected and verified_exchange is not None,
+        )
+        versioned_relay: PersonalContextRelayContinuation | None = None
+        if recovery.relay is not None:
+            versioned_relay = PersonalContextRelayContinuation(
+                state=recovery.relay.continuation,
+                scan_watermark=None,
+            )
+        if versioned_mode:
+            result = self._pull_versioned(
                 dataset=dataset,
                 device=device,
+                user_id=user_id,
+                verified_personal_context_exchange=verified_exchange,
                 cursor=cursor,
                 streams=streams,
                 page_size=page_size,
                 include_own_changes=include_own_changes,
+                recovery=recovery,
+            )
+            if versioned_relay is None:
+                return replace(result, personal_context_exchange=verified_exchange)
+            return replace(
+                result,
+                has_more=result.has_more
+                or versioned_relay.state != "complete",
+                personal_context_relay=versioned_relay.model_copy(
+                    update={"scan_watermark": result.next_cursor}
+                ),
+                personal_context_exchange=verified_exchange,
             )
         since_sequence = self._resolve_cursor(dataset_id, device_id, cursor, selected_domains)
         page_limit = min(page_size or self.settings.max_pull_page_size, self.settings.max_pull_page_size)
-        raw_envelopes, visible = self._scan_pull_page(
+        relay_continuation: PersonalContextRelayContinuation | None = None
+        if personal_context_selected:
+            personal_context_state = dataset.metadata.get("personal_context")
+            active_profile_id = (
+                personal_context_state.get("profile_id")
+                if isinstance(personal_context_state, Mapping)
+                else None
+            )
+            active_integrity_key_id = (
+                personal_context_state.get("integrity_key_id")
+                if isinstance(personal_context_state, Mapping)
+                else None
+            )
+            active_purge_generation = (
+                personal_context_state.get("purge_generation")
+                if isinstance(personal_context_state, Mapping)
+                else None
+            )
+            scan = (
+                self.store.scan_personal_context_authority(
+                    dataset_id,
+                    after_server_cursor=since_sequence,
+                    limit=page_limit,
+                    budget=recovery,
+                    domains=selected_domains,
+                    adapter_versions=[1],
+                    exclude_device_id=(
+                        None if include_own_changes else device_id
+                    ),
+                    profile_id=(
+                        active_profile_id
+                        if isinstance(active_profile_id, str)
+                        else None
+                    ),
+                    integrity_key_id=(
+                        active_integrity_key_id
+                        if isinstance(active_integrity_key_id, str)
+                        else None
+                    ),
+                    purge_generation=(
+                        active_purge_generation
+                        if type(active_purge_generation) is int
+                        else None
+                    ),
+                    authority_verifier=lambda envelope: (
+                        self._verify_personal_context_pull_authority(
+                            dataset=dataset,
+                            user_id=user_id,
+                            envelope=envelope,
+                            budget=recovery,
+                        )
+                    ),
+                )
+                if verified_exchange is not None and recovery.can_inspect()
+                else PersonalContextAuthorityScan(
+                    raw_scan_watermark=since_sequence,
+                    visible_envelopes=[],
+                    has_visible_lookahead=False,
+                )
+            )
+            page, restore_barrier = self._restore_recovery_page(
+                dataset=dataset,
+                envelopes=scan.visible_envelopes,
+                page_limit=page_limit,
+                budget=recovery,
+            )
+            if restore_barrier is not None:
+                next_sequence = max(
+                    (
+                        envelope.server_sequence
+                        for envelope in scan.raw_envelopes
+                        if envelope.server_sequence < restore_barrier
+                    ),
+                    default=since_sequence,
+                )
+            elif scan.has_visible_lookahead and page:
+                next_sequence = page[-1].server_sequence
+            else:
+                next_sequence = scan.raw_scan_watermark
+            if recovery.relay is not None:
+                relay_watermarks = dict.fromkeys(streams, next_sequence)
+                relay_continuation = PersonalContextRelayContinuation(
+                    state=recovery.relay.continuation,
+                    scan_watermark=self._encode_pull_token(
+                        dataset_id=dataset_id,
+                        device_id=device_id,
+                        version_set=self._pull_version_set(device),
+                        watermarks=relay_watermarks,
+                    ),
+                )
+            if next_sequence != since_sequence:
+                self._update_cursors(
+                    dataset_id,
+                    device_id,
+                    selected_domains,
+                    next_sequence if cursor is None else None,
+                    delivered=page,
+                )
+            return SyncPullResult(
+                dataset_id=dataset_id,
+                encryption_policy=dataset.encryption_policy,
+                envelopes=page,
+                next_cursor=str(next_sequence),
+                has_more=scan.has_visible_lookahead
+                or restore_barrier is not None
+                or not scan.source_exhausted
+                or (relay_continuation is not None and relay_continuation.state != "complete"),
+                personal_context_relay=relay_continuation,
+                personal_context_exchange=verified_exchange,
+            )
+        raw_envelopes, visible, blocker_cursor = self._scan_pull_page(
             dataset_id=dataset_id,
             device_id=device_id,
             since_sequence=since_sequence,
@@ -3501,6 +5386,9 @@ class SyncV2Service:
             page_limit=page_limit,
             include_own_changes=include_own_changes,
             adapter_versions=[1],
+            personal_context_egress_authorized=(
+                verified_exchange is not None
+            ),
         )
 
         page = [
@@ -3509,13 +5397,20 @@ class SyncV2Service:
         ]
         has_visible_lookahead = len(visible) > page_limit
         has_more = has_visible_lookahead or len(raw_envelopes) > page_limit
-        if has_visible_lookahead and page:
-            next_sequence = page[-1].server_sequence
-        else:
-            next_sequence = max(
-                (envelope.server_sequence for envelope in raw_envelopes),
-                default=since_sequence,
-            )
+        next_sequence = _safe_pull_boundary(
+            raw_envelopes=raw_envelopes,
+            page=page,
+            has_visible_lookahead=has_visible_lookahead,
+            blocker_cursor=blocker_cursor,
+            restore_barrier=None,
+            default=since_sequence,
+        )
+        if not page and next_sequence <= since_sequence:
+            # A blocker withheld everything past the boundary, so the cursor cannot
+            # advance. Reporting has_more here would livelock the client: it would
+            # re-request the same cursor forever. There is genuinely nothing more
+            # deliverable until the conflict is resolved, so stop and let it re-poll.
+            has_more = False
         if raw_envelopes:
             self._update_cursors(
                 dataset_id,
@@ -3530,6 +5425,7 @@ class SyncV2Service:
             envelopes=page,
             next_cursor=str(next_sequence),
             has_more=has_more,
+            personal_context_exchange=verified_exchange,
         )
 
     def restore_manifest(
@@ -4423,6 +6319,14 @@ class SyncV2Service:
                 reserved_quota_bytes=size_bytes,
                 idempotency_key=idempotency_key,
                 metadata=normalized_metadata,
+                # Set here because it was set nowhere: the column, the "expired" status and
+                # the quota query's status filter were all built for a lifecycle whose
+                # writer was missing, so 8 crashed uploads locked a user out permanently.
+                # See TASK-13321.
+                expires_at=blob_upload_expires_at(
+                    self.settings.blob_upload_session_ttl_seconds,
+                    now=self.clock(),
+                ),
             )
         )
 
@@ -4627,6 +6531,11 @@ class SyncV2Service:
             raise SyncIdempotencyConflictError(
                 "Sync blob chunk was reused with different content"
             )
+        # Refuse before touching disk: an expired session's staged chunks are never
+        # completed, so writing one only leaves bytes behind. See TASK-13321.
+        if blob_upload_session_is_expired(session.expires_at, now=self.clock()):
+            blob_store.discard_upload(upload_id)
+            raise SyncStoreError("Sync blob upload session has expired")
         try:
             storage_key = blob_store.write_upload_chunk(
                 upload_id=upload_id,
@@ -4636,17 +6545,25 @@ class SyncV2Service:
             )
         except SyncBlobStoreError as exc:
             raise SyncStoreError(str(exc)) from exc
-        return self.store.record_blob_chunk(
-            SyncBlobChunkCreate(
-                upload_id=upload_id,
-                dataset_id=dataset_id,
-                chunk_index=chunk_index,
-                offset_bytes=offset_bytes,
-                size_bytes=len(chunk_payload),
-                chunk_hash=chunk_hash,
-                storage_key=storage_key,
+        try:
+            return self.store.record_blob_chunk(
+                SyncBlobChunkCreate(
+                    upload_id=upload_id,
+                    dataset_id=dataset_id,
+                    chunk_index=chunk_index,
+                    offset_bytes=offset_bytes,
+                    size_bytes=len(chunk_payload),
+                    chunk_hash=chunk_hash,
+                    storage_key=storage_key,
+                )
             )
-        )
+        except SyncStoreError:
+            # The deadline can pass between the check above and the store's own check.
+            # The session is then dead, so discard its staged chunks rather than leave
+            # them on disk until an explicit cancel that will never come.
+            if blob_upload_session_is_expired(session.expires_at, now=self.clock()):
+                blob_store.discard_upload(upload_id)
+            raise
 
     def complete_blob_upload(
         self,
@@ -4953,9 +6870,205 @@ class SyncV2Service:
         user_id: str,
         dataset_id: str,
         status: ConflictStatus | None = None,
+        domain: SyncDomain | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        device_id: str | None = None,
+        personal_context_exchange: object | None = None,
     ) -> list[SyncConflict]:
-        self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
-        return self.store.list_conflicts(dataset_id, status=status)
+        conflicts, _verified_exchange = self.list_conflicts_with_exchange(
+            user_id=user_id,
+            dataset_id=dataset_id,
+            status=status,
+            domain=domain,
+            limit=limit,
+            offset=offset,
+            device_id=device_id,
+            personal_context_exchange=personal_context_exchange,
+        )
+        return conflicts
+
+    def list_conflicts_with_exchange(
+        self,
+        *,
+        user_id: str,
+        dataset_id: str,
+        status: ConflictStatus | None = None,
+        domain: SyncDomain | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        device_id: str | None = None,
+        personal_context_exchange: object | None = None,
+    ) -> tuple[list[SyncConflict], PersonalContextExchangeProof | None]:
+        """Return one selected page only after any Personal Context proof passes."""
+
+        dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
+        conflicts = self.store.list_conflicts(
+            dataset_id,
+            status=status,
+            domain=domain,
+            limit=limit,
+            offset=offset,
+        )
+        verified_exchange = None
+        if any(conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS for conflict in conflicts):
+            verified_exchange = self.require_active_exchange(
+                dataset=dataset,
+                user_id=user_id,
+                device_id=device_id,
+                exchange=personal_context_exchange,
+            )
+        return conflicts, verified_exchange
+
+    def resolve_conflicts_batch(
+        self,
+        *,
+        user_id: str,
+        dataset_id: str,
+        device_id: str,
+        resolutions: Sequence[
+            tuple[
+                str,
+                str,
+                SyncEnvelopeCreate | None,
+                str | None,
+                str | None,
+                str | None,
+            ]
+        ],
+        personal_context_exchange: object | None = None,
+    ) -> tuple[
+        list[tuple[int, SyncConflict]],
+        list[int],
+        PersonalContextExchangeProof | None,
+    ]:
+        """Resolve one ordered batch from a single guarded conflict snapshot."""
+
+        relay_profile_id = None
+        with self.store.conflict_resolution_guard(dataset_id) as guarded_store:
+            dataset = self._require_dataset_access(
+                user_id=user_id,
+                dataset_id=dataset_id,
+                store=guarded_store,
+            )
+            selected: dict[str, SyncConflict | None] = {}
+            for conflict_id in sorted({resolution[0] for resolution in resolutions}):
+                selected[conflict_id] = guarded_store.get_conflict(
+                    conflict_id,
+                    dataset_id=dataset_id,
+                    for_update=True,
+                )
+            verified_exchange = None
+            if any(
+                conflict is not None and conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
+                for conflict in selected.values()
+            ):
+                verified_exchange = self.require_active_exchange(
+                    dataset=dataset,
+                    user_id=user_id,
+                    device_id=device_id,
+                    exchange=personal_context_exchange,
+                    store=guarded_store,
+                )
+
+            invalid_personal_context_items = {
+                index
+                for index, (
+                    conflict_id,
+                    _action,
+                    resolution_envelope,
+                    expected_local_envelope_id,
+                    expected_remote_envelope_id,
+                    idempotency_key,
+                ) in enumerate(resolutions)
+                if (
+                    selected[conflict_id] is not None
+                    and selected[conflict_id].domain in PERSONAL_CONTEXT_SYNC_DOMAINS
+                    and (
+                        expected_local_envelope_id is None
+                        or expected_remote_envelope_id is None
+                        or idempotency_key is None
+                        or (
+                            resolution_envelope is not None
+                            and resolution_envelope.domain not in PERSONAL_CONTEXT_SYNC_DOMAINS
+                        )
+                    )
+                )
+            }
+            resolved: list[tuple[int, SyncConflict]] = []
+            rejected: list[int] = []
+            for index, (
+                conflict_id,
+                action,
+                resolution_envelope,
+                expected_local_envelope_id,
+                expected_remote_envelope_id,
+                idempotency_key,
+            ) in enumerate(resolutions):
+                conflict = selected[conflict_id]
+                if conflict is None or index in invalid_personal_context_items:
+                    rejected.append(index)
+                    continue
+                try:
+                    with guarded_store.conflict_resolution_savepoint():
+                        if conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
+                            from .personal_context_conflicts import PersonalContextConflictService
+
+                            if action in {"overwrite", "duplicate_rename"}:
+                                relay_profile_id = dataset.metadata["personal_context"]["profile_id"]
+                            outcome = PersonalContextConflictService(self, guarded_store).resolve_batch_item(
+                                user_id=user_id,
+                                dataset=dataset,
+                                device_id=device_id,
+                                conflict=conflict,
+                                action=action,
+                                resolution_envelope=resolution_envelope,
+                                expected_local_envelope_id=expected_local_envelope_id,
+                                expected_remote_envelope_id=expected_remote_envelope_id,
+                                idempotency_key=idempotency_key,
+                                exchange=verified_exchange,
+                            )
+                        else:
+                            outcome = self.resolve_conflict(
+                                user_id=user_id,
+                                dataset_id=dataset_id,
+                                conflict_id=conflict_id,
+                                action=action,
+                                resolution_envelope=resolution_envelope,
+                                resolved_by_device_id=device_id,
+                                notes=None,
+                                _conflict=conflict,
+                                _store=guarded_store,
+                            )
+                except Exception as exc:  # noqa: BLE001 - preserve per-item API outcomes.
+                    # Keep the per-item outcome contract, but do not discard the cause.
+                    # Every failure mode inside resolve_batch_item collapsed to the same
+                    # opaque rejection, so a real regression, a stale fixture and a
+                    # KeyError on dataset metadata were indistinguishable from the API
+                    # response and the logs.
+                    logger.opt(exception=True).warning(
+                        "Sync v2 conflict resolution item {} rejected: {}: {}",
+                        index,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    rejected.append(index)
+                    continue
+                selected[conflict_id] = outcome
+                resolved.append((index, outcome))
+        # Canonical receipts may have committed even when Sync finalization failed.
+        # Reentering Sync before this outer fence exits would invalidate its savepoint.
+        if relay_profile_id is not None and self.personal_context_relay is not None:
+            try:
+                self.personal_context_relay.relay_profile(
+                    user_id=user_id,
+                    profile_id=relay_profile_id,
+                    dataset_id=dataset_id,
+                    after_server_cursor=None,
+                )
+            except Exception:  # noqa: BLE001 - committed choices retain durable relay debt.
+                logger.warning("personal_context_conflict_relay_failed: durable recovery pending")
+        return resolved, rejected, verified_exchange
 
     def resolve_conflict(
         self,
@@ -4968,14 +7081,23 @@ class SyncV2Service:
         resolved_by_envelope_id: str | None = None,
         resolved_by_device_id: str | None = None,
         notes: str | None = None,
+        _conflict: SyncConflict | None = None,
+        _store: SyncV2Store | None = None,
     ) -> SyncConflict:
-        conflict = self.store.get_conflict(conflict_id)
+        active_store = _store or self.store
+        conflict = _conflict or active_store.get_conflict(conflict_id)
         if conflict is None:
             raise SyncStoreError("Sync conflict was not found or is not accessible")
         if dataset_id is not None and conflict.dataset_id != dataset_id:
             raise SyncStoreError("Sync conflict was not found or is not accessible")
+        if conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
+            raise SyncStoreError("Personal Context conflict resolution requires an exact batched review")
         try:
-            dataset = self._require_dataset_access(user_id=user_id, dataset_id=conflict.dataset_id)
+            dataset = self._require_dataset_access(
+                user_id=user_id,
+                dataset_id=conflict.dataset_id,
+                store=active_store,
+            )
         except SyncStoreError as exc:
             raise SyncStoreError("Sync conflict was not found or is not accessible") from exc
         if action not in {"overwrite", "duplicate_rename", "skip"}:
@@ -4988,11 +7110,16 @@ class SyncV2Service:
                 resolved_by_envelope_id=resolved_by_envelope_id,
                 resolved_by_device_id=resolved_by_device_id,
                 notes=notes,
+                store=active_store,
             ):
                 return conflict
             raise SyncStoreError("Sync conflict is already resolved")
         if resolved_by_device_id is not None:
-            self._require_registered_device(user_id, resolved_by_device_id)
+            self._require_registered_device(
+                user_id,
+                resolved_by_device_id,
+                store=active_store,
+            )
         if action in {"overwrite", "duplicate_rename"} and resolution_envelope is None:
             raise SyncStoreError(f"Sync {action} requires a resolution envelope")
         if action == "skip" and resolution_envelope is not None:
@@ -5004,7 +7131,11 @@ class SyncV2Service:
                     "Sync resolution envelope contains reserved routing metadata"
                 )
             resolution_device_id = resolved_by_device_id or resolution_envelope.device_id
-            self._require_registered_device(user_id, resolution_device_id or "")
+            self._require_registered_device(
+                user_id,
+                resolution_device_id or "",
+                store=active_store,
+            )
             if resolution_envelope.dataset_id != dataset.dataset_id:
                 raise SyncStoreError("Sync resolution envelope dataset_id must match the conflict dataset")
             if resolution_envelope.domain != conflict.domain:
@@ -5025,7 +7156,7 @@ class SyncV2Service:
 
         if conflict.server_sequence is None:
             raise SyncStoreError("Sync conflict has no canonical source envelope")
-        source = self.store.get_envelope_by_server_cursor(conflict.server_sequence)
+        source = active_store.get_envelope_by_server_cursor(conflict.server_sequence)
         if (
             source is None
             or source.dataset_id != dataset.dataset_id
@@ -5035,7 +7166,7 @@ class SyncV2Service:
         ):
             raise SyncStoreError("Sync conflict source envelope was not found")
 
-        with self.store.materialization_guard(
+        with active_store.materialization_guard(
             [source],
             require_predecessors=False,
         ) as guarded_store:
@@ -5147,6 +7278,7 @@ class SyncV2Service:
         resolved_by_envelope_id: str | None,
         resolved_by_device_id: str | None,
         notes: str | None,
+        store: SyncV2Store | None = None,
     ) -> bool:
         if action != conflict.resolution_action or notes != conflict.resolution_notes:
             return False
@@ -5161,6 +7293,7 @@ class SyncV2Service:
                 conflict.dataset_id,
                 resolution_envelope,
                 effective_device_id=effective_device_id,
+                store=store,
             )
             if existing is None:
                 return False
@@ -5173,11 +7306,12 @@ class SyncV2Service:
         resolution_envelope: SyncEnvelopeCreate,
         *,
         effective_device_id: str | None,
+        store: SyncV2Store | None = None,
     ) -> SyncEnvelope | None:
         if resolution_envelope.dataset_id != dataset_id:
             return None
         try:
-            return self.store.get_existing_envelope_for_idempotency(
+            return (store or self.store).get_existing_envelope_for_idempotency(
                 replace(
                     resolution_envelope,
                     device_id=effective_device_id,
@@ -5605,6 +7739,33 @@ class SyncV2Service:
             list_heads=list_heads,
         )
 
+    def _foreign_device_tombstone_conflict(self, envelope: SyncEnvelopeCreate) -> AdapterConflict | None:
+        """Refuse a device's tombstone of an object other Sync history holds, blocking nothing.
+
+        A chat, note or message this dataset has no history for, but that
+        another dataset of the owner (or a native chat, or a message row with
+        its own Sync history) holds, is not this tombstone's to delete. Applying
+        it would record a projection conflict that holds up every later write in
+        the dataset, so the push refuses it instead: the device is told, the
+        object stays, and nothing waits on it (owner decision, PR #3299). The
+        materializers keep their own check for an object that turns foreign
+        between push and apply.
+        """
+
+        if envelope.operation != "tombstone" or not envelope.object_id:
+            return None
+        probe = getattr(self.materializers.get(envelope.domain), "foreign_device_tombstone", None)
+        if probe is None or not probe(self.store, envelope):
+            return None
+        return AdapterConflict(
+            client_envelope_id=envelope.client_envelope_id,
+            domain=envelope.domain,
+            entity_id=envelope.object_id,
+            conflict_type="message_base_conflict" if envelope.domain == "chat.message" else "whole_object_conflict",
+            message=f"{envelope.domain} tombstone names an object that other Sync history holds",
+            metadata={"reason": "held_by_other_sync_history"},
+        )
+
     def _evaluate_envelope(
         self,
         dataset: SyncDataset,
@@ -5737,10 +7898,16 @@ class SyncV2Service:
                 return tuple(heads)
             offset += page_size
 
-    def _require_registered_device(self, user_id: str, device_id: str) -> SyncDevice:
+    def _require_registered_device(
+        self,
+        user_id: str,
+        device_id: str,
+        *,
+        store: SyncV2Store | None = None,
+    ) -> SyncDevice:
         if not device_id:
             raise SyncStoreError("Sync device was not found or is not accessible")
-        device = self.store.get_device(user_id, device_id)
+        device = (store or self.store).get_device(user_id, device_id)
         if (
             device is not None
             and device.revoked_at is None
@@ -5749,8 +7916,14 @@ class SyncV2Service:
             return device
         raise SyncStoreError("Sync device was not found or is not accessible")
 
-    def _require_dataset_access(self, *, user_id: str, dataset_id: str) -> SyncDataset:
-        dataset = self.store.get_dataset(dataset_id)
+    def _require_dataset_access(
+        self,
+        *,
+        user_id: str,
+        dataset_id: str,
+        store: SyncV2Store | None = None,
+    ) -> SyncDataset:
+        dataset = (store or self.store).get_dataset(dataset_id)
         if dataset is None or dataset.archived_at is not None:
             raise SyncStoreError("Sync dataset was not found or is not accessible")
         if dataset.scope_type == "personal":
@@ -6522,21 +8695,22 @@ class SyncV2Service:
                 domain,
                 object_ids,
             ) as guarded:
-                active_devices = self._retention_active_devices(
+                envelopes = {
+                    candidate.server_sequence: guarded.get_envelope_by_server_cursor(candidate.server_sequence)
+                    for candidate in domain_candidates
+                    if candidate.server_sequence is not None
+                }
+                acknowledgments = guarded.retention_acknowledgments(
                     dataset,
-                    store=guarded,
+                    domain_versions={(domain, env.adapter_version) for env in envelopes.values() if env},
                 )
+                active_devices = acknowledgments.devices
                 restore_window_blocked = self._retention_restore_window_active(
-                    active_devices,
-                    offline_restore_window_seconds,
+                    active_devices, offline_restore_window_seconds
                 )
                 revalidated: list[SyncRetentionCandidate] = []
                 for candidate in domain_candidates:
-                    envelope = (
-                        guarded.get_envelope_by_server_cursor(candidate.server_sequence)
-                        if candidate.server_sequence is not None
-                        else None
-                    )
+                    envelope = envelopes.get(candidate.server_sequence) if candidate.server_sequence is not None else None
                     current_head = (
                         guarded.get_current_head(
                             dataset.dataset_id,
@@ -6559,6 +8733,10 @@ class SyncV2Service:
                         else None
                     )
                     blockers: list[str] = []
+                    if envelope is not None and guarded.envelope_is_conflict_pinned(
+                        dataset.dataset_id, envelope.client_envelope_id
+                    ):
+                        blockers.append("retention_conflict_pinned")
                     if (
                         envelope is None
                         or envelope.dataset_id != dataset.dataset_id
@@ -6587,12 +8765,11 @@ class SyncV2Service:
                         if self._retention_workspace_ack_scope_blocked(dataset):
                             blockers.append("retention_workspace_ack_scope_unknown")
                         unacknowledged = self._retention_unacknowledged_devices(
-                            dataset_id=dataset.dataset_id,
+                            acknowledgments=acknowledgments,
                             domain=domain,
                             adapter_version=envelope.adapter_version,
                             server_sequence=envelope.server_sequence,
                             active_devices=active_devices,
-                            store=guarded,
                         )
                         if unacknowledged:
                             blockers.append("retention_unacknowledged_device")
@@ -6755,13 +8932,12 @@ class SyncV2Service:
                     or binding.retention_released_at is not None
                 ):
                     continue
-                current_devices = self._retention_active_devices(
-                    current_dataset,
-                    store=guarded,
-                )
+                acknowledgments = guarded.retention_acknowledgments(current_dataset, bindings=[binding])
+                current_devices = acknowledgments.devices
                 revalidated = self._retention_binding_release_candidate(
                     dataset=current_dataset,
                     binding=binding,
+                    acknowledgments=acknowledgments,
                     active_devices=current_devices,
                     audit_mode=False,
                     restore_window_blocked=self._retention_restore_window_active(
@@ -6830,17 +9006,12 @@ class SyncV2Service:
                     continue
                 if blob.status == "deleted":
                     continue
-                active_devices = (
-                    []
-                    if blob.status == "deleting"
-                    else self._retention_active_devices(
-                        current_dataset,
-                        store=guarded,
-                    )
-                )
+                acknowledgments = guarded.retention_acknowledgments(current_dataset, blobs=[blob])
+                active_devices = acknowledgments.devices
                 revalidated = self._retention_blob_candidate(
                     dataset=current_dataset,
                     blob=blob,
+                    acknowledgments=acknowledgments,
                     active_devices=active_devices,
                     audit_mode=False,
                     restore_window_blocked=(
@@ -6983,7 +9154,7 @@ class SyncV2Service:
 
     def _retention_restore_window_active(
         self,
-        active_devices: Sequence[SyncDevice],
+        active_devices: Sequence[SyncRetentionDevice],
         offline_restore_window_seconds: int,
     ) -> bool:
         if offline_restore_window_seconds <= 0:
@@ -6999,89 +9170,43 @@ class SyncV2Service:
     def _retention_unacknowledged_devices(
         self,
         *,
-        dataset_id: str,
+        acknowledgments: SyncRetentionAcknowledgments,
         domain: SyncDomain,
         adapter_version: int,
         server_sequence: int,
-        active_devices: Sequence[SyncDevice],
-        store: SyncV2Store | None = None,
+        active_devices: Sequence[SyncRetentionDevice],
     ) -> list[str]:
-        active_store = store or self.store
-        unacknowledged: list[str] = []
-        for device in active_devices:
-            if not _device_supports_adapter_version(
-                device,
-                domain,
-                adapter_version,
-            ):
-                continue
-            ack = active_store.get_device_domain_ack(
-                dataset_id,
-                device.device_id,
-                domain,
-                adapter_version=adapter_version,
-            )
-            if ack is None or ack.through_server_sequence < server_sequence:
-                unacknowledged.append(device.device_id)
-        return unacknowledged
+        return [
+            device.device_id
+            for device in active_devices
+            if _device_supports_adapter_version(device, domain, adapter_version)
+            and acknowledgments.through_sequences.get((device.device_id, domain, adapter_version), -1)
+            < server_sequence
+        ]
 
-    def _retention_blob_candidates(
-        self,
-        *,
-        dataset: SyncDataset,
-        active_devices: Sequence[SyncDevice],
-        audit_mode: bool,
-        restore_window_blocked: bool,
-        minimum_tombstone_age_seconds: int,
-        limit: int,
-        store: SyncV2Store | None = None,
-    ) -> list[SyncRetentionCandidate]:
-        active_store = store or self.store
-        candidates: list[SyncRetentionCandidate] = []
+    def _retention_blob_page(self, dataset_id: str, limit: int) -> list[SyncBlobObject]:
+        blobs: list[SyncBlobObject] = []
         for status in ("deleting", "available"):
-            remaining = limit - len(candidates)
+            remaining = limit - len(blobs)
             if remaining <= 0:
                 break
-            for blob in active_store.list_blob_objects_for_dataset_page(
-                dataset.dataset_id,
-                status=status,
-                limit=remaining,
-            ):
-                candidates.append(
-                    self._retention_blob_candidate(
-                        dataset=dataset,
-                        blob=blob,
-                        active_devices=active_devices,
-                        audit_mode=audit_mode,
-                        restore_window_blocked=restore_window_blocked,
-                        minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
-                        store=active_store,
-                    )
-                )
-        return candidates
+            blobs.extend(
+                self.store.list_blob_objects_for_dataset_page(dataset_id, status=status, limit=remaining)
+            )
+        return blobs
 
-    def _retention_binding_release_candidates(
-        self,
-        *,
-        dataset: SyncDataset,
-        active_devices: Sequence[SyncDevice],
-        audit_mode: bool,
-        restore_window_blocked: bool,
-        minimum_envelope_age_seconds: int,
-        minimum_tombstone_age_seconds: int,
-        limit: int,
-        store: SyncV2Store | None = None,
-    ) -> list[SyncRetentionCandidate]:
-        """Return a bounded keyset scan of unreleased binding candidates."""
+    def _retention_unreleased_bindings(
+        self, dataset: SyncDataset, limit: int
+    ) -> list[SyncAttachmentRevisionBinding]:
+        """Return a bounded keyset scan of unreleased bindings."""
 
-        active_store = store or self.store
-        candidates: list[SyncRetentionCandidate] = []
+        bindings: list[SyncAttachmentRevisionBinding] = []
         after_cursor = 0
         after_attachment_id = ""
         after_attachment_revision = 0
-        while len(candidates) < limit:
-            page_limit = min(SYNC_RETENTION_BINDING_PAGE_SIZE, limit - len(candidates))
-            bindings = active_store.list_unreleased_attachment_revision_bindings(
+        while len(bindings) < limit:
+            page_limit = min(SYNC_RETENTION_BINDING_PAGE_SIZE, limit - len(bindings))
+            page = self.store.list_unreleased_attachment_revision_bindings(
                 dataset.dataset_id,
                 owner_user_id=dataset.owner_user_id,
                 after_establishing_server_cursor=after_cursor,
@@ -7089,35 +9214,22 @@ class SyncV2Service:
                 after_attachment_revision=after_attachment_revision,
                 limit=page_limit,
             )
-            if not bindings:
+            bindings.extend(page)
+            if len(page) < page_limit:
                 break
-            candidates.extend(
-                self._retention_binding_release_candidate(
-                    dataset=dataset,
-                    binding=binding,
-                    active_devices=active_devices,
-                    audit_mode=audit_mode,
-                    restore_window_blocked=restore_window_blocked,
-                    minimum_envelope_age_seconds=minimum_envelope_age_seconds,
-                    minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
-                    store=active_store,
-                )
-                for binding in bindings
-            )
-            last = bindings[-1]
+            last = page[-1]
             after_cursor = last.establishing_server_cursor
             after_attachment_id = last.attachment_id
             after_attachment_revision = last.attachment_revision
-            if len(bindings) < page_limit:
-                break
-        return candidates
+        return bindings
 
     def _retention_binding_release_candidate(
         self,
         *,
         dataset: SyncDataset,
         binding: SyncAttachmentRevisionBinding,
-        active_devices: Sequence[SyncDevice],
+        acknowledgments: SyncRetentionAcknowledgments,
+        active_devices: Sequence[SyncRetentionDevice],
         audit_mode: bool,
         restore_window_blocked: bool,
         minimum_envelope_age_seconds: int,
@@ -7196,12 +9308,11 @@ class SyncV2Service:
         blob: SyncBlobObject | None = None
         if not current_live:
             ref_unacknowledged = self._retention_unacknowledged_devices(
-                dataset_id=dataset.dataset_id,
+                acknowledgments=acknowledgments,
                 domain="attachment.ref",
                 adapter_version=2,
                 server_sequence=binding.establishing_server_cursor,
                 active_devices=required_devices,
-                store=active_store,
             )
             if ref_unacknowledged:
                 blockers.append("retention_blob_ref_unacknowledged")
@@ -7223,13 +9334,12 @@ class SyncV2Service:
                 elif blob.status not in {"available", "deleted"}:
                     blockers.append("retention_blob_repair_pending")
                 blob_unacknowledged = self._retention_blob_unacknowledged_devices(
-                    dataset_id=dataset.dataset_id,
+                    acknowledgments=acknowledgments,
                     attachment_id=binding.attachment_id,
                     blob_id=binding.resolved_blob_id,
                     payload_hash=binding.blob_hash,
                     adapter_version=2,
                     active_devices=required_devices,
-                    store=active_store,
                 )
                 if blob_unacknowledged:
                     blockers.append("retention_blob_unverified_by_device")
@@ -7258,7 +9368,8 @@ class SyncV2Service:
         *,
         dataset: SyncDataset,
         blob: SyncBlobObject,
-        active_devices: Sequence[SyncDevice],
+        acknowledgments: SyncRetentionAcknowledgments,
+        active_devices: Sequence[SyncRetentionDevice],
         audit_mode: bool,
         restore_window_blocked: bool,
         minimum_tombstone_age_seconds: int,
@@ -7342,12 +9453,11 @@ class SyncV2Service:
             blockers.append("retention_blob_binding_invalid")
         ref_unacknowledged = (
             self._retention_unacknowledged_devices(
-                dataset_id=dataset.dataset_id,
+                acknowledgments=acknowledgments,
                 domain="attachment.ref",
                 adapter_version=2,
                 server_sequence=binding_cursor,
                 active_devices=required_devices,
-                store=active_store,
             )
             if adapter_version == 2
             and binding_valid
@@ -7357,13 +9467,12 @@ class SyncV2Service:
         if ref_unacknowledged:
             blockers.append("retention_blob_ref_unacknowledged")
         blob_unacknowledged = self._retention_blob_unacknowledged_devices(
-            dataset_id=dataset.dataset_id,
+            acknowledgments=acknowledgments,
             attachment_id=blob.attachment_id,
             blob_id=blob.blob_id,
             payload_hash=blob.payload_hash,
             adapter_version=adapter_version,
             active_devices=required_devices,
-            store=active_store,
         )
         if blob_unacknowledged:
             blockers.append("retention_blob_unverified_by_device")
@@ -7619,35 +9728,18 @@ class SyncV2Service:
     def _retention_blob_unacknowledged_devices(
         self,
         *,
-        dataset_id: str,
+        acknowledgments: SyncRetentionAcknowledgments,
         attachment_id: str,
         blob_id: str,
         payload_hash: str,
         adapter_version: int,
-        active_devices: Sequence[SyncDevice],
-        store: SyncV2Store | None = None,
+        active_devices: Sequence[SyncRetentionDevice],
     ) -> list[str]:
-        active_store = store or self.store
-        unacknowledged: list[str] = []
-        for device in active_devices:
-            summary = active_store.list_device_acknowledgments(
-                dataset_id,
-                device.device_id,
-            )
-            acknowledged = (
-                any(
-                    ack.blob_id == blob_id and ack.payload_hash == payload_hash
-                    for ack in summary.blob_id_acks
-                )
-                if adapter_version == 2
-                else any(
-                    ack.attachment_id == attachment_id and ack.payload_hash == payload_hash
-                    for ack in summary.blob_acks
-                )
-            )
-            if not acknowledged:
-                unacknowledged.append(device.device_id)
-        return unacknowledged
+        item_id = blob_id if adapter_version == 2 else attachment_id
+        return [
+            device.device_id for device in active_devices
+            if acknowledgments.blob_hashes.get((device.device_id, item_id, adapter_version)) != payload_hash
+        ]
 
     def _retention_window_active(
         self,
@@ -7693,6 +9785,7 @@ class SyncV2Service:
         outcome: AdapterConflict,
         *,
         store: SyncV2Store | None = None,
+        exchange: PersonalContextExchangeProof | None = None,
     ) -> SyncPushConflict:
         active_store = store or self.store
         storage_envelope = self._protect_personal_context_for_storage(
@@ -7700,6 +9793,8 @@ class SyncV2Service:
             replace(envelope, status="conflict"),
         )
         inserted = active_store.insert_envelope(storage_envelope)
+        if envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
+            return self._ensure_personal_context_conflict_candidate(dataset, inserted, active_store, exchange=exchange)
         existing = active_store.get_unresolved_conflict_for_envelope(
             dataset.dataset_id,
             local_envelope_id=envelope.client_envelope_id,
@@ -7740,6 +9835,8 @@ class SyncV2Service:
         dataset: SyncDataset,
         envelope: SyncEnvelopeCreate,
         outcome: AdapterConflict,
+        *,
+        exchange: PersonalContextExchangeProof | None = None,
     ) -> SyncPushConflict:
         """Atomically prefer an accepted projection blocker over preflight history."""
 
@@ -7767,6 +9864,7 @@ class SyncV2Service:
                 envelope,
                 outcome,
                 store=guarded_store,
+                exchange=exchange,
             )
 
     def _materialize_envelope(
@@ -7775,6 +9873,7 @@ class SyncV2Service:
         *,
         store: SyncV2Store | None = None,
         guarded_mutation: GuardedProductMutation | None = None,
+        exchange: PersonalContextExchangeProof | None = None,
     ) -> MaterializationResult:
         materializer = self.materializers.get(envelope.domain)
         if materializer is None:
@@ -7783,11 +9882,17 @@ class SyncV2Service:
             return MaterializationResult(status="skipped")
         if store is None:
             try:
-                with self.store.materialization_guard([envelope]) as guarded_store:
+                unit = (
+                    self.store.list_mutation_group(envelope.dataset_id, envelope.mutation_group_id)
+                    if envelope.domain in {"notes.note", "notes.provenance"} and envelope.mutation_group_id
+                    else [envelope]
+                )
+                with self.store.materialization_guard(unit) as guarded_store:
                     return self._materialize_envelope(
                         envelope,
                         store=guarded_store,
                         guarded_mutation=guarded_mutation,
+                        exchange=exchange,
                     )
             except SyncMaterializationBusyError:
                 return MaterializationResult(
@@ -7802,6 +9907,8 @@ class SyncV2Service:
                     message="An earlier projection must finish first",
                 )
             except Exception as exc:  # noqa: BLE001 - commit/lock failures are retryable.
+                if isinstance(exc, SyncStoreError) and str(exc) == "personal_context_activation_required":
+                    raise
                 return MaterializationResult(
                     status="failed",
                     error_code="sync_projection_failed",
@@ -7818,7 +9925,12 @@ class SyncV2Service:
                     envelope,
                 )
             if guarded_mutation is None:
-                result = materializer.apply(clear_envelope, store=store)
+                from .materializers.notes import NotesMaterializer
+                from .notes_provenance import is_notes_provenance_bootstrap, project_notes_provenance, provenance_pair
+                if isinstance(materializer, NotesMaterializer) and (len(provenance_pair(envelope, store)) == 2 or is_notes_provenance_bootstrap(envelope, str(materializer.note_db.owner_user_id))):
+                    result = project_notes_provenance(envelope, store=store, note_db=materializer.note_db)
+                else:
+                    result = materializer.apply(clear_envelope, store=store)
             else:
                 guarded_mutation.require_identity(envelope.domain, envelope.object_id)
                 result = materializer.apply(
@@ -7832,9 +9944,21 @@ class SyncV2Service:
                     self._envelope_snapshot(envelope, store=store),
                     result,
                     store=store,
+                    exchange=exchange,
+                )
+            elif result.status == "applied" and result.metadata.get("settles_conflict"):
+                self._settle_applied_conflict(
+                    envelope,
+                    reason=str(result.metadata["settles_conflict"]),
+                    store=store,
                 )
             return result
         except Exception as exc:  # noqa: BLE001 - materializer failures are captured as replayable sync state.
+            from .notes_provenance import NotesProvenanceCheckpointError
+            if isinstance(exc, NotesProvenanceCheckpointError):
+                raise
+            if isinstance(exc, SyncStoreError) and str(exc) == "personal_context_activation_required":
+                raise
             error_code = "sync_projection_failed"
             error_message = _safe_projection_error_message(exc)
             if envelope.server_cursor is not None:
@@ -7892,6 +10016,196 @@ class SyncV2Service:
             apply_error_message=envelope.apply_error_message,
         )
 
+    def _settle_applied_conflict(self, envelope: SyncEnvelope, *, reason: str, store: SyncV2Store) -> None:
+        """Close the conflict record of an envelope whose retried projection applied.
+
+        A materializer asks for this by returning ``settles_conflict`` with its
+        reason. The record no longer blocks anything once its envelope is
+        applied, so a failure to close it is logged and does not undo the
+        projection.
+        """
+
+        try:
+            conflict = store.get_unresolved_conflict_for_envelope(
+                envelope.dataset_id,
+                local_envelope_id=envelope.client_envelope_id,
+                server_sequence=envelope.server_sequence,
+            )
+            if conflict is None:
+                return
+            store.resolve_conflict(
+                conflict.conflict_id,
+                dataset_id=envelope.dataset_id,
+                server_cursor=envelope.server_sequence,
+                status="resolved",
+                resolution_action=APPLIED_ON_RETRY_RESOLUTION_ACTION,
+                resolution_notes=reason,
+            )
+        except SyncStoreError as exc:
+            logger.warning(
+                "Sync applied a formerly conflicted envelope but could not close its conflict record. "
+                "dataset={} cursor={} error={}",
+                envelope.dataset_id,
+                envelope.server_sequence,
+                type(exc).__name__,
+            )
+
+    def recover_stranded_tombstones(self, *, user_id: str, dataset_id: str) -> bool:
+        """Unblock a dataset held up by a stranded tombstone, if it is.
+
+        Best effort and safe to call before any write: it never raises, and it
+        reports whether a tombstone was settled. See ``settle_stranded_tombstones``.
+        """
+
+        try:
+            if self.store.get_unresolved_materialization_conflict(dataset_id) is None:
+                return False
+            with self.store.conflict_resolution_guard(dataset_id) as guarded:
+                _blocker, settled = self.settle_stranded_tombstones(
+                    user_id=user_id,
+                    dataset_id=dataset_id,
+                    store=guarded,
+                )
+        except Exception as exc:  # noqa: BLE001 - best effort; the caller's own refusal stands.
+            logger.warning(
+                "Sync could not check a blocked dataset for a stranded tombstone. dataset={} error={}",
+                dataset_id,
+                type(exc).__name__,
+            )
+            return False
+        return settled
+
+    def settle_stranded_tombstones(
+        self,
+        *,
+        user_id: str,
+        dataset_id: str,
+        store: SyncV2Store,
+    ) -> tuple[SyncConflict | None, bool]:
+        """Settle the projection conflict a tombstone of an object without Sync state left behind.
+
+        A tombstone of a ``chat.message``, ``chat.conversation`` or
+        ``notes.note`` the dataset holds no state for used to be rejected as a
+        projection conflict (``message_base_conflict`` /
+        ``missing_server_message`` for a message, ``whole_object_conflict`` /
+        ``missing_server_object`` for a chat or a note), and the unresolved
+        conflict refused every later append. Such a tombstone is now applied as
+        satisfied, so the conflict is settled by where the tombstone came from:
+
+        * A device's tombstone is applied under the current rule. The device
+          deleted the object on its side and was told "conflict"; applying the
+          delete makes both sides agree and delivers it to the other devices.
+          If the rule still refuses it (the row has other Sync history), the
+          conflict stays for review.
+        * The server's own tombstone (a delete route, before those routes
+          deleted such rows directly) is resolved with ``skip``. Its request
+          answered 503, so no client was told the delete happened, and the row
+          it named is left for the user to delete again.
+
+        Neither loses anything: a pull withholds conflicted envelopes and stops
+        at the blocking one, so no device has received the tombstone, and
+        nothing was projected from it. Every other conflict is left for review.
+
+        Args:
+            user_id: The dataset's owner.
+            dataset_id: The dataset to check.
+            store: A store that holds the dataset fence. Each settlement runs in
+                a savepoint, so one that fails part-way is rolled back on its own.
+
+        Returns:
+            The conflict that still blocks the dataset, if any, and whether a
+            stranded tombstone was settled.
+        """
+
+        settled = False
+        blocker = store.get_unresolved_materialization_conflict(dataset_id)
+        for _attempt in range(_MAX_STRANDED_TOMBSTONE_SETTLEMENTS):
+            source = None if blocker is None else self._stranded_tombstone_source(store, dataset_id, blocker)
+            if blocker is None or source is None:
+                break
+            from_server = source.device_id == _SERVER_ORIGIN_DEVICE_ID
+            try:
+                with store.conflict_resolution_savepoint():
+                    if from_server:
+                        self.resolve_conflict(
+                            user_id=user_id,
+                            dataset_id=dataset_id,
+                            conflict_id=blocker.conflict_id,
+                            action="skip",
+                            notes=STRANDED_TOMBSTONE_RESOLUTION_NOTE,
+                            _conflict=blocker,
+                            _store=store,
+                        )
+                    else:
+                        result = self._materialize_envelope(source, store=store)
+                        if (
+                            result.status != "applied"
+                            or self._envelope_snapshot(source, store=store).apply_status != "applied"
+                        ):
+                            raise SyncStoreError("Sync stranded tombstone could not be applied as satisfied")
+            except SyncStoreError as exc:
+                logger.warning(
+                    "Sync could not settle a stranded tombstone. dataset={} conflict={} domain={} error={}",
+                    dataset_id,
+                    blocker.conflict_id,
+                    blocker.domain,
+                    type(exc).__name__,
+                )
+                break
+            settled = True
+            logger.warning(
+                "Sync settled a stranded tombstone of an object without Sync state. "
+                "dataset={} conflict={} domain={} object={} origin={} outcome={}",
+                dataset_id,
+                blocker.conflict_id,
+                blocker.domain,
+                blocker.object_id,
+                "server" if from_server else "device",
+                "skipped" if from_server else "applied",
+            )
+            blocker = store.get_unresolved_materialization_conflict(dataset_id)
+        return blocker, settled
+
+    @staticmethod
+    def _stranded_tombstone_source(
+        store: SyncV2Store,
+        dataset_id: str,
+        conflict: SyncConflict,
+    ) -> SyncEnvelope | None:
+        """Return the conflict's envelope if it is a tombstone of an object with no Sync state.
+
+        A message tombstone must also have no base, as before (#3198). The chat
+        and notes materializers recorded ``missing_server_object`` only for a
+        tombstone that named a base, so for those a base is expected.
+        """
+
+        if (
+            _STRANDED_TOMBSTONE_CONFLICTS.get(conflict.domain)
+            != (conflict.conflict_type, conflict.metadata.get("reason"))
+            or conflict.server_sequence is None
+        ):
+            return None
+        source = store.get_envelope_by_server_cursor(conflict.server_sequence)
+        if (
+            source is None
+            or source.dataset_id != dataset_id
+            or source.client_envelope_id != conflict.local_envelope_id
+            or source.domain != conflict.domain
+            or source.object_id != conflict.object_id
+            or source.operation != "tombstone"
+            or source.status != "accepted"
+            or source.apply_status != "conflict"
+            or store.get_object_state(dataset_id, source.domain, source.object_id) is not None
+        ):
+            return None
+        if source.domain == "chat.message" and (
+            source.base_server_cursor is not None
+            or source.base_object_revision is not None
+            or source.base_object_hash is not None
+        ):
+            return None
+        return source
+
     def _store_materialization_conflict(
         self,
         dataset: SyncDataset | str,
@@ -7899,9 +10213,13 @@ class SyncV2Service:
         result: MaterializationResult,
         *,
         store: SyncV2Store | None = None,
+        exchange: PersonalContextExchangeProof | None = None,
     ) -> SyncPushConflict:
         sync_store = store or self.store
         dataset_id = dataset.dataset_id if isinstance(dataset, SyncDataset) else dataset
+        if envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
+            current_dataset = dataset if isinstance(dataset, SyncDataset) else sync_store.get_dataset(dataset_id)
+            return self._ensure_personal_context_conflict_candidate(current_dataset, envelope, sync_store, exchange=exchange)
         existing = sync_store.get_unresolved_conflict_for_envelope(
             dataset_id,
             local_envelope_id=envelope.client_envelope_id,
@@ -7936,6 +10254,40 @@ class SyncV2Service:
             server_sequence=envelope.server_sequence,
             message=result.message,
         )
+
+    def _ensure_personal_context_conflict_candidate(
+        self,
+        dataset: SyncDataset,
+        source: SyncEnvelope,
+        store: SyncV2Store,
+        *,
+        exchange: PersonalContextExchangeProof | None = None,
+    ) -> SyncPushConflict:
+        from tldw_Server_API.app.core.exceptions import PersonalContextActivationError
+
+        from .personal_context_conflicts import PersonalContextConflictService
+
+        if exchange is None:
+            raise SyncStoreError("personal_context_activation_required")
+        try:
+            if store._connection is None:
+                with store.conflict_resolution_guard(dataset.dataset_id) as guarded:
+                    return self._ensure_personal_context_conflict_candidate(dataset, source, guarded, exchange=exchange)
+            return PersonalContextConflictService(self, store).ensure_authority_candidate(
+                dataset=dataset, source=source, exchange=exchange,
+            )
+        except PersonalContextActivationError as exc:
+            raise SyncStoreError("personal_context_activation_required") from exc
+        except SyncStoreError as exc:
+            if str(exc) == "personal_context_activation_required":
+                raise
+            raise PersonalContextStorageEncryptionUnavailableError(
+                "Personal Context conflict candidate is not durably available"
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - no terminal conflict without durable candidates.
+            raise PersonalContextStorageEncryptionUnavailableError(
+                "Personal Context conflict candidate is not durably available"
+            ) from exc
 
     def _resolve_cursor(
         self,
@@ -7995,15 +10347,145 @@ class SyncV2Service:
             for domain, versions in advertised.items()
         }
 
+    def _restore_recovery_page(
+        self,
+        *,
+        dataset: SyncDataset,
+        envelopes: Sequence[SyncEnvelope],
+        page_limit: int,
+        budget: _PersonalContextRecoveryBudget,
+    ) -> tuple[list[SyncEnvelope], int | None]:
+        """Restore selected authority without crossing the pull deadline."""
+
+        restored: list[SyncEnvelope] = []
+        for envelope in envelopes[:page_limit]:
+            if (
+                envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
+                and not budget.deadline_open()
+            ):
+                return restored, envelope.server_sequence
+            clear = self._restore_personal_context_from_storage(dataset, envelope)
+            if (
+                envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
+                and not budget.deadline_open()
+            ):
+                return restored, envelope.server_sequence
+            restored.append(clear)
+        return restored, None
+
+    def _verify_personal_context_pull_authority(
+        self,
+        *,
+        dataset: SyncDataset,
+        user_id: str,
+        envelope: SyncEnvelope,
+        budget: _PersonalContextRecoveryBudget,
+    ) -> bool:
+        """Authenticate pull authority against its exact acknowledged source."""
+
+        if envelope.server_cursor is None or not budget.can_inspect():
+            return False
+        state = dataset.metadata.get("personal_context")
+        profile_id = state.get("profile_id") if isinstance(state, Mapping) else None
+        if not isinstance(profile_id, str):
+            return False
+        try:
+            from tldw_Server_API.app.core.Personalization.personal_context_publication import (
+                PersonalContextPublicationRelayStore,
+            )
+
+            canonical_service = self._personal_context_service_for_user(user_id)
+            if not budget.deadline_open():
+                return False
+            publication_store = PersonalContextPublicationRelayStore(
+                canonical_service._repository.database
+            )
+            source = publication_store.acknowledged_source_for_authority(
+                profile_id=profile_id,
+                deterministic_envelope_id=envelope.client_envelope_id,
+                server_cursor=envelope.server_cursor,
+                budget=budget,
+            )
+            if source is None or not budget.deadline_open():
+                return False
+            self._verify_personal_context_authority_receipt(
+                dataset=dataset,
+                stored=envelope,
+                row=source,
+                user_id=user_id,
+                sync_store=self.store,
+                source_claim_guarded=True,
+                recovery_budget=budget,
+            )
+        except (
+            AttributeError,
+            KeyError,
+            RuntimeError,
+            SyncStoreError,
+            TypeError,
+            ValueError,
+        ):
+            return False
+        return budget.deadline_open()
+
+    def _recovery_now_ns(self) -> int:
+        """Read the injectable recovery clock without freezing the default."""
+
+        if self._recovery_clock_ns is not None:
+            return self._recovery_clock_ns()
+        return monotonic_ns()
+
+    def _coordinate_personal_context_recovery(
+        self,
+        *,
+        dataset: SyncDataset,
+        user_id: str,
+        after_server_cursor: int | None,
+        enabled: bool,
+    ) -> _PersonalContextRecoveryBudget:
+        """Run every PC pull mode under one absolute deadline and row budget."""
+
+        if not enabled:
+            return _PersonalContextRecoveryBudget(
+                deadline_ns=2**63 - 1,
+                remaining_rows=self.settings.max_pull_page_size + 1,
+                clock_ns=self._recovery_now_ns,
+            )
+        budget = _PersonalContextRecoveryBudget(
+            deadline_ns=self._recovery_now_ns() + 100_000_000,
+            remaining_rows=100,
+            clock_ns=self._recovery_now_ns,
+        )
+        state = dataset.metadata.get("personal_context")
+        profile_id = state.get("profile_id") if isinstance(state, Mapping) else None
+        relay: PersonalContextRelayResult | None = None
+        if (
+            enabled
+            and self.personal_context_relay is not None
+            and isinstance(profile_id, str)
+        ):
+            relay = self.personal_context_relay.relay_profile(
+                user_id=user_id,
+                profile_id=profile_id,
+                dataset_id=dataset.dataset_id,
+                after_server_cursor=after_server_cursor,
+                budget=budget,
+            )
+        budget.relay = relay
+        return budget
+
     def _pull_versioned(
         self,
         *,
         dataset: SyncDataset,
         device: SyncDevice,
+        user_id: str,
+        verified_personal_context_exchange: PersonalContextExchangeProof | None,
         cursor: str | int | None,
         streams: Sequence[tuple[SyncDomain, int]],
         page_size: int | None,
         include_own_changes: bool,
+        recovery: _PersonalContextRecoveryBudget,
     ) -> SyncPullResult:
         """Pull a token-paginated page without advancing past hidden conflicts."""
 
@@ -8035,28 +10517,56 @@ class SyncV2Service:
             page_size or self.settings.max_pull_page_size,
             self.settings.max_pull_page_size,
         )
-        raw_envelopes, visible, blocker_cursor = self._scan_versioned_pull_page(
-            dataset_id=dataset.dataset_id,
-            device_id=device.device_id,
-            watermarks=watermarks,
-            page_limit=page_limit,
-            include_own_changes=include_own_changes,
-        )
-        page = visible[:page_limit]
-        has_visible_lookahead = len(visible) > page_limit
-        has_more = has_visible_lookahead or len(raw_envelopes) > page_limit
-        safe_raw_envelopes = [
-            envelope
-            for envelope in raw_envelopes
-            if blocker_cursor is None or envelope.server_sequence < blocker_cursor
-        ]
-        boundary = (
-            page[-1].server_sequence
-            if has_visible_lookahead and page
-            else max(
-                (envelope.server_sequence for envelope in safe_raw_envelopes),
-                default=0,
+        personal_context_state = dataset.metadata.get("personal_context")
+        raw_envelopes, visible, blocker_cursor, source_exhausted = (
+            self._scan_versioned_pull_page(
+                dataset=dataset,
+                user_id=user_id,
+                dataset_id=dataset.dataset_id,
+                device_id=device.device_id,
+                watermarks=watermarks,
+                page_limit=page_limit,
+                include_own_changes=include_own_changes,
+                personal_context_egress_authorized=(
+                    verified_personal_context_exchange is not None
+                ),
+                budget=recovery,
+                profile_id=(
+                    personal_context_state.get("profile_id")
+                    if isinstance(personal_context_state, Mapping)
+                    else None
+                ),
+                integrity_key_id=(
+                    personal_context_state.get("integrity_key_id")
+                    if isinstance(personal_context_state, Mapping)
+                    else None
+                ),
+                purge_generation=(
+                    personal_context_state.get("purge_generation")
+                    if isinstance(personal_context_state, Mapping)
+                    else None
+                ),
             )
+        )
+        page, restore_barrier = self._restore_recovery_page(
+            dataset=dataset,
+            envelopes=visible,
+            page_limit=page_limit,
+            budget=recovery,
+        )
+        has_visible_lookahead = len(visible) > page_limit
+        has_more = (
+            has_visible_lookahead
+            or restore_barrier is not None
+            or not source_exhausted
+        )
+        boundary = _safe_pull_boundary(
+            raw_envelopes=raw_envelopes,
+            page=page,
+            has_visible_lookahead=has_visible_lookahead,
+            blocker_cursor=blocker_cursor,
+            restore_barrier=restore_barrier,
+            default=0,
         )
         next_watermarks = dict(watermarks)
         for envelope in raw_envelopes:
@@ -8105,29 +10615,25 @@ class SyncV2Service:
     def _scan_versioned_pull_page(
         self,
         *,
+        dataset: SyncDataset,
+        user_id: str,
         dataset_id: str,
         device_id: str,
         watermarks: Mapping[tuple[SyncDomain, int], int],
         page_limit: int,
         include_own_changes: bool,
-    ) -> tuple[list[SyncEnvelope], list[SyncEnvelope], int | None]:
-        """Return raw and visible versioned candidates plus any blocking cursor."""
+        personal_context_egress_authorized: bool,
+        budget: _PersonalContextRecoveryBudget,
+        profile_id: object,
+        integrity_key_id: object,
+        purge_generation: object,
+    ) -> tuple[list[SyncEnvelope], list[SyncEnvelope], int | None, bool]:
+        """Incrementally interleave signed streams under the shared PC budget."""
 
-        candidates: dict[int, SyncEnvelope] = {}
-        for (domain, adapter_version), watermark in watermarks.items():
-            for envelope in self.store.list_envelopes_after(
-                dataset_id,
-                watermark,
-                limit=page_limit + 1,
-                domains=[domain],
-                adapter_versions=[adapter_version],
-                status="accepted",
-                exclude_device_id=None if include_own_changes else device_id,
-            ):
-                candidates[envelope.server_sequence] = envelope
-        raw = sorted(candidates.values(), key=lambda item: item.server_sequence)[
-            : page_limit + 1
-        ]
+        scan_watermarks = dict(watermarks)
+        exhausted_streams: set[tuple[SyncDomain, int]] = set()
+        raw: list[SyncEnvelope] = []
+        visible: list[SyncEnvelope] = []
         blocker = self.store.get_unresolved_materialization_conflict(dataset_id)
         blocker_cursor = (
             blocker.server_sequence
@@ -8136,13 +10642,91 @@ class SyncV2Service:
             != SYNC_REBASE_REQUIRED_AFTER_CONFLICT_RESOLUTION
             else None
         )
-        visible = [
-            envelope
-            for envelope in raw
-            if envelope.apply_status not in {"conflict", "superseded"}
-            and (blocker_cursor is None or envelope.server_sequence < blocker_cursor)
-        ]
-        return raw, visible, blocker_cursor
+        candidates: dict[tuple[SyncDomain, int], SyncEnvelope] = {}
+
+        def load_candidate(stream: tuple[SyncDomain, int]) -> bool:
+            if not budget.can_inspect():
+                return False
+            domain, adapter_version = stream
+            rows = self.store.list_envelopes_after(
+                dataset_id,
+                scan_watermarks[stream],
+                limit=1,
+                domains=[domain],
+                adapter_versions=[adapter_version],
+                status="accepted",
+                exclude_device_id=(
+                    None
+                    if include_own_changes
+                    or domain in PERSONAL_CONTEXT_SYNC_DOMAINS
+                    else device_id
+                ),
+            )
+            if not rows:
+                exhausted_streams.add(stream)
+                return True
+            if not budget.consume():
+                return False
+            candidates[stream] = rows[0]
+            return True
+
+        for stream in scan_watermarks:
+            if not load_candidate(stream):
+                return raw, visible, blocker_cursor, False
+
+        while (
+            candidates
+            and budget.deadline_open()
+            and len(visible) <= page_limit
+        ):
+            stream, envelope = min(
+                candidates.items(),
+                key=lambda candidate: candidate[1].server_sequence,
+            )
+            if (
+                blocker_cursor is not None
+                and envelope.server_sequence >= blocker_cursor
+            ):
+                break
+            classification: Literal["hidden", "authority", "barrier"] | None = None
+            if envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
+                if not budget.deadline_open():
+                    break
+                classification = self.store.classify_personal_context_recovery_row(
+                    envelope,
+                    profile_id=profile_id,
+                    integrity_key_id=integrity_key_id,
+                    purge_generation=purge_generation,
+                    authority_verifier=lambda candidate: (
+                        self._verify_personal_context_pull_authority(
+                            dataset=dataset,
+                            user_id=user_id,
+                            envelope=candidate,
+                            budget=budget,
+                        )
+                    ),
+                    budget=budget,
+                )
+                if not budget.deadline_open() or classification == "barrier":
+                    break
+            raw.append(envelope)
+            scan_watermarks[stream] = envelope.server_sequence
+            candidates.pop(stream)
+            if (
+                classification != "hidden"
+                and envelope.apply_status not in {"conflict", "superseded"}
+                and _personal_context_pull_visible(
+                    envelope,
+                    authorized=personal_context_egress_authorized,
+                )
+            ):
+                visible.append(envelope)
+            if len(visible) > page_limit:
+                break
+            if not load_candidate(stream):
+                break
+        source_exhausted = len(exhausted_streams) == len(scan_watermarks)
+        return raw, visible, blocker_cursor, source_exhausted
 
     def _pull_token_secret(self) -> bytes:
         secret = (
@@ -8390,7 +10974,8 @@ class SyncV2Service:
         page_limit: int,
         include_own_changes: bool,
         adapter_versions: Sequence[int] | None = None,
-    ) -> tuple[list[SyncEnvelope], list[SyncEnvelope]]:
+        personal_context_egress_authorized: bool = False,
+    ) -> tuple[list[SyncEnvelope], list[SyncEnvelope], int | None]:
         raw = self.store.list_envelopes_after(
             dataset_id,
             since_sequence,
@@ -8408,16 +10993,30 @@ class SyncV2Service:
             != SYNC_REBASE_REQUIRED_AFTER_CONFLICT_RESOLUTION
             else None
         )
+        if blocker_cursor is not None:
+            # End the scan at the blocker rather than filtering around it, matching how
+            # _scan_pull_page_versioned breaks out of its merge loop. The caller derives
+            # both `has_more` and the next watermark from `raw`, so leaving withheld
+            # envelopes in it advanced the device cursor past rows this function refused
+            # to deliver -- they were then never sent again, and the device was told it
+            # was caught up. Silent, permanent, per-device data loss.
+            raw = [
+                envelope
+                for envelope in raw
+                if envelope.server_sequence < blocker_cursor
+            ]
         visible = [
             envelope
             for envelope in raw
             if envelope.apply_status not in {"conflict", "superseded"}
-            and (
-                blocker_cursor is None
-                or envelope.server_sequence < blocker_cursor
+            and _personal_context_pull_visible(
+                envelope,
+                authorized=personal_context_egress_authorized,
             )
         ]
-        return raw, visible
+        # Returned, not discarded: the caller needs it to work out how far the
+        # cursor may safely advance.
+        return raw, visible, blocker_cursor
 
     def _expand_restore_mutation_groups(
         self,
@@ -8683,6 +11282,7 @@ class SyncV2Service:
         if domain is not None and domain not in dataset.domains:
             raise SyncInvalidDomainError(f"Sync domain is not enrolled for this dataset: {domain}")
         return dataset
+
 
     def _validate_blob_limits(
         self,
@@ -8996,7 +11596,7 @@ def _personal_context_link_is_complete(
     return (
         isinstance(state.get("profile_id"), str)
         and isinstance(state.get("integrity_key_id"), str)
-        and isinstance(state.get("purge_generation"), int)
+        and type(state.get("purge_generation")) is int
         and store.has_personal_context_link_receipt(
             user_id=user_id,
             dataset_id=dataset.dataset_id,
@@ -9005,6 +11605,24 @@ def _personal_context_link_is_complete(
             integrity_key_id=state["integrity_key_id"],
             purge_generation=state["purge_generation"],
         )
+    )
+
+
+def _personal_context_pull_visible(
+    envelope: SyncEnvelope,
+    *,
+    authorized: bool,
+) -> bool:
+    """Keep every Personal Context ingress row out of all pull cursor modes."""
+
+    if envelope.domain not in PERSONAL_CONTEXT_SYNC_DOMAINS:
+        return True
+    authority = envelope.authority
+    return bool(
+        authorized
+        and envelope.apply_status == "applied"
+        and authority is not None
+        and authority.role == "home_authority"
     )
 
 

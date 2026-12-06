@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 
@@ -206,6 +206,16 @@ _AUTOMATION_ERROR_MAP: dict[str, tuple[int, str, str]] = {
         status.HTTP_409_CONFLICT,
         "scheduled_task_idempotency_conflict",
         "Idempotency key was already used with a different payload.",
+    ),
+    "message_store_unavailable": (
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "scheduled_task_message_store_unavailable",
+        "The encrypted message store is unavailable; no definition was persisted.",
+    ),
+    "execution_target_unusable": (
+        status.HTTP_422_UNPROCESSABLE_ENTITY,
+        "scheduled_task_execution_target_unusable",
+        "The definition's pinned provider/model cannot run on this server.",
     ),
     "scheduled_task_idempotency_response_unavailable": (
         status.HTTP_409_CONFLICT,
@@ -630,6 +640,7 @@ def list_scheduled_task_recurring_question_results(
     run_id: str | None = Query(default=None),
     review_state: ScheduledTaskReviewState | None = Query(default=None),
     kind: str | None = Query(default=None),
+    destination: Literal["home", "results"] | None = Query(default=None),
     current_user: User = Depends(get_request_user),
     _principal=Depends(RequirePermission(TASKS_READ)),  # noqa: B008
     service: ScheduledTaskRecurringQuestionService = Depends(get_scheduled_task_recurring_question_service),
@@ -641,6 +652,7 @@ def list_scheduled_task_recurring_question_results(
             run_id=run_id,
             review_state=review_state,
             kind=kind,
+            destination=destination,
             limit=limit,
             offset=offset,
         )

@@ -106,6 +106,13 @@ Endpoints
 - Chat/LLM cost and tokens: `GET /api/v1/metrics/chat`.
 - Unified circuit breaker status (admin): `GET /api/v1/admin/circuit-breakers` (requires admin role + `system.logs` permission).
 
+Connected clients, including Chatbook, must send an API key or bearer token
+belonging to a principal with `system.logs` when requesting `/api/v1/health`
+or its readiness, liveness, metrics, and security subroutes. A regular user
+credential alone does not grant operator access. Use `/health` for an anonymous
+connection/liveness check. The compatibility readiness response retains `ready`,
+`engine`, `db`, and `time` alongside the sanitized operator fields.
+
 Grafana + Prometheus
 - Use the sample dashboards and alerts referenced in `Docs/Deployment/Monitoring/Metrics_Cheatsheet.md`.
 - Set `TLDW_METRICS_API_KEY_FILE` to a mode-0600 file containing an API key for
@@ -132,7 +139,9 @@ Circuit breaker observability and tuning
 Application
 - CPU workers: set `UVICORN_WORKERS` (default 4 in Dockerfile.prod). Monitor latency and CPU to tune.
 - Caching: ensure embeddings/model caches reside on fast disk; configure per module where available.
-- Background jobs: Chatbooks worker enabled by default (core backend). Control via `CHATBOOKS_CORE_WORKER_ENABLED`. Media ingest jobs worker follows the `media` route policy by default; control via `MEDIA_INGEST_JOBS_WORKER_ENABLED`, or use sidecar workers for multi-worker deployments.
+- The core Chatbooks worker is enabled by default. Control it with `CHATBOOKS_CORE_WORKER_ENABLED`. The long-form TTS jobs worker (`POST /api/v1/audio/speech/jobs`) follows the `audio` route policy. Control it with `TTS_JOBS_WORKER_ENABLED` and run the `tts` worker in sidecar mode.
+- Media ingest follows the `media` route policy and has its own `MEDIA_INGEST_JOBS_WORKER_ENABLED` switch. Built-in deployments run the ordinary queue and two heavy-queue workers per app process. Requests for provider analysis, OCR, audio, or video use the heavy queue, which defaults to `low`. Set `MEDIA_INGEST_HEAVY_JOBS_CONCURRENCY` to tune its pool within 1–4. Set `MEDIA_INGEST_HEAVY_JOBS_WORKER_ENABLED=false` to disable the built-in pool or `MEDIA_INGEST_JOBS_ROUTE_HEAVY=false` to send new submissions to the ordinary queue while the heavy pool drains.
+- External worker deployments use the ordinary queue by default. To opt into isolation, launch `python -m tldw_Server_API.app.services.media_ingest_jobs_worker --heavy` beside the ordinary worker, then set `MEDIA_INGEST_HEAVY_JOBS_WORKER_ENABLED=true` on the API. Use the same `MEDIA_INGEST_JOBS_HEAVY_QUEUE` on both processes when overriding `low`. Workers need access to the API's Jobs database and staged upload paths.
 - SQLite deployments: avoid multiple Uvicorn workers with in-process jobs. Use sidecar workers or Postgres for higher concurrency.
 
 Database
@@ -158,7 +167,7 @@ Secrets and auth
 
 Registration controls (multi-user)
 - Toggle with `ENABLE_REGISTRATION=true|false` and `REQUIRE_REGISTRATION_CODE=true|false`.
-- Default storage quota per user: `DEFAULT_STORAGE_QUOTA_MB`.
+- Storage quotas: `DEFAULT_STORAGE_QUOTA_MB` is deprecated and sets no one's quota. Set `limits.storage_quota_mb` per user, team or org instead (nothing is set by default, so storage is unlimited); see `Docs/Operations/Usage_Quotas.md`.
 
 Network
 - Enforce TLS at the proxy and restrict `ALLOWED_ORIGINS`.

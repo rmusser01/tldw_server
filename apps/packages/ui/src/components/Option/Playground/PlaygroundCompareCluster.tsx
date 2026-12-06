@@ -1,3 +1,6 @@
+import type { ChatMessageView } from "@/services/settings/ui-settings"
+import type { ForkResultV1 } from "@/types/history-selection"
+import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { Clock, DollarSign, Hash } from "lucide-react"
@@ -25,6 +28,7 @@ type CompareBlock = {
 }
 
 type PlaygroundCompareClusterProps = {
+  messageView?: ChatMessageView
   block: CompareBlock
   blockIndex: number
   messages: any[]
@@ -39,6 +43,8 @@ type PlaygroundCompareClusterProps = {
   isEmbedding: boolean
   selectedCharacter: any
   characterIdentityEnabled: boolean
+  /** Role-play steering runs here: a character chat that is not a saved role-play chat (CM-01). */
+  messageSteeringEnabled: boolean
   normalizedSearchQuery: string
   historyId: string | null
   stableHistoryId: string | null
@@ -67,10 +73,17 @@ type PlaygroundCompareClusterProps = {
   handleKeepGeneratedImageVariant: (payload: any) => void
   handleDeleteGeneratedImageVariant: (payload: any) => void
   handleDeleteAllGeneratedImageVariants: (payload: any) => void
-  editMessage: (index: number, value: string, isUser: boolean, isSend?: boolean) => void
-  deleteMessage: (index: number) => void
+  editMessage: (
+    index: number,
+    value: string,
+    isUser: boolean,
+    isSend?: boolean,
+    isCurrent?: () => boolean,
+    isOriginCurrent?: () => boolean
+  ) => unknown
+  deleteMessage: (index: number) => void | boolean | Promise<void | boolean>
   toggleMessagePinned: (index: number) => Promise<void> | void
-  createChatBranch: (index: number) => void
+  createChatBranch: (messageId: string, comparison?: {model_id: string; cluster_id: string | null}, onOpened?: (childId: string) => void) => Promise<ForkResultV1>
   stopStreamingRequest: (...args: any[]) => void
   runContinue: () => void
   runSteeredContinue: (mode: "continue_as_user" | "impersonate_user") => void
@@ -110,7 +123,8 @@ type PlaygroundCompareClusterProps = {
     clusterId: string
     modelId: string
     open?: boolean
-  }) => Promise<string | null | undefined>
+    onOpened?: (childId: string) => void
+  }) => Promise<ForkResultV1>
 }
 
 const PerModelMiniComposer: React.FC<{
@@ -159,6 +173,7 @@ const PerModelMiniComposer: React.FC<{
 }
 
 export const PlaygroundCompareCluster = ({
+  messageView,
   block,
   blockIndex,
   messages,
@@ -173,6 +188,7 @@ export const PlaygroundCompareCluster = ({
   isEmbedding,
   selectedCharacter,
   characterIdentityEnabled,
+  messageSteeringEnabled,
   normalizedSearchQuery,
   historyId,
   stableHistoryId,
@@ -232,6 +248,7 @@ export const PlaygroundCompareCluster = ({
     [t]
   )
   const notification = useAntdNotification()
+  const historySelection = useHistorySelectionContext()
   const [collapsed, setCollapsed] = React.useState(true)
   const [hiddenModels, setHiddenModels] = React.useState<string[]>([])
   const [normalizedPreviewEnabled, setNormalizedPreviewEnabled] =
@@ -351,6 +368,7 @@ export const PlaygroundCompareCluster = ({
   }
 
   const handleBulkSplit = async () => {
+    const current = historySelection?.fence() ?? (() => true)
     if (!compareFeatureEnabled) {
       return
     }
@@ -358,12 +376,13 @@ export const PlaygroundCompareCluster = ({
     const failedModels: string[] = []
     for (const modelKey of clusterSelection) {
       try {
-        const newHistoryId = await createCompareBranch({
+        const forkResult = await createCompareBranch({
           clusterId: block.clusterId,
           modelId: modelKey,
           open: false
         })
-        if (newHistoryId && historyId) {
+        const newHistoryId = forkResult.state === "committed" || forkResult.state === "legacy_completed" ? forkResult.child_id : null
+        if (newHistoryId && historyId && current()) {
           setCompareParentForHistory(newHistoryId, {
             parentHistoryId: historyId,
             clusterId: block.clusterId
@@ -405,6 +424,7 @@ export const PlaygroundCompareCluster = ({
   return (
     <div className="w-full max-w-5xl md:px-4 mb-4 space-y-2">
       <PlaygroundMessage
+        messageView={messageView}
         isBot={userMessage.isBot}
         message={userMessage.message}
         name={userMessage.name}
@@ -424,17 +444,24 @@ export const PlaygroundCompareCluster = ({
         isProcessing={isProcessing}
         isSearchingInternet={isSearchingInternet}
         sources={userMessage.sources}
-        onEditFormSubmit={(value, isSend) => {
-          editMessage(block.userIndex, value, !userMessage.isBot, isSend)
+        onEditFormSubmit={(value, isSend, editIsCurrent, editOriginIsCurrent) => {
+          return editMessage(
+            block.userIndex,
+            value,
+            !userMessage.isBot,
+            isSend,
+            editIsCurrent,
+            editOriginIsCurrent
+          )
         }}
         onDeleteMessage={() => {
-          deleteMessage(block.userIndex)
+          return deleteMessage(block.userIndex)
         }}
         onTogglePinned={() => {
           void toggleMessagePinned(block.userIndex)
         }}
         onNewBranch={() => {
-          createChatBranch(block.userIndex)
+          void createChatBranch(userMessage.id ?? "")
         }}
         isTTSEnabled={ttsEnabled}
         generationInfo={userMessage?.generationInfo}
@@ -449,7 +476,7 @@ export const PlaygroundCompareCluster = ({
         temporaryChat={temporaryChat}
         onStopStreaming={stopStreamingRequest}
         onContinue={runContinue}
-        onRunSteeredContinue={runSteeredContinue}
+        onRunSteeredContinue={messageSteeringEnabled ? runSteeredContinue : undefined}
         documents={userMessage?.documents}
         actionInfo={actionInfo}
         serverChatId={serverChatId}
@@ -489,10 +516,10 @@ export const PlaygroundCompareCluster = ({
         onSwipePrev={() => handleVariantSwipe(userMessage.id, "prev")}
         onSwipeNext={() => handleVariantSwipe(userMessage.id, "next")}
         messageSteeringMode={messageSteeringMode}
-        onMessageSteeringModeChange={setMessageSteeringMode}
+        onMessageSteeringModeChange={messageSteeringEnabled ? setMessageSteeringMode : undefined}
         messageSteeringForceNarrate={messageSteeringForceNarrate}
-        onMessageSteeringForceNarrateChange={setMessageSteeringForceNarrate}
-        onClearMessageSteering={clearMessageSteering}
+        onMessageSteeringForceNarrateChange={messageSteeringEnabled ? setMessageSteeringForceNarrate : undefined}
+        onClearMessageSteering={messageSteeringEnabled ? clearMessageSteering : undefined}
       />
       <div className="ml-10 space-y-2 border-l border-dashed border-border pl-4">
         <div className="mb-1 flex items-center justify-between text-[11px] text-text-muted">
@@ -767,25 +794,16 @@ export const PlaygroundCompareCluster = ({
           const threadPreviewItems = clusterMessagesForModel.slice(-4)
 
           const handleOpenFullChat = async () => {
-            if (!compareFeatureEnabled) {
-              return
-            }
-            const newHistoryId = await createCompareBranch({
+            if (!compareFeatureEnabled) return
+            await createCompareBranch({
               clusterId: block.clusterId,
-              modelId: modelKey
+              modelId: modelKey,
+              onOpened: () => {
+                setCompareMode(false)
+                setSelectedModel(modelKey)
+                setCompareSelectedModels([modelKey])
+              }
             })
-            if (newHistoryId && historyId) {
-              setCompareParentForHistory(newHistoryId, {
-                parentHistoryId: historyId,
-                clusterId: block.clusterId
-              })
-              setCompareSplitChat(block.clusterId, modelKey, newHistoryId)
-            }
-            if (modelKey) {
-              setCompareMode(false)
-              setSelectedModel(modelKey)
-              setCompareSelectedModels([modelKey])
-            }
           }
 
           const placeholder = t(
@@ -957,6 +975,7 @@ export const PlaygroundCompareCluster = ({
                 </div>
               ) : null}
               <PlaygroundMessage
+        messageView={messageView}
                 isBot={message.isBot}
                 message={message.message}
                 name={message.name}
@@ -976,17 +995,32 @@ export const PlaygroundCompareCluster = ({
                 isProcessing={isProcessing}
                 isSearchingInternet={isSearchingInternet}
                 sources={message.sources}
-                onEditFormSubmit={(value, isSend) => {
-                  editMessage(index, value, !message.isBot, isSend)
+                onEditFormSubmit={(value, isSend, editIsCurrent, editOriginIsCurrent) => {
+                  return editMessage(
+                    index,
+                    value,
+                    !message.isBot,
+                    isSend,
+                    editIsCurrent,
+                    editOriginIsCurrent
+                  )
                 }}
                 onDeleteMessage={() => {
-                  deleteMessage(index)
+                  return deleteMessage(index)
                 }}
                 onTogglePinned={() => {
                   void toggleMessagePinned(index)
                 }}
                 onNewBranch={() => {
-                  createChatBranch(index)
+                  void createChatBranch(
+                    message.id ?? "",
+                    { model_id: modelKey, cluster_id: block.clusterId },
+                    () => {
+                      setCompareMode(false)
+                      setSelectedModel(modelKey)
+                      setCompareSelectedModels([modelKey])
+                    }
+                  )
                 }}
                 isTTSEnabled={ttsEnabled}
                 generationInfo={message?.generationInfo}
@@ -1001,7 +1035,7 @@ export const PlaygroundCompareCluster = ({
                 temporaryChat={temporaryChat}
                 onStopStreaming={stopStreamingRequest}
                 onContinue={runContinue}
-                onRunSteeredContinue={runSteeredContinue}
+                onRunSteeredContinue={messageSteeringEnabled ? runSteeredContinue : undefined}
                 documents={message?.documents}
                 actionInfo={actionInfo}
                 serverChatId={serverChatId}
@@ -1047,10 +1081,10 @@ export const PlaygroundCompareCluster = ({
                 onSwipePrev={() => handleVariantSwipe(message.id, "prev")}
                 onSwipeNext={() => handleVariantSwipe(message.id, "next")}
                 messageSteeringMode={messageSteeringMode}
-                onMessageSteeringModeChange={setMessageSteeringMode}
+                onMessageSteeringModeChange={messageSteeringEnabled ? setMessageSteeringMode : undefined}
                 messageSteeringForceNarrate={messageSteeringForceNarrate}
-                onMessageSteeringForceNarrateChange={setMessageSteeringForceNarrate}
-                onClearMessageSteering={clearMessageSteering}
+                onMessageSteeringForceNarrateChange={messageSteeringEnabled ? setMessageSteeringForceNarrate : undefined}
+                onClearMessageSteering={messageSteeringEnabled ? clearMessageSteering : undefined}
               />
 
               {threadPreviewItems.length > 1 ? (

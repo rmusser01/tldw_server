@@ -19,13 +19,10 @@ from tldw_Server_API.app.core.LLM_Calls.error_utils import (
     log_http_400_body,
 )
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import merge_extra_body, merge_extra_headers
-from tldw_Server_API.app.core.LLM_Calls.sse import (
-    finalize_stream,
-    is_done_line,
-    normalize_provider_line,
-    sse_done,
+from tldw_Server_API.app.core.LLM_Calls.streaming import (
+    iter_sse_lines_raising,
+    wrap_sync_stream,
 )
-from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
 
 from .base import ChatProvider
 
@@ -38,7 +35,6 @@ def http_client_factory(*args, **kwargs):  # pragma: no cover - behavior verifie
 
 
 _DEEPSEEK_CONFIG_EXCEPTIONS = (AttributeError, KeyError, TypeError, ValueError)
-_DEEPSEEK_DECODE_EXCEPTIONS = (TypeError, UnicodeDecodeError, ValueError)
 _DEEPSEEK_REDACTION_EXCEPTIONS = (re.error, TypeError, ValueError)
 
 
@@ -136,7 +132,7 @@ class DeepSeekAdapter(ChatProvider):
         if merged.get("api_key") is None and cfg.get("api_key") is not None:
             merged["api_key"] = cfg.get("api_key")
         if merged.get("model") is None:
-            merged["model"] = cfg.get("model") or "deepseek-chat"
+            merged["model"] = cfg.get("model") or "deepseek-flash"
         if merged.get("temperature") is None and cfg.get("temperature") is not None:
             merged["temperature"] = _coerce_float(cfg.get("temperature"))
         if merged.get("top_p") is None and cfg.get("top_p") is not None:
@@ -230,6 +226,16 @@ class DeepSeekAdapter(ChatProvider):
                 payload[k] = request.get(k)
         if request.get("tools") is not None:
             payload["tools"] = request.get("tools")
+            if payload["model"] == "deepseek-flash" and payload["tools"]:
+                from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import is_bundled_model_endpoint
+
+                extra = request.get("extra_body") or {}
+                base = self._base_url(request.get("app_config"), request)
+                options = ("thinking", "reasoning_effort")
+                if not any(request.get(key) is not None or key in extra for key in options) and is_bundled_model_endpoint(
+                    self.name, payload["model"], base
+                ):
+                    payload["thinking"] = {"type": "disabled"}
         if request.get("tool_choice") is not None:
             payload["tool_choice"] = request.get("tool_choice")
         if request.get("logit_bias") is not None:
@@ -265,7 +271,7 @@ class DeepSeekAdapter(ChatProvider):
         request = validate_payload(self.name, request or {})
         api_key = request.get("api_key")
         if not api_key:
-            from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
+            from tldw_Server_API.app.core.exceptions import ChatConfigurationError
             raise ChatConfigurationError(provider=self.name, message="DeepSeek API Key required.")
         cfg = request.get("app_config") or {}
         url = f"{self._base_url(cfg, request)}/chat/completions"
@@ -295,7 +301,7 @@ class DeepSeekAdapter(ChatProvider):
         request = validate_payload(self.name, request or {})
         api_key = request.get("api_key")
         if not api_key:
-            from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
+            from tldw_Server_API.app.core.exceptions import ChatConfigurationError
             raise ChatConfigurationError(provider=self.name, message="DeepSeek API Key required.")
         cfg = request.get("app_config") or {}
         url = f"{self._base_url(cfg, request)}/chat/completions"
@@ -313,27 +319,7 @@ class DeepSeekAdapter(ChatProvider):
                 )
                 with client.stream("POST", url, headers=headers, json=payload) as resp:
                     resp.raise_for_status()
-                    seen_done = False
-                    for raw in resp.iter_lines():
-                        if not raw:
-                            continue
-                        try:
-                            line = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
-                        except _DEEPSEEK_DECODE_EXCEPTIONS:
-                            line = str(raw)
-                        self._raise_if_in_band_provider_error(
-                            line,
-                            phase="stream_response",
-                        )
-                        if is_done_line(line):
-                            if not seen_done:
-                                seen_done = True
-                                yield sse_done()
-                            continue
-                        normalized = normalize_provider_line(line)
-                        if normalized is not None:
-                            yield normalized
-                    yield from finalize_stream(response=resp, done_already=seen_done)
+                    yield from iter_sse_lines_raising(resp, provider=self.name)
             return
         except _DEEPSEEK_CLIENT_EXCEPTIONS as e:
             self._raise_sanitized_provider_failure(e, phase="stream")
@@ -353,7 +339,7 @@ class DeepSeekAdapter(ChatProvider):
                 pass
             return text
         if is_http_status_error(exc):
-            from tldw_Server_API.app.core.Chat.Chat_Deps import (
+            from tldw_Server_API.app.core.exceptions import (
                 ChatAPIError,
                 ChatAuthenticationError,
                 ChatBadRequestError,

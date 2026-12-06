@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -8,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+import asyncpg
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import (
@@ -16,12 +18,12 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     _flatten_params,
 )
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import is_missing_table, load_json, row_dict
 
 _VALID_CREATION_SOURCES = {"prompt", "template", "existing_workspace"}
 _VALID_ACTOR_TYPES = {"owner", "internal_collaborator", "external_collaborator"}
 _VALID_PROMOTION_STATUSES = {"pending", "approved", "rejected", "promoted", "stale"}
 _VALID_PREVIEW_SCOPES = {"canonical", "session"}
-_ROW_CONVERSION_EXCEPTIONS = (AttributeError, KeyError, TypeError, ValueError)
 
 
 class InactivePrototypeSharedActorError(ValueError):
@@ -70,34 +72,6 @@ def _to_bool(value: Any) -> bool:
         return bool(value)
     text = str(value).strip().lower()
     return text in {"1", "true", "t", "yes", "y"}
-
-
-def _load_json_dict(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, dict):
-        return dict(raw)
-    if not raw:
-        return {}
-    if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            return {}
-        return dict(parsed) if isinstance(parsed, dict) else {}
-    return {}
-
-
-def _load_json_list(raw: Any) -> list[Any]:
-    if isinstance(raw, list):
-        return list(raw)
-    if not raw:
-        return []
-    if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            return []
-        return list(parsed) if isinstance(parsed, list) else []
-    return []
 
 
 def _result_row_count(result: Any) -> int:
@@ -187,24 +161,7 @@ class PrototypeWorkspacesRepo:
         async with self.transaction() as repo:
             yield repo
 
-    @staticmethod
-    def _row_to_dict(row: Any) -> dict[str, Any]:
-        if row is None:
-            return {}
-        if isinstance(row, dict):
-            return dict(row)
-        if hasattr(row, "keys"):
-            try:
-                keys = row.keys()
-                return {key: row[key] for key in keys}
-            except _ROW_CONVERSION_EXCEPTIONS as exc:
-                logger.debug("Failed to convert prototype workspace row by keys: {}", exc)
-                return {}
-        try:
-            return dict(row)
-        except _ROW_CONVERSION_EXCEPTIONS as exc:
-            logger.debug("Failed to convert prototype workspace row with dict(): {}", exc)
-            return {}
+    _row_to_dict = staticmethod(row_dict)
 
     @staticmethod
     def _new_id(prefix: str) -> str:
@@ -217,10 +174,10 @@ class PrototypeWorkspacesRepo:
         out = dict(row)
         if out.get("owner_user_id") is not None:
             out["owner_user_id"] = int(out["owner_user_id"])
-        out["preview_policy"] = _load_json_dict(out.get("preview_policy_json"))
-        out["share_policy"] = _load_json_dict(out.get("share_policy_json"))
-        out["runtime_policy"] = _load_json_dict(out.get("runtime_policy_json"))
-        out["designated_promoter_ids"] = _load_json_list(out.get("designated_promoter_ids_json"))
+        out["preview_policy"] = load_json(out.get("preview_policy_json"), dict)
+        out["share_policy"] = load_json(out.get("share_policy_json"), dict)
+        out["runtime_policy"] = load_json(out.get("runtime_policy_json"), dict)
+        out["designated_promoter_ids"] = load_json(out.get("designated_promoter_ids_json"), list)
         out["is_archived"] = out.get("archived_at") is not None
         return out
 
@@ -232,8 +189,8 @@ class PrototypeWorkspacesRepo:
         if out.get("author_user_id") is not None:
             out["author_user_id"] = int(out["author_user_id"])
         out["snapshot_id"] = out.get("id")
-        out["diff_summary"] = _load_json_dict(out.get("diff_summary_json"))
-        out["preview_health"] = _load_json_dict(out.get("preview_health_json"))
+        out["diff_summary"] = load_json(out.get("diff_summary_json"), dict)
+        out["preview_health"] = load_json(out.get("preview_health_json"), dict)
         return out
 
     @staticmethod
@@ -243,7 +200,7 @@ class PrototypeWorkspacesRepo:
         out = dict(row)
         if out.get("share_link_id") is not None:
             out["share_link_id"] = int(out["share_link_id"])
-        out["quota_policy"] = _load_json_dict(out.get("quota_policy_json"))
+        out["quota_policy"] = load_json(out.get("quota_policy_json"), dict)
         out["is_revoked"] = out.get("revoked_at") is not None
         return out
 
@@ -276,7 +233,7 @@ class PrototypeWorkspacesRepo:
             return None
         out = dict(row)
         out["preview_handle"] = out.get("id")
-        out["metadata"] = _load_json_dict(out.get("metadata_json"))
+        out["metadata"] = load_json(out.get("metadata_json"), dict)
         out["is_active"] = _to_bool(out.get("is_active"))
         return out
 
@@ -565,6 +522,28 @@ class PrototypeWorkspacesRepo:
             (revoked_at if revoked_at is not None else ts, ts, shared_actor_id),
         )
         return await self.get_shared_actor(shared_actor_id)
+
+    async def list_active_shared_actors_for_owner(self, *, owner_user_id: int) -> list[dict[str, Any]]:
+        """The unrevoked shared actors of every prototype workspace the user owns (id, display_name, created_at).
+
+        Empty when the tables were never created: no migration creates them on PostgreSQL.
+        """
+        try:
+            rows = await self.db_pool.fetchall(
+                """
+                SELECT a.id, a.display_name, a.created_at
+                FROM prototype_shared_actors a
+                JOIN prototype_workspaces w ON w.id = a.prototype_workspace_id
+                WHERE w.owner_user_id = ? AND a.revoked_at IS NULL
+                """,
+                (int(owner_user_id),),
+            )
+        except (asyncpg.UndefinedTableError, sqlite3.OperationalError) as exc:
+            if not is_missing_table(exc):
+                raise
+            logger.debug("Prototype workspace tables do not exist; no shared actors to list")
+            return []
+        return [self._row_to_dict(row) for row in rows]
 
     async def update_shared_actor_expiry(
         self,

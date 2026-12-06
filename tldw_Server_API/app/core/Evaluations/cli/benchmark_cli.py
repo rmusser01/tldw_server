@@ -4,12 +4,16 @@ Benchmark evaluation commands for the CLI.
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any, Optional
 
 import click
+import yaml
+from pydantic import ValidationError
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 
 from tldw_Server_API.app.core.Evaluations.benchmark_loaders import load_benchmark_dataset
+from tldw_Server_API.app.core.Evaluations.benchmark_recipes import QARecipe, SimpleQARecipe, WordBenchRecipe
 from tldw_Server_API.app.core.Evaluations.benchmark_registry import BenchmarkConfig, get_registry
 from tldw_Server_API.app.core.Evaluations.benchmark_utils import format_benchmark_summary
 from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
@@ -106,36 +110,95 @@ def benchmark_info(ctx, benchmark_name):
             print(f"  {key}: {value}")
 
 
+def _read_config(path):
+    try:
+        return BenchmarkConfig.from_file(path)
+    except ValidationError as exc:
+        details = "; ".join(f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in exc.errors())
+        raise click.ClickException(f"{path}: {details}") from exc
+    except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+        raise click.ClickException(f"{path}: {exc}") from exc
+
+
 @benchmark_group.command('run')
-@click.argument('benchmark_name')
-@click.option('--model', '-m', help='Model/API to use for evaluation')
+@click.argument('benchmark_name', required=False)
+@click.option('--config-file', type=click.Path(exists=True, dir_okay=False), help='Run this YAML or JSON configuration.')
+@click.option('--prompts', type=click.File('r', encoding='utf-8'), help='WordBench prompts, one per line.')
+@click.option('--stdin', 'use_stdin', is_flag=True, help='Read WordBench prompts from standard input.')
+@click.option('--model', '--api', '-m', help='Model provider to use for evaluation')
 @click.option('--api-key', help='API key for the model')
 @click.option('--limit', '-l', type=click.IntRange(min=1), help='Limit number of samples to evaluate')
 @click.option('--output', '-o', type=click.Path(), help='Output file for results')
 @click.option('--resume-from', type=click.Path(exists=True), help='Resume from previous results')
-@click.option('--parallel', '-p', type=int, default=4, help='Number of parallel workers')
+@click.option('--parallel', '-p', type=click.IntRange(min=1), default=4, help='Number of parallel workers')
 @click.option('--save-progress', is_flag=True, help='Save progress after each batch')
 @click.pass_context
-def run_benchmark(ctx, benchmark_name, model, api_key, limit, output, resume_from, parallel, save_progress):
+def run_benchmark(ctx, benchmark_name, config_file, prompts, use_stdin, model, api_key, limit,
+                  output, resume_from, parallel, save_progress):
     """Run a benchmark evaluation."""
     registry = get_registry()
-    config = registry.get(benchmark_name)
-
-    if not config:
-        print_error(f"Benchmark '{benchmark_name}' not found")
+    if not benchmark_name and not config_file:
+        raise click.UsageError("Supply a benchmark name or --config-file.")
+    config = _read_config(config_file) if config_file else registry.get(benchmark_name)
+    if config_file:
+        if benchmark_name and benchmark_name != config.name:
+            raise click.UsageError("The benchmark name must match the name in --config-file.")
+        benchmark_name = config.name
+        registry.register(config)
+    elif config is None and benchmark_name == "wordbench":
+        config = _read_config(Path(__file__).resolve().parents[1] / "configs" / "wordbench.yaml")
+    if config is None:
+        raise click.ClickException(f"Benchmark '{benchmark_name}' not found")
+    if config.evaluation_type in {"function_calling", "multi_turn"}:
+        raise click.ClickException(f"Evaluation type {config.evaluation_type} is not implemented.")
+    recipe = getattr(config, "recipe", None)
+    if recipe and (resume_from or save_progress):
+        raise click.UsageError("Specialized benchmark files do not support --resume-from or --save-progress.")
+    if isinstance(recipe, WordBenchRecipe):
+        if prompts and use_stdin:
+            raise click.UsageError("Choose one of --prompts and --stdin.")
+        if ctx.get_parameter_source("parallel") == click.core.ParameterSource.COMMANDLINE:
+            raise click.UsageError("WordBench analyzes its prompts sequentially and does not support --parallel.")
+        from tldw_Server_API.app.core.Evaluations.wordbench_runner import WordBenchRunner
+        stream = click.get_text_stream("stdin") if use_stdin else prompts
+        items = [line.rstrip("\r\n") for line in stream if line.strip()] if stream is not None else recipe.example_prompts
+        if not items:
+            raise click.UsageError("WordBench needs example_prompts, --prompts or --stdin.")
+        params = recipe.evaluation_params
+        runner = WordBenchRunner(model or "openai", api_key, top_k=params.top_k, max_tokens=params.max_tokens,
+                                 temperature=params.temperature)
+        run_async_safely(runner.run_benchmark(items[:limit], output_file=output))
         return
+    if prompts or use_stdin:
+        raise click.UsageError("--prompts and --stdin apply only to WordBench.")
 
-    # Load dataset
     print_info(f"Loading dataset for {benchmark_name}...")
     try:
-        dataset = load_benchmark_dataset(benchmark_name, limit=limit)
-        if not dataset:
-            print_error(f"Failed to load dataset for {benchmark_name}")
+        source = None
+        if config_file and not recipe:
+            source = config.dataset_source
+            if config.dataset_format == "huggingface":
+                source = "huggingface://" + source.removeprefix("https://huggingface.co/datasets/").removeprefix("huggingface://")
+        dataset = load_benchmark_dataset(benchmark_name, source=source, limit=None if recipe else limit)
+        if isinstance(recipe, (QARecipe, SimpleQARecipe)):
+            from tldw_Server_API.app.core.Evaluations.qa_recipe_runner import (
+                evaluate_questions,
+                output_rows,
+                select_questions,
+            )
+            dataset = select_questions(dataset, recipe, limit)
+            if not dataset:
+                raise ValueError("no questions match the configured dataset and sampling filters")
+            results = run_async_safely(evaluate_questions(benchmark_name, dataset, recipe, model or "openai", api_key, parallel))
+            print(format_benchmark_summary(results, benchmark_name))
+            if output:
+                _save_results(results, benchmark_name, output, saved_rows=output_rows(results, recipe))
             return
+        if not dataset:
+            raise ValueError("the dataset is empty or unavailable")
         print_success(f"Loaded {len(dataset)} samples")
-    except Exception as e:
-        print_error(f"Error loading dataset: {e}")
-        return
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise click.ClickException(f"{benchmark_name}: {exc}") from exc
 
     # Resume from previous results if specified
     completed_ids = set()
@@ -209,12 +272,13 @@ def run_benchmark(ctx, benchmark_name, model, api_key, limit, output, resume_fro
 
 
 @benchmark_group.command('register')
-@click.option('--name', '-n', required=True, help='Benchmark name')
+@click.option('--name', '-n', help='Benchmark name')
 @click.option('--description', '-d', help='Benchmark description')
-@click.option('--type', '-t', 'eval_type', required=True,
+@click.option('--type', '-t', 'eval_type',
               type=click.Choice(['multiple_choice', 'code_generation', 'instruction_following',
-                               'function_calling', 'honesty', 'multi_turn']))
-@click.option('--source', '-s', required=True, help='Dataset source (URL, file, or HF dataset)')
+                               'function_calling', 'honesty', 'multi_turn', 'bullshit_detection', 'simpleqa',
+                               'qa_evaluation', 'next_token_capture']))
+@click.option('--source', '-s', help='Dataset source (URL, file, or HF dataset)')
 @click.option('--format', '-f', 'data_format',
               type=click.Choice(['json', 'jsonl', 'csv', 'huggingface', 'custom']),
               default='json')
@@ -226,27 +290,29 @@ def register_benchmark(ctx, name, description, eval_type, source, data_format, c
     registry = get_registry()
 
     if config_file:
-        # Load from config file
-        config = registry.load_config(config_file)
-        if not config:
-            print_error(f"Failed to load config from {config_file}")
-            return
+        config = _read_config(config_file)
+        # Older invocations supplied redundant mandatory flags. Accept matching values and identify conflicts.
+        inline = {"--name": (name, config.name), "--description": (description, config.description),
+                  "--type": (eval_type, config.evaluation_type), "--source": (source, config.dataset_source)}
+        if ctx.get_parameter_source("data_format") == click.core.ParameterSource.COMMANDLINE:
+            inline["--format"] = (data_format, config.dataset_format)
+        for flag, (given, configured) in inline.items():
+            if given is not None and given != configured:
+                raise click.UsageError(f"{flag} conflicts with --config-file.")
     else:
-        # Create new config
-        config = BenchmarkConfig(
-            name=name,
-            description=description or f"Custom benchmark: {name}",
-            evaluation_type=eval_type,
-            dataset_source=source,
-            dataset_format=data_format,
-            field_mappings={},  # User would need to customize these
-            evaluation_params={},
-            metadata={}
-        )
+        if not name or not eval_type or not source:
+            raise click.UsageError("Supply --config-file, or all of --name, --type and --source.")
+        try:
+            config = BenchmarkConfig.from_dict({
+                "name": name, "description": description or f"Custom benchmark: {name}",
+                "evaluation_type": eval_type, "dataset_source": source, "dataset_format": data_format,
+            })
+        except ValueError as exc:
+            raise click.UsageError(str(exc)) from exc
 
     # Register the benchmark
     registry.register(config)
-    print_success(f"Registered benchmark: {name}")
+    print_success(f"Registered benchmark: {config.name}")
 
     # Save config if requested
     if save_config:
@@ -367,15 +433,17 @@ async def _evaluate_batch(batch: list[dict[str, Any]], evaluator,
     return results
 
 
-def _save_results(results: list[dict[str, Any]], benchmark_name: str, output_path: str):
+def _save_results(results: list[dict[str, Any]], benchmark_name: str, output_path: str, *, saved_rows=None):
     """Save evaluation results to file."""
+    scores = [r["score"] for r in results if r.get("score") is not None]  # an unscored item is in no average
     output_data = {
         "benchmark": benchmark_name,
         "num_samples": len(results),
-        "results": results,
+        "results": results if saved_rows is None else saved_rows,
         "summary": {
             "total": len(results),
-            "average_score": sum(r.get('score', 0) for r in results) / len(results) if results else 0
+            "unscored": len(results) - len(scores),
+            "average_score": sum(scores) / len(scores) if scores else 0
         }
     }
 

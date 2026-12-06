@@ -20,14 +20,16 @@ from typing import Any, Optional
 import numpy as np
 from loguru import logger
 
-#
-# Local Imports
-from tldw_Server_API.app.api.v1.schemas.audio_schemas import OpenAISpeechRequest
 from tldw_Server_API.app.core.exceptions import raise_detached_error
 from tldw_Server_API.app.core.Logging.log_context import new_request_id
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.Metrics.metrics_manager import MetricDefinition, MetricType
 
+#
+# Local Imports
+from tldw_Server_API.app.core.TTS.speech_schemas import OpenAISpeechRequest
+
+from . import adapter_registry
 from .adapter_registry import (
     TTSAdapterFactory,
     TTSAdapterRegistry,
@@ -50,7 +52,7 @@ from .adapters.pocket_tts_cpp_runtime import (
 )
 from .audio_converter import AudioConverter
 from .audio_utils import (
-    crossfade_audio,
+    crossfade_audio_parts,
     evaluate_audio_quality,
     split_text_into_chunks,
     trim_trailing_silence,
@@ -559,6 +561,28 @@ class TTSServiceV2:
             with suppress(_TTS_NONCRITICAL_EXCEPTIONS):
                 await audio_stream.aclose()
 
+    async def _close_request_adapter(
+        self, adapter: Optional[TTSAdapter], provider_overrides: Optional[dict[str, Any]]
+    ) -> None:
+        """Close non-cached adapters selected by `_get_adapter` for this request.
+
+        Explicit overrides and OmniVoice's injected supervisor create owned
+        instances. All other adapters remain owned by the registry cache.
+        """
+        if adapter is None:
+            return
+        provider_key = self._resolve_provider_key(adapter)
+        if not provider_overrides and provider_key != "omnivoice":
+            return
+        registry = getattr(self.factory or self._factory, "registry", None)
+        cached_adapters = getattr(registry, "_adapters", {})
+        if any(cached is adapter for cached in cached_adapters.values()):
+            return
+        try:
+            await adapter.close()
+        except Exception as exc:  # noqa: BLE001 - cleanup must preserve the primary result.
+            logger.warning("Error closing request-owned {} adapter ({})", provider_key, type(exc).__name__)
+
     async def _prepare_generate_speech_request(
         self,
         *,
@@ -572,6 +596,7 @@ class TTSServiceV2:
     ) -> tuple[TTSAdapter, str, TTSRequest]:
         """Resolve provider-managed request state before execution begins."""
         prepared = False
+        adapter: Optional[TTSAdapter] = None
         try:
             self._apply_token_defaults(tts_request)
             # Run a generic validation pass first so provider-specific requirements
@@ -617,7 +642,10 @@ class TTSServiceV2:
             return adapter, provider_key, request_for_provider
         finally:
             if not prepared:
-                self._cleanup_transient_pocket_tts_cpp_voice_path(tts_request)
+                try:
+                    self._cleanup_transient_pocket_tts_cpp_voice_path(tts_request)
+                finally:
+                    await self._close_request_adapter(adapter, provider_overrides)
 
     def _get_tts_request_observability(
         self,
@@ -1008,8 +1036,6 @@ class TTSServiceV2:
             return False, 0, 0, 0, 0
         if not request.text:
             return False, 0, 0, 0, 0
-        if len(request.text) <= max_chars:
-            return False, 0, 0, 0, 0
         return True, target, max_chars, min_chars, crossfade_ms
 
     async def _generate_chunked_response(
@@ -1047,7 +1073,7 @@ class TTSServiceV2:
                 max_chars = min(max_chars, max_len)
         except _TTS_NONCRITICAL_EXCEPTIONS:
             pass
-        if max_chars <= 0:
+        if max_chars <= 0 or len(request.text) <= max_chars:
             return None
         if target_chars > max_chars:
             target_chars = max_chars
@@ -1193,14 +1219,7 @@ class TTSServiceV2:
         if sample_rate is None:
             sample_rate = fallback_sample_rate
 
-        merged = audio_parts[0]
-        for part in audio_parts[1:]:
-            merged = crossfade_audio(
-                merged,
-                part,
-                sample_rate=sample_rate,
-                crossfade_ms=crossfade_ms,
-            )
+        merged = crossfade_audio_parts(audio_parts, sample_rate, crossfade_ms)
 
         if check_params.get("enabled"):
             merged, metrics, warnings = self._apply_audio_quality_checks(
@@ -1225,7 +1244,6 @@ class TTSServiceV2:
             if hasattr(adapter, "convert_audio_format"):
                 maybe = adapter.convert_audio_format(  # type: ignore[call-arg]
                     merged,
-                    source_format=AudioFormat.PCM,
                     target_format=request.format,
                     sample_rate=sample_rate,
                 )
@@ -2163,19 +2181,20 @@ class TTSServiceV2:
             except _TTS_NONCRITICAL_EXCEPTIONS:
                 pass
 
-        await self._increment_active_requests(provider_key)
-
         # Generate speech with circuit breaker and comprehensive error handling
+        active_requests_incremented = False
+        circuit_breaker = None
+        manual_stream_breaker = False
+        manual_stream_breaker_recorded = False
         try:
+            await self._increment_active_requests(provider_key)
+            active_requests_incremented = True
             async with self._semaphore:
                 async with self._provider_concurrency_guard(provider_key):
                     logger.info(f"Generating speech with {provider_key}")
 
                     # Get circuit breaker if available
-                    circuit_breaker = None
                     breaker_provider_key = provider_key
-                    manual_stream_breaker = False
-                    manual_stream_breaker_recorded = False
                     if self.circuit_manager:
                         breaker_provider_key = self._resolve_circuit_breaker_key(provider_key, adapter)
                         circuit_breaker = await self.circuit_manager.get_breaker(breaker_provider_key)
@@ -2497,13 +2516,16 @@ class TTSServiceV2:
                 else:
                     raise_detached_error(tts_error)
         finally:
-            await self._close_response_audio_stream(response)
-            self._cleanup_transient_pocket_tts_cpp_voice_path(request_for_provider)
             try:
-                if not released_active_slot:
-                    await self._decrement_active_requests(provider_key)
-            except _TTS_NONCRITICAL_EXCEPTIONS:
-                pass
+                await self._close_response_audio_stream(response)
+                self._cleanup_transient_pocket_tts_cpp_voice_path(request_for_provider)
+                try:
+                    if active_requests_incremented and not released_active_slot:
+                        await self._decrement_active_requests(provider_key)
+                except _TTS_NONCRITICAL_EXCEPTIONS:
+                    pass
+            finally:
+                await self._close_request_adapter(adapter, provider_overrides)
 
         if fallback_plan:
             if metadata_only:
@@ -3708,7 +3730,14 @@ class TTSServiceV2:
                     pass
 
             try:
-                adapter = await factory.registry.get_adapter(provider)
+                adapter = await asyncio.wait_for(
+                    factory.registry.get_adapter(provider),
+                    timeout=adapter_registry._CAPABILITY_LISTING_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                # Still initializing (the registry shields the load): fail over to a provider that is ready now.
+                logger.debug("Skipping provider {} - its adapter is still initializing", provider.value)
+                continue
             except TTSProviderNotConfiguredError:
                 logger.debug(f"Skipping provider {provider.value} - no adapter configured")
                 continue
@@ -4217,7 +4246,7 @@ async def get_tts_service_v2(config: Optional[dict[str, Any]] = None) -> TTSServ
                 # Get circuit breaker manager
                 circuit_manager = await get_circuit_manager(circuit_config)
 
-                from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
+                from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
                     resolve_gateway_byok_credentials,
                 )
 

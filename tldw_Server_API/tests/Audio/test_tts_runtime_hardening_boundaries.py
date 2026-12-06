@@ -58,7 +58,7 @@ from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
 
 
 class _NoOverrideSnapshot:
-    def enforce(self, _model: str | None) -> None:
+    def enforce(self, _model: str | None, **_kwargs: object) -> None:
         return None
 
     def ensure_healthy(self) -> None:
@@ -178,7 +178,7 @@ async def test_authoritative_keyless_tts_snapshot_never_uses_cached_adapter_or_f
             return SimpleNamespace()
 
         def _convert_request(self, _request):
-            return SimpleNamespace(extra_params={})
+            return SimpleNamespace(extra_params={}, backend=None)
 
         def _resolve_observability_context(self, _request, *, explicit_request_id=None):
             return explicit_request_id or "request-id", None

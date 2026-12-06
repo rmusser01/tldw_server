@@ -8,11 +8,11 @@ from typing import Optional
 #######################################################################################################################
 #
 # Base Exceptions
-
-class UserRegistrationException(Exception):
-    """Base exception for user registration system"""
-    pass
-
+from tldw_Server_API.app.core.exceptions import (  # noqa: F401 - re-exported; defined in core.exceptions (TASK-13950.12)
+    DatabaseError,
+    RollbackSignal,
+    UserRegistrationException,
+)
 
 #######################################################################################################################
 #
@@ -66,6 +66,12 @@ class InvalidTokenError(AuthenticationError):
         if detail:
             message = f"{message}: {detail}"
         super().__init__(message)
+
+
+class SessionReplacedError(InvalidTokenError):
+    """The session was ended by the per-user session cap (signed in elsewhere)."""
+    def __init__(self):
+        super().__init__("Session replaced by a newer sign-in")
 
 
 class TokenExpiredError(AuthenticationError):
@@ -127,7 +133,14 @@ class RegistrationDisabledError(RegistrationError):
 
 class WeakPasswordError(RegistrationError):
     """Password does not meet requirements"""
-    def __init__(self, requirements: Optional[str] = None):
+    def __init__(
+        self,
+        requirements: Optional[str] = None,
+        *,
+        public_requirements: tuple[str, ...] = (),
+    ):
+        """Keep validator-authored, input-free guidance separate from raw details."""
+        self.public_requirements = public_requirements
         message = "Password does not meet security requirements"
         if requirements:
             message = f"{message}: {requirements}"
@@ -195,15 +208,6 @@ class DirectoryCreationError(StorageError):
 #######################################################################################################################
 #
 # Database Exceptions
-
-class DatabaseError(UserRegistrationException):
-    """Base database exception"""
-    pass
-
-
-class RollbackSignal(Exception):
-    """Trusted control-flow signal that requires transaction rollback."""
-
 
 class DatabaseConcurrencyConflict(DatabaseError):
     """Sanitized deadlock or serialization conflict."""

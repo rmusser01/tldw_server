@@ -26,7 +26,7 @@ import tempfile
 import time
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -52,6 +52,7 @@ from .audio_stream_protocol import (
 from .ws_control_protocol import WSControlProtocolConfig, WSControlSession
 
 # Import existing implementations
+from .stt_execution_contract import is_transcription_error_message as _canonical_stt_error
 from .Audio_Transcription_Nemo import (
     load_canary_model,
     load_parakeet_model,
@@ -77,7 +78,6 @@ except ImportError as exc:  # pragma: no cover - provide safe fallbacks
 from .model_utils import normalize_model_and_variant
 
 _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS = (
-    asyncio.CancelledError,
     asyncio.TimeoutError,
     AssertionError,
     AttributeError,
@@ -304,8 +304,9 @@ def _resample_audio_if_needed(audio, sample_rate, target_sr=16000):  # type: ign
         x_old = np.linspace(0.0, 1.0, num=arr.shape[0], endpoint=False)
         x_new = np.linspace(0.0, 1.0, num=new_len, endpoint=False)
         return np.interp(x_new, x_old, arr).astype(np.float32, copy=False)
-    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
-        return audio
+    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as exc:
+        # Returning the input would hand back audio at sample_rate labelled as target_sr.
+        raise ValueError(f"Could not resample audio from {sample_rate} Hz to {target_sr} Hz") from exc
 
 # Optional torch/torchaudio/Nemo modules for Parakeet RNNT streaming.
 # Keep these lazy so importing this module in unit tests never forces native
@@ -400,11 +401,9 @@ def _is_transcription_error_message(text: str) -> bool:
     lib_mod = sys.modules.get(
         "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib"
     )
-    if lib_mod is None:
-        return False
     _impl = getattr(lib_mod, "is_transcription_error_message", None)
     if not callable(_impl):
-        return False
+        return _canonical_stt_error(text)
     try:
         return bool(_impl(text))
     except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
@@ -504,6 +503,12 @@ try:  # pragma: no cover - optional integration path
             """
             return await self._core.process_audio_chunk(audio_data)  # type: ignore
 
+        def iter_audio_frames(self, audio_data: bytes) -> AsyncIterator[dict[str, Any]]:
+            return self._core.iter_audio_frames(audio_data)
+
+        async def flush(self) -> Optional[dict[str, Any]]:
+            return await self._core.flush()
+
         def get_full_transcript(self) -> str:
             """
             Retrieve the concatenated transcript produced by the underlying transcriber.
@@ -599,6 +604,8 @@ class SileroTurnDetector:
         self._backend: str = "silero_hub"
         self._onnx_session = None
         self._onnx_input_name: Optional[str] = None
+        self._vad_audio_remainder = np.empty(0, dtype=np.float32)
+        self._vad_runtime_exceptions = _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS
 
         if not enabled:
             self.unavailable_reason = "disabled"
@@ -689,6 +696,15 @@ class SileroTurnDetector:
                 )
                 return
 
+            torch_mod = _get_torch_module()
+            script_error = getattr(getattr(torch_mod, "jit", None), "Error", None)
+            if (
+                isinstance(script_error, type)
+                and issubclass(script_error, Exception)
+                and script_error is not Exception
+            ):
+                self._vad_runtime_exceptions += (script_error,)
+
             self._iterator = VADIterator(
                 model=model,
                 threshold=self._vad_threshold,
@@ -697,11 +713,15 @@ class SileroTurnDetector:
                 speech_pad_ms=30,
             )
             self.available = True
-        except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as err:  # pragma: no cover - defensive; exercised in fail-open tests
-            self.unavailable_reason = str(err)
-            logger.warning(f"Silero VAD failed to initialize; continuing without auto-commit: {err}")
+        except self._vad_runtime_exceptions as err:
+            self.unavailable_reason = "vad_initialization_error"
+            logger.warning(
+                "Silero VAD failed to initialize; continuing without auto-commit error_type={}",
+                type(err).__name__,
+            )
             self.available = False
             self._iterator = None
+            self._vad_audio_remainder = np.empty(0, dtype=np.float32)
 
     @property
     def last_trigger_at(self) -> Optional[float]:
@@ -710,13 +730,16 @@ class SileroTurnDetector:
 
     def _saw_speech(self, vad_result: Any) -> bool:
         """Best-effort speech detection from Silero iterator outputs."""
-        if vad_result is None:
-            return False
         try:
+            triggered = getattr(self._iterator, "triggered", None)
+            if isinstance(triggered, bool):
+                return triggered
+            if vad_result is None:
+                return False
             if isinstance(vad_result, dict):
                 if vad_result.get("speech_timestamps"):
                     return True
-                if vad_result.get("start") is not None or vad_result.get("end") is not None:
+                if vad_result.get("start") is not None:
                     return True
                 probs = vad_result.get("speech_probs") or vad_result.get("probs")
                 if probs:
@@ -730,7 +753,7 @@ class SileroTurnDetector:
 
     def observe(self, audio_bytes: bytes) -> bool:
         """
-        Feed an audio chunk into the detector.
+        Feed an audio chunk into the detector, retaining incomplete Silero windows.
 
         Returns True exactly once per speech turn when silence >= turn_stop_secs
         occurs after a detected speech span (minimum utterance guard applied).
@@ -779,24 +802,40 @@ class SileroTurnDetector:
                 audio_np = np.frombuffer(audio_bytes, dtype=np.float32)
                 if audio_np.size == 0:
                     return False
-                audio_in = audio_np
-                # Prefer torch tensor input when available (Silero expects torch tensors)
+                if self._vad_audio_remainder.size:
+                    audio_np = np.concatenate((self._vad_audio_remainder, audio_np))
+                self._vad_audio_remainder = np.empty(0, dtype=np.float32)
+                window_samples = 512 if self._sample_rate == 16000 else 256
+                complete_samples = audio_np.size - audio_np.size % window_samples
+                if complete_samples == 0:
+                    self._vad_audio_remainder = audio_np.copy()
+                    return False
+
                 torch_mod = _get_torch_module()
-                if torch_mod is not None:
-                    try:
-                        audio_in = torch_mod.from_numpy(audio_np)  # type: ignore
-                    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
-                        audio_in = audio_np
-                vad_result = self._iterator(audio_in, return_seconds=False)
-                speech_detected = self._saw_speech(vad_result)
-            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as err:
-                logger.warning(f"Silero VAD failed during observe; disabling auto-commit: {err}")
+                speech_detected = False
+                for start in range(0, complete_samples, window_samples):
+                    audio_in = audio_np[start : start + window_samples].copy()
+                    # Silero expects Torch tensors when Torch is available.
+                    if torch_mod is not None:
+                        try:
+                            audio_in = torch_mod.from_numpy(audio_in)  # type: ignore
+                        except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+                            pass
+                    vad_result = self._iterator(audio_in, return_seconds=False)
+                    speech_detected = self._saw_speech(vad_result) or speech_detected
+                self._vad_audio_remainder = audio_np[complete_samples:].copy()
+            except self._vad_runtime_exceptions as err:
+                logger.warning(
+                    "Silero VAD failed during observe; disabling auto-commit error_type={}",
+                    type(err).__name__,
+                )
                 self.available = False
-                self.unavailable_reason = str(err)
+                self.unavailable_reason = "vad_runtime_error"
+                self._vad_audio_remainder = np.empty(0, dtype=np.float32)
                 try:
                     if hasattr(self._iterator, "reset_states"):
                         self._iterator.reset_states()
-                except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+                except self._vad_runtime_exceptions:
                     pass
                 return False
 
@@ -821,11 +860,21 @@ class SileroTurnDetector:
             self._speech_started_at = None
             self._last_speech_at = None
             self._last_trigger_at = now
+            self._vad_audio_remainder = np.empty(0, dtype=np.float32)
             try:
                 if hasattr(self._iterator, "reset_states"):
                     self._iterator.reset_states()
             except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
                 pass
+            except self._vad_runtime_exceptions as err:
+                self.available = False
+                self.unavailable_reason = "vad_runtime_error"
+                self._last_trigger_at = None
+                logger.warning(
+                    "Silero VAD failed during reset; disabling auto-commit error_type={}",
+                    type(err).__name__,
+                )
+                return False
             return True
 
         return False
@@ -2521,6 +2570,18 @@ class Qwen3ASRStreamingTranscriber(BaseStreamingTranscriber):
             return ""
 
 
+async def _iter_audio_frames(transcriber, audio: bytes) -> AsyncIterator[dict[str, Any]]:
+    """Publish multiple ready windows when the backend supports them."""
+    frames = getattr(transcriber, "iter_audio_frames", None)
+    if frames is None:
+        result = await transcriber.process_audio_chunk(audio)
+        if result:
+            yield result
+    else:
+        async for result in frames(audio):
+            yield result
+
+
 class UnifiedStreamingTranscriber:
     """
     Factory and unified interface for streaming transcribers.
@@ -2562,6 +2623,16 @@ class UnifiedStreamingTranscriber:
         if not self.transcriber:
             raise RuntimeError("Transcriber not initialized")
         return await self.transcriber.process_audio_chunk(audio_data)
+
+    def iter_audio_frames(self, audio: bytes) -> AsyncIterator[dict[str, Any]]:
+        if not self.transcriber:
+            raise RuntimeError("Transcriber not initialized")
+        return _iter_audio_frames(self.transcriber, audio)
+
+    async def flush(self) -> Optional[dict[str, Any]]:
+        """Finalize pending audio for backends that provide a commit hook."""
+        flush = getattr(self.transcriber, "flush", None)
+        return await flush() if flush else None
 
     def get_full_transcript(self) -> str:
         """Get complete transcript."""
@@ -3106,7 +3177,7 @@ async def handle_unified_websocket(
 
         # Do not send a ready status frame to minimize protocol chatter
 
-        async def _emit_full_transcript(commit_received_at: Optional[float], *, auto_commit: bool = False) -> None:
+        async def _emit_full_transcript(commit_received_at: Optional[float], *, auto_commit: bool = False) -> bool:
             """
             Emit the full transcript and related artifacts, mirroring the manual commit path.
 
@@ -3116,7 +3187,12 @@ async def handle_unified_websocket(
             """
             nonlocal transcript_dirty, full_transcript_emitted
             if transcriber is None:
-                return
+                return True
+            flush = getattr(transcriber, "flush", None)
+            if flush:
+                final = await flush()
+                if final and not await _publish_transcription(final):
+                    return False
             full_transcript = transcriber.get_full_transcript()
             _final_emit_at = time.time()
             _eos_detected_at = _final_emit_at
@@ -3236,17 +3312,21 @@ async def handle_unified_websocket(
             transcript_dirty = False
             for frame in diarization_followup_frames:
                 await stream.send_json(frame)
+            return True
 
         async def _process_audio_chunk(audio_bytes: bytes) -> bool:
             nonlocal transcript_dirty
             if transcriber is None:
                 return True
 
-            result = await transcriber.process_audio_chunk(audio_bytes)
             transcript_dirty = True
-            if not result:
-                return True
+            async for result in _iter_audio_frames(transcriber, audio_bytes):
+                if not await _publish_transcription(result):
+                    return False
+            return True
 
+        async def _publish_transcription(result: dict[str, Any]) -> bool:
+            """Send one decoded segment through the shared persistence and WebSocket path."""
             # Detect STT error sentinels so they do not leak as user text.
             text_field = result.get("text")
             if isinstance(text_field, str) and _is_transcription_error_message(text_field):
@@ -3356,11 +3436,11 @@ async def handle_unified_websocket(
                             turn_detector = None
                     if not await _process_audio_chunk(audio_bytes):
                         return
-                    if auto_commit_triggered:
-                        await _emit_full_transcript(
-                            commit_received_at=getattr(turn_detector, "last_trigger_at", None),
-                            auto_commit=True,
-                        )
+                    if auto_commit_triggered and not await _emit_full_transcript(
+                        commit_received_at=getattr(turn_detector, "last_trigger_at", None),
+                        auto_commit=True,
+                    ):
+                        return
 
                 elif data.get("type") in {"control", "commit", "reset", "stop"}:
                     decision = control_session.handle_frame(data)
@@ -3397,7 +3477,8 @@ async def handle_unified_websocket(
 
                     if decision.should_emit_full_transcript:
                         if transcript_dirty or not full_transcript_emitted:
-                            await _emit_full_transcript(time.time(), auto_commit=False)
+                            if not await _emit_full_transcript(time.time(), auto_commit=False):
+                                return
 
                     if decision.should_close:
                         paused_audio_chunks.clear()

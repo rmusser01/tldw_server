@@ -7,22 +7,23 @@ import sqlite3
 import threading
 from typing import Any, Protocol
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
 from tldw_Server_API.app.core.DB_Management.db_migration import DatabaseMigrator, MigrationError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     SchemaError,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.schema.features.fts import (
-    ensure_sqlite_fts_structures,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media import (
-    apply_sqlite_core_media_schema,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
+    MEDIA_NONCRITICAL_EXCEPTIONS,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.schema.document_workspace_schema import (
     ensure_sqlite_document_workspace_schema,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
-    MEDIA_NONCRITICAL_EXCEPTIONS,
+from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media import (
+    apply_sqlite_core_media_schema,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.features.fts import (
+    ensure_sqlite_fts_structures,
 )
 
 try:
@@ -124,12 +125,15 @@ CREATE VIRTUAL TABLE IF NOT EXISTS content_items_fts USING fts5(
 );
 """
 
+MIN_SUPPORTED_SQLITE_MEDIA_DB_MIGRATION_VERSION = 22
+
 
 class _SupportsExecutescript(Protocol):
     def executescript(self, script: str) -> Any: ...
 
 
 class SupportsSqlitePostCoreStructures(Protocol):
+    backend: DatabaseBackend
     _CLAIMS_TABLE_SQL: str
     _MEDIA_FILES_TABLE_SQL: str
     _TTS_HISTORY_TABLE_SQL: str
@@ -153,6 +157,7 @@ def ensure_sqlite_post_core_structures(
 ) -> None:
     """Ensure follow-up SQLite structures after the core media schema exists."""
 
+    db._ensure_sqlite_claims_extensions(conn)
     db._ensure_sqlite_data_tables(conn)
     ensure_sqlite_fts_structures(db, conn)
     conn.executescript(_SQLITE_COLLECTIONS_AND_CONTENT_ITEMS_SQL)
@@ -160,7 +165,6 @@ def ensure_sqlite_post_core_structures(
     ensure_sqlite_document_workspace_schema(conn)
     db._ensure_sqlite_visibility_columns(conn)
     db._ensure_sqlite_source_hash_column(conn)
-    db._ensure_sqlite_claims_extensions(conn)
     db._ensure_sqlite_email_schema(conn)
 
 
@@ -172,18 +176,19 @@ def ensure_sqlite_post_core_structures(
 # declared current. The version check below is still performed on every
 # construction; only the redundant re-creation of known-present structures is
 # skipped once it has succeeded for a given database.
-_VERIFIED_SCHEMAS: set[tuple[str, int, int, int]] = set()
+_VERIFIED_SCHEMAS: dict[str, tuple[str, int, int, int, int]] = {}
 _VERIFIED_SCHEMAS_LOCK = threading.Lock()
 
 
 def _schema_verification_key(
     db: SupportsSqlitePostCoreStructures, target_version: int
-) -> tuple[str, int, int, int] | None:
+) -> tuple[str, int, int, int, int] | None:
     """Return a process-cache identity for an on-disk database, else ``None``.
 
-    The device/inode pair is part of the key so a database that is deleted and
-    recreated at the same path (test teardown, a restored backup) is verified
-    again rather than trusted. ``None`` disables caching entirely, which is the
+    Device/inode and change time distinguish a replaced or modified file, even
+    when the filesystem reuses an inode after deletion. Ordinary file changes
+    may require another verification; unchanged warm requests reuse it.
+    ``None`` disables caching entirely, which is the
     required behaviour for in-memory databases: those are distinct per
     connection despite sharing a path.
     """
@@ -196,7 +201,7 @@ def _schema_verification_key(
         stat = os.stat(path)
     except OSError:
         return None
-    return (str(path), int(target_version), stat.st_dev, stat.st_ino)
+    return (str(path), int(target_version), stat.st_dev, stat.st_ino, stat.st_ctime_ns)
 
 
 def reset_schema_verification_cache() -> None:
@@ -224,27 +229,20 @@ def bootstrap_sqlite_schema(db: SupportsSqlitePostCoreStructures) -> None:
 
         if current_db_version == target_version:
             verification_key = _schema_verification_key(db, target_version)
-            if verification_key is not None and verification_key in _VERIFIED_SCHEMAS:
+            if (
+                verification_key is not None
+                and _VERIFIED_SCHEMAS.get(verification_key[0]) == verification_key
+            ):
                 # Structures already verified for this database in this process.
                 return
 
             logging.debug("Database schema is up to date.")
-            try:
-                conn.executescript(db._CLAIMS_TABLE_SQL)
-                conn.executescript(db._MEDIA_FILES_TABLE_SQL)
-                conn.executescript(db._TTS_HISTORY_TABLE_SQL)
-                ensure_sqlite_post_core_structures(db, conn)
-                logging.debug("Verified FTS tables and visibility columns exist.")
-            except (sqlite3.Error, DatabaseError) as bootstrap_err:
-                logging.warning(
-                    "Could not verify/create FTS tables on already correct schema version: {}",
-                    bootstrap_err,
-                )
-            else:
-                # Only remember verifications that actually completed.
-                if verification_key is not None:
-                    with _VERIFIED_SCHEMAS_LOCK:
-                        _VERIFIED_SCHEMAS.add(verification_key)
+            conn.executescript(db._MEDIA_FILES_TABLE_SQL)
+            conn.executescript(db._TTS_HISTORY_TABLE_SQL)
+            ensure_sqlite_post_core_structures(db, conn)
+            if verification_key is not None:
+                with _VERIFIED_SCHEMAS_LOCK:
+                    _VERIFIED_SCHEMAS[verification_key[0]] = verification_key
             return
 
         if current_db_version > target_version:
@@ -267,7 +265,29 @@ def bootstrap_sqlite_schema(db: SupportsSqlitePostCoreStructures) -> None:
                     apply_sqlite_core_media_schema(db, conn)
                     ensure_sqlite_post_core_structures(db, conn)
                 else:
-                    conn.close()
+                    if (
+                        current_db_version
+                        < MIN_SUPPORTED_SQLITE_MEDIA_DB_MIGRATION_VERSION
+                    ):
+                        # Cleanup must not mask the primary unsupported-schema error.
+                        try:
+                            db.backend.get_pool().invalidate_connection(conn)
+                        except Exception:
+                            logger.exception(
+                                "Failed to invalidate rejected legacy Media DB connection "
+                                f"(schema_version={current_db_version}, connection_id={id(conn)})"
+                            )
+                        raise SchemaError(
+                            "unsupported legacy Media DB schema version "
+                            f"{current_db_version}; minimum supported automatic "
+                            "upgrade version is "
+                            f"{MIN_SUPPORTED_SQLITE_MEDIA_DB_MIGRATION_VERSION}. "
+                            "Create a backup and follow the legacy SQLite Media DB "
+                            "recovery workflow in Docs/Database_Migrations.md "
+                            "before starting this server version."
+                        )
+
+                    db.backend.get_pool().invalidate_connection(conn)
 
                     migrations_dir = None
                     db_name = os.path.basename(db.db_path_str)
@@ -319,8 +339,7 @@ def bootstrap_sqlite_schema(db: SupportsSqlitePostCoreStructures) -> None:
                                 "No migration scripts to apply (status={}); proceeding with FTS/setup checks",
                                 status,
                             )
-                        conn = sqlite3.connect(db.db_path_str, check_same_thread=False)
-                        conn.row_factory = sqlite3.Row
+                        conn = db.get_connection()
                         final_db_version = db._get_db_version(conn)
                         if final_db_version != target_version:
                             raise SchemaError(

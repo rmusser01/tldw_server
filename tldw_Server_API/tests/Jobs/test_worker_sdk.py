@@ -1,6 +1,7 @@
 import asyncio
 import gc
 import sqlite3
+from typing import Any
 
 import pytest
 
@@ -89,6 +90,21 @@ async def test_completion_token_binding_is_opt_in_for_success_and_failure(
     assert stored["status"] == ("failed" if fails else "completed")
     assert bool(stored["completion_token"]) is bind_completion_token
 
+
+
+@pytest.mark.asyncio
+async def test_handler_losing_its_lease_skips_terminal_writes(tmp_path):
+    """The SDK leaves finalization to lease recovery and the current worker."""
+    manager = JobManager(tmp_path / "lost-lease.db")
+    job = manager.create_job(domain="media_ingest", queue="default", job_type="media_ingest_item", payload={}, owner_user_id="1")
+    sdk = WorkerSDK(manager, WorkerConfig(domain="media_ingest", queue="default", worker_id="worker"))
+
+    async def handler(_job):
+        sdk.stop()
+        raise worker_sdk_module.WorkerLeaseLost()
+
+    await asyncio.wait_for(sdk.run(handler=handler), timeout=5)
+    assert manager.get_job(job["id"])["status"] == "processing"
 
 def _slides_jobs_key(character: str) -> str:
     return "slides:v1:" + character * 64
@@ -647,8 +663,24 @@ async def test_run_success_completes_job(monkeypatch, tmp_path):
     calls = []
     orig_complete = jm.complete_job
 
-    def spy_complete(job_id, **kwargs):
-
+    def spy_complete(
+        job_id: int,
+        *,
+        result: dict[str, Any] | None,
+        worker_id: str | None,
+        lease_id: str | None,
+        completion_token: str | None,
+        expected_uuid: str | None,
+        enforce: bool | None,
+    ) -> bool:
+        kwargs = {
+            "result": result,
+            "worker_id": worker_id,
+            "lease_id": lease_id,
+            "completion_token": completion_token,
+            "expected_uuid": expected_uuid,
+            "enforce": enforce,
+        }
         calls.append({"job_id": job_id, **kwargs})
         return orig_complete(job_id, **kwargs)
 
@@ -665,6 +697,7 @@ async def test_run_success_completes_job(monkeypatch, tmp_path):
     await asyncio.wait_for(sdk.run(handler=handler), timeout=1)
 
     assert calls and int(calls[0]["job_id"]) == int(job["id"])
+    assert calls[0]["expected_uuid"] == job["uuid"]
     stored = jm.get_job(int(job["id"]))
     assert stored["status"] == "completed"
 

@@ -8,6 +8,7 @@ import re
 from html.parser import HTMLParser
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -15,6 +16,7 @@ from urllib.parse import urlparse
 from loguru import logger
 
 from tldw_Server_API.app.core.Collections.embedding_queue import enqueue_embeddings_job_for_item
+from tldw_Server_API.app.core.Collections.output_files import publish_output_text
 from tldw_Server_API.app.core.Collections.reading_importers import ReadingImportItem, normalize_import_items
 from tldw_Server_API.app.core.Collections.utils import (
     hash_text_sha256,
@@ -24,6 +26,7 @@ from tldw_Server_API.app.core.Collections.utils import (
     truncate_text_hard,
     word_count,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ContentItemRow
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.exceptions import (
@@ -215,10 +218,8 @@ class ReadingArchiveService:
         timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%S")
         safe_title = _safe_filename_fragment(title, max_len=40)
         filename = f"reading_archive_{item_id}_{safe_title}_{timestamp}.md"
-        outputs_dir = DatabasePaths.get_user_outputs_dir(self.user_id)
-        await asyncio.to_thread(outputs_dir.mkdir, parents=True, exist_ok=True)
+        outputs_dir = await asyncio.to_thread(DatabasePaths.get_user_outputs_dir, self.user_id)
         path = outputs_dir / filename
-        await asyncio.to_thread(path.write_text, content, encoding="utf-8")
 
         metadata = {
             "item_id": item_id,
@@ -228,15 +229,17 @@ class ReadingArchiveService:
             "format": "md",
             "title": title,
         }
-        output_row = self.collections.create_output_artifact(
+        register = partial(
+            self.collections.create_output_artifact,
+            disambiguate_title=True,
             type_="reading_archive",
             title=f"{title} (archive {timestamp})",
             format_="md",
-            storage_path=filename,
             metadata_json=json.dumps(metadata, ensure_ascii=False),
             media_item_id=media_item_id,
             retention_until=self.resolve_archive_retention(),
         )
+        output_row = await asyncio.to_thread(publish_output_text, path, content, register)
         return int(output_row.id), None
 
 
@@ -467,7 +470,6 @@ class ReadingService:
             }
 
         try:
-            from tldw_Server_API.app.api.v1.schemas.media_request_models import AddMediaForm
             from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
             from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter import (
                 resolve_default_transcription_model,
@@ -476,6 +478,7 @@ class ReadingService:
                 prepare_chunking_options_dict,
             )
             from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import TempDirManager
+            from tldw_Server_API.app.core.Ingestion_Media_Processing.media_request_models import AddMediaForm
             from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (
                 process_document_like_item,
             )
@@ -718,6 +721,8 @@ class ReadingService:
                     body_text=archive_text,
                     media_item_id=item_row.media_id,
                 )
+            except DatabaseError:
+                archive_error = "archive_failed:storage_unavailable"
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
                 archive_error = f"archive_failed:{exc}"
             meta_patch: dict[str, object] = {"archive_requested": True}

@@ -665,14 +665,14 @@ class TestCharacterMemoryEndpointDbErrorMapping:
             def get_persona_profile(self, persona_id: str, user_id: str):
                 return {"id": persona_id, "user_id": user_id}
 
-            def get_messages_for_conversation(self, chat_id: str, limit: int, offset: int):
+            def get_recent_memory_messages(self, chat_id: str, limit: int, *, conversation_client_id: str):
                 assert chat_id == "chat-1"
                 return [{"role": "user", "content": "I like tea.", "deleted": False}]
 
             def list_persona_memory_entries(self, **_kwargs):
                 return []
 
-            def add_persona_memory_entry(self, _payload):
+            def add_persona_memory_entries(self, _entries):
                 raise RuntimeError("memory persist exploded at /private/character-memory.db")
 
         def _fake_extract_character_memories(**_kwargs):
@@ -689,17 +689,18 @@ class TestCharacterMemoryEndpointDbErrorMapping:
             _fake_extract_character_memories,
         )
 
-        response = await character_memory.extract_character_memories_endpoint(
-            character_id="42",
-            body=CharacterMemoryExtractRequest(chat_id="chat-1"),
-            db=_PersistFailDb(),
-            current_user=User(id=1, username="tester", email=None, is_active=True),
-        )
+        from fastapi import HTTPException
 
-        assert response.extracted == 0
-        assert response.skipped_duplicates == 0
-        assert response.memories == []
-        fake_logger.warning.assert_called_once_with("Failed to persist extracted memory")
+        with pytest.raises(HTTPException) as failure:
+            await character_memory.extract_character_memories_endpoint(
+                character_id="42",
+                body=CharacterMemoryExtractRequest(chat_id="chat-1"),
+                db=_PersistFailDb(),
+                current_user=User(id=1, username="tester", email=None, is_active=True),
+            )
+        assert failure.value.status_code == 500
+        assert failure.value.detail == "Failed to persist extracted memories"
+        fake_logger.warning.assert_called_once_with("Failed to persist extracted memories")
 
 
 # ---------------------------------------------------------------------------
@@ -722,8 +723,8 @@ class TestExtractionTrigger:
 
     def test_disabled_extraction_skips(self):
         from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import (
-            _maybe_trigger_character_memory_extraction,
             _extraction_message_counters,
+            _maybe_trigger_character_memory_extraction,
         )
         bt = MagicMock()
         _maybe_trigger_character_memory_extraction(
@@ -735,8 +736,8 @@ class TestExtractionTrigger:
 
     def test_counter_increments(self):
         from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import (
-            _maybe_trigger_character_memory_extraction,
             _extraction_message_counters,
+            _maybe_trigger_character_memory_extraction,
         )
         key = "test_user:test_chat"
         _extraction_message_counters.pop(key, None)
@@ -763,3 +764,99 @@ class TestExtractionTrigger:
 
         # Clean up
         _extraction_message_counters.pop(key, None)
+
+
+@pytest.mark.unit
+def test_memory_extraction_lets_an_llm_quota_refusal_through(monkeypatch):
+    """A refusal is not reported as "no memories found" (TASK-13638)."""
+    from tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction import (
+        extract_character_memories,
+    )
+    from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+
+    def _refused(**_kwargs):
+        raise LLMQuotaExceededError(
+            category="llm_tokens_month", current=0, limit=0, message="Monthly LLM token limit reached", retry_after=60
+        )
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_orchestrator.chat_api_call", _refused)
+
+    with pytest.raises(LLMQuotaExceededError):
+        extract_character_memories(
+            [{"sender": "user", "content": "I like green tea."}], "Bob", "Al", [], api_endpoint="openai"
+        )
+
+
+@pytest.mark.unit
+def test_completion_envelope_preserves_json_escapes_in_memory_content(monkeypatch):
+    from tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction import extract_character_memories
+
+    content = 'Saved "North Pier" as Jo\'s favorite harbor.'
+    envelope = {"choices": [{"message": {"content": json.dumps({"memories": [{"content": content}]})}}]}
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_orchestrator.chat_api_call", lambda **kwargs: envelope)
+    result = extract_character_memories([], "Luna", "Alex", [], api_endpoint="fixture")
+    assert [memory["content"] for memory in result.unique] == [content]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("response", [
+    {"choices": [{}]}, {"choices": [None]}, {"choices": [{"message": {"content": '{"unrelated": []}'}}]},
+    {"choices": [{"message": {"content": '{"memories": []'}}]},
+])
+def test_invalid_completion_does_not_become_an_empty_extraction(monkeypatch, response):
+    from tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction import extract_character_memories
+    from tldw_Server_API.app.core.exceptions import ChatProviderError
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_orchestrator.chat_api_call", lambda **kwargs: response)
+    with pytest.raises(ChatProviderError):
+        extract_character_memories([], "Luna", "Alex", [], api_endpoint="fixture")
+
+
+@pytest.mark.unit
+def test_memory_lookup_reads_select_only_prompt_fields_in_standalone_scopes():
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.chacha.character_store import CharacterStore
+    from tldw_Server_API.app.core.DB_Management.chacha.message_store import MessageStore
+
+    calls = []
+    def execute(sql, params, *, read_only=False):
+        calls.append((sql, params, read_only))
+        return SimpleNamespace(fetchall=lambda: [], fetchone=lambda: None)
+
+    ctx = SimpleNamespace(execute_query=execute)
+    db = SimpleNamespace(
+        backend_type=BackendType.POSTGRESQL, client_id="1", execute_query=execute,
+        _CHARACTER_CARD_JSON_FIELDS=(), _deserialize_row_fields=lambda *_args: None,
+    )
+    CharacterStore(db).get_character_card_by_id(1)
+    assert calls[-1][-1] is True
+    assert MessageStore(ctx).get_recent_memory_messages("chat", 2, conversation_client_id="1") == []
+    sql, params, read_only = calls[-1]
+    assert read_only and params == ("chat", "1", 2)
+    assert "image_data" not in sql and "image_mime_type" not in sql
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_direct_json_memory_payload_keeps_literal_content(monkeypatch, wrapped):
+    from tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction import extract_character_memories
+
+    memories = [{"content": "Named Jo's skiff."}]
+    response = {"memories": memories} if wrapped else memories
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_orchestrator.chat_api_call", lambda **kwargs: response)
+    result = extract_character_memories([], "Luna", "Alex", [], api_endpoint="fixture")
+    assert [row["content"] for row in result.unique] == ["Named Jo's skiff."]
+
+
+@pytest.mark.unit
+def test_memory_api_serializes_driver_datetimes_and_leaves_sqlite_values_intact():
+    from datetime import datetime, timezone
+
+    from tldw_Server_API.app.api.v1.endpoints.character_memory import _row_to_response
+
+    stamp = datetime(2025, 3, 23, 13, 14, 15, 123456, tzinfo=timezone.utc)
+    sqlite_stamp = "2025-03-23T13:14:15.123456Z"
+    row = {"id": "memory", "created_at": stamp, "last_modified": sqlite_stamp}
+    response = _row_to_response(row, "5")
+    assert datetime.fromisoformat(response.created_at) == stamp
+    assert response.last_modified == sqlite_stamp

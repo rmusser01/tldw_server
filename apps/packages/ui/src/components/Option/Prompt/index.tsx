@@ -1,3 +1,6 @@
+import { PromptStudioStoreProvider } from "@/store/prompt-studio"
+import { usePromptInventory } from "@/hooks/usePromptInventory"
+import { usePromptLocalAuthority } from "@/hooks/usePromptLocalAuthority"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Skeleton,
@@ -31,15 +34,14 @@ import type { PromptListQueryState, PromptRowVM, PromptSavedView } from "./promp
 import React, { Suspense, useMemo, useRef, useState, useEffect } from "react"
 import { useTranslation } from "react-i18next"
 import { useNavigate, useSearchParams } from "react-router-dom"
-import {
-  getAllPrompts,
-  getDeletedPrompts
-} from "@/db/dexie/helpers"
+import { getAllPrompts } from "@/db/dexie/helpers"
 // getAllCopilotPrompts, upsertCopilotPrompts moved to usePromptInteractions hook
 import { tagColors } from "@/utils/color"
 // isFireFoxPrivateMode moved to usePromptUtilities hook
 // useConfirmDanger moved to usePromptUtilities hook
 import { useServerOnline } from "@/hooks/useServerOnline"
+import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
+import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
 import FeatureEmptyState from "@/components/Common/FeatureEmptyState"
 import ConnectFeatureBanner from "@/components/Common/ConnectFeatureBanner"
 import { Alert } from "@/components/ui/primitives"
@@ -49,6 +51,7 @@ import {
   pullFromStudio
 } from "@/services/prompt-sync"
 import {
+  fetchPromptCapabilities,
   type PromptCollection
 } from "@/services/prompts-api"
 // prompt-studio imports moved to usePromptInteractions hook
@@ -75,6 +78,12 @@ import { usePromptCollections } from "./hooks/usePromptCollections"
 import { usePromptUtilities } from "./hooks/usePromptUtilities"
 import { usePromptFilteredData } from "./hooks/usePromptFilteredData"
 import { usePromptInteractions } from "./hooks/usePromptInteractions"
+import {
+  classifyPromptRecipe,
+  cloneSavedRecipeSource,
+  getRecipePersistenceState
+} from "./prompt-recipe-library"
+import { isEditableTarget } from "@/utils/editable-target"
 
 const PromptDrawer = React.lazy(() =>
   import("./PromptDrawer").then((module) => ({ default: module.PromptDrawer }))
@@ -215,11 +224,32 @@ const readPromptGalleryDensity = (): PromptGalleryDensity => {
 }
 
 export const PromptBody = () => {
+  const authority = usePromptLocalAuthority()
+  if (!authority.ready && !authority.localOnlyReady) return null
+  return (
+    <PromptStudioStoreProvider key={authority.ready ? authority.ownerId ?? "local" : "resolving"}>
+      <PromptBodyForOwner ownerId={authority.ownerId} draftScopeKey={authority.ownerId ?? `local:${authority.boundaryKey}`} />
+    </PromptStudioStoreProvider>
+  )
+}
+
+const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null; draftScopeKey: string }) => {
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const { t } = useTranslation(["settings", "common", "option"])
   const navigate = useNavigate()
   const isOnline = useServerOnline()
+  const {
+    config: canonicalConnectionConfig,
+    loading: canonicalConnectionLoading
+  } = useCanonicalConnectionConfig()
+  const promptBackendKey = useMemo(
+    () =>
+      canonicalConnectionLoading || !canonicalConnectionConfig
+        ? null
+        : buildChatSurfaceScopeKeyFromConfig(canonicalConnectionConfig),
+    [canonicalConnectionConfig, canonicalConnectionLoading]
+  )
   // Get initial segment from URL param
   const initialSegment = getSegmentFromParam(searchParams.get("tab"))
 
@@ -230,9 +260,8 @@ export const PromptBody = () => {
   const projectFilter = searchParams.get("project")
 
   const [searchText, setSearchText] = useState("")
-  const [typeFilter, setTypeFilter] = useState<"all" | "system" | "quick">(
-    "all"
-  )
+  const [typeFilter, setTypeFilter] =
+    useState<PromptListQueryState["typeFilter"]>("all")
   const [usageFilter, setUsageFilter] = useState<"all" | "used" | "unused">(
     "all"
   )
@@ -284,17 +313,30 @@ export const PromptBody = () => {
 
   const debouncedSearchText = useDebounce(searchText, 300)
   const normalizedSearchText = debouncedSearchText.trim()
-  const shouldUseServerSearch = isOnline && normalizedSearchText.length > 0
 
-  const { data, status } = useQuery({
-    queryKey: ["fetchAllPrompts"],
-    queryFn: getAllPrompts
-  })
+  const { data, status } = usePromptInventory("fetchAllPrompts")
 
-  const { data: trashData, status: trashStatus } = useQuery({
-    queryKey: ["fetchDeletedPrompts"],
-    queryFn: getDeletedPrompts
+  const { data: trashData, status: trashStatus } = usePromptInventory("fetchDeletedPrompts", { deleted: true })
+
+  const { data: promptCapabilities } = useQuery({
+    queryKey: ["promptCapabilities", promptBackendKey],
+    queryFn: fetchPromptCapabilities,
+    enabled: isOnline && Boolean(promptBackendKey),
+    retry: false
   })
+  const recipePersistence = getRecipePersistenceState(
+    isOnline,
+    promptCapabilities
+  )
+  const savedRecipes = useMemo(
+    () =>
+      (Array.isArray(data) ? data : []).flatMap((prompt: any) =>
+        classifyPromptRecipe(prompt).kind === "recipe"
+          ? [cloneSavedRecipeSource(prompt)]
+          : []
+      ),
+    [data]
+  )
 
   // --- Utility Hooks ---
 
@@ -316,12 +358,14 @@ export const PromptBody = () => {
   // --- Hooks ---
 
   const sync = usePromptSync({
+    expectedOwnerId: ownerId,
     queryClient,
     isOnline,
     t
   })
 
   const editor = usePromptEditor({
+    expectedOwnerId: ownerId,
     queryClient,
     isOnline,
     t,
@@ -331,6 +375,7 @@ export const PromptBody = () => {
     getPromptRecordById,
     confirmDanger,
     syncPromptAfterLocalSave: sync.syncPromptAfterLocalSave,
+    recipePersistenceAvailable: recipePersistence.available,
     onEmptyTrashSuccess: () => {
       bulk.setTrashSelectedRowKeys([])
     }
@@ -349,6 +394,7 @@ export const PromptBody = () => {
   })
 
   const importExport = usePromptImportExport({
+    expectedOwnerId: ownerId,
     queryClient,
     data,
     isOnline,
@@ -391,6 +437,7 @@ export const PromptBody = () => {
   }, [editor.emptyTrashMutation, editor.isEmptyingTrash, emptyTrashConfirmText])
 
   const interactions = usePromptInteractions({
+    expectedOwnerId: ownerId,
     queryClient,
     isOnline,
     initialSegment,
@@ -415,7 +462,7 @@ export const PromptBody = () => {
     updateCopilotPrompt, isUpdatingCopilotPrompt,
     copyCopilotPromptToClipboard, copyPromptShareLink,
     insertPrompt, setInsertPrompt,
-    handleInsertChoice, handleUsePromptInChat,
+    handleInsertChoice, handleUsePromptInChat, handleApplyRecipe,
     localQuickTestPrompt, localQuickTestInput, setLocalQuickTestInput,
     localQuickTestOutput, isRunningLocalQuickTest, localQuickTestRunInfo,
     closeLocalQuickTestModal, handleQuickTest, runLocalQuickTest,
@@ -565,6 +612,10 @@ export const PromptBody = () => {
 
     const openPromptDrawer = (promptRecord: any) => {
       clearPromptParam()
+      if (classifyPromptRecipe(promptRecord).kind !== "ordinary") {
+        editor.openFullEditor(promptRecord)
+        return
+      }
       editor.setEditId(promptRecord.id)
       editor.setDrawerOpen(true)
       editor.setDrawerInitialValues({
@@ -656,8 +707,8 @@ export const PromptBody = () => {
         }
         try {
           const refreshedPrompts = await queryClient.fetchQuery({
-            queryKey: ["fetchAllPrompts"],
-            queryFn: getAllPrompts
+            queryKey: ["fetchAllPrompts", ownerId, "resolved"],
+            queryFn: () => getAllPrompts(ownerId)
           })
           const importedPrompt = (Array.isArray(refreshedPrompts)
             ? refreshedPrompts
@@ -730,7 +781,7 @@ export const PromptBody = () => {
         defaultValue: "The requested prompt could not be found. It may have been deleted."
       })
     })
-  }, [searchParams, data, status, setSearchParams, isOnline, queryClient, t, editor])
+  }, [searchParams, data, status, setSearchParams, isOnline, queryClient, t, editor, ownerId])
 
   const promptLoadFailed = status === "error"
   const copilotLoadFailed = isOnline && copilotStatus === "error"
@@ -751,25 +802,29 @@ export const PromptBody = () => {
     .filter(Boolean)
     .join(" ")
 
-  React.useEffect(() => {
-    // Only redirect from copilot/studio tab when offline (trash is local-only so always available)
-    if (!isOnline && (selectedSegment === "copilot" || selectedSegment === "studio")) {
-      setSelectedSegment("custom")
-    }
-  }, [isOnline, selectedSegment])
-
   // Handle ?edit=<id> and ?new=1 URL params for full editor
+  const handledEditorIntentRef = React.useRef<string | null>(null)
   useEffect(() => {
     if (status !== "success" || !Array.isArray(data)) return
     const editIdParam = searchParams.get("edit")
     const isNew = searchParams.get("new")
+    const intent = editIdParam ? `edit:${editIdParam}` : isNew === "1" ? "new" : null
+    if (!intent) {
+      handledEditorIntentRef.current = null
+      return
+    }
+    if (handledEditorIntentRef.current === intent) return
     if (editIdParam && !editor.fullEditorOpen) {
       const prompt = data.find((p: any) => String(p.id) === editIdParam)
       if (prompt) {
+        handledEditorIntentRef.current = intent
         editor.openFullEditor(prompt)
       }
     } else if (isNew === "1" && !editor.fullEditorOpen) {
+      handledEditorIntentRef.current = intent
       editor.openFullEditor()
+    } else if (editor.fullEditorOpen) {
+      handledEditorIntentRef.current = intent
     }
   }, [status, data, searchParams, editor.fullEditorOpen, editor.openFullEditor])
 
@@ -777,9 +832,7 @@ export const PromptBody = () => {
 
   const filteredDataHook = usePromptFilteredData({
     data,
-    isOnline,
     normalizedSearchText,
-    shouldUseServerSearch,
     projectFilter,
     typeFilter,
     syncFilter,
@@ -800,30 +853,14 @@ export const PromptBody = () => {
     t
   })
   const {
-    serverSearchStatus,
     allTags,
     pendingSyncCount,
     localSyncBatchPlan,
     sidebarCounts,
     sortedFilteredData,
     customPromptRows,
-    tableTotal,
-    hiddenServerResultsOnPage,
-    useServerSearchResults
+    tableTotal
   } = filteredDataHook
-
-  useEffect(() => {
-    if (!shouldUseServerSearch || serverSearchStatus !== "error") return
-    notification.warning({
-      message: t("managePrompts.searchServerFallback", {
-        defaultValue: "Server search unavailable"
-      }),
-      description: t("managePrompts.searchServerFallbackDesc", {
-        defaultValue:
-          "Falling back to local search results for this query."
-      })
-    })
-  }, [serverSearchStatus, shouldUseServerSearch, t])
 
   const filteredTrashData = useMemo(() => {
     if (!Array.isArray(trashData)) return []
@@ -846,9 +883,7 @@ export const PromptBody = () => {
     savedView
   }
 
-  const customPromptsLoading =
-    status === "pending" ||
-    (shouldUseServerSearch && serverSearchStatus === "pending")
+  const customPromptsLoading = status === "pending"
 
   React.useEffect(() => {
     // Only clear selection for items that are no longer visible
@@ -872,6 +907,19 @@ export const PromptBody = () => {
 
   // --- Callbacks ---
 
+  const handleOpenCustomPrompt = React.useCallback(
+    (promptId: string) => {
+      const promptRecord = getPromptRecordById(promptId)
+      if (!promptRecord) return
+      if (classifyPromptRecipe(promptRecord).kind !== "ordinary") {
+        editor.openFullEditor(promptRecord)
+        return
+      }
+      openPromptInspector(promptId)
+    },
+    [editor.openFullEditor, getPromptRecordById, openPromptInspector]
+  )
+
   const handleCopyCopilotToCustom = React.useCallback(
     (record: { key?: string; prompt?: string }) => {
       interactions.copyCopilotToCustom(record, editor.openCreateDrawer)
@@ -882,8 +930,7 @@ export const PromptBody = () => {
   // Keyboard shortcuts: N = new prompt, / = focus search, Esc = close drawer, ? = open shortcut help
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement
-      const isInput = target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable
+      const isInput = isEditableTarget(e.target)
       if (e.key === "Escape") {
         if (shortcutsHelpOpen) {
           setShortcutsHelpOpen(false)
@@ -1118,6 +1165,7 @@ export const PromptBody = () => {
     (row: PromptRowVM) => {
       const promptRecord = getPromptRecordById(row.id)
       const actionDisabled = isFireFoxPrivateMode || !promptRecord
+      const isRecipe = classifyPromptRecipe(promptRecord).kind === "recipe"
       return (
         <PromptActionsMenu
           promptId={row.id}
@@ -1125,6 +1173,7 @@ export const PromptBody = () => {
           syncStatus={row.syncStatus}
           serverId={row.serverId}
           inlineUseInChat={false}
+          isRecipe={isRecipe}
           onEdit={() => {
             if (!promptRecord) return
             editor.openFullEditor(promptRecord)
@@ -1135,12 +1184,20 @@ export const PromptBody = () => {
           }}
           onUseInChat={() => {
             if (!promptRecord) return
+            if (isRecipe) {
+              editor.openFullEditor(promptRecord)
+              return
+            }
             void handleUsePromptInChat(promptRecord)
           }}
-          onQuickTest={() => {
-            if (!promptRecord) return
-            void handleQuickTest(promptRecord)
-          }}
+          onQuickTest={
+            isRecipe
+              ? undefined
+              : () => {
+                  if (!promptRecord) return
+                  void handleQuickTest(promptRecord)
+                }
+          }
           onDelete={() => {
             if (!promptRecord) return
             void editor.handleDeletePrompt(promptRecord)
@@ -1582,7 +1639,10 @@ export const PromptBody = () => {
                   options={[
                     { label: t("managePrompts.filter.all", { defaultValue: "All types" }), value: "all" },
                     { label: t("managePrompts.filter.system", { defaultValue: "System" }), value: "system" },
-                    { label: t("managePrompts.filter.quick", { defaultValue: "Quick" }), value: "quick" }
+                    { label: t("managePrompts.filter.quick", { defaultValue: "Quick" }), value: "quick" },
+                    { label: "Recipes", value: "recipe" },
+                    { label: "System recipes", value: "recipe_system" },
+                    { label: "User recipes", value: "recipe_user" }
                   ]}
                 />
               </div>
@@ -1835,22 +1895,6 @@ export const PromptBody = () => {
 
         {customPromptsLoading && <Skeleton paragraph={{ rows: 8 }} />}
 
-        {useServerSearchResults && hiddenServerResultsOnPage > 0 && (
-          <Alert
-            variant="info"
-            className="mb-3"
-            title={t("managePrompts.search.localSubset", {
-              defaultValue: "Showing synced local matches only"
-            })}
-          >
-            {t("managePrompts.search.localSubsetDesc", {
-              defaultValue:
-                "{{count}} result(s) from this page are not saved locally yet.",
-              count: hiddenServerResultsOnPage
-            })}
-          </Alert>
-        )}
-
         {status === "success" && Array.isArray(data) && data.length === 0 && (
           <>
             <FeatureEmptyState
@@ -1927,7 +1971,7 @@ export const PromptBody = () => {
             selectedIds={bulk.selectedRowKeys.map((key) => String(key))}
             onQueryChange={handleCustomPromptTableQueryChange}
             onSelectionChange={(ids) => bulk.setSelectedRowKeys(ids)}
-            onRowOpen={openPromptInspector}
+            onRowOpen={handleOpenCustomPrompt}
             onEdit={editor.handleEditPromptById}
             onToggleFavorite={editor.handleTogglePromptFavorite}
             onOpenConflictResolution={sync.openConflictResolution}
@@ -1970,7 +2014,16 @@ export const PromptBody = () => {
                 defaultValue:
                   "Sync unavailable (offline). Showing last known status."
               }),
-              edit: t("managePrompts.tooltip.edit")
+                edit: t("managePrompts.tooltip.edit"),
+                recipe: t("managePrompts.recipe.badge", {
+                  defaultValue: "Recipe"
+                }),
+                recipeSystem: t("managePrompts.recipe.targetSystem", {
+                  defaultValue: "System"
+                }),
+                recipeUser: t("managePrompts.recipe.targetUser", {
+                  defaultValue: "User"
+                })
             }}
             paginationShowTotal={(total, range) =>
               t("managePrompts.pagination.summary", {
@@ -1994,7 +2047,7 @@ export const PromptBody = () => {
                   <PromptGalleryCard
                     key={prompt.id}
                     prompt={prompt}
-                    onClick={() => openPromptInspector(prompt.id)}
+                    onClick={() => handleOpenCustomPrompt(prompt.id)}
                     density={galleryDensity}
                     onToggleFavorite={(next) => editor.handleTogglePromptFavorite(prompt.id, next)}
                   />
@@ -2523,6 +2576,8 @@ export const PromptBody = () => {
   const renderPromptDrawer = () => (
     <Suspense fallback={deferredPromptSurfaceFallback}>
       <PromptDrawer
+        key={JSON.stringify([draftScopeKey, editor.drawerMode, editor.drawerInitialValues?.id ?? "new"])}
+        draftScopeKey={draftScopeKey}
         open={editor.drawerOpen}
         onClose={() => {
           editor.setDrawerOpen(false)
@@ -2540,13 +2595,25 @@ export const PromptBody = () => {
   const renderPromptFullPageEditor = () => (
     <Suspense fallback={deferredPromptSurfaceFallback}>
       <PromptFullPageEditor
+        key={JSON.stringify([draftScopeKey, editor.fullEditorMode, editor.fullEditorInitialValues?.id ?? "new"])}
+        draftScopeKey={draftScopeKey}
         open={editor.fullEditorOpen}
         onClose={editor.closeFullEditor}
         mode={editor.fullEditorMode}
         initialValues={editor.fullEditorInitialValues}
         onSubmit={editor.handleFullEditorSubmit}
-        isLoading={editor.fullEditorMode === "create" ? editor.savePromptLoading : editor.isUpdatingPrompt}
+        isLoading={editor.savePromptLoading || editor.isUpdatingPrompt}
         allTags={allTags}
+        savedRecipes={savedRecipes}
+        recipePersistenceAvailable={recipePersistence.available}
+        recipePersistenceUnavailableReason={recipePersistence.reason}
+        onApplyRecipe={(compiledText, target) => {
+          if (handleApplyRecipe(compiledText, target)) {
+            editor.closeFullEditor()
+          }
+        }}
+        onSaveRecipeAsNew={editor.handleSaveRecipeAsNew}
+        onUpdateRecipe={editor.handleUpdateRecipe}
       />
     </Suspense>
   )
@@ -2594,7 +2661,10 @@ export const PromptBody = () => {
         }}
         onSelect={(projectId) => {
           if (sync.promptToSync) {
-            sync.pushToStudioMutation({ localId: sync.promptToSync, projectId })
+            sync.pushToStudioMutation({
+              localId: sync.promptToSync,
+              projectId
+            })
           }
         }}
         loading={sync.isPushing}

@@ -38,7 +38,7 @@ plugins:
       enable_git_follow: false
       strict: false
       fallback_to_build_date: true
-      enable_creation_date: true
+      enable_creation_date: false
       type: timeago
       locale: en
 
@@ -59,13 +59,13 @@ markdown_extensions:
 
 extra:
   generator: false
-  version: v0.1.41
+  version: v0.1.47
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/rmusser01/tldw_server
       name: GitHub
 copyright: |
-  © 2024-2025 tldw_Server - v0.1.41 - <a href="https://github.com/rmusser01/tldw_server">GitHub</a>
+  © 2024-2025 tldw_Server - v0.1.47 - <a href="https://github.com/rmusser01/tldw_server">GitHub</a>
 
 nav:
   - Home: Wiki/index.md
@@ -74,6 +74,7 @@ nav:
       - Page And Feature Index: User_Guides/WebUI/Page_Feature_Index.md
       - Start, Account, And Settings: User_Guides/WebUI/Start_Account_Settings.md
       - Chat, Characters, And Assistants: User_Guides/WebUI/Chat_Characters_Assistants.md
+      - Avatar Settings: User_Guides/WebUI/Buddy_And_Persona_Management.md
       - Knowledge, Media, And Sources: User_Guides/WebUI/Knowledge_Media_Sources.md
       - Audio, Speech, And Audiobooks: User_Guides/WebUI/Audio_Speech_Audiobooks.md
       - Study, Writing, And Artifacts: User_Guides/WebUI/Study_Writing_Artifacts.md
@@ -100,6 +101,7 @@ nav:
           - Advanced Character Roleplay: User_Guides/WebUI_Extension/Advanced_Character_Roleplay_Guide.md
           - Character Cards: User_Guides/Server/Character_Cards_User_Guide.md
           - Personas: User_Guides/Server/Personas_User_Guide.md
+          - Persona Buddy: User_Guides/WebUI_Extension/Persona_Buddy_Guide.md
           - Prompt Engineering Notes: User_Guides/WebUI_Extension/Prompt_Engineering_Notes.md
       - Knowledge and Research:
           - Feature Map: User_Guides/Feature_Map.md
@@ -164,6 +166,7 @@ nav:
           - ChaChaNotes DB: Code_Documentation/Databases/ChaChaNotes_DB.md
           - Jobs Module: Code_Documentation/Jobs_Module.md
           - Jobs Manager: Code_Documentation/Jobs_Manager.md
+          - Claims Cluster Rebuild Jobs: Operations/Claims_Cluster_Rebuild_Jobs.md
       - Ingestion and Audio Internals:
           - Ingestion Media Processing: Code_Documentation/Ingestion_Media_Processing.md
           - Audio Pipeline: Code_Documentation/Ingestion_Pipeline_Audio.md

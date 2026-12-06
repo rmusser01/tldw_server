@@ -107,12 +107,13 @@ def test_db_path() -> Generator[Path, None, None]:
 
 @pytest.fixture
 def character_db(test_db_path) -> Generator[CharactersRAGDB, None, None]:
-    """Create a real CharactersRAGDB instance for testing."""
+    """Create a real DB owned by the HTTP fixture's user with test attribution."""
     # Use a temporary file database instead of in-memory to avoid threading issues
     # In-memory databases are not shared between connections in different threads
     db = CharactersRAGDB(
         db_path=str(test_db_path),
-        client_id="test_client"
+        client_id="test_client",
+        owner_user_id="1",
     )
 
     # Schema is initialized automatically in constructor
@@ -762,6 +763,8 @@ def test_client(test_env_vars, character_db):
         is_admin=True,
         is_active=True
     )
+    original_client_id = character_db.client_id
+    character_db.client_id = str(test_user.id)
 
     # Override database dependency
     def override_get_chacha_db_for_user():
@@ -795,6 +798,7 @@ def test_client(test_env_vars, character_db):
 
     # Restore API key
     settings_instance.SINGLE_USER_API_KEY = original_api_key
+    character_db.client_id = original_client_id
 
 @pytest.fixture
 def auth_headers():

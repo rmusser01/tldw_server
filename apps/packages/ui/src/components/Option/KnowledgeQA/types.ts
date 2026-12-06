@@ -11,12 +11,14 @@ export type QueryStage =
   | "generating"
   | "verifying"
   | "complete"
+  | "cancelled"
   | "error"
 
 export type ScopeSnapshot = {
   preset: RagPresetName
   sources: RagSettings["sources"]
   webFallback: boolean
+  keywordFilter?: RagSettings["keyword_filter"]
   collectionId: number | null
   includeMediaIds: number[]
   includeNoteIds: string[]
@@ -93,6 +95,8 @@ export type RagResult = {
     [key: string]: unknown
   }
   score?: number
+  // Untyped retrieval scores are ranking values, not measured relevance.
+  score_kind?: "ranking" | "relevance_probability"
   excerpt?: string
 }
 
@@ -116,6 +120,7 @@ export type RagContextData = {
     source_type?: string
     title?: string
     score?: number
+    score_kind?: RagResult["score_kind"]
     chunk_id?: string
     excerpt?: string
     evidence_origin?: EvidenceOrigin
@@ -231,6 +236,7 @@ export type KnowledgeSourceHealth = {
 }
 
 export type KnowledgeSourceHealthState = {
+  personalContentError?: string | null
   bySource: Partial<Record<RagSettings["sources"][number], KnowledgeSourceHealth>>
   sources: KnowledgeSourceHealth[]
   loading: boolean
@@ -286,6 +292,8 @@ export type KnowledgeQAMessage = {
 export type KnowledgeQAState = {
   // Search state
   query: string
+  // Question associated with displayed results; optional for legacy consumers.
+  resultQuery?: string | null
   isSearching: boolean
   hasSearched: boolean
   results: RagResult[]
@@ -295,6 +303,8 @@ export type KnowledgeQAState = {
   answerTrustReasonCodes: KnowledgeTrustReasonCode[]
   answerEvidenceOrigin: EvidenceOrigin | null
   extensionFailureState: ExtensionKnowledgeFailureState | null
+  // Captured request setting for the displayed completed result; null for legacy results.
+  completedGenerationEnabled: boolean | null
   searchDetails: SearchRuntimeDetails | null
   error: string | null
   queryWarning: string | null
@@ -329,7 +339,12 @@ export type KnowledgeQAState = {
 export type KnowledgeQAActions = {
   // Search actions
   setQuery: (query: string) => void
-  search: () => Promise<void>
+  /**
+   * Run a search. `queryOverride` lets the SearchBar submit path pass its
+   * local (un-debounced) query text so submission never races the 250ms
+   * reducer sync debounce (WP-08).
+   */
+  search: (queryOverride?: string) => Promise<void>
   cancelSearch: () => void
   clearResults: () => void
   rerunWithTokenLimit: (tokenLimit: number) => Promise<void>
@@ -337,8 +352,8 @@ export type KnowledgeQAActions = {
   setExtensionFailureState: (state: ExtensionKnowledgeFailureState | null) => void
 
   // Thread actions
-  createNewThread: (title?: string) => Promise<string>
-  startNewTopic: () => Promise<string>
+  createNewThread: (title?: string) => Promise<string | null>
+  startNewTopic: () => Promise<string | null>
   selectThread: (threadId: string) => Promise<ThreadHydrationResult>
   selectSharedThread: (shareToken: string) => Promise<ThreadHydrationResult>
   askFollowUp: (question: string) => Promise<void>
@@ -375,8 +390,13 @@ export type KnowledgeQAActions = {
 // Context value combining state and actions
 export type KnowledgeQAContextValue = KnowledgeQAState &
   KnowledgeQAActions & {
-    historyHydrated: boolean
-  }
+    historyHydrated: boolean;
+    client: import("./knowledgeQaClient").KnowledgeQaClient;
+    isAuthorityCurrent: () => boolean;
+    storageScopeKey: string | null;
+    notesAuthorityScope: string | null;
+    notesAuthorityId: string | null;
+  };
 
 // Export format options
 export type ExportFormat = "markdown" | "pdf" | "chatbook"

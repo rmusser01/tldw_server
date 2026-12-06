@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from tldw_Server_API.app.core.AuthNZ import initialize
+from tldw_Server_API.app.core.AuthNZ import initialize, rbac_seed
 
 pytestmark = pytest.mark.unit
 
@@ -49,9 +50,20 @@ async def test_sqlite_schema_readiness_retries_then_caches_only_success(
     tmp_path: Path,
 ) -> None:
     db_path = tmp_path / "readiness-retry.db"
-    pool = SimpleNamespace(pool=None, _sqlite_fs_path=db_path)
+
+    # Since da2fb8e3b7 the key is only cached once the baseline RBAC seed also
+    # succeeds, so the fake pool must support the seed's transaction.
+    @contextlib.asynccontextmanager
+    async def _transaction():
+        yield SimpleNamespace()
+
+    async def _noop_seed(*_args, **_kwargs) -> None:
+        return None
+
+    pool = SimpleNamespace(pool=None, _sqlite_fs_path=db_path, transaction=_transaction)
     calls: list[Path] = []
     _reset_schema_ensure_state(monkeypatch)
+    monkeypatch.setattr(rbac_seed, "ensure_baseline_rbac_seed", _noop_seed)
 
     async def _get_db_pool() -> object:
         return pool
@@ -66,11 +78,26 @@ async def test_sqlite_schema_readiness_retries_then_caches_only_success(
 
     with pytest.raises(RuntimeError, match="profile_version"):
         await initialize.ensure_authnz_schema_ready_once()
-    await initialize.ensure_authnz_schema_ready_once()
-    await initialize.ensure_authnz_schema_ready_once()
+    await asyncio.gather(*(initialize.ensure_authnz_schema_ready_once() for _ in range(4)))
 
     assert calls == [db_path, db_path]
     assert str(db_path) in initialize._SCHEMA_ENSURED_KEYS
+
+    second_path = tmp_path / "second.db"
+    pool._sqlite_fs_path = second_path
+    await initialize.ensure_authnz_schema_ready_once()
+    assert calls == [db_path, db_path, second_path]
+
+    pool.pool = object()
+    pool._sqlite_fs_path = tmp_path / "postgres-placeholder.db"
+    await initialize.ensure_authnz_schema_ready_once()
+    pool.pool = None
+    pool._sqlite_fs_path = ":memory:"
+    with pytest.raises(RuntimeError, match="in-memory"):
+        await initialize.ensure_authnz_schema_ready_once()
+    expected_paths = {str(db_path), str(second_path)}
+    assert expected_paths == initialize._SCHEMA_ENSURED_KEYS
+    assert calls == [db_path, db_path, second_path]
 
 
 @pytest.mark.asyncio

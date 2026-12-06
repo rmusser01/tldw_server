@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react"
+import React, { useEffect, useId, useRef, useState } from "react"
 import DOMPurify from "dompurify"
 
 export type MermaidTheme =
@@ -59,6 +59,7 @@ export const Mermaid: React.FC<MermaidProps> = ({
   ariaLabel,
   onRenderStateChange
 }) => {
+  const instanceId = useId().replace(/:/g, "")
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [theme, setTheme] = useState<MermaidTheme>(() => resolveMermaidTheme())
@@ -148,11 +149,14 @@ export const Mermaid: React.FC<MermaidProps> = ({
           mermaid.initialize({
             startOnLoad: false,
             theme,
-            securityLevel: "strict"
+            securityLevel: "strict",
+            // Without this, a failed render draws an error diagram into a
+            // `#d<id>` element on <body> and throws without removing it.
+            suppressErrorRendering: true
           })
           initializedThemeRef.current = theme
         }
-        const id = `mermaid-${hashCode(code)}-${renderIdRef.current++}`
+        const id = `mermaid-${instanceId}-${hashCode(code)}-${renderIdRef.current++}`
         const { svg, bindFunctions } = await mermaid.render(id, code)
         const sanitizedSvg = DOMPurify.sanitize(svg, {
           USE_PROFILES: { svg: true }
@@ -184,7 +188,7 @@ export const Mermaid: React.FC<MermaidProps> = ({
         renderSequenceRef.current += 1
       }
     }
-  }, [code, theme])
+  }, [code, instanceId, theme])
 
   if (typeof window === "undefined") {
     return (

@@ -1,4 +1,6 @@
 import pytest
+
+from tldw_Server_API.tests.lint._moved_endpoint_code import REPO_ROOT, moved_files
 from Helper_Scripts.ci.path_classifier import classify_paths
 
 
@@ -70,6 +72,10 @@ def test_openapi_fingerprint_does_not_hide_admin_ui_changes() -> None:
 @pytest.mark.parametrize(
     ("path", "backend_changed", "tldw_frontend_changed", "admin_ui_changed"),
     (
+        ("apps/packages/api-types/paths.d.ts", True, True, False),
+        ("apps/packages/api-types/package.json", True, True, False),
+        ("apps/packages/api-types/scripts/generate-api-types.mjs", True, True, False),
+        ("Helper_Scripts/export_openapi_schema.py", True, False, False),
         (
             "Helper_Scripts/ci/vitest_base_ratchet.py",
             True,
@@ -109,7 +115,7 @@ def test_openapi_fingerprint_does_not_hide_admin_ui_changes() -> None:
     ),
 )
 @pytest.mark.unit
-def test_shared_vitest_guardrail_selects_every_consuming_gate(
+def test_shared_contract_and_runner_paths_select_every_consuming_gate(
     path: str,
     backend_changed: bool,
     tldw_frontend_changed: bool,
@@ -135,6 +141,37 @@ def test_api_schema_change_enables_e2e() -> None:
     assert flags["e2e_changed"] is True
 
 
+def test_moved_endpoint_code_still_enables_e2e() -> None:
+    for path in (
+        "tldw_Server_API/app/api/v1/utils/chatops/ingress.py",
+        "tldw_Server_API/app/core/Sandbox/default_service.py",
+    ):
+        assert classify_paths([path])["e2e_changed"] is True
+
+
+def test_every_moved_endpoint_file_still_enables_e2e() -> None:
+    """A file moved out of endpoints/ must keep the required E2E trigger (TASK-13950.20)."""
+    paths = {p.relative_to(REPO_ROOT).as_posix() for p in moved_files()}
+    paths.add("tldw_Server_API/app/core/Prompt_Management/prompt_studio/ws_connections.py")
+    missing = sorted(p for p in paths if not classify_paths([p])["e2e_changed"])
+    assert missing == []
+
+
+def test_backlog_py_change_runs_backend_gate_without_coverage() -> None:
+    """The task editor's tests and the backlog task-format ratchet run in backend-required."""
+    flags = classify_paths(["tools/backlog-py/src/backlog_py/markdown/task_parser.py"])
+    assert flags["backend_changed"] is True
+    assert flags["coverage_required"] is False
+
+
+def test_merge_queue_implementation_only_change_runs_backend_safety_suites() -> None:
+    """Queue code alone must run the backend gate that owns its safety regressions."""
+    flags = classify_paths(["Helper_Scripts/ci/merge_queue.py"])
+    assert flags["backend_changed"] is True  # nosec B101 - pytest regression assertion.
+    assert flags["security_relevant_changed"] is True  # nosec B101 - pytest regression assertion.
+    assert flags["coverage_required"] is False  # nosec B101 - pytest regression assertion.
+
+
 def test_workflow_only_change_keeps_backend_gate_but_skips_coverage() -> None:
     flags = classify_paths(
         [
@@ -155,3 +192,124 @@ def test_emitter_writes_github_output(tmp_path, monkeypatch) -> None:
     text = out.read_text(encoding="utf-8")
     assert "frontend_changed=true" in text
     assert "backend_changed=false" in text
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        "tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py",
+        "tldw_Server_API/app/core/DB_Management/chacha/message_store.py",
+        "tldw_Server_API/app/core/DB_Management/backends/pg_rls_policies.py",
+        "tldw_Server_API/app/core/DB_Management/backends/postgresql_backend.py",
+        "tldw_Server_API/app/core/DB_Management/scope_context.py",
+        "tldw_Server_API/app/core/DB_Management/backends/factory.py",
+        "tldw_Server_API/app/core/DB_Management/backends/base.py",
+        "tldw_Server_API/app/core/WebClipper/service.py",
+        "tldw_Server_API/app/core/Character_Chat/chacha_db_provider.py",
+        "tldw_Server_API/tests/ChaChaNotesDB/conftest.py",
+        "tldw_Server_API/tests/_plugins/postgres.py",
+        "tldw_Server_API/tests/DB_Management/test_core_chat_owner_isolation.py",
+        ".github/workflows/backend-required.yml",
+        "Helper_Scripts/ci/path_classifier.py",
+        "pyproject.toml",
+        "uv.lock",
+    ),
+)
+def test_chacha_owner_scope_paths_enable_the_owner_isolation_job(path: str) -> None:
+    assert classify_paths([path])["chacha_owner_scope_changed"] is True
+
+
+def test_unrelated_backend_change_leaves_the_owner_isolation_job_off() -> None:
+    flags = classify_paths(["tldw_Server_API/app/core/RAG/pipeline.py"])
+    assert flags["backend_changed"] is True
+    assert flags["chacha_owner_scope_changed"] is False
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        "tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py",
+        "tldw_Server_API/app/core/RAG/rag_schemas_unified.py",
+        "tldw_Server_API/app/api/v1/endpoints/rag_unified.py",
+        "tldw_Server_API/app/api/v1/schemas/rag_schemas_simple.py",
+        "tldw_Server_API/tests/RAG_NEW/unit/test_hyde.py",
+        "tldw_Server_API/tests/RAG/test_unified_schema_and_pipeline.py",
+        "tldw_Server_API/tests/Sharing/test_shared_workspace_chat_retrieval.py",
+        "tldw_Server_API/app/core/Sharing/shared_workspace_chat_service.py",
+        "tldw_Server_API/tests/helpers/run_config_spy.py",
+        "pyproject.toml",
+        ".github/workflows/backend-required.yml",
+        "Helper_Scripts/rag_split/rag_split.py",
+        "Helper_Scripts/rag_split/manifests/t03_c.py",
+    ),
+)
+def test_rag_pipeline_paths_enable_the_rag_job(path: str) -> None:
+    assert classify_paths([path])["rag_pipeline_changed"] is True
+
+
+def test_unrelated_backend_change_leaves_the_rag_job_off() -> None:
+    flags = classify_paths(["tldw_Server_API/app/core/Chat/chat_service.py"])
+    assert flags["backend_changed"] is True
+    assert flags["rag_pipeline_changed"] is False
+
+
+def test_rag_split_tool_change_runs_backend_required() -> None:
+    assert classify_paths(["Helper_Scripts/rag_split/rag_split.py"])["backend_changed"] is True
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        "tldw_Server_API/app/core/Chat/chat_service.py",
+        "tldw_Server_API/app/core/Chat/call_state.py",
+        "tldw_Server_API/app/core/Chat/completion_pipeline.py",
+        "tldw_Server_API/app/core/Chat/streaming_pipeline.py",
+        "tldw_Server_API/app/core/Chat/moderation_pipeline.py",
+        "tldw_Server_API/app/core/Chat/persistence_service.py",
+        "tldw_Server_API/app/core/Chat/response_processor.py",
+        "tldw_Server_API/app/core/Chat/tool_execution_service.py",
+        "tldw_Server_API/app/core/Chat/history_context.py",
+        "tldw_Server_API/app/core/Chat/streaming_utils.py",
+        "tldw_Server_API/tests/Chat/unit/test_chat_executors_golden.py",
+        "tldw_Server_API/tests/Chat/unit/golden/chat_executors_golden.json",
+        "tldw_Server_API/tests/Chat/unit/test_chat_service_fallback.py",
+        "tldw_Server_API/tests/Chat/integration/test_chat_endpoint_simplified.py",
+        "tldw_Server_API/tests/Chat_NEW/integration/test_chat_rg_refund.py",
+        "tldw_Server_API/tests/DB_Management/test_chat_queued_resume_history.py",
+        "tldw_Server_API/tests/Guardian/test_chat_integration.py",
+        "tldw_Server_API/tests/unit/test_moderation_event_capture.py",
+        "tldw_Server_API/tests/_plugins/postgres.py",
+        "Helper_Scripts/rag_split/rag_split.py",
+        ".github/workflows/backend-required.yml",
+        ".github/actions/detect-required-gate-changes/action.yml",
+        "Helper_Scripts/ci/path_classifier.py",
+    ),
+)
+def test_chat_executors_paths_enable_the_chat_job(path: str) -> None:
+    assert classify_paths([path])["chat_executors_changed"] is True
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        "tldw_Server_API/app/core/Chat/chat_metrics.py",
+        "tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py",
+        "tldw_Server_API/tests/Character_Chat_NEW/unit/test_roleplay_resume_contract.py",
+    ),
+)
+def test_unrelated_backend_change_leaves_the_chat_job_off(path: str) -> None:
+    assert classify_paths([path])["chat_executors_changed"] is False
+
+
+def test_chat_executors_gate_list_is_unique_and_excludes_the_roleplay_file() -> None:
+    from Helper_Scripts.ci.path_classifier import (
+        CHAT_EXECUTORS_GATE_DESELECT,
+        CHAT_EXECUTORS_GATE_EXCLUDED,
+        CHAT_EXECUTORS_GATE_TESTS,
+    )
+
+    assert len(CHAT_EXECUTORS_GATE_TESTS) == len(set(CHAT_EXECUTORS_GATE_TESTS))
+    roleplay = "tldw_Server_API/tests/Character_Chat_NEW/unit/test_roleplay_resume_contract.py"
+    assert roleplay in CHAT_EXECUTORS_GATE_EXCLUDED
+    assert roleplay not in CHAT_EXECUTORS_GATE_TESTS
+    assert all(reason.strip() for reason in (*CHAT_EXECUTORS_GATE_DESELECT.values(), *CHAT_EXECUTORS_GATE_EXCLUDED.values()))

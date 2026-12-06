@@ -12,31 +12,31 @@ import shutil
 import time
 from collections import defaultdict
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    RequirePermission,
+    RequireRole,
+    get_auth_principal,
+    require_expected_user,
+)
+from tldw_Server_API.app.api.v1.API_Deps.provider_credentials_deps import (
+    require_provider_override_snapshot,
+)
 from tldw_Server_API.app.core import config as config_mod
-from tldw_Server_API.app.core.AuthNZ.byok_config import (
-    PROVIDER_APP_CONFIG_KEYS,
-    is_runtime_base_url_override,
-)
-from tldw_Server_API.app.core.AuthNZ.byok_helpers import (
-    load_server_config_snapshot,
-)
-from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
-    merge_server_fallback_snapshot,
-    resolve_static_server_fallback_from_snapshot,
-)
-from tldw_Server_API.app.core.AuthNZ.byok_testing import (
-    provider_validation_public_error,
-    test_provider_credentials,
-)
-from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
-    configured_provider_model_from_snapshot,
+from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
+    ROLEPLAY_RESUME_CONTRACT_VERSION,
+    ROLEPLAY_RESUME_FEATURES,
 )
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     PROVIDER_STREAM_ERROR_MESSAGES,
@@ -50,10 +50,31 @@ from tldw_Server_API.app.core.custom_openai_providers import (
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import (
     canonical_builtin_llm_provider_name,
 )
+from tldw_Server_API.app.core.LLM_Calls.provider_config_resolution import (
+    valid_provider_api_key,
+)
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import (
     provider_requires_api_key,
 )
+from tldw_Server_API.app.core.Provider_Credentials.byok_config import (
+    PROVIDER_APP_CONFIG_KEYS,
+    is_runtime_base_url_override,
+)
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    ByokResolutionError,
+    ServerFallbackCredentials,
+    merge_server_fallback_snapshot,
+    resolve_static_server_fallback_from_snapshot,
+)
+from tldw_Server_API.app.core.Provider_Credentials.byok_testing import (
+    provider_validation_public_error,
+    test_provider_credentials,
+)
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    configured_provider_model_from_snapshot,
+)
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_truthy
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.services.worker_startup_policy import should_start_inprocess_worker
 
 router = APIRouter()
@@ -214,7 +235,7 @@ def load_safe_config() -> dict:
 
 
 @router.get("/config/docs-info")
-async def get_documentation_config():
+async def get_documentation_config(request: Request = None, response: Response = None):
     """
     Get configuration information suitable for auto-populating documentation.
 
@@ -227,6 +248,39 @@ async def get_documentation_config():
         Dict with configuration information safe for documentation
     """
     config = load_safe_config()
+    caps = dict(config.get("capabilities", config.get("supported_features", {})))
+    if response is not None:
+        response.headers["Cache-Control"] = "no-store"
+    if request is not None:
+        principal = None
+        try:
+            principal = await _auth_deps.get_auth_principal(request)
+        except HTTPException as exc:
+            if exc.status_code != 401 or "authorization" in request.headers or "x-api-key" in request.headers:
+                raise
+        await require_expected_user(
+            expected_user_id=request.headers.get("X-TLDW-Expected-User-ID"),
+            principal=principal or AuthPrincipal(kind="anonymous"),
+        )
+        if principal is not None and principal.kind in {"user", "api_key"} and principal.user_id is not None:
+            try:
+                enabled = all(config_mod.route_enabled(key, default_stable=True)
+                              for key in ("character-chat-sessions", "character-messages"))
+                registered = {
+                    (route.path, getattr(route.endpoint, "__module__", None), getattr(route.endpoint, "__name__", None))
+                    for route in iter_served_routes(request.app.routes) if "POST" in route.methods
+                }
+                required = {
+                    ("/api/v1/chats/{chat_id}/roleplay/messages",
+                     "tldw_Server_API.app.api.v1.endpoints.character_messages", "append_roleplay_resume_input"),
+                    ("/api/v1/chats/{chat_id}/complete-v2",
+                     "tldw_Server_API.app.api.v1.endpoints.character_chat_sessions", "character_chat_completion"),
+                }
+                if enabled and required <= registered:
+                    caps.update(roleplay_resume_contract_version=ROLEPLAY_RESUME_CONTRACT_VERSION,
+                                roleplay_resume_features=list(ROLEPLAY_RESUME_FEATURES))
+            except Exception:
+                logger.debug("Protected Resume capability derivation unavailable")
 
     # Build base URL
     host = config.get("server", {}).get("host", "127.0.0.1")
@@ -248,9 +302,9 @@ async def get_documentation_config():
         # FFmpeg availability for client-side video/audio ingestion hints
         "ffmpeg_available": config.get("ffmpeg_available", False),
         # Surface capabilities map so WebUI can dynamically hide/show experimental tabs
-        "capabilities": config.get("capabilities", config.get("supported_features", {})),
+        "capabilities": caps,
         # Keep supported_features for older clients
-        "supported_features": config.get("supported_features", {}),
+        "supported_features": caps,
         "examples": {
             "python": generate_python_example(
                 _DOCS_API_KEY_PLACEHOLDER,
@@ -390,9 +444,19 @@ async def get_tokenizer_config() -> TokenizerConfig:
     return TokenizerConfig(mode=mode, divisor=divisor)
 
 
-@router.put("/config/tokenizer", response_model=TokenizerConfig)
+@router.put(
+    "/config/tokenizer",
+    response_model=TokenizerConfig,
+    dependencies=[
+        Depends(get_auth_principal),
+        Depends(RequireRole("admin")),
+        Depends(RequirePermission(SYSTEM_CONFIGURE)),
+    ],
+)
 async def update_tokenizer_config(update: TokenizerUpdate) -> TokenizerConfig:
-    # Update in-memory settings; non-persistent across restarts
+    # Process-global and shared by every user: token estimation feeds quota
+    # and cost accounting, so a wide divisor makes everyone's requests look
+    # small. Admin-only. Non-persistent across restarts.
     global_settings["TOKEN_ESTIMATOR_MODE"] = update.mode
     global_settings["TOKEN_CHAR_APPROX_DIVISOR"] = int(update.divisor)
     return TokenizerConfig(mode=update.mode, divisor=int(update.divisor))
@@ -648,7 +712,7 @@ def _resolve_provider_key(provider: str) -> Optional[str]:
 
     # 2) Check get_api_keys() which reads both env and config.txt
     try:
-        from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import get_api_keys
+        from tldw_Server_API.app.core.config_llm_providers import get_api_keys
         keys = get_api_keys()
         val = (keys.get(provider) or "").strip()
         if val:
@@ -687,7 +751,12 @@ class ProviderValidateResponse(BaseModel):
 
 
 @router.get("/config/providers", response_model=ProvidersStatusResponse)
-async def list_configured_providers() -> ProvidersStatusResponse:
+async def list_configured_providers(
+    provider_overrides: Annotated[
+        dict[str, _llm_provider_overrides.LLMProviderOverride],
+        Depends(require_provider_override_snapshot),
+    ],
+) -> ProvidersStatusResponse:
     """List all supported LLM providers and their configuration status.
 
     Returns which providers have API keys set (from environment variables or
@@ -719,13 +788,35 @@ async def list_configured_providers() -> ProvidersStatusResponse:
     for name in cloud_providers + local_providers + custom_providers:
         requires_key = PROVIDER_REQUIRES_KEY.get(name, True)
         api_key = _resolve_provider_key(name) if requires_key else None
+        override = None
+        override_disabled = False
+        if name in cloud_providers:
+            override = provider_overrides.get(name)
+            snapshot = _llm_provider_overrides.ProviderOverrideCallSnapshot(name, override)
+            try:
+                fallback = snapshot.server_fallback(
+                    ServerFallbackCredentials(api_key=api_key, credential_fields={})
+                )
+            except ByokResolutionError as error:
+                if error.code != "invalid_provider_credentials":
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Provider configuration unavailable",
+                    ) from None
+                api_key = None
+            else:
+                if fallback is not None:
+                    api_key = valid_provider_api_key(fallback.api_key)
+            override_disabled = snapshot.policy_error(None) is not None
 
-        configured = bool(api_key) if requires_key else True
-        hint = _key_hint(api_key) if api_key else None
+        configured = not override_disabled and (bool(api_key) if requires_key else True)
+        # Setup status must not reveal hints or sources for encrypted overrides.
+        hint_key = api_key if override is None and configured else None
+        hint = _key_hint(hint_key) if hint_key else None
 
         # Determine source
         key_source: Optional[str] = None
-        if api_key:
+        if hint_key:
             env_var = _PROVIDER_ENV_KEY_MAP.get(name)
             custom_number = custom_openai_provider_number(name)
             has_custom_env_key = (
@@ -801,7 +892,7 @@ async def validate_provider_key(body: ProviderValidateRequest, request: Request)
         )
 
     try:
-        server_config_snapshot = load_server_config_snapshot()
+        server_config_snapshot = _byok_helpers.load_server_config_snapshot()
         server_fallback = resolve_static_server_fallback_from_snapshot(
             provider,
             server_config_snapshot,

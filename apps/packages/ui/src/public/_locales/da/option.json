@@ -537,7 +537,7 @@
     "message": "Gem efter gennemgang"
   },
   "quickIngest_reviewBeforeStorage": {
-    "message": "Gennemgå før gem"
+    "message": "Gennemse udtrukket indhold før lagring"
   },
   "quickIngest_reviewBeforeStorageHint": {
     "message": "Behandl nu, og redigér derefter kladder lokalt, før du gemmer på din server."
@@ -2752,5 +2752,11 @@
   },
   "header_connectionCard_connectedCaption": {
     "message": "Chat og værktøjer er nu tilgængelige i Indstillinger og sidepanelet."
+  },
+  "notesSearch_offlineSaveUnavailable": {
+    "message": "Offline-gemning er ikke tilgængelig, før din konto og lokale lagring er bekræftet. Dine ændringer er fortsat ikke gemt."
+  },
+  "quickIngest_wizard_addPurpose": {
+    "message": "Add URLs or files. Saved items appear in Media. Knowledge readiness requires confirmed indexing; analysis and chunking settings alone do not confirm it."
   }
 }

@@ -1,5 +1,7 @@
+import json
+
 import pytest
-from httpx import AsyncClient, ASGITransport
+from httpx import ASGITransport, AsyncClient
 
 
 class _FakeResp:
@@ -163,7 +165,7 @@ async def test_ingest_by_doi_uses_media_repository_for_media_db_sessions(
     fake_repo = _FakeRepo()
     paper_search_app.dependency_overrides[get_media_db_for_user] = lambda: media_db
 
-    monkeypatch.setattr(paper_search, "get_media_repository", lambda db: fake_repo, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.get_media_repository", lambda db: fake_repo, raising=False)
     monkeypatch.setattr(_Unpaywall, "resolve_oa_pdf", lambda doi: ("https://example.com/oa.pdf", None))
     monkeypatch.setattr(paper_search, "_http_session", lambda: _FakeSession(b"%PDF-1.5\n..."))
 
@@ -184,7 +186,7 @@ async def test_ingest_by_doi_uses_media_repository_for_media_db_sessions(
         assert saved["author"] == "OA Author"
         assert saved["content"] == "doi text"
         assert saved["analysis_content"] == "doi summary"
-        assert saved["safe_metadata"] == {
+        assert json.loads(saved["safe_metadata"]) == {
             "provider": "unpaywall",
             "doi": "10.1000/xyz",
             "pdf_url": "https://example.com/oa.pdf",

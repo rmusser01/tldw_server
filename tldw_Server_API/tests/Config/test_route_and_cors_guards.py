@@ -17,6 +17,7 @@ from starlette.responses import Response
 # Keep this module importable even when local/dev env sets ALLOWED_ORIGINS='*'.
 os.environ["ALLOWED_ORIGINS"] = "http://localhost:3000"
 
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.core import config as config_mod
 
 importlib.reload(config_mod)
@@ -29,7 +30,21 @@ from tldw_Server_API.app.core.Security.standalone_html_request_guard import (
     standalone_response_invalid_response,
 )
 
-app_main = importlib.reload(app_main)
+
+@pytest.fixture(scope="module", autouse=True)
+def _reloaded_app_main():
+    """Reload app.main for this module only, and put it back afterwards."""
+    from tldw_Server_API.tests.helpers.app_main_state import (
+        restore_app_main_namespace,
+        snapshot_app_main_namespace,
+    )
+
+    saved = snapshot_app_main_namespace(app_main)
+    importlib.reload(app_main)
+    try:
+        yield
+    finally:
+        restore_app_main_namespace(app_main, saved)
 
 
 def test_main_app_route_guard_passes_for_current_routes() -> None:
@@ -659,7 +674,7 @@ def test_main_import_fails_for_explicit_empty_allowed_origins_list_in_production
 def _route_method_count(app: FastAPI, path: str, method: str) -> int:
     method_upper = method.upper()
     count = 0
-    for route in app.routes:
+    for route in iter_served_routes(app.routes):
         route_path = getattr(route, "path", None)
         route_methods = getattr(route, "methods", set()) or set()
         if route_path == path and method_upper in route_methods:

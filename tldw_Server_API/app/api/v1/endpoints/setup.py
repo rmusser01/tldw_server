@@ -5,21 +5,22 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
-import os
 import re
 import sys
 import uuid
 from collections.abc import Callable
 from configparser import ConfigParser
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from loguru import logger
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AnyHttpUrl, BaseModel, Field, model_validator
 
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     RequireRole,
@@ -81,9 +82,7 @@ from tldw_Server_API.app.api.v1.schemas.setup_schemas import (
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.config import clear_config_cache
 from tldw_Server_API.app.core.exceptions import BadRequestError, InvalidFirstRunTransition
-from tldw_Server_API.app.core.Security.egress import ConfiguredEndpointScope
 from tldw_Server_API.app.core.Setup import (
     audio_pack_service,
     audio_profile_service,
@@ -94,16 +93,13 @@ from tldw_Server_API.app.core.Setup import (
 )
 from tldw_Server_API.app.core.Setup.audio_bundle_catalog import (
     DEFAULT_AUDIO_RESOURCE_PROFILE,
-    get_audio_bundle_catalog,
 )
-from tldw_Server_API.app.core.Setup.first_chat_verifier import verify_first_chat
 from tldw_Server_API.app.core.Setup.first_run_mcp_tools import build_mcp_tools_catalog
 from tldw_Server_API.app.core.Setup.first_run_state import (
     REQUIRED_FIRST_RUN_STEPS,
     FirstRunStateStore,
     FirstRunStatus,
 )
-from tldw_Server_API.app.core.Setup.install_manager import execute_install_plan
 from tldw_Server_API.app.core.Setup.install_schema import InstallPlan
 from tldw_Server_API.app.core.Setup.provider_catalog import (
     get_setup_provider_catalog,
@@ -115,8 +111,6 @@ from tldw_Server_API.app.core.Setup.provider_validation import (
     HostedProviderValidationRequest,
     LocalEndpointValidationRequest,
     validate_hosted_provider_credentials,
-    validate_local_openai_endpoint,
-    validate_native_kobold_endpoint,
 )
 from tldw_Server_API.app.core.Setup.readiness_models import LANE_IDS, LANE_STATUSES, OVERLAY_IDS
 from tldw_Server_API.app.core.Setup.readiness_profiles import build_readiness_profiles
@@ -132,6 +126,12 @@ from tldw_Server_API.app.services.setup_mcp_tools_service import (
     McpToolsValidationResult,
     SetupMcpToolsService,
 )
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.Setup.audio_bundle_catalog as _audio_bundle_catalog
+import tldw_Server_API.app.core.Setup.first_chat_verifier as _first_chat_verifier
+import tldw_Server_API.app.core.Setup.provider_validation as _provider_validation
+import tldw_Server_API.app.core.Utils.egress as _egress
+import tldw_Server_API.app.core.config as _config
 
 router = APIRouter(prefix="/setup", tags=["setup"], include_in_schema=True)
 
@@ -173,6 +173,7 @@ _FIRST_RUN_STEP_DATA_ALLOWED_KEYS = {
             "acknowledged",
             "default_provider",
             "default_model",
+            "default_base_url",
             *_FIRST_RUN_NON_SECRET_BOOLEAN_STEP_DATA_KEYS["providers"],
         }
     ),
@@ -387,6 +388,8 @@ def _is_unsafe_public_step_data_key(key: object) -> bool:
 
 def _is_explicitly_allowed_unsafe_named_step_key(step: str, key: object) -> bool:
     return (step == "optional_advanced" and key == "values") or (
+        step == "providers" and key == "default_base_url"
+    ) or (
         key in _FIRST_RUN_NON_SECRET_BOOLEAN_STEP_DATA_KEYS.get(step, frozenset())
     )
 
@@ -406,8 +409,46 @@ def _is_unsafe_public_step_data_value(value: object) -> bool:
     )
 
 
-def _allows_path_like_first_run_step_value(step: str, key: object) -> bool:
-    return step == "ingest_defaults" and key == "allowed_local_roots"
+def _is_public_provider_base_url(value: object) -> bool:
+    """Allow only nonsecret HTTP(S) endpoint metadata in resumable progress."""
+    if value is None:
+        return True
+    # URL parsers discard tabs/newlines; never persist those raw characters.
+    if not isinstance(value, str) or any(character in value for character in "\t\r\n"):
+        return False
+    try:
+        AnyHttpUrl(value)
+        parsed = urlsplit(value)
+        _ = parsed.port
+        return bool(
+            parsed.scheme in {"http", "https"}
+            and parsed.hostname
+            and not parsed.username
+            and not parsed.password
+            and not parsed.query
+            and not parsed.fragment
+            and not _SECRET_LIKE_FIRST_RUN_STEP_VALUE_RE.search(value.strip())
+        )
+    except ValueError:
+        return False
+
+
+def _is_local_setup_provider(provider: object) -> bool:
+    entry = get_setup_provider_entry(provider) if isinstance(provider, str) else None
+    return entry is not None and entry.provider_type == SetupProviderType.LOCAL_ENDPOINT
+
+
+def _allows_path_like_first_run_step_value(step: str, key: object, value: object, data: dict[str, Any]) -> bool:
+    # Local inference servers can use a filesystem-shaped string as their model
+    # ID. It is opaque metadata here, not permission to read that filesystem path.
+    return (step == "ingest_defaults" and key == "allowed_local_roots") or (
+        step == "providers" and key == "default_base_url" and _is_public_provider_base_url(value)
+    ) or (
+        step == "providers"
+        and key == "default_model"
+        and isinstance(value, str)
+        and _is_local_setup_provider(data.get("default_provider"))
+    )
 
 
 def _is_optional_advanced_path_value_key(key: object) -> bool:
@@ -510,12 +551,17 @@ def _validated_public_first_run_step_data(step: str, data: dict[str, Any]) -> di
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=UNSUPPORTED_FIRST_RUN_STEP_DATA_DETAIL,
         )
+    if step == "providers" and "default_base_url" in data and not _is_public_provider_base_url(data["default_base_url"]):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=UNSUPPORTED_FIRST_RUN_STEP_DATA_DETAIL,
+        )
     if step == "ingest_defaults":
         _validate_ingest_allowed_local_roots(data)
     if not all(
         _is_public_first_run_step_value(
             value,
-            allow_path_like=_allows_path_like_first_run_step_value(step, key),
+            allow_path_like=_allows_path_like_first_run_step_value(step, key, value, data),
             path_like_child_key=_path_like_child_key_predicate(step, key),
         )
         for key, value in data.items()
@@ -527,7 +573,15 @@ def _validated_public_first_run_step_data(step: str, data: dict[str, Any]) -> di
     return _strip_non_persisted_first_run_step_data(step, data)
 
 
-def _public_first_run_step_data(step: str, data: dict[str, Any]) -> dict[str, Any]:
+def _public_first_run_step_data(
+    step: str, data: dict[str, Any], *, allow_local_model_paths: bool = False,
+) -> dict[str, Any]:
+    """Project stored step data onto the public HTTP response allowlist.
+
+    Local model paths are hidden unless the caller has already authorized
+    ``allow_local_model_paths`` and the step names a local provider. Secrets,
+    unsupported fields, and local ingestion roots remain excluded.
+    """
     allowed_keys = _FIRST_RUN_STEP_DATA_ALLOWED_KEYS.get(step)
     if step == "state_recovery":
         allowed_keys = frozenset({"reason", "quarantined", "message"})
@@ -540,16 +594,20 @@ def _public_first_run_step_data(step: str, data: dict[str, Any]) -> dict[str, An
             continue
         if step == "ingest_defaults" and key == "allowed_local_roots":
             continue
-        if (
-            key in _FIRST_RUN_NON_SECRET_BOOLEAN_STEP_DATA_KEYS.get(step, frozenset())
-            and not isinstance(value, bool)
-        ):
+        if key in _FIRST_RUN_NON_SECRET_BOOLEAN_STEP_DATA_KEYS.get(step, frozenset()) and not isinstance(value, bool):
             continue
         if _is_unsafe_public_step_data_key(key) and not _is_explicitly_allowed_unsafe_named_step_key(step, key):
             continue
+        if step == "providers" and key == "default_base_url" and not _is_public_provider_base_url(value):
+            continue
+        if step == "providers" and key == "default_model":
+            if _is_path_like_model_identifier(value) and not (
+                allow_local_model_paths and _is_local_setup_provider(data.get("default_provider"))
+            ):
+                continue
         if _is_public_first_run_step_value(
             value,
-            allow_path_like=_allows_path_like_first_run_step_value(step, key),
+            allow_path_like=_allows_path_like_first_run_step_value(step, key, value, data),
             path_like_child_key=_path_like_child_key_predicate(step, key),
         ):
             public_data[key] = value
@@ -574,16 +632,16 @@ def _safe_first_run_skip_reason(value: object) -> str | None:
     return value if isinstance(value, str) and _is_public_first_run_step_value(value) else None
 
 
-def _safe_public_first_chat_metadata_value(value: object) -> str | None:
+def _safe_public_first_chat_metadata_value(value: object, *, allow_path_like: bool = False) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
-    return value if not _is_unsafe_public_step_data_value(value) else None
+    return value if _is_public_first_run_step_value(value, allow_path_like=allow_path_like) else None
 
 
 def _require_safe_first_chat_request_metadata(*, provider: str, model: str) -> None:
     if (
         _safe_public_first_chat_metadata_value(provider) is None
-        or _safe_public_first_chat_metadata_value(model) is None
+        or _safe_public_first_chat_metadata_value(model, allow_path_like=_is_local_setup_provider(provider)) is None
     ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -591,18 +649,45 @@ def _require_safe_first_chat_request_metadata(*, provider: str, model: str) -> N
         )
 
 
-def _public_first_chat_payload(value: object) -> dict[str, Any]:
+def _is_path_like_model_identifier(value: object) -> bool:
+    """Recognize local path IDs without hiding ordinary provider names like org/model."""
+    if not isinstance(value, str):
+        return False
+    candidate = value.strip()
+    return bool(
+        candidate.startswith(("/", "\\", "~/", "~\\", "./", "../", ".\\", "..\\"))
+        or PureWindowsPath(candidate).drive
+        or _LOCAL_PATH_LIKE_FIRST_RUN_STEP_VALUE_RE.search(candidate)
+    )
+
+
+def _public_first_chat_payload(value: object, *, allow_local_model_paths: bool = False) -> dict[str, Any]:
+    """Project first-chat status without exposing local model paths anonymously."""
     payload = model_dump_compat(value)
+    model = payload.get("model")
+    allow_model_path = allow_local_model_paths and _is_local_setup_provider(payload.get("provider"))
+    if _is_path_like_model_identifier(model) and not allow_model_path:
+        model = None
     return {
         "completed": payload.get("completed") is True,
         "provider": _safe_public_first_chat_metadata_value(payload.get("provider")),
-        "model": _safe_public_first_chat_metadata_value(payload.get("model")),
+        "model": _safe_public_first_chat_metadata_value(
+            model, allow_path_like=allow_model_path
+        ),
         "response_id": _safe_public_first_chat_metadata_value(payload.get("response_id")),
         "completed_at": payload.get("completed_at"),
     }
 
 
-def _public_first_run_state(state: FirstRunStateResponse) -> FirstRunStateResponse:
+def _public_first_run_state(
+    state: FirstRunStateResponse, *, allow_local_model_paths: bool = False,
+) -> FirstRunStateResponse:
+    """Return a validated public copy of persisted first-run state.
+
+    ``allow_local_model_paths`` must reflect the HTTP caller's verified
+    configuration permission; it preserves local-provider model identifiers
+    in step and first-chat projections without relaxing other redaction.
+    """
     payload = model_dump_compat(state)
     current_step = payload.get("current_step")
     payload["current_step"] = current_step if _is_public_first_run_step_name(current_step) else None
@@ -617,12 +702,14 @@ def _public_first_run_state(state: FirstRunStateResponse) -> FirstRunStateRespon
             for step, data in step_data.items()
             if isinstance(step, str)
             if isinstance(data, dict)
-            for public_data in [_public_first_run_step_data(step, data)]
+            for public_data in [_public_first_run_step_data(step, data, allow_local_model_paths=allow_local_model_paths)]
             if public_data
         }
     else:
         payload["step_data"] = {}
-    payload["first_chat"] = _public_first_chat_payload(payload.get("first_chat"))
+    payload["first_chat"] = _public_first_chat_payload(
+        payload.get("first_chat"), allow_local_model_paths=allow_local_model_paths,
+    )
     return FirstRunStateResponse.model_validate(payload)
 
 
@@ -682,7 +769,7 @@ async def _require_mcp_tools_setup_or_admin_access(request: Request) -> AuthPrin
         await _require_first_run_write_access(request)
         return None
 
-    principal = await get_auth_principal(request)
+    principal = await _auth_deps.get_auth_principal(request)
     if not _has_system_configure_permission(principal):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="system_configure_required")
     return principal
@@ -699,25 +786,25 @@ async def _require_mcp_tools_catalog_access(request: Request) -> None:
 
 
 async def _require_system_configure_access(request: Request) -> AuthPrincipal:
-    principal = await get_auth_principal(request)
+    principal = await _auth_deps.get_auth_principal(request)
     if not _has_system_configure_permission(principal):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="system_configure_required")
     return principal
 
 
-def _read_config_auth_mode() -> str | None:
+def _read_setup_config() -> ConfigParser:
+    """Re-read config.txt on every call: the wizard rewrites it, so the shared cached load is stale."""
+    parser = ConfigParser()
     try:
-        parser = ConfigParser()
         parser.read(setup_manager.get_config_file_path(), encoding="utf-8")
-        auth_mode = parser.get("AuthNZ", "auth_mode", fallback=None)
     except Exception as exc:  # noqa: BLE001 - metadata should remain best-effort
         logger.debug("Unable to read auth mode for first-run metadata: {}", type(exc).__name__)
-        return None
-    return auth_mode.strip() if auth_mode else None
+        return ConfigParser()
+    return parser
 
 
 def _resolve_auth_mode(status_snapshot: dict[str, Any]) -> str:
-    raw_auth_mode = status_snapshot.get("auth_mode") or os.getenv("AUTH_MODE") or _read_config_auth_mode()
+    raw_auth_mode = status_snapshot.get("auth_mode") or load_auth_config(_read_setup_config()).mode
     return str(raw_auth_mode or "single_user").strip() or "single_user"
 
 
@@ -883,7 +970,7 @@ def _provider_config_updates(payload: SetupProviderSaveRequest) -> dict[str, dic
 
 def _refresh_runtime_config_cache(context: str) -> bool:
     try:
-        clear_config_cache()
+        _config.clear_config_cache()
     except Exception as exc:  # noqa: BLE001 - public response must stay sanitized
         logger.warning(
             "Runtime config cache refresh failed after {}: {}",
@@ -1072,9 +1159,7 @@ def _mcp_tools_status_response(data: dict[str, Any], *, status_value: str) -> Mc
         selected_addon_ids=_safe_str_list(data.get("selected_addon_ids")),
         effective_tool_count=_safe_int_or_none(data.get("effective_tool_count")),
         validated_at=str(data["validated_at"]) if data.get("validated_at") is not None else None,
-        validation_message=(
-            str(data["validation_message"]) if data.get("validation_message") is not None else None
-        ),
+        validation_message=(str(data["validation_message"]) if data.get("validation_message") is not None else None),
         last_validation_run_id=(
             str(data["last_validation_run_id"]) if data.get("last_validation_run_id") is not None else None
         ),
@@ -1135,7 +1220,7 @@ async def _complete_setup_flow(
         if payload.install_plan and not payload.install_plan.is_empty():
             plan_requested = True
             plan_dict = _install_plan_background_payload(payload.install_plan)
-            background_tasks.add_task(execute_install_plan, plan_dict)
+            background_tasks.add_task(install_manager.execute_install_plan, plan_dict)
 
         if payload.disable_first_time_setup:
             await asyncio.to_thread(
@@ -1295,9 +1380,19 @@ async def get_setup_status(_guard: None = Depends(require_local_setup_access)) -
 
 
 @router.get("/first-run/state", openapi_extra={"security": []}, response_model=FirstRunStateResponse)
-async def get_first_run_state(_guard: None = Depends(require_local_setup_access)) -> FirstRunStateResponse:
+async def get_first_run_state(
+    request: Request, _guard: None = Depends(require_local_setup_access),
+) -> FirstRunStateResponse:
+    """Return safe progress, preserving local model IDs for verified configuration admins."""
+    allow_model_paths = False
+    try:
+        principal = await _auth_deps.get_auth_principal(request)
+        allow_model_paths = _has_system_configure_permission(principal)
+    except HTTPException as exc:
+        if exc.status_code not in {401, 403}:
+            raise
     state = await _run_first_run_store_call(lambda store: store.load())
-    return _public_first_run_state(state)
+    return _public_first_run_state(state, allow_local_model_paths=allow_model_paths)
 
 
 @router.get("/first-run/metadata", openapi_extra={"security": []}, response_model=FirstRunMetadataResponse)
@@ -1409,9 +1504,7 @@ async def validate_first_run_mcp_tools(
 
     validation_payload = _safe_mcp_tools_step_payload(result.step_payload)
     try:
-        updated = await _run_first_run_store_call(
-            lambda store: store.update_step("mcp_tools", validation_payload)
-        )
+        updated = await _run_first_run_store_call(lambda store: store.update_step("mcp_tools", validation_payload))
     except InvalidFirstRunTransition as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return _mcp_tools_status_response(
@@ -1433,6 +1526,15 @@ async def save_first_run_provider(
     entry = get_setup_provider_entry(provider_key)
     if entry is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="unknown_setup_provider")
+    if entry.base_url_field and payload.base_url is not None:
+        base_url = payload.base_url.strip()
+        if not _is_public_provider_base_url(base_url):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                detail="Provider base URL must use HTTP(S) without credentials, query parameters, or fragments.",
+            )
+        payload = payload.model_copy(update={"base_url": base_url})
+
     credential_configured = False
     if entry.api_key_field:
         normalized_api_key = payload.api_key.strip() if payload.api_key is not None else ""
@@ -1536,7 +1638,7 @@ async def validate_first_run_provider(
         api_key=payload.api_key,
     )
     try:
-        configured_endpoint = ConfiguredEndpointScope.from_url(normalized_payload.base_url)
+        configured_endpoint = _egress.ConfiguredEndpointScope.from_url(normalized_payload.base_url)
     except ValueError:
         return SetupProviderValidationResponse(
             provider_key=provider_key,
@@ -1545,11 +1647,11 @@ async def validate_first_run_provider(
             message="Local provider endpoint is unreachable.",
         )
     if provider_key == "koboldcpp":
-        return await validate_native_kobold_endpoint(
+        return await _provider_validation.validate_native_kobold_endpoint(
             normalized_payload,
             configured_endpoint=configured_endpoint,
         )
-    return await validate_local_openai_endpoint(
+    return await _provider_validation.validate_local_openai_endpoint(
         normalized_payload,
         configured_endpoint=configured_endpoint,
     )
@@ -1565,7 +1667,7 @@ async def verify_first_run_first_chat(
     _guard: None = Depends(_require_first_run_write_access),
 ) -> FirstChatVerifyResponse:
     _require_safe_first_chat_request_metadata(provider=payload.provider, model=payload.model)
-    result = await verify_first_chat(
+    result = await _first_chat_verifier.verify_first_chat(
         provider=payload.provider,
         model=payload.model,
         prompt=payload.prompt,
@@ -2260,7 +2362,7 @@ async def _provision_setup_readiness(
     install_plan_submitted = not install_plan.is_empty()
     install_plan_payload = model_dump_compat(install_plan)
     if install_plan_submitted:
-        background_tasks.add_task(execute_install_plan, _install_plan_background_payload(install_plan))
+        background_tasks.add_task(install_manager.execute_install_plan, _install_plan_background_payload(install_plan))
 
     operation_id = _new_setup_readiness_operation_id()
     operation_status = "queued" if install_plan_submitted else "completed"
@@ -2468,7 +2570,7 @@ def _build_audio_recommendations_response(
         prefer_offline_runtime=prefer_offline_runtime,
         allow_hosted_fallbacks=allow_hosted_fallbacks,
     )
-    catalog = get_audio_bundle_catalog()
+    catalog = _audio_bundle_catalog.get_audio_bundle_catalog()
     bundle_lookup = {
         bundle.bundle_id: bundle.model_dump() if hasattr(bundle, "model_dump") else dict(bundle)
         for bundle in catalog.bundles

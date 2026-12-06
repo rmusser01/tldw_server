@@ -18,7 +18,6 @@ def test_vitest_digest_contract_documents_event_dependent_trust() -> None:
     )
 
     assert "DIGEST_TRUST_BOUNDARY:" in workflow_source
-    assert "workflow_run uses the default-branch workflow definition" in workflow_source
     assert "pull_request is a same-workflow consistency check" in workflow_source
     assert "workflow_dispatch follows the selected workflow ref" in workflow_source
     assert "trusted workflow digest" not in workflow_source
@@ -32,9 +31,9 @@ def test_admin_ui_unit_gate_uses_fail_closed_exact_base_ratchet() -> None:
         Path(".github/workflows/frontend-required.yml").read_text(encoding="utf-8")
     )
     triggers = workflow.get("on", workflow.get(True))
-    dispatch_input = triggers["workflow_dispatch"]["inputs"]["base_sha"]
-    assert dispatch_input["required"] is True
-    assert dispatch_input["type"] == "string"
+    # A lane of required-checks.yml (TASK-15788), which runs only for pull requests: the base is
+    # the PR's, and the ratchet steps refuse an empty one, so a run without it fails loudly.
+    assert "base_sha" not in triggers["workflow_call"]["inputs"]
 
     steps = workflow["jobs"]["frontend-required"]["steps"]
     named_steps = {step.get("name"): step for step in steps}
@@ -46,10 +45,7 @@ def test_admin_ui_unit_gate_uses_fail_closed_exact_base_ratchet() -> None:
     assert unit_step["shell"] == "bash"
     assert unit_step.get("continue-on-error") is not True
     assert "working-directory" not in unit_step
-    assert unit_step["env"]["RATCHET_BASE_SHA"] == (
-        "${{ needs.admission.outputs.base_sha || "
-        "github.event.pull_request.base.sha || inputs.base_sha }}"
-    )
+    assert unit_step["env"]["RATCHET_BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
 
     run_script = str(unit_step["run"])
     required_contracts = (
@@ -116,6 +112,32 @@ def test_admin_ui_unit_gate_uses_fail_closed_exact_base_ratchet() -> None:
     unit_index = steps.index(unit_step)
     assert unit_index < steps.index(named_steps["Run admin-ui real-backend e2e"])
     assert unit_index < steps.index(named_steps["Run admin-ui build"])
+
+
+@pytest.mark.unit
+def test_admin_ui_ratchet_retains_exact_reports_after_failure() -> None:
+    """Keep failed comparisons diagnosable without uploading unrelated runner data."""
+
+    workflow = yaml.safe_load(Path(".github/workflows/frontend-required.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["frontend-required"]["steps"]
+    named_steps = {step.get("name"): step for step in steps}
+    upload = named_steps["Upload admin-ui ratchet reports"]
+
+    assert upload["if"] == (
+        "${{ always() && github.base_ref != 'dev' && inputs.admin_ui_changed == 'true' }}"
+    )
+    assert upload["uses"] == "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
+    assert upload["with"]["path"].splitlines() == [
+        "${{ runner.temp }}/admin-ui-unit-head.json",
+        "${{ runner.temp }}/admin-ui-unit-base.json",
+        "${{ runner.temp }}/admin-ui-unit-head-safety.json",
+        "${{ runner.temp }}/admin-ui-unit-base-safety.json",
+    ]
+    assert upload["with"]["if-no-files-found"] == "warn"
+    assert upload["with"]["name"] == "admin-ui-ratchet-reports"
+    assert upload["with"]["retention-days"] == 14
+    assert steps.index(named_steps["Run admin-ui unit tests"]) < steps.index(upload)
+    assert steps.index(upload) < steps.index(named_steps["Run admin-ui real-backend e2e"])
 
 
 @pytest.mark.unit
@@ -200,10 +222,7 @@ def test_package_ratchet_uses_required_base_and_trusted_helper() -> None:
     )
     run_script = str(unit_step["run"])
 
-    assert unit_step["env"]["RATCHET_BASE_SHA"] == (
-        "${{ needs.admission.outputs.base_sha || "
-        "github.event.pull_request.base.sha || inputs.base_sha }}"
-    )
+    assert unit_step["env"]["RATCHET_BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
     assert 'BASE_SHA="$RATCHET_BASE_SHA"' in run_script
     assert "${{ inputs.base_sha }}" not in run_script
     assert "HEAD^" not in run_script
@@ -381,18 +400,57 @@ def test_package_ratchet_isolates_base_worktrees_per_package_and_replay() -> Non
     )
 
 
+def _evaluate_flat_expression(expression: str, context: dict[str, str]) -> object:
+    """Evaluate a parenthesis-free GitHub `&&`/`||` chain of comparisons and string literals.
+
+    `a && b` yields `b` when `a` is truthy, `a || b` yields the first truthy operand, and
+    string comparison ignores case, as in GitHub's expression language. An operand that is
+    neither a quoted literal nor a key of `context` raises `KeyError`.
+    """
+
+    def operand(text: str) -> str:
+        text = text.strip()
+        return text[1:-1] if text.startswith("'") else context[text]
+
+    def term(text: str) -> object:
+        for operator in ("==", "!="):
+            left, found, right = text.partition(operator)
+            if found:
+                return (operand(left).lower() == operand(right).lower()) is (operator == "==")
+        return operand(text)
+
+    value: object = False
+    for alternative in expression.strip().removeprefix("${{").removesuffix("}}").split("||"):
+        for conjunct in alternative.split("&&"):
+            value = term(conjunct)
+            if not value:
+                break
+        if value:
+            break
+    return value
+
+
 @pytest.mark.unit
 def test_manual_dispatch_cannot_publish_the_required_check_name() -> None:
-    """Keep diagnostic manual ratchets from satisfying branch protection."""
+    """Keep diagnostic manual ratchets from satisfying branch protection: no dispatch, by anyone,
+    publishes the protected name (D2 of the 2026-10-11 merge-queue redesign)."""
 
     workflow = yaml.safe_load(
         Path(".github/workflows/frontend-required.yml").read_text(encoding="utf-8")
     )
+    name = workflow["jobs"]["frontend-required"]["name"]
 
-    assert workflow["jobs"]["frontend-required"]["name"] == (
-        "${{ github.event_name == 'workflow_dispatch' && "
-        "'frontend-required-diagnostic' || 'frontend-required' }}"
-    )
+    def published(event_name: str, actor: str) -> object:
+        return _evaluate_flat_expression(
+            name, {"github.event_name": event_name, "github.actor": actor}
+        )
+
+    for actor in ("octocat", "github-actions", "github-actions[bot]", "dependabot[bot]", ""):
+        assert published("workflow_dispatch", actor) == "frontend-required-diagnostic"
+    # The events that always published the required name still do, whoever the actor is.
+    for event_name in ("pull_request", "workflow_run"):
+        for actor in ("octocat", "github-actions[bot]"):
+            assert published(event_name, actor) == "frontend-required"
 
 
 @pytest.mark.unit
@@ -406,6 +464,7 @@ def test_canonical_admin_webhooks_use_a_dedicated_full_suite_shard() -> None:
         "full-suite-macos-312-shards",
         "full-suite-windows-312-shards",
         "full-suite-os-313-release-shards",
+        "full-suite-windows-313-release-shards",
     )
 
     for job_name in matrix_jobs:

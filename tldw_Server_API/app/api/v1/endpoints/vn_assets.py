@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import inspect
 import hashlib
+import inspect
 import json
 import os
 import uuid
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,7 @@ from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
     VNAssetBulkReviewRequest,
     VNAssetCleanupRequest,
     VNAssetCleanupResponse,
+    VNAssetGenerationPreflightResponse,
     VNAssetGenerationRequest,
     VNAssetGenerationStatusResponse,
     VNAssetItemResponse,
@@ -49,19 +52,21 @@ from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import AuthnzGeneratedFilesRepo
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Utils.path_utils import safe_join
+from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Utils.path_utils import safe_join
+from tldw_Server_API.app.core.VN_Assets.cleanup_blockers import VNAssetCleanupBlockerProvider
+from tldw_Server_API.app.core.VN_Assets.constants import DEFAULT_VN_ASSET_UPLOAD_MAX_BYTES
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     create_pack_export_job,
     create_pack_import_commit_job,
     create_pack_import_preview_job,
 )
-from tldw_Server_API.app.core.VN_Assets.constants import DEFAULT_VN_ASSET_UPLOAD_MAX_BYTES
 from tldw_Server_API.app.core.VN_Assets.matrix import expand_starter_matrix
 from tldw_Server_API.app.core.VN_Assets.portability.archive import DEFAULT_MAX_ARCHIVE_SIZE_BYTES
 from tldw_Server_API.app.core.VN_Assets.portability.constants import VNPACK_EXTENSION
+from tldw_Server_API.app.core.VN_Assets.preflight import generation_preflight
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
-from tldw_Server_API.app.core.VN_Assets.cleanup_blockers import VNAssetCleanupBlockerProvider
 from tldw_Server_API.app.core.VN_Assets.storage import (
     VN_ASSET_CONTENT_NOT_FOUND,
     generated_file_matches_vn_asset,
@@ -83,6 +88,16 @@ router = APIRouter(prefix="/vn-assets", tags=["vn-assets"])
 CONFLICT_ERROR_CODES = {
     "slot_already_exists",
     "slot_has_dependents",
+    "slot_has_active_generation",
+}
+GENERATION_RECIPE_CONFLICTS = {
+    "vn_asset_recipe_unavailable": "Original generation settings are unavailable. Start generation to use current settings.",
+    "vn_asset_recipe_invalid": "Original generation settings cannot be read. Start generation to use current settings.",
+    "vn_asset_recipe_slot_mismatch": "This slot was not in the selected batch. Refresh generation status and retry the failed slot.",
+    "vn_asset_retry_source_unavailable": "No failed generation batch is available for Retry. Refresh generation status or start generation.",
+    "vn_asset_retry_source_active": "Original generation work is still queued or running. Wait for it to finish, then refresh generation status before Retry.",
+    "vn_asset_retry_override_conflict": "Retry uses the original settings. Use Regenerate or Start generation for changed settings.",
+    "vn_asset_execution_recipe_invalid": "The original backend selection cannot be read. Start generation to use current settings.",
 }
 TERMINAL_JOB_STATUSES = {"completed", "failed", "cancelled", "quarantined"}
 UPLOAD_CHUNK_SIZE_BYTES = 1024 * 1024
@@ -122,6 +137,67 @@ async def _storage_service() -> Any:
     return await get_storage_service()
 
 
+async def _run_generation_operation(
+    service: VNAssetPackService,
+    operation: Callable[[], VNAssetGenerationStatusResponse],
+) -> VNAssetGenerationStatusResponse:
+    """Await complete submission work and transfer only materialized response data.
+
+    Args:
+        service: Initialized repository whose schema setup remains caller-owned.
+        operation: Synchronous generation/retry/regeneration service operation;
+            it finishes its transactions before returning a status response.
+
+    Returns:
+        The response reconstructed on the caller from a plain JSON-compatible dict.
+
+    Raises:
+        Native service errors unchanged unless caller cancellation was observed.
+        Cancellation drains commit/rollback/owned close before propagation; a linked
+        pending receipt remains available for normal recovery. Private-memory and
+        active caller transactions retain the repository's owner-thread fallback,
+        not a universally asynchronous database guarantee.
+    """
+    def materialize_response() -> dict[str, Any]:
+        """Finish service work and serialize its response on the owning thread."""
+        return operation().model_dump(mode="json")
+
+    response = await service.repo.run_worker_replay_operation(materialize_response)
+    return VNAssetGenerationStatusResponse.model_validate(response)
+
+
+async def _run_generation_receipt_operation(
+    service: VNAssetPackService,
+    operation: Callable[[], BaseModel | None],
+) -> VNAssetGenerationStatusResponse | None:
+    """Await one complete generation receipt phase with owned resources.
+
+    Args:
+        service: Initialized repository; schema setup remains caller-owned.
+        operation: Existing synchronous claim/recovery, completion or release
+            helper, including its original HTTP mapping and acknowledgement seam.
+
+    Returns:
+        A caller-reconstructed replay response, or None for claim/write completion.
+        The operation serializes any replay model on its owning thread; only a
+        plain dict/None crosses the repository boundary.
+
+    Raises:
+        Native helper errors unchanged unless caller cancellation was observed.
+        Cancellation drains the exact operation and owned close before propagation;
+        it does not release a committed linked receipt. Private-memory and active
+        caller transactions retain the synchronous owner-thread fallback, not a
+        universally asynchronous database guarantee.
+    """
+    def materialize_receipt() -> dict[str, Any] | None:
+        """Finish the existing helper and detach its response on the owning thread."""
+        response = operation()
+        return response.model_dump(mode="json") if response is not None else None
+
+    response = await service.repo.run_worker_replay_operation(materialize_receipt)
+    return VNAssetGenerationStatusResponse.model_validate(response) if response is not None else None
+
+
 def _cleanup_blocker_provider(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> VNAssetCleanupBlockerProvider:
@@ -130,6 +206,11 @@ def _cleanup_blocker_provider(
 
 def _handle_value_error(exc: ValueError) -> HTTPException:
     detail = str(exc) or "invalid_request"
+    if detail in GENERATION_RECIPE_CONFLICTS:
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=vn_error_detail(detail, GENERATION_RECIPE_CONFLICTS[detail]),
+        )
     if "not_found" in detail:
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
     if detail in CONFLICT_ERROR_CODES:
@@ -180,33 +261,36 @@ def _claim_or_replay_idempotency(
     idempotency_key: str | None,
     payload_hash: str,
     response_model: type[BaseModel],
+    generation_pack_id: int | None = None,
+    jobs_manager: JobManager | None = None,
 ) -> BaseModel | None:
-    if not idempotency_key:
-        return None
+    """Validate a core receipt response and map domain failures to HTTP."""
     try:
-        record, claimed = service.repo.claim_idempotency_record(
+        response = service.claim_or_replay_idempotency(
             owner_user_id=owner_user_id,
             scope=scope,
             resource_id=resource_id,
             idempotency_key=idempotency_key,
             payload_hash=payload_hash,
+            generation_pack_id=generation_pack_id,
+            jobs_manager=jobs_manager,
         )
     except ValueError as exc:
         if str(exc) == "idempotency_key_conflict":
             raise _idempotency_conflict(scope=scope, resource_id=resource_id) from exc
+        if str(exc) == "idempotency_key_in_progress":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=vn_error_detail(
+                    "idempotency_key_in_progress",
+                    "An identical VN operation is already in progress.",
+                    retryable=True,
+                ),
+            ) from exc
+        if isinstance(exc, VNAssetGenerationError):
+            raise _handle_value_error(exc) from exc
         raise
-    if claimed:
-        return None
-    if str(record.get("status") or "completed") != "completed":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=vn_error_detail(
-                "idempotency_key_in_progress",
-                "An identical VN operation is already in progress.",
-                retryable=True,
-            ),
-        )
-    return response_model.model_validate(json.loads(str(record["response_json"])))
+    return response_model.model_validate(response) if response is not None else None
 
 
 def _record_idempotency_response(
@@ -219,9 +303,8 @@ def _record_idempotency_response(
     payload_hash: str,
     response: BaseModel,
 ) -> None:
-    if not idempotency_key:
-        return
-    service.repo.complete_idempotency_record(
+    """Serialize the validated HTTP response for core receipt persistence."""
+    service.complete_idempotency_response(
         owner_user_id=owner_user_id,
         scope=scope,
         resource_id=resource_id,
@@ -1500,7 +1583,11 @@ async def cleanup_pack_import_commit(
     )
 
 
-@router.get("/starter-matrices", response_model=VNAssetStarterMatricesResponse)
+@router.get(
+    "/starter-matrices",
+    response_model=VNAssetStarterMatricesResponse,
+    dependencies=[Depends(get_request_user)],
+)
 async def list_starter_matrices() -> VNAssetStarterMatricesResponse:
     slots = expand_starter_matrix(primary_character_id=1, variant_count=1)
     return VNAssetStarterMatricesResponse(
@@ -1792,6 +1879,24 @@ async def get_manifest(
         raise _handle_value_error(exc) from exc
 
 
+@router.get(
+    "/packs/{pack_id}/generation/preflight",
+    response_model=VNAssetGenerationPreflightResponse,
+    dependencies=[Depends(get_request_user), Depends(rbac_rate_limit("vn_assets.preflight", per_user=True))],
+)
+def get_generation_preflight(
+    pack_id: int,
+    service: VNAssetPackService = Depends(_service),
+) -> VNAssetGenerationPreflightResponse:
+    """Return owner-scoped configuration diagnostics without starting generation."""
+    try:
+        pack = service.get_pack(pack_id)
+        slots = service.list_slots(pack_id)
+        return generation_preflight(pack, slots)
+    except ValueError as exc:
+        raise _handle_value_error(exc) from exc
+
+
 @router.get("/packs/{pack_id}/readiness", response_model=VNAssetReadinessResponse)
 async def get_readiness(
     pack_id: int,
@@ -1837,43 +1942,54 @@ async def start_generation(
             "request": generation_request.model_dump(mode="json", exclude={"idempotency_key"}),
         }
     )
-    replay = _claim_or_replay_idempotency(
+    receipt = {
+        "scope": "vn_asset_generate",
+        "resource_id": f"pack:{pack_id}",
+        "idempotency_key": idempotency_key,
+        "payload_hash": payload_hash,
+    }
+    replay = await _run_generation_receipt_operation(service, partial(
+        _claim_or_replay_idempotency,
         service,
         owner_user_id=owner_user_id,
-        scope="vn_asset_generate",
-        resource_id=f"pack:{pack_id}",
-        idempotency_key=idempotency_key,
-        payload_hash=payload_hash,
+        **receipt,
         response_model=VNAssetGenerationStatusResponse,
-    )
+        generation_pack_id=pack_id,
+        jobs_manager=jobs_manager,
+    ))
     if replay is not None:
         return replay
     try:
-        response = service.start_generation(
+        response = await _run_generation_operation(service, partial(
+            service.start_generation,
             pack_id,
             generation_request,
             user_id=owner_user_id,
             jobs_manager=jobs_manager,
-        )
+            idempotency_receipt=receipt,
+        ))
     except ValueError as exc:
-        _release_idempotency_claim(
+        await _run_generation_receipt_operation(service, partial(
+            _release_idempotency_claim,
             service,
             owner_user_id=owner_user_id,
             scope="vn_asset_generate",
             resource_id=f"pack:{pack_id}",
             idempotency_key=idempotency_key,
-        )
+        ))
         raise _handle_value_error(exc) from exc
     except Exception:
-        _release_idempotency_claim(
+        await _run_generation_receipt_operation(service, partial(
+            _release_idempotency_claim,
             service,
             owner_user_id=owner_user_id,
             scope="vn_asset_generate",
             resource_id=f"pack:{pack_id}",
             idempotency_key=idempotency_key,
-        )
+        ))
         raise
-    _record_idempotency_response(
+    await _run_generation_receipt_operation(service, partial(
+        _record_idempotency_response,
         service,
         owner_user_id=owner_user_id,
         scope="vn_asset_generate",
@@ -1881,7 +1997,7 @@ async def start_generation(
         idempotency_key=idempotency_key,
         payload_hash=payload_hash,
         response=response,
-    )
+    ))
     return response
 
 
@@ -1931,44 +2047,55 @@ async def retry_slot_generation(
             "request": generation_request.model_dump(mode="json", exclude={"idempotency_key"}),
         }
     )
-    replay = _claim_or_replay_idempotency(
+    receipt = {
+        "scope": "vn_asset_slot_retry",
+        "resource_id": f"pack:{pack_id}:slot:{slot_id}",
+        "idempotency_key": idempotency_key,
+        "payload_hash": payload_hash,
+    }
+    replay = await _run_generation_receipt_operation(service, partial(
+        _claim_or_replay_idempotency,
         service,
         owner_user_id=owner_user_id,
-        scope="vn_asset_slot_retry",
-        resource_id=f"pack:{pack_id}:slot:{slot_id}",
-        idempotency_key=idempotency_key,
-        payload_hash=payload_hash,
+        **receipt,
         response_model=VNAssetGenerationStatusResponse,
-    )
+        generation_pack_id=pack_id,
+        jobs_manager=jobs_manager,
+    ))
     if replay is not None:
         return replay
     try:
-        response = service.retry_slot(
+        response = await _run_generation_operation(service, partial(
+            service.retry_slot,
             pack_id,
             slot_id,
             generation_request,
             user_id=owner_user_id,
             jobs_manager=jobs_manager,
-        )
+            idempotency_receipt=receipt,
+        ))
     except ValueError as exc:
-        _release_idempotency_claim(
+        await _run_generation_receipt_operation(service, partial(
+            _release_idempotency_claim,
             service,
             owner_user_id=owner_user_id,
             scope="vn_asset_slot_retry",
             resource_id=f"pack:{pack_id}:slot:{slot_id}",
             idempotency_key=idempotency_key,
-        )
+        ))
         raise _handle_value_error(exc) from exc
     except Exception:
-        _release_idempotency_claim(
+        await _run_generation_receipt_operation(service, partial(
+            _release_idempotency_claim,
             service,
             owner_user_id=owner_user_id,
             scope="vn_asset_slot_retry",
             resource_id=f"pack:{pack_id}:slot:{slot_id}",
             idempotency_key=idempotency_key,
-        )
+        ))
         raise
-    _record_idempotency_response(
+    await _run_generation_receipt_operation(service, partial(
+        _record_idempotency_response,
         service,
         owner_user_id=owner_user_id,
         scope="vn_asset_slot_retry",
@@ -1976,7 +2103,7 @@ async def retry_slot_generation(
         idempotency_key=idempotency_key,
         payload_hash=payload_hash,
         response=response,
-    )
+    ))
     return response
 
 
@@ -2003,44 +2130,55 @@ async def regenerate_item(
             "request": generation_request.model_dump(mode="json", exclude={"idempotency_key"}),
         }
     )
-    replay = _claim_or_replay_idempotency(
+    receipt = {
+        "scope": "vn_asset_item_regenerate",
+        "resource_id": f"pack:{pack_id}:item:{item_id}",
+        "idempotency_key": idempotency_key,
+        "payload_hash": payload_hash,
+    }
+    replay = await _run_generation_receipt_operation(service, partial(
+        _claim_or_replay_idempotency,
         service,
         owner_user_id=owner_user_id,
-        scope="vn_asset_item_regenerate",
-        resource_id=f"pack:{pack_id}:item:{item_id}",
-        idempotency_key=idempotency_key,
-        payload_hash=payload_hash,
+        **receipt,
         response_model=VNAssetGenerationStatusResponse,
-    )
+        generation_pack_id=pack_id,
+        jobs_manager=jobs_manager,
+    ))
     if replay is not None:
         return replay
     try:
-        response = service.regenerate_item(
+        response = await _run_generation_operation(service, partial(
+            service.regenerate_item,
             pack_id,
             item_id,
             generation_request,
             user_id=owner_user_id,
             jobs_manager=jobs_manager,
-        )
+            idempotency_receipt=receipt,
+        ))
     except ValueError as exc:
-        _release_idempotency_claim(
+        await _run_generation_receipt_operation(service, partial(
+            _release_idempotency_claim,
             service,
             owner_user_id=owner_user_id,
             scope="vn_asset_item_regenerate",
             resource_id=f"pack:{pack_id}:item:{item_id}",
             idempotency_key=idempotency_key,
-        )
+        ))
         raise _handle_value_error(exc) from exc
     except Exception:
-        _release_idempotency_claim(
+        await _run_generation_receipt_operation(service, partial(
+            _release_idempotency_claim,
             service,
             owner_user_id=owner_user_id,
             scope="vn_asset_item_regenerate",
             resource_id=f"pack:{pack_id}:item:{item_id}",
             idempotency_key=idempotency_key,
-        )
+        ))
         raise
-    _record_idempotency_response(
+    await _run_generation_receipt_operation(service, partial(
+        _record_idempotency_response,
         service,
         owner_user_id=owner_user_id,
         scope="vn_asset_item_regenerate",
@@ -2048,5 +2186,5 @@ async def regenerate_item(
         idempotency_key=idempotency_key,
         payload_hash=payload_hash,
         response=response,
-    )
+    ))
     return response

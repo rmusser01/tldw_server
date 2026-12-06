@@ -1,4 +1,5 @@
 import type { ErrorClassification } from "./types"
+import { UNDISPATCHED_PLAN_SOURCE } from "@/services/tldw/conference-collections"
 
 /**
  * Structured error category returned by `classifyError()`.
@@ -45,6 +46,13 @@ const AUTH_CATEGORY: ErrorCategory = {
   suggestion: "Check your API key or server configuration.",
 }
 
+const ACCOUNT_LOCKED_CATEGORY: ErrorCategory = {
+  ...AUTH_CATEGORY,
+  badgeLabel: "Account locked",
+  userMessage: "Your account is locked.",
+  suggestion: "Use the unlock link in your email, then sign in again.",
+}
+
 const CONFIG_CATEGORY: ErrorCategory = {
   classification: "auth",
   retryable: false,
@@ -81,6 +89,24 @@ const JOB_LIMIT_CATEGORY: ErrorCategory = {
   suggestion: "Wait for active jobs to finish or cancel one, then try again.",
 }
 
+const DAILY_UPLOAD_LIMIT_CATEGORY: ErrorCategory = {
+  classification: "server",
+  retryable: true,
+  badgeLabel: "Daily upload limit",
+  badgeColor: JOB_LIMIT_CATEGORY.badgeColor,
+  userMessage: "This upload exceeds your remaining daily upload allowance.",
+  suggestion: "Ask your administrator to raise the limit, or wait for the daily allowance to reset, then retry.",
+}
+
+const RATE_LIMIT_CATEGORY: ErrorCategory = {
+  classification: "server",
+  retryable: false,
+  badgeLabel: "Rate limit",
+  badgeColor: JOB_LIMIT_CATEGORY.badgeColor,
+  userMessage: "The server is limiting requests.",
+  suggestion: "Wait before submitting another request.",
+}
+
 const TIMEOUT_CATEGORY: ErrorCategory = {
   classification: "timeout",
   retryable: true,
@@ -90,13 +116,36 @@ const TIMEOUT_CATEGORY: ErrorCategory = {
   suggestion: "Try again — larger files may need more time.",
 }
 
+const NOT_SUBMITTED_CATEGORY: ErrorCategory = {
+  classification: "unknown", retryable: true, badgeLabel: "Ready to submit",
+  badgeColor: "bg-gray-100 text-gray-800 dark:bg-gray-800/40 dark:text-gray-300",
+  userMessage: "This source can resume setup.", suggestion: "Retry to submit it to the original collection.",
+}
+
 const UNKNOWN_CATEGORY: ErrorCategory = {
   classification: "unknown",
-  retryable: true,
-  badgeLabel: "Error \u00b7 Retryable",
+  retryable: false,
+  badgeLabel: "Error \u00b7 Review Details",
   badgeColor: "bg-gray-100 text-gray-800 dark:bg-gray-800/40 dark:text-gray-300",
   userMessage: "An unexpected error occurred.",
-  suggestion: "Try again or check the server logs.",
+  suggestion: "Check the error details or server logs before trying again.",
+}
+
+const EXTRACTION_CATEGORIES: Record<string, ErrorCategory> = {
+  source_access_denied: {
+    classification: "validation", retryable: false,
+    badgeLabel: "Access blocked", badgeColor: VALIDATION_CATEGORY.badgeColor,
+    userMessage: "The website or the server's outbound access policy blocked this source.",
+    suggestion: "Use an accessible source or upload a copy you are permitted to use.",
+  },
+  empty_extraction: {
+    classification: "validation", retryable: false,
+    badgeLabel: "No content", badgeColor: VALIDATION_CATEGORY.badgeColor,
+    userMessage: "No readable content was extracted from this source.",
+    suggestion: "Check the source content or upload a readable document.",
+  },
+  extraction_timeout: TIMEOUT_CATEGORY,
+  extraction_failed: UNKNOWN_CATEGORY,
 }
 
 /**
@@ -109,8 +158,16 @@ const PATTERN_TABLE: PatternEntry[] = [
     category: TIMEOUT_CATEGORY,
   },
   {
-    patterns: /\b429\b|too many requests|concurrent job limit|max(?:imum)? concurrent/i,
+    patterns: /daily ingestion size budget exceeded/i,
+    category: DAILY_UPLOAD_LIMIT_CATEGORY,
+  },
+  {
+    patterns: /concurrent job limit|max(?:imum)? concurrent/i,
     category: JOB_LIMIT_CATEGORY,
+  },
+  {
+    patterns: /\b429\b|too many requests/i,
+    category: RATE_LIMIT_CATEGORY,
   },
   {
     patterns: /^(?:HTTP 400:\s*)?tldw server not configured\.?$/i,
@@ -144,16 +201,52 @@ const PATTERN_TABLE: PatternEntry[] = [
  * Pattern matching follows `PATTERN_TABLE` order so timeout, job-limit, and
  * client-configuration errors win before broader auth, validation, server, and
  * network patterns.
- * If nothing matches, the error is classified as `"unknown"` (retryable).
+ * Confirmed extraction codes take precedence. A rejected source request can
+ * retain its HTTP status even when the server uses a custom error message.
  */
-export function classifyError(error: string | undefined): ErrorCategory {
-  if (!error) return UNKNOWN_CATEGORY
+export function classifyError(error: string | undefined, data?: unknown, httpStatus?: number): ErrorCategory {
+  const result = data && typeof data === "object" ? data as Record<string, unknown> : null
+  const payload = result?.result && typeof result.result === "object"
+    ? result.result as Record<string, unknown> : result
+  if (payload?.code === "account_locked" && (httpStatus === 423 || payload.plan_setup_http_status === 423)) {
+    return ACCOUNT_LOCKED_CATEGORY
+  }
+  if (payload?.plan_setup_http_status === 401 || payload?.plan_setup_http_status === 403) return AUTH_CATEGORY
+  if (payload?.code === UNDISPATCHED_PLAN_SOURCE) return NOT_SUBMITTED_CATEGORY
+  const failures = payload?.extraction_failures
+  if (Array.isArray(failures) && failures.length > 0) {
+    // Extraction metadata does not cover unrelated storage or processing errors.
+    if (Array.isArray(payload?.errors) && payload.errors.length !== failures.length) {
+      return UNKNOWN_CATEGORY
+    }
+    const codes = failures.map(failure => failure && typeof failure === "object" ? failure.code : null)
+    const code = codes[0]
+    return typeof code === "string" && Object.hasOwn(EXTRACTION_CATEGORIES, code) && codes.every(value => value === code)
+      ? EXTRACTION_CATEGORIES[code] : UNKNOWN_CATEGORY
+  }
+  if (httpStatus === 404 || httpStatus === 410 || httpStatus === 415 || httpStatus === 422) return VALIDATION_CATEGORY
 
   for (const entry of PATTERN_TABLE) {
-    if (entry.patterns.test(error)) {
+    if (error && entry.patterns.test(error)) {
       return entry.category
     }
   }
 
-  return UNKNOWN_CATEGORY
+  return httpStatus !== undefined && httpStatus >= 500 && httpStatus < 600 ? SERVER_CATEGORY : UNKNOWN_CATEGORY
+}
+
+/**
+ * Sources whose extraction failed, as the server's safe hints (host plus the
+ * end of the path; never the query string), so users can tell which page failed.
+ */
+export function extractionFailureSources(data?: unknown): string[] {
+  const result = data && typeof data === "object" ? data as Record<string, unknown> : null
+  const payload = result?.result && typeof result.result === "object"
+    ? result.result as Record<string, unknown> : result
+  const failures = payload?.extraction_failures
+  if (!Array.isArray(failures)) return []
+  return failures.flatMap(failure => {
+    const source = failure && typeof failure === "object" ? (failure as Record<string, unknown>).source : null
+    return typeof source === "string" && source ? [source] : []
+  })
 }

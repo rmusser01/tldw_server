@@ -214,10 +214,11 @@ CREATE TABLE IF NOT EXISTS team_invites (
 CREATE TABLE IF NOT EXISTS password_reset_tokens (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
-    token TEXT NOT NULL UNIQUE,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    expires_at DATETIME NOT NULL,
-    used_at DATETIME,
+    token_hash TEXT UNIQUE,
+    expires_at TIMESTAMP NOT NULL,
+    used_at TIMESTAMP,
+    ip_address TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
@@ -269,7 +270,8 @@ CREATE INDEX IF NOT EXISTS idx_user_provider_secrets_user_id ON user_provider_se
 CREATE INDEX IF NOT EXISTS idx_user_provider_secrets_provider ON user_provider_secrets(provider);
 CREATE INDEX IF NOT EXISTS idx_org_provider_secrets_scope ON org_provider_secrets(scope_type, scope_id);
 CREATE INDEX IF NOT EXISTS idx_org_provider_secrets_provider ON org_provider_secrets(provider);
-CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_token ON password_reset_tokens(token);
+CREATE INDEX IF NOT EXISTS idx_reset_tokens_hash ON password_reset_tokens(token_hash);
+CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_expires_at ON password_reset_tokens(expires_at);
 CREATE INDEX IF NOT EXISTS idx_email_verification_tokens_token ON email_verification_tokens(token);
 CREATE INDEX IF NOT EXISTS idx_email_verification_tokens_expires_at ON email_verification_tokens(expires_at);
@@ -324,3 +326,23 @@ CREATE TRIGGER IF NOT EXISTS update_session_activity
 BEGIN
     UPDATE user_sessions SET last_activity = CURRENT_TIMESTAMP WHERE id = NEW.id;
 END;
+
+-- Native retained chat accounting; released keys remain terminal.
+CREATE TABLE IF NOT EXISTS native_chat_quota_reservations (
+            user_id INTEGER NOT NULL,
+            user_uuid TEXT NOT NULL,
+            owner_key TEXT NOT NULL,
+            candidate_key TEXT NOT NULL,
+            scope_type TEXT NOT NULL CHECK (scope_type IN ('global', 'workspace')),
+            workspace_id TEXT,
+            org_id INTEGER,
+            team_id INTEGER,
+            size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+            state TEXT NOT NULL CHECK (state IN ('active', 'released')),
+            PRIMARY KEY (user_id, candidate_key),
+            CHECK (team_id IS NULL OR org_id IS NOT NULL),
+            CHECK ((scope_type = 'global' AND workspace_id IS NULL) OR (scope_type = 'workspace' AND workspace_id IS NOT NULL))
+        );
+CREATE INDEX IF NOT EXISTS native_chat_quota_user ON native_chat_quota_reservations(user_id, user_uuid, state);
+CREATE INDEX IF NOT EXISTS native_chat_quota_org ON native_chat_quota_reservations(org_id, state);
+CREATE INDEX IF NOT EXISTS native_chat_quota_team ON native_chat_quota_reservations(team_id, state);

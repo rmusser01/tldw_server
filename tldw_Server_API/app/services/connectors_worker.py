@@ -26,6 +26,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,
     get_media_repository,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_persisted_content import (
+    read_persisted_email_content,
+)
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _CONNECTOR_NONCRITICAL_EXCEPTIONS = (
@@ -532,7 +535,7 @@ def _file_sync_skip_reason(
     allowed_file_types: list[str],
     max_bytes: int | None,
 ) -> str | None:
-    from tldw_Server_API.app.core.External_Sources.policy import is_file_type_allowed
+    from tldw_Server_API.app.core.External_Sources.policy import file_policy_skip_reason
 
     if is_folder:
         return "folder"
@@ -542,37 +545,38 @@ def _file_sync_skip_reason(
         ext = name.lower().rsplit(".", 1)[-1] if "." in name else ""
         if ext not in include_types:
             return "extension_not_included"
-    if not is_file_type_allowed(name=name, mime=mime, allowed=allowed_file_types):
-        return "disallowed_file_type"
-    if max_bytes is not None and size is not None:
-        try:
-            if int(size) > max_bytes:
-                return "file_too_large"
-        except (TypeError, ValueError):
-            return None
-    return None
+    return file_policy_skip_reason(
+        name=name, mime=mime, size=size, allowed_file_types=allowed_file_types, max_bytes=max_bytes
+    )
 
 
-async def _convert_document_bytes_to_text(*, raw: bytes, name: str, effective_mime: str) -> str:
-    content_text = ""
+class _ConnectorPDFConversionError(ValueError):
+    """A PDF could not supply text for this import attempt."""
+
+
+async def _convert_document_bytes_to_text(raw: bytes, name: str, effective_mime: str) -> str:
+    """Return extracted text, preserving a completed empty document and raising on failure."""
+    is_pdf = effective_mime == "application/pdf" or (not effective_mime and name.lower().endswith(".pdf"))
+    if not is_pdf:
+        return raw.decode("utf-8", errors="replace") if raw else ""
+
     try:
-        if effective_mime == "application/pdf" or (not effective_mime and name.lower().endswith(".pdf")):
-            try:
-                from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
 
-                res = await asyncio.to_thread(process_pdf, file_input=raw, filename=name, parser="docling")
-            except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
-                from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
-
-                res = await asyncio.to_thread(process_pdf, file_input=raw, filename=name, parser="pymupdf4llm")
-            if isinstance(res, dict):
-                content_text = (res.get("content") or "").strip()
-        else:
-            if raw:
-                content_text = raw.decode("utf-8", errors="replace")
+        result = await asyncio.to_thread(
+            process_pdf, file_input=raw, filename=name, parser="docling", perform_chunking=False,
+        )
     except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("content conversion failed for {}: {}", name, exc)
-    return content_text
+        raise _ConnectorPDFConversionError("PDF text extraction failed") from exc
+
+    if (
+        not isinstance(result, dict)
+        or result.get("status") not in ("Success", "Warning")
+        or result.get("error")
+        or not isinstance(result.get("content"), str)
+    ):
+        raise _ConnectorPDFConversionError("PDF text extraction failed")
+    return result["content"].strip()
 
 
 async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None:
@@ -593,7 +597,7 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
             logger.info("Stopping connectors worker on shutdown signal")
             return
         try:
-            job = jm.acquire_next_job(domain=DOMAIN, queue="default", lease_seconds=120, worker_id=worker_id)
+            job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=120, worker_id=worker_id)
             if not job:
                 await asyncio.sleep(poll_sleep)
                 continue
@@ -662,7 +666,10 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                                 outcome="failure",
                                 error=str(_e),
                             )
-                jm.fail_job(jid, error=str(_e), retryable=False, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id)
+                jm.fail_job(
+                    jid, error=str(_e), retryable=isinstance(_e, _ConnectorPDFConversionError),
+                    worker_id=worker_id, lease_id=lease_id, completion_token=lease_id,
+                )
         except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
             await asyncio.sleep(poll_sleep)
 
@@ -1308,6 +1315,9 @@ async def _process_import_job(
                         )
                     if reconcile_result.action:
                         processed += 1
+                except _ConnectorPDFConversionError:
+                    # Keep this page's cursor and the last good binding available for retry.
+                    raise
                 except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
                     failed += 1
                     logger.warning(
@@ -1474,6 +1484,8 @@ async def _process_import_job(
                         media_db=mdb,
                         job_id=str(jid),
                         convert_bytes_to_text=_convert_document_bytes_to_text,
+                        allowed_file_types=allowed_file_types,
+                        max_bytes=max_bytes,
                     )
                 except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
                     async with pool.transaction() as db:
@@ -1503,6 +1515,7 @@ async def _process_import_job(
                     "imported": int(reference_result.get("imported") or 0),
                     "duplicates": int(reference_result.get("duplicates") or 0),
                     "metadata_only": int(reference_result.get("metadata_only") or 0),
+                    "attachment_skips": reference_result.get("attachment_skips", {}),
                 }
                 async with pool.transaction() as db:
                     await upsert_source_sync_state(
@@ -1708,6 +1721,7 @@ async def _process_import_job(
                             "subject": subject,
                             "date": date_header,
                             "internal_date": internal_date,
+                            "body_was_empty": not bool(body_text),
                             "from": from_text,
                             "to": to_text,
                             "cc": cc_text,
@@ -1740,10 +1754,21 @@ async def _process_import_job(
 
                     if media_id and email_native_persist_enabled:
                         try:
+                            saved_metadata, saved_body = read_persisted_email_content(
+                                mdb, int(media_id), tenant_id=str(user_id),
+                            )
+                            # Labels are live provider state, even when immutable mail content is retained.
+                            saved_metadata["labels"] = label_ids
+                            saved_metadata["email"] = dict(saved_metadata.get("email") or {})
+                            saved_metadata["email"]["labels"] = label_ids
+                            if saved_metadata["email"].get(
+                                "body_was_empty", saved_body == f"[empty content for gmail:{fid}]"
+                            ):
+                                saved_body = ""
                             mdb.upsert_email_message_graph(
                                 media_id=int(media_id),
-                                metadata=metadata_map,
-                                body_text=body_text,
+                                metadata=saved_metadata,
+                                body_text=saved_body,
                                 tenant_id=str(user_id),
                                 provider="gmail",
                                 source_key=str(source_id),

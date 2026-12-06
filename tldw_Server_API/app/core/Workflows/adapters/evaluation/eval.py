@@ -7,12 +7,18 @@ text readability, and context window sizes.
 from __future__ import annotations
 
 import re
+import sys
 from typing import Any
 
 from loguru import logger
+from pydantic import ValidationError
 
-from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string
+from tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver import (
+    resolve_tiktoken_encoding_or_default,
+)
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Workflows.adapters._common import (
     resolve_context_user_id,
@@ -23,6 +29,7 @@ from tldw_Server_API.app.core.Workflows.adapters.evaluation._config import (
     EvalReadabilityConfig,
     EvaluationsConfig,
     QuizEvaluateConfig,
+    QuizGradingOptions,
 )
 
 
@@ -280,9 +287,48 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
 
         return {"error": f"unknown_action:{action}"}
 
+    except LLMQuotaExceededError:
+        raise
     except Exception:
         logger.error("Evaluations adapter error")
         return {"error": "evaluations_error"}
+
+
+def _missing_quiz_answer(value: Any) -> bool:
+    """Treat empty answer keys and submissions as missing while preserving zero and false."""
+    return value is None or (isinstance(value, str) and not value.strip()) or value == [] or value == {}
+
+
+def _equal_quiz_values(expected: Any, actual: Any) -> bool:
+    """Keep boolean choices distinct from numeric indices in JSON answers."""
+    return isinstance(expected, bool) == isinstance(actual, bool) and expected == actual
+
+
+def _quiz_answer_credit(question_type: str, key: Any, answer: Any, partial: bool) -> float:
+    """Give proportional or exact credit for distinct choices and matching pairs."""
+    if question_type == "multi_select" and isinstance(key, list) and isinstance(answer, list):
+        try:
+            expected = {(isinstance(value, bool), value) for value in key}
+            submitted = {(isinstance(value, bool), value) for value in answer}
+        except TypeError:
+            return 0
+        matches = sum(not _missing_quiz_answer(value) for _, value in expected & submitted)
+        total = len(expected | submitted)
+        return matches / total if partial else int(matches == total)
+    if question_type == "matching" and isinstance(key, dict) and isinstance(answer, dict):
+        matches = sum(
+            not _missing_quiz_answer(key[k]) and _equal_quiz_values(key[k], answer[k])
+            for k in key.keys() & answer.keys()
+        )
+        total = len(key.keys() | answer.keys())
+        return matches / total if partial else int(matches == total)
+    if question_type in ("multi_select", "matching") and (
+        isinstance(key, (list, dict)) or isinstance(answer, (list, dict))
+    ):
+        return 0
+    if question_type == "multiple_choice":
+        return int(_equal_quiz_values(key, answer))
+    return int(str(key).strip().lower() == str(answer).strip().lower())
 
 
 @registry.register(
@@ -303,15 +349,23 @@ async def run_quiz_evaluate_adapter(config: dict[str, Any], context: dict[str, A
         prev = context.get("prev") or context.get("last") or {}
         questions = prev.get("questions") if isinstance(prev, dict) else []
 
-    answers = config.get("answers") or []
     if not isinstance(questions, list) or not questions:
         return {"error": "missing_questions", "score": 0, "results": []}
 
-    passing_score = float(config.get("passing_score", 70))
-    answer_map = {
-        (a.get("question_id", i) if isinstance(a, dict) else i): (a.get("user_answer") if isinstance(a, dict) else a)
-        for i, a in enumerate(answers)
-    }
+    try:
+        options = QuizGradingOptions.model_validate(config)
+    except ValidationError:
+        return {"error": "invalid_quiz_config", "score": 0, "results": []}
+    if isinstance(options.user_answers, str):
+        return {"error": "invalid_quiz_config", "score": 0, "results": []}
+
+    by_id, by_position = {}, {}
+    for position, entry in enumerate(options.user_answers):
+        if isinstance(entry, dict) and "question_id" in entry and "user_answer" in entry:
+            if isinstance(entry["question_id"], (int, str)):
+                by_id[entry["question_id"]] = entry.get("user_answer")
+        else:
+            by_position[position] = entry.get("user_answer", entry) if isinstance(entry, dict) else entry
 
     results, points_earned, points_possible = [], 0, 0
     for i, q in enumerate(questions):
@@ -319,18 +373,34 @@ async def run_quiz_evaluate_adapter(config: dict[str, Any], context: dict[str, A
             continue
         qid = q.get("id", i)
         correct = q.get("correct_answer")
-        user_ans = answer_map.get(q.get("id", i))
-        pts = q.get("points", 1)
+        user_ans = by_position.get(i)
+        if isinstance(qid, (int, str)):
+            user_ans = by_id.get(qid, user_ans)
+        pts = 1 if options.scoring == "binary" else q.get("points", 1)
+        if not isinstance(pts, (int, float)) or not 0 <= pts <= sys.float_info.max:
+            return {"error": "invalid_quiz_points", "score": 0, "results": []}
         points_possible += pts
-        qtype = q.get("question_type", "multiple_choice")
-        is_correct = (
-            (correct == user_ans)
-            if qtype == "multiple_choice"
-            else (str(correct).lower().strip() == str(user_ans or "").lower().strip())
-        )
-        if is_correct:
-            points_earned += pts
-        results.append({"question_id": qid, "is_correct": is_correct, "points": pts if is_correct else 0})
+        if points_possible > sys.float_info.max:
+            return {"error": "invalid_quiz_points", "score": 0, "results": []}
+        credit = 0
+        if _missing_quiz_answer(correct):
+            explanation = "Missing answer key."
+        elif _missing_quiz_answer(user_ans):
+            explanation = "Unanswered."
+        else:
+            credit = _quiz_answer_credit(
+                q.get("question_type", "multiple_choice"), correct, user_ans, options.scoring == "partial",
+            )
+            if credit == 1:
+                explanation = "Correct."
+            else:
+                explanation = "Partially correct." if credit else "Incorrect."
+        earned = pts * credit
+        points_earned += earned
+        result = {"question_id": qid, "is_correct": credit == 1, "points": earned}
+        if options.provide_feedback:
+            result["feedback"] = explanation
+        results.append(result)
 
     score = (points_earned / points_possible * 100) if points_possible > 0 else 0
     return {
@@ -338,7 +408,7 @@ async def run_quiz_evaluate_adapter(config: dict[str, Any], context: dict[str, A
         "points_earned": points_earned,
         "points_possible": points_possible,
         "results": results,
-        "passed": score >= passing_score,
+        "passed": score >= options.passing_score,
     }
 
 
@@ -454,11 +524,9 @@ async def run_context_window_check_adapter(config: dict[str, Any], context: dict
     # Count tokens
     token_count = 0
     try:
-        import tiktoken
-        try:
-            encoding = tiktoken.encoding_for_model(model)
-        except KeyError:
-            encoding = tiktoken.get_encoding("cl100k_base")
+        import tiktoken  # noqa: F401 - probe so a missing dep still hits except ImportError
+
+        encoding = resolve_tiktoken_encoding_or_default(model)
         token_count = len(encoding.encode(text))
     except ImportError:
         token_count = int(len(text) / 4)

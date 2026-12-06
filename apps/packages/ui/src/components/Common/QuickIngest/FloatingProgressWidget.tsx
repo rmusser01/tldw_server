@@ -107,24 +107,29 @@ export const FloatingProgressWidget: React.FC = () => {
     [t]
   )
 
-  // Compute counts and overall progress
-  const { completedCount, totalCount, overallPercent } = useMemo(() => {
+  // Count confirmed terminal items; elapsed time is not evidence of completion.
+  const { completedCount, failedCount, queuedCount, unknownCount, totalCount, overallPercent } = useMemo(() => {
     const items = processingState.perItemProgress
-    if (items.length === 0) return { completedCount: 0, totalCount: 0, overallPercent: 0 }
-
     let completed = 0
-    let percentSum = 0
+    let failed = 0
+    let queued = 0
+    let unknown = 0
     for (const p of items) {
       if (p.status === "complete" || p.status === "failed" || p.status === "cancelled") {
         completed++
       }
-      percentSum += p.progressPercent
+      if (p.status === "failed") failed++
+      if (p.status === "queued") queued++
+      if (p.status === "unknown") unknown++
     }
 
     return {
       completedCount: completed,
+      failedCount: failed,
+      queuedCount: queued,
+      unknownCount: unknown,
       totalCount: items.length,
-      overallPercent: Math.round(percentSum / items.length),
+      overallPercent: items.length ? Math.round((completed / items.length) * 100) : 0,
     }
   }, [processingState.perItemProgress])
 
@@ -144,6 +149,7 @@ export const FloatingProgressWidget: React.FC = () => {
     const allCancelled = hasItems && items.every((item) => item.status === "cancelled")
 
     if (sessionLifecycle === "interrupted") return "interrupted"
+    if (processingState.status === "running" && !allTerminal) return null
     if (
       sessionLifecycle === "partial_failure" ||
       processingState.status === "error" ||
@@ -291,9 +297,23 @@ export const FloatingProgressWidget: React.FC = () => {
         {/* Processing description */}
         {!terminalPresentation && (
           <p className="text-[11px] leading-tight text-text-muted">
-            {qi(
-              "widget.processingHint",
-              "Processing and indexing content..."
+            {failedCount > 0 && <span className="block">{qi(
+              "widget.activeWithFailures", "{{active}} active · {{failed}} failed",
+              { active: totalCount - completedCount - queuedCount - unknownCount, failed: failedCount }
+            )}</span>}
+            {queuedCount > 0 && <span className="block">{qi(
+              "processing.queuedCount", "{{count}} queued", { count: queuedCount }
+            )}</span>}
+            {unknownCount > 0 && <span className="block">{qi(
+              "widget.unknownCount", "{{count}} awaiting status", { count: unknownCount }
+            )}</span>}
+            {processingState.bulkStop === "requested" ? qi(
+              "processing.stopRequested", "Stop requested. Waiting for the server to confirm each outcome."
+            ) : processingState.bulkStop === "unconfirmed" ? qi(
+              "processing.stopUnconfirmed", "Could not confirm the stop for all sources. You can try again while Quick Ingest checks their status."
+            ) : failedCount === 0 && unknownCount === 0 && qi(
+              "widget.waitingHint",
+              "Waiting for server results. Open the wizard to see elapsed time."
             )}
           </p>
         )}
@@ -306,9 +326,16 @@ export const FloatingProgressWidget: React.FC = () => {
           </p>
         )}
 
-        {/* Progress bar + percentage + Open button */}
+        {/* Finished-item count bar and Open button */}
         <div className="flex items-center gap-2">
-          <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface2">
+          <div
+            role="progressbar"
+            aria-label={qi("processing.finishedItems", "Finished items")}
+            aria-valuemin={0}
+            aria-valuemax={totalCount || 1}
+            aria-valuenow={completedCount}
+            className="h-2 flex-1 overflow-hidden rounded-full bg-surface2"
+          >
             <div
               className={`h-full rounded-full transition-all duration-300 ${
                 terminalPresentation?.barClassName || "bg-primary"
@@ -316,9 +343,6 @@ export const FloatingProgressWidget: React.FC = () => {
               style={{ width: `${overallPercent}%` }}
             />
           </div>
-          <span className="w-8 text-right text-xs tabular-nums text-text-muted">
-            {overallPercent}%
-          </span>
           <button
             type="button"
             onClick={handleOpen}

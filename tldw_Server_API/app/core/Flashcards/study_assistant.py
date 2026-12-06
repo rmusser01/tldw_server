@@ -4,22 +4,62 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, InputError
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase
+from tldw_Server_API.app.core.Prompt_Management.service_prompts import (
+    get_service_prompt_definition,
+    resolve_service_prompt,
+)
 from tldw_Server_API.app.core.StudyPacks.provenance import FlashcardProvenanceStore
 
 try:
     from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
 except ImportError:  # pragma: no cover - fallback for limited test imports
-    async def perform_chat_api_call_async(*args: Any, **kwargs: Any) -> dict[str, Any]:
+
+    async def perform_chat_api_call_async(*args: Any, llm_surface: str | None = None, **kwargs: Any) -> dict[str, Any]:
         raise ImportError("chat_service_unavailable")
+
 
 from tldw_Server_API.app.core.Workflows.adapters._common import extract_openai_content
 
 STUDY_ASSISTANT_ACTIONS = ("explain", "mnemonic", "follow_up", "fact_check", "freeform")
 DEFAULT_MAX_HISTORY_MESSAGES = 8
 DEFAULT_MAX_FIELD_CHARS = 1200
+STUDY_ASSISTANT_PROMPT_IDS = {
+    "explain": "study.assistant.explain",
+    "mnemonic": "study.assistant.mnemonic",
+    "follow_up": "study.assistant.followup",
+    "freeform": "study.assistant.freeform",
+}
+
+
+def resolve_study_assistant_guidance(database: PromptsDatabase, action: str) -> str:
+    """Resolve one action's immutable guidance and close its storage connection.
+
+    Args:
+        database: Authenticated-owner prompt storage. The caller runs this
+            function on a worker; its thread-local connection is closed here
+            on that same worker, including when resolution fails.
+        action: explain, mnemonic, follow_up or freeform, normalized by
+            normalize_study_assistant_action.
+
+    Returns:
+        The selected action's saved or packaged literal guidance.
+
+    Raises:
+        InputError: The action is unknown.
+        KeyError: The action has no editable prompt (fact_check).
+        ServicePromptCorruptOverride: Saved guidance is invalid or corrupt.
+        DatabaseError: Prompt storage lookup or connection acquisition fails.
+    """
+    try:
+        prompt_id = STUDY_ASSISTANT_PROMPT_IDS[normalize_study_assistant_action(action)]
+        return resolve_service_prompt(database, prompt_id).parts["guidance"]
+    finally:
+        database.close_connection()
 
 
 def normalize_study_assistant_action(action: str) -> str:
@@ -61,10 +101,9 @@ def _normalize_string_list(value: Any) -> list[str]:
     return [str(value)]
 
 
-def _normalize_history(messages: list[dict[str, Any]], *, max_history_messages: int, max_field_chars: int) -> list[dict[str, Any]]:
-    recent = messages[-max(0, int(max_history_messages)):] if max_history_messages >= 0 else list(messages)
+def _normalize_history(messages: list[dict[str, Any]], *, max_field_chars: int) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
-    for item in recent:
+    for item in messages:
         normalized.append(
             {
                 "id": item.get("id"),
@@ -98,7 +137,7 @@ def build_flashcard_assistant_context(
     max_field_chars: int = DEFAULT_MAX_FIELD_CHARS,
 ) -> dict[str, Any]:
     """Build server-side assistant context for a single flashcard."""
-    flashcard = db.get_flashcard(flashcard_uuid)
+    flashcard = db.flashcard_store.get_flashcard(flashcard_uuid)
     if not flashcard:
         raise ConflictError("Flashcard not found", entity="flashcards", identifier=flashcard_uuid)  # noqa: TRY003
 
@@ -106,7 +145,7 @@ def build_flashcard_assistant_context(
         context_type="flashcard",
         flashcard_uuid=flashcard_uuid,
     )
-    history = db.list_study_assistant_messages(thread["id"])
+    history = db.list_study_assistant_messages(thread["id"], limit=max_history_messages, latest=True)
     provenance_store = FlashcardProvenanceStore(db)
     provenance = provenance_store.read_flashcard_provenance(flashcard_uuid)
     study_pack_summary = provenance_store.get_study_pack_summary(flashcard_uuid)
@@ -129,11 +168,7 @@ def build_flashcard_assistant_context(
             "reverse": bool(flashcard.get("reverse")),
             "version": flashcard.get("version"),
         },
-        "history": _normalize_history(
-            history,
-            max_history_messages=max_history_messages,
-            max_field_chars=max_field_chars,
-        ),
+        "history": _normalize_history(history, max_field_chars=max_field_chars),
         "available_actions": list(STUDY_ASSISTANT_ACTIONS),
     }
     return {
@@ -170,7 +205,7 @@ def build_quiz_attempt_question_context(
         quiz_attempt_id=int(quiz_attempt_id),
         question_id=int(question_id),
     )
-    history = db.list_study_assistant_messages(thread["id"])
+    history = db.list_study_assistant_messages(thread["id"], limit=max_history_messages, latest=True)
 
     return {
         "context_type": "quiz_attempt_question",
@@ -195,11 +230,7 @@ def build_quiz_attempt_question_context(
             "points_awarded": answer.get("points_awarded") if answer else None,
             "hint_used": bool(answer.get("hint_used")) if answer else False,
         },
-        "history": _normalize_history(
-            history,
-            max_history_messages=max_history_messages,
-            max_field_chars=max_field_chars,
-        ),
+        "history": _normalize_history(history, max_field_chars=max_field_chars),
         "available_actions": list(STUDY_ASSISTANT_ACTIONS),
     }
 
@@ -311,6 +342,7 @@ def build_study_assistant_prompt_package(
     action: str,
     context: Mapping[str, Any],
     user_message: str | None = None,
+    guidance: str | None = None,
 ) -> dict[str, str]:
     """Build a narrow action-specific prompt package for downstream LLM calls."""
     normalized_action = normalize_study_assistant_action(action)
@@ -322,13 +354,16 @@ def build_study_assistant_prompt_package(
         target = context.get("flashcard") or {}
         anchor_text = target.get("front") or ""
 
-    action_instruction = {
-        "explain": "Explain the material clearly and stay anchored to the provided study context only.",
-        "mnemonic": "Offer one memorable mnemonic tied directly to the provided study context only.",
-        "follow_up": "Answer the follow-up question using only the provided study context and thread history.",
-        "fact_check": "Fact-check the learner explanation against the provided study context and return structured corrections.",
-        "freeform": "Answer the learner message using only the provided study context and keep the response concise.",
-    }[normalized_action]
+    if normalized_action == "fact_check":
+        action_instruction = (
+            "Fact-check the learner explanation against the provided study context and return structured corrections."
+        )
+    else:
+        action_instruction = (
+            guidance
+            if guidance is not None
+            else get_service_prompt_definition(STUDY_ASSISTANT_PROMPT_IDS[normalized_action]).default_parts["guidance"]
+        )
 
     return {
         "action": normalized_action,
@@ -386,12 +421,28 @@ async def generate_study_assistant_reply(
     message: str | None = None,
     provider: str | None = None,
     model: str | None = None,
+    guidance: str | None = None,
+    provider_credentials: Any = None,
 ) -> dict[str, Any]:
-    """Generate an assistant reply for the provided card/question context."""
+    """Generate an assistant reply for the provided card/question context.
+
+    A ``provider_credentials`` handle (the user's own key, TASK-15426) runs the call on that key;
+    without one it runs on the server's.
+    """
+    from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
+    from tldw_Server_API.app.core.Chat.chat_target_resolution import resolve_chat_target
+    from tldw_Server_API.app.core.LLM_Calls.capability_registry import ProviderCallPolicy
+    from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+    from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+        PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+    )
+    from tldw_Server_API.app.core.Usage.llm_call_context import USER_KEY_SOURCE
+
     prompt_package = build_study_assistant_prompt_package(
         action=action,
         context=context,
         user_message=message,
+        guidance=guidance,
     )
     normalized_action = str(prompt_package["action"])
     system_prompt = prompt_package["system_prompt"]
@@ -400,17 +451,26 @@ async def generate_study_assistant_reply(
             " Return a JSON object with keys: verdict, corrections, missing_points, next_prompt, response_text."
         )
 
+    try:
+        target = resolve_chat_target(
+            requested_provider=provider,
+            requested_model=model,
+            allowlist=getattr(provider_credentials, "credential_source", None) != USER_KEY_SOURCE,
+        )
+    except ByokResolutionError as exc:
+        raise ChatConfigurationError(message="Provider configuration is unavailable.") from exc
     response = await perform_chat_api_call_async(
         messages=[{"role": "user", "content": prompt_package["user_prompt"]}],
-        api_provider=provider,
-        model=model,
+        api_provider=target.provider,
+        model=target.model,
         system_message=system_prompt,
+        call_policy=ProviderCallPolicy(privacy_safe_errors=True),
         max_tokens=1000,
         temperature=0.3,
+        llm_surface="study.assistant",
+        **({PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials} if provider_credentials is not None else {}),
     )
     response_text = (extract_openai_content(response) or "").strip()
-    resolved_provider = provider or "default"
-    resolved_model = model
 
     if normalized_action == "fact_check":
         parsed = _extract_json_object(response_text) or {}
@@ -425,6 +485,6 @@ async def generate_study_assistant_reply(
     return {
         "assistant_text": assistant_text.strip(),
         "structured_payload": structured_payload,
-        "provider": resolved_provider,
-        "model": resolved_model,
+        "provider": target.provider,
+        "model": target.model,
     }

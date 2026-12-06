@@ -641,21 +641,11 @@ async def test_aps_extraction_saturation_degrades_locally_before_dispatch(
     """APS cannot bypass the process-wide provider cap or queue secret work."""
     import tldw_Server_API.app.core.Claims_Extraction.claims_engine as engine_mod
     from tldw_Server_API.app.core.Chat.bounded_daemon import BoundedDaemonPool
-    from tldw_Server_API.app.core.Chunking.strategies import propositions
 
     holder_entered = threading.Event()
     holder_release = threading.Event()
-    aps_started = threading.Event()
     analyze_started = threading.Event()
     pool = BoundedDaemonPool(1)
-
-    class BlockingAPSStrategy:
-        def __init__(self, **_kwargs: Any) -> None:
-            pass
-
-        def chunk(self, **_kwargs: Any) -> list[str]:
-            aps_started.set()
-            return ["Provider-only proposition."]
 
     def hold_capacity() -> None:
         holder_entered.set()
@@ -666,7 +656,6 @@ async def test_aps_extraction_saturation_degrades_locally_before_dispatch(
         return '["Provider-only proposition."]'
 
     monkeypatch.setattr(engine_mod, "SYNC_ADAPTER_CALL_POOL", pool, raising=False)
-    monkeypatch.setattr(propositions, "PropositionChunkingStrategy", BlockingAPSStrategy)
     monkeypatch.setattr(engine_mod, "_resolve_claims_extraction_passes", lambda: 1)
     monkeypatch.setattr(engine_mod, "_resolve_claims_context_window_chars", lambda: 0)
     holder = pool.start(
@@ -690,7 +679,6 @@ async def test_aps_extraction_saturation_degrades_locally_before_dispatch(
         )
 
         assert [claim.text for claim in claims] == ["Fallback claim sentence."]
-        assert aps_started.is_set() is False
         assert analyze_started.is_set() is False
         assert pool.active_count == 1
     finally:
@@ -708,7 +696,6 @@ async def test_aps_extraction_deadline_keeps_event_loop_responsive_and_degrades(
     """A late APS strategy drains its worker but cannot block the event loop."""
     import tldw_Server_API.app.core.Claims_Extraction.claims_engine as engine_mod
     from tldw_Server_API.app.core.Chat.bounded_daemon import BoundedDaemonPool
-    from tldw_Server_API.app.core.Chunking.strategies import propositions
 
     started = threading.Event()
     release = threading.Event()
@@ -719,16 +706,12 @@ async def test_aps_extraction_deadline_keeps_event_loop_responsive_and_degrades(
             super()._release_capacity()
             lifecycle.append("capacity-release")
 
-    class LateAPSStrategy:
-        def __init__(self, **_kwargs: Any) -> None:
-            pass
-
-        def chunk(self, **_kwargs: Any) -> list[str]:
-            lifecycle.append("aps-start")
-            started.set()
-            release.wait(timeout=1.0)
-            lifecycle.append("aps-exit")
-            return ["Late provider proposition."]
+    def late_analyze(*_args: Any, **_kwargs: Any) -> str:
+        lifecycle.append("aps-start")
+        started.set()
+        release.wait(timeout=1.0)
+        lifecycle.append("aps-exit")
+        return '["Late provider proposition."]'
 
     async def heartbeat() -> None:
         for _ in range(1000):
@@ -748,8 +731,7 @@ async def test_aps_extraction_deadline_keeps_event_loop_responsive_and_degrades(
         0.01,
         raising=False,
     )
-    monkeypatch.setattr(propositions, "PropositionChunkingStrategy", LateAPSStrategy)
-    engine = ClaimsEngine(lambda *_args, **_kwargs: None)
+    engine = ClaimsEngine(late_analyze)
     safety_release = threading.Timer(0.15, release.set)
     safety_release.daemon = True
     safety_release.start()
@@ -765,7 +747,7 @@ async def test_aps_extraction_deadline_keeps_event_loop_responsive_and_degrades(
         safety_release.cancel()
         await asyncio.gather(extraction, loop_heartbeat, return_exceptions=True)
 
-    assert claim_texts == []
+    assert claim_texts == ["Late provider sentence."]
     assert lifecycle == [
         "aps-start",
         "loop-heartbeat",
@@ -773,3 +755,93 @@ async def test_aps_extraction_deadline_keeps_event_loop_responsive_and_degrades(
         "capacity-release",
     ]
     assert pool.active_count == 0
+
+
+def _flag_probe_stub(seen: list[bool]):
+    """Build an analyze stub that records the records_itself flag it sees on its pool thread."""
+    from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
+
+    def _stub(api_name: str, input_data: Any, custom_prompt_arg: Optional[str] = None,
+              api_key: Optional[str] = None, system_message: Optional[str] = None,
+              temp: Optional[float] = None, **kwargs):
+        seen.append(current_llm_call_context().records_itself)
+        return _analyze_stub(api_name, input_data, custom_prompt_arg, api_key, system_message, temp, **kwargs)
+
+    return _stub
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_claims_extract_call_is_marked_self_recorded():
+    """The LLM extractor's provider call runs with records_itself=True."""
+    seen: list[bool] = []
+    engine = ClaimsEngine(_flag_probe_stub(seen))
+
+    await engine.extract_claims_only("Alpha is true. Beta is true.", claim_extractor="llm", claims_max=2)
+
+    assert seen == [True]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_claims_verify_call_is_marked_self_recorded():
+    """The LLM verifier's provider call runs with records_itself=True."""
+    seen: list[bool] = []
+    engine = ClaimsEngine(_flag_probe_stub(seen))
+
+    await engine.verify_claims_only(
+        [Claim(id="c1", text="Alpha is true.")],
+        "Q",
+        [Doc("d1", "Alpha is true context", 0.5)],
+        claim_verifier="llm",
+        claims_top_k=1,
+    )
+
+    assert seen == [True]
+
+
+@pytest.fixture
+def claims_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Capture the usage rows the claims recorder writes."""
+    captured: list[dict[str, Any]] = []
+
+    async def _fake_log(**kwargs: Any) -> None:
+        """Keep the row instead of writing it."""
+        captured.append(kwargs)
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.usage_tracker.log_llm_usage", _fake_log)
+    return captured
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_claims_extract_row_falls_back_to_the_context_user(claims_rows):
+    """With no job context, the extract row is attributed to the scope user."""
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    engine = ClaimsEngine(_analyze_stub)
+    with scoped_context(user_id=9):
+        await engine.extract_claims_only("Alpha is true. Beta is true.", claim_extractor="llm", claims_max=2)
+
+    (row,) = claims_rows
+    assert (row["operation"], row["user_id"]) == ("claims_extract", 9)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_claims_verify_row_falls_back_to_the_context_user(claims_rows):
+    """With no job context, the verify row is attributed to the scope user."""
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    engine = ClaimsEngine(_analyze_stub)
+    with scoped_context(user_id=9):
+        await engine.verify_claims_only(
+            [Claim(id="c1", text="Alpha is true.")],
+            "Q",
+            [Doc("d1", "Alpha is true context", 0.5)],
+            claim_verifier="llm",
+            claims_top_k=1,
+        )
+
+    (row,) = claims_rows
+    assert (row["operation"], row["user_id"]) == ("claims_verify", 9)

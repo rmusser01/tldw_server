@@ -16,7 +16,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.Workflows.adapters._common import (
     canonical_speaker_markers,
     extract_openai_content,
@@ -317,6 +317,7 @@ async def _persona_pre_summarize_items(
         )
         try:
             response = await perform_chat_api_call_async(
+                llm_surface="workflows.step",
                 messages=[{"role": "user", "content": user_prompt}],
                 api_provider=provider,
                 model=model,
@@ -1043,6 +1044,7 @@ Write the complete script now."""
 
         messages = [{"role": "user", "content": prompt}]
         response = await perform_chat_api_call_async(
+            llm_surface="workflows.step",
             messages=messages,
             api_provider=config.get("provider"),
             model=config.get("model"),

@@ -90,6 +90,9 @@ const contentSecurityPolicy = [
 const nextConfig = {
   reactStrictMode: true,
   reactCompiler: false,
+  // Keep the optional development badge clear of sidebar and drawer actions.
+  // Runtime error overlays remain enabled independently of this badge.
+  devIndicators: false,
   ...(liveTierDistDir ? { distDir: liveTierDistDir } : {}),
   // Preserve backend API paths exactly in quickstart mode. FastAPI routes such as
   // POST /api/v1/chats/ are slash-sensitive and otherwise bounce through redirects
@@ -130,6 +133,12 @@ const nextConfig = {
           },
         ],
       },
+      // Mailed links put a token in the /auth page URL: no request the page
+      // makes may carry it in Referer. The last matching rule wins for a key.
+      {
+        source: '/auth/:path*',
+        headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
+      },
     ];
   },
   async redirects() {
@@ -147,6 +156,14 @@ const nextConfig = {
     }
 
     return [
+      {
+        source: '/health',
+        destination: `${internalApiOrigin}/health`,
+      },
+      {
+        source: '/openapi.json',
+        destination: `${internalApiOrigin}/openapi.json`,
+      },
       {
         source: '/api/v1/media',
         destination: `${internalApiOrigin}/api/v1/media/`,
@@ -169,6 +186,17 @@ const nextConfig = {
   typescript: {
     ignoreBuildErrors: true,
   },
+  experimental: {
+    // Generation already allows 180s on the client. Next's 30s rewrite default
+    // otherwise drops valid backend responses before that budget expires.
+    ...(deploymentMode === 'quickstart' ? {
+      proxyTimeout: 180000,
+      // A complete 68 MiB Buddy archive needs room for multipart metadata.
+      proxyClientMaxBodySize: 69 * 1024 * 1024,
+    } : {}),
+    // Isolated UAT runs rebuild from fresh state; avoid multi-GB dev caches.
+    ...(liveTierDistDir ? { turbopackFileSystemCacheForDev: false } : {}),
+  },
   turbopack: {
     root: repoWorkspaceRoot,
     // Keep Turbopack aliases aligned with shared UI + web shims.
@@ -186,6 +214,12 @@ const nextConfig = {
   },
   // Ensure Next resolves the correct monorepo root when multiple lockfiles exist.
   outputFileTracingRoot: repoWorkspaceRoot,
+  outputFileTracingIncludes: {
+    '/api/documentation/*': [
+      '../../Docs/Published/**/*.{md,mdx}',
+      '../extension/docs/User_Documentation/**/*.{md,mdx}',
+    ],
+  },
   transpilePackages: ['@tldw/ui'],
   webpack: (config) => {
     // Support extension-aligned aliases + shims

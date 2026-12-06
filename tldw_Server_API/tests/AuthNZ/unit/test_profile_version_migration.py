@@ -31,40 +31,14 @@ def _create_legacy_users_db(
     *,
     updated_at: str | None,
 ) -> None:
+    apply_authnz_migrations(db_path, target_version=_LEGACY_SCHEMA_VERSION)
     with sqlite3.connect(db_path) as conn:
-        conn.execute(
-            """
-            CREATE TABLE users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT UNIQUE NOT NULL,
-                email TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                updated_at TEXT
-            )
-            """
-        )
         conn.execute(
             """
             INSERT INTO users (username, email, password_hash, updated_at)
             VALUES ('legacy', 'legacy@example.com', 'hash', ?)
             """,
             (updated_at,),
-        )
-        conn.execute(
-            """
-            CREATE TABLE schema_migrations (
-                version INTEGER PRIMARY KEY,
-                name TEXT NOT NULL,
-                applied_at TIMESTAMP NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            INSERT INTO schema_migrations (version, name, applied_at)
-            VALUES (?, 'legacy current', CURRENT_TIMESTAMP)
-            """,
-            (_LEGACY_SCHEMA_VERSION,),
         )
 
 
@@ -80,19 +54,10 @@ def _create_current_users_db_with_profile_definition(
     *,
     profile_definition: str,
 ) -> None:
+    apply_authnz_migrations(db_path, target_version=91)
     with sqlite3.connect(db_path) as conn:
-        conn.execute(
-            f"""
-            CREATE TABLE users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT UNIQUE NOT NULL,
-                email TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                {profile_definition}
-            )
-            """
-        )
+        conn.execute("ALTER TABLE users DROP COLUMN profile_version")
+        conn.execute(f"ALTER TABLE users ADD COLUMN {profile_definition}")
         conn.execute(
             """
             INSERT INTO users (
@@ -110,21 +75,6 @@ def _create_current_users_db_with_profile_definition(
                 "2026-01-02 03:04:05.123456",
                 "2026-01-02T03:04:05.123456Z",
             ),
-        )
-        conn.execute(
-            """
-            CREATE TABLE schema_migrations (
-                version INTEGER PRIMARY KEY,
-                name TEXT NOT NULL,
-                applied_at TIMESTAMP NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            INSERT INTO schema_migrations (version, name, applied_at)
-            VALUES (91, 'current', CURRENT_TIMESTAMP)
-            """
         )
 
 
@@ -252,14 +202,19 @@ def test_current_sqlite_schema_fails_startup_on_profile_metadata_drift(
         ensure_authnz_tables(db_path)
 
 
+@pytest.mark.parametrize("target_version", [91, None], ids=["profile-migration", "latest"])
 def test_sqlite_upgrade_preserves_custom_users_schema_objects_and_foreign_keys(
     tmp_path: Path,
+    target_version: int | None,
 ) -> None:
+    """Preserve custom schema through the profile rebuild and later upgrades."""
     db_path = tmp_path / "custom-schema.db"
+    apply_authnz_migrations(db_path, target_version=_LEGACY_SCHEMA_VERSION)
     with sqlite3.connect(db_path) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(
             """
+            DROP TABLE users;
             CREATE TABLE tenants (
                 id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL UNIQUE
@@ -288,11 +243,6 @@ def test_sqlite_upgrade_preserves_custom_users_schema_objects_and_foreign_keys(
                 SET updated_at = '2030-01-02 03:04:05.123456'
                 WHERE id = NEW.id;
             END;
-            CREATE TABLE schema_migrations (
-                version INTEGER PRIMARY KEY,
-                name TEXT NOT NULL,
-                applied_at TIMESTAMP NOT NULL
-            );
             INSERT INTO tenants (id, name) VALUES (3, 'preserved');
             INSERT INTO users (
                 id,
@@ -312,13 +262,14 @@ def test_sqlite_upgrade_preserves_custom_users_schema_objects_and_foreign_keys(
                 'Custom'
             );
             INSERT INTO user_children (id, user_id) VALUES (11, 7);
-            INSERT INTO schema_migrations (version, name, applied_at)
-            VALUES (90, 'legacy current', CURRENT_TIMESTAMP);
             UPDATE sqlite_sequence SET seq = 42 WHERE name = 'users';
             """
         )
 
-    ensure_authnz_tables(db_path)
+    if target_version is None:
+        ensure_authnz_tables(db_path)
+    else:
+        apply_authnz_migrations(db_path, target_version=target_version)
 
     with sqlite3.connect(db_path) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
@@ -421,7 +372,7 @@ def test_sqlite_upgrade_preserves_custom_users_schema_objects_and_foreign_keys(
             "SELECT COUNT(*) FROM user_children WHERE user_id = 7"
         ).fetchone()[0]
 
-    assert columns == [
+    preserved_columns = [
         "id",
         "username",
         "email",
@@ -431,6 +382,8 @@ def test_sqlite_upgrade_preserves_custom_users_schema_objects_and_foreign_keys(
         "display_name",
         "profile_version",
     ]
+    # Later migrations may append columns without changing the preserved schema.
+    assert columns[: len(preserved_columns)] == preserved_columns
     assert row == (
         7,
         3,

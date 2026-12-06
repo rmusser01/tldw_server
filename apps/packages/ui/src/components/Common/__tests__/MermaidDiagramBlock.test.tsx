@@ -1,6 +1,6 @@
 import React from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest"
 import { MermaidDiagramBlock } from "../MermaidDiagramBlock"
 import type { MermaidRenderState } from "../Mermaid"
 
@@ -63,8 +63,8 @@ vi.mock("@/store/artifacts", () => ({
 describe("MermaidDiagramBlock", () => {
   const source = "graph TD\n  A-->B"
   let writeText: ReturnType<typeof vi.fn>
-  let createObjectURL: ReturnType<typeof vi.fn>
-  let revokeObjectURL: ReturnType<typeof vi.fn>
+  let createObjectURL: Mock<typeof URL.createObjectURL>
+  let revokeObjectURL: Mock<typeof URL.revokeObjectURL>
   let clickSpy: ReturnType<typeof vi.spyOn>
   let blobParts: BlobPart[] | undefined
 
@@ -83,11 +83,13 @@ describe("MermaidDiagramBlock", () => {
 
     createObjectURL = vi.fn(() => "blob:mermaid")
     revokeObjectURL = vi.fn()
-    vi.stubGlobal("URL", {
-      ...URL,
-      createObjectURL,
-      revokeObjectURL
-    })
+    vi.stubGlobal(
+      "URL",
+      class extends URL {
+        static createObjectURL = createObjectURL
+        static revokeObjectURL = revokeObjectURL
+      }
+    )
 
     blobParts = undefined
     vi.stubGlobal(
@@ -300,7 +302,7 @@ describe("MermaidDiagramBlock", () => {
     fireEvent.click(previewButton)
 
     expect(
-      screen.getByRole("dialog", { name: "Mermaid diagram preview" })
+      await screen.findByRole("dialog", { name: "Mermaid diagram preview" })
     ).toBeInTheDocument()
     expect(screen.getByTestId("mermaid-preview-canvas").innerHTML).toContain(
       "<svg"

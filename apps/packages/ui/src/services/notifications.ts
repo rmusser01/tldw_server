@@ -1,4 +1,4 @@
-import { bgRequest, bgStream } from "@/services/background-proxy"
+import { bgRequest, bgStream, type BgRequestInit } from "@/services/background-proxy"
 import { classifyNotificationError, nextReconnectDelay } from "@/services/notification-lifecycle"
 
 export type NotificationSeverity = "info" | "warning" | "error"
@@ -95,6 +95,27 @@ export const buildNotificationsQuery = (params?: Record<string, unknown>): strin
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+export function notificationItemFromStream(payload: unknown): NotificationItem | null {
+  if (!isRecord(payload)) return null
+  const rawId = payload.notification_id ?? payload.event_id
+  if (typeof rawId !== "string" && typeof rawId !== "number") return null
+  const id = Number(rawId)
+  if (!Number.isSafeInteger(id) || id <= 0) return null
+  return {
+    id,
+    kind: String(payload.kind ?? "notification"),
+    title: String(payload.title ?? "Notification"),
+    message: String(payload.message ?? ""),
+    severity: String(payload.severity ?? "info"),
+    created_at: String(payload.created_at ?? new Date().toISOString()),
+    read_at: null,
+    dismissed_at: null,
+    link_type: typeof payload.link_type === "string" ? payload.link_type : null,
+    link_id: typeof payload.link_id === "string" ? payload.link_id : null,
+    link_url: typeof payload.link_url === "string" ? payload.link_url : null
+  }
 }
 
 const toNumber = (value: unknown): number | undefined => {
@@ -296,8 +317,12 @@ export async function listNotifications(params?: {
   offset?: number
   include_archived?: boolean
   only_snoozed?: boolean
-}): Promise<NotificationsListResponse> {
+  kind?: string
+}, options?: Pick<BgRequestInit,
+  "abortSignal" | "servicePromptConfig" | "headers" | "suppressBackendUnavailableEvent" | "expectedStatuses"
+>): Promise<NotificationsListResponse> {
   return bgRequest<NotificationsListResponse>({
+    ...options,
     path: `/api/v1/notifications${buildNotificationsQuery(params || {})}` as any,
     method: "GET"
   })
@@ -310,8 +335,10 @@ export async function getUnreadCount(): Promise<NotificationsUnreadCountResponse
   })
 }
 
-export async function markNotificationsRead(ids: number[]): Promise<{ updated: number }> {
-  return bgRequest<{ updated: number }>({
+export async function markNotificationsRead(
+  ids: number[]
+): Promise<{ updated: number; refused_ids?: number[] }> {
+  return bgRequest<{ updated: number; refused_ids?: number[] }>({
     path: "/api/v1/notifications/mark-read" as any,
     method: "POST",
     headers: { "Content-Type": "application/json" },

@@ -187,6 +187,28 @@ const ATTEMPT: WebhookDeliveryAttempt = {
   finished_at: '2026-08-22T12:00:01Z',
 };
 
+const makeOffsetPagination = (
+  total: number,
+  limit: number,
+  offset: number,
+  count: number,
+) => {
+  const has_more = offset + count < total && offset + limit <= 1_000;
+  const next_offset = has_more ? offset + limit : null;
+  return {
+    pagination: {
+      mode: 'offset' as const,
+      limit,
+      offset,
+      total,
+      has_more,
+      next_offset,
+    },
+    has_more,
+    next_offset,
+  };
+};
+
 describe('canonical webhook API client', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -355,12 +377,57 @@ describe('canonical webhook API client', () => {
     await expect(request).rejects.toBeInstanceOf(WebhookContractError);
   });
 
+  it('loads and validates canonical registration list responses with pagination metadata', async () => {
+    const page = {
+      items: [REGISTRATION],
+      total: 1,
+      limit: 50,
+      offset: 0,
+      ...makeOffsetPagination(1, 50, 0, 1),
+    };
+    httpMocks.requestJson.mockResolvedValue(page);
+
+    await expect(canonicalWebhookApi.getWebhooks()).resolves.toEqual(page);
+  });
+
+  it.each([
+    {
+      items: [REGISTRATION],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    },
+    {
+      items: [REGISTRATION],
+      total: 1,
+      limit: 50,
+      offset: 0,
+      ...makeOffsetPagination(1, 50, 0, 1),
+      has_more: true,
+    },
+    {
+      items: [REGISTRATION],
+      total: 1,
+      limit: 50,
+      offset: 0,
+      ...makeOffsetPagination(1, 50, 0, 1),
+      next_offset: 50,
+    },
+  ])('rejects a list response with missing or mismatched pagination metadata', async (body) => {
+    httpMocks.requestJson.mockResolvedValue(body);
+
+    await expect(canonicalWebhookApi.getWebhooks()).rejects.toBeInstanceOf(
+      WebhookContractError,
+    );
+  });
+
   it('rejects an invalid registration in the list response', async () => {
     httpMocks.requestJson.mockResolvedValue({
       items: [{ ...REGISTRATION, signing_secret: `whsec_${'b'.repeat(64)}` }],
       total: 1,
       limit: 50,
       offset: 0,
+      ...makeOffsetPagination(1, 50, 0, 1),
     });
 
     await expect(canonicalWebhookApi.getWebhooks()).rejects.toBeInstanceOf(
@@ -500,24 +567,47 @@ describe('canonical webhook API client', () => {
   });
 
   it('loads and validates sanitized delivery history', async () => {
-    httpMocks.requestJson.mockResolvedValue({
+    const page = {
+      items: [{ delivery: DELIVERY, attempts: [ATTEMPT] }],
+      total: 1,
+      limit: 50,
+      offset: 0,
+      ...makeOffsetPagination(1, 50, 0, 1),
+    };
+    httpMocks.requestJson.mockResolvedValue(page);
+
+    await expect(canonicalWebhookApi.getWebhookDeliveries(41, {
+      limit: 50,
+      offset: 0,
+    })).resolves.toEqual(page);
+    expect(httpMocks.requestJson).toHaveBeenCalledWith(
+      '/admin/webhooks/41/deliveries?limit=50&offset=0',
+    );
+  });
+
+  it('rejects delivery history with missing or mismatched pagination metadata', async () => {
+    httpMocks.requestJson.mockResolvedValueOnce({
       items: [{ delivery: DELIVERY, attempts: [ATTEMPT] }],
       total: 1,
       limit: 50,
       offset: 0,
     });
 
-    await expect(canonicalWebhookApi.getWebhookDeliveries(41, {
-      limit: 50,
-      offset: 0,
-    })).resolves.toEqual({
+    await expect(canonicalWebhookApi.getWebhookDeliveries(41)).rejects.toBeInstanceOf(
+      WebhookContractError,
+    );
+
+    httpMocks.requestJson.mockResolvedValueOnce({
       items: [{ delivery: DELIVERY, attempts: [ATTEMPT] }],
       total: 1,
       limit: 50,
       offset: 0,
+      ...makeOffsetPagination(1, 50, 0, 1),
+      has_more: true,
     });
-    expect(httpMocks.requestJson).toHaveBeenCalledWith(
-      '/admin/webhooks/41/deliveries?limit=50&offset=0',
+
+    await expect(canonicalWebhookApi.getWebhookDeliveries(41)).rejects.toBeInstanceOf(
+      WebhookContractError,
     );
   });
 
@@ -655,6 +745,7 @@ describe('canonical webhook API client', () => {
       total: 1,
       limit: 50,
       offset: 0,
+      ...makeOffsetPagination(1, 50, 0, 1),
     });
 
     await expect(canonicalWebhookApi.getWebhookDeliveries(41)).rejects.toBeInstanceOf(
@@ -685,6 +776,8 @@ describe('canonical-only webhook client', () => {
     { ...STATUS, delivery: { ...STATUS.delivery, backlog: { ...STATUS.delivery.backlog, pending: -1 } } },
     { ...STATUS, migration: { ...STATUS.migration, legacy_file_restore_permitted: 'yes' } },
     { ...STATUS, migration: { ...STATUS.migration, rollback_window_expires_at: '2026-08-22 12:00:00' } },
+    { ...STATUS, schema_ready: 'yes' },
+    { ...STATUS, unexpected: true },
     { route_selection: 'canonical' },
   ])('rejects malformed successful status without compatibility probing', async (body) => {
     httpMocks.requestJson.mockResolvedValue(body);

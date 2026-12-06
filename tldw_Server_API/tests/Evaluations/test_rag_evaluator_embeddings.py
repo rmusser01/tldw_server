@@ -6,7 +6,6 @@ Tests the integration between the evaluations module and the production embeddin
 
 from unittest.mock import AsyncMock, patch
 
-import numpy as np
 import pytest
 
 from tldw_Server_API.app.core.Evaluations.rag_evaluator import RAGEvaluator
@@ -16,15 +15,15 @@ class TestRAGEvaluatorEmbeddings:
     """Test RAG evaluator with real embeddings integration."""
 
     @pytest.fixture
-    def mock_create_embedding(self):
-        """Mock the create_embedding function."""
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_create:
+    def mock_embedding_batch(self):
+        """Mock the synchronous pair-embedding backend."""
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_create:
             # Return a consistent embedding vector
-            mock_create.return_value = np.random.rand(1536).tolist()
+            mock_create.return_value = [[1.0, 0.0], [1.0, 0.0]]
             yield mock_create
 
     @pytest.mark.asyncio
-    async def test_evaluator_initialization_with_embeddings(self, mock_create_embedding):
+    async def test_evaluator_initialization_with_embeddings(self, mock_embedding_batch):
         """Test that RAGEvaluator properly initializes with embeddings."""
         evaluator = RAGEvaluator(
             embedding_provider="openai",
@@ -47,7 +46,7 @@ class TestRAGEvaluatorEmbeddings:
             assert evaluator.embedding_available is False
 
     @pytest.mark.asyncio
-    async def test_answer_similarity_with_embeddings(self, mock_create_embedding):
+    async def test_answer_similarity_with_embeddings(self, mock_embedding_batch):
         """Test answer similarity evaluation using embeddings."""
         evaluator = RAGEvaluator()
         evaluator.embedding_available = True  # Force embeddings to be available
@@ -56,7 +55,7 @@ class TestRAGEvaluatorEmbeddings:
         response_embedding = [1.0, 0.0, 0.0]
         ground_truth_embedding = [0.8, 0.6, 0.0]  # Cosine similarity ~0.8
 
-        mock_create_embedding.side_effect = [
+        mock_embedding_batch.return_value = [
             response_embedding,
             ground_truth_embedding
         ]
@@ -73,16 +72,16 @@ class TestRAGEvaluatorEmbeddings:
         assert 1 <= result["raw_score"] <= 5
 
         # Verify embeddings were called
-        assert mock_create_embedding.call_count == 2
+        assert mock_embedding_batch.call_count == 1
 
     @pytest.mark.asyncio
-    async def test_answer_similarity_fallback_to_llm(self, mock_create_embedding):
+    async def test_answer_similarity_fallback_to_llm(self, mock_embedding_batch):
         """Test that answer similarity falls back to LLM when embeddings fail."""
         evaluator = RAGEvaluator()
         evaluator.embedding_available = True  # Initially available
 
         # Make embeddings fail
-        mock_create_embedding.side_effect = RuntimeError("Embedding service unavailable")
+        mock_embedding_batch.side_effect = RuntimeError("Embedding service unavailable")
 
         with patch(
             "tldw_Server_API.app.core.Evaluations.rag_evaluator._run_bounded_rag_analyze",
@@ -97,7 +96,7 @@ class TestRAGEvaluatorEmbeddings:
 
             assert metric_name == "answer_similarity"
             assert result["method"] == "llm"
-            assert result["score"] == 0.8  # 4/5
+            assert result["score"] == 0.75  # (4-1)/4; was 0.8 under the old raw/5.0
             assert result["raw_score"] == 4.0
 
     @pytest.mark.asyncio
@@ -123,13 +122,13 @@ class TestRAGEvaluatorEmbeddings:
             assert exc_info.value.__context__ is None
 
     @pytest.mark.asyncio
-    async def test_evaluate_with_embeddings(self, mock_create_embedding):
+    async def test_evaluate_with_embeddings(self, mock_embedding_batch):
         """Test full evaluation pipeline with embeddings."""
         evaluator = RAGEvaluator()
         evaluator.embedding_available = True
 
         # Setup mock embeddings
-        mock_create_embedding.return_value = np.random.rand(1536).tolist()
+        mock_embedding_batch.return_value = [[1.0, 0.0], [1.0, 0.0]]
 
         with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.asyncio.to_thread') as mock_thread:
             mock_thread.return_value = "4"  # Mock LLM responses
@@ -157,7 +156,7 @@ class TestRAGEvaluatorEmbeddings:
         evaluator.close()  # Should not raise
 
     @pytest.mark.asyncio
-    async def test_cosine_similarity_calculation(self, mock_create_embedding):
+    async def test_cosine_similarity_calculation(self, mock_embedding_batch):
         """Test that cosine similarity is calculated correctly."""
         evaluator = RAGEvaluator()
         evaluator.embedding_available = True
@@ -166,7 +165,7 @@ class TestRAGEvaluatorEmbeddings:
         response_embedding = [1.0, 0.0]
         ground_truth_embedding = [0.0, 1.0]
 
-        mock_create_embedding.side_effect = [
+        mock_embedding_batch.return_value = [
             response_embedding,
             ground_truth_embedding
         ]
@@ -180,7 +179,7 @@ class TestRAGEvaluatorEmbeddings:
         assert result["raw_score"] < 1.5
 
         # Create identical vectors (similarity = 1)
-        mock_create_embedding.side_effect = [
+        mock_embedding_batch.return_value = [
             [1.0, 0.0],
             [1.0, 0.0]
         ]

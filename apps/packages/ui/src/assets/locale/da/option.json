@@ -395,7 +395,7 @@
     "storageServerDescription": "Gemt på din tldw-server (anbefales til RAG og delte arbejdsområder).",
     "storageLocalDescription": "Beholdes kun i denne browser; ingen data skrives til din server.",
     "storeAfterReview": "Gem efter gennemgang",
-    "reviewBeforeStorage": "Gennemgå før gem",
+    "reviewBeforeStorage": "Gennemse udtrukket indhold før lagring",
     "reviewBeforeStorageHint": "Behandl nu, og redigér derefter kladder lokalt, før du gemmer på din server.",
     "reviewEnabled": "Gennemgangstilstand",
     "reviewStorageCap": "Lokale kladder er begrænset til {{cap}}.",
@@ -489,7 +489,8 @@
     "collapseSidebar": "Skjul sidepanel",
     "titlePlaceholder": "Titel",
     "keywordsEditorPlaceholder": "Nøgleord (tags)",
-    "tagsHelp": "Nøgleord hjælper dig med at finde denne note via nøgleordsfilteret til venstre."
+    "tagsHelp": "Nøgleord hjælper dig med at finde denne note via nøgleordsfilteret til venstre.",
+    "offlineSaveUnavailable": "Offline-gemning er ikke tilgængelig, før din konto og lokale lagring er bekræftet. Dine ændringer er fortsat ikke gemt."
   },
   "tts": {
     "playground": "TTS-område"

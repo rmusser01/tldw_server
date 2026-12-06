@@ -5,7 +5,6 @@ import {
   Input,
   Checkbox,
   Form,
-  Modal,
   Button,
   Tag
 } from "antd"
@@ -13,8 +12,16 @@ import type { FormInstance } from "antd"
 import React from "react"
 import type { TFunction } from "i18next"
 import { isFirefoxTarget } from "@/config/platform"
+import { isExtensionRuntime } from "@/utils/browser-runtime"
 import { Alert } from "@/components/ui/primitives"
+import { Button as AuthButton } from "@/components/Common/Button"
+import { useAntdModal } from "@/hooks/useAntdModal"
 import { shouldClearManualApiKeyForServerChange } from "@/components/Option/Onboarding/validation"
+import {
+  isRuntimeAuthCookieNotKept,
+  subscribeRuntimeAuthCookieNotKept
+} from "@/services/tldw/runtime-bootstrap-recovery"
+import { useConnectionStore } from "@/store/connection"
 import {
   getCoreStatusLabel,
   getRagStatusLabel,
@@ -34,8 +41,11 @@ export type TldwConnectionSettingsProps = {
   onManualServerOriginChange: () => void
   authMode: "single-user" | "multi-user"
   setAuthMode: (mode: "single-user" | "multi-user") => void
+  signInTargetSaved?: boolean
   isLoggedIn: boolean
+  loggedInUsername?: string | null
   setIsLoggedIn: (loggedIn: boolean) => void
+  refreshLoginStatus: () => Promise<void>
   loginMethod: LoginMethod
   setLoginMethod: (method: LoginMethod) => void
   magicEmail: string
@@ -92,8 +102,11 @@ export const TldwConnectionSettings = ({
   onManualServerOriginChange,
   authMode,
   setAuthMode,
+  signInTargetSaved = false,
   isLoggedIn,
+  loggedInUsername,
   setIsLoggedIn,
+  refreshLoginStatus,
   loginMethod,
   setLoginMethod,
   magicEmail,
@@ -117,6 +130,13 @@ export const TldwConnectionSettings = ({
   onGrantSiteAccess,
   onOpenHealthDiagnostics
 }: TldwConnectionSettingsProps) => {
+  const modal = useAntdModal()
+  const cookieNotKept = React.useSyncExternalStore(
+    subscribeRuntimeAuthCookieNotKept,
+    isRuntimeAuthCookieNotKept,
+    () => false
+  )
+  const isConnected = useConnectionStore((store) => store.state.isConnected)
   return (
     <>
       <Form.Item
@@ -155,34 +175,44 @@ export const TldwConnectionSettings = ({
         rules={[{ required: true }]}
       >
         <Segmented
+          name="tldw-auth-mode"
           options={[
             { label: t('settings:tldw.authMode.single', 'Single User (API Key)'), value: 'single-user' },
             { label: t('settings:tldw.authMode.multi', 'Multi User (Login)'), value: 'multi-user' }
           ]}
           onChange={(value) => {
             if (authMode !== value) {
-              Modal.confirm({
+              const changeMode = () => {
+                setAuthMode(value as 'single-user' | 'multi-user')
+                form.setFieldValue('authMode', value)
+                for (const field of ['apiKey', 'username', 'password', 'magicEmail', 'magicToken']) {
+                  form.setFieldValue(field, '')
+                }
+                setMagicEmail('')
+                setMagicToken('')
+                setMagicSent(false)
+                setIsLoggedIn(false)
+                void refreshLoginStatus()
+              }
+              const hasCredentials = isLoggedIn || authSource === 'cookie-session' || magicEmail || magicToken ||
+                ['apiKey', 'username', 'password'].some((field) => Boolean(form.getFieldValue?.(field)))
+              if (!hasCredentials) {
+                changeMode()
+                return
+              }
+              modal.confirm({
                 title: t('settings:tldw.authModeChangeWarning.title', 'Change authentication mode?'),
                 content: t('settings:tldw.authModeChangeWarning.content',
                   'Switching authentication modes will clear your current credentials. You will need to re-enter them after saving.'),
-                okText: t('common:continue', 'Continue'),
+                okText: t('settings:tldw.authModeChangeWarning.confirm', 'Change mode'),
                 cancelText: t('common:cancel', 'Cancel'),
                 centered: true,
-                onOk: () => {
-                  setAuthMode(value as 'single-user' | 'multi-user')
-                  form.setFieldValue('apiKey', '')
-                  form.setFieldValue('username', '')
-                  form.setFieldValue('password', '')
-                  form.setFieldValue('magicEmail', '')
-                  form.setFieldValue('magicToken', '')
-                  setMagicEmail('')
-                  setMagicToken('')
-                  setMagicSent(false)
-                  setIsLoggedIn(false)
-                },
+                onOk: changeMode,
                 onCancel: () => {
                   // Reset the Segmented back to current value
                   form.setFieldValue('authMode', authMode)
+                  // Programmatic Form updates do not emit onValuesChange.
+                  void refreshLoginStatus()
                 }
               })
             }
@@ -213,6 +243,21 @@ export const TldwConnectionSettings = ({
 
       {authMode === 'single-user' && authSource !== 'cookie-session' && (
         <>
+          {cookieNotKept && !isConnected && (
+            <Alert
+              title={t(
+                'settings:tldw.cookieNotKept.title',
+                'The sign-in cookie was not kept or not accepted'
+              )}
+              variant="warning"
+              className="mb-4"
+            >
+              {t(
+                'settings:tldw.cookieNotKept.description',
+                'Automatic sign-in stopped. Enter your API key below to connect. Only if you reach tldw solely over http://localhost or http://127.0.0.1, you can instead restart the server with SESSION_COOKIE_SECURE=0 (it applies to the whole server) and reload this page.'
+              )}
+            </Alert>
+          )}
           <Form.Item
             label={t('settings:tldw.fields.apiKey.label', 'API Key')}
             name="apiKey"
@@ -248,6 +293,11 @@ export const TldwConnectionSettings = ({
                   'Keep signed in until this browser closes.'
                 )}
           </p>
+          {configuredServerUrl && (
+            <AuthButton onClick={onLogout} loading={logoutLoading} variant="outline" className="mb-4">
+              {t('settings:tldw.buttons.disconnect', 'Disconnect')}
+            </AuthButton>
+          )}
         </>
       )}
 
@@ -264,6 +314,7 @@ export const TldwConnectionSettings = ({
             label={t('settings:tldw.loginMethod.label', 'Login Method')}
           >
             <Segmented
+              name="tldw-login-method"
               options={[
                 { label: t('settings:tldw.loginMethod.magic', 'Magic link'), value: 'magic-link' },
                 { label: t('settings:tldw.loginMethod.password', 'Password'), value: 'password' }
@@ -277,6 +328,11 @@ export const TldwConnectionSettings = ({
             />
           </Form.Item>
 
+          {!signInTargetSaved && (
+            <p role="status" className="mb-4 text-sm text-text-muted">
+              {t('settings:tldw.login.saveFirst', 'Save connection settings before signing in.')}
+            </p>
+          )}
           {loginMethod === 'password' ? (
             <>
               <Form.Item
@@ -284,7 +340,7 @@ export const TldwConnectionSettings = ({
                 name="username"
                 rules={[{ required: true, message: t('settings:tldw.fields.username.required', 'Please enter your username') }]}
               >
-                <Input placeholder={t('settings:tldw.fields.username.placeholder', 'Enter username')} />
+                <Input autoComplete="username" placeholder={t('settings:tldw.fields.username.placeholder', 'Enter username')} />
               </Form.Item>
 
               <Form.Item
@@ -292,11 +348,11 @@ export const TldwConnectionSettings = ({
                 name="password"
                 rules={[{ required: true, message: t('settings:tldw.fields.password.required', 'Please enter your password') }]}
               >
-                <Input.Password placeholder={t('settings:tldw.fields.password.placeholder', 'Enter password')} />
+                <Input.Password autoComplete="current-password" placeholder={t('settings:tldw.fields.password.placeholder', 'Enter password')} />
               </Form.Item>
 
               <Form.Item>
-                <Button type="primary" onClick={onLogin}>
+                <Button type="primary" onClick={onLogin} disabled={!signInTargetSaved}>
                   {t('settings:tldw.buttons.login', 'Login')}
                 </Button>
               </Form.Item>
@@ -325,12 +381,12 @@ export const TldwConnectionSettings = ({
 
               <Form.Item>
                 <Space>
-                  <Button onClick={onSendMagicLink} loading={magicSending}>
+                  <Button onClick={onSendMagicLink} loading={magicSending} disabled={!signInTargetSaved}>
                     {magicSent
                       ? t('settings:tldw.magicLink.resend', 'Resend magic link')
                       : t('settings:tldw.magicLink.send', 'Send magic link')}
                   </Button>
-                  <Button type="primary" onClick={onVerifyMagicLink}>
+                  <Button type="primary" onClick={onVerifyMagicLink} disabled={!signInTargetSaved}>
                     {t('settings:tldw.magicLink.verify', 'Verify & Login')}
                   </Button>
                 </Space>
@@ -355,6 +411,7 @@ export const TldwConnectionSettings = ({
           className="mb-4"
         >
           {t('settings:tldw.loggedIn.description', 'You are currently logged in to tldw_server')}
+          {loggedInUsername && <p>{t('settings:tldw.loggedIn.account', 'Account')}: {loggedInUsername}</p>}
         </Alert>
       )}
 
@@ -378,7 +435,7 @@ export const TldwConnectionSettings = ({
             {t('settings:tldw.buttons.testConnection', 'Test Connection')}
           </Button>
 
-          {!isFirefoxTarget && (
+          {isExtensionRuntime() && !isFirefoxTarget && (
             <Button onClick={onGrantSiteAccess}>
               {t('settings:tldw.buttons.grantSiteAccess', 'Grant Site Access')}
             </Button>

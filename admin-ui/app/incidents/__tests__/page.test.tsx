@@ -806,6 +806,65 @@ describe('IncidentsPage Stage 3 workflows', () => {
     expect(within(dialog).getByRole('button', { name: /cancel/i })).not.toBeDisabled();
   });
 
+  it('requires explicit confirmation to abandon an ambiguous webhook retry and unlocks closing', async () => {
+    showWebhookIncident();
+    apiMock.notifyIncidentWebhooks.mockRejectedValue(new TypeError('fetch failed'));
+    const user = userEvent.setup();
+    render(<IncidentsPage />);
+
+    await user.click(await screen.findByTestId('incident-webhook-notify-inc-webhook'));
+    const dialog = screen.getByRole('dialog', { name: /notify webhook receivers/i });
+    await user.click(within(dialog).getByLabelText(/i reviewed this narrative/i));
+    await user.click(within(dialog).getByRole('button', { name: /send webhook notification/i }));
+    await within(dialog).findByRole('button', { name: /retry same command/i });
+
+    expect(within(dialog).getByRole('button', { name: /cancel/i })).toBeDisabled();
+    await user.click(within(dialog).getByRole('button', { name: /^abandon retry$/i }));
+    expect(within(dialog).getByText(/prior submission's outcome may remain unknown/i))
+      .toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /cancel/i })).toBeDisabled();
+
+    await user.click(within(dialog).getByRole('button', { name: /keep retry/i }));
+    expect(within(dialog).queryByRole('button', { name: /confirm abandon retry/i }))
+      .not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /cancel/i })).toBeDisabled();
+
+    await user.click(within(dialog).getByRole('button', { name: /^abandon retry$/i }));
+    await user.click(within(dialog).getByRole('button', { name: /confirm abandon retry/i }));
+
+    expect(within(dialog).queryByRole('button', { name: /retry same command/i }))
+      .not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /cancel/i })).not.toBeDisabled();
+    await user.click(within(dialog).getByRole('button', { name: /cancel/i }));
+    expect(screen.queryByRole('dialog', { name: /notify webhook receivers/i }))
+      .not.toBeInTheDocument();
+  });
+
+  it('requires explicit confirmation to abandon an ambiguous stakeholder retry and unlocks closing', async () => {
+    showWebhookIncident();
+    apiMock.notifyIncidentStakeholders.mockRejectedValue(new TypeError('fetch failed'));
+    const user = userEvent.setup();
+    render(<IncidentsPage />);
+
+    await user.click(await screen.findByTestId('incident-notify-inc-webhook'));
+    const dialog = screen.getByTestId('notify-dialog-overlay');
+    await user.type(within(dialog).getByTestId('notify-recipients-input'), 'ops@example.com');
+    await user.click(within(dialog).getByTestId('notify-send-button'));
+    await within(dialog).findByRole('button', { name: /retry same command/i });
+
+    expect(within(dialog).getByRole('button', { name: /cancel/i })).toBeDisabled();
+    await user.click(within(dialog).getByRole('button', { name: /^abandon retry$/i }));
+    expect(within(dialog).getByText(/prior submission's outcome may remain unknown/i))
+      .toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: /confirm abandon retry/i }));
+
+    expect(within(dialog).queryByRole('button', { name: /retry same command/i }))
+      .not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /cancel/i })).not.toBeDisabled();
+    await user.click(within(dialog).getByRole('button', { name: /cancel/i }));
+    expect(screen.queryByTestId('notify-dialog-overlay')).not.toBeInTheDocument();
+  });
+
   it('renders SLA metric cards with avg MTTA, avg MTTR, P95, and resolved count', async () => {
     usePagedResourceMock.mockReturnValue({
       items: [{

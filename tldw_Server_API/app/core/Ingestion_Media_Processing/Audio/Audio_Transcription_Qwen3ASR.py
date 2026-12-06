@@ -33,6 +33,8 @@ from tldw_Server_API.app.core.config import get_stt_config
 from tldw_Server_API.app.core.exceptions import (
     BadRequestError,
     CancelCheckError,
+    EgressPolicyError,
+    NetworkError,
     STTExecutionPlanError,
     TranscriptionCancelled,
 )
@@ -46,12 +48,12 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_con
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
 from tldw_Server_API.app.core.testing import is_truthy
 
-# Global cache for loaded models
-_MODEL_CACHE: dict[str, tuple[Any, Any, str]] = {}
+# Each loader retains its latest successful configuration. Active requests keep their own references.
+_MODEL_CACHE: dict[tuple[str, str | None, str, str, bool], tuple[Any, Any, str]] = {}
 _MODEL_LOCK = threading.Lock()
 
 # Global cache for forced aligner
-_ALIGNER_CACHE: dict[str, tuple[Any, Any]] = {}
+_ALIGNER_CACHE: dict[tuple[str, str | None, bool], tuple[Any, Any]] = {}
 _ALIGNER_LOCK = threading.Lock()
 _QWEN3_ASR_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -266,10 +268,7 @@ def _load_qwen3_asr_model(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             "Qwen3-ASR loaded device does not match the execution plan"
         )
 
-    cache_key = (
-        f"qwen3_asr|{model_path}|{model_revision}|{device}|"
-        f"{dtype_name}|{allow_download}"
-    )
+    cache_key = (model_path, model_revision, device, dtype_name, allow_download)
     with _MODEL_LOCK:
         cached = _MODEL_CACHE.get(cache_key)
         if cached is not None:
@@ -312,6 +311,7 @@ def _load_qwen3_asr_model(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             model = model.to(device)
         model.eval()
 
+        _MODEL_CACHE.clear()
         _MODEL_CACHE[cache_key] = (processor, model, device)
         logger.info("Qwen3-ASR: successfully loaded model on device '{}'", device)
         return processor, model, device
@@ -323,7 +323,7 @@ def _load_forced_aligner(settings: dict[str, Any]) -> tuple[Any, Any]:
     allow_download = bool(settings["allow_download"])
     aligner_revision = str(settings.get("aligner_revision") or "").strip() or None
 
-    cache_key = f"qwen3_aligner|{aligner_path}"
+    cache_key = (aligner_path, aligner_revision, allow_download)
     with _ALIGNER_LOCK:
         cached = _ALIGNER_CACHE.get(cache_key)
         if cached is not None:
@@ -366,6 +366,7 @@ def _load_forced_aligner(settings: dict[str, Any]) -> tuple[Any, Any]:
         )  # nosec B615
         model.eval()
 
+        _ALIGNER_CACHE.clear()
         _ALIGNER_CACHE[cache_key] = (processor, model)
         logger.info("Qwen3-ASR: successfully loaded forced aligner")
         return processor, model
@@ -618,53 +619,44 @@ def _transcribe_vllm_http(
             if language:
                 data["language"] = language
 
-            # Use sync httpx client with generous timeout for large files
-            if planned:
-                from tldw_Server_API.app.core.http_client import (
-                    RetryPolicy,
-                    create_client,
-                    fetch,
-                    opaque_stt_http_observability,
-                )
-                from tldw_Server_API.app.core.Security.egress import (
-                    ConfiguredEndpointScope,
-                )
+            # One attempt, no redirects, generous timeout for large files. The
+            # planned endpoint and [STT-Settings].qwen3_asr_vllm_base_url are both
+            # operator-configured, so the upload is scoped to that exact origin.
+            from tldw_Server_API.app.core.http_client import (
+                RetryPolicy,
+                create_client,
+                fetch,
+                opaque_stt_http_observability,
+            )
+            from tldw_Server_API.app.core.Security.egress import (
+                ConfiguredEndpointScope,
+            )
 
-                endpoint_id = str(
-                    settings.get("endpoint_id") or ""
-                )
-                with opaque_stt_http_observability(endpoint_id):
-                    with create_client(
-                        timeout=300.0,
-                        trust_env=False,
-                    ) as client:
-                        response = fetch(
-                            method="POST",
-                            url=url,
-                            client=client,
-                            timeout=300.0,
-                            allow_redirects=False,
-                            files=files,
-                            data=data,
-                            retry=RetryPolicy(attempts=1),
-                            configured_endpoint=ConfiguredEndpointScope.from_url(
-                                url
-                            ),
-                        )
-                    response.raise_for_status()
-                    result = response.json()
-            else:
-                with httpx.Client(
+            observability = (
+                opaque_stt_http_observability(str(settings.get("endpoint_id") or ""))
+                if planned
+                else contextlib.nullcontext()
+            )
+            with observability:
+                with create_client(
                     timeout=300.0,
-                    follow_redirects=False,
+                    trust_env=False,
                 ) as client:
-                    response = client.post(
-                        url,
+                    response = fetch(
+                        method="POST",
+                        url=url,
+                        client=client,
+                        timeout=300.0,
+                        allow_redirects=False,
                         files=files,
                         data=data,
+                        retry=RetryPolicy(attempts=1),
+                        configured_endpoint=ConfiguredEndpointScope.from_url(
+                            url
+                        ),
                     )
-                    response.raise_for_status()
-                    result = response.json()
+                response.raise_for_status()
+                result = response.json()
 
     except httpx.HTTPStatusError as exc:
         if planned:
@@ -675,7 +667,7 @@ def _transcribe_vllm_http(
             raise BadRequestError(
                 f"vLLM server returned error: {exc.response.status_code} - {exc.response.text}"
             ) from exc
-    except httpx.RequestError as exc:
+    except (httpx.RequestError, NetworkError, EgressPolicyError) as exc:
         if planned:
             planned_failure = (
                 "Planned Qwen3-ASR server request failed"

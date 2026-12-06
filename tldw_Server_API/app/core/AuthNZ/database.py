@@ -13,7 +13,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse
+from uuid import uuid4
 
 import aiosqlite
 
@@ -21,6 +22,7 @@ import aiosqlite
 # 3rd-party imports
 import asyncpg
 from fastapi import HTTPException
+from fastapi.exceptions import RequestValidationError
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
@@ -36,6 +38,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.postgres_profile_version_schema import (
     ensure_postgres_profile_version_on_connection,
+    validate_postgres_profile_version_on_connection,
 )
 from tldw_Server_API.app.core.AuthNZ.profile_candidate_schema import (
     repair_postgres_profile_candidate_timestamps,
@@ -53,12 +56,20 @@ from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.AuthNZ.sqlite_profile_version_schema import (
     validate_sqlite_profile_version_database,
 )
+from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
+    POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
+)
 from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection_async,
 )
-from tldw_Server_API.app.core.exceptions import TransactionPassthroughError
+from tldw_Server_API.app.core.exceptions import (
+    SchemaReadinessError,
+    TransactionPassthroughError,
+    exception_type_chain,
+)
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime, is_test_mode
+from tldw_Server_API.app.core.Utils.app_services import app_services
 
 _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -80,6 +91,7 @@ _AUTHNZ_TRANSACTION_PASSTHROUGH_EXCEPTIONS = (
     RollbackSignal,
     UserRegistrationException,
     HTTPException,
+    RequestValidationError,
     MandatoryAuditWriteError,
     TransactionPassthroughError,
 )
@@ -348,7 +360,7 @@ def build_postgres_in_clause(values: list, start_param: int = 1) -> tuple[str, l
 
     Returns:
         Tuple of (placeholders_string, values_list) where:
-        - placeholders_string: e.g., "$1,$2,$3" for 3 values starting at 1
+        - placeholders_string: e.g., "$1, $2, $3" for 3 values starting at 1
         - values_list: list of the values for parameter binding
 
     Raises:
@@ -357,28 +369,29 @@ def build_postgres_in_clause(values: list, start_param: int = 1) -> tuple[str, l
     Example:
         >>> placeholders, params = build_postgres_in_clause(['a', 'b', 'c'])
         >>> query = f"SELECT * FROM table WHERE col IN ({placeholders})"
-        >>> # query = "SELECT * FROM table WHERE col IN ($1,$2,$3)"
+        >>> # query = "SELECT * FROM table WHERE col IN ($1, $2, $3)"
         >>> # params = ['a', 'b', 'c']
         >>> conn.fetch(query, *params)
 
         >>> # With offset for additional parameters
         >>> placeholders, params = build_postgres_in_clause(['x', 'y'], start_param=3)
-        >>> # placeholders = "$3,$4", params = ['x', 'y']
+        >>> # placeholders = "$3, $4", params = ['x', 'y']
     """
     if not values:
         raise ValueError("Cannot build IN clause for empty values list")
     # Generate only '$N' placeholders - never include actual values in SQL string
-    placeholders = ",".join(f"${i}" for i in range(start_param, start_param + len(values)))
+    # Keep the space: sqlglot (used by profile_user_write_guard) cannot tokenize
+    # adjacent "$1,$2", and an unparseable statement is rejected fail-closed.
+    placeholders = ", ".join(f"${i}" for i in range(start_param, start_param + len(values)))
     return placeholders, list(values)
 
 
 def _apply_single_user_fallback(url: str, auth_mode: str | None = None) -> str:
     """Apply single-user non-sqlite DATABASE_URL fallback to default SQLite path.
 
-    When running in single-user mode and the provided URL uses a non-sqlite/file
-    scheme, ignore it and return the default SQLite users DB path instead. This
-    guards against leaking a Postgres DSN from tests/CI into local single-user
-    runs.
+    Ignore incidental non-sqlite/file URLs in single-user mode, while honoring
+    an explicitly selected PostgreSQL backend. This guards against leaking a
+    Postgres DSN from tests/CI into local single-user runs.
     """
     try:
         if auth_mode is None:
@@ -401,6 +414,8 @@ def _apply_single_user_fallback(url: str, auth_mode: str | None = None) -> str:
         scheme = ""
 
     if mode == "single_user" and scheme and not scheme.startswith("sqlite") and not scheme.startswith("file"):
+        if scheme.startswith("postgres") and os.getenv("TLDW_USER_DB_BACKEND", "").lower() in {"postgres", "postgresql"}:
+            return url
         # Keep integration tests free to exercise Postgres-backed single-user bootstrap
         # behavior. Production/runtime safety still applies outside explicit tests.
         if is_test_mode() or is_explicit_pytest_runtime():
@@ -650,7 +665,7 @@ def _guard_postgres_copy_target(table_name: Any) -> None:
     target = table_name.strip().rsplit(".", 1)[-1]
     if len(target) >= 2 and target[0] == target[-1] and target[0] in {'"', "'"}:
         target = target[1:-1]
-    if target.lower() == "users":
+    if target.lower() in {"users", "org_members", "team_members"}:
         raise ProfileUserWriteRejected()
 
 
@@ -781,6 +796,26 @@ class _GuardedSQLiteConnection:
     async def cursor(self) -> _GuardedSQLiteCursor:
         return _GuardedSQLiteCursor(await self._connection.cursor(), self)
 
+    @staticmethod
+    def _savepoint_name(name: str) -> str:
+        if type(name) is not str or re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", name) is None:
+            raise ValueError("Invalid SQLite savepoint name")
+        return name
+
+    async def create_savepoint(self, name: str) -> None:
+        savepoint = self._savepoint_name(name)
+        await self._connection.execute(f'SAVEPOINT "{savepoint}"')  # nosec B608
+
+    async def rollback_savepoint(self, name: str) -> None:
+        savepoint = self._savepoint_name(name)
+        await self._connection.execute(
+            f'ROLLBACK TO SAVEPOINT "{savepoint}"'  # nosec B608
+        )
+
+    async def release_savepoint(self, name: str) -> None:
+        savepoint = self._savepoint_name(name)
+        await self._connection.execute(f'RELEASE SAVEPOINT "{savepoint}"')  # nosec B608
+
     async def commit(self) -> None:
         await self._connection.commit()
 
@@ -866,6 +901,7 @@ class DatabasePool:
         self.db_path: str | None = None
         self._sqlite_fs_path: str | None = None
         self._sqlite_uri: bool = False
+        self._sqlite_memory_anchor: sqlite3.Connection | None = None
         self._initialized = False
         self._lock = asyncio.Lock()
         # Track the event loop this pool is attached to (Postgres only)
@@ -930,19 +966,24 @@ class DatabasePool:
 
                     self.db_path, self._sqlite_uri, self._sqlite_fs_path = self._resolve_sqlite_paths(_raw_url)
 
-                    # Ensure directory exists
-                    if self._sqlite_fs_path and self._sqlite_fs_path != ":memory:":
+                    in_memory = self._sqlite_fs_path == ":memory:"
+                    if self._sqlite_fs_path and not in_memory:
                         db_dir = Path(self._sqlite_fs_path).parent
                         db_dir.mkdir(parents=True, exist_ok=True)
 
-                    logger.bind(
-                        database_kind=(
-                            "memory" if self.db_path == ":memory:" else "file"
-                        )
-                    ).info("Using SQLite database")
-
-                    # Initialize SQLite schema
-                    await self._create_sqlite_schema()
+                    logger.bind(database_kind="memory" if in_memory else "file").info("Using SQLite database")
+                    if in_memory:
+                        # Keep the database alive across short-lived checkouts.
+                        # The idle anchor never executes application queries.
+                        anchor = sqlite3.connect(self.db_path, uri=True, check_same_thread=False)
+                        try:
+                            await self._create_sqlite_schema()
+                        except BaseException:
+                            anchor.close()
+                            raise
+                        self._sqlite_memory_anchor = anchor
+                    else:
+                        await self._create_sqlite_schema()
 
                 self._initialized = True
                 logger.info("Database pool initialized successfully")
@@ -967,12 +1008,10 @@ class DatabasePool:
     def _should_use_postgres(self) -> bool:
         """Return True if the configured DATABASE_URL resolves to PostgreSQL.
 
-        In production, PostgreSQL is only used when AUTH_MODE is ``multi_user``.
-        For test contexts (``TEST_MODE=1``) we allow exercising single-user
-        bootstrap and RBAC seed paths against a Postgres backend when a
-        Postgres DSN is configured. This keeps local single-user deployments
-        safely on SQLite by default while enabling the User-Unification
-        Postgres test coverage.
+        Multi-user deployments use the configured PostgreSQL URL. Single-user
+        deployments also honor an explicit TLDW_USER_DB_BACKEND selection;
+        otherwise incidental DSNs retain the SQLite fallback. Test contexts
+        continue to allow PostgreSQL bootstrap and RBAC coverage.
         """
         parsed = urlparse(self.settings.DATABASE_URL)
         scheme = (parsed.scheme or "").lower()
@@ -983,8 +1022,11 @@ class DatabasePool:
         if mode == "multi_user":
             return True
 
-        # Allow Postgres in single-user mode only in explicit test contexts,
-        # so production single-user profiles continue to fall back to SQLite.
+        if mode == "single_user" and os.getenv("TLDW_USER_DB_BACKEND", "").lower() in {"postgres", "postgresql"}:
+            return True
+
+        # Retain the existing test exemption without treating an incidental
+        # runtime DATABASE_URL alone as an explicit backend selection.
         try:
             test_mode = is_test_mode()
         except _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS:
@@ -1010,6 +1052,20 @@ class DatabasePool:
 
     @staticmethod
     def _resolve_sqlite_paths(url: str) -> tuple[str, bool, str | None]:
+        """Give transient databases a shareable connection target for this pool."""
+        target, uri, fs_path = DatabasePool._parse_sqlite_paths(url)
+        options = dict(parse_qsl(urlparse(target).query, keep_blank_values=True)) if uri else {}
+        if fs_path != ":memory:" and options.get("mode") != "memory":
+            return target, uri, fs_path
+        if options.get("cache", "private") == "private":
+            # Plain :memory: and private URI names must remain isolated from
+            # other pools, even though this pool opens per-operation connections.
+            options.update(mode="memory", cache="shared")
+            target = f"file:authnz-{uuid4().hex}?{urlencode(options)}"
+        return target, True, ":memory:"
+
+    @staticmethod
+    def _parse_sqlite_paths(url: str) -> tuple[str, bool, str | None]:
         """Resolve sqlite connection string, uri flag, and filesystem path.
 
         The provided URL is assumed to have already passed through any
@@ -1085,6 +1141,16 @@ class DatabasePool:
                         """
                     )
 
+                    if not await conn.fetchval(POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL):
+                        from tldw_Server_API.app.core.AuthNZ.postgres_runtime_schema import (
+                            validate_postgres_auth_runtime,
+                        )
+
+                        await validate_postgres_auth_runtime(conn)
+                        await validate_postgres_profile_version_on_connection(conn)
+                        await validate_postgres_profile_candidate_schema(conn)
+                        return
+
                     if schema_available:
                         logger.info("Ensuring PostgreSQL schema...")
                         schema_sql = schema_file.read_text()
@@ -1103,6 +1169,11 @@ class DatabasePool:
                             "PostgreSQL AuthNZ bootstrap schema is unavailable"
                         )
 
+                    from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
+                        native_quota_schema_statements,
+                    )
+                    for statement in native_quota_schema_statements(postgres=True):
+                        await conn.execute(statement)
                     await ensure_postgres_profile_version_on_connection(conn)
                     await repair_postgres_profile_candidate_timestamps(conn)
                     await validate_postgres_profile_candidate_schema(conn)
@@ -1112,7 +1183,10 @@ class DatabasePool:
                 backend="postgres",
                 operation="authnz_schema_readiness",
                 exception_type=type(exc).__name__,
-            ).error("PostgreSQL AuthNZ schema readiness failed")
+            ).error(
+                "PostgreSQL AuthNZ schema readiness failed{}",
+                f": {exc}" if isinstance(exc, SchemaReadinessError) else "",
+            )
             raise DatabaseError(
                 "PostgreSQL AuthNZ schema readiness failed"
             ) from None
@@ -1141,8 +1215,16 @@ class DatabasePool:
                     await conn.executescript(schema_sql)
                     await conn.commit()
                     logger.info("SQLite schema created successfully")
+                elif not exists and self._sqlite_fs_path == ":memory:":
+                    raise DatabaseError("Packaged SQLite users schema is unavailable")
                 else:
                     logger.debug("SQLite schema already exists")
+                from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
+                    native_quota_schema_statements,
+                )
+                for statement in native_quota_schema_statements(postgres=False):
+                    await conn.execute(statement)
+                await conn.commit()
 
             # Ensure AuthNZ migrations are up to date (handles legacy columns)
             try:
@@ -1167,7 +1249,7 @@ class DatabasePool:
                 operation="sqlite_schema_readiness",
                 exception_type=type(e).__name__,
             ).error("Failed to create SQLite schema")
-            if should_enforce_sqlite_schema_strictness(self._sqlite_fs_path):
+            if self._sqlite_fs_path == ":memory:" or should_enforce_sqlite_schema_strictness(self._sqlite_fs_path):
                 raise
             # Don't raise in permissive contexts - schema might already exist
 
@@ -1303,12 +1385,23 @@ class DatabasePool:
             ):
                 raise DatabaseConcurrencyConflict() from None
             if isinstance(primary_failure, Exception):
+                # The TransactionError below is raised outside any except block, so
+                # nothing downstream can recover the cause; this line must carry it.
                 logger.bind(
                     backend="postgresql",
                     operation=failure_operation,
                     error_type=type(primary_failure).__name__,
-                ).error("PostgreSQL transaction failed")
-                raise TransactionError("PostgreSQL transaction") from None
+                ).error(
+                    "PostgreSQL transaction failed: cause={}",
+                    exception_type_chain(primary_failure),
+                )
+                # Readiness reasons are fixed text; any other message may carry row data.
+                reason = (
+                    str(primary_failure)
+                    if isinstance(primary_failure, SchemaReadinessError)
+                    else None
+                )
+                raise TransactionError("PostgreSQL transaction", reason) from None
             raise primary_failure from None
 
         conn = None
@@ -1373,11 +1466,13 @@ class DatabasePool:
         ):
             raise DatabaseLockError() from None
         if isinstance(failure, Exception):
+            # Type chain in the message text: the TransactionError below drops the
+            # cause (`from None`) and bound extras are not printed by the CI log format.
             logger.bind(
                 backend="sqlite",
                 operation=failure_operation,
                 error_type=type(failure).__name__,
-            ).error("SQLite transaction failed")
+            ).error("SQLite transaction failed: cause={}", exception_type_chain(failure))
             raise TransactionError("SQLite transaction") from None
         raise failure from None
 
@@ -1574,6 +1669,12 @@ class DatabasePool:
                 row = await cursor.fetchone()
                 return row[0] if row else None
 
+    async def sqlite_has_table(self, name: str) -> bool:
+        """Whether a SQLite AuthNZ database has this table (always False on PostgreSQL)."""
+        if self.pool is not None:
+            return False
+        return await self.fetchval("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?", name) is not None
+
     @asynccontextmanager
     async def acquire_openai_credential_lock_connection(
         self,
@@ -1660,8 +1761,12 @@ class DatabasePool:
 
     async def close(self):
         """Close database connections"""
-        cancelled = await self._close_postgres_pools()
-        self._initialized = False
+        async with self._lock:
+            cancelled = await self._close_postgres_pools()
+            if self._sqlite_memory_anchor is not None:
+                self._sqlite_memory_anchor.close()
+                self._sqlite_memory_anchor = None
+            self._initialized = False
         logger.info("Database pool closed")
         if cancelled:
             raise asyncio.CancelledError
@@ -1718,8 +1823,6 @@ class DatabasePool:
 #
 # Dependency Injection
 
-# Global database pool instance
-_db_pool: DatabasePool | None = None
 _db_pool_lifecycle_lock = threading.Lock()
 
 
@@ -1747,13 +1850,14 @@ async def _create_initialized_db_pool(settings: Settings) -> DatabasePool:
 
 
 async def _get_db_pool_locked(current_settings: Settings) -> DatabasePool:
-    global _db_pool
+    services = app_services()
+    pool = services.db_pool
 
-    if _db_pool is None or not _db_pool._initialized:
-        _db_pool = await _create_initialized_db_pool(current_settings)
-        return _db_pool
+    if pool is None or not pool._initialized:
+        services.db_pool = await _create_initialized_db_pool(current_settings)
+        return services.db_pool
 
-    previous_settings: Settings | None = getattr(_db_pool, "settings", None)
+    previous_settings: Settings | None = getattr(pool, "settings", None)
     if previous_settings:
         auth_mode_changed = previous_settings.AUTH_MODE != current_settings.AUTH_MODE
         db_url_changed = previous_settings.DATABASE_URL != current_settings.DATABASE_URL
@@ -1769,19 +1873,19 @@ async def _get_db_pool_locked(current_settings: Settings) -> DatabasePool:
                 _database_url_backend_label(current_settings.DATABASE_URL),
             )
             try:
-                await _db_pool.close()
+                await pool.close()
             except _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS as exc:
                 logger.bind(exception_type=type(exc).__name__).debug(
                     "Ignoring error while closing pool during config change"
                 )
-            _db_pool = await _create_initialized_db_pool(current_settings)
-            return _db_pool
+            services.db_pool = await _create_initialized_db_pool(current_settings)
+            return services.db_pool
     else:
-        _db_pool.settings = current_settings
+        pool.settings = current_settings
 
-    if _db_pool.settings is not current_settings:
+    if pool.settings is not current_settings:
         # Keep pool's settings reference in sync with latest resolved Settings object
-        _db_pool.settings = current_settings
+        pool.settings = current_settings
 
     # Ensure the pool is compatible with the current running loop (Postgres path)
     try:
@@ -1789,19 +1893,24 @@ async def _get_db_pool_locked(current_settings: Settings) -> DatabasePool:
     except RuntimeError:
         current_loop = None
     # If an existing Postgres pool is bound to a different loop, recreate it
-    if getattr(_db_pool, 'pool', None) is not None and getattr(_db_pool, '_loop', None) is not None:
-        if _db_pool._loop is not None and current_loop is not None and _db_pool._loop is not current_loop:
+    if getattr(pool, 'pool', None) is not None and getattr(pool, '_loop', None) is not None:
+        if pool._loop is not None and current_loop is not None and pool._loop is not current_loop:
             logger.info("Detected DB pool bound to a different event loop; recreating for current loop")
             try:
-                await _db_pool.close()
+                await pool.close()
             except _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Ignoring error while closing incompatible pool: {e}")
-            _db_pool = await _create_initialized_db_pool(current_settings)
-    return _db_pool
+            pool = await _create_initialized_db_pool(current_settings)
+            services.db_pool = pool
+    return pool
 
 
 async def get_db_pool() -> DatabasePool:
-    """Get the process-wide database pool singleton instance."""
+    """Get the process-wide database pool.
+
+    Fallback for code with no request or constructor argument; request handlers
+    read ``request.app.state.services.db_pool``.
+    """
     async with _db_pool_lifecycle():
         return await _get_db_pool_locked(get_settings())
 
@@ -1823,7 +1932,7 @@ def _database_url_backend_label(database_url: object) -> str:
 
 async def reset_db_pool():
     """Reset database pool (mainly for testing)"""
-    global _db_pool
+    services = app_services()
     async with _db_pool_lifecycle():
         # Ensure subsequent get_db_pool() picks up environment changes.
         try:
@@ -1842,7 +1951,7 @@ async def reset_db_pool():
                 cfg.reset()
         except _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"reset_db_pool: ignoring AuthDatabaseConfig reset error: {e}")
-        pool_to_close = _db_pool
+        pool_to_close = services.db_pool
         if pool_to_close:
             try:
                 await pool_to_close.close()
@@ -1850,8 +1959,8 @@ async def reset_db_pool():
                 # The loop might already be closed by a TestClient.
                 logger.debug(f"reset_db_pool: ignoring close error: {e}")
             finally:
-                if _db_pool is pool_to_close:
-                    _db_pool = None
+                if services.db_pool is pool_to_close:
+                    services.db_pool = None
     try:
         from tldw_Server_API.app.core.MCP_unified.auth.authnz_rbac import reset_rbac_policy as _reset_rbac_policy
         _reset_rbac_policy()
@@ -1889,10 +1998,11 @@ async def reset_db_pool():
     except _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS as e:
         logger.debug(f"reset_db_pool: ignoring UsersDB reset error: {e}")
     try:
-        from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import (
-            set_llm_provider_overrides_cache_for_tests as _reset_llm_overrides_cache,
+        from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+            mark_llm_provider_overrides_stale,
         )
-        _reset_llm_overrides_cache({})
+        # Reload from the new pool, keeping the last snapshot: emptying it would void every admin disable (TASK-15581).
+        mark_llm_provider_overrides_stale()
     except _AUTHNZ_DB_NONCRITICAL_EXCEPTIONS as e:
         logger.debug(f"reset_db_pool: ignoring LLM provider overrides cache reset error: {e}")
 
@@ -1975,7 +2085,13 @@ def _normalize_sqlite_sql(query: str) -> str:
 
 
 def _flatten_params(args: tuple[Any, ...]) -> tuple[Any, ...]:
-    """Support both variadic and single-sequence parameter passing."""
+    """Support both variadic and single-sequence parameter passing.
+
+    To bind one PostgreSQL array, pass a parameter sequence containing that
+    array: ``pool.fetchone(sql, (ids,))``. Passing ``ids`` alone denotes the
+    complete parameter sequence, so its elements become separate arguments.
+    Raw acquired connections use asyncpg's variadic convention instead.
+    """
     if len(args) == 1 and isinstance(args[0], (list, tuple)):
         return tuple(args[0])
     return tuple(args)

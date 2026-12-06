@@ -13,6 +13,7 @@ export default defineConfig({
       '@': path.resolve(__dirname, '../packages/ui/src'),
       '~': path.resolve(__dirname, '../packages/ui/src'),
       '@web': path.resolve(__dirname, '.'),
+      'pa-tesseract.js': path.resolve(__dirname, './node_modules/pa-tesseract.js'),
       '@plasmohq/storage/hook': path.resolve(
         __dirname,
         './extension/shims/plasmo-storage-hook.tsx'
@@ -34,7 +35,7 @@ export default defineConfig({
       '../packages/ui/src/**/__tests__/**/*.test.{ts,tsx}',
       '../packages/ui/src/**/__tests__/**/*.spec.{ts,tsx}',
     ],
-    exclude: ['node_modules/**', 'dist/**', 'build/**', 'pages/**'],
+    exclude: ['**/node_modules/**', '**/.next*/**', 'dist/**', 'build/**', 'pages/**'],
     coverage: {
       provider: 'v8',
       reporter: ['text-summary', 'json-summary'],

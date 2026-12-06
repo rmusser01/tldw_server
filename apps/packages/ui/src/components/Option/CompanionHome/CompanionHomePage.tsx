@@ -1,7 +1,8 @@
-import React, { useEffect, useRef } from "react"
+import React, { useEffect } from "react"
 import { Link } from "react-router-dom"
 
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
+import { useHomeMilestoneScope } from "@/hooks/useHomeMilestoneScope"
 import { useIsConnected } from "@/hooks/useConnectionState"
 import { DESIGN_SYSTEM_STATES, getDesignSystemState } from "@/design-system"
 import { useMilestoneStore } from "@/store/milestones"
@@ -30,6 +31,7 @@ import { ReadingQueueCard } from "./cards/ReadingQueueCard"
 import { RecentActivityCard } from "./cards/RecentActivityCard"
 import { ResumeWorkCard } from "./cards/ResumeWorkCard"
 import { WhatsNextCard } from "./cards/WhatsNextCard"
+import { COMPANION_HOME_CARD_CONFIG } from "./cards/factory"
 import type { CompanionHomeCardState } from "./cards/CardShell"
 
 type CompanionHomePageProps = {
@@ -55,35 +57,18 @@ export function CompanionHomePage({
   surface,
   onPersonalizationEnabled
 }: CompanionHomePageProps) {
-  const { capabilities, loading: capsLoading } = useServerCapabilities()
+  const { capabilities, loading: capsLoading, refresh: refreshCapabilities } = useServerCapabilities()
   const [customizeOpen, setCustomizeOpen] = React.useState(false)
 
-  // Bootstrap milestones from existing usage evidence for returning users.
-  // Also re-bootstrap when connection becomes ready, so mission cards appear
-  // immediately after onboarding completes without requiring a page refresh.
   const isConnected = useIsConnected()
-  const bootstrapMilestones = useMilestoneStore((s) => s.bootstrapFromExistingUsage)
-  const markMilestone = useMilestoneStore((s) => s.markMilestone)
-  const milestoneBootstrapped = useRef(false)
+  const homeScope = useHomeMilestoneScope()
+  const markScopedMilestone = useMilestoneStore((s) => s.markScopedMilestone)
   useEffect(() => {
-    if (!milestoneBootstrapped.current) {
-      milestoneBootstrapped.current = true
-      bootstrapMilestones()
-    }
-  }, [bootstrapMilestones])
-  // Re-bootstrap when connection becomes ready so post-onboarding milestones appear
-  useEffect(() => {
-    if (isConnected && milestoneBootstrapped.current) {
-      bootstrapMilestones()
-    }
-  }, [isConnected, bootstrapMilestones])
-  useEffect(() => {
-    if (isConnected) {
-      markMilestone("first_connection")
-    }
-  }, [isConnected, markMilestone])
+    if (isConnected && homeScope) markScopedMilestone(homeScope, "first_connection")
+  }, [isConnected, homeScope, markScopedMilestone])
 
   const hasPersonalization = Boolean(capabilities?.hasPersonalization)
+  const hasCompanion = Boolean(capabilities?.hasCompanion)
   const { layout, updateLayout } = useCompanionHomeLayout(surface)
   const {
     snapshot,
@@ -98,6 +83,7 @@ export function CompanionHomePage({
     surface,
     capsLoading,
     hasPersonalization,
+    hasCompanion,
     onPersonalizationEnabled
   })
   const {
@@ -105,17 +91,20 @@ export function CompanionHomePage({
     loading: scheduledTaskSignalsLoading,
     partial: scheduledTaskSignalsPartial,
     error: scheduledTaskSignalsError,
+    sourceStates: scheduledTaskSourceStates,
     refresh: refreshScheduledTaskSignals
   } = useScheduledTaskHomeSignals({
-    enabled: !capsLoading
+    enabled: !capsLoading && isConnected
   })
   const refreshHome = React.useCallback(() => {
+    void refreshCapabilities()
     refresh()
     refreshScheduledTaskSignals()
-  }, [refresh, refreshScheduledTaskSignals])
+  }, [refresh, refreshScheduledTaskSignals, refreshCapabilities])
   const hasConversationRoute =
     Boolean(capabilities?.hasPersonalization) &&
     Boolean(capabilities?.hasPersona) &&
+    hasCompanion &&
     profileLoaded &&
     Boolean(profile?.enabled)
 
@@ -143,6 +132,12 @@ export function CompanionHomePage({
       return {
         label: SETUP_REQUIRED_LABEL,
         description: "Connect your tldw server and enable personalization to unlock this feature. " + setupDescription
+      }
+    }
+    if (!hasCompanion) {
+      return {
+        label: "Companion unavailable",
+        description: "Enable Companion in the server configuration, then refresh."
       }
     }
     if (profileLoaded && !profile?.enabled) {
@@ -225,12 +220,26 @@ export function CompanionHomePage({
   )
 
   const readingState =
-    resolvedSnapshot.readingQueue.length === 0 && readingUnavailable
-      ? {
-          label: "Temporarily unavailable",
-          description: "Reading queue data is temporarily unavailable."
-        }
-      : undefined
+    resolvedSnapshot.readingQueue.length > 0
+      ? undefined
+      : !hasPersonalization
+        ? {
+            label: SETUP_REQUIRED_LABEL,
+            description:
+              "Connect your tldw server and enable personalization to unlock your reading queue."
+          }
+        : profileLoaded && !profile?.enabled
+          ? {
+              label: "Enable Companion",
+              description:
+                "Turn on personalized recommendations to populate your reading queue."
+            }
+          : readingUnavailable
+            ? {
+                label: "Temporarily unavailable",
+                description: "Reading queue data is temporarily unavailable."
+              }
+            : undefined
 
   const topBand =
     !hasPersonalization
@@ -238,10 +247,23 @@ export function CompanionHomePage({
           eyebrow: "Setup",
           title: "Companion setup required",
           description:
-            "This server has not enabled personalization yet. The home hub stays available so you can still keep an eye on non-personalized work.",
-          action: null
+            "Personalization is unavailable on this connection. Your server operator may need to enable the backend feature using the configuration guide.",
+          action: (
+            <a href="https://github.com/rmusser01/tldw_server/blob/main/Docs/Product/Personalization_Design.md#current-status-v02x-dev"
+              target="_blank" rel="noopener noreferrer"
+              className="rounded-full border border-border px-4 py-2 text-sm font-medium text-text">
+              Personalization configuration guide
+            </a>
+          )
         }
-      : profileLoaded && !profile?.enabled
+      : !hasCompanion
+        ? {
+            eyebrow: "Setup",
+            title: "Companion routes are unavailable",
+            description: "Enable Companion in the server configuration, then refresh. Your personalization setting is unchanged.",
+            action: null
+          }
+        : profileLoaded && !profile?.enabled
         ? {
             eyebrow: "Setup",
             title: "Companion setup required",
@@ -271,7 +293,55 @@ export function CompanionHomePage({
             }
           : null
 
+  // XS-17: while the Companion is not set up, an empty personalized card has
+  // nothing to show but "Setup required". The setup band names those cards
+  // once instead of repeating the notice on each one.
+  const setupBlocked = !hasPersonalization || (profileLoaded && !profile?.enabled)
+  const isWaitingOnSetup = (itemsLength: number) => setupBlocked && itemsLength === 0
+  const coreCards: Partial<
+    Record<CompanionHomeLayoutCard["id"], { title: string; itemsLength: number }>
+  > = {
+    "resume-work": {
+      title: COMPANION_HOME_CARD_CONFIG.resumeWork.title,
+      itemsLength: resolvedSnapshot.resumeWork.length
+    },
+    "goals-focus": {
+      title: COMPANION_HOME_CARD_CONFIG.goalsFocus.title,
+      itemsLength: resolvedSnapshot.goalsFocus.length
+    },
+    "recent-activity": {
+      title: COMPANION_HOME_CARD_CONFIG.recentActivity.title,
+      itemsLength: resolvedSnapshot.recentActivity.length
+    },
+    "reading-queue": {
+      title: COMPANION_HOME_CARD_CONFIG.readingQueue.title,
+      itemsLength: resolvedSnapshot.readingQueue.length
+    }
+  }
+  const isCoreCardWaitingOnSetup = (cardId: CompanionHomeLayoutCard["id"]) => {
+    const card = coreCards[cardId]
+    return Boolean(card && isWaitingOnSetup(card.itemsLength))
+  }
+  const inboxWaitingOnSetup = isWaitingOnSetup(resolvedSnapshot.inbox.length)
+  const needsAttentionWaitingOnSetup = isWaitingOnSetup(
+    resolvedSnapshot.needsAttention.length
+  )
+  const waitingOnSetupTitles = [
+    ...(inboxWaitingOnSetup ? [COMPANION_HOME_CARD_CONFIG.inbox.title] : []),
+    ...(needsAttentionWaitingOnSetup
+      ? [COMPANION_HOME_CARD_CONFIG.needsAttention.title]
+      : []),
+    ...(layout ?? [])
+      .filter(
+        (card) => card.kind === "core" && card.visible && isCoreCardWaitingOnSetup(card.id)
+      )
+      .map((card) => coreCards[card.id]?.title ?? card.title)
+  ]
+
   const renderCoreCard = (cardId: CompanionHomeLayoutCard["id"]): React.ReactNode => {
+    if (isCoreCardWaitingOnSetup(cardId)) {
+      return null
+    }
     if (cardId === "resume-work") {
       return <ResumeWorkCard items={resolvedSnapshot.resumeWork} state={resumeWorkState} />
     }
@@ -355,6 +425,14 @@ export function CompanionHomePage({
               <div className="max-w-3xl">
                 <h2 className="text-xl font-semibold text-text">{topBand.title}</h2>
                 <p className="mt-2 text-sm leading-6 text-text-muted">{topBand.description}</p>
+                {waitingOnSetupTitles.length > 0 ? (
+                  <p
+                    className="mt-2 text-sm leading-6 text-text-muted"
+                    data-testid="companion-home-waiting-on-setup"
+                  >
+                    {`These appear once the Companion is set up: ${waitingOnSetupTitles.join(", ")}.`}
+                  </p>
+                ) : null}
               </div>
               {topBand.action}
             </div>
@@ -412,16 +490,21 @@ export function CompanionHomePage({
       <div className="grid gap-4 xl:grid-cols-2">
         <WhatsNextCard />
         <AutomationInboxCard
+          sourceStates={scheduledTaskSourceStates}
           items={scheduledTaskSignalItems}
           loading={scheduledTaskSignalsLoading}
           partial={scheduledTaskSignalsPartial}
           error={scheduledTaskSignalsError}
         />
-        <InboxPreviewCard items={resolvedSnapshot.inbox} state={inboxState} />
-        <NeedsAttentionCard
-          items={resolvedSnapshot.needsAttention}
-          state={needsAttentionState}
-        />
+        {inboxWaitingOnSetup ? null : (
+          <InboxPreviewCard items={resolvedSnapshot.inbox} state={inboxState} />
+        )}
+        {needsAttentionWaitingOnSetup ? null : (
+          <NeedsAttentionCard
+            items={resolvedSnapshot.needsAttention}
+            state={needsAttentionState}
+          />
+        )}
       </div>
 
       <div className="grid gap-4 xl:grid-cols-2">

@@ -24,7 +24,8 @@ import {
  * - RAG settings (search type, top_k, reranking, etc.)
  * - System prompt
  */
-export const ParametersSidebar: React.FC = () => {
+export const ParametersSidebar: React.FC<{ showHeading?: boolean }> = ({ showHeading = true }) => {
+  const temperatureId = React.useId()
   const { t } = useTranslation(["playground", "sidepanel", "common"])
 
   // Model settings from store
@@ -47,8 +48,6 @@ export const ParametersSidebar: React.FC = () => {
     setRagSearchMode,
     ragTopK,
     setRagTopK,
-    ragEnableGeneration,
-    setRagEnableGeneration,
     ragEnableCitations,
     setRagEnableCitations
   } = useMessageOption({ forceCompareEnabled: true })
@@ -87,11 +86,12 @@ export const ParametersSidebar: React.FC = () => {
           {/* Temperature */}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <label className="flex items-center gap-1.5 text-xs text-text-muted">
+              <label htmlFor={temperatureId} id={temperatureId + "-label"} className="flex items-center gap-1.5 text-xs text-text-muted">
                 <Thermometer className="h-3.5 w-3.5" />
                 {t("playground:params.temperature", "Temperature")}
               </label>
               <InputNumber
+                id={temperatureId}
                 size="small"
                 min={0}
                 max={2}
@@ -102,6 +102,7 @@ export const ParametersSidebar: React.FC = () => {
               />
             </div>
             <Slider
+              ariaLabelledByForHandle={temperatureId + "-label"}
               min={0}
               max={2}
               step={0.1}
@@ -281,17 +282,12 @@ export const ParametersSidebar: React.FC = () => {
             </div>
           </div>
 
-          {/* Enable Generation */}
-          <div className="flex items-center justify-between">
-            <label className="text-xs text-text-muted">
-              {t("sidepanel:rag.settings.generation", "Enable Answer Generation")}
-            </label>
-            <Switch
-              size="small"
-              checked={ragEnableGeneration}
-              onChange={setRagEnableGeneration}
-            />
-          </div>
+          <p className="text-xs text-text-muted">
+            {t(
+              "playground:workspace.chatRetrievalGeneration",
+              "Chat retrieves sources, then the selected model generates one answer."
+            )}
+          </p>
 
           {/* Include Citations */}
           <div className="flex items-center justify-between">
@@ -311,13 +307,14 @@ export const ParametersSidebar: React.FC = () => {
 
   return (
     <div className="flex h-full flex-col">
-      {/* Header */}
-      <div className="flex items-center gap-2 border-b border-border px-4 py-3">
-        <Layers className="h-4 w-4 text-primary" />
-        <h2 className="text-sm font-semibold text-text">
-          {t("playground:workspace.configuration", "Configuration")}
-        </h2>
-      </div>
+      {showHeading && (
+        <div className="flex items-center gap-2 border-b border-border px-4 py-3">
+          <Layers className="h-4 w-4 text-primary" />
+          <h2 className="text-sm font-semibold text-text">
+            {t("playground:workspace.configuration", "Configuration")}
+          </h2>
+        </div>
+      )}
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto custom-scrollbar">

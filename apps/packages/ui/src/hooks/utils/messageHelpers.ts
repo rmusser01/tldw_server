@@ -42,17 +42,19 @@ export const createSaveMessageOnSuccess = (
   temporaryChat: boolean,
   setHistoryId: (id: string, options?: { preserveServerChatId?: boolean }) => void,
   options?: {
-    onServerConversationLinked?: (conversationId: string) => void
+    onServerConversationLinked?: (conversationId: string, payload: Parameters<typeof saveSuccess>[0], historyId: string | null) => void
   }
 ) => {
   return async (e: any): Promise<string | null> => {
     if (!temporaryChat) {
       const conversationId =
-        typeof e?.conversationId === "string"
-          ? e.conversationId.trim()
-          : e?.conversationId != null
-            ? String(e.conversationId).trim()
-            : ""
+        e?.saveToDb === false
+          ? ""
+          : typeof e?.conversationId === "string"
+            ? e.conversationId.trim()
+            : e?.conversationId != null
+              ? String(e.conversationId).trim()
+              : ""
       const setHistoryIdTarget =
         typeof e?.setHistoryId === "function" ? e.setHistoryId : setHistoryId
       const resolvedSetHistoryId = conversationId
@@ -61,14 +63,17 @@ export const createSaveMessageOnSuccess = (
         : setHistoryIdTarget
       const historyId = await saveSuccess({
         ...e,
+        ...(e?.saveToDb === false ? { conversationId: undefined } : {}),
         setHistoryId: resolvedSetHistoryId
       })
-      if (conversationId.length > 0) {
-        options?.onServerConversationLinked?.(conversationId)
+      if (conversationId.length > 0 && !e?.historyTurn) {
+        options?.onServerConversationLinked?.(conversationId, e, historyId)
       }
       return historyId
     } else {
-      setHistoryId("temp")
+      const setHistoryIdTarget =
+        typeof e?.setHistoryId === "function" ? e.setHistoryId : setHistoryId
+      setHistoryIdTarget("temp")
       return null
     }
   }
@@ -82,11 +87,14 @@ export const createSaveMessageOnError = (
 ) => {
   return async (e: any): Promise<string | null> => {
     if (!temporaryChat) {
+      const setHistoryIdTarget = e?.setHistoryId ?? setHistoryId
       return await saveError({
         ...e,
         history: e?.history ?? history,
         setHistory: e?.setHistory ?? setHistory,
-        setHistoryId: e?.setHistoryId ?? setHistoryId
+        setHistoryId: e?.conversationId
+          ? (id: string) => setHistoryIdTarget(id, { preserveServerChatId: true })
+          : setHistoryIdTarget
       })
     } else {
       const historyToUpdate = Array.isArray(e?.history) ? e.history : history

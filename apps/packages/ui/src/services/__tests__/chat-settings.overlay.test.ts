@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ChatAssistantOverlay } from "@/types/chat-session-settings"
 
 const storageState = vi.hoisted(() => {
@@ -20,6 +20,7 @@ const storageState = vi.hoisted(() => {
 
 vi.mock("@/utils/safe-storage", () => ({
   createSafeStorage: () => ({
+    hasPersistentBackend: true,
     get: storageState.get,
     set: storageState.set,
     remove: storageState.remove
@@ -40,28 +41,36 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 }))
 
 import {
-  applyChatSettingsPatch,
+  applyChatSettingsPatch as applySettings,
   getChatSettingsStorageKey,
   normalizeChatSettingsRecord,
-  resolveChatSettingsKey,
-  syncChatSettingsForServerChat
+  resolveChatSettingsKey as resolveSettingsKey,
+  syncChatSettingsForServerChat as syncSettings
 } from "@/services/chat-settings"
+
+import { settingsTestOwner, installSettingsLocks } from "./chat-settings-fixture"
+const applyChatSettingsPatch = (params: Parameters<typeof applySettings>[0]) => applySettings({ ...settingsTestOwner, ...params })
+const resolveChatSettingsKey = (params: Parameters<typeof resolveSettingsKey>[0]) => resolveSettingsKey({ ...settingsTestOwner, ...params })
+const syncChatSettingsForServerChat = (params: Parameters<typeof syncSettings>[0]) => syncSettings({ ...settingsTestOwner, ...params, sourceDraftAddress: params.allowScratchFallback ? settingsTestOwner.draftAddress : undefined })
+afterEach(() => vi.unstubAllGlobals())
 
 const buildOverlay = (
   overrides: Record<string, unknown> = {}
-): ChatAssistantOverlay => ({
-  kind: "persona",
-  id: "persona-7",
-  name: "Planner",
-  avatar_url: "https://example.com/avatar.png",
-  system_prompt_snapshot: "You are concise and structured.",
-  updatedAt: "2026-05-22T18:00:00.000Z",
-  ...overrides
-} as ChatAssistantOverlay)
+): ChatAssistantOverlay =>
+  ({
+    kind: "persona",
+    id: "persona-7",
+    name: "Planner",
+    avatar_url: "https://example.com/avatar.png",
+    system_prompt_snapshot: "You are concise and structured.",
+    updatedAt: "2026-05-22T18:00:00.000Z",
+    ...overrides
+  }) as ChatAssistantOverlay
 
 describe("chat settings assistant overlay", () => {
   beforeEach(() => {
     storageState.store.clear()
+    installSettingsLocks()
     vi.clearAllMocks()
   })
 
@@ -159,9 +168,9 @@ describe("chat settings assistant overlay", () => {
           resolveChatSettingsKey({ historyId: null, serverChatId: null })
         )
       )
-    ).toMatchObject({
+    ).toMatchObject({ value: {
       assistantOverlay: expect.objectContaining({ id: "persona-scratch" })
-    })
+    } })
     expect(
       storageState.store.get(
         getChatSettingsStorageKey(
@@ -177,8 +186,9 @@ describe("chat settings assistant overlay", () => {
   })
 
   it("reconciles scratch assistantOverlay into server chat settings when a server chat id appears", async () => {
-    storageState.getChatSettings.mockRejectedValue(new Error("404 not found"))
+    storageState.getChatSettings.mockImplementation(async (id: string) => ({ conversation_id: id, settings: {} }))
     storageState.updateChatSettings.mockResolvedValueOnce({
+      conversation_id: "server-chat-17",
       settings: {
         schemaVersion: 2,
         updatedAt: "2026-05-22T18:05:00.000Z",
@@ -234,11 +244,9 @@ describe("chat settings assistant overlay", () => {
           })
         )
       )
-    ).toMatchObject({
-      assistantOverlay: expect.objectContaining({
-        id: "persona-scratch"
-      })
-    })
+    ).toMatchObject({ value: {
+      assistantOverlay: expect.objectContaining({ id: "persona-scratch" })
+    } })
     expect(
       storageState.store.get(
         getChatSettingsStorageKey(
@@ -248,11 +256,11 @@ describe("chat settings assistant overlay", () => {
           })
         )
       )
-    ).toBeUndefined()
+    ).toMatchObject({ value: { assistantOverlay: expect.objectContaining({ id: "persona-scratch" }) } })
   })
 
   it("does not seed server chat settings from scratch fallback unless explicitly allowed", async () => {
-    storageState.getChatSettings.mockRejectedValue(new Error("404 not found"))
+    storageState.getChatSettings.mockImplementation(async (id: string) => ({ conversation_id: id, settings: {} }))
 
     await applyChatSettingsPatch({
       historyId: null,
@@ -280,7 +288,7 @@ describe("chat settings assistant overlay", () => {
           })
         )
       )
-    ).toBeUndefined()
+    ).toMatchObject({ value: null })
     expect(
       storageState.store.get(
         getChatSettingsStorageKey(
@@ -290,16 +298,15 @@ describe("chat settings assistant overlay", () => {
           })
         )
       )
-    ).toMatchObject({
-      assistantOverlay: expect.objectContaining({
-        id: "persona-unscoped"
-      })
-    })
+    ).toMatchObject({ value: {
+      assistantOverlay: expect.objectContaining({ id: "persona-unscoped" })
+    } })
   })
 
   it("reconciles scratch assistantOverlay into server chat settings only when explicitly allowed", async () => {
-    storageState.getChatSettings.mockRejectedValue(new Error("404 not found"))
+    storageState.getChatSettings.mockImplementation(async (id: string) => ({ conversation_id: id, settings: {} }))
     storageState.updateChatSettings.mockResolvedValueOnce({
+      conversation_id: "server-chat-18",
       settings: {
         schemaVersion: 2,
         updatedAt: "2026-05-22T18:05:00.000Z",
@@ -347,11 +354,9 @@ describe("chat settings assistant overlay", () => {
           })
         )
       )
-    ).toMatchObject({
-      assistantOverlay: expect.objectContaining({
-        id: "persona-scratch"
-      })
-    })
+    ).toMatchObject({ value: {
+      assistantOverlay: expect.objectContaining({ id: "persona-scratch" })
+    } })
     expect(
       storageState.store.get(
         getChatSettingsStorageKey(
@@ -361,7 +366,7 @@ describe("chat settings assistant overlay", () => {
           })
         )
       )
-    ).toBeUndefined()
+    ).toMatchObject({ value: { assistantOverlay: expect.objectContaining({ id: "persona-scratch" }) } })
   })
 
   it("merges a partial local overlay patch into the existing valid overlay", async () => {
@@ -481,4 +486,21 @@ describe("chat settings assistant overlay", () => {
       assistantOverlay: null
     })
   })
+})
+
+vi.mock("@/db/dexie/schema", async () => ({
+  db: (await import("@/hooks/chat/__tests__/local-history-fixture")).memory
+}))
+beforeEach(async () => {
+  const { memory } = await import(
+    "@/hooks/chat/__tests__/local-history-fixture"
+  )
+  memory.chatHistories.rows.clear()
+  for (const id of [
+    "history-overlay-1",
+    "history-overlay-preserve",
+    "history-overlay-invalid-merge",
+    "history-overlay-clear"
+  ])
+    await memory.chatHistories.put({ id })
 })

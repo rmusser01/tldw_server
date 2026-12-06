@@ -28,7 +28,9 @@ Features:
 import json
 import re
 import sqlite3
-from datetime import datetime
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timezone
 from typing import Any, Optional, Union
 
 import regex as _regex
@@ -302,13 +304,15 @@ class WorldBookEntry:
 
         return patterns
 
-    def _search_pattern(self, pattern: Any, text: str):
+    def _search_pattern(self, pattern: Any, text: str, *, strict: bool = False):
         """Search *text* with runtime timeout for user-provided regex entries."""
         try:
             if self.regex_match:
                 return pattern.search(text, timeout=MAX_REGEX_MATCH_TIME_MS / 1000.0)
             return pattern.search(text)
         except (TimeoutError, _REGEX_TIMEOUT_ERROR):
+            if strict:
+                raise
             logger.warning(
                 "World book regex pattern timed out after {}ms for entry {}",
                 MAX_REGEX_MATCH_TIME_MS,
@@ -331,13 +335,13 @@ class WorldBookEntry:
 
         return any(self._search_pattern(pattern, text) for pattern, _keyword in self._patterns)
 
-    def get_first_match_info(self, text: str) -> Optional[dict[str, Any]]:
+    def get_first_match_info(self, text: str, *, strict: bool = False) -> Optional[dict[str, Any]]:
         """Return the first matching keyword and reason, if any."""
         if not self.enabled or not self._patterns:
             return None
 
         for pattern, keyword in self._patterns:
-            if self._search_pattern(pattern, text):
+            if self._search_pattern(pattern, text, strict=True) if strict else self._search_pattern(pattern, text):
                 return {
                     "reason": "regex_match" if self.regex_match else "keyword_match",
                     "keyword": keyword,
@@ -404,7 +408,6 @@ class WorldBookEntry:
             'last_modified': self.last_modified,
         }
 
-
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'WorldBookEntry':
         """Create WorldBookEntry instance from database dictionary."""
@@ -425,6 +428,7 @@ class WorldBookEntry:
             created_at=data.get('created_at'),
             last_modified=data.get('last_modified'),
         )
+
 
 class WorldBookEntryView:
     """A hybrid view that behaves like both an object and a dict for tests."""
@@ -465,7 +469,301 @@ class OpResult:
     def __repr__(self):
         return f"OpResult(success={self.success})"
 
+
 ## removed stray helper; functionality provided by WorldBookEntry.from_dict
+
+
+def process_loaded_world_book_context(
+    text: str,
+    books: Sequence[Mapping[str, Any]],
+    entries_by_book: Mapping[int, Sequence[WorldBookEntry]],
+    *,
+    count_tokens: Callable[[str], int],
+    scan_depth: int = 3,
+    token_budget: int = 500,
+    recursive_scanning: bool | None = None,
+    recursive_depth: int = 0,
+    include_diagnostics: bool = False,
+    strict_matching: bool = False,
+) -> tuple[dict[str, Any], tuple[WorldBookEntry, ...]]:
+    """Match already loaded lore without database, cache or statistics mutations."""
+    books_to_use = list(books)
+    recursive_depth = min(MAX_RECURSIVE_DEPTH, recursive_depth)
+    if recursive_depth > 0:
+        recursive_scanning = True
+    if recursive_scanning is None:
+        recursive_scanning = any(_coerce_metadata_bool(book.get("recursive_scanning", False)) for book in books_to_use)
+
+    if not books_to_use:
+        empty = {
+            "processed_context": "",
+            "entries_matched": 0,
+            "tokens_used": 0,
+            "books_used": 0,
+            "token_budget": int(token_budget),
+            "budget_exhausted": False,
+            "skipped_entries_due_to_budget": 0,
+        }
+        if include_diagnostics:
+            empty["diagnostics"] = []
+        return empty, ()
+
+    def _normalize_depth(value: Any) -> Optional[int]:
+        try:
+            depth_val = int(value)
+        except (TypeError, ValueError):
+            return None
+        return depth_val if depth_val > 0 else None
+
+    request_depth = _normalize_depth(scan_depth)
+
+    # Gather all entries from applicable books
+    all_entries: list[WorldBookEntry] = []
+    book_entry_limits: dict[int, Optional[int]] = {}
+    for book in books_to_use:
+        book_entries = [entry for entry in entries_by_book.get(book["id"], ()) if entry.enabled]
+        all_entries.extend(book_entries)
+        # scan_depth is currently treated as a per-book match cap.
+        book_depth = _normalize_depth(book.get("scan_depth"))
+        book_id = book.get("id")
+        if book_id is None:
+            continue
+        if request_depth is not None:
+            limit = request_depth if book_depth is None else min(request_depth, book_depth)
+        else:
+            limit = book_depth
+        book_entry_limits[book_id] = limit
+
+    # Sort by priority (highest first)
+    all_entries.sort(key=lambda e: e.priority, reverse=True)
+    has_recursive_sources = any(
+        _coerce_metadata_bool((entry.metadata or {}).get("recursive_scanning", False)) for entry in all_entries
+    )
+
+    def _is_recursive_source(entry: WorldBookEntry) -> bool:
+        # Backward compatibility: if no entry explicitly opts into recursive
+        # source scanning, preserve legacy behavior (all matched entries can chain).
+        if not has_recursive_sources:
+            return True
+        return _coerce_metadata_bool((entry.metadata or {}).get("recursive_scanning", False))
+
+    # Build a lightweight normalized keyword index for common literal lookups.
+    # Regex/case-sensitive/partial-match entries fall back to full scan.
+    quick_keyword_index: dict[str, list[WorldBookEntry]] = {}
+    entries_requiring_scan: list[WorldBookEntry] = []
+
+    def _entry_quick_lookup_keywords(entry: WorldBookEntry) -> Optional[list[str]]:
+        if entry.regex_match or entry.case_sensitive or not entry.whole_word_match:
+            return None
+
+        normalized_keywords: list[str] = []
+        for keyword in entry.keywords:
+            normalized_keyword = str(keyword or "").strip().lower()
+            if not normalized_keyword:
+                continue
+            # Keep quick lookup conservative to preserve exact matching behavior.
+            if re.fullmatch(r"\w+", normalized_keyword) is None:
+                return None
+            normalized_keywords.append(normalized_keyword)
+
+        return normalized_keywords or None
+
+    for entry in all_entries:
+        quick_keywords = _entry_quick_lookup_keywords(entry)
+        if not quick_keywords:
+            entries_requiring_scan.append(entry)
+            continue
+        for normalized_keyword in quick_keywords:
+            quick_keyword_index.setdefault(normalized_keyword, []).append(entry)
+
+    def _candidate_entries_for_text(source_text: str) -> list[WorldBookEntry]:
+        if not quick_keyword_index:
+            return all_entries
+
+        tokens = set(re.findall(r"\b\w+\b", (source_text or "").lower()))
+        quick_candidates: set[WorldBookEntry] = set()
+        for token in tokens:
+            for candidate in quick_keyword_index.get(token, []):
+                quick_candidates.add(candidate)
+
+        if not quick_candidates:
+            return entries_requiring_scan
+
+        # Filtering must retain priority before budget and per-book admission.
+        scan_candidates = set(entries_requiring_scan)
+        return [entry for entry in all_entries if entry in quick_candidates or entry in scan_candidates]
+
+    # Find matching entries
+    matched_entries = []
+    tokens_used = 0
+    per_book_match_count: dict[int, int] = {}
+    diagnostics_by_key: dict[int, dict[str, Any]] = {}
+    skipped_entries_due_to_budget = 0
+
+    def _record_diagnostic(
+        *,
+        entry: WorldBookEntry,
+        entry_tokens: int,
+        activation_reason: str,
+        match_info: Optional[dict[str, Any]] = None,
+        depth_level: Optional[int] = None,
+    ) -> None:
+        if not include_diagnostics:
+            return
+
+        entry_key = int(entry.entry_id) if entry.entry_id is not None else id(entry)
+        keyword_raw = (match_info or {}).get("keyword")
+        keyword = str(keyword_raw).strip() if keyword_raw is not None else None
+        if keyword == "":
+            keyword = None
+
+        entry_metadata = entry.metadata or {}
+        static_or_pinned = any(
+            _coerce_metadata_bool(entry_metadata.get(key), default=False)
+            for key in (
+                "static",
+                "pinned",
+                "always_on",
+                "constant",
+                "cache_static",
+                "cache_pinned",
+            )
+        )
+        diagnostics_by_key[entry_key] = {
+            "entry_id": int(entry.entry_id) if entry.entry_id is not None else None,
+            "world_book_id": (int(entry.world_book_id) if entry.world_book_id is not None else None),
+            "activation_reason": activation_reason,
+            "keyword": keyword,
+            "token_cost": int(entry_tokens),
+            "priority": int(entry.priority),
+            "regex_match": bool(entry.regex_match),
+            "appendable": (_coerce_metadata_bool(entry.metadata.get("appendable", False)) if entry.metadata else False),
+            "static_or_pinned": static_or_pinned,
+            "content_preview": (entry.content or "")[:240],
+            "depth_level": depth_level,
+        }
+
+    for entry in _candidate_entries_for_text(text):
+        match_info = (
+            entry.get_first_match_info(text, strict=True) if strict_matching else entry.get_first_match_info(text)
+        )
+        if match_info is None:
+            continue
+        book_id = getattr(entry, "world_book_id", None)
+        limit = book_entry_limits.get(book_id)
+        if limit is not None and per_book_match_count.get(book_id, 0) >= limit:
+            continue
+        # Estimate tokens (simple approximation)
+        entry_tokens = count_tokens(entry.content)
+        if tokens_used + entry_tokens <= token_budget:
+            matched_entries.append(entry)
+            tokens_used += entry_tokens
+            _record_diagnostic(
+                entry=entry,
+                entry_tokens=entry_tokens,
+                activation_reason=str(match_info.get("reason") or "keyword_match"),
+                match_info=match_info,
+                depth_level=0,
+            )
+            if limit is not None:
+                per_book_match_count[book_id] = per_book_match_count.get(book_id, 0) + 1
+        else:
+            skipped_entries_due_to_budget += 1
+            continue  # Skip oversized entry but continue scanning
+
+    # Handle recursive scanning
+    if recursive_scanning and matched_entries:
+        current_depth = max(1, recursive_depth)
+        seen = set(matched_entries)
+        recursive_seed_entries = [entry for entry in matched_entries if _is_recursive_source(entry)]
+        combined_content = " ".join(entry.content for entry in recursive_seed_entries)
+        while current_depth > 0 and combined_content:
+            depth_level = current_depth
+            additional_entries = []
+            for entry in _candidate_entries_for_text(combined_content):
+                if entry in seen:
+                    continue
+                book_id = getattr(entry, "world_book_id", None)
+                limit = book_entry_limits.get(book_id)
+                if limit is not None and per_book_match_count.get(book_id, 0) >= limit:
+                    continue
+                match_info = (
+                    entry.get_first_match_info(combined_content, strict=True)
+                    if strict_matching
+                    else entry.get_first_match_info(combined_content)
+                )
+                if match_info is None:
+                    continue
+                entry_tokens = count_tokens(entry.content)
+                if tokens_used + entry_tokens <= token_budget:
+                    additional_entries.append(entry)
+                    tokens_used += entry_tokens
+                    _record_diagnostic(
+                        entry=entry,
+                        entry_tokens=entry_tokens,
+                        activation_reason="depth",
+                        match_info=match_info,
+                        depth_level=depth_level,
+                    )
+                    if limit is not None:
+                        per_book_match_count[book_id] = per_book_match_count.get(book_id, 0) + 1
+                else:
+                    skipped_entries_due_to_budget += 1
+            if not additional_entries:
+                break
+            for e in additional_entries:
+                seen.add(e)
+            matched_entries.extend(additional_entries)
+            recursive_seed_entries = [entry for entry in additional_entries if _is_recursive_source(entry)]
+            if not recursive_seed_entries:
+                break
+            combined_content = " ".join(entry.content for entry in recursive_seed_entries)
+            current_depth -= 1
+
+    # Build injected content (appendable-aware grouping)
+    if matched_entries:
+        # Sort by priority for final output
+        matched_entries.sort(key=lambda e: e.priority, reverse=True)
+        # Consecutive appendable entries are concatenated directly (no separator).
+        # Non-appendable entries are separated by "\n\n".
+        blocks: list[str] = []
+        current_block: list[str] = []
+        for entry in matched_entries:
+            is_appendable = _coerce_metadata_bool(entry.metadata.get("appendable", False)) if entry.metadata else False
+            if is_appendable:
+                current_block.append(entry.content)
+            else:
+                if current_block:
+                    blocks.append("".join(current_block))
+                    current_block = []
+                blocks.append(entry.content)
+        if current_block:
+            blocks.append("".join(current_block))
+        injected_content = "\n\n".join(blocks)
+    else:
+        injected_content = ""
+
+    diagnostics: list[dict[str, Any]] = []
+    if include_diagnostics and matched_entries:
+        for entry in matched_entries:
+            entry_key = int(entry.entry_id) if entry.entry_id is not None else id(entry)
+            diagnostic = diagnostics_by_key.get(entry_key)
+            if diagnostic is not None:
+                diagnostics.append(diagnostic)
+
+    response = {
+        "processed_context": injected_content,
+        "entries_matched": len(matched_entries),
+        "tokens_used": tokens_used,
+        "books_used": (len({e.world_book_id for e in matched_entries}) if matched_entries else 0),
+        "entry_ids": [e.entry_id for e in matched_entries],
+        "token_budget": int(token_budget),
+        "budget_exhausted": bool(int(token_budget) > 0 and tokens_used >= int(token_budget)),
+        "skipped_entries_due_to_budget": int(skipped_entries_due_to_budget),
+    }
+    if include_diagnostics:
+        response["diagnostics"] = diagnostics
+    return response, tuple(matched_entries)
 
 
 class WorldBookService:
@@ -473,8 +771,8 @@ class WorldBookService:
     Service class for managing world books in a multi-user environment.
 
     This is a request-scoped service that is instantiated per API request.
-    It works with the per-user database model where each user has their own
-    separate database instance.
+    SQLite uses per-user files. Shared PostgreSQL books are explicitly scoped
+    to the authenticated database client's owner, including child operations.
     """
 
     def __init__(self, db: CharactersRAGDB):
@@ -487,24 +785,209 @@ class WorldBookService:
         self.db = db
         self._init_tables()
 
-        # Request-scoped cache with bounded size to prevent memory leaks
-        # These caches use BoundedDict to limit memory usage if the service
-        # instance is accidentally reused across requests
+        # Thread-safe cache guard: shared WorldBookService instances can be
+        # accessed concurrently across worker threads for the same DB.
+        self._cache_lock = threading.RLock()
         self._entry_cache: dict[int, list[WorldBookEntry]] = BoundedDict(MAX_ENTRY_CACHE_SIZE)
+        # Maps book_id -> (version, last_modified, enabled, deleted) observed
+        # from the DB so external book/entry edits invalidate cached data.
+        self._entry_cache_stamps: dict[int, tuple[int, str, bool, bool]] = BoundedDict(MAX_ENTRY_CACHE_SIZE)
         self._book_cache: dict[int, dict[str, Any]] = BoundedDict(MAX_BOOK_CACHE_SIZE)
+        self._book_cache_stamps: dict[int, tuple[int, str, bool, bool]] = BoundedDict(MAX_BOOK_CACHE_SIZE)
         self._activation_counts: dict[int, int] = BoundedDict(MAX_BOOK_CACHE_SIZE)
         self._last_activated_at: dict[int, datetime] = BoundedDict(MAX_BOOK_CACHE_SIZE)
+
+    def _can_cache_read_result(self) -> bool:
+        """Return whether the current read is outside a caller-owned transaction."""
+        if self.db.backend_type == BackendType.SQLITE:
+            return not self.db.get_connection().in_transaction
+
+        connection = self.db.get_connection()
+        raw_connection = connection._connection
+        status = getattr(getattr(raw_connection, "info", None), "transaction_status", None)
+        return (
+            getattr(status, "name", None) == "IDLE"
+            and getattr(self.db._connection_state(), "tx_depth", 0) == 0
+            and connection._backend._tx_depth(raw_connection) == 0
+        )
+
+    def _owner_filter(self, alias: str = "") -> tuple[str, tuple[str, ...]]:
+        """Return a bound owner predicate for shared PostgreSQL book queries."""
+        if self.db.backend_type != BackendType.POSTGRESQL:
+            return "1 = 1", ()
+        column = {"": "client_id", "wb": "wb.client_id", "w": "w.client_id"}[alias]
+        return f"{column} = ?", (str(self.db.client_id),)
+
+    def _bump_world_book_stamp_in_tx(self, conn: Any, world_book_id: int) -> None:
+        """Bump parent world book version and last_modified inside an open transaction."""
+        owner_filter, owner_params = self._owner_filter()
+        conn.execute(
+            "UPDATE world_books SET version = version + 1, last_modified = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND " + owner_filter,  # nosec B608 - fixed owner predicate; all values remain bound
+            (world_book_id, *owner_params),
+        )
+
+    def _bump_world_book_stamp_for_entry_in_tx(self, conn: Any, entry_id: int) -> None:
+        """Bump parent world book version and last_modified for an entry inside an open transaction."""
+        owner_filter, owner_params = self._owner_filter()
+        conn.execute(
+            "UPDATE world_books SET version = version + 1, last_modified = CURRENT_TIMESTAMP "
+            "WHERE id = (SELECT world_book_id FROM world_book_entries WHERE id = ?) AND "
+            + owner_filter,  # nosec B608 - fixed owner predicate; all values remain bound
+            (entry_id, *owner_params),
+        )
+
+    def _world_book_read_columns(self, table_alias: str = "") -> str:
+        """Return World Book columns with explicit response instants where known."""
+        prefix = f"{table_alias}." if table_alias else ""
+        columns = [
+            "id",
+            "name",
+            "description",
+            "scan_depth",
+            "token_budget",
+            "recursive_scanning",
+            "enabled",
+        ]
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            columns.extend([
+                f"{prefix}created_at AT TIME ZONE current_setting('TimeZone') AS created_at",
+                f"{prefix}last_modified AT TIME ZONE current_setting('TimeZone') AS last_modified",
+            ])
+        else:
+            columns.extend(["created_at", "last_modified"])
+        columns.extend(["version", "deleted"])
+        return ", ".join(
+            column if " AS " in column else f"{prefix}{column}"
+            for column in columns
+        )
+
+    def _normalize_world_book_response_timestamps(
+        self,
+        row: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Attach UTC to SQLite-generated naive World Book timestamps only."""
+        result = dict(row)
+        if self.db.backend_type != BackendType.SQLITE:
+            return result
+        for field in ("created_at", "last_modified"):
+            value = result.get(field)
+            if isinstance(value, str):
+                try:
+                    value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+            if (
+                isinstance(value, datetime)
+                and (value.tzinfo is None or value.utcoffset() is None)
+            ):
+                result[field] = value.replace(tzinfo=timezone.utc)
+        return result
+
+    @staticmethod
+    def _validate_postgres_runtime_schema(conn: Any) -> None:
+        """Check the deployed World Book contract without publishing owner schema."""
+        for query in (
+            "SELECT id,client_id,name,description,scan_depth,token_budget,recursive_scanning,enabled,"
+            "created_at,last_modified,version,deleted FROM public.world_books LIMIT 0",
+            "SELECT id,world_book_id,keywords,content,priority,enabled,case_sensitive,regex_match,"
+            "whole_word_match,metadata,created_at,last_modified FROM public.world_book_entries LIMIT 0",
+            "SELECT id,character_id,world_book_id,enabled,priority,created_at FROM public.character_world_books LIMIT 0",
+        ):
+            conn.execute(query)
+        indexes = conn.execute("""
+            SELECT relation.relname AS table_name,index_relation.relname AS index_name,
+                   indexes.indisunique AS is_unique,indexes.indisprimary AS is_primary,
+                   indexes.indisvalid AND indexes.indisready AND indexes.indimmediate
+                     AND indexes.indexprs IS NULL AND indexes.indpred IS NULL AS ready,
+                   ARRAY(SELECT attribute.attname::text
+                         FROM unnest(indexes.indkey) WITH ORDINALITY AS key_part(number,position)
+                         LEFT JOIN pg_attribute AS attribute ON attribute.attrelid=indexes.indrelid
+                           AND attribute.attnum=key_part.number
+                         WHERE key_part.position<=indexes.indnkeyatts ORDER BY key_part.position) AS columns
+            FROM pg_index AS indexes
+            JOIN pg_class AS index_relation ON index_relation.oid=indexes.indexrelid
+            JOIN pg_class AS relation ON relation.oid=indexes.indrelid
+            JOIN pg_namespace AS namespace ON namespace.oid=relation.relnamespace
+            WHERE namespace.nspname='public'
+              AND relation.relname IN ('world_books','world_book_entries','character_world_books')
+        """).fetchall()
+        if any(
+            row["table_name"] == "world_books" and row["is_unique"] is True and tuple(row["columns"]) == ("name",)
+            for row in indexes
+        ):
+            raise CharactersRAGDBError("World Book global-name uniqueness requires owner migration")
+        ready = [row for row in indexes if row["ready"] is True and row["is_unique"] is True]
+        for table in ("world_books", "world_book_entries", "character_world_books"):
+            if not any(
+                row["table_name"] == table and row["is_primary"] is True and tuple(row["columns"]) == ("id",)
+                for row in ready
+            ):
+                raise CharactersRAGDBError("World Book primary keys require owner migration")
+        if not any(
+            row["table_name"] == "world_books"
+            and row["index_name"] == "idx_world_books_owner_name"
+            and tuple(row["columns"]) == ("client_id", "name")
+            for row in ready
+        ):
+            raise CharactersRAGDBError("World Book owner-name uniqueness requires owner migration")
+        if not any(
+            row["table_name"] == "character_world_books" and tuple(row["columns"]) == ("character_id", "world_book_id")
+            for row in ready
+        ):
+            raise CharactersRAGDBError("World Book attachment uniqueness requires owner migration")
+        links = conn.execute("""
+            SELECT child.relname AS child_table,parent.relname AS parent_table,
+                   ARRAY(SELECT attname::text FROM unnest(link.conkey) WITH ORDINALITY AS part(number,position)
+                         JOIN pg_attribute ON attrelid=link.conrelid AND attnum=part.number
+                         ORDER BY part.position) AS child_columns,
+                   ARRAY(SELECT attname::text FROM unnest(link.confkey) WITH ORDINALITY AS part(number,position)
+                         JOIN pg_attribute ON attrelid=link.confrelid AND attnum=part.number
+                         ORDER BY part.position) AS parent_columns
+            FROM pg_constraint AS link
+            JOIN pg_class AS child ON child.oid=link.conrelid
+            JOIN pg_class AS parent ON parent.oid=link.confrelid
+            WHERE link.contype='f' AND link.convalidated AND NOT link.condeferrable
+              AND link.confdeltype='c' AND link.confupdtype='a'
+              AND child.relnamespace='public'::regnamespace AND parent.relnamespace='public'::regnamespace
+              AND child.relname IN ('world_book_entries','character_world_books')
+        """).fetchall()
+        for child, column, parent in (
+            ("world_book_entries", "world_book_id", "world_books"),
+            ("character_world_books", "character_id", "character_cards"),
+            ("character_world_books", "world_book_id", "world_books"),
+        ):
+            if not any(
+                row["child_table"] == child
+                and row["parent_table"] == parent
+                and tuple(row["child_columns"]) == (column,)
+                and tuple(row["parent_columns"]) == ("id",)
+                for row in links
+            ):
+                raise CharactersRAGDBError("World Book cascading links require owner migration")
 
     def _init_tables(self):
         """Initialize world book tables in the user's database if they don't exist."""
         backend_type = getattr(self.db, "backend_type", BackendType.SQLITE)
         try:
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
                 if backend_type == BackendType.POSTGRESQL:
+                    authority = conn.execute(
+                        "SELECT CASE WHEN to_regclass('public.world_books') IS NULL "
+                        "THEN has_schema_privilege(current_user,'public','CREATE') "
+                        "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
+                        "WHERE oid=to_regclass('public.world_books')),'USAGE') END AS can_migrate"
+                    ).fetchone()
+                    if not authority or type(authority.get("can_migrate")) is not bool:
+                        raise CharactersRAGDBError("World Book schema authority is unavailable")
+                    if not authority["can_migrate"]:
+                        self._validate_postgres_runtime_schema(conn)
+                        return
                     conn.execute("""
                         CREATE TABLE IF NOT EXISTS world_books (
                             id SERIAL PRIMARY KEY,
-                            name TEXT NOT NULL UNIQUE,
+                            client_id TEXT,
+                            name TEXT NOT NULL,
                             description TEXT,
                             scan_depth INTEGER DEFAULT 3,
                             token_budget INTEGER DEFAULT 500,
@@ -533,6 +1016,27 @@ class WorldBookService:
                             last_modified TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                             FOREIGN KEY (world_book_id) REFERENCES world_books(id) ON DELETE CASCADE
                         )
+                    """)
+                    # Old shared books have no reliable owner provenance. Keep
+                    # their data intact and unassigned; never let the first
+                    # requester claim them during startup.
+                    owner_column = conn.execute("""
+                        SELECT 1 FROM pg_attribute
+                        WHERE attrelid = 'world_books'::regclass
+                          AND attname = 'client_id' AND NOT attisdropped
+                    """).fetchone()
+                    if owner_column is None:
+                        conn.execute("ALTER TABLE world_books ADD COLUMN IF NOT EXISTS client_id TEXT")
+                    legacy_name_constraint = conn.execute("""
+                        SELECT 1 FROM pg_constraint
+                        WHERE conrelid = 'world_books'::regclass
+                          AND conname = 'world_books_name_key'
+                    """).fetchone()
+                    if legacy_name_constraint is not None:
+                        conn.execute("ALTER TABLE world_books DROP CONSTRAINT IF EXISTS world_books_name_key")
+                    conn.execute("""
+                        CREATE UNIQUE INDEX IF NOT EXISTS idx_world_books_owner_name
+                        ON world_books(client_id, name)
                     """)
 
                     conn.execute("""
@@ -611,7 +1115,6 @@ class WorldBookService:
                     "ON character_world_books(character_id, enabled, priority DESC)"
                 )
 
-                conn.commit()
                 logger.info("World book tables initialized")
         except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to initialize world book tables: {e}")
@@ -650,7 +1153,7 @@ class WorldBookService:
             raise InputError("World book name cannot be empty")
 
         try:
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
                 insert_sql = """
                     INSERT INTO world_books
                     (name, description, scan_depth, token_budget, recursive_scanning, enabled)
@@ -665,7 +1168,12 @@ class WorldBookService:
                     _coerce_metadata_bool(enabled, default=True),
                 )
                 if self.db.backend_type == BackendType.POSTGRESQL:
-                    insert_sql += " RETURNING id"
+                    insert_sql = """
+                        INSERT INTO world_books
+                        (name, description, scan_depth, token_budget, recursive_scanning, enabled, client_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
+                    """
+                    params += (str(self.db.client_id),)
 
                 cursor = conn.execute(insert_sql, params)
 
@@ -677,8 +1185,6 @@ class WorldBookService:
 
                 if world_book_id is None:
                     raise CharactersRAGDBError("Database did not return a world book id.")
-
-                conn.commit()
 
                 logger.info(f"Created world book '{name}' with ID {world_book_id}")
                 self._invalidate_cache()
@@ -708,37 +1214,48 @@ class WorldBookService:
             Dictionary with world book data or None if not found
         """
         # Check cache first
-        if world_book_id and world_book_id in self._book_cache:
-            return self._book_cache[world_book_id]
+        if world_book_id:
+            with self._cache_lock:
+                cached_book = self._book_cache.get(world_book_id)
+                if cached_book is not None:
+                    return dict(cached_book)
 
         try:
-            with self.db.get_connection() as conn:
-                if world_book_id:
-                    cursor = conn.execute(
-                        """
-                        SELECT * FROM world_books
-                        WHERE id = ? AND deleted = ?
-                        """,
-                        (world_book_id, False)
-                    )
-                elif name:
-                    cursor = conn.execute(
-                        """
-                        SELECT * FROM world_books
-                        WHERE name = ? AND deleted = ?
-                        """,
-                        (name, False)
-                    )
-                else:
-                    return None
-
-                row = cursor.fetchone()
-                if row:
-                    book_data = dict(row)
-                    if world_book_id:
-                        self._book_cache[world_book_id] = book_data
-                    return book_data
+            cache_result = self._can_cache_read_result()
+            owner_filter, owner_params = self._owner_filter()
+            if world_book_id:
+                query = (
+                    "SELECT "
+                    + self._world_book_read_columns()  # nosec B608 - fixed internal schema columns
+                    + " FROM world_books WHERE id = ? AND deleted = ? AND " + owner_filter
+                )
+                cursor = self.db.execute_query(
+                    query,
+                    (world_book_id, False, *owner_params),
+                    read_only=True,
+                )
+            elif name:
+                query = (
+                    "SELECT "
+                    + self._world_book_read_columns()  # nosec B608 - fixed internal schema columns
+                    + " FROM world_books WHERE name = ? AND deleted = ? AND " + owner_filter
+                )
+                cursor = self.db.execute_query(
+                    query,
+                    (name, False, *owner_params),
+                    read_only=True,
+                )
+            else:
                 return None
+
+            row = cursor.fetchone()
+            if row:
+                book_data = self._normalize_world_book_response_timestamps(dict(row))
+                if world_book_id and cache_result:
+                    with self._cache_lock:
+                        self._book_cache[world_book_id] = dict(book_data)
+                return book_data
+            return None
 
         except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error fetching world book: {e}")
@@ -755,22 +1272,29 @@ class WorldBookService:
             List of world book data dictionaries
         """
         try:
-            with self.db.get_connection() as conn:
-                query = "SELECT * FROM world_books WHERE deleted = ?"
-                params: list[Any] = [False]
-                if not include_disabled:
-                    query += " AND enabled = ?"
-                    params.append(True)
-                query += " ORDER BY name"
+            owner_filter, owner_params = self._owner_filter()
+            query = (
+                f"SELECT {self._world_book_read_columns()} FROM world_books "  # nosec B608 - fixed internal World Book column projection
+                "WHERE deleted = ? AND " + owner_filter
+            )
+            params: list[Any] = [False, *owner_params]
+            if not include_disabled:
+                query += " AND enabled = ?"
+                params.append(True)
+            query += " ORDER BY name"
 
-                cursor = conn.execute(query, tuple(params))
-                books = [dict(row) for row in cursor.fetchall()]
+            cursor = self.db.execute_query(query, tuple(params), read_only=True)
+            books = [
+                self._normalize_world_book_response_timestamps(dict(row))
+                for row in cursor.fetchall()
+            ]
 
-                # Cache the books
+            # Cache the books
+            with self._cache_lock:
                 for book in books:
-                    self._book_cache[book['id']] = book
+                    self._book_cache[book['id']] = dict(book)
 
-                return books
+            return books
 
         except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error listing world books: {e}")
@@ -805,32 +1329,33 @@ class WorldBookService:
                 return {}
 
         try:
-            with self.db.get_connection() as conn:
-                query = """
-                    SELECT world_book_id, COUNT(*) AS entry_count
-                    FROM world_book_entries
-                """
-                params: list[Any] = []
-                if normalized_ids is not None:
-                    placeholders = ",".join("?" for _ in normalized_ids)
-                    query += f" WHERE world_book_id IN ({placeholders})"  # nosec B608
-                    params.extend(normalized_ids)
-                query += " GROUP BY world_book_id"
+            owner_filter, owner_params = self._owner_filter("wb")
+            query = """
+                SELECT e.world_book_id, COUNT(*) AS entry_count
+                FROM world_book_entries e JOIN world_books wb ON wb.id = e.world_book_id
+                WHERE
+            """ + owner_filter  # nosec B608 - fixed owner predicate; all values remain bound
+            params: list[Any] = list(owner_params)
+            if normalized_ids is not None:
+                placeholders = ",".join("?" for _ in normalized_ids)
+                query += f" AND e.world_book_id IN ({placeholders})"  # nosec B608
+                params.extend(normalized_ids)
+            query += " GROUP BY world_book_id"
 
-                cursor = conn.execute(query, tuple(params))
-                counts: dict[int, int] = {}
-                for row in cursor.fetchall():
-                    row_dict = dict(row)
-                    try:
-                        world_book_id = int(row_dict.get("world_book_id"))
-                    except (TypeError, ValueError):
-                        continue
-                    counts[world_book_id] = int(row_dict.get("entry_count") or 0)
+            cursor = self.db.execute_query(query, tuple(params), read_only=True)
+            counts: dict[int, int] = {}
+            for row in cursor.fetchall():
+                row_dict = dict(row)
+                try:
+                    world_book_id = int(row_dict.get("world_book_id"))
+                except (TypeError, ValueError):
+                    continue
+                counts[world_book_id] = int(row_dict.get("entry_count") or 0)
 
-                if normalized_ids is not None:
-                    for world_book_id in normalized_ids:
-                        counts.setdefault(world_book_id, 0)
-                return counts
+            if normalized_ids is not None:
+                for world_book_id in normalized_ids:
+                    counts.setdefault(world_book_id, 0)
+            return counts
         except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error fetching world book entry counts: {e}")
             raise CharactersRAGDBError(f"Error fetching world book entry counts: {e}") from e
@@ -889,8 +1414,9 @@ class WorldBookService:
 
             updates.append("last_modified = CURRENT_TIMESTAMP")
             updates.append("version = version + 1")
-            where_clause = "id = ? AND deleted = ?"
-            where_params: list[Any] = [world_book_id, False]
+            owner_filter, owner_params = self._owner_filter()
+            where_clause = "id = ? AND deleted = ? AND " + owner_filter
+            where_params: list[Any] = [world_book_id, False, *owner_params]
             if expected_version is not None:
                 if not isinstance(expected_version, int) or expected_version < 1:
                     raise InputError("expected_version must be a positive integer")
@@ -898,13 +1424,12 @@ class WorldBookService:
                 where_params.append(expected_version)
             params.extend(where_params)
 
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
                 set_clause = _build_safe_update_clause(updates, _WORLD_BOOK_UPDATE_FIELDS)
                 cursor = conn.execute(
                     f"UPDATE world_books SET {set_clause} WHERE {where_clause}",  # nosec B608
                     tuple(params)
                 )
-                conn.commit()
 
                 if cursor.rowcount > 0:
                     logger.info(f"Updated world book {world_book_id}")
@@ -915,8 +1440,8 @@ class WorldBookService:
                         """
                         SELECT version FROM world_books
                         WHERE id = ? AND deleted = ?
-                        """,
-                        (world_book_id, False),
+                        """ + " AND " + owner_filter,  # nosec B608 - fixed owner predicate; all values remain bound
+                        (world_book_id, False, *owner_params),
                     ).fetchone()
                     if current is not None:
                         current_version = (
@@ -953,19 +1478,18 @@ class WorldBookService:
         if kwargs.get('cascade') is True:
             hard_delete = True
         try:
-            with self.db.get_connection() as conn:
+            owner_filter, owner_params = self._owner_filter()
+            with self.db.transaction() as conn:
                 if hard_delete:
                     cursor = conn.execute(
-                        "DELETE FROM world_books WHERE id = ?",
-                        (world_book_id,)
+                        "DELETE FROM world_books WHERE id = ? AND " + owner_filter,  # nosec B608 - fixed owner predicate
+                        (world_book_id, *owner_params)
                     )
                 else:
                     cursor = conn.execute(
-                        "UPDATE world_books SET deleted = ?, last_modified = CURRENT_TIMESTAMP WHERE id = ?",
-                        (True, world_book_id)
+                        "UPDATE world_books SET deleted = ?, version = version + 1, last_modified = CURRENT_TIMESTAMP WHERE id = ? AND " + owner_filter,  # nosec B608 - fixed owner predicate
+                        (True, world_book_id, *owner_params)
                     )
-                conn.commit()
-
                 if cursor.rowcount > 0:
                     logger.info(f"{'Hard' if hard_delete else 'Soft'} deleted world book {world_book_id}")
                     self._invalidate_cache()
@@ -1014,6 +1538,8 @@ class WorldBookService:
         # Empty content is allowed (store empty string)
         if content is None:
             content = ""
+        if self.db.backend_type == BackendType.POSTGRESQL and self.get_world_book(world_book_id) is None:
+            raise InputError("World book not found")
         # Clamp priority to [0, 100]
         try:
             priority = int(priority)
@@ -1046,7 +1572,7 @@ class WorldBookService:
         metadata_json = json.dumps(metadata or {})
 
         try:
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
                 insert_sql = """
                     INSERT INTO world_book_entries
                     (world_book_id, keywords, content, priority, enabled,
@@ -1067,6 +1593,7 @@ class WorldBookService:
                 if self.db.backend_type == BackendType.POSTGRESQL:
                     insert_sql += " RETURNING id"
 
+                self._bump_world_book_stamp_in_tx(conn, world_book_id)
                 cursor = conn.execute(insert_sql, params)
 
                 if self.db.backend_type == BackendType.POSTGRESQL:
@@ -1077,8 +1604,6 @@ class WorldBookService:
 
                 if entry_id is None:
                     raise CharactersRAGDBError("Database did not return a world book entry id.")
-
-                conn.commit()
 
                 logger.info(f"Added entry {entry_id} to world book {world_book_id}")
                 self._invalidate_cache()
@@ -1179,27 +1704,37 @@ class WorldBookService:
             return filtered_entries
 
         # Check cache first
-        if world_book_id and world_book_id in self._entry_cache:
-            entries = self._entry_cache[world_book_id]
-            if enabled_only:
-                # Match DB behavior: when enabled_only is requested, disabled
-                # world books should not return entries.
-                book = self.get_world_book(world_book_id)
-                if not book or not _coerce_metadata_bool(book.get("enabled", True), default=True):
-                    return []
-                entries = [e for e in entries if e.enabled]
-            entry_views = [WorldBookEntryView(e.to_api_dict()) for e in entries]
-            return _apply_entry_filters(entry_views)
+        if world_book_id:
+            with self._cache_lock:
+                cached_entries = (
+                    list(self._entry_cache[world_book_id])
+                    if world_book_id in self._entry_cache
+                    else None
+                )
+            if cached_entries is not None:
+                entries = cached_entries
+                if enabled_only:
+                    # Match DB behavior: when enabled_only is requested, disabled
+                    # world books should not return entries.
+                    book = self.get_world_book(world_book_id)
+                    if not book or not _coerce_metadata_bool(book.get("enabled", True), default=True):
+                        return []
+                    entries = [e for e in entries if e.enabled]
+                entry_views = [WorldBookEntryView(e.to_api_dict()) for e in entries]
+                return _apply_entry_filters(entry_views)
 
         try:
-            with self.db.get_connection() as conn:
+            cache_result = self._can_cache_read_result()
+
+            def _read_entries() -> list[WorldBookEntryView]:
+                owner_filter, owner_params = self._owner_filter("wb")
                 query = """
                     SELECT e.*, wb.enabled as book_enabled
                     FROM world_book_entries e
                     JOIN world_books wb ON e.world_book_id = wb.id
-                    WHERE wb.deleted = ?
-                """
-                params: list[Any] = [False]
+                    WHERE wb.deleted = ? AND
+                """ + owner_filter  # nosec B608 - fixed owner predicate; all values remain bound
+                params: list[Any] = [False, *owner_params]
 
                 if world_book_id:
                     query += " AND e.world_book_id = ?"
@@ -1278,7 +1813,7 @@ class WorldBookService:
 
                 query += " ORDER BY e.priority DESC, e.id"
 
-                cursor = conn.execute(query, tuple(params))
+                cursor = self.db.execute_query(query, tuple(params), read_only=True)
                 entries: list[WorldBookEntry] = []
 
                 for row in cursor.fetchall():
@@ -1288,12 +1823,15 @@ class WorldBookService:
 
                 # Cache full per-book result sets only (avoid partial-cache poisoning
                 # from enabled-only or metadata-filtered reads).
-                if world_book_id and not enabled_only and not has_metadata_filters:
-                    self._entry_cache[world_book_id] = entries
+                if cache_result and world_book_id and not enabled_only and not has_metadata_filters:
+                    with self._cache_lock:
+                        self._entry_cache[world_book_id] = entries
 
                 # Return hybrid views for legacy/new compatibility
                 entry_views = [WorldBookEntryView(e.to_api_dict()) for e in entries]
                 return _apply_entry_filters(entry_views)
+
+            return _read_entries()
 
         except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error fetching world book entries: {e}")
@@ -1318,7 +1856,9 @@ class WorldBookService:
             return None
 
         # Check cached book entry lists first.
-        for cached_entries in self._entry_cache.values():
+        with self._cache_lock:
+            cached_entry_lists = [list(cached_entries) for cached_entries in self._entry_cache.values()]
+        for cached_entries in cached_entry_lists:
             for cached_entry in cached_entries:
                 try:
                     cached_id = int(getattr(cached_entry, "entry_id", 0) or 0)
@@ -1328,15 +1868,15 @@ class WorldBookService:
                     return WorldBookEntryView(cached_entry.to_api_dict())
 
         try:
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
+                owner_filter, owner_params = self._owner_filter("wb")
                 query = """
                     SELECT e.*, wb.enabled as book_enabled
                     FROM world_book_entries e
                     JOIN world_books wb ON e.world_book_id = wb.id
-                    WHERE e.id = ? AND wb.deleted = ?
-                    LIMIT 1
-                """
-                row = conn.execute(query, (normalized_entry_id, False)).fetchone()
+                    WHERE e.id = ? AND wb.deleted = ? AND
+                """ + owner_filter + " LIMIT 1"  # nosec B608 - fixed owner predicate; all values remain bound
+                row = conn.execute(query, (normalized_entry_id, False, *owner_params)).fetchone()
                 if not row:
                     return None
                 entry = WorldBookEntry.from_dict(dict(row))
@@ -1368,6 +1908,8 @@ class WorldBookService:
         Returns:
             True if updated successfully
         """
+        if self.db.backend_type == BackendType.POSTGRESQL and self.get_entry(entry_id) is None:
+            return False
         try:
             updates = []
             params = []
@@ -1433,7 +1975,7 @@ class WorldBookService:
             updates.append("last_modified = CURRENT_TIMESTAMP")
             params.append(entry_id)
 
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
                 # If keywords are being updated but regex_match is omitted, inherit
                 # current regex mode from DB so invalid patterns are still blocked.
                 if keywords is not None and effective_regex_match is None:
@@ -1458,12 +2000,11 @@ class WorldBookService:
                                 raise InputError(f"Invalid regex pattern '{keyword}': {e}") from e
 
                 set_clause = _build_safe_update_clause(updates, _WORLD_BOOK_ENTRY_UPDATE_FIELDS)
+                self._bump_world_book_stamp_for_entry_in_tx(conn, entry_id)
                 cursor = conn.execute(
                     f"UPDATE world_book_entries SET {set_clause} WHERE id = ?",  # nosec B608
                     tuple(params)
                 )
-                conn.commit()
-
                 if cursor.rowcount > 0:
                     logger.info(f"Updated world book entry {entry_id}")
                     self._invalidate_cache()
@@ -1486,14 +2027,15 @@ class WorldBookService:
         Returns:
             True if deleted successfully
         """
+        if self.db.backend_type == BackendType.POSTGRESQL and self.get_entry(entry_id) is None:
+            return False
         try:
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
+                self._bump_world_book_stamp_for_entry_in_tx(conn, entry_id)
                 cursor = conn.execute(
                     "DELETE FROM world_book_entries WHERE id = ?",
                     (entry_id,)
                 )
-                conn.commit()
-
                 if cursor.rowcount > 0:
                     logger.info(f"Deleted world book entry {entry_id}")
                     self._invalidate_cache()
@@ -1525,58 +2067,72 @@ class WorldBookService:
         Returns:
             OpResult with 'success' indicating attachment status
         """
+        if self.db.backend_type == BackendType.POSTGRESQL and (
+            self.get_world_book(world_book_id) is None
+            or self.db.get_character_card_by_id(character_id) is None
+        ):
+            return OpResult(False)
         try:
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
+                character = conn.execute(
+                    "SELECT 1 FROM character_cards WHERE id = ?",
+                    (character_id,),
+                ).fetchone()
+                world_book = conn.execute(
+                    "SELECT 1 FROM world_books WHERE id = ?",
+                    (world_book_id,),
+                ).fetchone()
+                if character is None or world_book is None:
+                    logger.warning(
+                        f"Attach failed due to missing character_id {character_id} "
+                        f"or world_book_id {world_book_id}"
+                    )
+                    return OpResult(False)
                 params = (
                     character_id,
                     world_book_id,
                     _coerce_metadata_bool(enabled, default=True),
                     int(priority),
                 )
-                try:
-                    if self.db.backend_type == BackendType.POSTGRESQL:
-                        conn.execute(
-                            """
-                            INSERT INTO character_world_books (character_id, world_book_id, enabled, priority)
-                            VALUES (%s, %s, %s, %s)
-                            ON CONFLICT (character_id, world_book_id)
-                            DO UPDATE SET enabled = EXCLUDED.enabled,
-                                          priority = EXCLUDED.priority
-                            """,
-                            params,
-                        )
-                    else:
-                        conn.execute(
-                            """
-                            INSERT INTO character_world_books (character_id, world_book_id, enabled, priority)
-                            VALUES (?, ?, ?, ?)
-                            ON CONFLICT(character_id, world_book_id)
-                            DO UPDATE SET enabled = excluded.enabled,
-                                          priority = excluded.priority
-                            """,
-                            params,
-                        )
-                    conn.commit()
-                    logger.info(f"Attached world book {world_book_id} to character {character_id}")
-                    return OpResult(True)
-                except sqlite3.IntegrityError as e:
-                    if 'FOREIGN KEY constraint failed' in str(e):
-                        logger.warning(
-                            f"Attach failed due to missing character_id {character_id} for world_book {world_book_id}"
-                        )
-                        return OpResult(False)
-                    raise
-                except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
-                    # psycopg raises different exceptions; detect FK violation generically
-                    msg = str(e).lower()
-                    if "foreign key" in msg and "constraint" in msg:
-                        logger.warning(
-                            f"Attach failed due to missing character_id {character_id} for world_book {world_book_id}"
-                        )
-                        return OpResult(False)
-                    raise
-
+                if self.db.backend_type == BackendType.POSTGRESQL:
+                    conn.execute(
+                        """
+                        INSERT INTO character_world_books (character_id, world_book_id, enabled, priority)
+                        VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (character_id, world_book_id)
+                        DO UPDATE SET enabled = EXCLUDED.enabled,
+                                      priority = EXCLUDED.priority
+                        """,
+                        params,
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO character_world_books (character_id, world_book_id, enabled, priority)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(character_id, world_book_id)
+                        DO UPDATE SET enabled = excluded.enabled,
+                                      priority = excluded.priority
+                        """,
+                        params,
+                    )
+            logger.info(f"Attached world book {world_book_id} to character {character_id}")
+            return OpResult(True)
+        except sqlite3.IntegrityError as e:
+            if 'FOREIGN KEY constraint failed' in str(e):
+                logger.warning(
+                    f"Attach failed due to missing character_id {character_id} for world_book {world_book_id}"
+                )
+                return OpResult(False)
+            raise CharactersRAGDBError(f"Error attaching world book to character: {e}") from e
         except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
+            # psycopg raises different exceptions; detect FK violation generically.
+            msg = str(e).lower()
+            if "foreign key" in msg and "constraint" in msg:
+                logger.warning(
+                    f"Attach failed due to missing character_id {character_id} for world_book {world_book_id}"
+                )
+                return OpResult(False)
             logger.error(f"Error attaching world book to character: {e}")
             raise CharactersRAGDBError(f"Error attaching world book to character: {e}") from e
 
@@ -1591,8 +2147,13 @@ class WorldBookService:
         Returns:
             True if detached successfully
         """
+        if self.db.backend_type == BackendType.POSTGRESQL and (
+            self.get_world_book(world_book_id) is None
+            or self.db.get_character_card_by_id(character_id) is None
+        ):
+            return OpResult(False)
         try:
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
                 cursor = conn.execute(
                     """
                     DELETE FROM character_world_books
@@ -1600,8 +2161,6 @@ class WorldBookService:
                     """,
                     (character_id, world_book_id)
                 )
-                conn.commit()
-
                 if cursor.rowcount > 0:
                     logger.info(f"Detached world book {world_book_id} from character {character_id}")
                     return OpResult(True)
@@ -1623,29 +2182,141 @@ class WorldBookService:
             List of world book data with attachment info
         """
         try:
-            with self.db.get_connection() as conn:
-                query = """
-                    SELECT wb.*, cwb.enabled as attachment_enabled, cwb.priority as attachment_priority
-                    FROM world_books wb
-                    JOIN character_world_books cwb ON wb.id = cwb.world_book_id
-                    WHERE cwb.character_id = ? AND wb.deleted = ?
+            owner_filter, owner_params = self._owner_filter("wb")
+            query = (
+                "SELECT "
+                + self._world_book_read_columns("wb")  # nosec B608 - fixed internal schema columns
+                + """,
+                       cwb.enabled as attachment_enabled,
+                       cwb.priority as attachment_priority
+                FROM world_books wb
+                JOIN character_world_books cwb ON wb.id = cwb.world_book_id
+                WHERE cwb.character_id = ? AND wb.deleted = ?
+                """ + " AND " + owner_filter
+            )
+            params: list[Any] = [character_id, False, *owner_params]
+            if self.db.backend_type == BackendType.POSTGRESQL:
+                query += """
+                    AND EXISTS (
+                        SELECT 1 FROM character_cards cc
+                        WHERE cc.id = cwb.character_id AND cc.client_id = ? AND cc.deleted = FALSE
+                    )
                 """
-                params: list[Any] = [character_id, False]
+                params.append(str(self.db.client_id))
 
-                if enabled_only:
-                    query += " AND cwb.enabled = ? AND wb.enabled = ?"
-                    params.extend([True, True])
+            if enabled_only:
+                query += " AND cwb.enabled = ? AND wb.enabled = ?"
+                params.extend([True, True])
 
-                query += " ORDER BY cwb.priority DESC, wb.name"
+            query += " ORDER BY cwb.priority DESC, wb.name"
 
-                cursor = conn.execute(query, tuple(params))
-                return [dict(row) for row in cursor.fetchall()]
+            cursor = self.db.execute_query(query, tuple(params), read_only=True)
+            return [
+                self._normalize_world_book_response_timestamps(dict(row))
+                for row in cursor.fetchall()
+            ]
 
         except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error fetching character world books: {e}")
             raise CharactersRAGDBError(f"Error fetching character world books: {e}") from e
 
     # --- Content Processing ---
+
+    def _fresh_book_last_modified_stamps(
+        self, book_ids: list[int]
+    ) -> Optional[dict[int, tuple[int, str, bool, bool]]]:
+        """Read current ``(version, last_modified, enabled, deleted)`` stamps straight from the DB.
+
+        Deliberately bypasses ``self._book_cache`` so cache validation observes
+        external book/entry edits (including same-second writes, disables, and
+        deletions made through other service instances). Returns ``None`` on DB
+        error so callers evict and never cache missing/``None`` stamps.
+        """
+        normalized_ids: list[int] = []
+        for raw_id in book_ids:
+            try:
+                book_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if book_id > 0:
+                normalized_ids.append(book_id)
+        if not normalized_ids:
+            return {}
+        try:
+            owner_filter, owner_params = self._owner_filter()
+            placeholders = ", ".join("?" for _ in normalized_ids)
+            last_modified_expr = (
+                "last_modified AT TIME ZONE current_setting('TimeZone')"
+                if self.db.backend_type == BackendType.POSTGRESQL
+                else "last_modified"
+            )
+            query = (
+                f"SELECT id, version, {last_modified_expr} AS last_modified, enabled, deleted "  # nosec B608 - fixed internal schema columns
+                f"FROM world_books WHERE id IN ({placeholders}) AND " + owner_filter
+            )
+            params: tuple[Any, ...] = (*normalized_ids, *owner_params)
+            cursor = self.db.execute_query(query, params, read_only=True)
+            stamps: dict[int, tuple[int, str, bool, bool]] = {}
+            for row in cursor.fetchall():
+                record = dict(row)
+                try:
+                    row_id = int(record["id"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                raw_version = record.get("version")
+                try:
+                    version = int(raw_version) if raw_version is not None else 0
+                except (TypeError, ValueError):
+                    version = 0
+                last_modified = str(record.get("last_modified") or "")
+                enabled = _coerce_metadata_bool(record.get("enabled", True), default=True)
+                deleted = _coerce_metadata_bool(record.get("deleted", False), default=False)
+                stamps[row_id] = (version, last_modified, enabled, deleted)
+            return stamps
+        except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
+            logger.warning(f"Could not read fresh world book stamps: {e}")
+            return None
+
+    def _evict_book_caches_locked(self, book_id: int) -> None:
+        """Evict all cached book and entry state for ``book_id`` (caller holds ``_cache_lock``)."""
+        self._book_cache.pop(book_id, None)
+        self._book_cache_stamps.pop(book_id, None)
+        self._entry_cache.pop(book_id, None)
+        self._entry_cache_stamps.pop(book_id, None)
+
+    def _validate_caches_against_stamps(
+        self,
+        book_ids: list[int],
+        fresh_stamps: Optional[dict[int, tuple[int, str, bool, bool]]],
+    ) -> None:
+        """Invalidate cached book/entry state that disagrees with fresh DB stamps."""
+        with self._cache_lock:
+            if fresh_stamps is None:
+                for book_id in book_ids:
+                    self._evict_book_caches_locked(book_id)
+                return
+            for book_id in book_ids:
+                stamp = fresh_stamps.get(book_id)
+                if stamp is None:
+                    # Only evict books that were previously loaded/stamped from the DB
+                    # (preserves manually injected _entry_cache fixtures in unit tests).
+                    if (
+                        book_id in self._book_cache
+                        or book_id in self._book_cache_stamps
+                        or book_id in self._entry_cache_stamps
+                    ):
+                        self._evict_book_caches_locked(book_id)
+                    continue
+                _version, _last_modified, enabled, deleted = stamp
+                if deleted or not enabled:
+                    self._evict_book_caches_locked(book_id)
+                    continue
+                if self._book_cache_stamps.get(book_id) != stamp:
+                    self._book_cache.pop(book_id, None)
+                    self._book_cache_stamps.pop(book_id, None)
+                if self._entry_cache_stamps.get(book_id) != stamp:
+                    self._entry_cache.pop(book_id, None)
+                    self._entry_cache_stamps.pop(book_id, None)
 
     def process_context(
         self,
@@ -1655,7 +2326,7 @@ class WorldBookService:
         scan_depth: int = 3,
         token_budget: int = 500,
         recursive_scanning: Optional[bool] = None,
-        **kwargs
+        **kwargs,
     ) -> Union[dict[str, Any], list[dict[str, Any]]]:
         """
         Process text to find and inject relevant world info.
@@ -1684,17 +2355,44 @@ class WorldBookService:
         if recursive_depth > 0:
             recursive_scanning = True
 
-        # Gather applicable world books
-        books_to_use = []
+        # Gather applicable world books. Validate/invalidate cached book and
+        # entry state against fresh DB stamps BEFORE building books_to_use so
+        # disabled, soft-deleted, or externally edited books are never served
+        # from stale _book_cache or _entry_cache entries.
+        books_to_use: list[dict[str, Any]] = []
         compact_return = False
         if isinstance(world_book_ids, int):
             world_book_ids = [world_book_ids]
             compact_return = True
 
+        fresh_stamps: dict[int, tuple[int, str, bool, bool]] = {}
+        stamp_error_ids: set[int] = set()
+        queried_stamp_ids: set[int] = set()
+
         if world_book_ids:
-            for book_id in world_book_ids:
+            explicit_ids = list(world_book_ids)
+            explicit_stamps = self._fresh_book_last_modified_stamps(explicit_ids)
+            self._validate_caches_against_stamps(explicit_ids, explicit_stamps)
+            queried_stamp_ids.update(explicit_ids)
+            if explicit_stamps is None:
+                stamp_error_ids.update(explicit_ids)
+            else:
+                fresh_stamps.update(explicit_stamps)
+
+            for book_id in explicit_ids:
+                stamp = fresh_stamps.get(book_id)
+                if stamp is not None and (stamp[3] or not stamp[2]):
+                    continue
                 book = self.get_world_book(book_id)
-                if book and book.get('enabled', True):
+                if (
+                    book
+                    and _coerce_metadata_bool(book.get('enabled', True), default=True)
+                    and not _coerce_metadata_bool(book.get('deleted', False), default=False)
+                ):
+                    if stamp is not None:
+                        with self._cache_lock:
+                            if book_id in self._book_cache:
+                                self._book_cache_stamps[book_id] = stamp
                     books_to_use.append(book)
 
         if character_id:
@@ -1710,265 +2408,82 @@ class WorldBookService:
                 unique_books[book_id] = book
             books_to_use = list(unique_books.values())
 
-        if recursive_scanning is None:
-            recursive_scanning = any(
-                _coerce_metadata_bool(book.get("recursive_scanning", False))
-                for book in books_to_use
-            )
-
-        if not books_to_use:
-            empty = {
-                "processed_context": "",
-                "entries_matched": 0,
-                "tokens_used": 0,
-                "books_used": 0,
-                "token_budget": int(token_budget),
-                "budget_exhausted": False,
-                "skipped_entries_due_to_budget": 0,
-            }
-            if include_diagnostics:
-                empty["diagnostics"] = []
-            return [] if compact_return else empty
-
-        def _normalize_depth(value: Any) -> Optional[int]:
-            try:
-                depth_val = int(value)
-            except (TypeError, ValueError):
-                return None
-            return depth_val if depth_val > 0 else None
-
-        request_depth = _normalize_depth(scan_depth)
-
-        # Gather all entries from applicable books
-        all_entries: list[WorldBookEntry] = []
-        book_entry_limits: dict[int, Optional[int]] = {}
-        for book in books_to_use:
-            # Ensure we have object entries for matching
-            if book['id'] in self._entry_cache:
-                book_entries = [e for e in self._entry_cache[book['id']] if e.enabled]
+        remaining_ids = [
+            book_id
+            for book in books_to_use
+            if (book_id := book.get('id')) is not None and book_id not in queried_stamp_ids
+        ]
+        if remaining_ids:
+            extra_stamps = self._fresh_book_last_modified_stamps(remaining_ids)
+            self._validate_caches_against_stamps(remaining_ids, extra_stamps)
+            if extra_stamps is None:
+                stamp_error_ids.update(remaining_ids)
             else:
-                # Populate full per-book cache via DB. `enabled_only=True` reads are
-                # intentionally not cached to avoid partial-cache poisoning.
-                _ = self.get_entries(book['id'], enabled_only=False)
-                book_entries = [e for e in self._entry_cache.get(book['id'], []) if e.enabled]
-            all_entries.extend(book_entries)
-            # scan_depth is currently treated as a per-book match cap.
-            book_depth = _normalize_depth(book.get('scan_depth'))
+                fresh_stamps.update(extra_stamps)
+
+        # Drop any book whose fresh stamp reports disabled or soft-deleted.
+        if books_to_use:
+            active_books: list[dict[str, Any]] = []
+            for book in books_to_use:
+                book_id = book.get('id')
+                stamp = fresh_stamps.get(book_id) if book_id is not None else None
+                if stamp is not None and (stamp[3] or not stamp[2]):
+                    continue
+                if not _coerce_metadata_bool(book.get('enabled', True), default=True):
+                    continue
+                if _coerce_metadata_bool(book.get('deleted', False), default=False):
+                    continue
+                active_books.append(book)
+            books_to_use = active_books
+
+        # Gather entries per book. Only record non-missing fresh stamps (never
+        # cache None/missing stamps on DB errors).
+        entries_by_book: dict[int, list[WorldBookEntry]] = {}
+        for book in books_to_use:
             book_id = book.get('id')
             if book_id is None:
                 continue
-            if request_depth is not None:
-                limit = request_depth if book_depth is None else min(request_depth, book_depth)
-            else:
-                limit = book_depth
-            book_entry_limits[book_id] = limit
-
-        # Sort by priority (highest first)
-        all_entries.sort(key=lambda e: e.priority, reverse=True)
-        has_recursive_sources = any(
-            _coerce_metadata_bool((entry.metadata or {}).get("recursive_scanning", False))
-            for entry in all_entries
-        )
-
-        def _is_recursive_source(entry: WorldBookEntry) -> bool:
-            # Backward compatibility: if no entry explicitly opts into recursive
-            # source scanning, preserve legacy behavior (all matched entries can chain).
-            if not has_recursive_sources:
-                return True
-            return _coerce_metadata_bool((entry.metadata or {}).get("recursive_scanning", False))
-
-        # Build a lightweight normalized keyword index for common literal lookups.
-        # Regex/case-sensitive/partial-match entries fall back to full scan.
-        quick_keyword_index: dict[str, list[WorldBookEntry]] = {}
-        entries_requiring_scan: list[WorldBookEntry] = []
-
-        def _entry_quick_lookup_keywords(entry: WorldBookEntry) -> Optional[list[str]]:
-            if entry.regex_match or entry.case_sensitive or not entry.whole_word_match:
-                return None
-
-            normalized_keywords: list[str] = []
-            for keyword in entry.keywords:
-                normalized_keyword = str(keyword or "").strip().lower()
-                if not normalized_keyword:
-                    continue
-                # Keep quick lookup conservative to preserve exact matching behavior.
-                if re.fullmatch(r"\w+", normalized_keyword) is None:
-                    return None
-                normalized_keywords.append(normalized_keyword)
-
-            return normalized_keywords or None
-
-        for entry in all_entries:
-            quick_keywords = _entry_quick_lookup_keywords(entry)
-            if not quick_keywords:
-                entries_requiring_scan.append(entry)
-                continue
-            for normalized_keyword in quick_keywords:
-                quick_keyword_index.setdefault(normalized_keyword, []).append(entry)
-
-        def _candidate_entries_for_text(source_text: str) -> list[WorldBookEntry]:
-            if not quick_keyword_index:
-                return all_entries
-
-            tokens = set(re.findall(r"\b\w+\b", (source_text or "").lower()))
-            quick_candidates: set[WorldBookEntry] = set()
-            for token in tokens:
-                for candidate in quick_keyword_index.get(token, []):
-                    quick_candidates.add(candidate)
-
-            if not quick_candidates:
-                return entries_requiring_scan
-
-            ordered_quick_candidates = [entry for entry in all_entries if entry in quick_candidates]
-            return ordered_quick_candidates + entries_requiring_scan
-
-        # Find matching entries
-        matched_entries = []
-        tokens_used = 0
-        per_book_match_count: dict[int, int] = {}
-        diagnostics_by_key: dict[int, dict[str, Any]] = {}
-        skipped_entries_due_to_budget = 0
-
-        def _record_diagnostic(
-            *,
-            entry: WorldBookEntry,
-            entry_tokens: int,
-            activation_reason: str,
-            match_info: Optional[dict[str, Any]] = None,
-            depth_level: Optional[int] = None,
-        ) -> None:
-            if not include_diagnostics:
-                return
-
-            entry_key = int(entry.entry_id) if entry.entry_id is not None else id(entry)
-            keyword_raw = (match_info or {}).get("keyword")
-            keyword = str(keyword_raw).strip() if keyword_raw is not None else None
-            if keyword == "":
-                keyword = None
-
-            entry_metadata = entry.metadata or {}
-            static_or_pinned = any(
-                _coerce_metadata_bool(entry_metadata.get(key), default=False)
-                for key in (
-                    "static",
-                    "pinned",
-                    "always_on",
-                    "constant",
-                    "cache_static",
-                    "cache_pinned",
-                )
-            )
-            diagnostics_by_key[entry_key] = {
-                "entry_id": int(entry.entry_id) if entry.entry_id is not None else None,
-                "world_book_id": int(entry.world_book_id) if entry.world_book_id is not None else None,
-                "activation_reason": activation_reason,
-                "keyword": keyword,
-                "token_cost": int(entry_tokens),
-                "priority": int(entry.priority),
-                "regex_match": bool(entry.regex_match),
-                "appendable": _coerce_metadata_bool(entry.metadata.get("appendable", False)) if entry.metadata else False,
-                "static_or_pinned": static_or_pinned,
-                "content_preview": (entry.content or "")[:240],
-                "depth_level": depth_level,
-            }
-
-        for entry in _candidate_entries_for_text(text):
-            match_info = entry.get_first_match_info(text)
-            if match_info is None:
-                continue
-            book_id = getattr(entry, 'world_book_id', None)
-            limit = book_entry_limits.get(book_id)
-            if limit is not None and per_book_match_count.get(book_id, 0) >= limit:
-                continue
-            # Estimate tokens (simple approximation)
-            entry_tokens = self.count_tokens(entry.content)
-            if tokens_used + entry_tokens <= token_budget:
-                matched_entries.append(entry)
-                tokens_used += entry_tokens
-                _record_diagnostic(
-                    entry=entry,
-                    entry_tokens=entry_tokens,
-                    activation_reason=str(match_info.get("reason") or "keyword_match"),
-                    match_info=match_info,
-                    depth_level=0,
-                )
-                if limit is not None:
-                    per_book_match_count[book_id] = per_book_match_count.get(book_id, 0) + 1
-            else:
-                skipped_entries_due_to_budget += 1
-                continue  # Skip oversized entry but continue scanning
-
-        # Handle recursive scanning
-        if recursive_scanning and matched_entries:
-            current_depth = max(1, recursive_depth)
-            seen = set(matched_entries)
-            recursive_seed_entries = [entry for entry in matched_entries if _is_recursive_source(entry)]
-            combined_content = " ".join(entry.content for entry in recursive_seed_entries)
-            while current_depth > 0 and combined_content:
-                depth_level = current_depth
-                additional_entries = []
-                for entry in _candidate_entries_for_text(combined_content):
-                    if entry in seen:
-                        continue
-                    book_id = getattr(entry, 'world_book_id', None)
-                    limit = book_entry_limits.get(book_id)
-                    if limit is not None and per_book_match_count.get(book_id, 0) >= limit:
-                        continue
-                    match_info = entry.get_first_match_info(combined_content)
-                    if match_info is None:
-                        continue
-                    entry_tokens = self.count_tokens(entry.content)
-                    if tokens_used + entry_tokens <= token_budget:
-                        additional_entries.append(entry)
-                        tokens_used += entry_tokens
-                        _record_diagnostic(
-                            entry=entry,
-                            entry_tokens=entry_tokens,
-                            activation_reason="depth",
-                            match_info=match_info,
-                            depth_level=depth_level,
-                        )
-                        if limit is not None:
-                            per_book_match_count[book_id] = per_book_match_count.get(book_id, 0) + 1
-                    else:
-                        skipped_entries_due_to_budget += 1
-                if not additional_entries:
-                    break
-                for e in additional_entries:
-                    seen.add(e)
-                matched_entries.extend(additional_entries)
-                recursive_seed_entries = [entry for entry in additional_entries if _is_recursive_source(entry)]
-                if not recursive_seed_entries:
-                    break
-                combined_content = " ".join(entry.content for entry in recursive_seed_entries)
-                current_depth -= 1
-
-        # Build injected content (appendable-aware grouping)
-        if matched_entries:
-            # Sort by priority for final output
-            matched_entries.sort(key=lambda e: e.priority, reverse=True)
-            # Consecutive appendable entries are concatenated directly (no separator).
-            # Non-appendable entries are separated by "\n\n".
-            blocks: list[str] = []
-            current_block: list[str] = []
-            for entry in matched_entries:
-                is_appendable = (
-                    _coerce_metadata_bool(entry.metadata.get("appendable", False))
-                    if entry.metadata else False
-                )
-                if is_appendable:
-                    current_block.append(entry.content)
+            stamp = fresh_stamps.get(book_id)
+            stamp_failed = book_id in stamp_error_ids
+            with self._cache_lock:
+                if stamp_failed:
+                    self._evict_book_caches_locked(book_id)
+                    cached_entries = None
+                elif book_id in self._entry_cache and (
+                    (stamp is not None and self._entry_cache_stamps.get(book_id) == stamp)
+                    or (stamp is None and book_id not in self._entry_cache_stamps)
+                ):
+                    cached_entries = list(self._entry_cache[book_id])
                 else:
-                    if current_block:
-                        blocks.append("".join(current_block))
-                        current_block = []
-                    blocks.append(entry.content)
-            if current_block:
-                blocks.append("".join(current_block))
-            injected_content = "\n\n".join(blocks)
-        else:
-            injected_content = ""
-
+                    self._entry_cache.pop(book_id, None)
+                    self._entry_cache_stamps.pop(book_id, None)
+                    cached_entries = None
+            if cached_entries is not None:
+                entries_by_book[book_id] = cached_entries
+                continue
+            # Populate full per-book cache via DB. `enabled_only=True` reads
+            # are intentionally not cached to avoid partial-cache poisoning.
+            fetched_views = self.get_entries(book_id, enabled_only=False)
+            with self._cache_lock:
+                if book_id in self._entry_cache:
+                    if stamp is not None and not stamp_failed:
+                        self._entry_cache_stamps[book_id] = stamp
+                    entries_by_book[book_id] = list(self._entry_cache[book_id])
+                else:
+                    entries_by_book[book_id] = [
+                        WorldBookEntry.from_dict(v._d) for v in fetched_views
+                    ]
+        response, matched_entries = process_loaded_world_book_context(
+            text,
+            books_to_use,
+            entries_by_book,
+            count_tokens=self.count_tokens,
+            scan_depth=scan_depth,
+            token_budget=token_budget,
+            recursive_scanning=recursive_scanning,
+            recursive_depth=recursive_depth,
+            include_diagnostics=include_diagnostics,
+        )
         # Track activation counts
         try:
             if matched_entries:
@@ -1978,37 +2493,16 @@ class WorldBookService:
                         continue
                     per_book_counts[entry.world_book_id] = per_book_counts.get(entry.world_book_id, 0) + 1
                 now = datetime.now()
-                for wb, count in per_book_counts.items():
-                    self._activation_counts[wb] = self._activation_counts.get(wb, 0) + count
-                    self._last_activated_at[wb] = now
+                with self._cache_lock:
+                    for wb, count in per_book_counts.items():
+                        self._activation_counts[wb] = self._activation_counts.get(wb, 0) + count
+                        self._last_activated_at[wb] = now
         except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS:
             pass
 
         if compact_return:
             return [e.to_api_dict() for e in matched_entries]
 
-        diagnostics: list[dict[str, Any]] = []
-        if include_diagnostics and matched_entries:
-            for entry in matched_entries:
-                entry_key = int(entry.entry_id) if entry.entry_id is not None else id(entry)
-                diagnostic = diagnostics_by_key.get(entry_key)
-                if diagnostic is not None:
-                    diagnostics.append(diagnostic)
-
-        response = {
-            "processed_context": injected_content,
-            "entries_matched": len(matched_entries),
-            "tokens_used": tokens_used,
-            "books_used": len({e.world_book_id for e in matched_entries}) if matched_entries else 0,
-            "entry_ids": [e.entry_id for e in matched_entries],
-            "token_budget": int(token_budget),
-            "budget_exhausted": bool(
-                int(token_budget) > 0 and tokens_used >= int(token_budget)
-            ),
-            "skipped_entries_due_to_budget": int(skipped_entries_due_to_budget),
-        }
-        if include_diagnostics:
-            response["diagnostics"] = diagnostics
         return response
 
     # --- Import/Export ---
@@ -2121,8 +2615,11 @@ class WorldBookService:
 
     def _invalidate_cache(self):
         """Invalidate the request-scoped cache."""
-        self._entry_cache = BoundedDict(MAX_ENTRY_CACHE_SIZE)
-        self._book_cache = BoundedDict(MAX_BOOK_CACHE_SIZE)
+        with self._cache_lock:
+            self._entry_cache = BoundedDict(MAX_ENTRY_CACHE_SIZE)
+            self._entry_cache_stamps = BoundedDict(MAX_ENTRY_CACHE_SIZE)
+            self._book_cache = BoundedDict(MAX_BOOK_CACHE_SIZE)
+            self._book_cache_stamps = BoundedDict(MAX_BOOK_CACHE_SIZE)
 
     def get_statistics(self, world_book_id: Optional[int] = None) -> dict[str, Any]:
         """
@@ -2133,7 +2630,9 @@ class WorldBookService:
         """
         try:
             if world_book_id is not None:
-                with self.db.get_connection() as conn:
+                if self.db.backend_type == BackendType.POSTGRESQL and self.get_world_book(world_book_id) is None:
+                    raise InputError("World book not found")
+                with self.db.transaction() as conn:
                     cursor = conn.execute(
                         "SELECT COUNT(*) as total_entries, AVG(priority) as avg_priority FROM world_book_entries WHERE world_book_id = ?",
                         (world_book_id,)
@@ -2159,7 +2658,9 @@ class WorldBookService:
                         'avg_priority': float(row.get('avg_priority', 0) or 0),
                         'recursive_entries': int(recursive_entries),
                     }
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
+                owner_filter, owner_params = self._owner_filter()
+                joined_owner_filter, _ = self._owner_filter("w")
                 # Get world book counts
                 cursor = conn.execute(
                     """
@@ -2168,8 +2669,8 @@ class WorldBookService:
                         SUM(CASE WHEN enabled THEN 1 ELSE 0 END) as enabled_world_books
                     FROM world_books
                     WHERE deleted = ?
-                    """,
-                    (False,),
+                    """ + " AND " + owner_filter,  # nosec B608 - fixed owner predicate; all values remain bound
+                    (False, *owner_params),
                 )
                 book_stats = dict(cursor.fetchone())
 
@@ -2180,8 +2681,8 @@ class WorldBookService:
                     FROM world_book_entries e
                     JOIN world_books w ON e.world_book_id = w.id
                     WHERE w.deleted = ?
-                    """,
-                    (False,),
+                    """ + " AND " + joined_owner_filter,  # nosec B608 - fixed owner predicate; all values remain bound
+                    (False, *owner_params),
                 )
                 entry_stats = dict(cursor.fetchone())
 
@@ -2192,8 +2693,8 @@ class WorldBookService:
                     FROM character_world_books c
                     JOIN world_books w ON c.world_book_id = w.id
                     WHERE w.deleted = ?
-                    """,
-                    (False,),
+                    """ + " AND " + joined_owner_filter,  # nosec B608 - fixed owner predicate; all values remain bound
+                    (False, *owner_params),
                 )
                 attachment_stats = dict(cursor.fetchone())
 
@@ -2225,12 +2726,13 @@ class WorldBookService:
             List of matching entries with world book info
         """
         try:
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
+                owner_filter, owner_params = self._owner_filter("w")
                 q = [
                     "SELECT e.*, w.name as world_book_name FROM world_book_entries e JOIN world_books w ON e.world_book_id = w.id",
-                    "WHERE w.deleted = ?"
+                    "WHERE w.deleted = ? AND " + owner_filter
                 ]
-                params: list[Any] = [False]
+                params: list[Any] = [False, *owner_params]
                 if world_book_id is not None:
                     q.append("AND e.world_book_id = ?")
                     params.append(world_book_id)
@@ -2288,13 +2790,15 @@ class WorldBookService:
         try:
             if not entry_ids:
                 return 0
+            if self.db.backend_type == BackendType.POSTGRESQL and self.get_world_book(world_book_id) is None:
+                return 0
 
             updates = []
             params = []
 
             if enabled is not None:
                 updates.append("enabled = ?")
-                params.append(int(enabled))
+                params.append(bool(enabled))
 
             if priority is not None:
                 updates.append("priority = ?")
@@ -2305,7 +2809,7 @@ class WorldBookService:
 
             updates.append("last_modified = CURRENT_TIMESTAMP")
 
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
                 # Build the IN clause for entry IDs
                 placeholders = ','.join('?' * len(entry_ids))
                 params.extend(entry_ids)
@@ -2313,6 +2817,14 @@ class WorldBookService:
 
                 set_clause = _build_safe_update_clause(updates, _WORLD_BOOK_ENTRY_UPDATE_FIELDS)
                 entry_ids_clause = f"({placeholders})"
+                owner_filter, owner_params = self._owner_filter()
+                conn.execute(
+                    "UPDATE world_books SET version = version + 1, last_modified = CURRENT_TIMESTAMP "
+                    f"WHERE id = ? AND {owner_filter} AND EXISTS ("  # nosec B608 - fixed owner predicate and bound placeholders
+                    f"SELECT 1 FROM world_book_entries WHERE id IN {entry_ids_clause} AND world_book_id = ?"
+                    ")",
+                    (world_book_id, *owner_params, *entry_ids, world_book_id),
+                )
                 update_entries_sql_template = """
                     UPDATE world_book_entries
                     SET {set_clause}
@@ -2324,7 +2836,6 @@ class WorldBookService:
                     update_entries_sql,
                     params
                 )
-                conn.commit()
 
                 updated_count = cursor.rowcount
                 logger.info(f"Updated {updated_count} entries in world book {world_book_id}")
@@ -2367,7 +2878,7 @@ class WorldBookService:
 
             # Add entries to new world book
             if entries:
-                with self.db.get_connection() as conn:
+                with self.db.transaction() as conn:
                     for entry in entries:
                         metadata_json = json.dumps(entry.get('metadata') or {})
 
@@ -2390,7 +2901,6 @@ class WorldBookService:
                                 metadata_json,
                             ),
                         )
-                    conn.commit()
 
             logger.info(f"Cloned world book {source_wb_id} to new world book {new_wb_id} with {len(entries)} entries")
             self._invalidate_cache()
@@ -2417,17 +2927,19 @@ class WorldBookService:
     # --- Additional test-facing APIs ---
 
     def toggle_entry_enabled(self, entry_id: int) -> bool:
+        if self.db.backend_type == BackendType.POSTGRESQL and self.get_entry(entry_id) is None:
+            return False
         try:
-            with self.db.get_connection() as conn:
+            with self.db.transaction() as conn:
                 cur = conn.execute("SELECT enabled FROM world_book_entries WHERE id = ?", (entry_id,))
                 row = cur.fetchone()
-                current = _coerce_metadata_bool(row[0], default=True) if row else True
+                current = _coerce_metadata_bool(row["enabled"], default=True) if row else True
                 cur = conn.execute(
                     "UPDATE world_book_entries SET enabled = ?, last_modified = CURRENT_TIMESTAMP WHERE id = ?",
                     (not current, entry_id)
                 )
-                conn.commit()
                 if cur.rowcount > 0:
+                    self._bump_world_book_stamp_for_entry_in_tx(conn, entry_id)
                     self._invalidate_cache()
                     return True
                 return False
@@ -2473,9 +2985,12 @@ class WorldBookService:
         return {'entries': lore_entries}
 
     def get_activation_statistics(self, world_book_id: int) -> dict[str, Any]:
+        with self._cache_lock:
+            total_activations = int(self._activation_counts.get(world_book_id, 0))
+            last_activated_at = self._last_activated_at.get(world_book_id)
         return {
-            'total_activations': int(self._activation_counts.get(world_book_id, 0)),
-            'last_activated_at': self._last_activated_at.get(world_book_id).isoformat() if self._last_activated_at.get(world_book_id) else None,
+            'total_activations': total_activations,
+            'last_activated_at': last_activated_at.isoformat() if last_activated_at else None,
         }
 
     def normalize_keyword(self, kw: str) -> str:

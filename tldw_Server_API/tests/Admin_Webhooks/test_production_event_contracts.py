@@ -99,6 +99,7 @@ class _CaptureUnitProbe:
         self.lock_calls = 0
         self.capture_calls = 0
         self.event = None
+        self.expires_at: datetime | None = None
 
     async def lock_migration_state(self) -> SimpleNamespace:
         self.lock_calls += 1
@@ -112,7 +113,7 @@ class _CaptureUnitProbe:
     ) -> EventCaptureResult:
         self.capture_calls += 1
         self.event = event
-        assert expires_at.timestamp() - event.created_at.timestamp() == 72 * 60 * 60
+        self.expires_at = expires_at
         delivery_id_factory()
         stored = StoredWebhookEvent(
             event=WebhookEvent(
@@ -714,6 +715,8 @@ async def test_production_capture_revalidates_and_encrypts_inside_source_transac
     assert tx.lock_calls == 1
     assert tx.capture_calls == 1
     assert tx.event.api_version == EVENT_API_VERSION
+    assert tx.expires_at is not None
+    assert tx.expires_at.timestamp() - tx.event.created_at.timestamp() == 72 * 60 * 60
     plaintext = ring.decrypt_event_body(
         event_id=tx.event.id,
         api_version=tx.event.api_version,

@@ -5,9 +5,10 @@ import asyncio
 import contextlib
 import inspect
 import re
+import sys
 from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any, get_type_hints
 
 import pytest
@@ -1999,6 +2000,66 @@ def test_default_runtime_dependency_builder_exposes_core_dependencies() -> None:
     assert hasattr(deps, "rbac_policy")
 
 
+def test_default_runtime_dependency_builder_defers_model_completion_composition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Building dependencies must not import or initialize completion services."""
+    from tldw_Server_API.app.core import config as host_config
+    from tldw_Server_API.app.core.MCP_unified.adapters import tldw_runtime
+
+    def unexpected_access(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("Runtime construction accessed completion configuration")
+
+    for name in (
+        "get_module_registry",
+        "get_rbac_policy",
+        "get_rate_limiter",
+        "get_metrics_collector",
+        "get_jwt_manager",
+    ):
+        monkeypatch.setattr(tldw_runtime, name, lambda: object())
+    for name in ("load_comprehensive_config", "load_and_log_configs", "get_config_section", "get_config_value"):
+        monkeypatch.setattr(host_config, name, unexpected_access)
+    monkeypatch.setattr(host_config, "loaded_config_data", SimpleNamespace(get=unexpected_access))
+    monkeypatch.setitem(
+        sys.modules,
+        f"{MCP_PACKAGE}.adapters.model_completion.factory",
+        None,
+    )
+
+    deps = tldw_runtime.build_default_runtime_dependencies()
+
+    assert callable(deps.model_completion_port_factory)
+
+
+def test_default_runtime_model_completion_factory_delegates_settings_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lazy callable forwards the exact settings to host-only composition."""
+    from mcp_unified.interfaces.model_completion import ModelCompletionPortSettings
+
+    from tldw_Server_API.app.core.MCP_unified.adapters import tldw_runtime
+
+    settings = ModelCompletionPortSettings("openai", "fixed-model", 120, 15)
+    port = object()
+    calls: list[ModelCompletionPortSettings] = []
+
+    def build_port(captured_settings: ModelCompletionPortSettings) -> Any:
+        calls.append(captured_settings)
+        return port
+
+    module_name = f"{MCP_PACKAGE}.adapters.model_completion.factory"
+    factory_module = ModuleType(module_name)
+    factory_module.build_tldw_model_completion_port = build_port
+    monkeypatch.setitem(sys.modules, module_name, factory_module)
+    deps = tldw_runtime.build_default_runtime_dependencies()
+
+    assert calls == []
+    assert deps.model_completion_port_factory(settings) is port
+    assert calls == [settings]
+    assert calls[0] is settings
+
+
 @pytest.mark.asyncio
 async def test_tldw_auth_provider_fails_closed_for_unencodable_ws_headers(
     monkeypatch: pytest.MonkeyPatch,
@@ -2057,6 +2118,99 @@ async def test_tldw_auth_provider_fails_closed_when_authnz_ws_verify_rejects(
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_tldw_auth_provider_fails_closed_for_a_locked_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A locked user's token: the verifier raises the 423 (an HTTPException) and the socket is refused."""
+    from tldw_Server_API.app.core.AuthNZ.account_lock_errors import AccountSecurityLockedError
+    from tldw_Server_API.app.core.MCP_unified.adapters import tldw_runtime
+
+    async def _locked_account(*_args: Any, **_kwargs: Any) -> None:
+        raise AccountSecurityLockedError()
+
+    monkeypatch.setattr(tldw_runtime, "get_jwt_manager", lambda: object())
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.AuthNZ.User_DB_Handling.verify_jwt_and_fetch_user",
+        _locked_account,
+    )
+
+    identity = await tldw_runtime.TldwServerAuthProvider().authenticate_authnz_websocket_token(
+        "token",
+        websocket=SimpleNamespace(headers={}, client=None),
+    )
+
+    assert identity is None
+
+
+@pytest.mark.asyncio
+async def test_tldw_auth_provider_projects_active_scope_from_verified_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.MCP_unified.adapters import tldw_runtime
+
+    async def _verified_user(*_args: Any, **_kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=41,
+            roles=["user"],
+            permissions=["mcp:read"],
+            active_org_id=7,
+            active_team_id=11,
+        )
+
+    monkeypatch.setattr(tldw_runtime, "get_jwt_manager", lambda: object())
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.AuthNZ.User_DB_Handling.verify_jwt_and_fetch_user",
+        _verified_user,
+    )
+
+    identity = await tldw_runtime.TldwServerAuthProvider().authenticate_authnz_websocket_token(
+        "token",
+        websocket=SimpleNamespace(headers={}, client=None),
+    )
+
+    assert identity is not None
+    assert identity.active_org_id == 7
+    assert identity.active_team_id == 11
+
+
+@pytest.mark.asyncio
+async def test_tldw_auth_provider_fails_closed_for_malformed_verified_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.MCP_unified.adapters import tldw_runtime
+
+    async def _verified_user(*_args: Any, **_kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=41,
+            roles=["user"],
+            permissions=[],
+            active_org_id=True,
+            active_team_id=None,
+        )
+
+    monkeypatch.setattr(tldw_runtime, "get_jwt_manager", lambda: object())
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.AuthNZ.User_DB_Handling.verify_jwt_and_fetch_user",
+        _verified_user,
+    )
+
+    identity = await tldw_runtime.TldwServerAuthProvider().authenticate_authnz_websocket_token(
+        "token",
+        websocket=SimpleNamespace(headers={}, client=None),
+    )
+
+    assert identity is None
+
+
+@pytest.mark.parametrize("invalid_id", [0, -1, True, "7"])
+def test_authenticated_identity_rejects_malformed_active_scope_ids(invalid_id: Any) -> None:
+    from mcp_unified.interfaces.runtime import AuthenticatedIdentity
+
+    with pytest.raises(ValueError):
+        AuthenticatedIdentity(user_id="41", active_org_id=invalid_id)
 
 
 def test_stage3_runtime_contracts_are_exported_by_interface_packages() -> None:
@@ -2125,6 +2279,64 @@ def test_runtime_dependencies_default_to_noop_tool_use_recorder() -> None:
     assert isinstance(runtime_dependencies.tool_call_hook_manager, NoopToolCallHookManager)
 
 
+def test_runtime_dependencies_omitted_model_completion_factory_defaults_to_none() -> None:
+    from mcp_unified.interfaces.runtime import MCPRuntimeDependencies
+
+    deps = MCPRuntimeDependencies(**vars(_fake_runtime_dependencies()))
+
+    assert deps.model_completion_port_factory is None
+
+
+def test_runtime_dependencies_preserve_complete_legacy_positional_bundle() -> None:
+    from mcp_unified.interfaces.runtime import MCPRuntimeDependencies
+
+    legacy_dependencies = vars(_fake_runtime_dependencies()) | {
+        "tool_use_recorder": object(),
+        "tool_call_hook_manager": object(),
+    }
+
+    deps = MCPRuntimeDependencies(*legacy_dependencies.values())
+
+    assert len(legacy_dependencies) == 23
+    for name, value in legacy_dependencies.items():
+        assert getattr(deps, name) is value
+    assert deps.model_completion_port_factory is None
+
+
+def test_runtime_dependencies_accept_explicit_model_completion_factory() -> None:
+    from mcp_unified.interfaces.model_completion import ModelCompletionPortSettings
+    from mcp_unified.interfaces.runtime import MCPRuntimeDependencies
+
+    calls: list[ModelCompletionPortSettings] = []
+    port = object()
+
+    def factory(settings: ModelCompletionPortSettings) -> Any:
+        calls.append(settings)
+        return port
+
+    deps = MCPRuntimeDependencies(
+        **vars(_fake_runtime_dependencies()),
+        model_completion_port_factory=factory,
+    )
+
+    assert deps.model_completion_port_factory is factory
+    assert calls == []
+    settings = ModelCompletionPortSettings("openai", "fixed-model", 1, 1)
+    assert deps.model_completion_port_factory(settings) is port
+    assert calls == [settings]
+
+
+def test_runtime_dependency_model_completion_factory_is_final_optional_field() -> None:
+    from mcp_unified.interfaces.model_completion import ModelCompletionPortFactory
+    from mcp_unified.interfaces.runtime import MCPRuntimeDependencies
+
+    parameters = inspect.signature(MCPRuntimeDependencies).parameters
+
+    assert list(parameters)[-1] == "model_completion_port_factory"
+    assert parameters["model_completion_port_factory"].default is None
+    assert get_type_hints(MCPRuntimeDependencies)["model_completion_port_factory"] == ModelCompletionPortFactory | None
+
+
 def test_mcp_server_accepts_runtime_dependencies() -> None:
     from tldw_Server_API.app.core.MCP_unified.server import MCPServer
 
@@ -2157,38 +2369,95 @@ def test_mcp_server_registers_shutdown_family_through_injected_lifecycle_guard()
     assert callable(registration["drain"])
 
 
+@pytest.mark.unit
 @pytest.mark.asyncio
 async def test_mcp_server_drains_idempotency_before_module_registry_shutdown() -> None:
+    from tldw_Server_API.app.core.MCP_unified.adapters.tldw_runtime import (
+        build_default_runtime_dependencies,
+    )
+    from tldw_Server_API.app.core.MCP_unified.modules.base import (
+        BaseModule,
+        ModuleConfig,
+        create_tool_definition,
+    )
+    from tldw_Server_API.app.core.MCP_unified.modules.registry import ModuleRegistry
+    from tldw_Server_API.app.core.MCP_unified.protocol import MCPRequest, RequestContext
     from tldw_Server_API.app.core.MCP_unified.server import MCPServer
 
     events: list[str] = []
-    deps = _real_server_runtime_dependencies()
-    deps.module_registry = _RecordingModuleRegistry(events)
+    operation_started = asyncio.Event()
+    release_operation = asyncio.Event()
+
+    class BlockingWriteModule(BaseModule):
+        async def on_initialize(self) -> None:
+            pass
+
+        async def on_shutdown(self) -> None:
+            events.append("modules")
+
+        async def check_health(self) -> dict[str, bool]:
+            return {"ok": True}
+
+        async def get_tools(self) -> list[dict[str, Any]]:
+            return [create_tool_definition(
+                name="shutdown_write", description="Write before shutdown",
+                parameters={"properties": {}}, metadata={"category": "ingestion"},
+            )]
+
+        def validate_tool_arguments(self, tool_name, arguments) -> None:
+            if tool_name != "shutdown_write" or arguments:
+                raise ValueError("Expected shutdown_write with empty arguments")
+
+        async def execute_tool(self, tool_name, arguments, context=None) -> str:
+            operation_started.set()
+            await release_operation.wait()
+            events.append("operation")
+            return "write completed"
+
+    class AllowAllRBAC:
+        async def check_permission(self, *args, **kwargs) -> bool:
+            return True
+
+    async def no_redis(**kwargs):
+        return None
+
+    deps = build_default_runtime_dependencies()
+    deps.module_registry = ModuleRegistry()
+    deps.rbac_policy = AllowAllRBAC()
+    deps.redis_client_factory = no_redis
+    deps.metrics_collector = _NoopMetrics()
+    await deps.module_registry.register_module(
+        "shutdown_write", BlockingWriteModule, ModuleConfig(name="shutdown_write"),
+    )
     server = MCPServer(dependencies=deps)
-    idempotency = server.protocol._idempotency
-    finalizer_started = asyncio.Event()
-    release_finalizer = asyncio.Event()
+    operation = asyncio.create_task(server.protocol.process_request(
+        MCPRequest(method="tools/call", id="shutdown-call", params={
+            "name": "shutdown_write", "arguments": {}, "idempotencyKey": "shutdown-key",
+        }),
+        RequestContext(request_id="shutdown-call", user_id="shutdown-user", client_id="test"),
+    ))
+    shutdown = None
+    try:
+        await asyncio.wait_for(operation_started.wait(), timeout=2.0)
+        shutdown = asyncio.create_task(server.shutdown())
+        finished, _ = await asyncio.wait({shutdown}, timeout=0.05)
+        events_before_release = list(events)
+        release_operation.set()
+        response = await asyncio.wait_for(operation, timeout=2.0)
+        await asyncio.wait_for(shutdown, timeout=2.0)
+    finally:
+        release_operation.set()
+        await asyncio.gather(operation, return_exceptions=True)
+        if shutdown is not None:
+            await shutdown
+        else:
+            await server.shutdown()
 
-    async def _finalize() -> str:
-        finalizer_started.set()
-        await release_finalizer.wait()
-        events.append("idempotency")
-        return "local"
-
-    finalizer = idempotency._create_finalizer(_finalize, bound=1.0)
-    assert finalizer is not None
-    await asyncio.wait_for(finalizer_started.wait(), timeout=0.5)
-    shutdown = asyncio.create_task(server.shutdown())
-    await asyncio.sleep(0)
-    events_before_release = list(events)
-    release_finalizer.set()
-    await asyncio.wait_for(shutdown, timeout=1.0)
-    await asyncio.wait_for(finalizer, timeout=0.5)
-
-    assert not hasattr(deps, "idempotency")
+    assert not finished
+    assert response.error is None
+    assert response.result["content"] == [{"type": "text", "text": "write completed"}]
     assert events_before_release == []
-    assert events == ["idempotency", "modules"]
-    assert idempotency._finalizers == set()
+    assert events == ["operation", "modules"]
 
 
 @pytest.mark.asyncio
@@ -2652,8 +2921,7 @@ def test_mcp_server_uses_injected_environment_flags_provider() -> None:
     server = MCPServer(dependencies=deps)
 
     assert server._env_flag_enabled("MCP_ENABLE_DEMO_AUTH") is True  # noqa: SLF001
-    assert server._is_test_mode() is True  # noqa: SLF001
-    assert server._is_explicit_pytest_runtime() is True  # noqa: SLF001
+    assert server.environment_flags_provider is deps.environment_flags_provider
     assert server._is_truthy("yes") is True  # noqa: SLF001
 
 

@@ -11,6 +11,7 @@ import type {
 export type ProviderSelection = {
   provider: string;
   model: string;
+  base_url?: string;
   credential_configured?: boolean;
 };
 
@@ -47,7 +48,7 @@ type ProviderSetupStepProps = {
 
 type ProviderFormValues = {
   apiKey: string;
-  baseUrl: string;
+  baseUrl?: string;
   model: string;
 };
 
@@ -70,7 +71,6 @@ type ProviderEditRevisionState = Record<string, number>;
 
 const emptyValues: ProviderFormValues = {
   apiKey: "",
-  baseUrl: "",
   model: "",
 };
 
@@ -157,6 +157,7 @@ const initialSavedProvider = (
   status: "saved",
   credential_configured: Boolean(initialSelection.credential_configured),
   model: initialSelection.model,
+  base_url: initialSelection.base_url,
   make_default: true,
 });
 
@@ -211,6 +212,7 @@ export function ProviderSetupStep({
           [initialSelection.provider]: {
             ...emptyValues,
             model: initialSelection.model,
+            baseUrl: initialSelection.base_url,
           },
         }
       : {},
@@ -226,6 +228,7 @@ export function ProviderSetupStep({
                 initialSelection.credential_configured,
               ),
               model: initialSelection.model,
+              base_url: initialSelection.base_url,
               make_default: true,
             },
           }
@@ -373,7 +376,7 @@ export function ProviderSetupStep({
       const saved = savedOverride ?? savedProviders[provider.provider_key];
       const baseUrl =
         provider.provider_type === "local_endpoint"
-          ? providerValues.baseUrl.trim() || provider.default_base_url || ""
+          ? (providerValues.baseUrl ?? provider.default_base_url ?? "").trim()
           : "";
       return JSON.stringify({
         provider_key: provider.provider_key,
@@ -406,9 +409,29 @@ export function ProviderSetupStep({
   const defaultSaveIsCurrent = Boolean(
     savedPayloadFingerprints[defaultProvider] === defaultValidationFingerprint,
   );
+  const localProviderMissingModel = orderedProviders.find(
+    (provider) =>
+      selectedProviders.has(provider.provider_key) &&
+      provider.provider_type === "local_endpoint" &&
+      !values[provider.provider_key]?.model.trim(),
+  );
+  const localProviderSavesAreCurrent = orderedProviders
+    .filter((provider) =>
+      selectedProviders.has(provider.provider_key) &&
+      provider.provider_type === "local_endpoint",
+    )
+    .every((provider) => {
+      const providerValues = values[provider.provider_key] ?? emptyValues;
+      return (
+        savedPayloadFingerprints[provider.provider_key] ===
+        providerFingerprint(provider, providerValues, providerValues.model.trim())
+      );
+    });
   const canContinue = Boolean(
     defaultProvider &&
       selectedDefaultModel &&
+      !localProviderMissingModel &&
+      localProviderSavesAreCurrent &&
       savedProviders[defaultProvider] &&
       savedDefaultProvider === defaultProvider &&
       defaultSaveIsCurrent &&
@@ -419,6 +442,7 @@ export function ProviderSetupStep({
   const seededInitialSavedProvider = React.useMemo(
     () => (initialSelection ? initialSavedProvider(initialSelection) : null),
     [
+      initialSelection?.base_url,
       initialSelection?.credential_configured,
       initialSelection?.model,
       initialSelection?.provider,
@@ -442,6 +466,8 @@ export function ProviderSetupStep({
       const nextValues = {
         ...emptyValues,
         ...(current[initialSelection.provider] ?? {}),
+        baseUrl:
+          current[initialSelection.provider]?.baseUrl ?? initialSelection.base_url,
         model:
           current[initialSelection.provider]?.model || initialSelection.model,
       };
@@ -455,7 +481,11 @@ export function ProviderSetupStep({
         [initialSelection.provider]: nextValues,
       };
     });
-  }, [initialSelection?.model, initialSelection?.provider]);
+  }, [
+    initialSelection?.base_url,
+    initialSelection?.model,
+    initialSelection?.provider,
+  ]);
 
   React.useEffect(() => {
     if (!initialSelection?.provider || !seededInitialSavedProvider) return;
@@ -492,7 +522,8 @@ export function ProviderSetupStep({
     const seededStateStillMatchesCurrentPayload =
       currentProviderValues.model === savedModel &&
       currentProviderValues.apiKey.trim() === "" &&
-      currentProviderValues.baseUrl.trim() === "" &&
+      currentProviderValues.baseUrl ===
+        (savedResponse.base_url ?? initialSelection.base_url) &&
       (providerEditRevisions[initialSelection.provider] ?? 0) === 0 &&
       savedResponse.make_default === true;
     if (!seededStateStillMatchesCurrentPayload) return;
@@ -514,6 +545,7 @@ export function ProviderSetupStep({
     defaultProvider,
     initialProviderSavedFingerprint,
     initialProviderSavedResponse,
+    initialSelection?.base_url,
     initialSelection?.model,
     initialSelection?.provider,
     orderedProviders,
@@ -552,7 +584,7 @@ export function ProviderSetupStep({
     const apiKey = providerValues.apiKey.trim() || null;
     const baseUrl =
       provider.provider_type === "local_endpoint"
-        ? providerValues.baseUrl.trim() || provider.default_base_url || null
+        ? (providerValues.baseUrl ?? provider.default_base_url ?? "").trim() || null
         : null;
     const model =
       provider.provider_key === defaultProvider
@@ -563,13 +595,13 @@ export function ProviderSetupStep({
       provider_key: provider.provider_key,
       api_key: apiKey,
       base_url: baseUrl,
-      model,
+      model: model || null,
       make_default: provider.provider_key === defaultProvider,
     };
   };
 
   const validateProvider = async (provider: SetupProviderCatalogEntry) => {
-    if (provider.provider_key === defaultProvider && !selectedDefaultModel) {
+    if (provider.provider_type !== "local_endpoint" && provider.provider_key === defaultProvider && !selectedDefaultModel) {
       setError("Default model is required before validation.");
       return;
     }
@@ -577,6 +609,11 @@ export function ProviderSetupStep({
     setError(null);
     try {
       const payload = buildProviderPayload(provider);
+      if (provider.provider_type === "local_endpoint" && !payload.base_url) {
+        throw new Error(
+          `${provider.label} base URL is required before validation.`,
+        );
+      }
       const providerValues = values[provider.provider_key] ?? emptyValues;
       const saved = savedProviders[provider.provider_key];
       const response =
@@ -662,6 +699,13 @@ export function ProviderSetupStep({
     if (!defaultProvider || !defaultProviderConfig || !selectedDefaultModel) {
       return;
     }
+    if (localProviderMissingModel) {
+      setError(
+        `${localProviderMissingModel.label} needs a model. Select a discovered model or enter its name before saving.`,
+      );
+      focusProviderField(localProviderMissingModel.provider_key, "model");
+      return;
+    }
     setSavingProvider(true);
     setError(null);
     try {
@@ -684,8 +728,7 @@ export function ProviderSetupStep({
         }
         if (
           provider.provider_type === "local_endpoint" &&
-          !payload.base_url &&
-          !savedProviders[provider.provider_key]
+          !payload.base_url
         ) {
           throw new Error(
             `${provider.label} base URL is required before saving.`,
@@ -900,8 +943,8 @@ export function ProviderSetupStep({
                         )}
                         aria-describedby={`provider-${provider.provider_key}-base-url-help`}
                         value={
-                          providerValues.baseUrl ||
-                          provider.default_base_url ||
+                          providerValues.baseUrl ??
+                          provider.default_base_url ??
                           ""
                         }
                         onChange={(event) =>
@@ -927,11 +970,20 @@ export function ProviderSetupStep({
                     </div>
                   ) : null}
 
-                  {defaultProvider === provider.provider_key ? (
+                  <div>
                     <label className="block text-sm font-medium text-text">
-                      <span>Default model</span>
+                      <span>
+                        {defaultProvider === provider.provider_key
+                          ? "Default model"
+                          : `${provider.label} model`}
+                      </span>
                       <input
                         id={`provider-${provider.provider_key}-model`}
+                        aria-describedby={`provider-${provider.provider_key}-model-help`}
+                        aria-required={
+                          defaultProvider === provider.provider_key ||
+                          provider.provider_type === "local_endpoint"
+                        }
                         ref={registerProviderField(
                           provider.provider_key,
                           "model",
@@ -950,7 +1002,17 @@ export function ProviderSetupStep({
                         placeholder="Model name"
                       />
                     </label>
-                  ) : null}
+                    <p
+                      id={`provider-${provider.provider_key}-model-help`}
+                      className="mt-1 text-xs text-text-muted"
+                    >
+                      {provider.provider_type === "local_endpoint"
+                        ? "Select a discovered model or enter its name before saving this endpoint."
+                        : defaultProvider === provider.provider_key
+                          ? "Enter the model to use for your first chat."
+                          : "Optional. Set a model to use with this provider."}
+                    </p>
+                  </div>
 
                   <label className="flex items-center gap-2 text-sm text-text">
                     <input
@@ -1127,6 +1189,9 @@ export function ProviderSetupStep({
               onContinue({
                 provider: defaultProvider,
                 model: selectedDefaultModel,
+                base_url:
+                  buildProviderPayload(defaultProviderConfig!).base_url ??
+                  undefined,
                 credential_configured: hasBackendConfirmedSavedCredential(
                   savedProviders[defaultProvider],
                 ),

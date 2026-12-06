@@ -6,17 +6,19 @@ import json
 import os
 import secrets
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database, get_content_backend_instance
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError, RetryExhaustedError
 from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
-from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime, is_test_mode, is_truthy
+from tldw_Server_API.app.core.testing import is_truthy
 
 _WORKFLOWS_DLQ_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -40,11 +42,6 @@ _WORKFLOWS_DLQ_NONCRITICAL_EXCEPTIONS = (
     ValueError,
     sqlite3.Error,
 )
-
-
-def _now_iso() -> str:
-    import datetime as _dt
-    return _dt.datetime.utcnow().isoformat()
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -113,24 +110,6 @@ def _host_allowed(url: str, tenant_id: str) -> bool:
                 res = _eg.evaluate_url_policy(url, allowlist=(allow or None), denylist=(deny or None))
                 if bool(getattr(res, "allowed", False)):
                     return True
-                # In test contexts (no DNS), allow pattern-only when explicitly allowed
-                if is_explicit_pytest_runtime() or is_test_mode():
-                    try:
-                        p = urlparse(url)
-                        host = (p.hostname or "").lower().rstrip('.')
-                        if not host:
-                            return False
-                        # Denylist wins
-                        for d in deny:
-                            if host == d or host.endswith(f".{d}"):
-                                return False
-                        if allow:
-                            for a in allow:
-                                if host == a or host.endswith(f".{a}"):
-                                    return True
-                        return False
-                    except _WORKFLOWS_DLQ_NONCRITICAL_EXCEPTIONS:
-                        return False
                 return False
             except _WORKFLOWS_DLQ_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"DLQ: evaluate_url_policy failed: {e}")
@@ -281,6 +260,23 @@ async def run_workflows_webhook_dlq_worker(stop_event: asyncio.Event) -> None:
             tenant_id = str(r.get("tenant_id") or "default")
             url = str(r.get("url") or "")
             attempts = int(r.get("attempts") or 0)
+            try:
+                run = db.get_run(str(r.get("run_id") or ""))
+            except _WORKFLOWS_DLQ_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug(f"DLQ: run lookup failed for id={dlq_id}, delivering as usual: {exc}")
+                run = None
+            if run is not None and await blocked_owners.owner_blocked_async(run.user_id):
+                # A locked or deactivated owner's delivery waits, without spending an attempt.
+                try:
+                    db.update_webhook_dlq_failure(
+                        dlq_id=dlq_id,
+                        last_error=r.get("last_error") or "",
+                        next_attempt_at_iso=(datetime.now(timezone.utc) + timedelta(seconds=interval)).isoformat(),
+                        attempts=attempts,
+                    )
+                except _WORKFLOWS_DLQ_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.warning(f"DLQ deferral update failed for id={dlq_id}: {exc}")
+                continue
             # Mark that we are attempting a delivery now so callers observing mid-loop
             # see attempts >= 1 even before backoff bookkeeping is applied.
             current_attempt = attempts + 1

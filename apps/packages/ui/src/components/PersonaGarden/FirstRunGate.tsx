@@ -6,6 +6,7 @@ type FirstRunGateProps = {
   children: React.ReactNode
   onStartSetup: () => void
   bypass?: boolean
+  allowCompletedSetup?: boolean
 }
 
 const DISMISSED_KEY = "assistant_setup_dismissed"
@@ -22,9 +23,15 @@ const DISMISSED_KEY = "assistant_setup_dismissed"
 export const FirstRunGate: React.FC<FirstRunGateProps> = ({
   children,
   onStartSetup,
-  bypass = false
+  bypass = false,
+  allowCompletedSetup = false
 }) => {
-  const { shouldShowSetup, loading } = useFirstRunCheck()
+  // Destinations that allow completed setup never show this gate, so they
+  // skip the persona profile read entirely (XP-16).
+  const { shouldShowSetup, loading } = useFirstRunCheck({
+    allowCompletedSetup,
+    enabled: !bypass && !allowCompletedSetup
+  })
   const [dismissed, setDismissed] = React.useState(false)
 
   // While loading or if the user dismissed the overlay, render children

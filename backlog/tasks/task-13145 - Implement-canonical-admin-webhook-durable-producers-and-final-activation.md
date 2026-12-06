@@ -60,7 +60,7 @@ Detailed TDD plan: Docs/superpowers/plans/2026-08-31-canonical-admin-webhook-dur
 
 ## Implementation Notes
 
-<!-- SECTION:NOTES:BEGIN -->
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 2026-08-31 planning: Inspected merged PR #2842 boundaries across canonical delivery/domain/repository/runtime, user registration/deactivation transactions, file-backed incidents, route selection, admin Webhooks UI, and incident notification UI. The executable PR 3 plan preserves status compatibility while deleting runtime selection, separates durable incident webhook notification from stakeholder email, requires pending-file and reconciled-DB idempotency checks, and splits activation into migrate-mode predeploy plus no-traffic on-canary live gates.
 
 Planning PR: https://github.com/rmusser01/tldw_server/pull/2846 at reviewed plan commit 62e4d6e9e5fe0badd84ff91bad8d78894c7a7594.
@@ -114,7 +114,7 @@ Pre-change baseline at 8cb4d2df: backend command completed with TLDW_TEST_NO_DOC
 2026-09-01 independent review follow-up for the admin UI full-suite CI remediation: reviewer found no Critical/P1 issues and identified one P2 verification gap plus one P3 coverage gap. Added a document-scoped sentinel proving the Incidents-to-Webhooks transition remains same-document; the mutation test replaced SPA activation with a full document load and failed with the sentinel missing, while the restored path passed the canonical lifecycle 1/1 in 37.1s. Expanded backend-environment coverage proves conflicting ambient values are replaced, explicit overrides win, and the single-user project remains isolated. Final focused environment and navigation-guard matrix passed 9/9. No production activation occurred.
 
 2026-09-02 post-CI worker-liveness remediation: Recovered the branch from committed head d0ad929c57834beb51c842bb4105e62aa320b1cd after the original local worktree lost gitdir metadata; the damaged directory remains untouched. Full-suite diagnosis traced activation 503 admin_webhook_delivery_unavailable and a 10-second stale worker heartbeat to WorkerSDK empty-queue backoff, where the only heartbeat ran before acquisition. Commit 007799f2503e0040b4c541621f601393ae16e465 adds a supervised heartbeat task independent of acquisition backoff and active handler execution, compensates for probe/write elapsed time, timestamps after the probe, keeps the fail-closed acquisition heartbeat, hardens physical Incidents-to-Webhooks navigation, and adds bounded readiness diagnostics. Deterministic RED with the real WorkerSDK observed zero independent heartbeat waits instead of three during a 30-second idle backoff; GREEN passed. Final verification: runtime/control-plane 82/82; focused UI 9/9; CI contracts 79/79; full browser JWT 24 passed/1 intentional skip in 1.4m and single-user 1 passed/24 intentional skips in 13.7s; typecheck, Ruff, py_compile, focused Bandit, diff hygiene, and full ESLint with 36 established warnings/0 errors passed. Independent re-review found no remaining Critical, P1, or P2 issues. Evidence: Docs/Evidence/Admin_Webhooks_PR3_Verification.md. PR #2855 remains open and unmerged; no production activation or deployment occurred.
-<!-- SECTION:NOTES:END -->
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->

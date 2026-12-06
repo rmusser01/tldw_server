@@ -1,3 +1,6 @@
+import type { BadgeVariant } from "@/components/ui/primitives/Badge"
+import type { WatchlistSource } from "@/types/watchlists"
+
 export type SourceStatusIconToken =
   | "healthy"
   | "activity"
@@ -11,20 +14,68 @@ export interface SourceStatusVisual {
   iconToken: SourceStatusIconToken
 }
 
-const SOURCE_STATUS_MAP: Record<string, SourceStatusVisual> = {
-  ok: { color: "green", label: "Healthy", iconToken: "healthy" },
-  healthy: { color: "green", label: "Healthy", iconToken: "healthy" },
-  ready: { color: "green", label: "Healthy", iconToken: "healthy" },
-  running: { color: "blue", label: "Running", iconToken: "activity" },
-  pending: { color: "blue", label: "Pending", iconToken: "activity" },
-  queued: { color: "blue", label: "Queued", iconToken: "activity" },
-  backoff: { color: "gold", label: "Backoff", iconToken: "attention" },
-  deferred: { color: "gold", label: "Deferred", iconToken: "attention" },
-  stale: { color: "gold", label: "Stale", iconToken: "attention" },
-  warning: { color: "gold", label: "Warning", iconToken: "attention" },
-  error: { color: "red", label: "Error", iconToken: "error" },
-  failed: { color: "red", label: "Failed", iconToken: "error" },
-  unreachable: { color: "red", label: "Unreachable", iconToken: "error" }
+/** The part of i18next's `t` this module needs. */
+type Translate = (key: string, text: string, vars?: Record<string, unknown>) => unknown
+
+const English: Translate = (_key, text, vars) =>
+  text.replace(/\{\{(\w+)\}\}/g, (_match, name) => String(vars?.[name] ?? ""))
+
+type StatusEntry = Omit<SourceStatusVisual, "label"> & { key: string; text: string }
+
+const entry = (
+  key: string,
+  text: string,
+  color: SourceStatusVisual["color"],
+  iconToken: SourceStatusIconToken
+): StatusEntry => ({ key, text, color, iconToken })
+
+const HEALTHY = entry("healthy", "Healthy", "green", "healthy")
+const UNCHANGED = entry("unchanged", "No changes", "green", "healthy")
+const ERROR = entry("error", "Error", "red", "error")
+
+const SOURCE_STATUS_MAP: Record<string, StatusEntry> = {
+  ok: HEALTHY,
+  healthy: HEALTHY,
+  ready: HEALTHY,
+  running: entry("running", "Running", "blue", "activity"),
+  pending: entry("pending", "Pending", "blue", "activity"),
+  queued: entry("queued", "Queued", "blue", "activity"),
+  backoff: entry("backoff", "Backoff", "gold", "attention"),
+  deferred: entry("deferred", "Deferred", "gold", "attention"),
+  stale: entry("stale", "Stale", "gold", "attention"),
+  warning: entry("warning", "Warning", "gold", "attention"),
+  error: ERROR,
+  failed: entry("failed", "Failed", "red", "error"),
+  unreachable: entry("unreachable", "Unreachable", "red", "error"),
+  "not modified": UNCHANGED,
+  "not modified backoff": UNCHANGED,
+  "forum disabled": entry("forumsOff", "Forums turned off", "default", "neutral"),
+  partial: entry("partial", "Some articles unreadable", "gold", "attention"),
+  skipped: entry("skipped", "Skipped", "gold", "attention")
+}
+
+export const SOURCE_STATUS_BADGE: Record<SourceStatusVisual["color"], BadgeVariant> = {
+  green: "success",
+  blue: "info",
+  gold: "warning",
+  red: "danger",
+  default: "secondary"
+}
+
+const label = (t: Translate, key: string, text: string, vars?: Record<string, unknown>): string =>
+  String(t(`watchlists:sources.statusLabels.${key}`, text, vars))
+
+/** Plain-language labels for the detail after "error:" (an HTTP code or a pipeline stage). */
+const errorLabel = (detail: string, t: Translate): string => {
+  if (detail === "processing" || detail === "extraction") return label(t, "unreadable", "Could not read articles")
+  const code = Number(detail)
+  if (code === 404 || code === 410) return label(t, "notFound", "Not found ({{code}})", { code: detail })
+  if (code === 401 || code === 403) return label(t, "denied", "Access denied ({{code}})", { code: detail })
+  if (code === 429) return label(t, "tooManyRequests", "Too many requests ({{code}})", { code: detail })
+  if (code >= 500) return label(t, "serverError", "Server error ({{code}})", { code: detail })
+  return code > 0
+    ? label(t, "errorCode", "Error ({{code}})", { code: detail })
+    : label(t, ERROR.key, ERROR.text)
 }
 
 const toTitleCase = (value: string): string =>
@@ -37,25 +88,38 @@ const toTitleCase = (value: string): string =>
 const normalizeStatus = (status: string): string =>
   status.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ")
 
+/** Whether the server switched this feed off after repeated failed checks. */
+export const isSourcePaused = (source: Pick<WatchlistSource, "active" | "status">): boolean =>
+  !source.active && normalizeStatus(source.status ?? "").startsWith("paused")
+
 export const getSourceStatusVisual = (
   status: string | null | undefined,
-  active: boolean
+  active: boolean,
+  t: Translate = English
 ): SourceStatusVisual => {
-  if (!active) {
-    return { color: "default", label: "Inactive", iconToken: "neutral" }
+  const normalized = normalizeStatus(status ?? "")
+  // The pipeline qualifies a status after a colon: "error:404", "partial:extraction".
+  const [base, detail = ""] = normalized.split(":", 2)
+
+  if (base === "paused") {
+    return {
+      color: "gold",
+      iconToken: "attention",
+      label: detail
+        ? label(t, "pausedReason", "Paused: {{reason}}", { reason: errorLabel(detail, t) })
+        : label(t, "paused", "Paused after errors")
+    }
   }
 
-  if (!status || !status.trim()) {
-    return { color: "default", label: "Unknown", iconToken: "neutral" }
-  }
+  if (!active) return { color: "default", iconToken: "neutral", label: label(t, "inactive", "Inactive") }
+  if (!normalized) return { color: "default", iconToken: "neutral", label: label(t, "unknown", "Unknown") }
 
-  const normalized = normalizeStatus(status)
-  const mapped = SOURCE_STATUS_MAP[normalized]
-  if (mapped) return mapped
+  const match = SOURCE_STATUS_MAP[normalized] ?? (detail ? SOURCE_STATUS_MAP[base] : undefined)
+  if (!match) return { color: "default", iconToken: "neutral", label: toTitleCase(normalized) }
 
   return {
-    color: "default",
-    label: toTitleCase(normalized),
-    iconToken: "neutral"
+    color: match.color,
+    iconToken: match.iconToken,
+    label: match === ERROR ? errorLabel(detail, t) : label(t, match.key, match.text)
   }
 }

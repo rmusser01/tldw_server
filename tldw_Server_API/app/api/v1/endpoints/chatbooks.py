@@ -34,7 +34,6 @@ from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
-from tldw_Server_API.app.core.Metrics.metrics_manager import increment_counter
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_request_user, rbac_rate_limit, User
 
 from ....core.Chatbooks.chatbook_models import ContentType, ExportJob, ExportStatus, ImportJob
@@ -45,7 +44,7 @@ from ....core.Chatbooks.quota_manager import QuotaManager
 from ....core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from ....core.DB_Management.db_path_utils import DatabasePaths
 from ....core.Utils.path_utils import safe_join
-from ._pagination_utils import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user as get_chacha_db
 from ..schemas.chatbook_schemas import (
     CancelJobResponse,
@@ -75,6 +74,8 @@ from ..schemas.chatbook_schemas import (
 from ..schemas.chatbook_schemas import (
     ChatbookVersion as SchemaChatbookVersion,
 )
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
+import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 
 _CHATBOOKS_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -99,7 +100,7 @@ router = APIRouter(prefix="/chatbooks", tags=["chatbooks"])
 
 # Use central limiter instance
 
-_ADMIN_CLAIM_PERMISSIONS = {"*", "system.configure"}
+_ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 _IMPORT_UPLOAD_PREFIX_RE = re.compile(r"^import_[0-9a-fA-F]{32}_(.+)$")
 _QUOTED_ABSOLUTE_PATH_RE = re.compile(
     r"([\"'])((?:[A-Za-z]:\\|\\\\|/)[^\"'\r\n]+)\1"
@@ -174,7 +175,7 @@ def _safe_import_chatbook_name(metadata: dict) -> str | None:
 def _safe_increment_metric(metric_name: str, labels: dict, error_context: str = "") -> None:
     """Safely increment a metric, logging failures without raising."""
     try:
-        increment_counter(metric_name, labels=labels)
+        _metrics_manager.increment_counter(metric_name, labels=labels)
     except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
         logger.debug("metrics increment failed")
 
@@ -554,19 +555,6 @@ async def create_chatbook(
         if not valid:
             raise HTTPException(status_code=400, detail=error)
 
-        # Initialize quota manager (DB-backed)
-        quota_manager = QuotaManager(str(user.id), getattr(user, "tier", "free"), db=service.db)
-
-        # Check export quota
-        allowed, message = await quota_manager.check_export_quota()
-        if not allowed:
-            raise HTTPException(status_code=429, detail=message)
-
-        # Check concurrent jobs quota
-        allowed, message = await quota_manager.check_concurrent_jobs()
-        if not allowed:
-            raise HTTPException(status_code=429, detail=message)
-
         # Convert explicit allowlists to core ContentType enums. None/{} is full-account mode.
         content_selections = None
         if request_data.content_selections:
@@ -785,7 +773,9 @@ async def import_chatbook(
     import_embeddings: bool | None = Form(None),
     async_mode: bool | None = Form(None),
     async_mode_query: bool | None = Query(None, alias="async_mode"),
-    content_selections: str | None = Form(None),
+    content_selections: str | None = Form(
+        None, description="JSON object of content IDs by type. Omit for all manifest items or send {} for none."
+    ),
     selected_openwebui_user_id: str | None = Form(None),
     service: ChatbookService = Depends(get_chatbook_service),
     user: User = Depends(get_request_user),
@@ -858,18 +848,7 @@ async def import_chatbook(
                 detail="selected_openwebui_user_id is required for OpenWebUI DB imports",
             )
 
-        # Initialize quota manager (DB-backed)
         quota_manager = QuotaManager(str(user.id), getattr(user, "tier", "free"), db=service.db)
-
-        # Check import quota
-        allowed, message = await quota_manager.check_import_quota()
-        if not allowed:
-            raise HTTPException(status_code=429, detail=message)
-
-        # Check concurrent jobs quota
-        allowed, message = await quota_manager.check_concurrent_jobs()
-        if not allowed:
-            raise HTTPException(status_code=429, detail=message)
 
         if (
             import_request.source_format
@@ -940,21 +919,13 @@ async def import_chatbook(
                 )
                 raise HTTPException(status_code=400, detail=error)
 
-        # Convert content selections if provided (schema enum or string keys)
-        content_selections = None
-        if import_request.content_selections:
-            content_selections = {}
-            for content_type, ids in import_request.content_selections.items():
-                ct_val = content_type.value if hasattr(content_type, "value") else str(content_type)
-                content_selections[ContentType(ct_val)] = ids
-
         # Import chatbook
         rid = ensure_request_id(request)
         ensure_traceparent(request)
         success, message, result = await service.import_chatbook(
             file_path=str(temp_file),
             source_filename=safe_filename,
-            content_selections=content_selections,
+            content_selections=import_request.content_selections,
             conflict_resolution=import_request.conflict_resolution,
             prefix_imported=import_request.prefix_imported,
             import_media=import_request.import_media,
@@ -1152,9 +1123,6 @@ async def preview_chatbook(
         allowed, message = await quota_manager.check_file_size(file_size)
         if not allowed:
             raise HTTPException(status_code=413, detail=message)
-
-        if file_size > 100 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="File too large. Maximum size is 100MB for preview")
 
         # Save uploaded file to secure temp location with sanitized name
         temp_dir = _setup_secure_temp_directory(str(user.id))
@@ -1781,7 +1749,9 @@ async def download_chatbook(
             import hashlib
             import hmac
 
-            msg = f"{job_id}:{exp_int}".encode()
+            # The owner is part of the signed message, so a token minted for one
+            # account cannot be replayed by another even if it leaks.
+            msg = f"{job_id}:{exp_int}:{job.user_id}".encode()
             expected = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
             if not hmac.compare_digest(expected, token):
                 raise HTTPException(status_code=403, detail="Invalid signature")

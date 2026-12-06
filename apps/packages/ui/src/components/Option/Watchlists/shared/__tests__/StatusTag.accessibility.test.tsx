@@ -40,6 +40,13 @@ describe("StatusTag accessibility labels", () => {
     expect(badge).toHaveAttribute("data-ds-size", "sm")
   })
 
+  it("shows a partial run as a warning", () => {
+    const { container } = render(<StatusTag status="partial" />)
+
+    expect(screen.getByLabelText("Run status: Partly completed")).toBeInTheDocument()
+    expect(container.querySelector('[data-ds-component="Badge"]')).toHaveAttribute("data-ds-variant", "warning")
+  })
+
   it("renders backend succeeded status as a successful completed run", () => {
     const { container } = render(<StatusTag status="succeeded" />)
     const badge = container.querySelector('[data-ds-component="Badge"]')

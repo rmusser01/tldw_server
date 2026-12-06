@@ -8,6 +8,7 @@ from starlette.requests import Request
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints import llamacpp as lp
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.tests.LLM_Local.conftest import override_llamacpp_request_user
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import InferenceError
 
 
@@ -59,11 +60,13 @@ class _DefaultMgr:
 
 
 def _make_app_with_manager(manager) -> FastAPI:  # noqa: ANN001
+    """Build an app serving the Llama.cpp router with auth and rate limits stubbed."""
     app = FastAPI()
     app.include_router(lp.router, prefix="/api/v1")
     app.state.llm_manager = manager
 
     async def _fake_get_auth_principal(request: Request) -> AuthPrincipal:  # type: ignore[override]
+        """Attach an admin principal and the auth context the routes expect."""
         principal = _admin_principal()
         ip = request.client.host if getattr(request, "client", None) else None
         ua = request.headers.get("User-Agent") if getattr(request, "headers", None) else None
@@ -77,11 +80,15 @@ def _make_app_with_manager(manager) -> FastAPI:  # noqa: ANN001
         return principal
 
     async def _fake_check_rate_limit() -> None:
+        """Stand in for the router's rate limiter."""
         return
 
     app.dependency_overrides[auth_deps.get_auth_principal] = _fake_get_auth_principal
     app.dependency_overrides[auth_deps.check_rate_limit] = _fake_check_rate_limit
     app.dependency_overrides[lp.check_rate_limit] = _fake_check_rate_limit
+    # /llamacpp/inference authenticates like every other route on this router.
+    # These tests are about inference behaviour, so stand in a caller.
+    override_llamacpp_request_user(app)
     return app
 
 
@@ -238,3 +245,57 @@ def test_llamacpp_inference_inference_error_returns_safe_unavailable_detail():
     assert "backend exploded" not in detail
     assert "/private/llama.cpp" not in detail
     assert "api_key" not in detail.lower()
+
+
+@pytest.mark.unit
+def test_llamacpp_inference_requires_authentication() -> None:
+    """Running inference must not be free to an unauthenticated caller.
+
+    Every other route on this router carries `check_rate_limit`, and the
+    management ones add `RequireRole("admin")`. This one had neither, so anyone
+    who could reach the server could spend its GPU.
+    """
+    app = FastAPI()
+    app.include_router(lp.router, prefix="/api/v1")
+    app.state.llm_manager = _DefaultMgr()
+
+    async def _fake_check_rate_limit() -> None:
+        return
+
+    app.dependency_overrides[auth_deps.check_rate_limit] = _fake_check_rate_limit
+    app.dependency_overrides[lp.check_rate_limit] = _fake_check_rate_limit
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/llamacpp/inference",
+            json={"messages": [{"role": "user", "content": "hello"}]},
+        )
+
+    assert response.status_code in (401, 403), response.text
+
+
+@pytest.mark.parametrize(
+    ("override_kwargs", "healthy", "status", "code"),
+    [({"is_enabled": False}, True, 403, "provider_disabled"), ({}, False, 503, "credential_store_unavailable")],
+    ids=["provider-disabled", "store-unavailable"],
+)
+def test_llamacpp_inference_refuses_an_admin_disabled_provider(override_kwargs, healthy, status, code) -> None:
+    """TASK-15581: this route posts to the managed server itself, not through an adapter, so it checks the admin
+    provider override: a disabled llama.cpp is refused for every caller before anything runs, and a store that
+    cannot be read is a 503."""
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    class _Mgr(_DefaultMgr):
+        async def run_inference(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            raise AssertionError("a refused call must not run")
+
+    set_llm_provider_overrides_cache_for_tests(
+        {"llama.cpp": LLMProviderOverride(provider="llama.cpp", **override_kwargs)}, healthy=healthy
+    )
+    with TestClient(_make_app_with_manager(_Mgr())) as client:
+        response = client.post("/api/v1/llamacpp/inference", json={"messages": [{"role": "user", "content": "hello"}]})
+
+    assert (response.status_code, response.json()["detail"]["error_code"]) == (status, code)

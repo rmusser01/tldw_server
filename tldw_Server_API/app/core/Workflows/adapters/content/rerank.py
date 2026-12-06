@@ -5,12 +5,13 @@ This module includes the reranking adapter.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.content._config import RerankConfig
@@ -172,7 +173,7 @@ async def run_rerank_adapter(config: dict[str, Any], context: dict[str, Any]) ->
             doc_objects.append(doc_obj)
 
         # Create reranker and run
-        reranker = create_reranker(strategy_enum, rerank_config)
+        reranker = await asyncio.to_thread(create_reranker, strategy_enum, rerank_config)
         scored_docs: list[ScoredDocument] = await reranker.rerank(query, doc_objects)
 
         # Convert results

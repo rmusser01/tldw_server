@@ -1,5 +1,6 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { type PopoverProps } from "antd"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ControlRow } from "../ControlRow"
 
@@ -14,9 +15,7 @@ type MockChildrenProps = {
   children?: React.ReactNode
 }
 
-type MockPopoverProps = MockChildrenProps & {
-  content?: React.ReactNode
-}
+type MockPopoverProps = PopoverProps
 
 type MockSwitchProps = {
   checked?: boolean
@@ -29,17 +28,9 @@ type MockInputProps = React.InputHTMLAttributes<HTMLInputElement> & {
   onPressEnter?: () => void
 }
 
-const createDeferred = <T,>() => {
-  let resolve!: (value: T) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((promiseResolve, promiseReject) => {
-    resolve = promiseResolve
-    reject = promiseReject
-  })
-  return { promise, resolve, reject }
-}
-
 const mocks = vi.hoisted(() => ({
+  useNativePopover: false,
+  runtimeId: "handoff-extension" as string | undefined,
   selectedAssistant: null as null | {
     kind: "character"
     id: string
@@ -54,12 +45,8 @@ const mocks = vi.hoisted(() => ({
   tabsCreate: vi.fn(),
   createSidepanelChatHandoff: vi.fn(),
   consumeSidepanelChatHandoff: vi.fn(),
-  buildSidepanelChatHandoffRoute: vi.fn(
-    (basePath: string, handoffId: string) => {
-      const separator = basePath.includes("?") ? "&" : "?"
-      return `${basePath}${separator}handoff=${handoffId}`
-    }
-  ),
+  buildSidepanelChatHandoffRoute:
+    vi.fn<(basePath: string, handoffId: string) => string>(),
   setToolCatalog: vi.fn(),
   setToolCatalogId: vi.fn(),
   setToolModules: vi.fn(),
@@ -71,7 +58,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("wxt/browser", () => ({
   browser: {
     runtime: {
-      id: "handoff-extension",
+      get id() { return mocks.runtimeId },
       getURL: mocks.runtimeGetURL
     },
     tabs: {
@@ -80,13 +67,21 @@ vi.mock("wxt/browser", () => ({
   }
 }))
 
-vi.mock("@/services/sidepanel-chat-handoff", () => ({
-  createSidepanelChatHandoff: mocks.createSidepanelChatHandoff,
-  consumeSidepanelChatHandoff: mocks.consumeSidepanelChatHandoff,
-  buildSidepanelChatHandoffRoute: mocks.buildSidepanelChatHandoffRoute
-}))
+vi.mock("@/services/sidepanel-chat-handoff", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/services/sidepanel-chat-handoff")>();
+  mocks.buildSidepanelChatHandoffRoute.mockImplementation(
+    actual.buildSidepanelChatHandoffRoute,
+  );
+  return {
+    createSidepanelChatHandoff: mocks.createSidepanelChatHandoff,
+    consumeSidepanelChatHandoff: mocks.consumeSidepanelChatHandoff,
+    buildSidepanelChatHandoffRoute: mocks.buildSidepanelChatHandoffRoute,
+  };
+});
 
-vi.mock("antd", () => {
+vi.mock("antd", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("antd")>()
   const Select = ({ children, ...props }: MockSelectProps) => (
     <select
       aria-label={props["aria-label"]}
@@ -116,18 +111,16 @@ vi.mock("antd", () => {
   }
 
   return {
+    ConfigProvider: actual.ConfigProvider,
     Input: ({ onPressEnter: _onPressEnter, ...props }: MockInputProps) => (
       <input {...props} />
     ),
     InputNumber: (props: React.InputHTMLAttributes<HTMLInputElement>) => (
       <input type="number" {...props} />
     ),
-    Popover: ({ children, content }: MockPopoverProps) => (
-      <>
-        {children}
-        <div data-testid="mock-popover-content">{content}</div>
-      </>
-    ),
+    Popover: (props: MockPopoverProps) => mocks.useNativePopover
+      ? <actual.Popover {...props} />
+      : <>{props.children}<div data-testid="mock-popover-content">{props.content as React.ReactNode}</div></>,
     Radio,
     Select,
     Switch: ({
@@ -150,9 +143,15 @@ vi.mock("antd", () => {
   }
 })
 
-vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: [] })
-}))
+vi.mock("@tanstack/react-query", async (original) => {
+  const actual = await original<typeof import("@tanstack/react-query")>()
+  const queryClient = new actual.QueryClient()
+  return {
+    ...actual,
+    useQuery: () => ({ data: [] }),
+    useQueryClient: () => queryClient
+  }
+})
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -259,240 +258,109 @@ const defaultProps = () => ({
   isConnected: true
 })
 
-describe("ControlRow sidepanel chat handoff", () => {
+const fullPage = (overrides: Record<string, unknown> = {}) => ({
+  label: "Open in full page",
+  description: "Opens this chat in a new tab, with your draft and page references. Your draft also stays here.",
+  pending: false,
+  disabled: false,
+  target: "extension" as const,
+  disabledReason: null,
+  webUi: null,
+  open: vi.fn(async () => true),
+  ...overrides
+})
+
+/**
+ * XP-09 (#3101): More tools has one "Open in full page" action. It replaces
+ * "Expand in full page" and "Copy draft & page references"; the composer's
+ * useSidepanelOpenFullPage decides what it carries (see its own tests).
+ */
+describe("ControlRow Open in full page", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.useNativePopover = false
+    mocks.runtimeId = "handoff-extension"
     mocks.selectedAssistant = null
-    mocks.createSidepanelChatHandoff.mockResolvedValue({
-      id: "handoff-123",
-      source: "sidepanel-chat",
-      createdAt: "2026-05-29T00:00:00.000Z",
-      expiresAt: "2026-05-29T00:10:00.000Z",
-      draft: { text: "Summarize this" }
-    })
-    vi.spyOn(window, "open").mockImplementation(() => null)
   })
 
-  it("keeps Open full app route-only with no handoff parameter", () => {
-    render(<ControlRow {...defaultProps()} draftMessage="draft text" />)
-
-    fireEvent.click(screen.getByTestId("chat-open-full-app"))
-
-    expect(mocks.runtimeGetURL).toHaveBeenCalledWith("/options.html#/chat")
-    expect(mocks.tabsCreate).toHaveBeenCalledWith({
-      url: "chrome-extension://handoff/options.html#/chat"
-    })
-    expect(mocks.createSidepanelChatHandoff).not.toHaveBeenCalled()
-    expect(mocks.buildSidepanelChatHandoffRoute).not.toHaveBeenCalled()
+  it("offers one Open in full page action and no separate draft copy", () => {
+    render(<ControlRow {...defaultProps()} fullPage={fullPage()} />)
+    expect(screen.getAllByRole("button", { name: /full page|full chat|full app|full extension/i })).toHaveLength(1)
+    expect(screen.getByRole("button", { name: "Open in full page" })).toHaveAccessibleDescription(
+      "Opens this chat in a new tab, with your draft and page references. Your draft also stays here."
+    )
+    expect(screen.queryByRole("button", { name: "Copy draft & page references" })).toBeNull()
+    expect(screen.queryByTestId("chat-continue-in-webui")).toBeNull()
   })
 
-  it("creates a handoff package and opens /chat?handoff=<id>", async () => {
-    render(<ControlRow {...defaultProps()} draftMessage="Summarize this" />)
-
-    fireEvent.click(screen.getByTestId("chat-continue-in-webui"))
-
-    await waitFor(() => {
-      expect(mocks.createSidepanelChatHandoff).toHaveBeenCalledWith({
-        draftText: "Summarize this",
-        pageContext: undefined,
-        routeIntent: {
-          path: "/chat"
-        }
-      })
-    })
-    expect(mocks.buildSidepanelChatHandoffRoute).toHaveBeenCalledWith(
-      "/chat",
-      "handoff-123"
-    )
-    expect(mocks.runtimeGetURL).toHaveBeenCalledWith(
-      "/options.html#/chat?handoff=handoff-123"
-    )
-    expect(mocks.tabsCreate).toHaveBeenCalledWith({
-      url: "chrome-extension://handoff/options.html#/chat?handoff=handoff-123"
-    })
-  })
-
-  it("ignores a second click while handoff creation is still pending", async () => {
-    const deferred = createDeferred<{
-      id: string
-      source: "sidepanel-chat"
-      createdAt: string
-      expiresAt: string
-      draft: { text: string }
-    }>()
-    mocks.createSidepanelChatHandoff.mockReturnValueOnce(deferred.promise)
-    render(<ControlRow {...defaultProps()} draftMessage="Summarize this" />)
-
-    const continueButton = screen.getByTestId("chat-continue-in-webui")
-    fireEvent.click(continueButton)
-    fireEvent.click(continueButton)
-
-    await waitFor(() => {
-      expect(mocks.createSidepanelChatHandoff).toHaveBeenCalledTimes(1)
-    })
-    expect(continueButton).toBeDisabled()
-    expect(mocks.tabsCreate).not.toHaveBeenCalled()
-
-    deferred.resolve({
-      id: "handoff-pending",
-      source: "sidepanel-chat",
-      createdAt: "2026-05-29T00:00:00.000Z",
-      expiresAt: "2026-05-29T00:10:00.000Z",
-      draft: { text: "Summarize this" }
-    })
-
-    await waitFor(() => {
-      expect(mocks.tabsCreate).toHaveBeenCalledTimes(1)
-    })
-    expect(mocks.tabsCreate).toHaveBeenCalledWith({
-      url: "chrome-extension://handoff/options.html#/chat?handoff=handoff-pending"
-    })
-  })
-
-  it("merges handoff into active character route params", async () => {
-    mocks.selectedAssistant = {
-      kind: "character",
-      id: "char-review",
-      name: "Review Guide"
-    }
-
-    render(
-      <ControlRow
-        {...defaultProps()}
-        selectedCharacterId="char-review"
-        draftMessage="Continue the scene"
-      />
-    )
-
-    fireEvent.click(screen.getByTestId("chat-continue-in-webui"))
-
-    await waitFor(() => {
-      expect(mocks.createSidepanelChatHandoff).toHaveBeenCalledWith({
-        draftText: "Continue the scene",
-        pageContext: undefined,
-        routeIntent: {
-          path: "/chat?mode=character&characterId=char-review",
-          mode: "character",
-          characterId: "char-review"
-        }
-      })
-    })
-    expect(mocks.buildSidepanelChatHandoffRoute).toHaveBeenCalledWith(
-      "/chat?mode=character&characterId=char-review",
-      "handoff-123"
-    )
-    expect(mocks.runtimeGetURL).toHaveBeenCalledWith(
-      "/options.html#/chat?mode=character&characterId=char-review&handoff=handoff-123"
-    )
-  })
-
-  it("does not serialize draft, snippets, title, or URL content into the URL", async () => {
-    const pageContext = {
-      title: "Sensitive Article",
-      url: "https://example.test/private",
-      snippets: [
-        {
-          kind: "visible-context" as const,
-          label: "Selected tab",
-          text: "private selected snippet"
-        }
-      ]
-    }
-    render(
-      <ControlRow
-        {...defaultProps()}
-        draftMessage="private draft text"
-        hasVisiblePageContextForHandoff
-        getVisiblePageContextForHandoff={() => pageContext}
-      />
-    )
-
-    fireEvent.click(screen.getByTestId("chat-continue-in-webui"))
-
-    await waitFor(() => {
-      expect(mocks.tabsCreate).toHaveBeenCalled()
-    })
-    const openedUrl = String(mocks.tabsCreate.mock.calls.at(-1)?.[0]?.url)
-    expect(openedUrl).toContain("handoff=handoff-123")
-    expect(openedUrl).not.toContain("private%20draft")
-    expect(openedUrl).not.toContain("private selected snippet")
-    expect(openedUrl).not.toContain("Sensitive")
-    expect(openedUrl).not.toContain("example.test")
-    expect(mocks.createSidepanelChatHandoff).toHaveBeenCalledWith({
-      draftText: "private draft text",
-      pageContext,
-      routeIntent: {
-        path: "/chat"
-      }
-    })
-  })
-
-  it("shows a disabled Continue in WebUI action when no draft or context exists", () => {
-    render(<ControlRow {...defaultProps()} draftMessage="   " />)
-
-    const continueButton = screen.getByTestId("chat-continue-in-webui")
-
-    expect(continueButton).toBeDisabled()
-  })
-
-  it("shows a warning and does not open when visible context is gone at click time", async () => {
-    render(
-      <ControlRow
-        {...defaultProps()}
-        draftMessage="   "
-        hasVisiblePageContextForHandoff
-        getVisiblePageContextForHandoff={() => undefined}
-      />
-    )
-
-    fireEvent.click(screen.getByTestId("chat-continue-in-webui"))
-
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Nothing to continue in WebUI"
-    )
+  it("runs the composer's action", () => {
+    const action = fullPage()
+    render(<ControlRow {...defaultProps()} fullPage={action} />)
+    fireEvent.click(screen.getByRole("button", { name: "Open in full page" }))
+    expect(action.open).toHaveBeenCalledOnce()
     expect(mocks.createSidepanelChatHandoff).not.toHaveBeenCalled()
     expect(mocks.tabsCreate).not.toHaveBeenCalled()
   })
 
-  it("shows an error and does not open a tab when handoff creation fails", async () => {
-    mocks.createSidepanelChatHandoff.mockRejectedValueOnce(new Error("storage failed"))
-    render(<ControlRow {...defaultProps()} draftMessage="Summarize this" />)
-
-    fireEvent.click(screen.getByTestId("chat-continue-in-webui"))
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Could not continue in WebUI"
-    )
-    expect(mocks.tabsCreate).not.toHaveBeenCalled()
-    expect(window.open).not.toHaveBeenCalled()
+  it.each([
+    ["not ready", { disabled: true }],
+    ["already opening", { pending: true }]
+  ])("is disabled while %s", (_state, overrides) => {
+    const action = fullPage(overrides)
+    render(<ControlRow {...defaultProps()} fullPage={action} />)
+    const open = screen.getByRole("button", { name: "Open in full page" })
+    expect(open).toBeDisabled()
+    fireEvent.click(open)
+    expect(action.open).not.toHaveBeenCalled()
   })
 
-  it("falls back to window.open when Continue in WebUI tab creation rejects", async () => {
-    mocks.tabsCreate.mockRejectedValueOnce(new Error("tab create blocked"))
-    vi.mocked(window.open).mockImplementationOnce(() => ({ closed: false }) as Window)
-    render(<ControlRow {...defaultProps()} draftMessage="Summarize this" />)
-
-    fireEvent.click(screen.getByTestId("chat-continue-in-webui"))
-
-    await waitFor(() => {
-      expect(window.open).toHaveBeenCalledWith(
-        "chrome-extension://handoff/options.html#/chat?handoff=handoff-123",
-        "_blank"
-      )
-    })
-    expect(mocks.consumeSidepanelChatHandoff).not.toHaveBeenCalled()
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  it("adds Open in WebUI, with its own description, when a WebUI is configured", () => {
+    const openWebUi = vi.fn(async () => true)
+    render(<ControlRow {...defaultProps()} fullPage={fullPage({ webUi: { label: "Open in WebUI", description: "Opens the WebUI with your draft.", open: openWebUi } })} />)
+    const item = screen.getByRole("button", { name: "Open in WebUI" })
+    expect(item).toHaveAccessibleDescription("Opens the WebUI with your draft.")
+    fireEvent.click(item)
+    expect(openWebUi).toHaveBeenCalledOnce()
   })
 
-  it("consumes the handoff and shows an error when Continue in WebUI cannot open", async () => {
-    mocks.tabsCreate.mockRejectedValueOnce(new Error("tab create blocked"))
-    render(<ControlRow {...defaultProps()} draftMessage="Summarize this" />)
+  it("leaves the action out when the composer offers none", () => {
+    render(<ControlRow {...defaultProps()} />)
+    expect(screen.queryByRole("button", { name: "Open in full page" })).toBeNull()
+  })
+})
 
-    fireEvent.click(screen.getByTestId("chat-continue-in-webui"))
+/**
+ * XP-12 (#3101), decision [12]: the side panel's composer uses the full
+ * page's names and groups, in the full page's order, without a rebuild.
+ */
+describe("ControlRow vocabulary matches the full page (XP-12)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.useNativePopover = false
+    mocks.runtimeId = "handoff-extension"
+    mocks.selectedAssistant = null
+  })
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Could not continue in WebUI"
-    )
-    expect(mocks.consumeSidepanelChatHandoff).toHaveBeenCalledWith("handoff-123")
+  it("names the toolbar controls as the full page does", () => {
+    render(<ControlRow {...defaultProps()} fullPage={fullPage()} />)
+    expect(screen.getByRole("button", { name: "Search & Context" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Web search" })).toBeInTheDocument()
+    expect(screen.getByTestId("chat-attach-image")).toHaveAccessibleName("Attach image")
+    expect(screen.getByRole("button", { name: "Tools" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /knowledge search|more tools|^web$/i })).toBeNull()
+  })
+
+  // Review fix: lane 7A's full page ends Tools with a "More tools" group.
+  it("groups Tools like the full page: Context setup, Response & tools, then More tools", () => {
+    render(<ControlRow {...defaultProps()} fullPage={fullPage()} />)
+    const menu = screen.getByTestId("mock-popover-content").textContent ?? ""
+    const order = ["Context setup", "Web search", "Response & tools", "Tool choice", "MCP tools", "More tools", "Images", "Vision", "Attach image", "Advanced", "Open in full page"]
+      .map((label) => menu.indexOf(label))
+    expect(order.every((index) => index >= 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+    expect(menu).not.toContain("Search & Vision")
+    expect(menu).not.toContain("Upload Image")
+    expect(menu).not.toContain("Quick actions")
+    expect(menu).not.toContain("Knowledge Search")
   })
 })

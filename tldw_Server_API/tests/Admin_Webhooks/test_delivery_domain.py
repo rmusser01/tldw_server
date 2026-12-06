@@ -46,7 +46,7 @@ from tldw_Server_API.tests.Admin_Webhooks.test_repository_sqlite import (
     sqlite_repo,
 )
 
-pytest_plugins = ("tldw_Server_API.tests.AuthNZ.conftest",)
+pytest_plugins = ("tldw_Server_API.tests._plugins.authnz_full_fixtures",)
 
 NOW = datetime(2026, 8, 23, 12, 0, tzinfo=timezone.utc)
 API_VERSION = "2026-07-01"
@@ -1021,3 +1021,13 @@ async def test_capture_rechecks_key_state_after_lock(
         reason_code=reason_code,
         locked_updates=updates,
     )
+
+
+@pytest.mark.unit
+def test_the_lifecycle_reason_rule_lives_in_domain() -> None:
+    from tldw_Server_API.app.core.Admin_Webhooks import delivery, domain
+    assert (
+        domain.registration_work_lifecycle_reason.__module__
+        == "tldw_Server_API.app.core.Admin_Webhooks.domain"
+    )
+    assert delivery.registration_work_lifecycle_reason is domain.registration_work_lifecycle_reason

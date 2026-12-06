@@ -7,12 +7,13 @@ the /api/v1/chat/completions endpoint so the endpoint can orchestrate at a
 higher level. The goal is to reduce duplication and cognitive load while
 keeping the wire behavior identical.
 """
+
 from __future__ import annotations
 
 import asyncio
 import base64
 import contextlib
-import copy
+import hashlib
 import inspect
 import json as _json
 import os
@@ -22,8 +23,7 @@ import time
 import uuid as _uuid
 from collections.abc import AsyncIterator, Awaitable, Iterator, Mapping
 from dataclasses import dataclass
-from functools import lru_cache, partial
-from pathlib import Path
+from functools import partial
 from typing import Any, Callable
 
 from fastapi import HTTPException, status
@@ -31,20 +31,12 @@ from fastapi.encoders import jsonable_encoder
 from loguru import logger
 from starlette.responses import StreamingResponse
 
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import DEFAULT_CHARACTER_NAME
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditEventType,
     MandatoryAuditWriteError,
 )
-from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
-    ByokResolutionError,
-    ServerFallbackCredentials,
-    resolve_static_server_fallback,
-)
-from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
-    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-)
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import replace_placeholders
+from tldw_Server_API.app.core.Character_Chat.constants import DEFAULT_CHARACTER_NAME
 from tldw_Server_API.app.core.Character_Chat.modules.character_utils import (
     map_sender_to_role,
     sanitize_sender_name,
@@ -70,8 +62,10 @@ from tldw_Server_API.app.core.Chat.chat_exceptions import get_request_id
 
 # Reuse existing helpers from chat_helpers and prompt templating
 from tldw_Server_API.app.core.Chat.chat_helpers import (
+    first_user_message_text,
     get_or_create_character_context,
     get_or_create_conversation,
+    lookup_default_character_card_cached,
 )
 from tldw_Server_API.app.core.Chat.chat_logging import (
     exception_summary,
@@ -79,18 +73,37 @@ from tldw_Server_API.app.core.Chat.chat_logging import (
     text_summary,
 )
 from tldw_Server_API.app.core.Chat.chat_loop_engine import is_chat_loop_mode_enabled
-from tldw_Server_API.app.core.Chat.completion_pipeline import ChatCompletionPipeline
+from tldw_Server_API.app.core.Chat.generation_metadata import (
+    GENERATION_STATUS_COMPLETE,
+    GENERATION_STATUS_LENGTH,
+    build_generation_metadata,
+    moonshot_reasoning_event,
+)
+from tldw_Server_API.app.core.Chat.history_selection import (
+    REPLY_ACTION_REFUSED_QUESTION,
+    REPLY_ACTION_REFUSED_REQUEST,
+    HistorySelectionError,
+    HistorySelectionSnapshotV1,
+    reply_action_refusal,
+)
+from tldw_Server_API.app.core.Chat.knowledge_save import strip_reasoning_blocks
 from tldw_Server_API.app.core.Chat.message_utils import should_persist_message_role
 from tldw_Server_API.app.core.Chat.moderation_pipeline import (
     OutputModerationRuntime,
     apply_output_safety_to_choices,
+    prepare_saved_stream_reply,
 )
 from tldw_Server_API.app.core.Chat.persistence_service import (
+    NativeStreamPersistence,
     build_assistant_message_payload,
+    is_saved_call_placeholder,
     save_assistant_message,
     save_tool_messages,
 )
-from tldw_Server_API.app.core.Chat.prompt_cost_envelope import build_prompt_cost_envelope
+from tldw_Server_API.app.core.Chat.prompt_cost_envelope import (
+    build_prompt_cost_envelope,
+    estimate_segment_tokens,
+)
 from tldw_Server_API.app.core.Chat.prompt_cost_guardrails import (
     PromptCostGuardrailDecision,
     evaluate_prompt_cost_guardrails,
@@ -160,28 +173,46 @@ from tldw_Server_API.app.core.config import (
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_config_option_names,
     custom_openai_provider_name,
-    custom_openai_provider_number,
     iter_custom_openai_provider_numbers,
 )
-from tldw_Server_API.app.core.exceptions import EgressPolicyError, raise_detached_error
-from tldw_Server_API.app.core.LLM_Calls import adapter_registry as _adapter_registry
-from tldw_Server_API.app.core.LLM_Calls.capability_registry import ProviderCallPolicy
-from tldw_Server_API.app.core.LLM_Calls.error_utils import (
-    privacy_safe_chat_error,
-    provider_error_privacy_scope,
+from tldw_Server_API.app.core.exceptions import (
+    ChatModelNotAvailableError,
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+    raise_detached_error,
+)
+from tldw_Server_API.app.core.LLM_Calls.gateway import (  # noqa: F401 - re-exported; callers move to the gateway (TASK-13950.27)
+    infer_provider_from_model_catalog,
+    invalidate_model_alias_caches,
+    normalize_request_provider_and_model,
+    perform_chat_api_call,
+    perform_chat_api_call_async,
+    resolve_provider_and_model,
+    resolve_provider_api_key,
+)
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+
+# isort: split
+from tldw_Server_API.app.core.LLM_Calls.gateway import (  # used by build_call_params_from_request and the known-models helpers
+    _provider_inventory_endpoint,
+    _raise_inventory_failure,
+    official_moonshot_chat_base_url,
 )
 from tldw_Server_API.app.core.LLM_Calls.llamacpp_request_extensions import (
     resolve_llamacpp_request_extensions,
     resolve_llamacpp_runtime_caps,
 )
-from tldw_Server_API.app.core.LLM_Calls.openrouter_model_inventory import (
-    clear_openrouter_model_cache as _clear_openrouter_model_cache_shared,
-)
-from tldw_Server_API.app.core.LLM_Calls.openrouter_model_inventory import (
-    discover_openrouter_models as _discover_openrouter_models_shared,
+from tldw_Server_API.app.core.LLM_Calls.provider_config_resolution import resolve_provider_model_value
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+from tldw_Server_API.app.core.LLM_Calls.provider_model_inventory import (
+    CLOUD_MODEL_PROVIDERS,
+    discover_provider_models,
+    has_model_listing,
+    resolve_provider_model_selection,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import normalize_catalog_provider_for_chat
-from tldw_Server_API.app.core.LLM_Calls.routing.models import RoutingDecision
+from tldw_Server_API.app.core.LLM_Calls.provider_results import MOONSHOT_REASONING_KEY, bounded_moonshot_reasoning
+from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line, sse_data, sse_done
 from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
 from tldw_Server_API.app.core.LLM_Calls.structured_generation import (
     StructuredGenerationCapabilityError,
@@ -192,25 +223,30 @@ from tldw_Server_API.app.core.LLM_Calls.structured_generation import (
     negotiate_structured_response_mode,
     parse_and_validate_structured_output,
 )
+from tldw_Server_API.app.core.LLM_Calls.usage_accounting import _approx_tokens, _StreamUsage, _usage_tokens
 from tldw_Server_API.app.core.Moderation.moderation_service import get_moderation_service
 from tldw_Server_API.app.core.Moderation.review_service import (
     capture_moderation_review_item,
     is_moderation_review_capture_enabled,
 )
 from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
-from tldw_Server_API.app.core.testing import (
-    is_test_mode as _shared_is_test_mode,
-)
+from tldw_Server_API.app.core.Persona.conversation_admission import require_current_persona
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
-from tldw_Server_API.app.core.Usage.llm_usage_normalizer import normalize_llm_usage
+from tldw_Server_API.app.core.Usage.llm_accounting import submit_accounting
+from tldw_Server_API.app.core.Usage.llm_call_context import call_credential_source
+from tldw_Server_API.app.core.Usage.llm_usage_normalizer import normalize_llm_usage, usage_with_service_tier
 from tldw_Server_API.app.core.Usage.pricing_catalog import (
-    get_pricing_catalog,
     list_provider_models,
 )
 from tldw_Server_API.app.core.Usage.usage_tracker import log_llm_usage
 from tldw_Server_API.app.core.Utils.cpu_bound_handler import process_large_json_async
+from tldw_Server_API.app.core.Chat import call_state as _call_state
+from tldw_Server_API.app.core.Chat import completion_pipeline as _completion_pipeline
+import functools
+from tldw_Server_API.app.core.Chat import streaming_pipeline as _streaming_pipeline
+from tldw_Server_API.app.core.Chat.history_context import build_context_and_messages  # noqa: F401 - re-export (TASK-13950.25)
 
 _CHAT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     ChatAPIError,
@@ -638,13 +674,6 @@ _PROVIDER_MODEL_CONFIG_FIELDS.update(
     }
 )
 
-_INLINE_MODEL_PROVIDER_NAMES = frozenset(
-    normalize_catalog_provider_for_chat(provider_name)
-    for provider_name in _adapter_registry.ChatProviderRegistry.DEFAULT_ADAPTERS
-)
-_NAMESPACED_MODEL_PROVIDERS = {"openrouter", "huggingface", "novita", "poe", "together"}
-
-_OPENROUTER_MODEL_DISCOVERY_TIMEOUT_SECONDS = 5.0
 _DEFAULT_ASSISTANT_SYSTEM_PROMPT = "You are a helpful AI assistant."
 
 
@@ -688,38 +717,6 @@ def _split_model_list(raw_value: str | None) -> list[str]:
     if not raw:
         return []
     return [item.strip() for item in raw.split(",") if item and item.strip()]
-
-
-def _resolve_openrouter_api_key_for_discovery() -> str:
-    env_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
-    if env_key:
-        return env_key
-
-    try:
-        if _config and _config.has_section("API"):
-            cfg_key = (_config.get("API", "openrouter_api_key", fallback="") or "").strip()
-            if cfg_key and not (cfg_key.startswith("<") and cfg_key.endswith(">")):
-                return cfg_key
-    except _CHAT_NONCRITICAL_EXCEPTIONS:
-        return ""
-    return ""
-
-
-def _discover_openrouter_models_for_chat(*, force_refresh: bool = False) -> tuple[str, ...]:
-    if os.getenv("PYTEST_CURRENT_TEST") and not _shared_is_truthy(
-        os.getenv("CHAT_ALLOW_OPENROUTER_DISCOVERY_IN_TESTS", "0")
-    ):
-        return ()
-
-    return tuple(
-        _discover_openrouter_models_shared(
-            _resolve_openrouter_api_key_for_discovery(),
-            force_refresh=force_refresh,
-            include_extended_aliases=True,
-            timeout_seconds=_OPENROUTER_MODEL_DISCOVERY_TIMEOUT_SECONDS,
-            log_prefix="[OpenRouter model discovery/chat]",
-        )
-    )
 
 
 def _normalize_conversation_assistant_context(
@@ -788,16 +785,20 @@ async def _resolve_default_character_id(
     chat_db: Any,
     loop: Any,
 ) -> int | None:
-    """Return the persisted default assistant character ID when available."""
+    """Return the persisted default assistant character ID when available.
+
+    Uses the per-db-instance card cache in chat_helpers so a single request
+    performs at most one default-character DB lookup across moderation chat
+    type resolution, assistant-context resolution, and character-context setup.
+    """
     get_character_card_by_name = getattr(chat_db, "get_character_card_by_name", None)
     if not callable(get_character_card_by_name):
         return None
 
     try:
-        default_character = await loop.run_in_executor(
-            None,
-            get_character_card_by_name,
-            DEFAULT_CHARACTER_NAME,
+        default_character = await asyncio.to_thread(
+            lookup_default_character_card_cached,
+            chat_db,
         )
     except _CHAT_NONCRITICAL_EXCEPTIONS:
         return None
@@ -836,6 +837,10 @@ async def resolve_input_moderation_chat_type(
     loop: Any,
 ) -> str:
     """Resolve chat_type for input moderation from request fields and saved conversation state."""
+    if (getattr(request_data, "tldw_history_selection_v1", None) is not None
+            or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None):
+        conversation = await loop.run_in_executor(None, chat_db.get_conversation_by_id, request_data.conversation_id)
+        return "character" if conversation and (conversation.get("character_id") or conversation.get("assistant_kind")) else "regular"
     default_character_id = await _resolve_default_character_id(chat_db, loop)
     requested_character_id = getattr(request_data, "character_id", None)
     # Also check legacy persona_id alias so moderation scope is consistent
@@ -856,7 +861,7 @@ async def resolve_input_moderation_chat_type(
     existing_conversation: dict[str, Any] | None = None
     get_conversation_by_id = getattr(chat_db, "get_conversation_by_id", None)
     if conversation_id and callable(get_conversation_by_id):
-        existing_conversation = await loop.run_in_executor(None, get_conversation_by_id, conversation_id)
+        existing_conversation = await asyncio.to_thread(get_conversation_by_id, conversation_id)
 
     assistant_context = _normalize_conversation_assistant_context(
         existing_conversation,
@@ -893,47 +898,34 @@ async def _resolve_assistant_context_for_chat(
     loop: Any,
     conversation_id: str | None,
 ) -> tuple[dict[str, Any] | None, int | None, dict[str, Any] | None, dict[str, Any]]:
-    """Resolve character or persona context for ordinary chat."""
+    """Recheck current Persona admission before resolving ordinary chat context."""
     existing_conversation: dict[str, Any] | None = None
     get_conversation_by_id = getattr(chat_db, "get_conversation_by_id", None)
     if conversation_id and callable(get_conversation_by_id):
-        existing_conversation = await loop.run_in_executor(None, get_conversation_by_id, conversation_id)
+        existing_conversation = await asyncio.to_thread(get_conversation_by_id, conversation_id)
+
+    if existing_conversation:
+        persona_profile = await asyncio.to_thread(
+            require_current_persona, chat_db,
+            owner_id=chat_db.owner_user_id, conversation=existing_conversation,
+        )
+        if persona_profile is not None:
+            assistant_context = _normalize_conversation_assistant_context(existing_conversation)
+            return (
+                _build_persona_chat_projection(
+                    persona_profile, fallback_persona_id=assistant_context["assistant_id"],
+                ),
+                None,
+                existing_conversation,
+                assistant_context,
+            )
 
     default_character_id = await _resolve_default_character_id(chat_db, loop)
     assistant_context = _normalize_conversation_assistant_context(
         existing_conversation,
         default_character_id=default_character_id,
     )
-    assistant_kind = assistant_context.get("assistant_kind")
     assistant_id = assistant_context.get("assistant_id")
-
-    if assistant_kind == "persona":
-        if not assistant_id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Persona-backed conversation is missing assistant_id.",
-            )
-
-        persona_owner = str(getattr(chat_db, "client_id", "") or "").strip()
-        persona_profile = await loop.run_in_executor(
-            None,
-            partial(
-                chat_db.get_persona_profile,
-                assistant_id,
-                user_id=persona_owner,
-            ),
-        )
-        if persona_profile is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Persona profile not found for persona-backed conversation.",
-            )
-        return (
-            _build_persona_chat_projection(persona_profile, fallback_persona_id=assistant_id),
-            None,
-            existing_conversation,
-            assistant_context,
-        )
 
     character_lookup = getattr(request_data, "character_id", None)
     if character_lookup is None and existing_conversation:
@@ -954,9 +946,8 @@ async def _resolve_assistant_context_for_chat(
     return character_card, character_db_id, existing_conversation, assistant_context
 
 
-@lru_cache(maxsize=64)
-def _configured_models_for_provider_cached(provider: str) -> tuple[str, ...]:
-    """Return models explicitly configured for a provider in config files."""
+def _configured_models_for_provider(provider: str) -> tuple[str, ...]:
+    """Read current models using the same config/env precedence as discovery."""
     provider_key = (provider or "").strip().lower()
     mapping = _PROVIDER_MODEL_CONFIG_FIELDS.get(provider_key)
     if not mapping:
@@ -964,21 +955,43 @@ def _configured_models_for_provider_cached(provider: str) -> tuple[str, ...]:
 
     section, field = mapping
     try:
-        if not _config or not _config.has_section(section):
-            return ()
-        raw_value = _config.get(section, field, fallback="")
+        raw_value = resolve_provider_model_value(
+            provider_key, load_comprehensive_config(), section, field
+        )
     except _CHAT_NONCRITICAL_EXCEPTIONS:
         return ()
 
     return tuple(_split_model_list(raw_value))
 
 
-@lru_cache(maxsize=64)
-def known_models_for_provider_cached(provider: str) -> tuple[str, ...]:
-    """Return known model IDs for a provider from catalog + configured values."""
-    provider_key = (provider or "").strip().lower()
+def known_models_for_provider_cached(
+    provider: str,
+    *,
+    api_key: str | None = None,
+    app_config: dict[str, Any] | None = None,
+    credentials_resolved: bool = False,
+) -> tuple[str, ...]:
+    """Read scoped commercial inventory; retain configured catalogs only locally."""
+    provider_key = canonical_provider_name(normalize_catalog_provider_for_chat(provider))
     if not provider_key:
         return ()
+    if has_model_listing(provider_key):
+        # A context-free prevalidator cannot select the requesting tenant's key.
+        if not api_key:
+            return ()
+        request = {
+            "api_key": api_key,
+            "app_config": (
+                app_config if app_config is not None
+                else ({} if credentials_resolved else None)
+            ),
+            "credentials_resolved": credentials_resolved,
+        }
+        base_url, discovery_options = _provider_inventory_endpoint(provider_key, request)
+        result = discover_provider_models(provider_key, api_key, base_url=base_url, **discovery_options)
+        if result.status != "ready":
+            _raise_inventory_failure(provider_key, result.status)
+        return tuple(result.models)
 
     known: set[str] = set()
     try:
@@ -989,7 +1002,7 @@ def known_models_for_provider_cached(provider: str) -> tuple[str, ...]:
     except _CHAT_NONCRITICAL_EXCEPTIONS:
         pass
 
-    for model_name in _configured_models_for_provider_cached(provider_key):
+    for model_name in _configured_models_for_provider(provider_key):
         normalized = str(model_name).strip()
         if normalized:
             known.add(normalized)
@@ -997,63 +1010,44 @@ def known_models_for_provider_cached(provider: str) -> tuple[str, ...]:
     return tuple(sorted(known))
 
 
-def is_model_known_for_provider(provider: str, model: str) -> bool | None:
-    """Return whether model is known for provider; None means no inventory is available."""
-    provider_key = (provider or "").strip().lower()
-    model_key = (model or "").strip().lower()
+def is_model_known_for_provider(
+    provider: str,
+    model: str,
+    *,
+    api_key: str | None = None,
+    app_config: dict[str, Any] | None = None,
+    credentials_resolved: bool = False,
+    endpoint_provenance: str | None = None,
+) -> bool | None:
+    """Check authoritative commercial request IDs with credential context, else defer."""
+    provider_key = canonical_provider_name(normalize_catalog_provider_for_chat(provider))
+    model_key = (model or "").strip()
     if not provider_key or not model_key:
         return None
-
+    if provider_key in CLOUD_MODEL_PROVIDERS and not has_model_listing(provider_key):
+        return None  # no listing: the provider itself rejects a bad model
+    if provider_key in CLOUD_MODEL_PROVIDERS:
+        if api_key is None and not credentials_resolved:
+            return None
+        if not api_key:
+            return False
+        request = {
+            "app_config": app_config if app_config is not None else ({} if credentials_resolved else None),
+            "credentials_resolved": credentials_resolved,
+            "_endpoint_provenance": endpoint_provenance,
+        }
+        base_url, discovery_options = _provider_inventory_endpoint(provider_key, request)
+        inventory = discover_provider_models(provider_key, api_key, base_url=base_url, **discovery_options)
+        selection = resolve_provider_model_selection(
+            provider_key, api_key, model_key, base_url=base_url, inventory=inventory, **discovery_options,
+        )
+        if selection.status not in {"ready", "not_found"}:
+            _raise_inventory_failure(provider_key, selection.status)
+        return selection.status == "ready"
     known_models = known_models_for_provider_cached(provider_key)
-    if provider_key == "openrouter":
-        discovered_models = _discover_openrouter_models_for_chat(force_refresh=False)
-        if discovered_models:
-            known_models = tuple(sorted(set(known_models) | set(discovered_models)))
     if not known_models:
         return None
-
-    # Most providers use flat model IDs; keep strict exact matching there.
-    # Some providers commonly use namespaced IDs (vendor/model),
-    # so treat namespaced and non-namespaced forms as equivalent.
-    if provider_key not in {"openrouter", "huggingface", "novita", "poe", "together"}:
-        known_lower = {str(item).strip().lower() for item in known_models}
-        return model_key in known_lower
-
-    def _aliases(raw_model: str) -> set[str]:
-        normalized = (raw_model or "").strip().lower()
-        if not normalized:
-            return set()
-        candidates = {normalized}
-        namespace = ""
-        model_part = normalized
-        if "/" in normalized:
-            namespace, model_part = normalized.split("/", 1)
-            if model_part:
-                candidates.add(model_part)
-        base_model = re.sub(r"-(?:\d{4}-\d{2}-\d{2}|\d{4,8})$", "", model_part)
-        if base_model and base_model != model_part:
-            candidates.add(base_model)
-            if namespace:
-                candidates.add(f"{namespace}/{base_model}")
-        return candidates
-
-    known_aliases: set[str] = set()
-    for known in known_models:
-        known_aliases.update(_aliases(str(known)))
-
-    if _aliases(model_key) & known_aliases:
-        return True
-
-    # If there is a near real-time provider inventory, force one refresh on miss.
-    # This avoids stale-cache false negatives for newly published OpenRouter ids.
-    refreshed_models = _discover_openrouter_models_for_chat(force_refresh=True)
-    if not refreshed_models:
-        return False
-
-    refreshed_aliases: set[str] = set()
-    for known in refreshed_models:
-        refreshed_aliases.update(_aliases(str(known)))
-    return bool(_aliases(model_key) & refreshed_aliases)
+    return model_key.lower() in {str(item).strip().lower() for item in known_models}
 
 
 _MAX_HISTORY_MESSAGES = max(1, _coerce_int(_chat_config.get("max_history_messages"), 200))
@@ -1225,6 +1219,29 @@ def should_auto_continue_tools_once() -> bool:
     return CHAT_TOOL_AUTO_CONTINUE_ONCE
 
 
+def _tool_continuation_assistant_message(
+    choice: NonStreamChoice | None,
+    provider: str,
+    *,
+    content: Any,
+    tool_calls: list[dict[str, Any]] | None,
+    function_call: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Build the assistant turn that precedes the executed tool results."""
+    message: dict[str, Any] = {"role": "assistant"}
+    if content is not None:
+        message["content"] = content
+    if tool_calls is not None:
+        message["tool_calls"] = tool_calls
+    if function_call is not None:
+        message["function_call"] = function_call
+    if provider == "moonshot" and choice is not None:
+        reasoning = choice.message.get("reasoning_content")
+        if isinstance(reasoning, str):
+            message["reasoning_content"] = reasoning
+    return message
+
+
 def _resolve_chat_effective_tool_names(cleaned_args: dict[str, Any] | None) -> list[str]:
     """Return the resolved effective tool names for a chat call."""
     if not isinstance(cleaned_args, dict):
@@ -1327,15 +1344,6 @@ def _tool_path_metric_context(context: dict[str, Any] | None) -> dict[str, Any] 
     return trimmed
 
 
-def _resolve_run_first_completion_outcome(exc: Exception) -> str:
-    """Map post-provider exceptions into the completion-proxy outcome label."""
-    if isinstance(exc, HTTPException):
-        detail = str(getattr(exc, "detail", "") or "").strip().lower()
-        if exc.status_code == status.HTTP_400_BAD_REQUEST and (
-            "block" in detail or "moderation" in detail
-        ):
-            return "blocked"
-    return "error"
 def _tool_names_from_tool_calls(tool_calls: Any) -> list[str]:
     """Extract normalized tool names from OpenAI-style tool call payloads."""
     if not isinstance(tool_calls, list):
@@ -1380,6 +1388,7 @@ def _emit_chat_run_first_rollout_metrics(
     except _CHAT_RUN_FIRST_METRIC_EXCEPTIONS as exc:
         logger.warning("Chat run-first rollout metric emission failed: {}", exc)
     return context
+
 
 def _emit_chat_run_first_tool_path_metrics(
     metrics: Any,
@@ -1437,251 +1446,6 @@ def _emit_chat_run_first_completion_metric(
         metrics.track_run_first_completion_proxy(**metric_context, outcome=outcome)
     except _CHAT_RUN_FIRST_METRIC_EXCEPTIONS as exc:
         logger.warning("Chat run-first completion metric emission failed: {}", exc)
-
-
-# --- Cached helpers (module scope) -------------------------------------------
-@lru_cache(maxsize=16)
-def _load_models_with_case_cached(provider: str) -> list[str]:
-    """Load provider models preserving original key casing when possible.
-
-    Attempts to read the raw model_pricing.json to preserve the original
-    casing of model identifiers. Falls back to the normalized catalog
-    via list_provider_models (lowercase keys) if needed.
-    """
-    try:
-        cfg_path = Path(__file__).resolve().parents[3] / "Config_Files" / "model_pricing.json"
-        if cfg_path.exists():
-            data = _json.loads(cfg_path.read_text())
-            prov_block = data.get(provider) or data.get(provider.capitalize()) or data.get(provider.upper())
-            if isinstance(prov_block, dict):
-                return list(prov_block.keys())
-    except (OSError, ValueError, KeyError, AttributeError) as _e:
-        # Expected file/format issues: fall back to normalized catalog
-        logger.debug(
-            "Model catalog raw load fallback for provider '{}': {}",
-            provider,
-            exception_summary(_e),
-        )
-    except _CHAT_NONCRITICAL_EXCEPTIONS as _ue:
-        # Unexpected exceptions should be visible in production logs
-        pass
-        logger.warning(
-            "Unexpected error loading model catalog for provider '{}': {}",
-            provider,
-            exception_summary(_ue),
-        )
-
-    # Fallback: use the normalized list (lowercase keys)
-    return list_provider_models(provider) or []
-
-
-@lru_cache(maxsize=1)
-def _load_alias_overrides_cached() -> dict[str, dict[str, str]]:
-    """Load model alias overrides from env and pricing catalog.
-
-    Resolution order:
-    1) ENV var CHAT_MODEL_ALIAS_OVERRIDES (JSON)
-    2) Keys in Config_Files/model_pricing.json: model_aliases/aliases/alias_map
-    3) Test-friendly defaults when PYTEST_CURRENT_TEST is set
-    """
-    # 1) ENV
-    try:
-        raw = os.getenv("CHAT_MODEL_ALIAS_OVERRIDES")
-        if raw:
-            data = _json.loads(raw)
-            if isinstance(data, dict):
-                return {
-                    str(k).lower(): {str(ak).lower(): str(av) for ak, av in (v or {}).items()}
-                    for k, v in data.items()
-                    if isinstance(v, dict)
-                }
-    except (ValueError, TypeError) as _e:
-        logger.debug("CHAT_MODEL_ALIAS_OVERRIDES parse failed: {}", exception_summary(_e))
-    except _CHAT_NONCRITICAL_EXCEPTIONS as _ue:
-        # Unexpected exceptions should be visible in production logs
-        pass
-        logger.warning("Unexpected error parsing CHAT_MODEL_ALIAS_OVERRIDES: {}", exception_summary(_ue))
-
-    # 2) File keys in pricing catalog
-    try:
-        cfg_path = Path(__file__).resolve().parents[3] / "Config_Files" / "model_pricing.json"
-        if cfg_path.exists():
-            data = _json.loads(cfg_path.read_text())
-            for key in ("model_aliases", "aliases", "alias_map"):
-                block = data.get(key)
-                if isinstance(block, dict):
-                    return {
-                        str(k).lower(): {str(ak).lower(): str(av) for ak, av in (v or {}).items()}
-                        for k, v in block.items()
-                        if isinstance(v, dict)
-                    }
-    except (OSError, ValueError, KeyError, AttributeError) as _e:
-        logger.debug("Alias overrides load fallback: {}", exception_summary(_e))
-    except _CHAT_NONCRITICAL_EXCEPTIONS as _ue:
-        # Unexpected exceptions should be visible in production logs
-        pass
-        logger.warning("Unexpected error loading alias overrides: {}", exception_summary(_ue))
-
-    # 3) Test-friendly defaults (preserve legacy behavior under pytest only)
-    if os.getenv("PYTEST_CURRENT_TEST"):
-        return {
-            "anthropic": {"claude-sonnet": "claude-sonnet-4-5"},
-            # Use a small, fast model via OpenRouter in tests
-            "openrouter": {"dummy": "z-ai/glm-4.6"},
-            "mistral": {"dummy": "mistral-small-latest"},
-        }
-    return {}
-
-
-@lru_cache(maxsize=2048)
-def _provider_has_model_cached(provider: str, model: str) -> bool:
-    """Return True when provider catalog contains the given model (exact, case-insensitive)."""
-    provider_key = (provider or "").strip().lower()
-    model_key = (model or "").strip().lower()
-    if not provider_key or not model_key:
-        return False
-    try:
-        for candidate in _load_models_with_case_cached(provider_key):
-            if str(candidate).strip().lower() == model_key:
-                return True
-    except _CHAT_NONCRITICAL_EXCEPTIONS:
-        return False
-    return False
-
-
-@lru_cache(maxsize=4096)
-def _find_catalog_providers_for_model_cached(model: str) -> tuple[str, ...]:
-    """Return providers whose pricing catalog contains the model (exact, case-insensitive)."""
-    model_key = (model or "").strip().lower()
-    if not model_key:
-        return ()
-
-    matches: set[str] = set()
-    try:
-        catalog = getattr(get_pricing_catalog(), "_catalog", {})
-        if isinstance(catalog, dict):
-            for provider_name, provider_models in catalog.items():
-                if not isinstance(provider_models, dict):
-                    continue
-                for model_name, model_meta in provider_models.items():
-                    if str(model_name).strip().lower() != model_key:
-                        continue
-                    if isinstance(model_meta, dict) and model_meta.get("placeholder"):
-                        continue
-                    provider_key = str(provider_name).strip().lower()
-                    if provider_key:
-                        matches.add(provider_key)
-                    break
-    except _CHAT_NONCRITICAL_EXCEPTIONS:
-        return ()
-
-    return tuple(sorted(matches))
-
-
-def infer_provider_from_model_catalog(
-    *,
-    provider: str,
-    model: str,
-    provider_explicit: bool,
-) -> tuple[str, dict[str, Any]]:
-    """Infer provider from model catalog when the current provider likely mismatches.
-
-    Safety rules:
-    - Never override an explicit provider.
-    - Only switch when the model has a unique provider match in catalog.
-    - Keep current provider on ambiguous matches.
-    """
-    current_provider = (provider or "").strip().lower()
-    model_value = (model or "").strip()
-    debug: dict[str, Any] = {
-        "attempted": False,
-        "provider_explicit": provider_explicit,
-        "current_provider": current_provider,
-        "model": model_value,
-        "current_provider_has_model": None,
-        "candidates": [],
-        "selected_provider": current_provider,
-        "reason": "skipped",
-    }
-
-    if provider_explicit:
-        debug["reason"] = "explicit_provider"
-        return current_provider, debug
-    if not current_provider or not model_value:
-        debug["reason"] = "missing_provider_or_model"
-        return current_provider, debug
-    if "/" in model_value:
-        debug["reason"] = "inline_model_namespace"
-        return current_provider, debug
-
-    debug["attempted"] = True
-    has_current_match = _provider_has_model_cached(current_provider, model_value)
-    debug["current_provider_has_model"] = has_current_match
-    if has_current_match:
-        debug["reason"] = "current_provider_match"
-        return current_provider, debug
-
-    candidates = list(_find_catalog_providers_for_model_cached(model_value))
-    debug["candidates"] = candidates
-    if not candidates:
-        debug["reason"] = "no_catalog_match"
-        return current_provider, debug
-
-    if len(candidates) == 1:
-        selected = candidates[0]
-        debug["selected_provider"] = selected
-        debug["reason"] = "unique_catalog_match"
-        return selected, debug
-
-    if current_provider in candidates:
-        debug["reason"] = "ambiguous_kept_current"
-        return current_provider, debug
-
-    debug["reason"] = "ambiguous_no_change"
-    return current_provider, debug
-
-
-def _split_inline_provider_model(model_str: str) -> tuple[str | None, str | None, str | None]:
-    """Split frontend provider-qualified model ids into provider/model parts."""
-    model_value = (model_str or "").strip()
-    if not model_value:
-        return None, None, None
-
-    if "/" in model_value:
-        model_provider, model_name = model_value.split("/", 1)
-        return model_provider.strip(), model_name.strip(), "/"
-
-    if ":" not in model_value:
-        return None, None, None
-
-    model_provider, model_name = model_value.split(":", 1)
-    normalized_provider = normalize_catalog_provider_for_chat(model_provider.strip().lower())
-    if normalized_provider not in _INLINE_MODEL_PROVIDER_NAMES:
-        return None, None, None
-    return model_provider.strip(), model_name.strip(), ":"
-
-
-def invalidate_model_alias_caches() -> None:
-    """Invalidate cached model list and alias overrides for hot-reload.
-
-    Clears lru_cache for both `_load_models_with_case_cached` and
-    `_load_alias_overrides_cached`. Safe to call at runtime (no side effects
-    beyond cache flush). Subsequent requests will repopulate from sources.
-    """
-    with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-        _load_models_with_case_cached.cache_clear()
-    with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-        _load_alias_overrides_cached.cache_clear()
-    with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-        _provider_has_model_cached.cache_clear()
-    with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-        _find_catalog_providers_for_model_cached.cache_clear()
-    with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-        _configured_models_for_provider_cached.cache_clear()
-    with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-        known_models_for_provider_cached.cache_clear()
-    with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-        _clear_openrouter_model_cache_shared()
 
 
 def queue_is_active(queue: Any) -> bool:
@@ -1774,274 +1538,6 @@ def _schedule_background_task(
     return task
 
 
-def parse_provider_model_for_metrics(
-    request_data: Any,
-    default_provider: str,
-) -> tuple[str, str]:
-    """Parse provider and model for metrics logging without mutating request_data.
-
-    Accepts model strings like "anthropic/claude-opus-4.1" and an optional
-    api_provider on the request, falling back to the server default.
-
-    Returns (provider, model_for_metrics).
-    """
-    model_str = getattr(request_data, "model", None) or "unknown"
-    api_provider = getattr(request_data, "api_provider", None)
-    model_provider, model_name, _ = _split_inline_provider_model(model_str)
-    if model_provider is not None and model_name is not None:
-        raw_provider = api_provider or model_provider
-        provider = normalize_catalog_provider_for_chat((raw_provider or "").strip().lower())
-        model = model_name
-    else:
-        raw_provider = api_provider or default_provider
-        provider = normalize_catalog_provider_for_chat((raw_provider or "").strip().lower())
-        model = model_str
-    return provider, model
-
-
-def normalize_request_provider_and_model(
-    request_data: Any,
-    default_provider: str,
-) -> str:
-    """Normalize provider and model on the request.
-
-    If the request's model contains a provider prefix (e.g., "groq/llama-3"),
-    update request_data.model in-place to only the model component and return
-    the selected provider name. This mirrors the behavior already present in
-    the endpoint and avoids duplication.
-    """
-    model_str = getattr(request_data, "model", None) or ""
-    api_provider = getattr(request_data, "api_provider", None)
-
-    # --- Alias resolution via configurable catalog (model_pricing.json) ---
-    # Prefer provider-agnostic model keys and avoid hardcoded, versioned IDs.
-    # Alias resolution is strict: only explicit overrides or exact model matches
-    # are applied. This avoids silently picking a default model.
-    try:
-        # Determine provider context for alias resolution.
-        # If model includes an inline provider (e.g., "anthropic/claude-sonnet"),
-        # prefer that; else honor api_provider, then default_provider.
-        inline_provider: str | None = None
-        inline_model_part: str | None = None
-        inline_separator: str | None = None
-        inline_provider, inline_model_part, inline_separator = _split_inline_provider_model(model_str)
-        provider_for_mapping = normalize_catalog_provider_for_chat(
-            ((inline_provider or api_provider or default_provider) or "").strip().lower()
-        )
-
-
-        def _resolve_alias(provider: str, raw_model: str) -> str | None:
-            m = (raw_model or "").strip()
-            if not m:
-                return None
-            models = _load_models_with_case_cached(provider)
-            if not models:
-                return None
-            m_lower = m.lower()
-            # Strict resolution: only exact (case-insensitive) matches.
-            for cand in models:
-                if cand.lower() == m_lower:
-                    return cand
-            return None
-
-        # Optional alias overrides allow cross-provider or provider-agnostic mappings
-        # without changing code. Sources (first match wins):
-        #  - ENV JSON CHAT_MODEL_ALIAS_OVERRIDES = { provider: { alias: concrete_model } }
-        #  - Config_Files/model_pricing.json key "model_aliases" or "aliases"
-        #  - Test-safe built-ins when PYTEST_CURRENT_TEST is set (keeps historical behavior)
-        alias_overrides = _load_alias_overrides_cached()
-
-        # First apply alias override (supports cross-provider targets)
-        ov_map = alias_overrides.get(provider_for_mapping, {})
-        target_model_part = inline_model_part if inline_model_part is not None else model_str
-        override_target = ov_map.get((target_model_part or "").strip().lower())
-        if override_target:
-            resolved = override_target
-        else:
-            # Resolve against known models when no explicit override present
-            resolved = _resolve_alias(provider_for_mapping, target_model_part)
-        if resolved and resolved != model_str:
-            allow_cross = _shared_is_truthy(os.getenv("CHAT_ALLOW_CROSS_PROVIDER_ALIASING", "0"))
-            if inline_provider:
-                # Preserve inline provider prefix until final normalization below
-                combined = f"{inline_provider}{inline_separator or '/'}{resolved}"
-                request_data.model = combined
-                model_str = combined
-            else:
-                # Prevent accidental provider flips unless explicitly allowed.
-                # Special-case OpenRouter: it expects namespaced model ids like
-                # "z-ai/glm-4.6" to be preserved when api_provider is openrouter.
-                if provider_for_mapping == "openrouter":
-                    request_data.model = resolved
-                    model_str = request_data.model
-                elif "/" in resolved and not allow_cross:
-                    resolved = None
-                else:
-                    request_data.model = resolved
-                    model_str = request_data.model
-                if not resolved:
-                    resolved = None  # leave model_str untouched, no override applied
-    except (AttributeError, KeyError, ValueError):
-        # Expected lookup/attr issues: do not block request
-        pass
-    except _CHAT_NONCRITICAL_EXCEPTIONS as _unexpected:
-        # Unexpected exceptions should be visible in production logs
-        logger.warning(
-            "Unexpected error during model alias resolution: {}",
-            exception_summary(_unexpected),
-        )
-    provider = normalize_catalog_provider_for_chat(
-        ((api_provider or default_provider) or "").strip().lower()
-    )
-    model_provider, actual_model, inline_separator = _split_inline_provider_model(model_str)
-    if model_provider is not None and actual_model is not None:
-        inline_provider_lower = normalize_catalog_provider_for_chat(
-            model_provider.strip().lower()
-        )
-        # If the api_provider was not explicitly set, allow inline provider to select it
-        if not api_provider:
-            provider = inline_provider_lower
-            # In this case, strip the inline provider prefix from the model
-            request_data.model = actual_model
-        else:
-            # api_provider is explicitly set on the request. For some providers,
-            # many valid model IDs include a namespace
-            # (e.g., "openai/gpt-4o-mini", "z-ai/glm-4.6"). Preserve slash
-            # namespaces unless the inline namespace is the provider itself.
-            if provider in _NAMESPACED_MODEL_PROVIDERS and inline_separator == "/":
-                if provider == "openrouter" and inline_provider_lower == "openrouter":
-                    request_data.model = actual_model
-                else:
-                    request_data.model = model_str
-            else:
-                # Non-namespaced providers do not use provider-qualified model ids; strip prefix
-                request_data.model = actual_model
-    return provider
-
-
-def resolve_provider_and_model(
-    request_data: Any,
-    metrics_default_provider: str,
-    normalize_default_provider: str,
-    routing_decision: RoutingDecision | None = None,
-) -> tuple[str, str, str, str, dict[str, Any]]:
-    """Resolve provider/model for metrics and execution and record the decision path.
-
-    Returns a 5-tuple:
-        (metrics_provider, metrics_model, selected_provider, selected_model, debug_info)
-
-    - metrics_provider/metrics_model mirror the legacy behavior of
-      `parse_provider_model_for_metrics` (used for request-level metrics and audit).
-    - selected_provider/selected_model reflect the normalized provider/model that
-      downstream logic should use (after alias resolution and inline prefixes).
-    - debug_info is a JSON-serializable dict describing the decision path.
-
-    The function may update `request_data.model` in-place via
-    `normalize_request_provider_and_model`, matching existing behavior.
-    """
-    raw_model = getattr(request_data, "model", None)
-    raw_api_provider = getattr(request_data, "api_provider", None)
-    provider_explicit = bool(str(raw_api_provider or "").strip())
-
-    if routing_decision is not None and routing_decision.canonical:
-        request_data.api_provider = routing_decision.provider
-        request_data.model = routing_decision.model
-
-        debug_info: dict[str, Any] = {
-            "raw": {
-                "api_provider": raw_api_provider,
-                "model": raw_model,
-                "provider_explicit": provider_explicit,
-            },
-            "routing": {
-                "canonical": True,
-                "decision_source": routing_decision.decision_source,
-                "provider": routing_decision.provider,
-                "model": routing_decision.model,
-            },
-            "metrics": {
-                "default_provider": metrics_default_provider,
-                "provider": routing_decision.provider,
-                "model": routing_decision.model,
-            },
-            "selected": {
-                "provider": routing_decision.provider,
-                "model": routing_decision.model,
-            },
-        }
-        return (
-            routing_decision.provider,
-            routing_decision.model,
-            routing_decision.provider,
-            routing_decision.model,
-            debug_info,
-        )
-
-    # Step 1: derive metrics-facing provider/model without mutating the request
-    metrics_provider, metrics_model = parse_provider_model_for_metrics(
-        request_data, metrics_default_provider
-    )
-
-    selected_provider = metrics_provider
-    selected_model = metrics_model
-
-    # Step 2: normalize provider/model for execution (may mutate request_data.model)
-    try:
-        normalized_provider = normalize_request_provider_and_model(
-            request_data, normalize_default_provider
-        )
-        selected_provider = normalized_provider
-        new_model = getattr(request_data, "model", None)
-        if new_model:
-            selected_model = new_model
-    except _CHAT_NONCRITICAL_EXCEPTIONS as exc:
-        # Do not block the request if normalization fails; fall back to metrics values.
-        pass
-        logger.debug(
-            "resolve_provider_and_model: normalization failed, "
-            "falling back to metrics provider/model. Error={}",
-            exc,
-        )
-
-    catalog_inference_debug: dict[str, Any] | None = None
-    try:
-        selected_provider, catalog_inference_debug = infer_provider_from_model_catalog(
-            provider=selected_provider,
-            model=selected_model,
-            provider_explicit=provider_explicit,
-        )
-    except _CHAT_NONCRITICAL_EXCEPTIONS as exc:
-        logger.debug(
-            "resolve_provider_and_model: catalog inference failed; keeping selected provider. Error={}",
-            exc,
-        )
-
-    debug_info: dict[str, Any] = {
-        "raw": {
-            "api_provider": raw_api_provider,
-            "model": raw_model,
-            "provider_explicit": provider_explicit,
-        },
-        "metrics": {
-            "default_provider": metrics_default_provider,
-            "provider": metrics_provider,
-            "model": metrics_model,
-        },
-        "normalized": {
-            "default_provider": normalize_default_provider,
-            "provider": selected_provider,
-            "model": selected_model,
-        },
-        "changed": {
-            "provider_changed": metrics_provider != selected_provider,
-            "model_changed": metrics_model != selected_model,
-        },
-        "catalog_inference": catalog_inference_debug,
-    }
-
-    return metrics_provider, metrics_model, selected_provider, selected_model, debug_info
-
-
 def resolve_model_context_window(provider: str, model: str) -> Any:
     """Return server-owned context metadata without probing provider tokenizers."""
 
@@ -2050,7 +1546,7 @@ def resolve_model_context_window(provider: str, model: str) -> Any:
     if not normalized_provider or not normalized_model:
         return None
     try:
-        from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import (
+        from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
             get_llm_provider_override,
         )
 
@@ -2065,7 +1561,7 @@ def resolve_model_context_window(provider: str, model: str) -> Any:
     except Exception:  # noqa: BLE001 - metadata failure falls back conservatively.
         logger.debug("Chat context-window override metadata unavailable")
     try:
-        from tldw_Server_API.app.api.v1.endpoints.llm_providers import (
+        from tldw_Server_API.app.core.LLM_Calls.model_metadata import (
             get_model_metadata,
         )
 
@@ -2073,423 +1569,6 @@ def resolve_model_context_window(provider: str, model: str) -> Any:
         return metadata.get("context_window") if isinstance(metadata, dict) else None
     except Exception:  # noqa: BLE001 - metadata failure falls back conservatively.
         return None
-
-
-def resolve_provider_api_key(
-    provider: str,
-    *,
-    prefer_module_keys_in_tests: bool = True,
-    include_override: bool = True,
-) -> tuple[str | None, dict[str, Any]]:
-    """
-    Resolve the API key for a provider using env/config first, with optional test overrides.
-
-    Resolution order:
-    1) In test contexts (PYTEST_CURRENT_TEST or TEST_MODE) and when prefer_module_keys_in_tests=True,
-       use module-level API_KEYS (schemas first, then endpoint) if present for the provider.
-    2) Otherwise, return the dynamic key from get_api_keys() (env/config/dotenv).
-    Returns (normalized_key, debug_info).
-    """
-    provider_key = (provider or "").strip().lower()
-    debug_info: dict[str, Any] = {
-        "provider": provider_key or provider,
-        "selected_source": "missing",
-        "module_sources": [],
-        "test_flags": {},
-        "raw_value_provided": False,
-        "raw_value_was_empty": False,
-        "dynamic_value_present": False,
-        "override_value_present": False,
-    }
-
-    try:
-        is_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
-    except _CHAT_NONCRITICAL_EXCEPTIONS:
-        is_pytest = False
-    test_mode_enabled = _shared_is_test_mode()
-    use_module_overrides = prefer_module_keys_in_tests and (is_pytest or test_mode_enabled)
-    debug_info["test_flags"] = {"pytest": is_pytest, "test_mode": test_mode_enabled}
-
-    try:
-        from tldw_Server_API.app.api.v1.schemas import chat_request_schemas as _schemas_mod  # type: ignore
-
-        dynamic_keys = _schemas_mod.get_api_keys() or {}
-    except _CHAT_NONCRITICAL_EXCEPTIONS as _err:
-        # API key loading errors should be visible in production
-        pass
-        logger.warning("resolve_provider_api_key failed to load dynamic keys: {}", exception_summary(_err))
-        dynamic_keys = {}
-
-    module_keys: dict[str, str | None] = {}
-    if use_module_overrides:
-        try:
-            schema_keys = getattr(_schemas_mod, "API_KEYS", None)
-            if isinstance(schema_keys, dict) and schema_keys:
-                module_keys.update(schema_keys)
-                debug_info["module_sources"].append("chat_request_schemas")
-        except _CHAT_NONCRITICAL_EXCEPTIONS as _schema_err:
-            logger.warning(
-                "resolve_provider_api_key skipped schema module keys: {}",
-                exception_summary(_schema_err),
-            )
-        try:
-            from tldw_Server_API.app.api.v1.endpoints import chat as _chat_mod  # type: ignore
-
-            endpoint_keys = getattr(_chat_mod, "API_KEYS", None)
-            if isinstance(endpoint_keys, dict) and endpoint_keys:
-                # Endpoint-level patches override schema-level for tests.
-                module_keys.update(endpoint_keys)
-                debug_info["module_sources"].append("chat_endpoint")
-        except _CHAT_NONCRITICAL_EXCEPTIONS as _chat_err:
-            logger.warning(
-                "resolve_provider_api_key skipped endpoint module keys: {}",
-                exception_summary(_chat_err),
-            )
-
-    module_override_present = use_module_overrides and provider_key in module_keys
-    override_value = None
-    if include_override and not module_override_present:
-        try:
-            from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import get_llm_provider_override
-
-            override = get_llm_provider_override(provider_key)
-            override_value = override.api_key if override else None
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            override_value = None
-
-    debug_info["override_value_present"] = override_value is not None
-
-    dynamic_value = dynamic_keys.get(provider_key)
-    debug_info["dynamic_value_present"] = dynamic_value is not None
-
-    def _normalize(value: str | None) -> str | None:
-        if value is None:
-            return None
-        if isinstance(value, str) and value.strip() == "":
-            return None
-        return value
-
-    raw_value = dynamic_value
-    selected_override = False
-    if override_value is not None:
-        raw_value = override_value
-        selected_override = True
-        debug_info["selected_source"] = "override"
-    if module_override_present:
-        raw_value = module_keys.get(provider_key)
-        debug_info["selected_source"] = "module_override"
-    elif raw_value is not None and not selected_override:
-        env_var = (
-            f"{provider_key.upper().replace('.', '_').replace('-', '_')}_API_KEY"
-            if provider_key
-            else None
-        )
-        debug_info["selected_source"] = "env" if env_var and os.getenv(env_var) is not None else "config"
-    elif raw_value is None:
-        debug_info["selected_source"] = "missing"
-
-    debug_info["raw_value_provided"] = raw_value is not None
-    debug_info["raw_value_was_empty"] = isinstance(raw_value, str) and raw_value.strip() == ""
-    normalized_value = _normalize(raw_value)
-    return normalized_value, debug_info
-
-
-def _resolve_test_module_provider_api_key(provider: str) -> tuple[bool, str | None]:
-    """Return an explicit legacy test-module key without reading server config."""
-    provider_key = (provider or "").strip().lower()
-    try:
-        is_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
-    except _CHAT_NONCRITICAL_EXCEPTIONS:
-        is_pytest = False
-    if not (is_pytest or _shared_is_test_mode()):
-        return False, None
-
-    module_keys: dict[str, Any] = {}
-    try:
-        from tldw_Server_API.app.api.v1.schemas import chat_request_schemas as _schemas_mod  # type: ignore
-
-        schema_keys = getattr(_schemas_mod, "API_KEYS", None)
-        if isinstance(schema_keys, dict):
-            module_keys.update(schema_keys)
-    except _CHAT_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("Static fallback skipped schema module keys: {}", exc)
-    try:
-        from tldw_Server_API.app.api.v1.endpoints import chat as _chat_mod  # type: ignore
-
-        endpoint_keys = getattr(_chat_mod, "API_KEYS", None)
-        if isinstance(endpoint_keys, dict):
-            module_keys.update(endpoint_keys)
-    except _CHAT_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("Static fallback skipped endpoint module keys: {}", exc)
-
-    if provider_key not in module_keys:
-        return False, None
-    value = module_keys[provider_key]
-    normalized = value.strip() if isinstance(value, str) and value.strip() else None
-    return True, normalized
-
-
-def resolve_static_provider_fallback(provider: str) -> ServerFallbackCredentials:
-    """Capture one authoritative server fallback, honoring explicit test patches."""
-    module_override_present, module_key = _resolve_test_module_provider_api_key(provider)
-    if module_override_present:
-        return ServerFallbackCredentials(
-            api_key=module_key,
-            credential_fields={},
-            auth_source=None,
-            app_config={},
-        )
-    return resolve_static_server_fallback(provider)
-
-
-def _resolve_base_url_override(provider: str, chat_args: dict[str, Any]) -> str | None:
-    base_url = chat_args.get("base_url")
-    if base_url is None:
-        base_url = chat_args.get("api_base_url")
-    if base_url is None:
-        return None
-    provider_key = (provider or "").strip().lower()
-    from tldw_Server_API.app.core.AuthNZ.byok_helpers import (
-        is_trusted_base_url_request,
-        resolve_byok_base_url_allowlist,
-        validate_base_url_override,
-    )
-
-    allowlist = _resolve_chat_provider_allowlist(resolve_byok_base_url_allowlist())
-    if provider_key not in allowlist:
-        raise ChatBadRequestError(
-            provider=provider_key or None,
-            message=f"base_url override is not enabled for provider '{provider_key}'",
-        )
-    trusted_override = bool(chat_args.get("trusted_base_url_override"))
-    if not trusted_override:
-        request_obj = chat_args.get("request") or chat_args.get("caller_request")
-        principal = chat_args.get("principal")
-        user = chat_args.get("auth_user")
-        trusted_override = is_trusted_base_url_request(request_obj, principal=principal, user=user)
-    if not trusted_override:
-        raise ChatBadRequestError(
-            provider=provider_key or None,
-            message="base_url override requires a trusted caller",
-        )
-    try:
-        return validate_base_url_override(base_url)
-    except ValueError as exc:
-        raise ChatBadRequestError(provider=provider_key or None, message=str(exc)) from exc
-
-
-def _resolve_chat_provider_name(provider: str | None) -> str:
-    """Return the canonical chat provider key used for adapter dispatch."""
-    provider_key = (provider or "").strip().lower()
-    if provider_key == "local":
-        return "local-llm"
-
-    from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
-
-    return get_registry().resolve_provider_name(provider_key)
-
-
-def _resolve_chat_provider_allowlist(providers: set[str]) -> set[str]:
-    """Canonicalize provider names and aliases used in BYOK allowlists."""
-    return {
-        resolved
-        for provider in providers
-        if (resolved := _resolve_chat_provider_name(provider))
-    }
-
-
-def _is_local_chat_provider(provider: str | None) -> bool:
-    """Return whether a chat provider name or alias resolves to a local adapter."""
-    from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
-
-    return get_registry().is_local_provider_name(provider)
-
-
-def _find_local_request_url_override_keys(chat_args: dict[str, Any]) -> list[str]:
-    """Return non-null request keys that would override a local endpoint URL."""
-    return sorted(
-        key
-        for key, value in chat_args.items()
-        if value is not None
-        and (
-            key in {"api_url", "base_url", "api_base_url"}
-            or key.endswith("_api_url")
-        )
-    )
-
-
-def _reject_local_request_url_overrides(provider: str, chat_args: dict[str, Any]) -> None:
-    """Reject request-level endpoint URL overrides for local chat providers."""
-    provider_key = (provider or "").strip().lower()
-    if not _is_local_chat_provider(provider_key):
-        return
-
-    override_keys = _find_local_request_url_override_keys(chat_args)
-    if not override_keys:
-        return
-
-    raise ChatBadRequestError(
-        provider=provider_key,
-        message=(
-            "Local provider endpoint URLs are config-only; request-level "
-            f"override keys are not allowed: {', '.join(override_keys)}"
-        ),
-    )
-
-
-def _build_adapter_request_from_chat_args(chat_args: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any]]:
-    """Translate chat_api_call-style args into an adapter request payload."""
-    from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
-        bind_provider_call_credentials,
-        ensure_app_config,
-        normalize_provider,
-        provider_auth_is_resolved,
-        resolve_provider_api_key_from_config,
-        resolve_provider_model,
-        resolve_provider_section,
-    )
-    from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
-
-    provider = normalize_provider(
-        chat_args.get("api_endpoint") or chat_args.get("api_provider") or chat_args.get("provider")
-    )
-    provider = _resolve_chat_provider_name(provider)
-    if not provider:
-        raise ChatConfigurationError(provider=str(chat_args.get("api_endpoint")), message="LLM provider is required.")
-
-    chat_args, provider_credentials = bind_provider_call_credentials(
-        provider,
-        chat_args,
-        consume=False,
-    )
-
-    _reject_local_request_url_overrides(provider, chat_args)
-    is_local_provider = _is_local_chat_provider(provider)
-
-    credentials_resolved = provider_credentials is not None
-    explicit_app_config = (
-        provider_credentials.app_config
-        if provider_credentials is not None
-        else chat_args.get("app_config")
-    )
-    if credentials_resolved:
-        app_config = copy.deepcopy(explicit_app_config or {})
-        provider_section = resolve_provider_section(provider)
-        if provider_section:
-            app_config.setdefault(provider_section, {})
-    else:
-        app_config = (
-            explicit_app_config
-            if explicit_app_config is not None
-            else (None if is_local_provider else ensure_app_config(None))
-        )
-    model = chat_args.get("model")
-    if model is None and app_config is not None:
-        if credentials_resolved:
-            provider_config = app_config.get(resolve_provider_section(provider)) or {}
-            model = provider_config.get("model") or provider_config.get("model_id")
-            if provider == "mlx":
-                model = model or provider_config.get("model_path") or provider_config.get("mlx_model_path")
-        else:
-            model = resolve_provider_model(provider, app_config)
-    if not model and not is_local_provider:
-        raise ChatConfigurationError(provider=provider, message="Model is required for provider.")
-
-    if credentials_resolved:
-        api_key = (
-            provider_credentials.api_key
-            if provider_credentials is not None
-            else chat_args.get("api_key")
-        )
-        if provider_requires_api_key(provider) and not provider_auth_is_resolved(
-            provider,
-            api_key=api_key,
-            app_config=app_config,
-            credentials_resolved=True,
-        ):
-            raise ChatConfigurationError(
-                provider=provider,
-                message="API key is required for provider.",
-            )
-    else:
-        api_key = chat_args.get("api_key") or resolve_provider_api_key_from_config(provider, app_config)
-    messages_payload = chat_args.get("messages_payload") or chat_args.get("messages") or []
-
-    request: dict[str, Any] = {
-        "messages": messages_payload,
-        "system_message": chat_args.get("system_message"),
-        "model": model,
-        "api_key": api_key,
-        "app_config": app_config,
-    }
-    if credentials_resolved:
-        request["credentials_resolved"] = True
-    if provider_credentials is not None:
-        request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
-    base_url_override = _resolve_base_url_override(provider, chat_args)
-    if base_url_override:
-        request["base_url"] = base_url_override
-
-    stream_value = chat_args.get("stream")
-    if stream_value is None:
-        stream_value = chat_args.get("streaming")
-    if stream_value is not None:
-        request["stream"] = bool(stream_value)
-
-    skip_keys = {
-        "api_endpoint",
-        "api_provider",
-        "provider",
-        "messages_payload",
-        "messages",
-        "system_message",
-        "model",
-        "api_key",
-        "app_config",
-        "credentials_resolved",
-        "base_url",
-        "api_base_url",
-        "request",
-        "caller_request",
-        "principal",
-        "auth_user",
-        "trusted_base_url_override",
-        "configured_endpoint_base_url",
-        "configured_endpoint_scope",
-        "endpoint_provenance",
-        "http_client_factory",
-        "http_fetcher",
-        "http_streamer",
-        "timeout",
-        PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-        "_structured_requested_response_format",
-        "stream",
-        "streaming",
-        "history_message_limit",
-        "history_message_order",
-        "slash_command_injection_mode",
-    }
-    for key, value in chat_args.items():
-        if key in skip_keys or key.startswith("_chat_") or key == "_endpoint_provenance" or value is None:
-            continue
-        if key not in request:
-            request[key] = value
-
-    provenance = chat_args.get("_endpoint_provenance")
-    if (
-        custom_openai_provider_number(provider) is not None
-        and provenance in {"server_config", "byok", "request_override"}
-    ):
-        request["_endpoint_provenance"] = provenance
-
-    timeout = chat_args.get("timeout")
-    internal = {"timeout": timeout} if timeout is not None else {}
-    return provider, request, internal
-
-
-def _attach_internal_http_hooks(adapter: Any, request: dict[str, Any], internal: dict[str, Any]) -> None:
-    """Compatibility no-op: transport hooks are adapter-owned, never request-owned."""
-    return None
 
 
 def _is_client_like_error(exc: Exception) -> bool:
@@ -2505,190 +1584,19 @@ def _is_client_like_error(exc: Exception) -> bool:
     ))
 
 
-def _get_llm_registry():
-    """Resolve the adapter registry at call time to honor test monkeypatching."""
-    return _adapter_registry.get_registry()
-
-
-def _map_provider_egress_error(
-    provider: str,
-    exc: EgressPolicyError,
-) -> ChatAPIError:
-    """Map typed policy failures without exposing target or resolver details."""
-    if exc.reason_code == "dns_unresolved":
-        return ChatProviderError(
-            provider=provider,
-            message="Provider endpoint is unreachable.",
-            status_code=503,
-        )
-    return ChatConfigurationError(
-        provider=provider,
-        message="Provider endpoint is blocked by the outbound security policy.",
-    )
-
-
-def _map_sync_stream_egress_errors(provider: str, stream: Any) -> Iterator[Any]:
-    """Map policy failures raised lazily while consuming a sync stream."""
-    try:
-        yield from stream
-    except EgressPolicyError as exc:
-        raise _map_provider_egress_error(provider, exc) from exc
-
-
-async def _map_async_stream_egress_errors(
-    provider: str,
-    stream: AsyncIterator[Any],
-) -> AsyncIterator[Any]:
-    """Map policy failures raised lazily while consuming an async stream."""
-    try:
-        async for item in stream:
-            yield item
-    except EgressPolicyError as exc:
-        raise _map_provider_egress_error(provider, exc) from exc
-
-
-def _privacy_safe_provider_errors_enabled(request: dict[str, Any]) -> bool:
-    """Return whether this opt-in call requires metadata-only provider errors."""
-
-    call_policy = request.get("call_policy")
-    return bool(
-        isinstance(call_policy, ProviderCallPolicy)
-        and call_policy.privacy_safe_errors
-    )
-
-
-def _validate_audited_call_policy_transport(
-    registry: Any,
-    provider: str,
-    request: dict[str, Any],
-) -> ProviderCallPolicy | None:
-    """Fail closed when an opt-in strict policy lacks adapter guarantees."""
-    policy = request.get("call_policy")
-    if not isinstance(policy, ProviderCallPolicy) or (
-        policy.maximum_timeout_seconds is None
-        and policy.required_endpoint_scope is None
-    ):
-        return None
-    transport = registry.get_audited_call_policy_transport(provider)
+def _select_chat_fallback_provider(
+    cst: _call_state.NonStreamCall | _call_state.StreamCall, error: Exception
+) -> str | None:
+    """Pick an available alternative only for a replay-certified provider error."""
     if (
-        policy.maximum_timeout_seconds is None
-        or policy.required_endpoint_scope is None
-        or transport is None
-        or policy.max_transport_attempts is None
-        or policy.max_transport_attempts > transport.maximum_transport_attempts
-        or not transport.enforces_configured_endpoint_scope
-        or not transport.enforces_maximum_timeout
+        cst.provider_manager
+        and cst.enable_provider_fallback
+        and isinstance(error, (ChatProviderError, ChatAPIError))
+        and not _is_client_like_error(error)
+        and provider_stream_error_allows_replay(error)
     ):
-        raise ChatConfigurationError(
-            provider=provider,
-            message="LLM adapter does not support the required call policy.",
-        )
-    return policy
-
-
-async def _await_with_call_policy_deadline(
-    awaitable: Awaitable[Any],
-    policy: ProviderCallPolicy | None,
-) -> Any:
-    if policy is None:
-        return await awaitable
-    return await asyncio.wait_for(
-        awaitable,
-        timeout=policy.maximum_timeout_seconds,
-    )
-
-
-def perform_chat_api_call(**kwargs: Any) -> Any:
-    """Adapter-backed replacement for chat_orchestrator.chat_api_call."""
-    provider, request, internal = _build_adapter_request_from_chat_args(kwargs)
-    registry = _get_llm_registry()
-    adapter = registry.get_adapter(provider)
-    if adapter is None:
-        raise ChatConfigurationError(provider=provider, message="LLM adapter unavailable.")
-    _attach_internal_http_hooks(adapter, request, internal)
-    timeout = internal.get("timeout")
-    timeout_kwargs = {"timeout": timeout} if timeout is not None else {}
-    privacy_safe_errors = _privacy_safe_provider_errors_enabled(request)
-    try:
-        with provider_error_privacy_scope(privacy_safe_errors):
-            _validate_audited_call_policy_transport(registry, provider, request)
-            if request.get("stream"):
-                return _map_sync_stream_egress_errors(
-                    provider,
-                    adapter.stream(request, **timeout_kwargs),
-                )
-            return adapter.chat(request, **timeout_kwargs)
-    except EgressPolicyError as exc:
-        raise _map_provider_egress_error(provider, exc) from exc
-    except Exception as exc:
-        if privacy_safe_errors:
-            raise privacy_safe_chat_error(provider, exc) from None
-        raise
-
-
-async def perform_chat_api_call_async(**kwargs: Any) -> Any:
-    """Async adapter-backed replacement for chat_orchestrator.chat_api_call_async."""
-    provider, request, internal = _build_adapter_request_from_chat_args(kwargs)
-    registry = _get_llm_registry()
-    adapter = registry.get_adapter(provider)
-    if adapter is None:
-        raise ChatConfigurationError(provider=provider, message="LLM adapter unavailable.")
-    _attach_internal_http_hooks(adapter, request, internal)
-    timeout = internal.get("timeout")
-    timeout_kwargs = {"timeout": timeout} if timeout is not None else {}
-    privacy_safe_errors = _privacy_safe_provider_errors_enabled(request)
-
-    try:
-        with provider_error_privacy_scope(privacy_safe_errors):
-            strict_policy = _validate_audited_call_policy_transport(
-                registry, provider, request
-            )
-            if request.get("stream"):
-                try:
-                    stream_iter = adapter.astream(request, **timeout_kwargs)
-                    if inspect.isawaitable(stream_iter):
-                        stream_iter = await stream_iter
-                    return _map_async_stream_egress_errors(provider, stream_iter)
-                except NotImplementedError:
-                    stream_iter = adapter.stream(request, **timeout_kwargs)
-                    return _map_async_stream_egress_errors(
-                        provider,
-                        wrap_sync_stream(stream_iter),
-                    )
-
-            if getattr(adapter, "async_chat_is_native", None) is True:
-                try:
-                    return await _await_with_call_policy_deadline(
-                        adapter.achat(request, **timeout_kwargs),
-                        strict_policy,
-                    )
-                except NotImplementedError:
-                    pass
-            return await _await_with_call_policy_deadline(
-                await_bounded_sync_call(
-                    partial(adapter.chat, request, **timeout_kwargs),
-                    pool=SYNC_ADAPTER_CALL_POOL,
-                    exhaustion_message="Provider adapter capacity is exhausted",
-                ),
-                strict_policy,
-            )
-    except EgressPolicyError as exc:
-        raise _map_provider_egress_error(provider, exc) from exc
-    except DaemonCapacityError:
-        raise_detached_error(
-            sanitized_provider_stream_exception("provider_unavailable")
-        )
-    except asyncio.CancelledError as provider_cancel:
-        current_task = asyncio.current_task()
-        if current_task is not None and current_task.cancelling():
-            raise
-        raise_detached_error(
-            sanitized_provider_stream_exception(provider_cancel)
-        )
-    except Exception as exc:
-        if privacy_safe_errors:
-            raise privacy_safe_chat_error(provider, exc) from None
-        raise
+        return cst.provider_manager.get_available_provider(exclude=[cst.selected_provider])
+    return None
 
 
 def merge_api_keys_for_provider(
@@ -2751,6 +1659,11 @@ def build_call_params_from_request(
             "prompt_template_name",
             "stream",
             "save_to_db",
+            "tldw_history_selection_v1",
+            "tldw_history_server_existing_input_v1",
+            "tldw_history_branch",
+            "tldw_history_edit_v1",
+            "tldw_history_admission_v1",
             "history_message_limit",
             "history_message_order",
             "research_context",
@@ -2765,7 +1678,7 @@ def build_call_params_from_request(
             "grammar_override",
         },
     )
-    from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import (
+    from tldw_Server_API.app.core.Chat.chat_request_schemas import (
         _is_server_managed_chat_request_field,
     )
 
@@ -2778,8 +1691,18 @@ def build_call_params_from_request(
             and (not isinstance(declared_fields, Mapping) or key in declared_fields)
         )
     }
-    if resolved_model:
-        call_params["model"] = resolved_model
+    request_metadata = getattr(request_data, "metadata", None)
+    if isinstance(request_metadata, dict) and request_metadata.get("tldw_moonshot_reasoning_history_v1") is True:
+        call_params["_chat_moonshot_reasoning_history"] = True
+
+    call_model = resolved_model if resolved_model is not None else call_params.get("model")
+    if isinstance(call_model, str) and call_model.strip():
+        call_params["model"] = call_model.strip()
+    else:
+        call_params.pop("model", None)
+
+    if call_params.get("max_completion_tokens") is not None:
+        call_params.pop("max_tokens", None)
 
     # Rename keys to match chat_api_call's generic signature
     if "temperature" in call_params:
@@ -2809,7 +1732,7 @@ def build_call_params_from_request(
         tools=chat_tools if isinstance(chat_tools, list) else None,
         allow_catalog=get_chat_tool_allow_catalog(),
         rollout_mode=rollout_mode,
-        provider_key=f"{target_api_provider}:{call_params.get('model') or getattr(request_data, 'model', None) or ''}",
+        provider_key=f"{target_api_provider}:{call_params.get('model') or ''}",
         provider_allowlist=provider_allowlist,
         streaming=bool(getattr(request_data, "stream", False)),
         presentation_variant=presentation_variant,
@@ -2856,6 +1779,20 @@ def build_call_params_from_request(
         grammar_record=grammar_record,
         runtime_caps=resolve_llamacpp_runtime_caps(app_config=app_config),
     )["extra_body"]
+    for extension in ("extra_body", "extra_headers"):
+        if isinstance(call_params.get(extension), dict):
+            call_params[extension] = {
+                key: value
+                for key, value in call_params[extension].items()
+                if key.lower().replace("-", "_")
+                not in {
+                    "tldw_history_selection_v1",
+                    "tldw_history_branch",
+                    "tldw_history_edit_v1",
+                    "tldw_history_admission_v1",
+                    "tldw_history_server_existing_input_v1",
+                }
+            }
     billing_prompt_cache_intent = getattr(request_data, "billing_prompt_cache_intent", None)
     if billing_prompt_cache_intent is not None:
         call_params["billing_prompt_cache_intent"] = billing_prompt_cache_intent
@@ -2971,64 +1908,48 @@ def inject_research_context_into_prompt(
 
 
 def estimate_tokens_from_json(request_json: str) -> int:
-    """Rough estimate: assume ~4 chars per token for rate limiting.
+    """Heuristic prompt size for rate limits, quotas, billing and queue admission.
 
-    This matches the existing heuristic in the endpoint.
+    The chat path's one estimate (``estimate_segment_tokens``: data:image payloads
+    redacted, four characters per token rounded up), never below 1.
     """
     try:
-        sanitized = _sanitize_data_uris(request_json)
-        return max(1, len(sanitized) // 4)
+        return max(1, estimate_segment_tokens(request_json))
     except _CHAT_NONCRITICAL_EXCEPTIONS:
         return 1
 
 
-_DATA_URI_RE = re.compile(r'(data:image[^,]*,)[^"\s]+', re.IGNORECASE)
+def _queue_token_estimate(request_json: str, estimated_request_tokens: int | None) -> int:
+    """The endpoint's estimate of this request when it supplied one, else a fresh one.
+
+    The endpoint estimates a request body once and threads the result into the
+    executors, so queue admission does not estimate the same body again.
+    """
+    if estimated_request_tokens is not None:
+        return estimated_request_tokens
+    return estimate_tokens_from_json(request_json)
 
 
-def _sanitize_data_uris(text: str) -> str:
-    """Redact data URI payloads to avoid inflating token estimates."""
-    try:
-        return _DATA_URI_RE.sub(r"\1<omitted>", text)
-    except _CHAT_NONCRITICAL_EXCEPTIONS:
-        return text
+async def _message_metadata_map(chat_db: Any, message_ids: list[Any]) -> dict[str, dict[str, Any]]:
+    """Metadata for each message id, read in one batched lookup.
 
-
-def _sanitize_messages_for_token_estimate(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return a copy of messages with base64 image payloads replaced."""
-    sanitized: list[dict[str, Any]] = []
-    for msg in messages or []:
-        if not isinstance(msg, dict):
-            continue
-        msg_copy = msg.copy()
-        content = msg_copy.get("content")
-        if isinstance(content, list):
-            new_parts: list[Any] = []
-            for part in content:
-                if not isinstance(part, dict):
-                    new_parts.append(part)
-                    continue
-                if part.get("type") == "image_url":
-                    image_url = part.get("image_url") or {}
-                    if isinstance(image_url, dict):
-                        url_val = image_url.get("url")
-                        if isinstance(url_val, str) and url_val.startswith("data:image"):
-                            new_image_url = dict(image_url)
-                            new_image_url["url"] = "data:image/omitted"
-                            new_parts.append({**part, "image_url": new_image_url})
-                            continue
-                new_parts.append(part)
-            msg_copy["content"] = new_parts
-        elif isinstance(content, str):
-            msg_copy["content"] = _sanitize_data_uris(content)
-        sanitized.append(msg_copy)
-    return sanitized
+    DB objects exposing only the per-message API (unit-test fakes, alternative
+    backends) fall back to one read per id.
+    """
+    if not message_ids:
+        return {}
+    if hasattr(chat_db, "get_message_metadata_map"):
+        return await asyncio.to_thread(chat_db.get_message_metadata_map, message_ids)
+    return {
+        message_id: await asyncio.to_thread(chat_db.get_message_metadata, message_id)
+        for message_id in message_ids
+    }
 
 
 def _estimate_tokens_from_messages(messages: list[dict[str, Any]]) -> int:
-    """Estimate tokens from message payloads with base64 redaction."""
+    """The same estimate for a message list, taken over its JSON."""
     try:
-        sanitized = _sanitize_messages_for_token_estimate(messages)
-        return max(1, len(_json.dumps(sanitized, default=str)) // 4)
+        return estimate_tokens_from_json(_json.dumps(messages, default=str))
     except _CHAT_NONCRITICAL_EXCEPTIONS:
         return 1
 
@@ -3058,7 +1979,7 @@ def _inspect_nonstream_text_output(value: str) -> tuple[bool, bool]:
     stripped = value.lstrip("\ufeff\u200b\u200c\u200d\u2060").strip()
     if not stripped:
         return False, False
-    if stripped.lower() in {"[done]", "data: [done]"}:
+    if stripped.lower() == "[done]" or is_done_line(stripped):
         return False, True
     first_line = stripped.splitlines()[0].strip().lower()
     if first_line.startswith(("data:", "event:", "id:", "retry:", ":")):
@@ -3230,51 +2151,45 @@ def _nonstream_provider_result_is_usable(result: Any) -> bool:
     return True
 
 
+def _nonstream_reasoning_exhausted_output_limit(result: Any) -> bool:
+    """Recognize valid hidden-only output stopped by the provider token limit."""
+    if not isinstance(result, dict) or provider_payload_has_structural_error(result):
+        return False
+    choices = result.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1:
+        return False
+    choice = choices[0]
+    if not isinstance(choice, dict) or choice.get("finish_reason") != "length":
+        return False
+    message = choice.get("message")
+    if not isinstance(message, dict) or message.get("content") not in (None, ""):
+        return False
+    if any(
+        message.get(field) is not None
+        for field in ("tool_calls", "function_call", "refusal")
+    ):
+        return False
+    reasoning_seen = False
+    for field in _NONSTREAM_REASONING_FIELDS:
+        if field not in message:
+            continue
+        has_text, rejected = _inspect_nonstream_reasoning_output(message[field])
+        if rejected:
+            return False
+        reasoning_seen = reasoning_seen or has_text
+    return reasoning_seen
+
+
 def _require_usable_nonstream_provider_result(result: Any) -> None:
     """Raise one bounded, non-replayable error for an invalid provider result."""
 
     if not _nonstream_provider_result_is_usable(result):
-        raise_detached_error(
-            sanitized_provider_stream_exception("provider_unavailable")
+        code = (
+            "provider_output_limit"
+            if _nonstream_reasoning_exhausted_output_limit(result)
+            else "provider_unavailable"
         )
-
-
-def _apply_redaction_to_content(content: Any, moderation: Any, policy: Any) -> Any:
-    """Apply redaction to text parts while preserving non-text content when possible."""
-    if content is None:
-        return content
-    if isinstance(content, str):
-        return moderation.redact_text(content, policy)
-    if isinstance(content, list):
-        redacted_parts: list[Any] = []
-        for part in content:
-            if isinstance(part, str):
-                redacted_parts.append(moderation.redact_text(part, policy))
-                continue
-            if isinstance(part, dict):
-                if part.get("type") == "text":
-                    new_part = dict(part)
-                    new_part["text"] = moderation.redact_text(part.get("text", ""), policy)
-                    redacted_parts.append(new_part)
-                else:
-                    redacted_parts.append(part)
-                continue
-            try:
-                p_type = getattr(part, "type", None)
-                if p_type == "text":
-                    text_val = getattr(part, "text", "")
-                    new_text = moderation.redact_text(text_val, policy)
-                    try:
-                        updated = part.model_copy(update={"text": new_text})
-                        redacted_parts.append(updated)
-                    except _CHAT_NONCRITICAL_EXCEPTIONS:
-                        redacted_parts.append({"type": "text", "text": new_text})
-                else:
-                    redacted_parts.append(part)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                redacted_parts.append(part)
-        return redacted_parts
-    return moderation.redact_text(str(content), policy)
+        raise_detached_error(sanitized_provider_stream_exception(code))
 
 
 def _wrap_raw_string_response(content: str, model: str | None) -> dict[str, Any]:
@@ -3413,9 +2328,14 @@ def build_structured_http_exception(exc: StructuredGenerationError) -> HTTPExcep
 
 
 def _is_trusted_local_chat_http_exception(exc: BaseException) -> bool:
-    """Return whether an HTTP error was created and bounded by this service."""
+    """Return whether an HTTP error was created and bounded by this service.
 
-    return isinstance(exc, UnsupportedMultiChoiceToolAutoexecError) or (
+    An LLM quota refusal is trusted: it is the user's limit, not a provider failure,
+    and reaches the caller as its own 402 (LLM usage accounting spec §4b).
+    A policy refusal is trusted too: the hook's decision, not a provider failure (TASK-13950.13).
+    """
+
+    return isinstance(exc, (UnsupportedMultiChoiceToolAutoexecError, LLMQuotaExceededError, LLMPolicyRefusal)) or (
         isinstance(exc, HTTPException)
         and trusted_local_chat_signal_kind(exc) is not None
     )
@@ -3443,14 +2363,20 @@ def _bound_provider_invocation_exception(exc: BaseException) -> BaseException:
     if _is_trusted_local_chat_http_exception(exc):
         return exc
     if isinstance(exc, ChatAuthenticationError):
-        return ChatAuthenticationError(
+        bounded = ChatAuthenticationError(
             message="The selected provider credentials could not be authenticated.",
             status_code=403 if getattr(exc, "status_code", None) == 403 else 401,
         )
+        if getattr(exc, "credential_refresh_retry_safe", None) is True:
+            bounded.credential_refresh_retry_safe = True
+        return bounded
     if isinstance(exc, ChatConfigurationError):
         return ChatConfigurationError(
             message="The selected provider configuration is invalid.",
+            error_code=getattr(exc, "error_code", "provider_configuration_invalid"),
         )
+    if isinstance(exc, ChatModelNotAvailableError):
+        return exc  # its message is built from the request's provider and model, never upstream text
     if isinstance(exc, ChatBadRequestError):
         return ChatBadRequestError(
             provider=getattr(exc, "provider", None),
@@ -3471,6 +2397,8 @@ def _build_assistant_message_payload(
     content: Any | None,
     tool_calls: Any | None,
     function_call: Any | None,
+    generation_metadata: dict[str, Any] | None = None,
+    moonshot_reasoning: str | None = None,
 ) -> dict[str, Any]:
     """Compatibility wrapper for tests/imports that use the old local helper."""
 
@@ -3480,6 +2408,45 @@ def _build_assistant_message_payload(
         content=content,
         tool_calls=tool_calls,
         function_call=function_call,
+        generation_metadata=generation_metadata,
+        moonshot_reasoning=moonshot_reasoning,
+    )
+
+
+def _stream_generation_metadata(
+    generation: dict[str, Any] | None, *, model: str, provider: str
+) -> dict[str, Any]:
+    """Combine what the stream observed with the model and provider that produced it."""
+    observed = generation if isinstance(generation, dict) else {}
+    return build_generation_metadata(
+        generation_status=observed.get("generation_status", GENERATION_STATUS_COMPLETE),
+        model_id=model,
+        provider=provider,
+        finish_reason=observed.get("finish_reason"),
+        usage=observed.get("usage"),
+    )
+
+
+def _nonstream_generation_metadata(
+    *,
+    llm_response: Any,
+    choice: NonStreamChoice | None,
+    model: str,
+    provider: str,
+) -> dict[str, Any]:
+    """Describe how a non-streamed reply was produced, for settlement (D7 P2)."""
+
+    raw_choice = choice.choice if choice is not None else None
+    finish_reason = raw_choice.get("finish_reason") if isinstance(raw_choice, dict) else None
+    usage = llm_response.get("usage") if isinstance(llm_response, dict) else None
+    return build_generation_metadata(
+        generation_status=(
+            GENERATION_STATUS_LENGTH if finish_reason == "length" else GENERATION_STATUS_COMPLETE
+        ),
+        model_id=model,
+        provider=provider,
+        finish_reason=finish_reason,
+        usage=usage,
     )
 
 
@@ -3560,6 +2527,243 @@ async def _capture_moderation_review_item_safely_async(**kwargs: Any) -> None:
     await asyncio.to_thread(partial(_capture_moderation_review_item_safely, **kwargs))
 
 
+def _hash_message_signature(payload: dict[str, Any]) -> bytes:
+    """Hash a message-signature payload into a compact 16-byte blake2b digest.
+
+    Deterministic across dict key ordering (``sort_keys=True``) so signatures
+    compare equal regardless of how the payload was assembled.
+    """
+    try:
+        encoded = _json.dumps(payload, sort_keys=True, default=str)
+    except _CHAT_NONCRITICAL_EXCEPTIONS:
+        encoded = str(payload)
+    return hashlib.blake2b(encoded.encode("utf-8", "replace"), digest_size=16).digest()
+
+
+def _find_history_tail_overlap(
+    hist_sigs: list[Any], req_sigs: list[Any]
+) -> tuple[int | None, int]:
+    """Find the longest history-tail overlap inside the request messages.
+
+    Returns ``(start, k)`` such that ``req_sigs[start:start + k] ==
+    hist_sigs[-k:]`` for the largest possible ``k`` (smallest ``start`` on
+    ties), or ``(None, 0)`` when no overlap exists. Semantically identical to
+    the legacy O(m^2) (k, i) slice enumeration, computed with a single KMP
+    scan over the reversed digest lists: the longest suffix of ``hist_sigs``
+    occurring anywhere in ``req_sigs`` is the longest prefix of the reversed
+    history occurring in the reversed request.
+    """
+    n_hist = len(hist_sigs)
+    n_req = len(req_sigs)
+    if n_hist == 0 or n_req == 0:
+        return None, 0
+    pattern = hist_sigs[::-1]
+    text = req_sigs[::-1]
+    # KMP failure function for the reversed history.
+    fail = [0] * n_hist
+    state = 0
+    for idx in range(1, n_hist):
+        while state and pattern[idx] != pattern[state]:
+            state = fail[state - 1]
+        if pattern[idx] == pattern[state]:
+            state += 1
+        fail[idx] = state
+    # Single scan over the reversed request. The KMP state after each item is
+    # the longest prefix of `pattern` matching a suffix of the scanned text,
+    # so the largest state seen is the longest overlap length. The last
+    # position reaching that maximum is the latest start in reversed
+    # coordinates, i.e. the smallest start index in the original request.
+    best_len = 0
+    best_end = -1
+    state = 0
+    for j, item in enumerate(text):
+        while state and item != pattern[state]:
+            state = fail[state - 1]
+        if item == pattern[state]:
+            state += 1
+        if state >= best_len:
+            best_len = state
+            best_end = j
+        if state == n_hist:
+            state = fail[state - 1]
+    if best_len == 0:
+        return None, 0
+    return n_req - 1 - best_end, best_len
+
+
+def _longest_request_prefix_in_history(
+    hist_sigs: list[Any],
+    req_sigs: list[Any],
+    has_assistant_prefix: list[bool] | None = None,
+) -> int:
+    """Longest k where ``req_sigs[:k]`` occurs in ``hist_sigs``.
+
+    Only prefixes flagged in ``has_assistant_prefix`` (indexed by ``k - 1``)
+    qualify. Prefix-occurrence lengths are downward-closed (any occurrence of
+    a length-k prefix contains one of every shorter prefix), so a single KMP
+    scan for the longest occurring prefix bounds the answer; the largest
+    flagged length up to that bound is returned. Mirrors the legacy
+    per-(k, i) slice scan exactly.
+    """
+    n_req = len(req_sigs)
+    n_hist = len(hist_sigs)
+    if n_req == 0 or n_hist == 0 or not has_assistant_prefix:
+        return 0
+    fail = [0] * n_req
+    state = 0
+    for idx in range(1, n_req):
+        while state and req_sigs[idx] != req_sigs[state]:
+            state = fail[state - 1]
+        if req_sigs[idx] == req_sigs[state]:
+            state += 1
+        fail[idx] = state
+    state = 0
+    longest = 0
+    for item in hist_sigs:
+        while state and item != req_sigs[state]:
+            state = fail[state - 1]
+        if item == req_sigs[state]:
+            state += 1
+        if state > longest:
+            longest = state
+        if state == n_req:
+            state = fail[state - 1]
+    for k in range(min(longest, len(has_assistant_prefix)), 0, -1):
+        if has_assistant_prefix[k - 1]:
+            return k
+    return 0
+
+
+async def _moderation_resend_boundary(
+    request_data: Any,
+    chat_db: Any,
+    loop: Any | None,
+    *,
+    supervised_policy_engine: Any | None = None,
+    self_monitoring_service: Any | None = None,
+) -> int:
+    """Index of the first request message that still needs input moderation.
+
+    Chat clients routinely resend the whole conversation; turns already
+    persisted in the conversation history passed moderation on their original
+    submission, so re-running moderation over them is wasted work. This
+    computes the history-tail overlap boundary (the same matching used for
+    request trimming) and returns the first index after it. Returns 0
+    (moderate everything) whenever the boundary cannot be established — the
+    safe pre-existing behavior.
+    """
+    try:
+        if supervised_policy_engine or self_monitoring_service:
+            return 0
+        conv_id = getattr(request_data, "conversation_id", None)
+        messages = getattr(request_data, "messages", None)
+        if not conv_id or not messages or len(messages) <= 1 or chat_db is None:
+            return 0
+        if (
+            getattr(request_data, "tldw_history_selection_v1", None) is not None
+            or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None
+            or getattr(request_data, "tldw_continuation", None) is not None
+        ):
+            return 0
+        requested_history_limit = getattr(request_data, "history_message_limit", None)
+        parsed_history_limit: int | None = None
+        if requested_history_limit is not None:
+            try:
+                parsed_history_limit = int(requested_history_limit)
+            except _CHAT_NONCRITICAL_EXCEPTIONS:
+                parsed_history_limit = None
+            if parsed_history_limit is not None and parsed_history_limit <= 0:
+                return 0
+        # Match history_context.py overlap trimming: user-only resends are not
+        # trimmed by default (CHAT_TRIM_USER_ONLY_OVERLAP=false), so moderate
+        # every message without paying a DB round-trip.
+        has_non_user_role = any(
+            getattr(msg, "role", None) in {"assistant", "tool"} for msg in messages
+        )
+        if not has_non_user_role:
+            return 0
+
+        def _normalize(value: Any) -> Any:
+            if isinstance(value, str):
+                return [{"type": "text", "text": value}]
+            if isinstance(value, list):
+                return [
+                    (part.model_dump(exclude_none=True) if hasattr(part, "model_dump") else part)
+                    for part in value
+                ]
+            return value
+
+        def _payload_sig(payload: dict[str, Any]) -> bytes:
+            return _hash_message_signature({
+                "role": payload.get("role"),
+                "content": _normalize(payload.get("content")),
+                "tool_calls": payload.get("tool_calls"),
+                "function_call": payload.get("function_call"),
+                "tool_call_id": payload.get("tool_call_id"),
+            })
+
+        # The boundary only needs as many newest history rows as there are
+        # request messages to match against (bounded by history_message_limit).
+        fetch_limit = max(1, len(messages))
+        if parsed_history_limit is not None:
+            fetch_limit = min(fetch_limit, parsed_history_limit)
+        raw_rows = await asyncio.to_thread(
+            chat_db.get_messages_for_conversation, conv_id, fetch_limit, 0, "DESC"
+        )
+        if not raw_rows:
+            return 0
+        metadata_map: dict[str, dict[str, Any]] = {}
+        row_ids = [row.get("id") for row in raw_rows if row.get("id")]
+        if row_ids and hasattr(chat_db, "get_message_metadata_map"):
+            try:
+                metadata_map = await asyncio.to_thread(chat_db.get_message_metadata_map, row_ids)
+            except _CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
+                logger.debug("Moderation boundary metadata lookup failed: {}", exception_summary(meta_err))
+        hist_sigs: list[bytes] = []
+        # Rows arrive newest-first; restore chronological order for matching.
+        for row in reversed(raw_rows):
+            metadata = metadata_map.get(row.get("id")) if row.get("id") else None
+            extra = (metadata or {}).get("extra") or {} if metadata else {}
+            if not isinstance(extra, dict):
+                extra = {}
+            stored_role = extra.get("sender_role")
+            role = stored_role if stored_role in {"user", "assistant", "system", "tool"} else map_sender_to_role(
+                str(row.get("sender", "") or ""), None
+            )
+            hist_sigs.append(_payload_sig({
+                "role": role,
+                "content": row.get("content"),
+                "tool_calls": (metadata or {}).get("tool_calls") if metadata else None,
+                "function_call": extra.get("function_call"),
+                "tool_call_id": extra.get("tool_call_id"),
+            }))
+        req_sigs = [
+            _payload_sig({
+                "role": getattr(msg, "role", None),
+                "content": getattr(msg, "content", None),
+                "tool_calls": getattr(msg, "tool_calls", None),
+                "function_call": getattr(msg, "function_call", None),
+                "tool_call_id": getattr(msg, "tool_call_id", None),
+            })
+            for msg in messages
+        ]
+        # The trailing user or tool message is the new turn even when its text
+        # repeats a persisted turn; it must still be moderated.
+        if getattr(messages[-1], "role", None) in {"user", "tool"}:
+            req_sigs = req_sigs[:-1]
+        if not req_sigs:
+            return 0
+        start, k = _find_history_tail_overlap(hist_sigs, req_sigs)
+        # Only skip a strict prefix anchored at index 0; returning start + k
+        # when start > 0 would skip unpersisted messages at 0..start-1.
+        if start != 0 or k == 0:
+            return 0
+        return k
+    except _CHAT_NONCRITICAL_EXCEPTIONS as e:
+        logger.debug("Moderation resend boundary skipped: {}", exception_summary(e))
+        return 0
+
+
 async def moderate_input_messages(
     request_data: Any,
     request: Any,
@@ -3574,6 +2778,8 @@ async def moderate_input_messages(
     self_monitoring_service: Any | None = None,
     dependent_user_id: str | None = None,
     chat_type: str | None = None,
+    chat_db: Any | None = None,
+    loop: Any | None = None,
 ) -> None:
     """Apply input moderation and redaction to user message text parts in-place.
 
@@ -3581,6 +2787,8 @@ async def moderate_input_messages(
     - Tracks moderation metrics and audit events.
     - Optionally overlays guardian supervised policies when engine is provided.
     - Optionally runs self-monitoring checks when service is provided.
+    - Skips re-moderating resent history when ``chat_db`` is provided and the
+      conversation tail overlap boundary can be established.
     - Raises HTTPException(400) when input is blocked by policy.
     """
     # Determine user id context for policy and telemetry
@@ -3591,7 +2799,7 @@ async def moderate_input_messages(
     except _CHAT_NONCRITICAL_EXCEPTIONS:
         req_user_id = None
 
-    eff_policy = moderation_service.get_effective_policy(str(req_user_id) if req_user_id is not None else client_id)
+    eff_policy = moderation_service.get_effective_policy(str(req_user_id) if req_user_id is not None else client_id, surface="chat.completions")
 
     # Guardian policy overlay: merge supervised rules into eff_policy
     _guardian_rule_name_visible = None
@@ -3779,7 +2987,24 @@ async def moderate_input_messages(
     _should_moderate = (eff_policy.enabled and eff_policy.input_enabled) or self_monitoring_service
     try:
         if _should_moderate and request_data and request_data.messages:
-            for m in request_data.messages:
+            # Resent history was moderated on its original submission; only
+            # messages past the conversation overlap boundary are new.
+            boundary_index = (
+                await _moderation_resend_boundary(
+                    request_data,
+                    chat_db,
+                    loop,
+                    supervised_policy_engine=supervised_policy_engine,
+                    self_monitoring_service=self_monitoring_service,
+                )
+                if (
+                    chat_db is not None
+                    and not supervised_policy_engine
+                    and not self_monitoring_service
+                )
+                else 0
+            )
+            for m in request_data.messages[boundary_index:]:
                 if getattr(m, "role", None) not in MODERATED_ROLES:
                     continue
                 if isinstance(m.content, str):
@@ -3836,7 +3061,7 @@ async def _resolve_tldw_continuation_history(
     history_order: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Resolve continuation anchor/chain and return history records + metadata."""
-    anchor_record = await loop.run_in_executor(None, chat_db.get_message_by_id, from_message_id)
+    anchor_record = await asyncio.to_thread(chat_db.get_message_by_id, from_message_id)
     if not anchor_record:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -3849,9 +3074,7 @@ async def _resolve_tldw_continuation_history(
         )
 
     if mode == "append":
-        latest_message = await loop.run_in_executor(
-            None,
-            chat_db.get_latest_message_for_conversation,
+        latest_message = await asyncio.to_thread(chat_db.get_latest_message_for_conversation,
             conversation_id,
         )
         latest_id = str((latest_message or {}).get("id") or "")
@@ -3867,6 +3090,10 @@ async def _resolve_tldw_continuation_history(
     chain_reversed: list[dict[str, Any]] = []
     visited_ids: set[str] = set()
     current_record = anchor_record
+    # Parent links are chronological, so the final slice keeps the most recent
+    # `history_limit` records; walking further would only fetch records the
+    # slice discards. Bound the walk to that many fetches.
+    max_chain_records = history_limit if history_limit > 0 else 0
     while current_record:
         message_id = str(current_record.get("id") or "")
         if not message_id:
@@ -3878,12 +3105,14 @@ async def _resolve_tldw_continuation_history(
             )
         visited_ids.add(message_id)
         chain_reversed.append(current_record)
+        if len(chain_reversed) >= max_chain_records:
+            break
 
         parent_id_raw = current_record.get("parent_message_id")
         parent_id = parent_id_raw.strip() if isinstance(parent_id_raw, str) else ""
         if not parent_id:
             break
-        parent_record = await loop.run_in_executor(None, chat_db.get_message_by_id, parent_id)
+        parent_record = await asyncio.to_thread(chat_db.get_message_by_id, parent_id)
         if not parent_record:
             break
         if str(parent_record.get("conversation_id") or "") != str(conversation_id):
@@ -3909,443 +3138,275 @@ async def _resolve_tldw_continuation_history(
     return ordered_chain, metadata
 
 
-async def build_context_and_messages(
-    chat_db: Any,
-    request_data: Any,
-    loop: Any,
-    metrics: Any,
-    default_save_to_db: bool,
-    final_conversation_id: str | None,
-    save_message_fn: Any,
-    runtime_state: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], int | None, str, bool, list[dict[str, Any]], bool]:
-    """Resolve character/conversation context, load history, save current messages, and return LLM-ready payload.
+def _is_saved_chat_error_envelope(message: dict[str, Any]) -> bool:
+    """Recognize the WebUI's assistant diagnostic envelope, never user text."""
+    if message.get("role") != "assistant":
+        return False
+    content = message.get("content")
+    if (
+        isinstance(content, list)
+        and len(content) == 1
+        and isinstance(content[0], dict)
+        and content[0].get("type") == "text"
+    ):
+        content = content[0].get("text")
+    prefix = "__tldw_error__:"
+    if not isinstance(content, str) or not content.startswith(prefix):
+        return False
+    try:
+        payload = _json.loads(content[len(prefix):])
+    except (ValueError, TypeError):
+        return False
+    return (
+        isinstance(payload, dict)
+        and isinstance(payload.get("summary"), str)
+        and isinstance(payload.get("hint"), str)
+    )
 
-    Returns (character_card, character_db_id, final_conversation_id, conversation_created, llm_payload_messages, should_persist)
+
+def _retry_content_components(content: Any) -> tuple[str, tuple[tuple[str, bytes, str], ...]]:
+    """Compare representable stored text and ordered images, never partial input."""
+    from tldw_Server_API.app.core.Utils.image_validation import validate_image_url
+
+    if isinstance(content, str):
+        return content, ()
+    if not isinstance(content, list):
+        raise HTTPException(status_code=409, detail="The failed image turn cannot be matched safely.")
+    text = ""
+    text_count = 0
+    images = []
+    for part in content:
+        if not isinstance(part, dict):
+            raise HTTPException(status_code=409, detail="The failed image turn cannot be matched safely.")
+        if part.get("type") == "text" and set(part) <= {"type", "text"} and isinstance(part.get("text"), str):
+            text_count += 1
+            text = part["text"]
+            if text_count > 1:
+                raise HTTPException(status_code=409, detail="Retry does not support multiple text segments in one image turn.")
+        elif part.get("type") == "image_url" and set(part) <= {"type", "image_url"}:
+            image = part.get("image_url")
+            if not isinstance(image, dict) or set(image) - {"url", "detail"} or image.get("detail", "auto") not in {"auto", "high", "low"}:
+                raise HTTPException(status_code=409, detail="Retry cannot discard image detail or unsupported image options.")
+            url = image.get("url")
+            if not isinstance(url, str) or not url.startswith("data:image/"):
+                raise HTTPException(status_code=409, detail="Retry requires a saved inline image.")
+            valid, mime, data = validate_image_url(url)
+            if not valid or not data or not mime:
+                raise HTTPException(status_code=409, detail="A failed-turn image is invalid or unavailable.")
+            images.append((mime, data, image.get("detail", "auto")))
+        else:
+            raise HTTPException(status_code=409, detail="Retry cannot discard unsupported message content.")
+    return text, tuple(images)
+
+
+def _saved_image_text(row: dict[str, Any], extra: Any) -> str:
+    """Only unedited server-generated image placeholders represent empty text."""
+    text = row.get("content") or ""
+    images = row.get("images") or ([row] if row.get("image_data") else [])
+    if (str(row.get("sender", "")).lower() == "user" and row.get("version") == 1
+            and isinstance(extra, dict) and extra.get("content_placeholder_reason") == "image_attachment"
+            and images and text == f"<Image attachment x{len(images)}>"):
+        return ""
+    return text
+
+
+def _saved_image_details(extra: Any, image_count: int) -> list[str]:
+    """Restore ordered image options, defaulting only legacy rows to auto."""
+    details = extra.get("image_details") if isinstance(extra, dict) else None
+    if details is None:
+        return ["auto"] * image_count
+    if (not isinstance(details, list) or len(details) != image_count
+            or any(not isinstance(detail, str) or detail not in {"auto", "high", "low"} for detail in details)):
+        raise HTTPException(status_code=409, detail="Saved image options are incomplete or unsupported.")
+    return details
+
+
+def _saved_user_content_parts(row: dict[str, Any], extra: Any) -> list[dict[str, Any]]:
+    """Reconstruct the literal saved user text and every attachment for reuse."""
+    text = _saved_image_text(row, extra)
+    parts = [{"type": "text", "text": text}] if text else []
+    images = row.get("images") or ([row] if row.get("image_data") else [])
+    details = _saved_image_details(extra, len(images))
+    for image, detail in zip(images, details):
+        data = image.get("image_data")
+        if not data:
+            raise HTTPException(status_code=409, detail="A saved chat attachment is incomplete.")
+        mime = image.get("image_mime_type") or "image/png"
+        parts.append({"type": "image_url", "image_url": {
+            "url": f"data:{mime};base64,{base64.b64encode(data).decode('utf-8')}", "detail": detail
+        }})
+    return parts
+
+
+async def _resolve_saved_regeneration(
+    chat_db: Any, conversation_id: str, reply_id: str, requested_user: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Validate the current answered turn, returning its user and legacy reply."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+
+    tail = await asyncio.to_thread(partial(
+        chat_db.get_messages_for_conversation, conversation_id, 2, 0, "DESC", strict_images=True,
+    ))
+    reply = await asyncio.to_thread(chat_db.get_message_by_id, reply_id)
+    if not reply or str(reply.get("conversation_id")) != conversation_id:
+        raise HTTPException(status_code=404, detail="The reply to regenerate was not found in this conversation.")
+    if (requested_user.get("role") != "user" or not tail
+            or str(reply.get("sender", "")).lower() != "assistant"
+            or str(tail[0].get("sender", "")).lower() != "assistant"
+            or _is_saved_chat_error_envelope({"role": "assistant", "content": tail[0].get("content", "")})):
+        raise HTTPException(status_code=409, detail="The answered turn changed. Reload before regenerating.")
+    user_id = tail[0].get("parent_message_id")
+    if not user_id and len(tail) > 1 and str(tail[1].get("sender", "")).lower() == "user":
+        user_id = tail[1]["id"]
+    legacy_reply = reply if not reply.get("parent_message_id") and reply["id"] == tail[0]["id"] else None
+    if not user_id or (reply.get("parent_message_id") != user_id and legacy_reply is None):
+        raise HTTPException(status_code=409, detail="The reply no longer belongs to the current turn. Reload before regenerating.")
+    try:
+        user = await asyncio.to_thread(partial(chat_db.get_message_by_id, user_id, strict_images=True))
+    except CharactersRAGDBError as exc:
+        raise HTTPException(status_code=409, detail="The saved chat attachments could not be read completely.") from exc
+    if not user or user.get("conversation_id") != conversation_id or str(user.get("sender", "")).lower() != "user":
+        raise HTTPException(status_code=409, detail="The saved user turn is unavailable. Reload before regenerating.")
+    metadata = await asyncio.to_thread(chat_db.get_message_metadata, user_id)
+    parts = _saved_user_content_parts(user, (metadata or {}).get("extra"))
+    if _retry_content_components(requested_user.get("content")) != _retry_content_components(parts):
+        raise HTTPException(status_code=409, detail="The saved user text or attachments changed. Reload before regenerating.")
+    return user, legacy_reply
+
+
+def _history_for_request(
+    snapshot: Any,
+    content: Any,
+    character_card: dict[str, Any],
+    continue_prefix: str | None,
+) -> list[dict[str, Any]]:
+    """Format the selected rows for this request.
+
+    On Continue the reply being continued is the final context message, and some
+    providers (for example Anthropic) refuse a final message that ends in whitespace,
+    so it goes out without its trailing whitespace.
     """
-    # Assistant context
-    (
-        character_card,
-        character_db_id,
-        existing_conversation,
-        assistant_context,
-    ) = await _resolve_assistant_context_for_chat(
-        chat_db=chat_db,
-        request_data=request_data,
-        loop=loop,
-        conversation_id=final_conversation_id,
-    )
-    if character_card:
-        logger.debug(
-            "Loaded assistant context name={} system_prompt_summary={}",
-            character_card.get("name"),
-            text_summary(character_card.get("system_prompt")),
+    formatted = _format_selected_history_messages(snapshot, content, character_card)
+    if continue_prefix is not None:
+        formatted[-1]["content"] = formatted[-1]["content"].rstrip()
+    return formatted
+
+
+def _attach_saved_moonshot_reasoning(message: dict[str, Any], extra: Mapping[str, Any]) -> None:
+    """Carry approved reasoning only from stored Moonshot assistant turns."""
+    if message["role"] != "assistant" or extra.get("provider") != "moonshot":
+        return
+    reasoning = bounded_moonshot_reasoning(extra.get(MOONSHOT_REASONING_KEY))
+    if reasoning is not None:
+        message[MOONSHOT_REASONING_KEY] = reasoning
+
+
+def _format_selected_history_messages(
+    snapshot: Any,
+    content: Any,
+    character_card: dict[str, Any],
+    *,
+    user_name: str = "User",
+    replace_user_placeholders: bool = True,
+) -> list[dict[str, Any]]:
+    """Format only detached owner-selected rows; never reload current sources."""
+    output: list[dict[str, Any]] = []
+    source_nodes = {row["id"]: row for row in snapshot.nodes}
+    for item in content:
+        extra = item.get("extra_metadata") or {}
+        source_role = map_sender_to_role(source_nodes[item["id"]]["role"], character_card.get("name"))
+        role = extra.get("sender_role") or source_role
+        text = _saved_image_text(
+            {
+                "content": item["message"],
+                "images": item["images"],
+                "sender": source_nodes[item["id"]]["role"],
+                "version": item["_message_version"],
+            },
+            extra,
         )
-
-    if character_card and character_db_id is not None:
-        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-            metrics.track_character_access(character_id=str(request_data.character_id or "default"), cache_hit=False)
-
-    if not character_card:
-        logger.warning("No character context found; proceeding with ephemeral default context.")
-        character_card = {"name": DEFAULT_CHARACTER_NAME, "system_prompt": _DEFAULT_ASSISTANT_SYSTEM_PROMPT}
-        character_db_id = None
-        assistant_context = {
-            "assistant_kind": None,
-            "assistant_id": None,
-            "persona_memory_mode": assistant_context.get("persona_memory_mode"),
-        }
-
-    # Persistence decision
-    requested = getattr(request_data, "save_to_db", None)
-    should_persist: bool = bool(requested) if (requested is not None) else bool(default_save_to_db)
-
-    # Conversation resolution
-    client_id_from_db = getattr(chat_db, "client_id", None)
-    conversation_created = False
-    conv_id = final_conversation_id
-    is_existing_persona_conversation = bool(
-        existing_conversation
-        and assistant_context.get("assistant_kind") == "persona"
-        and assistant_context.get("assistant_id")
-    )
-    # Ensure a valid assistant identity is present before attempting persistence
-    if should_persist and character_db_id is None and not is_existing_persona_conversation:
-        logger.warning(
-            'Persistence requested but no compatible assistant identity is available; disabling persistence for conversation {}.',
-            final_conversation_id or "<new>",
-        )
-        should_persist = False
-
-    if should_persist:
-        if is_existing_persona_conversation and conv_id:
-            conversation_created = False
-        else:
-            conv_id, conversation_created = await get_or_create_conversation(
-                chat_db,
-                conv_id,
-                character_db_id,
-                character_card.get("name", "Chat"),
-                client_id_from_db,
-                loop,
-            )
-    else:
-        if not conv_id:
-            conv_id = str(_uuid.uuid4())
-        conversation_created = False
-
-    if conv_id:
-        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-            metrics.track_conversation(conv_id, conversation_created)
-    if not conv_id:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to establish conversation context.")
-
-    continuation_spec = _extract_tldw_continuation_spec(request_data)
-    continuation_metadata: dict[str, Any] | None = None
-    assistant_parent_message_id: str | None = None
-    assistant_prefill: str | None = None
-    if continuation_spec:
-        assistant_parent_message_id, _mode, assistant_prefill = continuation_spec
-        if conversation_created:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="conversation_id is required for continuation and must reference an existing conversation.",
-            )
-
-    # History loading (configurable limit/order; filter missing roles, normalize assistant names)
-    requested_history_limit = getattr(request_data, "history_message_limit", None)
-    if requested_history_limit is None:
-        history_limit = DEFAULT_HISTORY_MESSAGE_LIMIT
-    else:
-        try:
-            history_limit = int(requested_history_limit)
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            history_limit = DEFAULT_HISTORY_MESSAGE_LIMIT
-        history_limit = max(0, min(_MAX_HISTORY_MESSAGES, history_limit))
-
-    requested_history_order = getattr(request_data, "history_message_order", None)
-    if requested_history_order:
-        history_order = str(requested_history_order).strip().lower()
-        if history_order not in {"asc", "desc"}:
-            history_order = DEFAULT_HISTORY_MESSAGE_ORDER
-    else:
-        history_order = DEFAULT_HISTORY_MESSAGE_ORDER
-    db_order = "ASC" if history_order == "asc" else "DESC"
-
-    historical_msgs: list[dict[str, Any]] = []
-    if conv_id and (not conversation_created):
-        raw_hist: list[dict[str, Any]] = []
-        if continuation_spec:
-            from_message_id, mode, assistant_prefill = continuation_spec
-            resolved_hist, continuation_metadata = await _resolve_tldw_continuation_history(
-                chat_db=chat_db,
-                loop=loop,
-                conversation_id=conv_id,
-                from_message_id=from_message_id,
-                mode=mode,
-                history_limit=(history_limit if history_limit > 0 else _MAX_HISTORY_MESSAGES),
-                history_order=history_order,
-            )
-            if history_limit > 0:
-                raw_hist = resolved_hist
-            continuation_metadata["anchor_message_id"] = from_message_id
-        elif history_limit > 0:
-            raw_hist = await loop.run_in_executor(
-                None,
-                chat_db.get_messages_for_conversation,
-                conv_id,
-                history_limit,
-                0,
-                db_order,
-            )
-        for db_msg in raw_hist:
-            sender_val = str(db_msg.get("sender", "") or "")
-            metadata = None
-            try:
-                metadata = await loop.run_in_executor(None, chat_db.get_message_metadata, db_msg.get("id"))
-            except _CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
-                logger.debug("Metadata lookup failed for message {}: {}", db_msg.get("id"), meta_err)
-
-            tool_calls_meta = None
-            function_call_meta = None
-            content_placeholder_reason = None
-            tool_call_id_meta = None
-            stored_role = None
-            stored_name = None
-            if metadata:
-                tool_calls_meta = metadata.get("tool_calls")
-                extra_meta = metadata.get("extra") or {}
-                if isinstance(extra_meta, dict):
-                    function_call_meta = extra_meta.get("function_call")
-                    content_placeholder_reason = extra_meta.get("content_placeholder_reason")
-                    tool_call_id_meta = extra_meta.get("tool_call_id")
-                    stored_role = extra_meta.get("sender_role")
-                    stored_name = extra_meta.get("sender_name")
-
-            role_initial = map_sender_to_role(sender_val, character_card.get("name") if character_card else None)
-            role = stored_role if stored_role in {"user", "assistant", "system", "tool"} else role_initial
-            if not should_persist_message_role(role):
-                continue
-            char_name_hist = character_card.get("name", "Char") if character_card else "Char"
-            text_content = db_msg.get("content", "")
-            if text_content and role != "tool":
-                text_content = replace_placeholders(text_content, char_name_hist, "User")
-            msg_parts = []
-            if text_content:
-                msg_parts.append({"type": "text", "text": text_content})
-            raw_images = db_msg.get("images") or []
-            if (not raw_images) and db_msg.get("image_data") and db_msg.get("image_mime_type"):
-                raw_images = [{
-                    "position": 0,
-                    "image_data": db_msg.get("image_data"),
-                    "image_mime_type": db_msg.get("image_mime_type"),
-                }]
-
-            for image_entry in raw_images:
-                try:
-                    img_bytes = image_entry.get("image_data")
-                    if isinstance(img_bytes, memoryview):
-                        img_bytes = img_bytes.tobytes()
-                    if not img_bytes:
-                        continue
-                    img_mime = image_entry.get("image_mime_type") or db_msg.get("image_mime_type") or "image/png"
-                    b64_img = await loop.run_in_executor(None, base64.b64encode, img_bytes)
-                    msg_parts.append({
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{img_mime};base64,{b64_img.decode('utf-8')}"}
-                    })
-                except _CHAT_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(
-                        "Error encoding DB image for history msg_id={} error={}",
-                        db_msg.get("id"),
-                        exception_summary(e),
-                    )
-            if msg_parts:
-                hist_entry = {"role": role}
-                if role == "tool" and len(msg_parts) == 1 and msg_parts[0].get("type") == "text":
-                    hist_entry["content"] = msg_parts[0].get("text", "")
-                else:
-                    hist_entry["content"] = msg_parts
-                if role == "assistant":
-                    name_source = stored_name or (character_card.get("name") if character_card else None)
-                    if name_source:
-                        name = sanitize_sender_name(name_source)
-                        if name:
-                            hist_entry["name"] = name
-
-                if tool_calls_meta is not None:
-                    hist_entry["tool_calls"] = tool_calls_meta
-                if function_call_meta and not hist_entry.get("tool_calls"):
-                    hist_entry["function_call"] = function_call_meta
-                if content_placeholder_reason in {"tool_calls", "function_call"}:
-                    hist_entry["content"] = ""
-                if role == "tool" and tool_call_id_meta:
-                    hist_entry["tool_call_id"] = tool_call_id_meta
-                if role == "tool" and not tool_call_id_meta:
-                    logger.debug(
-                        "Skipping tool message {} without tool_call_id metadata.",
-                        db_msg.get("id"),
-                    )
+        if role == "assistant":
+            answer = strip_reasoning_blocks(text)
+            if not answer.strip() and answer != text and not item["images"]:
+                if not (item.get("tool_calls") or extra.get("function_call")):
                     continue
-                historical_msgs.append(hist_entry)
-        logger.info(f"Loaded {len(historical_msgs)} historical messages for conv_id '{conv_id}'.")
-
-    # Process current turn messages (persist if needed)
-    request_messages: list[dict[str, Any]] = []
-    for msg_model in request_data.messages:
-        if not should_persist_message_role(msg_model.role):
-            continue
-        msg_dict = msg_model.model_dump(exclude_none=True)
-        raw_name = msg_dict.get("name")
-        if isinstance(raw_name, str) and raw_name.strip():
-            sanitized = sanitize_sender_name(raw_name)
-            if sanitized:
-                msg_dict["name"] = sanitized
+                text = None
             else:
-                msg_dict.pop("name", None)
-        request_messages.append(msg_dict)
-
-    # If the client included history with conversation_id, trim overlaps against DB history
-    overlap_cut = 0
-    if conv_id and historical_msgs and request_messages:
-        has_non_user_role = any(
-            msg.get("role") in {"assistant", "tool"} for msg in request_messages
-        )
-        all_user_roles = all(msg.get("role") == "user" for msg in request_messages)
-        def _normalize_content(value: Any) -> Any:
-            if isinstance(value, str):
-                return [{"type": "text", "text": value}]
-            if isinstance(value, list):
-                return value
-            return value
-
-        def _msg_sig(msg: dict[str, Any]) -> str:
-            payload = {
-                "role": msg.get("role"),
-                "content": _normalize_content(msg.get("content")),
-                "tool_calls": msg.get("tool_calls"),
-                "function_call": msg.get("function_call"),
-                "tool_call_id": msg.get("tool_call_id"),
-            }
-            try:
-                return _json.dumps(payload, sort_keys=True, default=str)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                return str(payload)
-
-        if has_non_user_role:
-            # Overlap detection assumes chronological ordering for comparison.
-            # If history is requested newest-first, reverse a copy for overlap checks
-            # while preserving the requested order in the final payload.
-            hist_for_overlap = (
-                list(reversed(historical_msgs)) if history_order == "desc" else historical_msgs
+                text = answer
+        image_details = _saved_image_details(extra, len(item["images"]))
+        if text and role != "tool" and (role != "user" or replace_user_placeholders):
+            text = replace_placeholders(text, character_card.get("name", "Char"), user_name)
+        placeholder = extra.get("content_placeholder_reason")
+        if placeholder == "invalid_content" or (
+            placeholder in {"tool_calls", "function_call"}
+            and (
+                role != "assistant"
+                or not (item.get("tool_calls") if placeholder == "tool_calls" else extra.get("function_call"))
             )
-            hist_sigs = [_msg_sig(m) for m in hist_for_overlap]
-            req_sigs = [_msg_sig(m) for m in request_messages]
-            max_k = min(len(hist_sigs), len(req_sigs))
-            overlap_start = None
-            overlap_k = 0
-            for k in range(max_k, 0, -1):
-                tail = hist_sigs[-k:]
-                for i in range(0, len(req_sigs) - k + 1):
-                    if req_sigs[i:i + k] == tail:
-                        overlap_start = i
-                        overlap_k = k
-                        break
-                if overlap_k:
-                    break
-            if overlap_k and overlap_start is not None:
-                overlap_cut = overlap_start + overlap_k
-                if overlap_cut > 0:
-                    logger.debug(
-                        'Trimmed {} request messages overlapping history for conv_id {}.',
-                        overlap_cut,
-                        conv_id,
-                    )
-        else:
-            try:
-                user_only_trim = str(os.getenv("CHAT_TRIM_USER_ONLY_OVERLAP", "false")).strip().lower() in {
-                    "1",
-                    "true",
-                    "yes",
-                    "on",
-                }
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                user_only_trim = False
-            if user_only_trim and all_user_roles:
-                hist_for_overlap = (
-                    list(reversed(historical_msgs)) if history_order == "desc" else historical_msgs
-                )
-                hist_sigs = [_msg_sig(m) for m in hist_for_overlap]
-                req_sigs = [_msg_sig(m) for m in request_messages]
-                if req_sigs and len(req_sigs) <= len(hist_sigs):
-                    if hist_sigs[-len(req_sigs):] == req_sigs:
-                        overlap_cut = len(req_sigs)
-                        logger.debug(
-                            'Trimmed {} user-only request messages overlapping history for conv_id {}.',
-                            overlap_cut,
-                            conv_id,
-                        )
-
-    current_turn: list[dict[str, Any]] = []
-    for msg_dict in request_messages[overlap_cut:]:
-        role = msg_dict.get("role")
-        msg_for_db = msg_dict.copy()
-        if role == "assistant" and character_card:
-            # Persist assistant sender as sanitized character name
-            msg_for_db["name"] = sanitize_sender_name(character_card.get("name", "Assistant"))
-        if should_persist:
-            await save_message_fn(chat_db, conv_id, msg_for_db, use_transaction=True)
-        msg_for_llm = msg_dict.copy()
-        if role == "assistant" and character_card and character_card.get("name"):
-            name = sanitize_sender_name(character_card.get("name"))
-            if name:
-                msg_for_llm["name"] = name
-        current_turn.append(msg_for_llm)
-
-    if continuation_spec and assistant_prefill:
-        prefill_payload: dict[str, Any] = {
-            "role": "assistant",
-            "content": assistant_prefill,
-        }
-        if character_card and character_card.get("name"):
-            prefill_name = sanitize_sender_name(character_card.get("name"))
-            if prefill_name:
-                prefill_payload["name"] = prefill_name
-        current_turn.append(prefill_payload)
-        if continuation_metadata is not None:
-            continuation_metadata["assistant_prefill"] = assistant_prefill
-            continuation_metadata["assistant_prefill_applied"] = True
-
-    if runtime_state is not None:
-        runtime_state["assistant_context"] = dict(assistant_context)
-        if continuation_spec and continuation_metadata is not None:
-            runtime_state["tldw_continuation"] = continuation_metadata
-            if assistant_parent_message_id:
-                runtime_state["assistant_parent_message_id"] = assistant_parent_message_id
-
-    # Preserve requested history ordering (DB fetch already honors ASC/DESC).
-    historical_msgs_for_payload = historical_msgs
-
-    llm_payload_messages = historical_msgs_for_payload + current_turn
-
-    return character_card, character_db_id, conv_id, conversation_created, llm_payload_messages, should_persist
+        ):
+            raise HistorySelectionError("unsupported_history_context_content_placeholder")
+        if placeholder == "empty_tool_result":
+            if role != "tool" or item["images"]:
+                raise HistorySelectionError("unsupported_history_context_content_placeholder")
+            if item["_message_version"] == 1 and text == "[empty tool result]":
+                text = ""
+        entry = {"role": role, "content": text}
+        if item["images"]:
+            entry["content"] = ([{"type": "text", "text": text}] if text else []) + [
+                {"type": "image_url", "image_url": {"url": image, "detail": detail}}
+                for image, detail in zip(item["images"], image_details)
+            ]
+        if role == "assistant" and is_saved_call_placeholder(
+            item["message"], placeholder, item.get("tool_calls"), extra.get("function_call")
+        ):
+            entry["content"] = None
+        _attach_saved_moonshot_reasoning(entry, extra)
+        if item.get("tool_calls") is not None:
+            entry["tool_calls"] = item["tool_calls"]
+        for key in ("function_call", "tool_call_id"):
+            if extra.get(key) is not None:
+                entry[key] = extra[key]
+        if extra.get("sender_name") or extra.get("tool_name"):
+            entry["name"] = extra.get("sender_name") or extra.get("tool_name")
+        output.append(entry)
+    return output
 
 
-def _extract_system_messages(messages: list[dict[str, Any]]) -> list[str]:
-    """Extract system message text content from OpenAI-style message payloads."""
-    system_messages: list[str] = []
-    for msg in messages or []:
-        if not isinstance(msg, dict):
-            continue
-        if msg.get("role") != "system":
-            continue
-        content = msg.get("content")
-        if isinstance(content, str):
-            text_val = content.strip()
-            if text_val:
-                system_messages.append(text_val)
-            continue
-        if isinstance(content, list):
-            text_parts: list[str] = []
-            for part in content:
-                if not isinstance(part, dict):
-                    continue
-                if part.get("type") == "text":
-                    text_val = part.get("text")
-                    if isinstance(text_val, str) and text_val.strip():
-                        text_parts.append(text_val)
-            combined = "\n".join(text_parts).strip()
-            if combined:
-                system_messages.append(combined)
-    return system_messages
+def _normalize_history_overlap_content(value: Any, *, assistant: bool) -> Any:
+    """Normalize text parts for comparing the saved and submitted history."""
+    if isinstance(value, str):
+        value = [{"type": "text", "text": value}]
+    if assistant and isinstance(value, list):
+        return [
+            {**part, "text": strip_reasoning_blocks(part["text"])}
+            if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+            else part
+            for part in value
+        ]
+    return value
 
 
-def _extract_system_messages_from_request(messages: list[Any]) -> list[str]:
-    """Extract system messages from request model objects."""
+def _extract_system_messages(messages: list[Any], *, preserve_whitespace: bool = False) -> list[str]:
+    """Read system text from request models or provider dictionaries."""
+    def field(obj: Any, name: str) -> Any:
+        return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
     system_messages: list[str] = []
     for msg in messages or []:
         try:
-            if getattr(msg, "role", None) != "system":
+            if field(msg, "role") != "system":
                 continue
-            content = getattr(msg, "content", None)
-            if isinstance(content, str):
-                text_val = content.strip()
-                if text_val:
-                    system_messages.append(text_val)
-                continue
+            content = field(msg, "content")
             if isinstance(content, list):
-                text_parts: list[str] = []
+                parts = []
                 for part in content:
-                    try_type = getattr(part, "type", None)
-                    if try_type is None and isinstance(part, dict):
-                        try_type = part.get("type")
-                    if try_type == "text":
-                        text_val = getattr(part, "text", None) if not isinstance(part, dict) else part.get("text")
-                        if isinstance(text_val, str) and text_val.strip():
-                            text_parts.append(text_val)
-                combined = "\n".join(text_parts).strip()
-                if combined:
-                    system_messages.append(combined)
+                    if field(part, "type") == "text":
+                        text = field(part, "text")
+                        if isinstance(text, str) and text and (preserve_whitespace or text.strip()):
+                            parts.append(text)
+                content = "\n".join(parts)
+            if isinstance(content, str) and content.strip():
+                system_messages.append(content if preserve_whitespace else content.strip())
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             continue
     return system_messages
@@ -4360,18 +3421,25 @@ def apply_prompt_templating(
 
     Returns (final_system_message, templated_llm_payload)
     """
-    active_template = load_template(getattr(request_data, "prompt_template_name", None) or DEFAULT_RAW_PASSTHROUGH_TEMPLATE.name)
+    active_template = (DEFAULT_RAW_PASSTHROUGH_TEMPLATE if (getattr(request_data, "tldw_history_selection_v1", None) is not None
+            or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None)
+        else load_template(getattr(request_data, "prompt_template_name", None) or DEFAULT_RAW_PASSTHROUGH_TEMPLATE.name))
     template_data: dict[str, Any] = {}
     if character_card:
         template_data.update({k: v for k, v in character_card.items() if isinstance(v, (str, int, float))})
         template_data["char_name"] = character_card.get("name", "Character")
         template_data["character_system_prompt"] = character_card.get("system_prompt", "")
 
-    system_msgs_from_request = _extract_system_messages_from_request(getattr(request_data, "messages", []))
+    preserve_system_text = active_template is DEFAULT_RAW_PASSTHROUGH_TEMPLATE or not (
+        active_template and active_template.system_message_template
+    )
+    system_msgs_from_request = _extract_system_messages(
+        getattr(request_data, "messages", []), preserve_whitespace=preserve_system_text,
+    )
     sys_msg_from_req = system_msgs_from_request[0] if system_msgs_from_request else None
     template_data["original_system_message_from_request"] = sys_msg_from_req or ""
     template_data["system_messages_from_request"] = "\n\n".join(system_msgs_from_request) if system_msgs_from_request else ""
-    system_msgs_from_payload = _extract_system_messages(llm_payload_messages)
+    system_msgs_from_payload = _extract_system_messages(llm_payload_messages, preserve_whitespace=preserve_system_text)
     payload_system_message = system_msgs_from_payload[-1] if system_msgs_from_payload else None
     template_data["system_messages_from_payload"] = "\n\n".join(system_msgs_from_payload) if system_msgs_from_payload else ""
     template_data["system_messages_combined"] = (
@@ -4398,13 +3466,19 @@ def apply_prompt_templating(
         if not final_system_message and character_card and character_card.get("system_prompt"):
             final_system_message = character_card.get("system_prompt")
             logger.debug("Template empty, using character system prompt summary {}", text_summary(final_system_message))
-    elif sys_msg_from_req:
-        final_system_message = sys_msg_from_req
+    elif system_msgs_from_request:
+        final_system_message = template_data["system_messages_from_request"]
     elif payload_system_message:
         final_system_message = payload_system_message
     elif character_card and character_card.get("system_prompt"):
         final_system_message = character_card.get("system_prompt")
         logger.debug("Using character system prompt summary {}", text_summary(final_system_message))
+
+    if (getattr(request_data, "tldw_history_selection_v1", None) is not None
+            or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None):
+        lore = character_card.get("_history_world_book_context")
+        if lore is not None and lore.text:
+            final_system_message = "\n\n".join(part for part in (final_system_message, lore.text) if part)
 
     logger.debug("Final system message summary {}", text_summary(final_system_message))
 
@@ -4462,6 +3536,82 @@ async def _maybe_refund_streaming_rg(
         pass
 
 
+async def _record_stream_usage(
+    *,
+    request: Any,
+    provider: str,
+    model: str,
+    templated_llm_payload: list[dict[str, Any]],
+    conversation_id: str | None,
+    llm_start_time: float,
+    credential_source: str | None,
+    stream_usage: _StreamUsage | None,
+    full_reply: str = "",
+    rg_commit_cb: Callable[[int], Any] | None,
+) -> None:
+    """Write the one usage row of a /chat/completions stream and commit its tokens; never raises.
+
+    The row comes from the provider's usage chunk when one arrived, else from the prompt estimate and what
+    the stream received: content, reasoning and tool-call arguments, as the provider-level recorder counts
+    them. A side the chunk does not count comes from the estimate. The same tokens go to the Resource
+    Governor and billing through ``rg_commit_cb``, however the stream ended (TASK-13953).
+    """
+    total_tokens = 0
+    try:
+        provider_usage = stream_usage.usage if stream_usage is not None else None
+        reported_prompt, reported_completion = _usage_tokens(provider_usage) if provider_usage else (0, 0)
+        reported = (reported_prompt, reported_completion) != (0, 0)
+        prompt_tokens = reported_prompt
+        if not prompt_tokens:
+            try:
+                prompt_tokens = _estimate_tokens_from_messages(templated_llm_payload)
+            except _CHAT_NONCRITICAL_EXCEPTIONS:
+                prompt_tokens = 0
+        received_chars = stream_usage.chars if stream_usage is not None else len(full_reply or "")
+        completion_tokens = reported_completion or _approx_tokens(received_chars)
+        user_id = None
+        api_key_id = None
+        try:
+            if request is not None and hasattr(request, "state"):
+                user_id = getattr(request.state, "user_id", None)
+                api_key_id = getattr(request.state, "api_key_id", None)
+        except _CHAT_NONCRITICAL_EXCEPTIONS:
+            pass
+        total_tokens = int(prompt_tokens + completion_tokens)
+        await log_llm_usage(
+            user_id=user_id,
+            key_id=api_key_id,
+            request=request,
+            endpoint=(f"{request.method}:{request.url.path}" if request else "POST:/api/v1/chat/completions"),
+            operation="chat",
+            provider=provider,
+            model=model,
+            status=200,
+            latency_ms=int((time.time() - llm_start_time) * 1000),
+            prompt_tokens=int(prompt_tokens),
+            completion_tokens=int(completion_tokens),
+            total_tokens=total_tokens,
+            request_id=(request.headers.get("X-Request-ID") if request else None) or (get_request_id() or None),
+            conversation_id=(str(conversation_id) if conversation_id is not None else None),
+            usage_metadata=provider_usage if reported else None,
+            estimated=None if reported and (prompt_tokens, completion_tokens) == (reported_prompt, reported_completion) else True,
+            estimate_source=None if reported else "stream_estimate",
+            credential_source=credential_source,
+        )
+    except _CHAT_NONCRITICAL_EXCEPTIONS:
+        pass
+    finally:
+        # Commit the recorded tokens to the Resource Governor and billing whatever the write did: a commit skipped
+        # on a failed write would be a quota bypass
+        try:
+            if callable(rg_commit_cb):
+                res = rg_commit_cb(total_tokens)  # may be async or sync
+                if hasattr(res, "__await__"):
+                    await res  # type: ignore[misc]
+        except _CHAT_NONCRITICAL_EXCEPTIONS:
+            pass
+
+
 def _evaluate_chat_prompt_cost_guardrails(
     *,
     cleaned_args: Mapping[str, Any],
@@ -4486,9 +3636,13 @@ def _evaluate_chat_prompt_cost_guardrails(
                 *envelope_messages,
             ]
         envelope = build_prompt_cost_envelope(envelope_messages)
+        from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import apply_commercial_output_default
+
+        request_options = dict(cleaned_args, model=model, messages=templated_llm_payload, stream=streaming)
+        apply_commercial_output_default(selected_provider, request_options)
         decision = evaluate_prompt_cost_guardrails(
             envelope,
-            request_options=cleaned_args,
+            request_options=request_options,
             previous_fingerprints=_extract_previous_prompt_guardrail_fingerprints(
                 cleaned_args=cleaned_args,
                 continuation_metadata=continuation_metadata,
@@ -4530,6 +3684,83 @@ def _evaluate_chat_prompt_cost_guardrails(
             type(exc).__name__,
         )
         return None
+
+
+def _check_fallback_prompt_cost(
+    args: dict[str, Any], provider: str, model: str, *, streaming: bool
+) -> None:
+    """Recheck the redirected prompt against the fallback provider's output budget."""
+    _evaluate_chat_prompt_cost_guardrails(
+        cleaned_args=args,
+        templated_llm_payload=args["messages_payload"],
+        selected_provider=provider,
+        model=model,
+        streaming=streaming,
+    )
+
+
+def _prepare_chat_request(
+    cst: _call_state.NonStreamCall | _call_state.StreamCall, *, streaming: bool
+) -> PromptCostGuardrailDecision | None:
+    """Apply structured output, tool eligibility, and prompt cost checks before dispatch."""
+    try:
+        if cst.structured_request_context is None:
+            cst.structured_request_context = prepare_structured_response_request(
+                provider=cst.selected_provider,
+                response_format=cst.cleaned_args.get("response_format"),
+                requested_response_format=cst.cleaned_args.get("_structured_requested_response_format"),
+            )
+        apply_structured_response_request(
+            cleaned_args=cst.cleaned_args,
+            structured_request_context=cst.structured_request_context,
+        )
+        ensure_tool_autoexec_supports_request(
+            cleaned_args=cst.cleaned_args,
+            should_run_tool_autoexec=should_run_legacy_tool_autoexec,
+        )
+        return _evaluate_chat_prompt_cost_guardrails(
+            cleaned_args=cst.cleaned_args,
+            templated_llm_payload=cst.templated_llm_payload,
+            selected_provider=cst.selected_provider,
+            model=cst.model,
+            streaming=streaming,
+            continuation_metadata=cst.normalized_continuation_metadata,
+        )
+    except (
+        StructuredGenerationCapabilityError,
+        StructuredGenerationParseError,
+        StructuredGenerationSchemaError,
+    ) as structured_exc:
+        raise_detached_error(build_structured_http_exception(structured_exc))
+
+
+def _prepare_chat_fallback_request(
+    cst: _call_state.NonStreamCall | _call_state.StreamCall, provider: str, args: Any
+) -> None:
+    """Validate refreshed arguments and negotiate the original schema for the fallback provider."""
+    if not isinstance(args, dict) or "messages_payload" not in args:
+        raise ValueError(f"Invalid refreshed params for {provider}: missing required fields")
+
+    try:
+        cst.structured_request_context = prepare_structured_response_request(
+            provider=provider,
+            response_format=args.get("response_format"),
+            requested_response_format=(
+                cst.structured_request_context.requested_response_format
+                if cst.structured_request_context is not None
+                else args.get("_structured_requested_response_format")
+            ),
+        )
+    except (
+        StructuredGenerationCapabilityError,
+        StructuredGenerationParseError,
+        StructuredGenerationSchemaError,
+    ) as structured_exc:
+        raise_detached_error(build_structured_http_exception(structured_exc))
+    apply_structured_response_request(
+        cleaned_args=args,
+        structured_request_context=cst.structured_request_context,
+    )
 
 
 def _extract_previous_prompt_guardrail_fingerprints(
@@ -4578,6 +3809,7 @@ async def execute_streaming_call(
     chat_db: Any,
     save_message_fn: Callable[..., Any],
     system_message_id: str | None = None,
+    user_message_id: str | None = None,
     audit_service: Any | None,
     audit_context: Any | None,
     client_id: str,
@@ -4597,6 +3829,9 @@ async def execute_streaming_call(
     continuation_metadata: dict[str, Any] | None = None,
     queue_request_id: str | None = None,
     provider_factory_timeout: float | None = None,
+    native_persistence: NativeStreamPersistence | None = None,
+    forward_usage_chunk: bool = False,
+    estimated_request_tokens: int | None = None,
 ) -> StreamingResponse:
     """Execute a streaming LLM call with queue, failover, moderation, and persistence.
 
@@ -4606,1414 +3841,7 @@ async def execute_streaming_call(
     - saving final assistant message to DB
     - usage logging and audit success
     """
-    llm_start_time = time.time()
-    factory_budget_seconds = (
-        PROVIDER_STREAM_FACTORY_TIMEOUT_SECONDS
-        if provider_factory_timeout is None
-        else max(0.0, float(provider_factory_timeout))
-    )
-    provider_factory_deadline: float | None = None
-
-    def _remaining_provider_factory_timeout() -> float:
-        nonlocal provider_factory_deadline
-        now = _provider_factory_monotonic()
-        if provider_factory_deadline is None:
-            provider_factory_deadline = now + factory_budget_seconds
-        return max(0.0, provider_factory_deadline - now)
-
-    normalized_continuation_metadata = (
-        dict(continuation_metadata)
-        if isinstance(continuation_metadata, dict) and continuation_metadata
-        else None
-    )
-    run_first_metric_context = _emit_chat_run_first_rollout_metrics(
-        metrics,
-        cleaned_args=cleaned_args,
-        provider=selected_provider,
-        model=model,
-        streaming=True,
-    )
-    stream_metrics_recorded = False
-    stream_failure_recorded = False
-    raw_stream_iter: AsyncIterator[str] | Iterator[str] | None = None
-    queue_for_exec = None
-    queue_future: asyncio.Future[Any] | None = None
-    queue_enabled = False
-
-    def _public_stream_error_payload(value: Any) -> dict[str, Any]:
-        if isinstance(value, UnsupportedMultiChoiceToolAutoexecError):
-            payload: dict[str, Any] = {
-                "error": {
-                    "code": value.error_code,
-                    "type": value.error_code,
-                    "message": value.public_message,
-                }
-            }
-        else:
-            payload = provider_stream_error_payload(value)
-        if CHAT_STREAM_INCLUDE_METADATA and final_conversation_id:
-            payload["conversation_id"] = final_conversation_id
-            payload["tldw_conversation_id"] = final_conversation_id
-            if system_message_id:
-                payload["tldw_system_message_id"] = system_message_id
-            if normalized_continuation_metadata:
-                payload["tldw_continuation"] = normalized_continuation_metadata
-        return payload
-
-    async def _terminal_stream_error(payload: dict[str, Any]) -> AsyncIterator[str]:
-        yield f"data: {_json.dumps(payload)}\n\n"
-        yield "data: [DONE]\n\n"
-
-    try:
-        try:
-            if structured_request_context is None:
-                structured_request_context = prepare_structured_response_request(
-                    provider=selected_provider,
-                    response_format=cleaned_args.get("response_format"),
-                    requested_response_format=cleaned_args.get("_structured_requested_response_format"),
-                )
-            apply_structured_response_request(
-                cleaned_args=cleaned_args,
-                structured_request_context=structured_request_context,
-            )
-            ensure_tool_autoexec_supports_request(
-                cleaned_args=cleaned_args,
-                should_run_tool_autoexec=should_run_legacy_tool_autoexec,
-            )
-            _evaluate_chat_prompt_cost_guardrails(
-                cleaned_args=cleaned_args,
-                templated_llm_payload=templated_llm_payload,
-                selected_provider=selected_provider,
-                model=model,
-                streaming=True,
-                continuation_metadata=normalized_continuation_metadata,
-            )
-        except (
-            StructuredGenerationCapabilityError,
-            StructuredGenerationParseError,
-            StructuredGenerationSchemaError,
-        ) as structured_exc:
-            raise_detached_error(build_structured_http_exception(structured_exc))
-        try:
-            queue_for_exec = get_request_queue()
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            queue_for_exec = None
-        queue_enabled = (
-            queue_execution_enabled
-            and queue_for_exec is not None
-            and queue_is_active(queue_for_exec)
-        )
-
-        if queue_enabled:
-            # Submit streaming job to the queue and bridge chunks via channel
-            # Bounded per-request channel for queued streaming; size is configurable via config.txt
-            try:
-                _maxsz_raw = os.getenv("CHAT_STREAM_CHANNEL_MAXSIZE")
-                if not _maxsz_raw:
-                    from tldw_Server_API.app.core.config import load_comprehensive_config
-                    _cp = load_comprehensive_config()
-                    _maxsz_raw = _cp.get('Chat-Module', 'chat_stream_channel_maxsize', fallback='100') if _cp else '100'
-                stream_channel_maxsize = int(str(_maxsz_raw))
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                stream_channel_maxsize = 100
-            stream_channel: asyncio.Queue = QueueStreamChannel(
-                maxsize=stream_channel_maxsize
-            )
-            est_tokens_for_queue = estimate_tokens_from_json(request_json)
-
-            def _refresh_params_sync(target_provider: str) -> tuple[dict[str, Any], str | None]:
-                """Resolve provider params inside a sync queue processor."""
-                return _refresh_provider_params_bounded_sync(
-                    refresh_provider_params,
-                    target_provider,
-                    _remaining_provider_factory_timeout,
-                    current_loop,
-                )
-
-            def _queued_processor():
-                nonlocal selected_provider, model, llm_call_func, stream_failure_recorded, structured_request_context
-                local_start = time.time()
-                try:
-                    result = _call_stream_factory_from_isolated_worker(
-                        llm_call_func,
-                        _remaining_provider_factory_timeout,
-                    )
-                    if not hasattr(result, "__aiter__") and hasattr(result, "__iter__"):
-                        result = wrap_sync_stream(result)
-                    if selected_provider != provider:
-                        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                            metrics.track_provider_fallback_success(
-                                requested_provider=provider,
-                                selected_provider=selected_provider,
-                                streaming=True,
-                                queued=True,
-                            )
-                    return result
-                except Exception as proc_error:  # noqa: BLE001 - adapter trust boundary
-                    latency = time.time() - local_start
-                    metrics.track_llm_call(
-                        selected_provider,
-                        model,
-                        latency,
-                        success=False,
-                        error_type=type(proc_error).__name__,
-                    )
-                    stream_failure_recorded = True
-                    if provider_manager:
-                        provider_manager.record_failure(
-                            selected_provider,
-                            sanitized_provider_stream_exception(proc_error),
-                        )
-                        if (
-                            enable_provider_fallback
-                            and isinstance(proc_error, (ChatProviderError, ChatAPIError))
-                            and not _is_client_like_error(proc_error)
-                            and provider_stream_error_allows_replay(proc_error)
-                        ):
-                            fallback_provider = provider_manager.get_available_provider(exclude=[selected_provider])
-                            if fallback_provider:
-                                logger.warning(
-                                    f"Trying fallback provider {fallback_provider} after {selected_provider} failed (queued)"
-                                )
-                                try:
-                                    refreshed_args, refreshed_model = _refresh_params_sync(fallback_provider)
-                                    if not isinstance(refreshed_args, dict) or "messages_payload" not in refreshed_args:
-                                        raise ValueError(
-                                            f"Invalid refreshed params for {fallback_provider}: missing required fields"
-                                        )
-                                    try:
-                                        structured_request_context = prepare_structured_response_request(
-                                            provider=fallback_provider,
-                                            response_format=(
-                                                refreshed_args.get("response_format")
-                                            ),
-                                            requested_response_format=(
-                                                structured_request_context.requested_response_format
-                                                if structured_request_context is not None
-                                                else refreshed_args.get("_structured_requested_response_format")
-                                            ),
-                                        )
-                                    except (
-                                        StructuredGenerationCapabilityError,
-                                        StructuredGenerationParseError,
-                                        StructuredGenerationSchemaError,
-                                    ) as structured_exc:
-                                        raise_detached_error(
-                                            build_structured_http_exception(structured_exc)
-                                        )
-                                    apply_structured_response_request(
-                                        cleaned_args=refreshed_args,
-                                        structured_request_context=structured_request_context,
-                                    )
-                                except _CHAT_PROVIDER_REFRESH_EXCEPTIONS as refresh_error:
-                                    if not isinstance(refresh_error, ByokResolutionError):
-                                        provider_manager.record_failure(
-                                            fallback_provider,
-                                            sanitized_provider_stream_exception(refresh_error),
-                                        )
-                                    raise_detached_error(
-                                        _bound_provider_http_exception(refresh_error)
-                                    )
-                                try:
-                                    ensure_tool_autoexec_supports_request(
-                                        cleaned_args=refreshed_args,
-                                        should_run_tool_autoexec=should_run_legacy_tool_autoexec,
-                                    )
-                                except UnsupportedMultiChoiceToolAutoexecError as guard_error:
-                                    return iter(
-                                        [
-                                            trusted_local_stream_error_frame(
-                                                guard_error.error_code
-                                            )
-                                        ]
-                                    )
-                                model = refreshed_model or model
-                                def llm_call_func_fb():
-                                    return perform_chat_api_call(**refreshed_args)
-                                try:
-                                    result = _call_stream_factory_from_isolated_worker(
-                                        llm_call_func_fb,
-                                        _remaining_provider_factory_timeout,
-                                    )
-                                    if not hasattr(result, "__aiter__") and hasattr(result, "__iter__"):
-                                        result = wrap_sync_stream(result)
-                                    selected_provider = fallback_provider
-                                    # Update run-first metric context to reflect fallback provider/model
-                                    if run_first_metric_context is not None:
-                                        run_first_metric_context["provider"] = str(fallback_provider or "").strip() or "unknown"
-                                        run_first_metric_context["model"] = str(model or "").strip() or "unknown"
-                                    llm_call_func = llm_call_func_fb
-                                    with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                                        metrics.track_provider_fallback_success(
-                                            requested_provider=provider,
-                                            selected_provider=fallback_provider,
-                                            streaming=True,
-                                            queued=True,
-                                        )
-                                    return result
-                                except _CHAT_NONCRITICAL_EXCEPTIONS as fallback_error:
-                                    provider_manager.record_failure(
-                                        fallback_provider,
-                                        sanitized_provider_stream_exception(fallback_error),
-                                    )
-                                    raise_detached_error(
-                                        _bound_provider_invocation_exception(fallback_error)
-                                    )
-                    raise_detached_error(_bound_provider_invocation_exception(proc_error))
-
-            queue_request_id = queue_request_id or get_request_id() or "unknown"
-            try:
-                queue_future = await queue_for_exec.enqueue(
-                    request_id=queue_request_id,
-                    request_data={"endpoint": "/api/v1/chat/completions", "mode": "stream"},
-                    client_id=str(client_id),
-                    priority=RequestPriority.HIGH,
-                    estimated_tokens=est_tokens_for_queue,
-                    processor=_queued_processor,
-                    processor_args=(),
-                    processor_kwargs={},
-                    streaming=True,
-                    stream_channel=stream_channel,
-                    stream_factory_timeout=factory_budget_seconds,
-                )
-                _attach_queue_future_logger(queue_future, queue_request_id)
-            except (ValueError, TimeoutError) as admission_error:
-                with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                    metrics.track_rate_limit(str(client_id))
-                detail = str(admission_error) or "Service busy. Please retry."
-                status_code = (
-                    status.HTTP_429_TOO_MANY_REQUESTS
-                    if "rate limit" in detail.lower()
-                    else status.HTTP_503_SERVICE_UNAVAILABLE
-                )
-                queue_exc = HTTPException(status_code=status_code, detail=detail)
-                raise _mark_trusted_local_chat_signal(
-                    queue_exc,
-                    "queue_admission",
-                ) from admission_error
-
-            async def _channel_stream():
-                graceful_end = False
-                try:
-                    while True:
-                        try:
-                            # Add timeout to prevent indefinite hang if producer crashes
-                            # without sending the sentinel None value
-                            item = await asyncio.wait_for(
-                                stream_channel.get(),
-                                timeout=float(CHAT_IDLE_TIMEOUT)
-                            )
-                        except asyncio.TimeoutError:
-                            logger.warning(
-                                "Stream channel get timed out after {}s - "
-                                "producer may have crashed without sending sentinel",
-                                CHAT_IDLE_TIMEOUT
-                            )
-                            try:
-                                if queue_future is not None and not queue_future.done():
-                                    queue_future.cancel()
-                            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                                pass
-                            try:
-                                while True:
-                                    stream_channel.get_nowait()
-                            except asyncio.QueueEmpty:
-                                pass
-                            yield f"data: {_json.dumps(_public_stream_error_payload('provider_unavailable'))}\n\n"
-                            break
-                        if item is None:
-                            graceful_end = True
-                            break
-                        if isinstance(item, QueueStreamTerminalError):
-                            yield (
-                                f"data: {_json.dumps(_public_stream_error_payload(item.code))}\n\n"
-                            )
-                            yield "data: [DONE]\n\n"
-                            break
-                        yield item
-                except asyncio.CancelledError:
-                    logger.info(
-                        "Queued stream consumer cancelled for request {}; cancelling queued job",
-                        queue_request_id,
-                    )
-                    raise
-                finally:
-                    # Pragmatic disconnect handling: cancel queued producer immediately so
-                    # workers do not remain blocked waiting on a full channel.
-                    if not graceful_end:
-                        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                            if queue_future is not None and not queue_future.done():
-                                queue_future.cancel()
-                        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                            while True:
-                                try:
-                                    stream_channel.get_nowait()
-                                except asyncio.QueueEmpty:
-                                    break
-
-            raw_stream_iter = _channel_stream()
-        else:
-            # Execute provided LLM call function in a worker to avoid blocking the loop.
-            # llm_call_func is a sync callable (partial of perform_chat_api_call or a mock).
-            raw_stream_iter = await _call_stream_factory_bounded(
-                llm_call_func,
-                timeout=_remaining_provider_factory_timeout(),
-            )
-            if selected_provider != provider:
-                with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                    metrics.track_provider_fallback_success(
-                        requested_provider=provider,
-                        selected_provider=selected_provider,
-                        streaming=True,
-                        queued=False,
-                    )
-    except asyncio.CancelledError:
-        raise
-    except HTTPException as he:
-        _emit_chat_run_first_completion_metric(
-            metrics,
-            context=run_first_metric_context,
-            outcome="error",
-        )
-        local_signal_kind = trusted_local_chat_signal_kind(he)
-        if local_signal_kind == "queue_admission":
-            raise
-        metrics.track_llm_call(
-            selected_provider,
-            model,
-            time.time() - llm_start_time,
-            success=False,
-            error_type=type(he).__name__,
-        )
-        error_payload = _public_stream_error_payload(he)
-        if (
-            he.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
-            and local_signal_kind == "prompt_cost_guardrail"
-            and isinstance(he.detail, dict)
-            and he.detail.get("code") == "prompt_cost_guardrail_block"
-            and he.detail.get("type") == "prompt_cost_guardrail_block"
-        ):
-            error_payload["error"] = {
-                "code": "prompt_cost_guardrail_block",
-                "type": "prompt_cost_guardrail_block",
-                "message": "Prompt cost guardrail blocked request before provider dispatch.",
-            }
-        await _maybe_refund_streaming_rg(rg_refund_cb, cancelled=False, error=True)
-        response = StreamingResponse(
-            _terminal_stream_error(error_payload),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "X-Accel-Buffering": "no",
-            },
-        )
-        if (
-            he.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
-            and local_signal_kind == "prompt_cost_guardrail"
-        ):
-            _mark_trusted_local_chat_signal(response, "prompt_cost_guardrail")
-        return response
-    except _CHAT_NONCRITICAL_EXCEPTIONS as e:
-        metrics.track_llm_call(
-            selected_provider,
-            model,
-            time.time() - llm_start_time,
-            success=False,
-            error_type=type(e).__name__,
-        )
-        _fallback_stream_ok = False
-        if provider_manager and not queue_enabled:
-            provider_manager.record_failure(
-                selected_provider,
-                sanitized_provider_stream_exception(e),
-            )
-            # Only fallback on upstream/server errors; skip fallback for client/config errors
-            if (
-                enable_provider_fallback
-                and isinstance(e, (ChatProviderError, ChatAPIError))
-                and not _is_client_like_error(e)
-                and provider_stream_error_allows_replay(e)
-            ):
-                fallback_provider = provider_manager.get_available_provider(exclude=[selected_provider])
-                if fallback_provider:
-                    logger.warning(f"Trying fallback provider {fallback_provider} after {selected_provider} failed")
-                    try:
-                        refreshed_args, refreshed_model = await _refresh_provider_params_bounded(
-                            refresh_provider_params,
-                            fallback_provider,
-                            _remaining_provider_factory_timeout,
-                        )
-                        # Validate refreshed params have required fields before proceeding
-                        if not isinstance(refreshed_args, dict) or "messages_payload" not in refreshed_args:
-                            raise ValueError(f"Invalid refreshed params for {fallback_provider}: missing required fields")
-                        try:
-                            structured_request_context = prepare_structured_response_request(
-                                provider=fallback_provider,
-                                response_format=refreshed_args.get("response_format"),
-                                requested_response_format=(
-                                    structured_request_context.requested_response_format
-                                    if structured_request_context is not None
-                                    else refreshed_args.get("_structured_requested_response_format")
-                                ),
-                            )
-                        except (
-                            StructuredGenerationCapabilityError,
-                            StructuredGenerationParseError,
-                            StructuredGenerationSchemaError,
-                        ) as structured_exc:
-                            raise_detached_error(
-                                build_structured_http_exception(structured_exc)
-                            )
-                        apply_structured_response_request(
-                            cleaned_args=refreshed_args,
-                            structured_request_context=structured_request_context,
-                        )
-                    except _CHAT_NONCRITICAL_EXCEPTIONS as refresh_error:
-                        provider_manager.record_failure(
-                            fallback_provider,
-                            sanitized_provider_stream_exception(refresh_error),
-                        )
-                        raise
-                    try:
-                        ensure_tool_autoexec_supports_request(
-                            cleaned_args=refreshed_args,
-                            should_run_tool_autoexec=should_run_legacy_tool_autoexec,
-                        )
-                    except HTTPException as guard_error:
-                        _emit_chat_run_first_completion_metric(
-                            metrics,
-                            context=run_first_metric_context,
-                            outcome="error",
-                        )
-                        await _maybe_refund_streaming_rg(rg_refund_cb, cancelled=False, error=True)
-                        return StreamingResponse(
-                            _terminal_stream_error(
-                                _public_stream_error_payload(guard_error)
-                            ),
-                            media_type="text/event-stream",
-                            headers={
-                                "Cache-Control": "no-cache",
-                                "X-Accel-Buffering": "no",
-                            },
-                        )
-                    cleaned_args = refreshed_args
-                    model = refreshed_model or model
-                    fallback_start_time = time.time()
-                    def llm_call_func_fb():
-                        return perform_chat_api_call(**cleaned_args)
-                    try:
-                        raw_stream_iter = await _call_stream_factory_bounded(
-                            llm_call_func_fb,
-                            timeout=_remaining_provider_factory_timeout(),
-                        )
-                        fallback_latency = time.time() - fallback_start_time
-                        provider_manager.record_success(fallback_provider, fallback_latency)
-                        metrics.track_llm_call(fallback_provider, model, fallback_latency, success=True)
-                        selected_provider = fallback_provider
-                        run_first_metric_context = _emit_chat_run_first_rollout_metrics(
-                            metrics,
-                            cleaned_args=cleaned_args,
-                            provider=selected_provider,
-                            model=model,
-                            streaming=True,
-                        )
-                        llm_call_func = llm_call_func_fb
-                        _fallback_stream_ok = True
-                        # Explicit telemetry for direct (non-queued) streaming fallback success
-                        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                            metrics.track_provider_fallback_success(
-                                requested_provider=provider,
-                                selected_provider=fallback_provider,
-                                streaming=True,
-                                queued=False,
-                            )
-                    except _CHAT_NONCRITICAL_EXCEPTIONS as fallback_error:
-                        provider_manager.record_failure(
-                            fallback_provider,
-                            sanitized_provider_stream_exception(fallback_error),
-                        )
-                        raise
-
-        if not _fallback_stream_ok:
-            _emit_chat_run_first_completion_metric(
-                metrics,
-                context=run_first_metric_context,
-                outcome="error",
-            )
-
-            error_payload = _public_stream_error_payload(e)
-            await _maybe_refund_streaming_rg(rg_refund_cb, cancelled=False, error=True)
-            return StreamingResponse(
-                _terminal_stream_error(error_payload),
-                media_type="text/event-stream",
-                headers={
-                    "Cache-Control": "no-cache",
-                    "X-Accel-Buffering": "no",
-                },
-            )
-
-    if not (hasattr(raw_stream_iter, "__aiter__") or hasattr(raw_stream_iter, "__iter__")):
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Provider did not return a valid stream.")
-
-    stream_mod_state = {
-        "block_logged": False,
-        "redact_logged": False,
-        "block_capture_logged": False,
-        "redact_capture_logged": False,
-        "warn_capture_logged": False,
-    }
-    provider_output_recorded = False
-    provider_output_lock = asyncio.Lock()
-    clean_success_recorded = False
-    clean_success_lock = asyncio.Lock()
-
-    async def _record_provider_output_once() -> bool:
-        """Record validated provider output once, retaining a clean-end retry."""
-
-        nonlocal provider_output_recorded
-        if not callable(on_provider_output):
-            return False
-        async with provider_output_lock:
-            if provider_output_recorded:
-                return True
-            try:
-                persisted = await on_provider_output(selected_provider)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                return False
-            if persisted is not False:
-                provider_output_recorded = True
-            return provider_output_recorded
-
-    async def _record_clean_success_once() -> bool:
-        """Invoke the clean-completion callback at most once per stream."""
-
-        nonlocal clean_success_recorded
-        if not callable(on_success):
-            return False
-        async with clean_success_lock:
-            if clean_success_recorded:
-                return True
-            try:
-                persisted = await on_success(selected_provider)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                return False
-            if persisted is not False:
-                clean_success_recorded = True
-            return clean_success_recorded
-
-    loop_compat_enabled = False
-    loop_compat_run_id = str(final_conversation_id or f"run_{_uuid.uuid4().hex[:12]}")
-    try:
-        if request is not None:
-            loop_compat_enabled = _shared_is_truthy(request.headers.get("X-TLDW-Loop-Compat"))
-    except _CHAT_NONCRITICAL_EXCEPTIONS:
-        loop_compat_enabled = False
-
-    async def save_callback(
-        full_reply: str,
-        tool_calls: list[dict[str, Any]] | None,
-        function_call: dict[str, Any] | None,
-    ):
-        nonlocal stream_metrics_recorded
-        saved_message_id: str | None = None
-        tool_execution_payload: list[dict[str, Any]] | None = None
-        structured_events: list[dict[str, Any]] = []
-        full_reply_to_save = full_reply
-        post_stream_blocked = False
-
-        # Self-monitoring output check (streaming)
-        if self_monitoring_service and full_reply:
-            try:
-                _sm_uid_s = None
-                try:
-                    if request is not None and hasattr(request, "state"):
-                        _sm_uid_s = getattr(request.state, "user_id", None)
-                except _CHAT_NONCRITICAL_EXCEPTIONS:
-                    _sm_uid_s = None
-                _sm_user_s = str(_sm_uid_s or client_id)
-                _sm_loop_s = asyncio.get_running_loop()
-                sm_result_s = await _sm_loop_s.run_in_executor(
-                    None,
-                    lambda: self_monitoring_service.check_text(
-                        text=full_reply,
-                        user_id=_sm_user_s,
-                        phase="output",
-                        conversation_id=str(final_conversation_id) if final_conversation_id else None,
-                    ),
-                )
-                if sm_result_s.action == "block":
-                    post_stream_blocked = True
-                    full_reply_to_save = None
-                elif sm_result_s.action == "redact" and sm_result_s.redacted_text is not None:
-                    full_reply_to_save = sm_result_s.redacted_text
-            except _CHAT_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(
-                    "Self-monitoring output check (streaming) skipped error_type={}",
-                    type(e).__name__,
-                )
-
-        try:
-            _get_mod = moderation_getter or get_moderation_service
-            moderation = _get_mod()
-            req_user_id = None
-            try:
-                if request is not None and hasattr(request, "state"):
-                    req_user_id = getattr(request.state, "user_id", None)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                req_user_id = None
-            eff_policy = moderation.get_effective_policy(str(req_user_id) if req_user_id is not None else client_id)
-            if full_reply and eff_policy.enabled and eff_policy.output_enabled:
-                action = None
-                redacted = None
-                sample = None
-                category = None
-                matched_pattern = None
-                match_span = None
-                if hasattr(moderation, "evaluate_action_with_match"):
-                    eval_res = moderation.evaluate_action_with_match(full_reply, eff_policy, "output")
-                    if isinstance(eval_res, tuple) and len(eval_res) >= 3:
-                        action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
-                        category = eval_res[3] if len(eval_res) >= 4 else None
-                        match_span = eval_res[4] if len(eval_res) >= 5 else None
-                    else:
-                        action, redacted, matched_pattern = eval_res  # type: ignore
-                    if match_span and hasattr(moderation, "build_sanitized_snippet"):
-                        try:
-                            sample = moderation.build_sanitized_snippet(full_reply, eff_policy, match_span, matched_pattern)
-                        except _CHAT_NONCRITICAL_EXCEPTIONS:
-                            sample = None
-                elif hasattr(moderation, "evaluate_action"):
-                    eval_res = moderation.evaluate_action(full_reply, eff_policy, "output")
-                    if isinstance(eval_res, tuple) and len(eval_res) >= 3:
-                        action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
-                        category = eval_res[3] if len(eval_res) >= 4 else None
-                    else:
-                        action, redacted, matched_pattern = eval_res  # type: ignore
-                if action and action != "pass" and sample is None:
-                    try:
-                        _, sample = moderation.check_text(full_reply, eff_policy, "output")
-                    except _CHAT_NONCRITICAL_EXCEPTIONS:
-                        sample = None
-                if action is None:
-                    flagged, sample = moderation.check_text(full_reply, eff_policy, "output")
-                    if flagged:
-                        action = eff_policy.output_action
-                        if action == "redact":
-                            moderation.redact_text(full_reply, eff_policy)
-
-                    if action == "block":
-                        if not stream_mod_state["block_logged"]:
-                            with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                                metrics.track_moderation_stream_block(
-                                    str(req_user_id or client_id),
-                                    category=(category or "default"),
-                                )
-                            try:
-                                if audit_service and audit_context:
-                                    _schedule_background_task(
-                                        audit_service.log_event(
-                                            event_type=AuditEventType.SECURITY_VIOLATION,
-                                            context=audit_context,
-                                            action="moderation.output",
-                                            result="failure",
-                                            metadata={
-                                                "phase": "output",
-                                                "streaming": True,
-                                                "action": "block",
-                                                "pattern": sample,
-                                            },
-                                        ),
-                                        task_name="chat.stream.save.output.block.audit",
-                                    )
-                            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                                pass
-                            stream_mod_state["block_logged"] = True
-                        if not stream_mod_state["block_capture_logged"]:
-                            await _capture_moderation_review_item_safely_async(
-                                phase="output",
-                                action="block",
-                                excerpt=sample,
-                                category=category,
-                                matched_pattern=matched_pattern,
-                                effective_policy=eff_policy,
-                                source_id=str(final_conversation_id) if final_conversation_id else None,
-                                user_id=str(req_user_id or client_id) if (req_user_id or client_id) else None,
-                            )
-                            stream_mod_state["block_capture_logged"] = True
-                        post_stream_blocked = True
-                        full_reply_to_save = None
-                    elif action == "redact":
-                        if not stream_mod_state["redact_logged"]:
-                            with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                                metrics.track_moderation_output(
-                                    str(req_user_id or client_id),
-                                    "redact",
-                                    streaming=True,
-                                    category=(category or "default"),
-                                )
-                            try:
-                                if audit_service and audit_context:
-                                    _schedule_background_task(
-                                        audit_service.log_event(
-                                            event_type=AuditEventType.SECURITY_VIOLATION,
-                                            context=audit_context,
-                                            action="moderation.output",
-                                            result="success",
-                                            metadata={
-                                                "phase": "output",
-                                                "streaming": True,
-                                                "action": "redact",
-                                                "pattern": sample,
-                                            },
-                                        ),
-                                        task_name="chat.stream.save.output.redact.audit",
-                                    )
-                            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                                pass
-                            stream_mod_state["redact_logged"] = True
-                        if not stream_mod_state["redact_capture_logged"]:
-                            await _capture_moderation_review_item_safely_async(
-                                phase="output",
-                                action="redact",
-                                excerpt=sample,
-                                category=category,
-                                matched_pattern=matched_pattern,
-                                effective_policy=eff_policy,
-                                source_id=str(final_conversation_id) if final_conversation_id else None,
-                                user_id=str(req_user_id or client_id) if (req_user_id or client_id) else None,
-                            )
-                            stream_mod_state["redact_capture_logged"] = True
-                        full_reply_to_save = moderation.redact_text(full_reply, eff_policy)
-                    elif action == "warn":
-                        if not stream_mod_state["warn_capture_logged"]:
-                            await _capture_moderation_review_item_safely_async(
-                                phase="output",
-                                action="warn",
-                                excerpt=sample,
-                                category=category,
-                                matched_pattern=matched_pattern,
-                                effective_policy=eff_policy,
-                                source_id=str(final_conversation_id) if final_conversation_id else None,
-                                user_id=str(req_user_id or client_id) if (req_user_id or client_id) else None,
-                            )
-                            stream_mod_state["warn_capture_logged"] = True
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            pass
-
-        if structured_request_context is not None:
-            try:
-                structured_metadata = validate_structured_response(
-                    raw_text=full_reply_to_save,
-                    structured_request_context=structured_request_context,
-                )
-                structured_events.append(
-                    {
-                        "event": "structured_result",
-                        "data": structured_metadata,
-                    }
-                )
-            except (
-                StructuredGenerationCapabilityError,
-                StructuredGenerationParseError,
-                StructuredGenerationSchemaError,
-            ) as structured_exc:
-                structured_events.append(
-                    {
-                        "event": "structured_error",
-                        "data": _structured_error_detail(structured_exc),
-                    }
-                )
-
-        if callable(on_stream_full_reply):
-            try:
-                maybe_result = on_stream_full_reply(str(full_reply or ""))
-                if hasattr(maybe_result, "__await__"):
-                    await maybe_result  # type: ignore[misc]
-            except _CHAT_NONCRITICAL_EXCEPTIONS as stream_callback_err:
-                logger.debug(
-                    "on_stream_full_reply callback skipped error_type={}",
-                    type(stream_callback_err).__name__,
-                )
-
-        if not stream_metrics_recorded:
-            try:
-                latency = time.time() - llm_start_time
-                metrics.track_llm_call(selected_provider, model, latency, success=True)
-                if provider_manager:
-                    provider_manager.record_success(selected_provider, latency)
-                stream_metrics_recorded = True
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                pass
-
-        _emit_chat_run_first_tool_path_metrics(
-            metrics,
-            context=run_first_metric_context,
-            tool_calls=tool_calls,
-            function_call=function_call,
-        )
-        _emit_chat_run_first_completion_metric(
-            metrics,
-            context=run_first_metric_context,
-            outcome="blocked" if post_stream_blocked else "success",
-        )
-
-        if should_persist and final_conversation_id and not post_stream_blocked and (
-            full_reply_to_save or tool_calls or function_call
-        ):
-            message_payload = build_assistant_message_payload(
-                character_card_for_context=character_card_for_context,
-                assistant_parent_message_id=assistant_parent_message_id,
-                content=full_reply_to_save,
-                tool_calls=tool_calls,
-                function_call=function_call,
-            )
-            saved_message_id = await save_assistant_message(
-                chat_db=chat_db,
-                conversation_id=final_conversation_id,
-                save_message_fn=save_message_fn,
-                payload=message_payload,
-            )
-
-        if (
-            not post_stream_blocked
-            and should_run_legacy_tool_autoexec(cleaned_args)
-            and isinstance(tool_calls, list)
-            and tool_calls
-        ):
-            try:
-                req_user_id = None
-                try:
-                    if request is not None and hasattr(request, "state"):
-                        req_user_id = getattr(request.state, "user_id", None)
-                except _CHAT_NONCRITICAL_EXCEPTIONS:
-                    req_user_id = None
-
-                autoexec_result = await execute_assistant_tool_calls(
-                    tool_calls=tool_calls,
-                    user_id=str(req_user_id) if req_user_id is not None else None,
-                    client_id=client_id,
-                    max_tool_calls=get_chat_max_tool_calls(),
-                    timeout_ms=get_chat_tool_timeout_ms(),
-                    allow_catalog=_resolve_chat_autoexec_allow_catalog(cleaned_args),
-                    attach_idempotency=should_attach_tool_idempotency(),
-                    idempotency_seed=str(final_conversation_id) if final_conversation_id else None,
-                )
-                tool_execution_payload = autoexec_result.event_payload().get("tool_results", [])
-
-                if should_persist and final_conversation_id:
-                    await save_tool_messages(
-                        chat_db=chat_db,
-                        conversation_id=final_conversation_id,
-                        save_message_fn=save_message_fn,
-                        tool_messages=autoexec_result.tool_messages(),
-                    )
-            except _CHAT_NONCRITICAL_EXCEPTIONS as autoexec_err:
-                logger.warning(
-                    "Streaming chat tool auto-execution skipped error_type={}",
-                    type(autoexec_err).__name__,
-                )
-        # Usage logging (estimated) after stream completes
-        total_est = 0
-        try:
-            pt_est = 0
-            try:
-                pt_est = _estimate_tokens_from_messages(templated_llm_payload)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                pt_est = 0
-            ct_est = max(0, len(full_reply or "") // 4)
-            user_id = None
-            api_key_id = None
-            try:
-                if request is not None and hasattr(request, "state"):
-                    user_id = getattr(request.state, "user_id", None)
-                    api_key_id = getattr(request.state, "api_key_id", None)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                pass
-            latency_ms = int((time.time() - llm_start_time) * 1000)
-            total_est = int(pt_est + ct_est)
-            await log_llm_usage(
-                user_id=user_id,
-                key_id=api_key_id,
-                request=request,
-                endpoint=(f"{request.method}:{request.url.path}" if request else "POST:/api/v1/chat/completions"),
-                operation="chat",
-                provider=selected_provider,
-                model=model,
-                status=200,
-                latency_ms=latency_ms,
-                prompt_tokens=int(pt_est),
-                completion_tokens=int(ct_est),
-                total_tokens=total_est,
-                request_id=(request.headers.get("X-Request-ID") if request else None) or (get_request_id() or None),
-                conversation_id=(str(final_conversation_id) if final_conversation_id is not None else None),
-                estimated=True,
-                estimate_source="stream_estimate",
-            )
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            pass
-        # Commit reserved tokens to Resource Governor, if provided
-        try:
-            if callable(rg_commit_cb):
-                # rg_commit_cb may be async or sync; call accordingly
-                res = rg_commit_cb(total_est)
-                if hasattr(res, "__await__"):
-                    await res  # type: ignore[misc]
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            pass
-        # Audit success
-        try:
-            if audit_service and audit_context:
-                await audit_service.log_event(
-                    event_type=AuditEventType.API_RESPONSE,
-                    context=audit_context,
-                    action="chat_completion_success",
-                    result="success",
-                    metadata={
-                        "conversation_id": final_conversation_id,
-                        "provider": selected_provider,
-                        "model": model,
-                        "streaming": True,
-                    },
-                )
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            pass
-        # Retry any failed first-output accounting at the last clean boundary,
-        # then notify consumers that the complete stream succeeded.
-        try:
-            await _record_provider_output_once()
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            pass
-        try:
-            await _record_clean_success_once()
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            pass
-        events: list[dict[str, Any]] = list(structured_events)
-        if tool_execution_payload is not None:
-            events.append(
-                {
-                    "event": "tool_results",
-                    "data": {"tool_results": tool_execution_payload},
-                }
-            )
-            if loop_compat_enabled:
-                seq = 1
-                events.append(
-                    {
-                        "event": "run_started",
-                        "data": {"run_id": loop_compat_run_id, "seq": seq},
-                    }
-                )
-                seq += 1
-                if isinstance(tool_calls, list) and tool_calls:
-                    events.append(
-                        {
-                            "event": "tool_proposed",
-                            "data": {"run_id": loop_compat_run_id, "seq": seq, "tool_calls": tool_calls},
-                        }
-                    )
-                    seq += 1
-                events.append(
-                    {
-                        "event": "tool_finished",
-                        "data": {"run_id": loop_compat_run_id, "seq": seq, "tool_results": tool_execution_payload},
-                    }
-                )
-                seq += 1
-                events.append(
-                    {
-                        "event": "run_complete",
-                        "data": {"run_id": loop_compat_run_id, "seq": seq},
-                    }
-                )
-        elif loop_compat_enabled:
-            events.extend(
-                [
-                    {
-                        "event": "run_started",
-                        "data": {"run_id": loop_compat_run_id, "seq": 1},
-                    },
-                    {
-                        "event": "run_complete",
-                        "data": {"run_id": loop_compat_run_id, "seq": 2},
-                    },
-                ]
-            )
-
-        if events:
-            return {
-                "saved_message_id": saved_message_id,
-                "events": events,
-            }
-        return saved_message_id
-
-    async def tracked_streaming_generator():
-        async with metrics.track_streaming(final_conversation_id) as stream_tracker:
-            _get_mod = moderation_getter or get_moderation_service
-            moderation = _get_mod()
-            req_user_id = None
-            try:
-                if request is not None and hasattr(request, "state"):
-                    req_user_id = getattr(request.state, "user_id", None)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                req_user_id = None
-            eff_policy = moderation.get_effective_policy(str(req_user_id) if req_user_id is not None else client_id)
-
-            from tldw_Server_API.app.core.Chat.streaming_utils import StopStreamWithError
-
-            mandatory_moderation_audit_tasks: list[asyncio.Task[Any]] = []
-            stream_id = _uuid.uuid4().hex
-            chunk_seq = 0
-
-            stream_holdback = ""
-            if CHAT_STREAM_INCLUDE_METADATA and final_conversation_id:
-                metadata_payload = {
-                    "event": "tldw_metadata",
-                    "conversation_id": final_conversation_id,
-                    "tldw_conversation_id": final_conversation_id,
-                }
-                if system_message_id:
-                    metadata_payload["tldw_system_message_id"] = system_message_id
-                if normalized_continuation_metadata:
-                    metadata_payload["tldw_continuation"] = normalized_continuation_metadata
-                yield f"data: {_json.dumps(metadata_payload)}\n\n"
-            try:
-                stream_buffer_limit = int(os.getenv("MODERATION_STREAM_BUFFER_CHARS", "1024"))
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                stream_buffer_limit = 1024
-            if stream_buffer_limit < 0:
-                stream_buffer_limit = 0
-
-            def _emit_with_holdback(text: str) -> str:
-                nonlocal stream_holdback
-                if stream_buffer_limit <= 0:
-                    stream_holdback = ""
-                    return text
-                if not text:
-                    return ""
-                if len(text) <= stream_buffer_limit:
-                    stream_holdback = text
-                    return ""
-                emit = text[:-stream_buffer_limit]
-                stream_holdback = text[-stream_buffer_limit:]
-                return emit
-
-            def _flush_holdback() -> str:
-                nonlocal stream_holdback
-                if not stream_holdback:
-                    return ""
-                out = stream_holdback
-                stream_holdback = ""
-                return out
-
-            async def _await_mandatory_moderation_audits() -> None:
-                pending_tasks = list(mandatory_moderation_audit_tasks)
-                mandatory_moderation_audit_tasks.clear()
-                failures: list[BaseException] = []
-                if pending_tasks:
-                    results = await asyncio.gather(
-                        *pending_tasks,
-                        return_exceptions=True,
-                    )
-                    failures = [result for result in results if isinstance(result, BaseException)]
-                if failures:
-                    for failure in failures:
-                        logger.error(
-                            "Mandatory moderation audit task failed for {} error_type={}",
-                            final_conversation_id,
-                            type(failure).__name__,
-                        )
-                    raise StopStreamWithError(
-                        message="Mandatory audit persistence unavailable",
-                        error_type="audit_persistence_failure",
-                    ) from failures[0]
-                pending_stopper = stream_mod_state.pop("pending_stop_error", None)
-                if pending_stopper is not None:
-                    raise pending_stopper
-
-            def _out_transform(s: str) -> str:
-                nonlocal chunk_seq, stream_holdback
-                if stream_mod_state.get("pending_stop_error") is not None:
-                    return ""
-                try:
-                    mon = None
-                    try:
-                        mon = get_topic_monitoring_service()
-                    except _CHAT_NONCRITICAL_EXCEPTIONS:
-                        mon = None
-                    team_ids = None
-                    org_ids = None
-                    try:
-                        if request is not None and hasattr(request, "state"):
-                            team_ids = getattr(request.state, "team_ids", None)
-                            org_ids = getattr(request.state, "org_ids", None)
-                    except _CHAT_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    if mon is not None and s:
-                        chunk_seq += 1
-                        chunk_id = f"{stream_id}:{chunk_seq}"
-                        mon.schedule_evaluate_and_alert(
-                            user_id=str(req_user_id or client_id) if (req_user_id or client_id) else None,
-                            text=s,
-                            source="chat.output",
-                            scope_type="user",
-                            scope_id=str(req_user_id or client_id) if (req_user_id or client_id) else None,
-                            team_ids=team_ids,
-                            org_ids=org_ids,
-                            source_id=stream_id,
-                            chunk_id=chunk_id,
-                            chunk_seq=chunk_seq,
-                        )
-                except _CHAT_NONCRITICAL_EXCEPTIONS as _e:
-                    logger.debug("Topic monitoring (stream chunk) skipped: {}", exception_summary(_e))
-                if not eff_policy.enabled or not eff_policy.output_enabled:
-                    if stream_holdback:
-                        out = f"{stream_holdback}{s}"
-                        _flush_holdback()
-                        return out
-                    return s
-                combined = f"{stream_holdback}{s}" if stream_holdback else s
-                resolved_action = None
-                matched_pattern = None
-                sample = None
-                redacted_combined = None
-                out_category = None
-                match_span = None
-                if hasattr(moderation, "evaluate_action_with_match"):
-                    try:
-                        eval_res = moderation.evaluate_action_with_match(combined, eff_policy, "output")
-                        if isinstance(eval_res, tuple) and len(eval_res) >= 3:
-                            resolved_action, redacted_combined, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
-                            out_category = eval_res[3] if len(eval_res) >= 4 else None
-                            match_span = eval_res[4] if len(eval_res) >= 5 else None
-                        else:
-                            resolved_action, redacted_combined, matched_pattern = eval_res  # type: ignore
-                    except _CHAT_NONCRITICAL_EXCEPTIONS:
-                        resolved_action = None
-                    if match_span and hasattr(moderation, "build_sanitized_snippet"):
-                        try:
-                            sample = moderation.build_sanitized_snippet(combined, eff_policy, match_span, matched_pattern)
-                        except _CHAT_NONCRITICAL_EXCEPTIONS:
-                            sample = None
-                elif hasattr(moderation, "evaluate_action"):
-                    try:
-                        eval_res = moderation.evaluate_action(combined, eff_policy, "output")
-                        if isinstance(eval_res, tuple) and len(eval_res) >= 3:
-                            resolved_action, redacted_combined, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
-                            out_category = eval_res[3] if len(eval_res) >= 4 else None
-                        else:
-                            resolved_action, redacted_combined, matched_pattern = eval_res  # type: ignore
-                    except _CHAT_NONCRITICAL_EXCEPTIONS:
-                        resolved_action = None
-                if resolved_action and resolved_action != "pass" and sample is None:
-                    try:
-                        _, sample = moderation.check_text(combined, eff_policy, "output")
-                    except _CHAT_NONCRITICAL_EXCEPTIONS:
-                        sample = None
-                if not resolved_action:
-                    flagged, sample = moderation.check_text(combined, eff_policy, "output")
-                    if not flagged:
-                        return _emit_with_holdback(combined)
-                    resolved_action = eff_policy.output_action
-                    redacted_combined = moderation.redact_text(combined, eff_policy) if resolved_action == "redact" else None
-                if resolved_action == "block":
-                    if not stream_mod_state["block_logged"]:
-                        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                            metrics.track_moderation_stream_block(str(req_user_id or client_id), category=(out_category or "default"))
-                        mandatory_moderation_audit_tasks.append(
-                            asyncio.create_task(
-                                write_mandatory_moderation_audit(
-                                    audit_service=audit_service,
-                                    audit_context=audit_context,
-                                    audit_event_type=AuditEventType.SECURITY_VIOLATION,
-                                    action="moderation.output",
-                                    result="failure",
-                                    metadata={
-                                        "phase": "output",
-                                        "streaming": True,
-                                        "action": "block",
-                                        "pattern": sample,
-                                    },
-                                )
-                            )
-                        )
-                        stream_mod_state["block_logged"] = True
-                    stream_holdback = ""
-                    stream_mod_state["pending_stop_error"] = StopStreamWithError(
-                        message="Output violates moderation policy",
-                        error_type="output_moderation_block",
-                    )
-                    return ""
-                if resolved_action == "redact":
-                    if not stream_mod_state["redact_logged"]:
-                        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                            metrics.track_moderation_output(str(req_user_id or client_id), "redact", streaming=True, category=(out_category or "default"))
-                        mandatory_moderation_audit_tasks.append(
-                            asyncio.create_task(
-                                write_mandatory_moderation_audit(
-                                    audit_service=audit_service,
-                                    audit_context=audit_context,
-                                    audit_event_type=AuditEventType.SECURITY_VIOLATION,
-                                    action="moderation.output",
-                                    result="success",
-                                    metadata={
-                                        "phase": "output",
-                                        "streaming": True,
-                                        "action": "redact",
-                                        "pattern": sample,
-                                    },
-                                )
-                            )
-                        )
-                        stream_mod_state["redact_logged"] = True
-                    redacted_out = (
-                        redacted_combined
-                        if isinstance(redacted_combined, str)
-                        else moderation.redact_text(combined, eff_policy)
-                    )
-                    return _emit_with_holdback(redacted_out)
-                return _emit_with_holdback(combined)
-
-            # Allow streaming handler to flush any held-back tail at stream end
-            with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                _out_transform.flush = _flush_holdback
-
-            async def _finalize_stream(*, success: bool, cancelled: bool, error: bool) -> None:
-                nonlocal stream_failure_recorded, stream_metrics_recorded
-                if not success and not stream_failure_recorded and not stream_metrics_recorded:
-                    try:
-                        latency = time.time() - llm_start_time
-                        if cancelled:
-                            error_type = "stream_cancelled"
-                        elif error:
-                            error_type = "stream_error"
-                        else:
-                            error_type = "stream_incomplete"
-                        metrics.track_llm_call(
-                            selected_provider,
-                            model,
-                            latency,
-                            success=False,
-                            error_type=error_type,
-                        )
-                        if provider_manager and error and not cancelled:
-                            provider_manager.record_failure(selected_provider, RuntimeError(error_type))
-                        stream_failure_recorded = True
-                    except _CHAT_NONCRITICAL_EXCEPTIONS:
-                        pass
-                if success:
-                    return
-                if callable(rg_refund_cb):
-                    res = rg_refund_cb(cancelled=cancelled, error=error)
-                    if hasattr(res, "__await__"):
-                        await res  # type: ignore[misc]
-
-            generator = get_chat_completion_pipeline().execute_streaming(
-                request=StreamingPipelineRequest(
-                    stream=raw_stream_iter,  # type: ignore[arg-type]
-                    conversation_id=final_conversation_id,
-                    model_name=model,
-                    save_callback=save_callback,
-                    finalize_callback=_finalize_stream,
-                    on_first_output=_record_provider_output_once,
-                    idle_timeout=CHAT_IDLE_TIMEOUT,
-                    heartbeat_interval=CHAT_HEARTBEAT_INTERVAL,
-                    text_transform=_out_transform,
-                    before_success_callback=_await_mandatory_moderation_audits,
-                    system_message_id=system_message_id,
-                    continuation_metadata=normalized_continuation_metadata,
-                ),
-                stream_factory=create_streaming_response_with_timeout,
-            )
-            try:
-                async for chunk in generator:
-                    if "heartbeat" in chunk:
-                        stream_tracker.add_heartbeat()
-                    else:
-                        stream_tracker.add_chunk()
-                    yield chunk
-            finally:
-                if mandatory_moderation_audit_tasks:
-                    await asyncio.gather(*mandatory_moderation_audit_tasks, return_exceptions=True)
-
-    streaming_generator = tracked_streaming_generator()
-
-    # Feature-flagged: route through unified SSE abstraction for pilot
-    try:
-        use_unified = _shared_is_truthy(os.getenv("STREAMS_UNIFIED", "0"))
-    except _CHAT_NONCRITICAL_EXCEPTIONS:
-        use_unified = False
-
-    if use_unified:
-        # Use SSEStream to standardize lifecycle + metrics; forward lines from the
-        # existing tracked generator, filtering provider [DONE] and emitting our own.
-        from tldw_Server_API.app.core.Streaming.streams import SSEStream
-
-        sse_stream = SSEStream(
-            labels={"component": "chat", "endpoint": "chat_completions_stream"},
-            provider_control_passthru=True,
-        )
-        done_seen = False
-
-        async def _produce():
-            nonlocal done_seen
-            try:
-                async for ln in streaming_generator:
-                    if not ln:
-                        continue
-                    if ln.strip().lower() == "data: [done]":
-                        # Suppress provider DONE; emit unified DONE immediately and stop producing
-                        if not done_seen:
-                            await sse_stream.done()
-                            done_seen = True
-                        break
-                    if is_trusted_local_stream_frame(ln):
-                        # This marker is created only after raw provider frames pass
-                        # through the adapter sanitizer. Preserve its identity across
-                        # the unified queue; ASGI encoding removes it before delivery.
-                        await sse_stream._enqueue(ln)
-                    else:
-                        await sse_stream.send_raw_sse_line(ln)
-                if not done_seen:
-                    await sse_stream.done()
-            except asyncio.CancelledError:
-                raise
-            except _CHAT_NONCRITICAL_EXCEPTIONS as e:
-                # As a safeguard; tracked_streaming_generator typically yields error frames itself
-                normalized_error = normalize_provider_stream_error(e)
-                code = normalized_error.code if normalized_error else "provider_unavailable"
-                await sse_stream.error(
-                    code,
-                    provider_stream_error_payload(code)["error"]["message"],
-                    force=True,
-                )
-
-        async def _gen():
-            prod = asyncio.create_task(_produce())
-            try:
-                async for line in sse_stream.iter_sse():
-                    yield line
-            finally:
-                await cancel_stream_tasks_bounded([prod])
-
-        return StreamingResponse(
-            _gen(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "X-Accel-Buffering": "no",
-            },
-        )
-
-    # Legacy path: return the tracked generator directly
-    return StreamingResponse(
-        streaming_generator,
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    return await _streaming_pipeline.run_streaming_call(_call_state.StreamCall.from_call_locals(locals()))
 
 
 async def _execute_non_stream_call_impl(
@@ -6034,6 +3862,7 @@ async def _execute_non_stream_call_impl(
     chat_db: Any,
     save_message_fn: Callable[..., Any],
     system_message_id: str | None = None,
+    user_message_id: str | None = None,
     audit_service: Any | None,
     audit_context: Any | None,
     client_id: str,
@@ -6047,1005 +3876,14 @@ async def _execute_non_stream_call_impl(
     self_monitoring_service: Any | None = None,
     assistant_parent_message_id: str | None = None,
     continuation_metadata: dict[str, Any] | None = None,
+    estimated_request_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Execute a non-streaming LLM call with queue, failover, moderation, and persistence.
 
     Returns the encoded payload (dict) ready to be wrapped by JSONResponse.
     """
-    llm_start_time = time.time()
-    structured_metadata: dict[str, Any] | None = None
-    normalized_continuation_metadata = (
-        dict(continuation_metadata)
-        if isinstance(continuation_metadata, dict) and continuation_metadata
-        else None
-    )
-    run_first_metric_context = _emit_chat_run_first_rollout_metrics(
-        metrics,
-        cleaned_args=cleaned_args,
-        provider=selected_provider,
-        model=model,
-        streaming=False,
-    )
-    llm_response = None
-    metrics_recorded = False
-    queue_failure_recorded = False
-    queue_enabled = False
-    provider_use_recorded = False
-    provider_use_lock = asyncio.Lock()
-    provider_failure_type: str | None = None
-    pending_assistant_payload: dict[str, Any] | None = None
-    pending_tool_messages: list[dict[str, Any]] = []
-    prompt_guardrail_decision: PromptCostGuardrailDecision | None = None
-
-    async def _record_provider_use(provider_name: str) -> bool:
-        """Best-effort, once-only accounting immediately after provider success."""
-
-        nonlocal provider_use_recorded
-        if not callable(on_success):
-            return False
-        async with provider_use_lock:
-            if provider_use_recorded:
-                return True
-            try:
-                persisted = await on_success(provider_name)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                return False
-            if persisted is False:
-                return False
-            provider_use_recorded = True
-            return True
-
-    async def _record_dict_response_usage(
-        *,
-        response: dict[str, Any],
-        messages: list[dict[str, Any]],
-        content: Any,
-        provider_name: str,
-        model_name: str,
-        started_at: float,
-    ) -> None:
-        """Record token and durable usage for one validated dict response."""
-
-        choices = response.get("choices")
-        usage = response.get("usage")
-        if usage:
-            try:
-                normalized_usage = normalize_llm_usage(
-                    provider=provider_name,
-                    usage=usage if isinstance(usage, dict) else None,
-                    choices=choices if isinstance(choices, list) else None,
-                )
-                prompt_tokens = normalized_usage.input_tokens
-                completion_tokens = normalized_usage.output_tokens
-                metrics.track_tokens(
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    model=model_name,
-                    provider=provider_name,
-                )
-                user_id = None
-                api_key_id = None
-                try:
-                    if request is not None and hasattr(request, "state"):
-                        user_id = getattr(request.state, "user_id", None)
-                        api_key_id = getattr(request.state, "api_key_id", None)
-                except _CHAT_NONCRITICAL_EXCEPTIONS:
-                    pass
-                await log_llm_usage(
-                    user_id=user_id,
-                    key_id=api_key_id,
-                    request=request,
-                    endpoint=(
-                        f"{request.method}:{request.url.path}"
-                        if request
-                        else "POST:/api/v1/chat/completions"
-                    ),
-                    operation="chat",
-                    provider=provider_name,
-                    model=model_name,
-                    status=200,
-                    latency_ms=int((time.time() - started_at) * 1000),
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    total_tokens=normalized_usage.total_tokens,
-                    request_id=(
-                        request.headers.get("X-Request-ID") if request else None
-                    )
-                    or (get_request_id() or None),
-                    conversation_id=(
-                        str(final_conversation_id)
-                        if final_conversation_id is not None
-                        else None
-                    ),
-                    usage_metadata=usage if isinstance(usage, dict) else None,
-                    choice_count=normalized_usage.choice_count,
-                    estimate_source=normalized_usage.estimate_source,
-                )
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                pass
-            return
-
-        try:
-            try:
-                prompt_tokens = _estimate_tokens_from_messages(messages)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                prompt_tokens = 0
-            response_choices = collect_non_stream_choices(response)
-            completion_tokens = (
-                estimate_completion_tokens_from_choices(response_choices)
-                if response_choices
-                else max(0, len(_extract_text_from_content(content)) // 4)
-            )
-            metrics.track_tokens(
-                prompt_tokens=int(prompt_tokens),
-                completion_tokens=int(completion_tokens),
-                model=model_name,
-                provider=provider_name,
-            )
-            user_id = None
-            api_key_id = None
-            try:
-                if request is not None and hasattr(request, "state"):
-                    user_id = getattr(request.state, "user_id", None)
-                    api_key_id = getattr(request.state, "api_key_id", None)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                pass
-            await log_llm_usage(
-                user_id=user_id,
-                key_id=api_key_id,
-                request=request,
-                endpoint=(
-                    f"{request.method}:{request.url.path}"
-                    if request
-                    else "POST:/api/v1/chat/completions"
-                ),
-                operation="chat",
-                provider=provider_name,
-                model=model_name,
-                status=200,
-                latency_ms=int((time.time() - started_at) * 1000),
-                prompt_tokens=int(prompt_tokens),
-                completion_tokens=int(completion_tokens),
-                total_tokens=int(prompt_tokens + completion_tokens),
-                request_id=(request.headers.get("X-Request-ID") if request else None)
-                or (get_request_id() or None),
-                conversation_id=(
-                    str(final_conversation_id)
-                    if final_conversation_id is not None
-                    else None
-                ),
-                estimated=True,
-                estimate_source="missing_usage",
-            )
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            pass
-
-    try:
-        try:
-            if structured_request_context is None:
-                structured_request_context = prepare_structured_response_request(
-                    provider=selected_provider,
-                    response_format=cleaned_args.get("response_format"),
-                    requested_response_format=cleaned_args.get("_structured_requested_response_format"),
-                )
-            apply_structured_response_request(
-                cleaned_args=cleaned_args,
-                structured_request_context=structured_request_context,
-            )
-            ensure_tool_autoexec_supports_request(
-                cleaned_args=cleaned_args,
-                should_run_tool_autoexec=should_run_legacy_tool_autoexec,
-            )
-            prompt_guardrail_decision = _evaluate_chat_prompt_cost_guardrails(
-                cleaned_args=cleaned_args,
-                templated_llm_payload=templated_llm_payload,
-                selected_provider=selected_provider,
-                model=model,
-                streaming=False,
-                continuation_metadata=normalized_continuation_metadata,
-            )
-        except (
-            StructuredGenerationCapabilityError,
-            StructuredGenerationParseError,
-            StructuredGenerationSchemaError,
-        ) as structured_exc:
-            raise_detached_error(build_structured_http_exception(structured_exc))
-        queue_for_exec = None
-        try:
-            queue_for_exec = get_request_queue()
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            queue_for_exec = None
-        queue_enabled = (
-            queue_execution_enabled
-            and queue_for_exec is not None
-            and queue_is_active(queue_for_exec)
-        )
-
-        async def _record_provider_use_after_cancel(result: Any) -> None:
-            """Record only usable late output before cancellation closes its runtime."""
-
-            if _nonstream_provider_result_is_usable(result):
-                await _record_provider_use(selected_provider)
-
-        if queue_enabled:
-            est_tokens_for_queue = estimate_tokens_from_json(request_json)
-            def _queued_processor():
-                nonlocal queue_failure_recorded
-                local_start = time.time()
-                try:
-                    result = llm_call_func()
-                    _require_usable_nonstream_provider_result(result)
-                    latency = time.time() - local_start
-                    metrics.track_llm_call(selected_provider, model, latency, success=True)
-                    if provider_manager:
-                        provider_manager.record_success(selected_provider, latency)
-                    if selected_provider != provider:
-                        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                            metrics.track_provider_fallback_success(
-                                requested_provider=provider,
-                                selected_provider=selected_provider,
-                                streaming=False,
-                                queued=True,
-                            )
-                    return result
-                except _CHAT_NONCRITICAL_EXCEPTIONS as proc_error:
-                    latency = time.time() - local_start
-                    metrics.track_llm_call(
-                        selected_provider,
-                        model,
-                        latency,
-                        success=False,
-                        error_type=type(proc_error).__name__,
-                    )
-                    if provider_manager:
-                        provider_manager.record_failure(
-                            selected_provider,
-                            sanitized_provider_stream_exception(proc_error),
-                        )
-                    queue_failure_recorded = True
-                    bounded_error = _bound_provider_invocation_exception(proc_error)
-                    raise_detached_error(bounded_error)
-
-            try:
-                fut = await queue_for_exec.enqueue(
-                    request_id=(get_request_id() or "unknown"),
-                    request_data={"endpoint": "/api/v1/chat/completions", "mode": "non-stream"},
-                    client_id=str(client_id),
-                    priority=RequestPriority.NORMAL,
-                    estimated_tokens=est_tokens_for_queue,
-                    processor=_queued_processor,
-                    processor_args=(),
-                    processor_kwargs={},
-                    streaming=False,
-                    stream_channel=None,
-                )
-            except (ValueError, TimeoutError) as admission_error:
-                with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                    metrics.track_rate_limit(str(client_id))
-                detail = str(admission_error) or "Service busy. Please retry."
-                status_code = (
-                    status.HTTP_429_TOO_MANY_REQUESTS
-                    if "rate limit" in detail.lower()
-                    else status.HTTP_503_SERVICE_UNAVAILABLE
-                )
-                queue_exc = HTTPException(status_code=status_code, detail=detail)
-                raise _mark_trusted_local_chat_signal(
-                    queue_exc,
-                    "queue_admission",
-                ) from admission_error
-            try:
-                llm_response = await await_owned_worker(
-                    fut,
-                    on_cancel_result=_record_provider_use_after_cancel,
-                )
-                _require_usable_nonstream_provider_result(llm_response)
-                await await_owned_worker(
-                    _record_provider_use(selected_provider)
-                )
-            except Exception as future_error:  # noqa: BLE001 - queue/provider trust boundary
-                bounded_error = _bound_provider_invocation_exception(future_error)
-                raise_detached_error(bounded_error)
-            metrics_recorded = True
-        else:
-            # Execute provided LLM call function in a worker to avoid blocking the loop.
-            # llm_call_func is a sync callable (partial of perform_chat_api_call or a mock).
-            def _invoke_non_stream_provider() -> Any:
-                try:
-                    return llm_call_func()
-                except asyncio.CancelledError as provider_cancel:
-                    raise_detached_error(
-                        sanitized_provider_stream_exception(provider_cancel)
-                    )
-
-            try:
-                llm_response = await await_owned_worker(
-                    await_bounded_sync_call(
-                        _invoke_non_stream_provider,
-                        pool=SYNC_ADAPTER_CALL_POOL,
-                        exhaustion_message="Provider adapter capacity is exhausted",
-                    ),
-                    on_cancel_result=_record_provider_use_after_cancel,
-                )
-                _require_usable_nonstream_provider_result(llm_response)
-                await await_owned_worker(
-                    _record_provider_use(selected_provider)
-                )
-            except Exception as provider_error:  # noqa: BLE001 - adapter trust boundary
-                provider_failure_type = type(provider_error).__name__
-                bounded_error = _bound_provider_invocation_exception(provider_error)
-                raise_detached_error(bounded_error)
-        llm_latency = time.time() - llm_start_time
-        if not metrics_recorded:
-            metrics.track_llm_call(selected_provider, model, llm_latency, success=True)
-            if provider_manager:
-                provider_manager.record_success(selected_provider, llm_latency)
-            if selected_provider != provider:
-                with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                    metrics.track_provider_fallback_success(
-                        requested_provider=provider,
-                        selected_provider=selected_provider,
-                        streaming=False,
-                        queued=False,
-                    )
-    except HTTPException as he:
-        _emit_chat_run_first_completion_metric(
-            metrics,
-            context=run_first_metric_context,
-            outcome="error",
-        )
-        if _is_trusted_local_chat_http_exception(he):
-            raise
-        raise_detached_error(sanitized_provider_stream_exception(he))
-    except _CHAT_NONCRITICAL_EXCEPTIONS as e:
-        llm_latency = time.time() - llm_start_time
-        if not queue_failure_recorded:
-            metrics.track_llm_call(
-                selected_provider,
-                model,
-                llm_latency,
-                success=False,
-                error_type=provider_failure_type or type(e).__name__,
-            )
-            if provider_manager:
-                provider_manager.record_failure(
-                    selected_provider,
-                    sanitized_provider_stream_exception(e),
-                )
-
-        if provider_manager:
-            if (
-                enable_provider_fallback
-                and isinstance(e, (ChatProviderError, ChatAPIError))
-                and not _is_client_like_error(e)
-                and provider_stream_error_allows_replay(e)
-            ):
-                fallback_provider = provider_manager.get_available_provider(exclude=[selected_provider])
-                if fallback_provider:
-                    logger.warning(f"Trying fallback provider {fallback_provider} after {selected_provider} failed")
-                    try:
-                        refreshed = refresh_provider_params(fallback_provider)
-                        if hasattr(refreshed, "__await__"):
-                            refreshed_args, refreshed_model = await refreshed  # type: ignore[misc]
-                        else:
-                            refreshed_args, refreshed_model = refreshed
-                        # Validate refreshed params have required fields before proceeding
-                        if not isinstance(refreshed_args, dict) or "messages_payload" not in refreshed_args:
-                            raise ValueError(
-                                f"Invalid refreshed params for {fallback_provider}: missing required fields"
-                            )
-                        try:
-                            structured_request_context = prepare_structured_response_request(
-                                provider=fallback_provider,
-                                response_format=refreshed_args.get("response_format"),
-                                requested_response_format=(
-                                    structured_request_context.requested_response_format
-                                    if structured_request_context is not None
-                                    else refreshed_args.get("_structured_requested_response_format")
-                                ),
-                            )
-                        except (
-                            StructuredGenerationCapabilityError,
-                            StructuredGenerationParseError,
-                            StructuredGenerationSchemaError,
-                        ) as structured_exc:
-                            raise_detached_error(
-                                build_structured_http_exception(structured_exc)
-                            )
-                        apply_structured_response_request(
-                            cleaned_args=refreshed_args,
-                            structured_request_context=structured_request_context,
-                        )
-                    except _CHAT_PROVIDER_REFRESH_EXCEPTIONS as refresh_error:
-                        if not isinstance(refresh_error, ByokResolutionError):
-                            provider_manager.record_failure(
-                                fallback_provider,
-                                sanitized_provider_stream_exception(refresh_error),
-                            )
-                        _emit_chat_run_first_completion_metric(
-                            metrics,
-                            context=run_first_metric_context,
-                            outcome="error",
-                        )
-                        bounded_error = _bound_provider_http_exception(refresh_error)
-                        raise_detached_error(bounded_error)
-                    try:
-                        ensure_tool_autoexec_supports_request(
-                            cleaned_args=refreshed_args,
-                            should_run_tool_autoexec=should_run_legacy_tool_autoexec,
-                        )
-                    except HTTPException:
-                        _emit_chat_run_first_completion_metric(
-                            metrics,
-                            context=run_first_metric_context,
-                            outcome="error",
-                        )
-                        raise
-                    cleaned_args = refreshed_args
-                    model = refreshed_model or model
-                    fallback_start_time = time.time()
-
-                    async def _record_fallback_use_after_cancel(result: Any) -> None:
-                        if _nonstream_provider_result_is_usable(result):
-                            await _record_provider_use(fallback_provider)
-
-                    try:
-                        llm_response = await await_owned_worker(
-                            perform_chat_api_call_async(**cleaned_args),
-                            on_cancel_result=_record_fallback_use_after_cancel,
-                        )
-                        _require_usable_nonstream_provider_result(llm_response)
-                        await await_owned_worker(
-                            _record_provider_use(fallback_provider)
-                        )
-                        fallback_latency = time.time() - fallback_start_time
-                        provider_manager.record_success(fallback_provider, fallback_latency)
-                        metrics.track_llm_call(fallback_provider, model, fallback_latency, success=True)
-                        selected_provider = fallback_provider
-                        run_first_metric_context = _emit_chat_run_first_rollout_metrics(
-                            metrics,
-                            cleaned_args=cleaned_args,
-                            provider=selected_provider,
-                            model=model,
-                            streaming=False,
-                        )
-                        metrics_recorded = True
-                        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-                            metrics.track_provider_fallback_success(
-                                requested_provider=provider,
-                                selected_provider=fallback_provider,
-                                streaming=False,
-                                queued=False,
-                            )
-                    except Exception as fallback_error:  # noqa: BLE001 - adapter trust boundary
-                        fallback_latency = time.time() - fallback_start_time
-                        bounded_error = _bound_provider_invocation_exception(
-                            fallback_error
-                        )
-                        metrics.track_llm_call(
-                            fallback_provider,
-                            model,
-                            fallback_latency,
-                            success=False,
-                            error_type=type(bounded_error).__name__,
-                        )
-                        provider_manager.record_failure(
-                            fallback_provider,
-                            sanitized_provider_stream_exception(bounded_error),
-                        )
-                        _emit_chat_run_first_completion_metric(
-                            metrics,
-                            context=run_first_metric_context,
-                            outcome="error",
-                        )
-                        raise_detached_error(bounded_error)
-                else:
-                    _emit_chat_run_first_completion_metric(
-                        metrics,
-                        context=run_first_metric_context,
-                        outcome="error",
-                    )
-                    raise
-            else:
-                _emit_chat_run_first_completion_metric(
-                    metrics,
-                    context=run_first_metric_context,
-                    outcome="error",
-                )
-                raise
-        else:
-            _emit_chat_run_first_completion_metric(
-                metrics,
-                context=run_first_metric_context,
-                outcome="error",
-            )
-            raise
-
-    if isinstance(llm_response, str) and should_force_normalize_string_responses():
-        llm_response = _wrap_raw_string_response(llm_response, model)
-
-    processed_choices: list[NonStreamChoice] = collect_non_stream_choices(llm_response)
-    first_choice = primary_choice(processed_choices)
-    content_to_save: Any | None = first_choice.content if first_choice else None
-    tool_calls_to_save: Any | None = first_choice.tool_calls if first_choice else None
-    function_call_to_save: Any | None = first_choice.function_call if first_choice else None
-    first_turn_tool_calls: Any | None = tool_calls_to_save
-    first_turn_function_call: Any | None = function_call_to_save
-    if llm_response and isinstance(llm_response, dict):
-        await _record_dict_response_usage(
-            response=llm_response,
-            messages=templated_llm_payload,
-            content=content_to_save,
-            provider_name=selected_provider,
-            model_name=model,
-            started_at=llm_start_time,
-        )
-    elif isinstance(llm_response, str):
-        content_to_save = llm_response
-        await _record_dict_response_usage(
-            response={},
-            messages=templated_llm_payload,
-            content=content_to_save,
-            provider_name=selected_provider,
-            model_name=model,
-            started_at=llm_start_time,
-        )
-    elif llm_response is None:
-        _emit_chat_run_first_completion_metric(
-            metrics,
-            context=run_first_metric_context,
-            outcome="error",
-        )
-        raise ChatProviderError(provider=provider, message="Provider unavailable or returned no response", status_code=502)
-
-    # Cache content text for moderation/usage when content is non-string
-    content_text_for_usage = _extract_text_from_content(content_to_save)
-
-    def _refresh_primary_choice_state() -> None:
-        nonlocal first_choice, content_to_save, tool_calls_to_save, function_call_to_save, content_text_for_usage
-        first_choice = primary_choice(processed_choices)
-        if first_choice is not None:
-            content_to_save = first_choice.content
-            tool_calls_to_save = first_choice.tool_calls
-            function_call_to_save = first_choice.function_call
-            content_text_for_usage = first_choice.content_text
-        else:
-            content_text_for_usage = _extract_text_from_content(content_to_save)
-
-    async def _apply_output_safety_to_current_choices() -> None:
-        nonlocal content_to_save, content_text_for_usage
-
-        result = await apply_output_safety_to_choices(
-            choices=processed_choices,
-            fallback_content=content_to_save,
-            fallback_content_text=content_text_for_usage,
-            runtime=OutputModerationRuntime(
-                request=request,
-                client_id=client_id,
-                conversation_id=final_conversation_id,
-                metrics=metrics,
-                audit_service=audit_service,
-                audit_context=audit_context,
-                moderation_getter=moderation_getter,
-                self_monitoring_service=self_monitoring_service,
-                topic_monitoring_getter=get_topic_monitoring_service,
-                review_item_callback=_capture_moderation_review_item_safely_async,
-                completion_metric_callback=lambda outcome: _emit_chat_run_first_completion_metric(
-                    metrics,
-                    context=run_first_metric_context,
-                    outcome=outcome,
-                ),
-            ),
-        )
-        content_to_save = result.content_to_save
-        content_text_for_usage = result.content_text_for_usage
-        _refresh_primary_choice_state()
-
-    await _apply_output_safety_to_current_choices()
-
-    assistant_message_id: str | None = None
-    tool_execution_payload: list[dict[str, Any]] | None = None
-    tool_auto_continue_meta: dict[str, bool] | None = None
-    defer_structured_persistence = bool(
-        structured_request_context is not None
-        and should_run_legacy_tool_autoexec(cleaned_args)
-        and isinstance(tool_calls_to_save, list)
-        and tool_calls_to_save
-        and should_auto_continue_tools_once()
-    )
-    if structured_request_context is not None and not defer_structured_persistence:
-        try:
-            structured_metadata = validate_structured_choices(
-                choices=processed_choices,
-                structured_request_context=structured_request_context,
-                validate_structured_response=validate_structured_response,
-                fallback_content=content_to_save,
-            )
-        except (
-            StructuredGenerationCapabilityError,
-            StructuredGenerationParseError,
-            StructuredGenerationSchemaError,
-        ) as structured_exc:
-            _emit_chat_run_first_completion_metric(
-                metrics,
-                context=run_first_metric_context,
-                outcome="error",
-            )
-            raise_detached_error(build_structured_http_exception(structured_exc))
-
-    should_save_response = (
-        should_persist
-        and final_conversation_id
-        and (content_to_save or tool_calls_to_save or function_call_to_save)
-    )
-    if should_save_response and not defer_structured_persistence:
-        message_payload = _build_assistant_message_payload(
-            character_card_for_context=character_card_for_context,
-            assistant_parent_message_id=assistant_parent_message_id,
-            content=content_to_save,
-            tool_calls=tool_calls_to_save,
-            function_call=function_call_to_save,
-        )
-        assistant_message_id = await save_assistant_message(
-            chat_db=chat_db,
-            conversation_id=final_conversation_id,
-            save_message_fn=save_message_fn,
-            payload=message_payload,
-        )
-    elif should_save_response and defer_structured_persistence:
-        pending_assistant_payload = _build_assistant_message_payload(
-            character_card_for_context=character_card_for_context,
-            assistant_parent_message_id=assistant_parent_message_id,
-            content=content_to_save,
-            tool_calls=tool_calls_to_save,
-            function_call=function_call_to_save,
-        )
-
-    if should_run_legacy_tool_autoexec(cleaned_args) and isinstance(tool_calls_to_save, list) and tool_calls_to_save:
-        try:
-            req_user_id = None
-            try:
-                if request is not None and hasattr(request, "state"):
-                    req_user_id = getattr(request.state, "user_id", None)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                req_user_id = None
-
-            autoexec_result = await execute_assistant_tool_calls(
-                tool_calls=tool_calls_to_save,
-                user_id=str(req_user_id) if req_user_id is not None else None,
-                client_id=client_id,
-                max_tool_calls=get_chat_max_tool_calls(),
-                timeout_ms=get_chat_tool_timeout_ms(),
-                allow_catalog=_resolve_chat_autoexec_allow_catalog(cleaned_args),
-                attach_idempotency=should_attach_tool_idempotency(),
-                idempotency_seed=str(final_conversation_id) if final_conversation_id else None,
-            )
-            tool_execution_payload = autoexec_result.event_payload().get("tool_results", [])
-            tool_messages = autoexec_result.tool_messages()
-
-            failed_results = len([r for r in autoexec_result.results if not r.ok])
-            timed_out_results = len([r for r in autoexec_result.results if r.timed_out])
-            logger.info(
-                "Chat tool auto-exec summary (conv={} requested={} attempts={} executed={} failed={} timed_out={} truncated={})",
-                final_conversation_id,
-                autoexec_result.requested_calls,
-                autoexec_result.execution_attempts,
-                autoexec_result.executed_calls,
-                failed_results,
-                timed_out_results,
-                autoexec_result.truncated,
-            )
-
-            if should_persist and final_conversation_id:
-                if defer_structured_persistence:
-                    pending_tool_messages = list(tool_messages)
-                else:
-                    await save_tool_messages(
-                        chat_db=chat_db,
-                        conversation_id=final_conversation_id,
-                        save_message_fn=save_message_fn,
-                        tool_messages=list(tool_messages),
-                    )
-
-            if should_auto_continue_tools_once() and tool_messages:
-                tool_auto_continue_meta = {"attempted": True, "succeeded": False}
-                try:
-                    continuation_messages: list[dict[str, Any]] = list(templated_llm_payload)
-                    assistant_context_message: dict[str, Any] = {"role": "assistant"}
-                    if content_to_save is not None:
-                        assistant_context_message["content"] = content_to_save
-                    if tool_calls_to_save is not None:
-                        assistant_context_message["tool_calls"] = tool_calls_to_save
-                    if function_call_to_save is not None:
-                        assistant_context_message["function_call"] = function_call_to_save
-                    if len(assistant_context_message) > 1:
-                        continuation_messages.append(assistant_context_message)
-                    continuation_messages.extend(tool_messages)
-
-                    continuation_args = dict(cleaned_args)
-                    continuation_args["messages_payload"] = continuation_messages
-                    continuation_args["streaming"] = False
-                    continuation_start_time = time.time()
-                    try:
-                        continuation_response = await await_owned_worker(
-                            perform_chat_api_call_async(**continuation_args),
-                            on_cancel_result=_record_provider_use_after_cancel,
-                        )
-                        _require_usable_nonstream_provider_result(
-                            continuation_response
-                        )
-                    except Exception as continuation_error:  # noqa: BLE001 - adapter trust boundary
-                        continuation_latency = time.time() - continuation_start_time
-                        bounded_error = _bound_provider_invocation_exception(
-                            continuation_error
-                        )
-                        metrics.track_llm_call(
-                            selected_provider,
-                            model,
-                            continuation_latency,
-                            success=False,
-                            error_type=type(bounded_error).__name__,
-                        )
-                        if provider_manager:
-                            provider_manager.record_failure(
-                                selected_provider,
-                                sanitized_provider_stream_exception(bounded_error),
-                            )
-                        raise_detached_error(bounded_error)
-                    await await_owned_worker(
-                        _record_provider_use(selected_provider)
-                    )
-                    continuation_latency = time.time() - continuation_start_time
-                    metrics.track_llm_call(
-                        selected_provider,
-                        model,
-                        continuation_latency,
-                        success=True,
-                    )
-                    if provider_manager:
-                        provider_manager.record_success(
-                            selected_provider,
-                            continuation_latency,
-                        )
-                    if isinstance(continuation_response, str) and should_force_normalize_string_responses():
-                        continuation_response = _wrap_raw_string_response(continuation_response, model)
-
-                    continuation_content: Any | None = None
-                    if continuation_response and isinstance(continuation_response, dict):
-                        continuation_choices = continuation_response.get("choices")
-                        if continuation_choices and isinstance(continuation_choices, list):
-                            continuation_message = continuation_choices[0].get("message") or {}
-                            if isinstance(continuation_message, dict):
-                                continuation_content = continuation_message.get("content")
-                    elif isinstance(continuation_response, str):
-                        continuation_content = continuation_response
-
-                    if isinstance(continuation_response, dict):
-                        await _record_dict_response_usage(
-                            response=continuation_response,
-                            messages=continuation_messages,
-                            content=continuation_content,
-                            provider_name=selected_provider,
-                            model_name=model,
-                            started_at=continuation_start_time,
-                        )
-                    elif isinstance(continuation_response, str):
-                        await _record_dict_response_usage(
-                            response={},
-                            messages=continuation_messages,
-                            content=continuation_content,
-                            provider_name=selected_provider,
-                            model_name=model,
-                            started_at=continuation_start_time,
-                        )
-
-                    if continuation_response is not None:
-                        llm_response = continuation_response
-                        processed_choices = collect_non_stream_choices(llm_response)
-                        first_choice = primary_choice(processed_choices)
-                        content_to_save = first_choice.content if first_choice else None
-                        tool_calls_to_save = first_choice.tool_calls if first_choice else None
-                        function_call_to_save = first_choice.function_call if first_choice else None
-                        if first_choice is None and isinstance(llm_response, str):
-                            content_to_save = llm_response
-                        content_text_for_usage = _extract_text_from_content(content_to_save)
-                        await _apply_output_safety_to_current_choices()
-                        if not processed_choices and isinstance(llm_response, str):
-                            llm_response = content_to_save
-                        try:
-                            continuation_structured_metadata = validate_structured_choices(
-                                choices=processed_choices,
-                                structured_request_context=structured_request_context,
-                                validate_structured_response=validate_structured_response,
-                                fallback_content=content_to_save,
-                            )
-                        except (
-                            StructuredGenerationCapabilityError,
-                            StructuredGenerationParseError,
-                            StructuredGenerationSchemaError,
-                        ) as structured_exc:
-                            _emit_chat_run_first_completion_metric(
-                                metrics,
-                                context=run_first_metric_context,
-                                outcome="error",
-                            )
-                            raise_detached_error(
-                                build_structured_http_exception(structured_exc)
-                            )
-                        if continuation_structured_metadata is not None:
-                            structured_metadata = continuation_structured_metadata
-
-                        if (
-                            should_persist
-                            and final_conversation_id
-                            and (content_to_save or tool_calls_to_save or function_call_to_save)
-                        ):
-                            if pending_assistant_payload is not None:
-                                assistant_message_id = await save_assistant_message(
-                                    chat_db=chat_db,
-                                    conversation_id=final_conversation_id,
-                                    save_message_fn=save_message_fn,
-                                    payload=pending_assistant_payload,
-                                )
-                                pending_assistant_payload = None
-                            if pending_tool_messages:
-                                await save_tool_messages(
-                                    chat_db=chat_db,
-                                    conversation_id=final_conversation_id,
-                                    save_message_fn=save_message_fn,
-                                    tool_messages=pending_tool_messages,
-                                )
-                                pending_tool_messages = []
-                            continuation_payload = _build_assistant_message_payload(
-                                character_card_for_context=character_card_for_context,
-                                assistant_parent_message_id=None,
-                                content=content_to_save,
-                                tool_calls=tool_calls_to_save,
-                                function_call=function_call_to_save,
-                            )
-                            continuation_message_id = await save_assistant_message(
-                                chat_db=chat_db,
-                                conversation_id=final_conversation_id,
-                                save_message_fn=save_message_fn,
-                                payload=continuation_payload,
-                            )
-                            if continuation_message_id:
-                                assistant_message_id = continuation_message_id
-                        tool_auto_continue_meta["succeeded"] = True
-                except HTTPException:
-                    raise
-                except _CHAT_NONCRITICAL_EXCEPTIONS as continue_err:
-                    logger.warning(
-                        "Chat tool auto-continue skipped due to error: {}",
-                        exception_summary(continue_err),
-                    )
-        except HTTPException:
-            raise
-        except _CHAT_NONCRITICAL_EXCEPTIONS as autoexec_err:
-            logger.warning(
-                "Chat tool auto-execution skipped due to error: {}",
-                exception_summary(autoexec_err),
-            )
-
-    if structured_request_context is not None and structured_metadata is None:
-        try:
-            structured_metadata = validate_structured_choices(
-                choices=processed_choices,
-                structured_request_context=structured_request_context,
-                validate_structured_response=validate_structured_response,
-                fallback_content=content_to_save,
-            )
-        except (
-            StructuredGenerationCapabilityError,
-            StructuredGenerationParseError,
-            StructuredGenerationSchemaError,
-        ) as structured_exc:
-            _emit_chat_run_first_completion_metric(
-                metrics,
-                context=run_first_metric_context,
-                outcome="error",
-            )
-            raise_detached_error(build_structured_http_exception(structured_exc))
-
-    if pending_assistant_payload is not None and should_persist and final_conversation_id:
-        assistant_message_id = await save_assistant_message(
-            chat_db=chat_db,
-            conversation_id=final_conversation_id,
-            save_message_fn=save_message_fn,
-            payload=pending_assistant_payload,
-        )
-        pending_assistant_payload = None
-    if pending_tool_messages and should_persist and final_conversation_id:
-        await save_tool_messages(
-            chat_db=chat_db,
-            conversation_id=final_conversation_id,
-            save_message_fn=save_message_fn,
-            tool_messages=pending_tool_messages,
-        )
-        pending_tool_messages = []
-
-    _emit_chat_run_first_tool_path_metrics(
-        metrics,
-        context=run_first_metric_context,
-        tool_calls=first_turn_tool_calls,
-        function_call=first_turn_function_call,
-    )
-    _emit_chat_run_first_completion_metric(
-        metrics,
-        context=run_first_metric_context,
-        outcome="success",
-    )
-
-    if INJECT_ASSISTANT_NAME and isinstance(llm_response, dict):
-        try:
-            asst_name = sanitize_sender_name(
-                character_card_for_context.get("name") if character_card_for_context else None
-            )
-            inject_assistant_name_into_choices(collect_non_stream_choices(llm_response), asst_name)
-        except _CHAT_NONCRITICAL_EXCEPTIONS:
-            pass
-
-    # Encode payload (large responses via CPU-bound handler)
-    if llm_response and isinstance(llm_response, dict) and len(str(llm_response)) > 10000:
-        encoded_json = await process_large_json_async(llm_response)
-        encoded_payload = _json.loads(encoded_json)
-    else:
-        encoded_payload = await current_loop.run_in_executor(None, jsonable_encoder, llm_response)
-
-    if isinstance(encoded_payload, dict):
-        if INJECT_ASSISTANT_NAME:
-            try:
-                asst_name = sanitize_sender_name(
-                    character_card_for_context.get("name") if character_card_for_context else None
-                )
-                inject_assistant_name_into_choices(collect_non_stream_choices(encoded_payload), asst_name)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                pass
-        encoded_payload["tldw_conversation_id"] = final_conversation_id
-        if assistant_message_id:
-            encoded_payload["tldw_message_id"] = assistant_message_id
-        if system_message_id:
-            encoded_payload["tldw_system_message_id"] = system_message_id
-        if tool_execution_payload is not None:
-            encoded_payload["tldw_tool_results"] = tool_execution_payload
-        if tool_auto_continue_meta is not None:
-            encoded_payload["tldw_tool_auto_continue"] = tool_auto_continue_meta
-        if normalized_continuation_metadata is not None:
-            encoded_payload["tldw_continuation"] = normalized_continuation_metadata
-        if structured_metadata is not None:
-            encoded_payload["tldw_structured"] = structured_metadata
-        if prompt_guardrail_decision is not None:
-            encoded_payload["tldw_prompt_guardrails"] = (
-                prompt_guardrail_decision.to_response_metadata()
-            )
-
-    # Audit success
-    if audit_service and audit_context:
-        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
-            await audit_service.log_event(
-                event_type=AuditEventType.API_RESPONSE,
-                context=audit_context,
-                action="chat_completion_success",
-                result="success",
-                metadata={
-                    "conversation_id": final_conversation_id,
-                    "provider": selected_provider,
-                    "model": model,
-                    "streaming": False,
-                },
-            )
-
-    # Retry best-effort accounting if an earlier touch failed transiently.
-    await _record_provider_use(selected_provider)
-
-    return encoded_payload
-
-
-def get_chat_completion_pipeline() -> ChatCompletionPipeline:
-    return ChatCompletionPipeline(
-        non_stream_executor=_execute_non_stream_call_impl,
-        streaming_executor=create_chat_streaming_response,
-    )
+    return await _completion_pipeline.run_non_stream_call(_call_state.NonStreamCall.from_call_locals(locals()))
 
 
 async def execute_non_stream_call(**kwargs: Any) -> dict[str, Any]:
-    return await get_chat_completion_pipeline().execute_non_stream(**kwargs)
+    return await _execute_non_stream_call_impl(**kwargs)

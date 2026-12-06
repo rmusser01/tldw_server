@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 import {
-  SESSION_STATE_STORAGE_KEY,
   createSerializedSessionStateWriter,
   deserializeSessionState,
   emptySessionState,
@@ -17,14 +16,20 @@ import {
   type SessionStorageArea
 } from "@/entries/background-session-store"
 
+const requestScope = { config: { serverUrl: "https://owned.test", authMode: "single-user" as const, expectedSingleUserApiKeyScope: "synthetic-scope" }, userId: null }
+
 const createMemoryArea = (): SessionStorageArea & {
   store: Record<string, unknown>
 } => {
   const store: Record<string, unknown> = {}
   return {
     store,
-    get: async (key: string) =>
-      key in store ? { [key]: store[key] } : {},
+    get: async (keys: string | string[]) => {
+      const wanted = Array.isArray(keys) ? keys : [keys]
+      const out: Record<string, unknown> = {}
+      for (const key of wanted) if (key in store) out[key] = store[key]
+      return out
+    },
     set: async (items: Record<string, unknown>) => {
       Object.assign(store, items)
     }
@@ -47,11 +52,11 @@ describe("background-session-store serialization", () => {
     const replay = new Set<string>(["ingest-1", "ingest-1", "  "])
     const quick = new Map<
       string,
-      { sessionId: string; cancelled: boolean; abortControllers: Set<unknown> }
+      { sessionId: string; cancelled: boolean; abortControllers: Set<unknown>; requestScope: typeof requestScope }
     >([
       [
         "qi-1",
-        { sessionId: "qi-1", cancelled: true, abortControllers: new Set() }
+        { sessionId: "qi-1", requestScope, cancelled: true, abortControllers: new Set() }
       ]
     ])
 
@@ -63,7 +68,7 @@ describe("background-session-store serialization", () => {
 
     // AbortControllers are dropped (not serializable).
     expect(state.quickIngestSessions).toEqual([
-      { sessionId: "qi-1", cancelled: true }
+      { sessionId: "qi-1", requestScope, cancelled: true }
     ])
     // Blank + duplicate replay ids are collapsed.
     expect(state.pendingAuthReplay).toEqual(["ingest-1"])
@@ -76,7 +81,7 @@ describe("background-session-store serialization", () => {
     })
     expect(restored.pendingAuthReplay).toEqual(["ingest-1"])
     expect(restored.quickIngestSessions).toEqual([
-      { sessionId: "qi-1", cancelled: true }
+      { sessionId: "qi-1", requestScope, cancelled: true }
     ])
   })
 
@@ -90,16 +95,23 @@ describe("background-session-store serialization", () => {
 
   it("persists to and rehydrates from an injected storage area", async () => {
     const area = createMemoryArea()
-    const written = {
+    const written: PersistedSessionState = {
       ingestSessions: {
         "ingest-9": { funnelId: "ingest-9", status: "running", jobIds: [7] }
       },
       pendingAuthReplay: ["ingest-9"],
-      quickIngestSessions: []
+      quickIngestSessions: [],
+      quickIngestBatches: []
     }
 
     await writePersistedSessionState(written, area)
-    expect(area.store[SESSION_STATE_STORAGE_KEY]).toEqual(written)
+    // WP-19: the state is sharded per funnel with a small index key.
+    expect(area.store["tldw:ingest:ingest-9"]).toEqual(written.ingestSessions["ingest-9"])
+    expect(area.store["tldw:ingest:auth-replay"]).toEqual(["ingest-9"])
+    expect(area.store["tldw:ingest:index"]).toEqual([
+      "tldw:ingest:auth-replay",
+      "tldw:ingest:ingest-9"
+    ])
 
     const restored = await readPersistedSessionState(area)
     expect(restored.ingestSessions["ingest-9"]).toMatchObject({
@@ -129,7 +141,7 @@ describe("background-session-store serialization", () => {
 
 describe("quick-ingest batch resume persistence", () => {
   const buildBatch = (): PersistedQuickIngestBatch => ({
-    sessionId: "qi-batch-1",
+    sessionId: "qi-batch-1", requestScope,
     totalCount: 3,
     processedCount: 1,
     ingestTimeoutMs: 300000,
@@ -141,6 +153,25 @@ describe("quick-ingest batch resume persistence", () => {
     plannedConferenceItems: [
       { key: "e1", collectionId: 7, itemId: 70, idempotencyKey: "idem-1" }
     ]
+  })
+
+  it("drops legacy unowned records while preserving unrelated ingest and replay state", () => {
+    const restored = deserializeSessionState({
+      ingestSessions: { keep: { funnelId: "keep" } }, pendingAuthReplay: ["keep"],
+      quickIngestSessions: [{ sessionId: "old-private", cancelled: false }],
+      quickIngestBatches: [{ ...buildBatch(), requestScope: undefined }]
+    })
+    expect(restored.quickIngestSessions).toEqual([])
+    expect(restored.quickIngestBatches).toEqual([])
+    expect(restored.ingestSessions.keep).toEqual({ funnelId: "keep" })
+    expect(restored.pendingAuthReplay).toEqual(["keep"])
+  })
+
+  it("persists scope metadata without credentials or arbitrary config fields", () => {
+    const input = { ...buildBatch(), requestScope: { ...requestScope, config: { ...requestScope.config, apiKey: "never-persist", accessToken: "never-persist" } } }
+    const [stored] = serializeQuickIngestBatches([input])
+    expect(stored.requestScope).toEqual(requestScope)
+    expect(JSON.stringify(stored)).not.toContain("never-persist")
   })
 
   it("serializes a batch record map and drops malformed remote jobs", () => {
@@ -314,44 +345,94 @@ describe("serialized session state writer", () => {
     ...emptySessionState(),
     pendingAuthReplay: [tag]
   })
+  const AUTH_REPLAY_SHARD_KEY = "tldw:ingest:auth-replay"
 
   it("coalesces rapid persists and ends on the latest snapshot", async () => {
     const store: Record<string, unknown> = {}
     const setOrder: string[] = []
     let setCount = 0
-    // The first write is deliberately SLOW; a naive parallel writer would let
-    // that stale early snapshot land last. The latch must serialize so only the
+    // A deliberately SLOW first write would let a naive parallel writer land
+    // a stale early snapshot last. The latch must serialize so only the
     // newest snapshot ("v5") is written last.
     const area: SessionStorageArea = {
-      get: async (key) => (key in store ? { [key]: store[key] } : {}),
+      get: async (keys) => {
+        const wanted = Array.isArray(keys) ? keys : [keys]
+        const out: Record<string, unknown> = {}
+        for (const key of wanted) if (key in store) out[key] = store[key]
+        return out
+      },
       set: async (items) => {
         setCount++
-        const state = items[SESSION_STATE_STORAGE_KEY] as PersistedSessionState
-        const tag = state.pendingAuthReplay[0]
+        const state = items[AUTH_REPLAY_SHARD_KEY] as string[]
+        const tag = state[0]
         await new Promise((r) => setTimeout(r, tag === "v1" ? 25 : 1))
         Object.assign(store, items)
         setOrder.push(tag)
       }
     }
 
-    const write = createSerializedSessionStateWriter(area)
+    let current = versioned("v0")
+    const write = createSerializedSessionStateWriter(area, () => current)
     for (let i = 1; i <= 5; i++) {
-      write(versioned(`v${i}`))
+      current = versioned(`v${i}`)
+      write()
     }
     // Let the write chain drain.
     await new Promise((r) => setTimeout(r, 60))
 
-    const stored = store[SESSION_STATE_STORAGE_KEY] as PersistedSessionState
-    expect(stored.pendingAuthReplay).toEqual(["v5"])
-    // Only the in-flight first write + one coalesced final write happen.
-    expect(setOrder).toEqual(["v1", "v5"])
-    expect(setCount).toBe(2)
+    const stored = store[AUTH_REPLAY_SHARD_KEY] as string[]
+    expect(stored).toEqual(["v5"])
+    // The synchronous burst of 5 persists coalesces into exactly ONE write
+    // (serialization is deferred to the end of the drain window).
+    expect(setOrder).toEqual(["v5"])
+    expect(setCount).toBe(1)
+  })
+
+  it("writes again when newer snapshots arrive mid-write", async () => {
+    const store: Record<string, unknown> = {}
+    const setOrder: string[] = []
+    let releaseSet: (() => void) | null = null
+    const area: SessionStorageArea = {
+      get: async (keys) => {
+        const wanted = Array.isArray(keys) ? keys : [keys]
+        const out: Record<string, unknown> = {}
+        for (const key of wanted) if (key in store) out[key] = store[key]
+        return out
+      },
+      set: async (items) => {
+        const state = items[AUTH_REPLAY_SHARD_KEY] as string[]
+        if (!releaseSet) {
+          await new Promise<void>((resolve) => {
+            releaseSet = resolve
+          })
+        }
+        Object.assign(store, items)
+        setOrder.push(state[0])
+      }
+    }
+
+    let current = versioned("v1")
+    const write = createSerializedSessionStateWriter(area, () => current)
+    write()
+    // The first write is now in flight; a newer snapshot arrives mid-write.
+    await Promise.resolve()
+    await Promise.resolve()
+    current = versioned("v2")
+    write()
+    releaseSet!()
+    await new Promise((r) => setTimeout(r, 10))
+
+    expect(setOrder).toEqual(["v1", "v2"])
+    expect(store[AUTH_REPLAY_SHARD_KEY]).toEqual(["v2"])
   })
 
   it("no-ops without a storage area and reports write errors", async () => {
-    // No area -> writePersistedSessionState no-ops; must not throw.
-    const writeNull = createSerializedSessionStateWriter(null)
-    expect(() => writeNull(emptySessionState())).not.toThrow()
+    // No area -> the drain must not throw.
+    const writeNull = createSerializedSessionStateWriter(
+      null,
+      () => versioned("v1")
+    )
+    expect(() => writeNull()).not.toThrow()
 
     const errors: unknown[] = []
     const failingArea: SessionStorageArea = {
@@ -360,10 +441,12 @@ describe("serialized session state writer", () => {
         throw new Error("boom")
       }
     }
-    const write = createSerializedSessionStateWriter(failingArea, (e) =>
-      errors.push(e)
+    const write = createSerializedSessionStateWriter(
+      failingArea,
+      () => versioned("v1"),
+      (e) => errors.push(e)
     )
-    write(versioned("v1"))
+    write()
     await new Promise((r) => setTimeout(r, 5))
     expect(errors).toHaveLength(1)
     expect((errors[0] as Error).message).toBe("boom")

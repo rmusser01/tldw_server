@@ -8,7 +8,6 @@ import {
   normalizePipelineWizardSpeakers,
   projectPipelineWizardOccurrences,
   toBriefingPipelineDraft,
-  toPipelineWizardSourcePayload,
   validatePipelineWizardCron,
   validatePipelineWizardDraft,
   waitForPipelineWizardBriefing
@@ -51,7 +50,8 @@ describe("watchlists pipeline wizard state", () => {
       editorial: {},
       selection: {},
       next_run_at: null,
-      recovery: {}
+      recovery: {},
+      timezone: "UTC"
     })
     const getBriefing = vi.fn()
       .mockResolvedValueOnce(projection("running"))
@@ -83,7 +83,8 @@ describe("watchlists pipeline wizard state", () => {
       editorial: {},
       selection: {},
       next_run_at: null,
-      recovery: {}
+      recovery: {},
+      timezone: "UTC"
     }
     const getBriefing = vi.fn().mockResolvedValue(projection)
     const polling = waitForPipelineWizardBriefing(
@@ -111,7 +112,8 @@ describe("watchlists pipeline wizard state", () => {
       editorial: {},
       selection: {},
       next_run_at: null,
-      recovery: {}
+      recovery: {},
+      timezone: "UTC"
     }
     const getBriefing = vi.fn().mockResolvedValue(projection)
 
@@ -136,7 +138,8 @@ describe("watchlists pipeline wizard state", () => {
       editorial: {},
       selection: {},
       next_run_at: null,
-      recovery: {}
+      recovery: {},
+      timezone: "UTC"
     }
 
     expect(getPipelineWizardBriefingStatus(projection)).toBe("ready")
@@ -179,7 +182,8 @@ describe("watchlists pipeline wizard state", () => {
       editorial: {},
       selection: {},
       next_run_at: null,
-      recovery: {}
+      recovery: {},
+      timezone: "UTC"
     }
 
     expect(getPipelineWizardBriefingOutcome(projection)).toEqual({
@@ -305,14 +309,6 @@ describe("watchlists pipeline wizard state", () => {
       ],
       targetAudioMinutes: 9
     }
-
-    expect(toPipelineWizardSourcePayload(draft, 42)).toEqual({
-      name: "AI News",
-      url: "https://example.com/feed.xml",
-      source_type: "rss",
-      active: true,
-      watchlist_id: 42
-    })
 
     expect(toBriefingPipelineDraft(draft, [88])).toEqual(
       expect.objectContaining({

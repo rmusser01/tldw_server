@@ -521,7 +521,7 @@ def test_user_override_empty_categories_clears_gating():
             categories_enabled={"pii"},
         )
         svc._user_overrides = {"user1": {"categories_enabled": ""}}
-        pol = svc.get_effective_policy("user1")
+        pol = svc.get_effective_policy("user1", surface=None)
         assert pol.categories_enabled == set()
         act, _, _, cat = svc.evaluate_action("secret", pol, "input")
         assert act == "block"
@@ -555,41 +555,6 @@ def test_blocklist_update_preserves_pii_rules(monkeypatch):
             os.unlink(tmp_path)
         except Exception:
             _ = None
-
-
-@pytest.mark.unit
-def test_compile_user_rule_rejects_dangerous_regex():
-    svc = ModerationService()
-    compiled = svc._compile_user_rule(
-        {
-            "id": "danger",
-            "pattern": "(a+)+$",
-            "is_regex": True,
-            "action": "block",
-            "phase": "both",
-        }
-    )
-    assert compiled is None
-
-
-@pytest.mark.unit
-def test_compile_user_rule_sets_phase_and_action():
-    svc = ModerationService()
-    compiled = svc._compile_user_rule(
-        {
-            "id": "warn-1",
-            "pattern": "heads up",
-            "is_regex": False,
-            "action": "warn",
-            "phase": "input",
-        }
-    )
-    assert isinstance(compiled, PatternRule)
-    assert compiled is not None
-    assert compiled.action == "warn"
-    assert compiled.phase == "input"
-    assert compiled.categories == {"*"}
-    assert compiled.regex.search("please heads up now")
 
 
 @pytest.mark.unit

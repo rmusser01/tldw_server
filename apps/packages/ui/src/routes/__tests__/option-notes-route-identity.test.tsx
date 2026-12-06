@@ -5,6 +5,7 @@ import React from "react"
 import { render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import OptionNotes from "../option-notes"
+import { MemoryRouter } from "react-router-dom"
 
 const testDirectory = dirname(fileURLToPath(import.meta.url))
 const sharedRegistryRelative = "apps/packages/ui/src/routes/route-registry.tsx"
@@ -61,7 +62,7 @@ vi.mock("@/components/Notes/NotesManagerPage", () => ({
 
 describe("notes option route identity", () => {
   it("wraps /notes in the Notes route boundary and page", () => {
-    render(<OptionNotes />)
+    render(<MemoryRouter><OptionNotes /></MemoryRouter>)
 
     const boundary = screen.getByTestId("route-boundary")
 
@@ -91,7 +92,11 @@ describe("notes option route identity", () => {
       expect(optionModule).toContain(
         'import NotesManagerPage from "@/components/Notes/NotesManagerPage"'
       )
-      expect(optionModule).toContain("<NotesManagerPage />")
+      // The route supplies the router-aware leave guard (#3102 NS-01).
+      expect(optionModule).toContain('<NotesManagerPage sourceNoteId={sourceNoteId} onNoteSelectionChange={onNoteSelectionChange} newNoteRequestKey={newNoteRequestKey} onNewNoteRequestHandled={onNewNoteRequestHandled} LeaveGuard={RouteLeaveGuard} />')
+      // The address names the open note (XP-05).
+      expect(optionModule).toContain('import { useNotesRouteAddress } from "@/routes/hooks/useNotesRouteAddress"')
+      expect(optionModule).toContain('import { RouteLeaveGuard } from "@/entries/shared/route-leave-guard"')
       expect(optionModule).not.toMatch(/components\/Notes\/(?!NotesManagerPage)/)
     }
   })

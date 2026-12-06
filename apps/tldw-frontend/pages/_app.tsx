@@ -1,27 +1,46 @@
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import "../styles/globals.css"
+// react-pdf layer CSS must stay app-wide: the Next.js pages router forbids
+// importing first-party global CSS outside _app, so the earlier attempt to
+// co-locate it with the document-workspace chunk broke the prod build.
 import "@/assets/react-pdf.css"
 import { runtimeBootstrapReady } from "@web/extension/shims/runtime-bootstrap"
 // Use web-specific i18n that works with SSR/static generation
 import "@web/lib/i18n-web"
 import type { AppProps } from "next/app"
 import dynamic from "next/dynamic"
+import Head from "next/head"
 import { useRouter } from "next/router"
 import React from "react"
 import { BackendRecoveryUiProvider } from "@/components/Common/BackendRecoveryUiContext"
 import { PageAssistLoader } from "@/components/Common/PageAssistLoader"
+import { isAdminRoute } from "@/components/Option/Admin/admin-modules"
 import { FirstRunGate } from "@/components/PersonaGarden/FirstRunGate"
 import { AppProviders } from "@web/components/AppProviders"
 import ErrorBoundary from "@web/components/ErrorBoundary"
 import { ConfigurationGuard } from "@web/components/networking/ConfigurationGuard"
-import { ServerReadinessGate } from "@web/components/networking/ServerReadinessGate"
+import { resolveSettingsNavigationUrl, SETTINGS_NAVIGATION_REQUEST_EVENT, type SettingsNavigationRequestDetail } from "@/utils/settings-return"
+import {
+  ServerReadinessGate,
+  warmServerReadinessHealth
+} from "@web/components/networking/ServerReadinessGate"
 import {
   getRuntimeApiBearer,
   getRuntimeApiKey,
   hasActiveCookieSessionAuth,
   hasEnvApiAuth
 } from "@web/lib/authStorage"
-import { loadTldwAuth, loadTldwClient } from "@web/lib/configured-auth-state"
+import {
+  loadTldwAuth,
+  loadConfiguredAuthConfig
+} from "@web/lib/configured-auth-state"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
+import {
+  REFRESH_ROTATION_KEY,
+  REFRESH_SESSION_INVALIDATION_PREFIX
+} from "@/services/tldw/single-user-credential"
+import { COOKIE_SESSION_CONFIG_KEY } from "@/services/tldw/browser-networking"
+import { createSafeStorage } from "@/utils/safe-storage"
 import {
   buildFirstRunOnboardingRoute,
   CHARACTER_CHAT_ONBOARDING_INTENT,
@@ -31,6 +50,21 @@ import {
 
 const OptionLayout = dynamic(
   () => import("@web/components/layout/WebLayout"),
+  { ssr: false }
+)
+
+const ChatServerSetupDialog = dynamic(
+  () => import("@/components/Chat/composer/ChatServerSetupDialog").then(module => module.ChatServerSetupDialog),
+  { ssr: false }
+)
+
+// Buddy interaction state belongs to the authenticated app, outside route
+// layouts and readiness/first-run transitions that can replace their children.
+const IndependentBuddyHost = dynamic(
+  () =>
+    import("@/components/Common/PersonaBuddy/IndependentBuddyHost").then(
+      (module) => module.IndependentBuddyHost
+    ),
   { ssr: false }
 )
 
@@ -56,6 +90,9 @@ const SECONDARY_WARM_PREFETCH_ROUTES = [
 ] as const
 
 const DEGRADED_READINESS_ROUTES = new Set(["/chat", "/research-workspace"])
+// Signed-out pages: no login redirect, no layout, no first-run gate.
+const PUBLIC_AUTH_ROUTES = new Set(["/login", "/auth/magic-link", "/auth/reset-password"])
+const PUBLIC_AUDIENCE_ROUTES = new Set(["/for/journalists", "/for/researchers", "/for/osint"])
 
 const PREFETCH_STEP_DELAY_MS = 250
 const PREFETCH_IDLE_TIMEOUT_MS = 2000
@@ -136,10 +173,12 @@ const buildFirstRunSetupRoute = (asPath: string): string => {
   return buildFirstRunOnboardingRoute(routeParts)
 }
 
-const getConfiguredAuthState = async (): Promise<ConfiguredAuthState> => {
+const getConfiguredAuthState = async (
+  isCurrent: () => boolean
+): Promise<ConfiguredAuthState | null> => {
   try {
-    const tldwClient = await loadTldwClient()
-    const config = await tldwClient.getConfig()
+    const config = await loadConfiguredAuthConfig()
+    if (!isCurrent()) return null
     if (!config) {
       return {
         hasConfig: false,
@@ -148,9 +187,26 @@ const getConfiguredAuthState = async (): Promise<ConfiguredAuthState> => {
     }
     const serverUrl =
       typeof config.serverUrl === "string" ? config.serverUrl : null
+    const hostedMode = isHostedTldwDeployment()
+
+    // Warm the readiness /health probe in parallel with the remaining auth
+    // resolution (the multi-user auth/me validation round trip) so the
+    // readiness gate overlaps the auth bootstrap instead of waiting for it
+    // serially (perf remediation W1). Only warm for established sessions;
+    // cold starts without stored auth keep the fully blocking gate UX.
+    if (
+      config.authMode === "multi-user"
+        ? hostedMode ||
+          (typeof config.accessToken === "string" &&
+            config.accessToken.trim().length > 0)
+        : hasActiveCookieSessionAuth(config) ||
+          (typeof config.apiKey === "string" &&
+            config.apiKey.trim().length > 0)
+    ) {
+      warmServerReadinessHealth(serverUrl)
+    }
 
     if (config.authMode === "multi-user") {
-      const hostedMode = isHostedTldwDeployment()
       const hasAccessToken =
         typeof config.accessToken === "string" &&
         config.accessToken.trim().length > 0
@@ -164,6 +220,7 @@ const getConfiguredAuthState = async (): Promise<ConfiguredAuthState> => {
       }
 
       const tldwAuth = await loadTldwAuth()
+      if (!isCurrent()) return null
       try {
         await tldwAuth.getCurrentUser()
         return {
@@ -173,6 +230,7 @@ const getConfiguredAuthState = async (): Promise<ConfiguredAuthState> => {
           serverUrl
         }
       } catch (error) {
+        if (!isCurrent()) return null
         if (!isAuthValidationFailure(error)) {
           return {
             hasConfig: true,
@@ -211,14 +269,23 @@ const getConfiguredAuthState = async (): Promise<ConfiguredAuthState> => {
   }
 }
 
-export default function App({ Component, pageProps }: AppProps) {
+export default function App(props: AppProps) {
+  const { pathname } = useRouter()
+  if (PUBLIC_AUDIENCE_ROUTES.has(pathname)) {
+    const { Component, pageProps } = props
+    return <Component {...pageProps} />
+  }
+  return <ApplicationShell {...props} />
+}
+
+function ApplicationShell({ Component, pageProps }: AppProps) {
   const router = useRouter()
   const pathname = router.pathname || ""
   const routePath =
     pathname.length > 1 && pathname.endsWith("/")
       ? pathname.slice(0, -1)
       : pathname
-  const isPublicAuthRoute = routePath === "/login"
+  const isPublicAuthRoute = PUBLIC_AUTH_ROUTES.has(routePath)
   const isSetupRoute = routePath === "/setup"
   const isDebugRoute =
     routePath === "/__debug__" || routePath.startsWith("/__debug__/")
@@ -231,37 +298,86 @@ export default function App({ Component, pageProps }: AppProps) {
   const [configuredServerUrl, setConfiguredServerUrl] =
     React.useState<string | null>(null)
   const [authResolved, setAuthResolved] = React.useState(false)
+  const [requiresLogin, setRequiresLogin] = React.useState(false)
+  const [chatServerSetupOpen, setChatServerSetupOpen] = React.useState(false)
+  const [beginChatInitialSetup, setBeginChatInitialSetup] = React.useState<SettingsNavigationRequestDetail["beginInitialSetup"]>()
+  const setupRequestRevision = React.useRef(0)
+  const bootstrapSucceeded = React.useRef(false)
+  const closeChatServerSetup = React.useCallback(() => {
+    setupRequestRevision.current++
+    setChatServerSetupOpen(false)
+    setBeginChatInitialSetup(undefined)
+  }, [])
+  const assertInitialSetupAuthority = React.useCallback(() => {
+    if (routePath !== "/chat" || !authResolved || requiresLogin || !bootstrapSucceeded.current ||
+      getRuntimeApiKey() || getRuntimeApiBearer()) throw createServicePromptScopeChangedError()
+  }, [routePath, authResolved, requiresLogin])
+  React.useEffect(() => {
+    if (routePath !== "/chat" || requiresLogin) closeChatServerSetup()
+  }, [routePath, requiresLogin, closeChatServerSetup])
+  React.useEffect(() => {
+    if (routePath !== "/chat" || !authResolved || requiresLogin) return
+    let mounted = true
+    const openSetup = (event: Event) => {
+      if (event.defaultPrevented) return
+      const detail = (event as CustomEvent<SettingsNavigationRequestDetail>).detail
+      const destination = detail?.destination
+      if (destination === "/settings/tldw") {
+        event.preventDefault()
+        setChatServerSetupOpen(true)
+        const revision = ++setupRequestRevision.current
+        queueMicrotask(() => {
+          if (mounted && revision === setupRequestRevision.current) setBeginChatInitialSetup(() => detail.beginInitialSetup)
+        })
+      } else if (destination === "/settings/health") {
+        const url = resolveSettingsNavigationUrl(destination, window.location.href)
+        if (url) {
+          event.preventDefault()
+          window.open(url, "_blank", "noopener")
+        }
+      }
+    }
+    window.addEventListener(SETTINGS_NAVIGATION_REQUEST_EVENT, openSetup)
+    return () => { mounted = false; window.removeEventListener(SETTINGS_NAVIGATION_REQUEST_EVENT, openSetup) }
+  }, [routePath, authResolved, requiresLogin])
   const didWarmRoutePrefetch = React.useRef(false)
 
   React.useEffect(() => {
     if (typeof window === "undefined") return
 
     let cancelled = false
+    let refreshGeneration = 0
     const refreshAuthState = async () => {
-      await runtimeBootstrapReady.catch(() => undefined)
-      if (cancelled) return
+      const generation = ++refreshGeneration
+      const isCurrent = () => !cancelled && generation === refreshGeneration
+      const bootstrapped = await runtimeBootstrapReady.then(() => true, () => false)
+      if (!isCurrent()) return
+      bootstrapSucceeded.current = bootstrapped
 
       const envAuthed =
         hasEnvApiAuth() ||
         Boolean(getRuntimeApiKey()) ||
         Boolean(getRuntimeApiBearer())
-      const configuredAuth = await getConfiguredAuthState()
+      const configuredAuth = await getConfiguredAuthState(isCurrent)
+      if (!configuredAuth || !isCurrent()) return
       const authed = configuredAuth.hasConfig
         ? configuredAuth.authMode === "multi-user"
           ? configuredAuth.isAuthenticated
           : configuredAuth.isAuthenticated || envAuthed
         : envAuthed
 
-      if (!cancelled) {
+      if (isCurrent()) {
         setIsAuthenticated(authed)
         setConfiguredServerUrl(configuredAuth.serverUrl ?? null)
         setAuthResolved(true)
-        if (
+        const needsLogin =
           !authed &&
           configuredAuth.hasConfig &&
-          configuredAuth.authMode === "multi-user" &&
-          !shouldBypassGates
-        ) {
+          configuredAuth.authMode === "multi-user"
+        setRequiresLogin(needsLogin)
+        // Next can fall back to a full-page navigation when its route manifest
+        // is unavailable. Keep the loaded signed-out screen while offline.
+        if (needsLogin && !shouldBypassGates && navigator.onLine !== false) {
           void router.push("/login")
         }
       }
@@ -273,19 +389,35 @@ export default function App({ Component, pageProps }: AppProps) {
       void refreshAuthState()
     }
     const onStorage = (event: StorageEvent) => {
-      if (!event.key || event.key === "tldwConfig") {
+      if (
+        !event.key ||
+        event.key === "tldwConfig" ||
+        event.key === REFRESH_ROTATION_KEY ||
+        event.key === COOKIE_SESSION_CONFIG_KEY ||
+        event.key.startsWith(REFRESH_SESSION_INVALIDATION_PREFIX)
+      ) {
         void refreshAuthState()
       }
     }
 
+    const storage = createSafeStorage({ area: "local" })
+    const watchers = {
+      tldwConfig: onConfigUpdated,
+      [REFRESH_ROTATION_KEY]: onConfigUpdated,
+      [COOKIE_SESSION_CONFIG_KEY]: onConfigUpdated
+    }
+    storage.watch(watchers)
     window.addEventListener("tldw:config-updated", onConfigUpdated)
     window.addEventListener("focus", onConfigUpdated)
+    window.addEventListener("online", onConfigUpdated)
     window.addEventListener("storage", onStorage)
 
     return () => {
       cancelled = true
+      storage.unwatch(watchers)
       window.removeEventListener("tldw:config-updated", onConfigUpdated)
       window.removeEventListener("focus", onConfigUpdated)
+      window.removeEventListener("online", onConfigUpdated)
       window.removeEventListener("storage", onStorage)
     }
   }, [router, router.asPath, shouldBypassGates])
@@ -389,10 +521,14 @@ export default function App({ Component, pageProps }: AppProps) {
     () => buildFirstRunSetupRoute(router.asPath || routePath || "/"),
     [routePath, router.asPath]
   )
+  const isAdminRoutePath = isAdminRoute(routePath)
   const shouldBypassFirstRunOverlay =
     !shouldBypassGates &&
     (routePath === "/" ||
       routePath === "/research-workspace" ||
+      // Admin routes are operator surfaces: never hijack them with the
+      // assistant-onboarding interstitial (2026-09 UX audit finding S8).
+      isAdminRoutePath ||
       firstRunEntryIntent === CHARACTER_CHAT_ONBOARDING_INTENT)
 
   const handleStartSetup = React.useCallback(() => {
@@ -408,11 +544,31 @@ export default function App({ Component, pageProps }: AppProps) {
     }),
     [hideShellNav, isSettingsRoute, isSetupRoute, isSidepanelDebugRoute]
   )
-  const enableNotifications =
-    authResolved && isAuthenticated && !isPublicAuthRoute && !isSetupRoute
+  const enableIndependentBuddy =
+    authResolved &&
+    isAuthenticated &&
+    !isPublicAuthRoute &&
+    !isSetupRoute &&
+    !isSidepanelDebugRoute
 
   if (!authResolved) {
     return <PageAssistLoader label="Loading..." autoFocus={false} />
+  }
+
+  // Unmount private route content without needing a new page chunk or network
+  // readiness check. Account-scoped offline draft storage remains untouched.
+  if (requiresLogin && !shouldBypassGates) {
+    return (
+      <main className="mx-auto max-w-lg px-6 py-16" aria-live="polite">
+        <Head><title>Signed out | tldw</title></Head>
+        <h1 className="text-2xl font-semibold">Signed out</h1>
+        <p className="mt-3">
+          {navigator.onLine === false
+            ? "Reconnect to sign in."
+            : "Opening sign-in…"}
+        </p>
+      </main>
+    )
   }
 
   const layoutContent = (
@@ -428,22 +584,34 @@ export default function App({ Component, pageProps }: AppProps) {
   ) : (
     <FirstRunGate
       onStartSetup={handleStartSetup}
-      bypass={shouldBypassFirstRunOverlay}>
+      allowCompletedSetup={routePath === "/knowledge" || routePath === "/chat"}
+      bypass={!isAuthenticated || shouldBypassFirstRunOverlay}>
       {layoutContent}
     </FirstRunGate>
   )
 
   return (
-    <AppProviders enableNotifications={enableNotifications}>
+    <AppProviders>
       <ConfigurationGuard>
         <BackendRecoveryUiProvider routeRecoveryEnabled>
+          {enableIndependentBuddy ? (
+            <ErrorBoundary>
+              <IndependentBuddyHost />
+            </ErrorBoundary>
+          ) : null}
           <ErrorBoundary>
             <ServerReadinessGate
               bypass={shouldBypassGates}
+              blocking={routePath !== "/chat"}
               allowDegraded={shouldAllowDegradedReadiness}
-              configuredServerUrl={configuredServerUrl}>
+              configuredServerUrl={configuredServerUrl}
+              nonBlocking={isAuthenticated}>
               {gatedContent}
             </ServerReadinessGate>
+            {routePath === "/chat" && (
+              <ChatServerSetupDialog open={chatServerSetupOpen} onClose={closeChatServerSetup}
+                beginInitialSetup={beginChatInitialSetup} assertInitialSetupAuthority={assertInitialSetupAuthority} />
+            )}
           </ErrorBoundary>
         </BackendRecoveryUiProvider>
       </ConfigurationGuard>

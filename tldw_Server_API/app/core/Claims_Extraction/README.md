@@ -15,7 +15,7 @@ signals and evidence while an answer is being produced.
 - Review/monitoring/clustering: `review_assignment.py`, `monitoring.py`,
   `claims_clustering.py`, `claims_embeddings.py`, and `claims_notifications.py`.
 - API endpoint and schemas: `app/api/v1/endpoints/claims.py` and
-  `app/api/v1/schemas/claims_schemas.py`.
+  `app/api/v1/schemas/claims_schemas.py` (the FVA result models are defined in this package's `claims_schemas.py`; the api module re-exports them).
 - Tests: `tests/Claims/`.
 
 ## Responsibilities
@@ -27,6 +27,17 @@ signals and evidence while an answer is being produced.
 - Persist claims into Media DB claim tables and maintain FTS/rebuild health.
 - Support clustering, review assignment, dashboard metrics, alert digests, and
   webhook/notification delivery.
+
+## Verification outcomes
+
+Retrieval similarity selects documents for verification. The highest numeric source
+authority is returned as metadata. A supported or refuted verdict requires a directional
+judgment meeting the requested confidence threshold or a deterministic check such as
+a literal quotation or a numeric mismatch. Hybrid verification accepts a confident
+local neutral result when no source supplies a confident directional result. It can
+use the remote judge after a missing or low-confidence local prediction. A neutral,
+unavailable or below-threshold final judgment returns `unverified` with the legacy
+label `nei`. Document-only verification without evidence returns `citation_not_found`.
 
 ## Module Map
 
@@ -45,6 +56,20 @@ signals and evidence while an answer is being produced.
 - Media DB owns persisted claims, FTS, clusters, and review records.
 - Watchlists and monitoring can deliver claim alert notifications.
 - Embeddings/Chroma support semantic claim clustering and refresh flows.
+
+## Provider execution
+
+APS extraction admits each sentence window against the shared provider pool,
+provider health and job budget. Each dispatched window has its own usage row.
+Windows run in source order and extraction stops once the requested claims are
+available. A denied window keeps earlier propositions. When a pass yields no
+propositions, the engine uses local proposition heuristics.
+
+Cancelling extraction or verification stops subsequent windows, queued claims
+and fallback work. An already running synchronous provider retains its permit
+until it exits. The engine accounts for its actual outcome before propagating
+cancellation. An adapter that itself cancels produces a usage row with status
+499 and contributes no provider-health sample.
 
 ## Extension Points
 

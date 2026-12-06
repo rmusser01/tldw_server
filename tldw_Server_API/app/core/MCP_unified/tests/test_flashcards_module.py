@@ -6,10 +6,13 @@ import pytest
 
 from tldw_Server_API.app.core.MCP_unified.modules.implementations.flashcards_module import FlashcardsModule
 from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_store import FlashcardStore
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
 
 
 class FakeFlashcardsDB:
+    flashcard_store = property(lambda self: self)  # the fake defines the flashcard methods itself
     def __init__(self) -> None:
         self._deck_id = 0
         self.decks: Dict[int, Dict[str, Any]] = {}
@@ -48,8 +51,7 @@ class FakeFlashcardsDB:
         include_workspace_items=False,
         include_deleted=False,
     ):
-        clause, params, _ = CharactersRAGDB._flashcard_visibility_filter(  # type: ignore[misc]
-            self,
+        clause, params, _ = FlashcardStore(ChaChaContext(self))._flashcard_visibility_filter(  # type: ignore[arg-type]
             deck_id=deck_id,
             workspace_id=workspace_id,
             include_workspace_items=include_workspace_items,
@@ -191,41 +193,11 @@ class FakeFlashcardsDB:
             return []
         return [{"keyword": t} for t in card.get("tags", [])]
 
-    def export_flashcards_csv(
-        self,
-        deck_id=None,
-        workspace_id=None,
-        include_workspace_items=False,
-        tag=None,
-        q=None,
-        delimiter=",",
-        include_header=True,
-        extended_header=False,
-    ):
-        self.export_flashcards_calls.append(
-            {
-                "deck_id": deck_id,
-                "workspace_id": workspace_id,
-                "include_workspace_items": include_workspace_items,
-                "tag": tag,
-                "q": q,
-                "delimiter": delimiter,
-                "include_header": include_header,
-                "extended_header": extended_header,
-            }
-        )
-        rows = self._filtered_flashcards(
-            deck_id=deck_id,
-            workspace_id=workspace_id,
-            include_workspace_items=include_workspace_items,
-            include_deleted=False,
-        )
-        lines = []
-        if include_header:
-            lines.append("front,back")
-        for row in rows:
-            lines.append(f"{row.get('front','')},{row.get('back','')}")
-        return ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
+    def iter_flashcard_export_pages(self, **filters):
+        self.export_flashcards_calls.append(filters)
+        rows = self.list_flashcards(**filters)
+        if rows:
+            yield rows
 
     def close_all_connections(self) -> None:
         return None
@@ -261,7 +233,7 @@ async def test_flashcards_crud_and_export(monkeypatch, tmp_path):
     assert reviewed["review_result"]["rating"] == 3  # nosec B101
 
     tags = await mod.execute_tool("flashcards.tags.set", {"card_uuid": card_uuid, "tags": ["Tag1"]}, context=ctx)
-    assert tags["tags"] == ["tag1"]  # nosec B101
+    assert tags["tags"] == ["Tag1"]  # nosec B101 - display casing is kept (TASK-13950.5).
 
     listed = await mod.execute_tool("flashcards.list", {}, context=ctx)
     assert listed["total"] == 1  # nosec B101
@@ -271,12 +243,12 @@ async def test_flashcards_crud_and_export(monkeypatch, tmp_path):
     csv_export = await mod.execute_tool("flashcards.export", {"format": "csv"}, context=ctx)
     assert csv_export["mime_type"].startswith("text/")  # nosec B101
     csv_bytes = base64.b64decode(csv_export["content_base64"])
-    assert csv_bytes.startswith(b"front")  # nosec B101
+    assert csv_bytes.startswith(b"Deck,Front,Back,Tags,Notes")  # nosec B101
     assert fake_db.export_flashcards_calls[-1]["include_workspace_items"] is True  # nosec B101
 
     # Stub APKG exporter
     from tldw_Server_API.app.core.Flashcards import apkg_exporter
-    monkeypatch.setattr(apkg_exporter, "export_apkg_from_rows", lambda rows, include_reverse=False: b"apkg")
+    monkeypatch.setattr(apkg_exporter, "write_apkg_from_rows", lambda output, rows, include_reverse=False: output.write(b"apkg"))
 
     apkg_export = await mod.execute_tool("flashcards.export", {"format": "apkg"}, context=ctx)
     apkg_bytes = base64.b64decode(apkg_export["content_base64"])
@@ -348,12 +320,12 @@ async def test_flashcards_export_rejects_cross_workspace_card_in_apkg_path(monke
 
     from tldw_Server_API.app.core.Flashcards import apkg_exporter
 
-    def fake_export_apkg_from_rows(rows, include_reverse=False):
+    def fake_write_apkg_from_rows(output, rows, include_reverse=False):
         captured["rows"] = list(rows)
         captured["include_reverse"] = include_reverse
-        return b"apkg"
+        output.write(b"apkg")
 
-    monkeypatch.setattr(apkg_exporter, "export_apkg_from_rows", fake_export_apkg_from_rows)
+    monkeypatch.setattr(apkg_exporter, "write_apkg_from_rows", fake_write_apkg_from_rows)
 
     ctx = SimpleNamespace(
         db_paths={"chacha": str(tmp_path / "chacha.db")},
@@ -367,12 +339,51 @@ async def test_flashcards_export_rejects_cross_workspace_card_in_apkg_path(monke
         context=ctx,
     )
 
-    assert captured["rows"] == []  # nosec B101
-    assert captured["include_reverse"] is False  # nosec B101
+    # The query is scoped to the requesting workspace, not the requested deck's. This is
+    # the isolation boundary itself; everything below is a consequence of it.
     assert fake_db.list_flashcards_calls[-1]["workspace_id"] == "ws-1"  # nosec B101
     assert fake_db.list_flashcards_calls[-1]["deck_id"] == foreign_deck_id  # nosec B101
-    apkg_bytes = base64.b64decode(apkg_export["content_base64"])
-    assert apkg_bytes == b"apkg"  # nosec B101
+
+    # It therefore matches nothing, and _export_cards_sync returns before building an
+    # archive at all. The exporter is never handed a foreign row -- a stronger property
+    # than this test used to assert.
+    #
+    # It previously asserted `captured["rows"] == []`, i.e. that the exporter WAS called
+    # with an empty list. That stopped being true when the empty short-circuit was added,
+    # so the test failed with KeyError: 'rows' before reaching any isolation assertion --
+    # leaving the property unverified in either direction. It went unnoticed because this
+    # tree runs in no CI job; see TASK-13291 and TASK-13358.
+    assert "rows" not in captured, (  # nosec B101
+        f"export_apkg_from_rows was called with {captured.get('rows')!r} for a deck in "
+        "another workspace; no foreign row should reach the exporter at all"
+    )
+    assert apkg_export["success"] is False  # nosec B101
+    assert apkg_export["error"] == "No flashcards to export"  # nosec B101
+    assert "content_base64" not in apkg_export  # nosec B101
+
+    # Control: the refusal must be about the workspace, not about apkg export being
+    # broken. The same call for a deck in the caller's own workspace reaches the exporter.
+    own_deck_id = fake_db.add_deck("Own Deck", workspace_id="ws-1")
+    fake_db.cards["card-own"] = {
+        "uuid": "card-own",
+        "deck_id": own_deck_id,
+        "workspace_id": "ws-1",
+        "front": "Own Front",
+        "back": "Own Back",
+        "version": 1,
+        "deleted": 0,
+    }
+
+    own_export = await mod.execute_tool(
+        "flashcards.export",
+        {"format": "apkg", "deck_id": own_deck_id},
+        context=ctx,
+    )
+
+    assert own_export["success"] is True  # nosec B101
+    assert base64.b64decode(own_export["content_base64"]) == b"apkg"  # nosec B101
+    assert [row["uuid"] for row in captured["rows"]] == ["card-own"]  # nosec B101
+    assert captured["include_reverse"] is False  # nosec B101
 
 
 @pytest.mark.asyncio

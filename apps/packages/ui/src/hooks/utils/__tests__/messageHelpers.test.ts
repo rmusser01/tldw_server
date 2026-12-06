@@ -22,6 +22,15 @@ describe("message helper wrappers", () => {
     mocks.saveSuccess.mockClear()
   })
 
+  it("retains server linkage when the first tracked turn fails", async () => {
+    const setHistoryId = vi.fn()
+    const wrapped = createSaveMessageOnError(false, [], vi.fn(), setHistoryId)
+    await wrapped({ conversationId: "failed-server-chat" })
+    const payload = (mocks.saveError.mock.calls.at(-1) as unknown[])[0] as { setHistoryId: (id: string) => void }
+    payload.setHistoryId("local-error-history")
+    expect(setHistoryId).toHaveBeenCalledWith("local-error-history", { preserveServerChatId: true })
+  })
+
   it("injects setHistory and setHistoryId defaults for saveMessageOnError", async () => {
     const setHistory = vi.fn()
     const setHistoryId = vi.fn()
@@ -85,7 +94,32 @@ describe("message helper wrappers", () => {
       conversationId: "server-chat-42"
     })
 
-    expect(onServerConversationLinked).toHaveBeenCalledWith("server-chat-42")
+    expect(onServerConversationLinked).toHaveBeenCalledWith(
+      "server-chat-42", { conversationId: "server-chat-42" }, "history-success"
+    )
+  })
+
+  it('keeps an acknowledged H1 turn out of the SDK linkage callback', async () => {
+    const linked = vi.fn();
+    const wrapped = createSaveMessageOnSuccess(false, vi.fn(), {
+      onServerConversationLinked: linked,
+    });
+    const historyTurn = { complete: vi.fn() };
+    const payload = { conversationId: 'native-h1', historyTurn };
+    await wrapped(payload);
+    expect(mocks.saveSuccess).toHaveBeenCalledWith(expect.objectContaining(payload));
+    expect(linked).not.toHaveBeenCalled();
+  });
+
+  it("preserves local history without linking an explicitly nonpersisted conversation", async () => {
+    const linked = vi.fn()
+    const wrapped = createSaveMessageOnSuccess(false, vi.fn(), { onServerConversationLinked: linked })
+    const historyId = await wrapped({ conversationId: "ephemeral", saveToDb: false, fullText: "Answer" })
+    expect(historyId).toBe("history-success")
+    expect(linked).not.toHaveBeenCalled()
+    expect(mocks.saveSuccess).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: undefined, fullText: "Answer",
+    }))
   })
 
   it("preserves the active server chat while assigning its local mirror id", async () => {

@@ -132,11 +132,120 @@ const KNOWN_DEFINITIONS = {
     description:
       "Controls the instruction used to generate automatic conversation titles."
   },
+  "image.prompt.refinement": {
+    key: "imagePromptRefinement",
+    label: "Image prompt refinement",
+    description:
+      "Controls the semantic instructions used to refine image-generation prompt drafts."
+  },
   "media.text.translation": {
     key: "mediaTextTranslation",
     label: "Text translation",
     description:
       "Controls the visible instructions used by synchronous text translation."
+  },
+  "media.document.summarization": {
+    key: "mediaDocumentSummarization",
+    label: "Document summarization",
+    description:
+      "Controls system instructions for synchronous document analysis. Without a saved override, server defaults apply."
+  },
+  "writing.feedback.mood": {
+    key: "writingFeedbackMood",
+    label: "Writing feedback: Mood",
+    description: "Controls mood classification guidance. The seven allowed moods, one-word response, passage and provider settings remain fixed."
+  },
+  "writing.feedback.echo": {
+    key: "writingFeedbackEcho",
+    label: "Writing feedback: Echo",
+    description: "Controls the five reader reactions. Persona identities, rotation, passage and provider settings remain fixed."
+  },
+  "writing.agent.quick": {
+    key: "writingAgentQuick",
+    label: "Writing Agent: Quick",
+    description: "Controls writing assistance instructions. Manuscript context and provider settings remain fixed."
+  },
+  "writing.agent.planning": {
+    key: "writingAgentPlanning",
+    label: "Writing Agent: Planning",
+    description: "Controls writing assistance instructions. Manuscript context and provider settings remain fixed."
+  },
+  "writing.agent.brainstorm": {
+    key: "writingAgentBrainstorm",
+    label: "Writing Agent: Brainstorm",
+    description: "Controls writing assistance instructions. Manuscript context and provider settings remain fixed."
+  },
+  "writing.continuation.predict": {
+    key: "writingContinuationPredict",
+    label: "Writing continuation: Predict",
+    description: "Controls non-chat continuation instructions. Context, fill templates, stopping rules and provider settings remain fixed."
+  },
+  "writing.continuation.fill": {
+    key: "writingContinuationFill",
+    label: "Writing continuation: Fill",
+    description: "Controls non-chat continuation instructions. Context, fill templates, stopping rules and provider settings remain fixed."
+  },
+  "study.assistant.explain": {
+    key: "studyAssistantExplain",
+    label: "Study explanation",
+    description: "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed."
+  },
+  "study.assistant.mnemonic": {
+    key: "studyAssistantMnemonic",
+    label: "Study mnemonic",
+    description: "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed."
+  },
+  "study.assistant.followup": {
+    key: "studyAssistantFollowup",
+    label: "Study follow-up",
+    description: "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed."
+  },
+  "study.assistant.freeform": {
+    key: "studyAssistantFreeform",
+    label: "Study freeform response",
+    description: "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed."
+  },
+  "media.document.insights": {
+    key: "mediaDocumentInsights",
+    label: "Document Insights",
+    description:
+      "Controls analysis and presentation guidance for document insights. JSON output requirements and requested categories remain fixed."
+  },
+  "media.pdf.summarization": {
+    key: "mediaPdfSummarization",
+    label: "PDF summarization",
+    description:
+      "Controls system instructions for synchronous PDF analysis. Without a saved override, server defaults apply."
+  },
+  "media.ebook.summarization": {
+    key: "mediaEbookSummarization",
+    label: "EPUB summarization",
+    description:
+      "Controls system instructions for synchronous EPUB analysis. Without a saved override, server defaults apply."
+  },
+  "media.video.summarization": {
+    key: "mediaVideoSummarization",
+    label: "Video summarization",
+    description:
+      "Controls system instructions and recursive final-summary instructions for synchronous video analysis. Without a saved override, server defaults apply."
+  },
+  "media.audio.analysis": {
+    key: "mediaAudioAnalysis",
+    label: "Audio summarization",
+    description:
+      "Controls system and user instructions for synchronous audio analysis. Without a saved override, server defaults apply."
+  },
+  "media.web.summarization": {
+    key: "mediaWebSummarization",
+    label: "Web article summarization",
+    description:
+      "Controls summary instructions for synchronous web scraping and web-content ingestion. Reset restores each scraping engine's existing defaults; the displayed defaults are the deployed web-article prompts."
+  },
+  "media.email.summarization": {
+    key: "mediaEmailSummarization",
+    label: "Email summarization",
+    description:
+      "Controls system instructions for synchronous email analysis. Without a saved override, server defaults apply."
   },
   "notes.title.generate": {
     key: "notesTitleGenerate",
@@ -147,6 +256,11 @@ const KNOWN_DEFINITIONS = {
 } as const
 
 const KNOWN_WORKFLOWS: Record<string, { key: string; label: string }> = {
+  "study.assistant.flashcard": { key: "studyAssistantFlashcard", label: "Flashcard Study Assistant" },
+  "writing.agent": { key: "writingAgent", label: "Writing Playground AI Agent" },
+  "writing.continuation": { key: "writingContinuation", label: "Writing Playground continuation" },
+  "writing.feedback": { key: "writingFeedback", label: "Writing Playground feedback" },
+  "study.assistant.quiz": { key: "studyAssistantQuiz", label: "Quiz Study Assistant" },
   "chat.main.rag": { key: "mainChatRag", label: "Main chat RAG" },
   "chat.tab.rag": { key: "tabChatRag", label: "Tab chat RAG" },
   "chat.document.rag": {
@@ -166,9 +280,45 @@ const KNOWN_WORKFLOWS: Record<string, { key: string; label: string }> = {
     key: "automaticConversationTitles",
     label: "Automatic conversation titles"
   },
+  "image.prompt.refinement": {
+    key: "imagePromptRefinement",
+    label: "Image prompt refinement"
+  },
   "media.text.translation": {
     key: "textTranslation",
     label: "Text translation"
+  },
+  "media.document.summarization": {
+    key: "documentSummarization",
+    label: "Synchronous document analysis"
+  },
+  "media.document.insights": {
+    key: "documentInsights",
+    label: "Document workspace insights"
+  },
+  "media.pdf.summarization": {
+    key: "pdfSummarization",
+    label: "Synchronous PDF analysis"
+  },
+  "media.ebook.summarization": {
+    key: "ebookSummarization",
+    label: "Synchronous EPUB analysis"
+  },
+  "media.email.summarization": {
+    key: "emailSummarization",
+    label: "Synchronous email analysis"
+  },
+  "media.audio.analysis": {
+    key: "audioAnalysis",
+    label: "Synchronous audio analysis"
+  },
+  "media.video.summarization": {
+    key: "videoSummarization",
+    label: "Synchronous video analysis"
+  },
+  "media.web.summarization": {
+    key: "webSummarization",
+    label: "Synchronous web scraping and ingestion"
   },
   "notes.title.generate": {
     key: "automaticNotesTitles",
@@ -177,8 +327,27 @@ const KNOWN_WORKFLOWS: Record<string, { key: string; label: string }> = {
 }
 
 const KNOWN_PARTS: Record<string, { key: string; label: string }> = {
+  classification_semantics: {"key":"classificationSemantics","label":"Classification instructions"},
+  alex_system: {"key":"alexSystem","label":"Alex instructions"},
+  sam_system: {"key":"samSystem","label":"Sam instructions"},
+  max_system: {"key":"maxSystem","label":"Max instructions"},
+  riley_system: {"key":"rileySystem","label":"Riley instructions"},
+  jordan_system: {"key":"jordanSystem","label":"Jordan instructions"},
+  guidance: { key: "guidance", label: "Guidance" },
+  analysis_guidance: { key: "analysisGuidance", label: "Analysis guidance" },
+  presentation_guidance: { key: "presentationGuidance", label: "Presentation guidance" },
   template: { key: "template", label: "Template" },
   system: { key: "system", label: "System instructions" },
+  user: { key: "user", label: "User instructions" },
+  final_summary: { key: "finalSummary", label: "Final-summary instructions" },
+  system_semantics: {
+    key: "systemSemantics",
+    label: "Refinement guidance"
+  },
+  rewrite_semantics: {
+    key: "rewriteSemantics",
+    label: "Rewrite guidance"
+  },
   title_instruction: { key: "titleInstruction", label: "Title instruction" },
   user_template: { key: "userTemplate", label: "User template" }
 }
@@ -215,8 +384,12 @@ const getWorkflowLabel = (
 const getPartLabel = (
   key: string,
   fallback: string,
-  t: ReturnType<typeof useTranslation>["t"]
+  t: ReturnType<typeof useTranslation>["t"],
+  definitionId: string
 ): string => {
+  if (definitionId === "writing.feedback.mood" && key === "system_semantics") {
+    return t("servicePrompts.parts.classifierGuidance", { defaultValue: "Classifier guidance" })
+  }
   const known = KNOWN_PARTS[key]
   return known
     ? t(`servicePrompts.parts.${known.key}`, { defaultValue: known.label })
@@ -1900,7 +2073,7 @@ export const ServicePromptsSettings = () => {
                 <Form className="mt-5" layout="vertical" onFinish={() => void saveDraft()}>
                   <div className="flex flex-col gap-5">
                     {selectedDefinition.parts.map((part) => {
-                      const partLabel = getPartLabel(part.key, part.label, t)
+                      const partLabel = getPartLabel(part.key, part.label, t, selectedDefinition.id)
                       const fieldId = `service-prompt-${toDomId(
                         selectedDefinition.id
                       )}-${toDomId(part.key)}`
@@ -1963,7 +2136,7 @@ export const ServicePromptsSettings = () => {
                         {selectedDefinition.parts.map((part) => (
                           <div key={part.key} className="min-w-0">
                             <p className="text-xs font-medium text-text-muted">
-                              {getPartLabel(part.key, part.label, t)}
+                              {getPartLabel(part.key, part.label, t, selectedDefinition.id)}
                             </p>
                             <pre
                               className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-surface p-3 text-sm text-text"

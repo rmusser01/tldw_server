@@ -14,6 +14,8 @@ This module tests all RAG and search-related workflow adapters:
 
 import pytest
 import sys
+
+from tldw_Server_API.tests.helpers.run_config_spy import spy_from_kwargs
 from unittest.mock import AsyncMock, MagicMock, patch
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -113,10 +115,10 @@ class TestRAGSearchAdapter:
         """Test RAG search adapter with valid config."""
         from tldw_Server_API.app.core.Workflows.adapters.rag import run_rag_search_adapter
 
-        # Mock the unified_rag_pipeline
+        # Mock run_rag_pipeline
         mock_pipeline = AsyncMock(return_value=mock_rag_result)
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Workflows.adapters.rag.search.unified_rag_pipeline",
+            "tldw_Server_API.app.core.Workflows.adapters.rag.search.run_rag_pipeline",
             mock_pipeline,
         )
 
@@ -161,7 +163,7 @@ class TestRAGSearchAdapter:
             # Mock the pipeline to raise error on empty query
             mock_pipeline = AsyncMock(side_effect=ValueError("Empty query"))
             monkeypatch.setattr(
-                "tldw_Server_API.app.core.Workflows.adapters.rag.search.unified_rag_pipeline",
+                "tldw_Server_API.app.core.Workflows.adapters.rag.search.run_rag_pipeline",
                 mock_pipeline,
             )
 
@@ -179,7 +181,7 @@ class TestRAGSearchAdapter:
 
         mock_pipeline = AsyncMock(return_value=mock_rag_result)
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Workflows.adapters.rag.search.unified_rag_pipeline",
+            "tldw_Server_API.app.core.Workflows.adapters.rag.search.run_rag_pipeline",
             mock_pipeline,
         )
 
@@ -246,9 +248,10 @@ class TestRAGSearchAdapter:
         """Test RAG search adapter passes through advanced options."""
         from tldw_Server_API.app.core.Workflows.adapters.rag import run_rag_search_adapter
 
+        passed = spy_from_kwargs(monkeypatch)
         mock_pipeline = AsyncMock(return_value=mock_rag_result)
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Workflows.adapters.rag.search.unified_rag_pipeline",
+            "tldw_Server_API.app.core.Workflows.adapters.rag.search.run_rag_pipeline",
             mock_pipeline,
         )
 
@@ -268,8 +271,9 @@ class TestRAGSearchAdapter:
 
         await run_rag_search_adapter(config, base_context)
 
-        call_kwargs = mock_pipeline.call_args[1]
+        call_kwargs = mock_pipeline.call_args[0][0].as_kwargs()
         assert call_kwargs.get("enable_reranking") is True
+        assert passed["enable_reranking"] is True and passed["enable_generation"] is True  # config defaults are also True
         assert call_kwargs.get("enable_citations") is True
         assert call_kwargs.get("enable_generation") is True
         assert call_kwargs.get("min_score") == 0.5
@@ -1467,7 +1471,7 @@ class TestSemanticCacheCheckAdapter:
 
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._get_semantic_cache_collection",
-            lambda _name: (MagicMock(), mock_collection),
+            lambda _name, _user_id: (MagicMock(), mock_collection),
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._build_semantic_cache_query_embedding",
@@ -1497,7 +1501,7 @@ class TestSemanticCacheCheckAdapter:
 
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._get_semantic_cache_collection",
-            lambda _name: (MagicMock(), mock_collection),
+            lambda _name, _user_id: (MagicMock(), mock_collection),
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._build_semantic_cache_query_embedding",
@@ -1545,7 +1549,7 @@ class TestSemanticCacheCheckAdapter:
 
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._get_semantic_cache_collection",
-            lambda _name: (_ for _ in ()).throw(
+            lambda _name, _user_id: (_ for _ in ()).throw(
                 RuntimeError("semantic cache exploded at /private/rag-cache")
             ),
         )
@@ -1565,7 +1569,7 @@ class TestSemanticCacheCheckAdapter:
 
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._get_semantic_cache_collection",
-            lambda _name: (None, None),
+            lambda _name, _user_id: (None, None),
         )
 
         config = {"query": "test query"}
@@ -1594,7 +1598,7 @@ class TestSemanticCacheCheckAdapter:
 
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._get_semantic_cache_collection",
-            lambda _name: (MagicMock(), mock_collection),
+            lambda _name, _user_id: (MagicMock(), mock_collection),
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._build_semantic_cache_query_embedding",

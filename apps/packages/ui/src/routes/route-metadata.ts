@@ -424,6 +424,17 @@ export const ROUTE_METADATA = [
     rationale: "Research workspace and source orchestration route."
   }),
   defineRoute({
+    path: "/explainer",
+    label: "Explainer",
+    group: "workspace",
+    surface: "labs_beta",
+    availability: webAndExtension,
+    commandPalette: "show",
+    nav: "secondary",
+    requiresBackend: true,
+    rationale: "Persistent branching explanations of topics and selected sources."
+  }),
+  defineRoute({
     path: "/document-workspace",
     label: "Document Workspace",
     group: "workspace",
@@ -713,6 +724,25 @@ export const ROUTE_METADATA = [
     rationale: "Model provider configuration route in the settings area."
   }),
   defineRoute({
+    path: "/settings/provider-keys",
+    label: "Provider Keys",
+    group: "settings",
+    surface: "advanced_self_hosted",
+    smoke: "manual",
+    requiresBackend: true,
+    rationale: "Managing user provider keys requires server-side key encryption."
+  }),
+  defineRoute({
+    path: "/settings/sessions",
+    label: "Active Sessions",
+    group: "account",
+    surface: "advanced_self_hosted",
+    smoke: "manual",
+    requiresAuth: true,
+    requiresBackend: true,
+    rationale: "Session listing and revocation require a signed-in account with server sessions."
+  }),
+  defineRoute({
     path: "/settings/health",
     label: "Health & Diagnostics",
     group: "settings",
@@ -737,7 +767,9 @@ export const ROUTE_METADATA = [
     label: "Admin",
     group: "settings",
     surface: "admin_operator",
+    availability: webAndExtension,
     smoke: "manual",
+    commandPalette: "show",
     requiresBackend: true,
     rationale: "Admin landing route for operator-only workflows."
   }),
@@ -747,6 +779,7 @@ export const ROUTE_METADATA = [
     group: "settings",
     surface: "admin_operator",
     availability: webAndExtension,
+    commandPalette: "show",
     requiresBackend: true,
     rationale: "Operator server status, user, role, and maintenance route."
   }),
@@ -756,8 +789,177 @@ export const ROUTE_METADATA = [
     group: "settings",
     surface: "admin_operator",
     smoke: "manual",
+    commandPalette: "show",
     requiresBackend: true,
     rationale: "Admin route for local MLX model status and operator controls."
+  }),
+  // Every admin module is registered here so the command palette and any
+  // metadata-driven navigation can find the full admin surface — the 2026-09
+  // UX audit (finding S1) flagged that most admin routes were URL-only.
+  defineRoute({
+    path: "/admin/llamacpp",
+    label: "Admin Llama.cpp",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for the managed llama.cpp inference server."
+  }),
+  defineRoute({
+    path: "/admin/runtime-config",
+    label: "Admin Runtime Config",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for runtime configuration inspection."
+  }),
+  defineRoute({
+    path: "/admin/monitoring",
+    label: "Monitoring",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for health metrics, alerts, and telemetry."
+  }),
+  defineRoute({
+    path: "/admin/integrations",
+    label: "Workspace Integrations",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for Slack/Discord/Telegram workspace policy."
+  }),
+  defineRoute({
+    path: "/admin/sources",
+    label: "Admin Sources",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for ingestion source availability and sync state."
+  }),
+  defineRoute({
+    path: "/admin/api-keys",
+    label: "Admin API Keys",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for creating, rotating, and revoking user API keys."
+  }),
+  defineRoute({
+    path: "/admin/rbac",
+    label: "Admin Roles & Permissions",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for the RBAC permission matrix and role grants."
+  }),
+  defineRoute({
+    path: "/admin/orgs",
+    label: "Admin Organizations",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for organizations and teams in multi-user mode."
+  }),
+  defineRoute({
+    path: "/admin/rate-limiting",
+    label: "Admin Rate Limiting",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for resource governor policy and rate limits."
+  }),
+  defineRoute({
+    path: "/admin/data-ops",
+    label: "Admin Data Operations",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for backups, retention, and data subject requests."
+  }),
+  defineRoute({
+    path: "/admin/usage",
+    label: "Admin Usage Analytics",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for request, storage, and LLM usage analytics."
+  }),
+  defineRoute({
+    path: "/admin/billing",
+    label: "Admin Billing",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for subscriptions and billing events."
+  }),
+  defineRoute({
+    path: "/admin/maintenance",
+    label: "Admin Maintenance",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for maintenance mode, feature flags, and incidents."
+  }),
+  defineRoute({
+    path: "/admin/watchlists-items",
+    label: "Watchlists Oversight",
+    group: "settings",
+    surface: "admin_operator",
+    availability: webAndExtension,
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale:
+      "Fleet-oversight route: inspect any user's watchlist feeds, items, and run health (#2922)."
+  }),
+  defineRoute({
+    path: "/admin/watchlists-runs",
+    label: "Admin Watchlist Runs",
+    group: "settings",
+    surface: "admin_operator",
+    smoke: "manual",
+    commandPalette: "show",
+    requiresBackend: true,
+    rationale: "Admin route for watchlist run history (planned surface)."
   }),
   defineRoute({
     path: "/mcp-hub",
@@ -836,7 +1038,7 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/stt",
-    label: "STT",
+    label: "Speech to Text",
     group: "audio",
     surface: "default_self_hosted",
     availability: webAndExtension,
@@ -845,7 +1047,7 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/tts",
-    label: "TTS",
+    label: "Text to Speech",
     group: "audio",
     surface: "default_self_hosted",
     availability: webAndExtension,
@@ -895,12 +1097,17 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/moderation-playground",
+    canonicalPath: "/moderation/rules",
+    redirectsTo: "/moderation/rules",
     label: "Moderation Playground",
     group: "safety",
-    surface: "advanced_self_hosted",
+    surface: "redirect",
     availability: webAndExtension,
+    smoke: "exclude",
+    commandPalette: "alias_only",
     requiresBackend: true,
-    rationale: "Moderation and safety testing route."
+    rationale:
+      "Legacy alias that redirects to the canonical moderation rules workflow."
   }),
   defineRoute({
     path: "/content-review",
@@ -916,9 +1123,12 @@ export const ROUTE_METADATA = [
     label: "Claims Review",
     group: "safety",
     surface: "advanced_self_hosted",
+    availability: webAndExtension,
     smoke: "manual",
     requiresBackend: true,
-    rationale: "Claims review and verification route."
+    nav: "secondary",
+    commandPalette: "show",
+    rationale: "Review extracted Claims, save versioned decisions, and inspect their audit history."
   }),
   defineRoute({
     path: "/data-tables",
@@ -964,6 +1174,24 @@ export const ROUTE_METADATA = [
     smoke: "manual",
     requiresBackend: true,
     rationale: "Visual novel asset route discovered outside the original smoke inventory."
+  }),
+  defineRoute({
+    path: "/vn-scripts",
+    label: "Visual Novel Scripts",
+    group: "specialized",
+    surface: "labs_beta",
+    smoke: "manual",
+    requiresBackend: true,
+    rationale: "The script workbench loads the Visual Novel script catalog and saved versions."
+  }),
+  defineRoute({
+    path: "/vn-play/sessions/:sessionId/generations",
+    label: "Visual Novel Generation History",
+    group: "specialized",
+    surface: "labs_beta",
+    smoke: "manual",
+    requiresBackend: true,
+    rationale: "The history inspector needs a saved Visual Novel session owned by the viewer."
   }),
   defineRoute({
     path: "/vn-play",
@@ -1033,11 +1261,12 @@ export const ROUTE_METADATA = [
     path: "/companion/conversation",
     canonicalPath: "/companion",
     label: "Companion Conversation",
-    group: "extension",
-    surface: "extension_sidepanel",
-    availability: sidepanel,
-    smoke: "exclude",
-    rationale: "Extension-only companion conversation sidepanel route."
+    group: "chat",
+    surface: "default_self_hosted",
+    availability: ["web", "extension_options", "extension_sidepanel"],
+    requiresBackend: true,
+    smoke: "manual",
+    rationale: "Companion conversation requires an enabled profile and configured provider."
   }),
   defineRoute({
     path: "/error-boundary-test",
@@ -1047,6 +1276,14 @@ export const ROUTE_METADATA = [
     availability: sidepanel,
     smoke: "exclude",
     rationale: "Sidepanel QA route for error boundary testing."
+  }),
+  defineRoute({
+    path: "/__debug__/authz.spec",
+    label: "Authorization Test Redirect",
+    group: "start",
+    surface: "internal_qa_debug",
+    smoke: "exclude",
+    rationale: "This browser test fixture redirects to the home page."
   }),
   defineRoute({
     path: "/__debug__/sidepanel-chat",
@@ -1071,6 +1308,449 @@ export const ROUTE_METADATA = [
     surface: "internal_qa_debug",
     smoke: "exclude",
     rationale: "Web debug route for sidepanel error-boundary rendering."
+  }),
+  // ── Governance backfill (2026-09): every active smoke-inventory and
+  // shared-registry route is registered so metadata-coverage and heading
+  // governance hold. requiresH1 is explicitly false with an exception
+  // reason until each page passes a heading audit.
+  defineRoute({
+    path: "/settings/preferences",
+    label: "Preferences Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Startup and general preference settings route."
+  }),
+  defineRoute({
+    path: "/settings/tldw",
+    label: "TLDW Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "tldw server connection settings route."
+  }),
+  defineRoute({
+    path: "/settings/chat",
+    label: "Chat Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Chat behavior settings route."
+  }),
+  defineRoute({
+    path: "/settings/chat-macros",
+    label: "Chat Macros Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Chat macro management settings route."
+  }),
+  defineRoute({
+    path: "/settings/prompt",
+    label: "Workflow Prompts Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Service and workflow prompt settings route."
+  }),
+  defineRoute({
+    path: "/settings/knowledge",
+    label: "Knowledge Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Knowledge base settings route."
+  }),
+  defineRoute({
+    path: "/settings/rag",
+    label: "RAG Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Retrieval-augmented generation settings route."
+  }),
+  defineRoute({
+    path: "/settings/speech",
+    label: "Speech Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Speech-to-text and text-to-speech settings route."
+  }),
+  defineRoute({
+    path: "/settings/evaluations",
+    label: "Evaluations Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Evaluation configuration settings route."
+  }),
+  defineRoute({
+    path: "/settings/family-guardrails",
+    label: "Family Guardrails Wizard",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Family guardrails setup wizard route."
+  }),
+  defineRoute({
+    path: "/settings/guardian",
+    label: "Guardian Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Guardian oversight settings route."
+  }),
+  defineRoute({
+    path: "/settings/chatbooks",
+    label: "Chatbooks Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Chatbook export/import settings route."
+  }),
+  defineRoute({
+    path: "/settings/characters",
+    label: "Characters Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Character defaults settings route."
+  }),
+  defineRoute({
+    path: "/settings/world-books",
+    label: "World Books Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "World book settings route."
+  }),
+  defineRoute({
+    path: "/settings/chat-dictionaries",
+    label: "Dictionaries Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Chat dictionary settings route."
+  }),
+  defineRoute({
+    path: "/settings/processed",
+    label: "Processed Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Processed content review settings route."
+  }),
+  defineRoute({
+    path: "/settings/data",
+    label: "Data Management Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Data management and cleanup settings route."
+  }),
+  defineRoute({
+    path: "/settings/about",
+    label: "About",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "About and version information route."
+  }),
+  defineRoute({
+    path: "/settings/share",
+    label: "Share Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Content sharing settings route."
+  }),
+  defineRoute({
+    path: "/settings/quick-ingest",
+    label: "Quick Ingest Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Quick ingest defaults settings route."
+  }),
+  defineRoute({
+    path: "/settings/prompt-studio",
+    label: "Prompt Studio Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Prompt studio settings route."
+  }),
+  defineRoute({
+    path: "/settings/mcp-hub",
+    label: "MCP Hub Settings",
+    group: "settings",
+    surface: "advanced_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "MCP hub settings alias inside the settings area."
+  }),
+  defineRoute({
+    path: "/settings/splash",
+    label: "Splash Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Splash screen settings route."
+  }),
+  defineRoute({
+    path: "/settings/ui",
+    label: "UI Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Interface appearance settings route."
+  }),
+  defineRoute({
+    path: "/settings/image-gen",
+    label: "Image Gen Settings",
+    group: "settings",
+    surface: "default_self_hosted",
+    smoke: "manual",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Image generation settings alias; smoke-skipped pending Stage 5 gate."
+  }),
+  defineRoute({
+    path: "/media/123/view",
+    label: "Media View (Redirect)",
+    group: "media_library",
+    surface: "redirect",
+    smoke: "manual",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Sample media detail redirect covered by the media route contract."
+  }),
+  defineRoute({
+    path: "/chat/agent",
+    canonicalPath: "/acp-playground",
+    label: "Agent Chat",
+    group: "chat",
+    surface: "legacy_alias",
+    commandPalette: "alias_only",
+    requiresH1: true,
+    rationale: "WebUI entry to the server-backed ACP Playground. Local workspace chat runs in the extension sidepanel."
+  }),
+  defineRoute({
+    path: "/moderation",
+    label: "Moderation Review",
+    group: "safety",
+    surface: "advanced_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Moderation review queue route."
+  }),
+  defineRoute({
+    path: "/moderation/rules",
+    label: "Content Rules",
+    group: "safety",
+    surface: "advanced_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Moderation content rules route."
+  }),
+  defineRoute({
+    path: "/connectors/browse",
+    label: "Connector Catalog",
+    group: "operations",
+    surface: "advanced_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Connector browsing route."
+  }),
+  defineRoute({
+    path: "/connectors/jobs",
+    label: "Connector Jobs",
+    group: "operations",
+    surface: "advanced_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Connector job monitoring route."
+  }),
+  defineRoute({
+    path: "/connectors/sources",
+    label: "Connector Sources",
+    group: "operations",
+    surface: "advanced_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Connector source management route."
+  }),
+  defineRoute({
+    path: "/for/journalists",
+    label: "For Journalists",
+    group: "documentation",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Persona landing page for journalists."
+  }),
+  defineRoute({
+    path: "/for/osint",
+    label: "For OSINT",
+    group: "documentation",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Persona landing page for OSINT analysts."
+  }),
+  defineRoute({
+    path: "/for/researchers",
+    label: "For Researchers",
+    group: "documentation",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Persona landing page for researchers."
+  }),
+  defineRoute({
+    path: "/auth/magic-link",
+    label: "Magic Link",
+    group: "account",
+    surface: "default_self_hosted",
+    requiresH1: true,
+    rationale: "Magic-link sign-in landing route."
+  }),
+  defineRoute({
+    path: "/auth/reset-password",
+    label: "Reset Password",
+    group: "account",
+    surface: "default_self_hosted",
+    requiresH1: true,
+    rationale: "Password reset flow route."
+  }),
+  defineRoute({
+    path: "/auth/verify-email",
+    label: "Verify Email",
+    group: "account",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Email verification flow route."
+  }),
+  defineRoute({
+    path: "/billing/success",
+    label: "Billing Success",
+    group: "account",
+    surface: "hosted_only",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Billing checkout success landing route."
+  }),
+  defineRoute({
+    path: "/billing/cancel",
+    label: "Billing Cancel",
+    group: "account",
+    surface: "hosted_only",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Billing checkout cancellation landing route."
+  }),
+  defineRoute({
+    path: "/sources/new",
+    label: "New Source",
+    group: "operations",
+    surface: "default_self_hosted",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Source creation route."
+  }),
+  defineRoute({
+    path: "/media-collections/:collectionId",
+    label: "Media Collection",
+    group: "media_library",
+    surface: "default_self_hosted",
+    smoke: "manual",
+    requiresBackend: true,
+    rationale: "The collection view needs a saved collection accessible to the viewer."
+  }),
+  defineRoute({
+    path: "/sources/:sourceId",
+    label: "Source Detail",
+    group: "operations",
+    surface: "default_self_hosted",
+    smoke: "manual",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Source detail route addressed by source id."
+  }),
+  defineRoute({
+    path: "/share/:token",
+    label: "Shared Content",
+    group: "media_library",
+    surface: "advanced_self_hosted",
+    smoke: "manual",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Public share link viewer route."
+  }),
+  defineRoute({
+    path: "/knowledge/shared/:shareToken",
+    label: "Shared Knowledge",
+    group: "knowledge",
+    surface: "advanced_self_hosted",
+    smoke: "manual",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Shared knowledge viewer route addressed by share token."
+  }),
+  defineRoute({
+    path: "/knowledge/thread/:threadId",
+    label: "Knowledge Thread",
+    group: "knowledge",
+    surface: "advanced_self_hosted",
+    smoke: "manual",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Knowledge thread route addressed by thread id."
+  }),
+  defineRoute({
+    path: "/prototype-workspaces",
+    label: "Prototype Workspaces",
+    group: "workspace",
+    surface: "labs_beta",
+    smoke: "manual",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Prototype workspace experiments route."
+  }),
+  defineRoute({
+    path: "/scheduled-tasks/results",
+    label: "Scheduled Task Results",
+    group: "operations",
+    surface: "advanced_self_hosted",
+    smoke: "manual",
+    requiresH1: false,
+    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    rationale: "Scheduled task result inspection route."
   })
 ] as const satisfies readonly RouteMetadata[]
 

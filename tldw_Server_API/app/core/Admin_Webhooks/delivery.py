@@ -13,12 +13,12 @@ from typing import TYPE_CHECKING, Literal, Protocol, TypeAlias, cast
 from uuid import UUID, uuid4
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
+from tldw_Server_API.app.core.exceptions import WebhookKeyError
 
 from .audit import DeliveryMutationAudit, DeliveryMutationAuditSink
 from .catalog import EVENT_API_VERSION, EVENT_CATALOG
 from .config import AdminWebhookMode, AdminWebhookSettings
 from .crypto import (
-    WebhookKeyError,
     WebhookKeyLoadCode,
     WebhookKeyRingLoadResult,
 )
@@ -35,11 +35,11 @@ from .domain import (
     WebhookDeliveryAttempt,
     WebhookError,
     WebhookErrorCode,
-    WebhookRegistration,
     build_idempotency_scope,
     canonical_request_hash,
     idempotency_lookup_digest,
     parse_registration_etag,
+    registration_work_lifecycle_reason,
     validate_idempotency_key,
     validate_webhook_target,
 )
@@ -418,27 +418,6 @@ def _utc(value: datetime, *, field_name: str) -> datetime:
     if not isinstance(value, datetime) or value.tzinfo is None:
         raise ValueError(f"{field_name} must be timezone-aware")
     return value.astimezone(timezone.utc)
-
-
-def registration_work_lifecycle_reason(
-    delivery: WebhookDelivery,
-    registration: WebhookRegistration,
-) -> DeliveryReasonCode | None:
-    """Select the specific no-I/O reason for stale registration work."""
-    if not isinstance(delivery, WebhookDelivery) or not isinstance(
-        registration,
-        WebhookRegistration,
-    ):
-        raise TypeError("delivery lifecycle inputs are invalid")
-    if registration.deleted_at is not None:
-        return DeliveryReasonCode.CANCELED_DELETED
-    if not registration.active:
-        return DeliveryReasonCode.CANCELED_DISABLED
-    if delivery.secret_version != registration.secret_version:
-        return DeliveryReasonCode.CANCELED_SECRET_ROTATION
-    if delivery.delivery_config_version != registration.delivery_config_version:
-        return DeliveryReasonCode.SUPERSEDED_CONFIG
-    return None
 
 
 def _map_capture_error(exc: BaseException) -> WebhookError:

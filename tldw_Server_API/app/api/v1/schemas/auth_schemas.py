@@ -8,10 +8,11 @@ from uuid import UUID
 
 #
 # 3rd-party imports
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, SecretStr, field_validator
 
 #
 # Local imports
+from tldw_Server_API.app.core.Utils.iso_datetime import UtcDatetime
 
 #######################################################################################################################
 #
@@ -94,6 +95,10 @@ class RefreshTokenRequest(BaseModel):
 class UpdateProfileRequest(BaseModel):
     """Request model for updating user profile."""
     email: Optional[EmailStr] = Field(None, description="New email address")
+    current_password: Optional[SecretStr] = Field(
+        None,
+        description="Your current password. Required when the request changes your own email address (multi-user mode).",
+    )
 
     @field_validator('email')
     @classmethod
@@ -106,7 +111,8 @@ class UpdateProfileRequest(BaseModel):
     model_config = {
         "json_schema_extra": {
             "example": {
-                "email": "newemail@example.com"
+                "email": "newemail@example.com",
+                "current_password": "SecurePass123!"
             }
         }
     }
@@ -199,6 +205,11 @@ class MagicLinkRequest(BaseModel):
 class MagicLinkVerifyRequest(BaseModel):
     """Verify a magic link token."""
     token: str = Field(..., description="Magic link token")
+    mfa_token: Optional[str] = Field(
+        default=None,
+        max_length=64,
+        description="An authenticator (TOTP) code or a backup code; required when the account has MFA on",
+    )
 
     model_config = {
         "json_schema_extra": {
@@ -274,7 +285,7 @@ class UserResponse(BaseModel):
     is_verified: bool = Field(..., description="Email verification status")
     created_at: datetime = Field(..., description="Account creation time")
     last_login: Optional[datetime] = Field(None, description="Last login time")
-    storage_quota_mb: int = Field(..., description="Storage quota in MB")
+    storage_quota_mb: Optional[int] = Field(None, description="Storage quota in MB; null is unlimited")
     storage_used_mb: float = Field(..., description="Storage used in MB")
 
     model_config = {
@@ -336,9 +347,12 @@ class SessionResponse(BaseModel):
     id: int = Field(..., description="Session ID")
     ip_address: Optional[str] = Field(None, description="IP address")
     user_agent: Optional[str] = Field(None, description="User agent")
-    created_at: datetime = Field(..., description="Session creation time")
-    last_activity: datetime = Field(..., description="Last activity time")
-    expires_at: datetime = Field(..., description="Session expiration time")
+    created_at: UtcDatetime = Field(..., description="Session creation time (UTC)")
+    last_activity: UtcDatetime = Field(..., description="Last activity time (UTC)")
+    expires_at: UtcDatetime = Field(..., description="Session expiration time (UTC)")
+    is_current: bool = Field(False, description="True only for the session making this request, derived from the verified credential.")
+    device_label: str = Field("Unknown browser", description="Browser and OS family from the user agent.")
+    same_install: bool = Field(False, description="True when this session was signed in from the same browser install as the session making this request. The install id itself is never returned.")
 
     model_config = {
         "from_attributes": True,
@@ -347,9 +361,9 @@ class SessionResponse(BaseModel):
                 "id": 1,
                 "ip_address": "192.168.1.1",
                 "user_agent": "Mozilla/5.0...",
-                "created_at": "2025-01-14T10:00:00",
-                "last_activity": "2025-01-14T11:30:00",
-                "expires_at": "2025-01-14T12:00:00"
+                "created_at": "2025-01-14T10:00:00Z",
+                "last_activity": "2025-01-14T11:30:00Z",
+                "expires_at": "2025-01-14T12:00:00Z"
             }
         }
     }
@@ -417,9 +431,9 @@ class StorageQuotaResponse(BaseModel):
     """Storage quota information"""
     user_id: int = Field(..., description="User ID")
     storage_used_mb: float = Field(..., description="Storage used in MB")
-    storage_quota_mb: int = Field(..., description="Storage quota in MB")
-    available_mb: float = Field(..., description="Available storage in MB")
-    usage_percentage: float = Field(..., description="Usage percentage")
+    storage_quota_mb: Optional[int] = Field(None, description="Storage quota in MB; null means unlimited")
+    available_mb: Optional[float] = Field(None, description="Available storage in MB; null means unlimited")
+    usage_percentage: Optional[float] = Field(None, description="Usage percentage; null means unlimited")
 
     model_config = {
         "json_schema_extra": {
@@ -432,6 +446,22 @@ class StorageQuotaResponse(BaseModel):
             }
         }
     }
+
+
+class AccountLockResponse(BaseModel):
+    """Result of locking one's own account."""
+
+    locked: bool
+    email_sent: bool
+    sent_to: list[str]  # masked addresses the unlock link was mailed to
+
+
+class LockAvailabilityResponse(BaseModel):
+    """Whether the account can be locked, and where the unlock link would go."""
+
+    available: bool
+    reason: str | None = None
+    sent_to: list[str]
 
 
 #

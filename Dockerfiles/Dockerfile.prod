@@ -22,9 +22,10 @@ COPY pyproject.toml README.md LICENSE /app/
 COPY LICENSES /app/LICENSES
 COPY tldw_Server_API /app/tldw_Server_API
 COPY apps/mcp-unified/src /app/apps/mcp-unified/src
+COPY packages/tldw_profile_core /app/packages/tldw_profile_core
 
 RUN pip install --upgrade pip && \
-    pip install --prefix=/install .
+    pip install --prefix=/install ".[TTS_kitten_tts]"
 
 
 FROM python:3.12-slim AS runtime
@@ -45,6 +46,13 @@ WORKDIR /app
 # Bring in installed Python deps from the builder image.
 COPY --from=builder /install /usr/local
 
+# Verify local packages are installed, without relying on repository PYTHONPATH.
+RUN python -c "import mcp_unified; import tldw_profile_core"
+RUN python -c "import json, sys; from pathlib import Path; \
+    root = Path(sys.prefix) / 'share/tldw_profile_core'; \
+    json.loads((root / 'schemas/personal-context-v1.json').read_text()); \
+    json.loads((root / 'fixtures/v1/01-manifest.json').read_text())"
+
 # Create runtime user up front so content copies can avoid recursive chown.
 RUN useradd -m -u 10001 appuser
 
@@ -57,9 +65,10 @@ COPY --chown=appuser:appuser LICENSES /app/LICENSES
 COPY --chown=appuser:appuser THIRD_PARTY_NOTICES.txt /app/THIRD_PARTY_NOTICES.txt
 COPY Dockerfiles/entrypoints/tldw-app-first-run.sh /usr/local/bin/tldw-app-first-run
 
-# Create writable runtime DB directory without copying host runtime data.
+# Create writable runtime directories without copying host data.
 RUN mkdir -p /app/Databases && \
     chown appuser:appuser /app/Databases && \
+    install -d -o appuser -g appuser /app/cache/kitten_tts && \
     chmod +x /usr/local/bin/tldw-app-first-run
 USER appuser
 

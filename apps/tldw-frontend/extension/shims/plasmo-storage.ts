@@ -1,3 +1,5 @@
+import { browser } from "./wxt-browser"
+
 export type SerdeOptions = {
   serializer?: (value: unknown) => string
   deserializer?: (value: unknown) => unknown
@@ -47,27 +49,33 @@ const createMemoryStorage = (): StorageBackend => {
 
 const sessionFallbackMemoryStorage = createMemoryStorage()
 
-const getBackend = (area: StorageOptions["area"]): StorageBackend => {
+const getBackend = (
+  area: StorageOptions["area"]
+): { backend: StorageBackend; persistent: boolean } => {
   if (typeof window !== "undefined") {
     if (area === "session") {
       try {
         if (window.sessionStorage) {
-          return window.sessionStorage
+          return { backend: window.sessionStorage, persistent: false }
         }
       } catch {
         // Fall back to shared in-memory session storage below.
       }
-      return sessionFallbackMemoryStorage
+      return { backend: sessionFallbackMemoryStorage, persistent: false }
     }
     try {
       if (window.localStorage) {
-        return window.localStorage
+        return { backend: window.localStorage, persistent: true }
       }
     } catch {
       // Fall through to isolated memory storage.
     }
   }
-  return area === "session" ? sessionFallbackMemoryStorage : createMemoryStorage()
+  return {
+    backend:
+      area === "session" ? sessionFallbackMemoryStorage : createMemoryStorage(),
+    persistent: false
+  }
 }
 
 const defaultSerde: Required<SerdeOptions> = {
@@ -88,24 +96,29 @@ const defaultSerde: Required<SerdeOptions> = {
 // watchers lived per-instance, so two components on the same key desynced and
 // changes only applied after a full page reload (H10).
 const globalWatchers = new Map<string, Set<WatchCallback>>()
+const sessionWatchers = new Map<string, Set<WatchCallback>>()
 
-const subscribeGlobal = (storageKey: string, cb: WatchCallback): (() => void) => {
-  let set = globalWatchers.get(storageKey)
+const subscribeGlobal = (
+  storageKey: string,
+  cb: WatchCallback,
+  registry = globalWatchers
+): (() => void) => {
+  let set = registry.get(storageKey)
   if (!set) {
     set = new Set()
-    globalWatchers.set(storageKey, set)
+    registry.set(storageKey, set)
   }
   set.add(cb)
   return () => {
-    const current = globalWatchers.get(storageKey)
+    const current = registry.get(storageKey)
     if (!current) return
     current.delete(cb)
-    if (current.size === 0) globalWatchers.delete(storageKey)
+    if (current.size === 0) registry.delete(storageKey)
   }
 }
 
-const notifyGlobal = (storageKey: string, change: StorageChange) => {
-  const set = globalWatchers.get(storageKey)
+const notifyGlobal = (storageKey: string, change: StorageChange, registry = globalWatchers) => {
+  const set = registry.get(storageKey)
   if (!set) return
   set.forEach((cb) => {
     try {
@@ -123,11 +136,26 @@ const notifyGlobal = (storageKey: string, change: StorageChange) => {
 // (never the tab that made the change), so combined with notifyGlobal above we
 // cover both same-tab-cross-instance and cross-tab updates.
 if (typeof window !== "undefined") {
+  // The WebUI Settings reset uses the WXT writer for the same local/sync backend.
+  browser.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" && area !== "sync") return
+    for (const [key, change] of Object.entries(changes as Record<string, StorageChange>)) {
+      const storedKey = area === "sync" ? `plasmo-sync:${key}` : key
+      notifyGlobal(storedKey, change)
+    }
+  })
   window.addEventListener("storage", (event) => {
     if (event.storageArea && event.storageArea !== window.localStorage) return
-    if (event.key == null) return
-    if (!globalWatchers.has(event.key)) return
     try {
+      if (event.key === null) {
+        // Browser clear events omit individual keys and can arrive after a later write.
+        for (const key of globalWatchers.keys()) {
+          const current = window.localStorage.getItem(key)
+          notifyGlobal(key, { newValue: current === null ? undefined : defaultSerde.deserializer(current) })
+        }
+        return
+      }
+      if (!globalWatchers.has(event.key)) return
       // A foreign tab or external script can write an arbitrary, non-JSON
       // value to a watched key. Deserialization + watcher dispatch must never
       // throw out of the window `storage` handler (an uncaught error there is
@@ -149,14 +177,27 @@ if (typeof window !== "undefined") {
 }
 
 export class Storage {
+  private readonly persistentBackend: boolean
+
+  /** Whether this instance selected durable storage; fallback instances stay volatile. */
+  get hasPersistentBackend(): boolean {
+    return this.persistentBackend
+  }
+
   private backend: StorageBackend
   private serde: Required<SerdeOptions>
-  private area: StorageOptions["area"]
+  readonly area: StorageOptions["area"]
   private watchers = new Map<string, Set<WatchCallback>>()
+
+  private get watchRegistry() {
+    return this.area === "session" ? sessionWatchers : globalWatchers
+  }
 
   constructor(options: StorageOptions = {}) {
     this.area = options.area || "local"
-    this.backend = getBackend(this.area)
+    const selected = getBackend(this.area)
+    this.backend = selected.backend
+    this.persistentBackend = selected.persistent
     this.serde = {
       ...defaultSerde,
       ...(options.serde || {})
@@ -218,11 +259,17 @@ export class Storage {
     const keys: string[] = []
     for (let i = 0; i < this.backend.length; i += 1) {
       const storedKey = this.backend.key(i)
-      if (storedKey && this.unscopedKey(storedKey)) {
+      if (storedKey !== null && this.unscopedKey(storedKey) !== null) {
         keys.push(storedKey)
       }
     }
-    keys.forEach((key) => this.backend.removeItem(key))
+    for (const key of keys) {
+      const raw = this.watchRegistry.has(key) ? this.backend.getItem(key) : null
+      this.backend.removeItem(key)
+      if (raw !== null) {
+        notifyGlobal(key, { oldValue: defaultSerde.deserializer(raw), newValue: undefined }, this.watchRegistry)
+      }
+    }
   }
 
   watch(map: Record<string, WatchCallback>): () => void {
@@ -234,7 +281,7 @@ export class Storage {
       }
       this.watchers.get(key)!.add(cb)
       // ... and register on the shared, cross-instance registry.
-      return subscribeGlobal(this.storageKey(key), cb)
+      return subscribeGlobal(this.storageKey(key), cb, this.watchRegistry)
     })
 
     return () => {
@@ -260,17 +307,17 @@ export class Storage {
           this.watchers.delete(key)
         }
       }
-      const globalSet = globalWatchers.get(this.storageKey(key))
+      const globalSet = this.watchRegistry.get(this.storageKey(key))
       if (globalSet) {
         globalSet.delete(cb)
         if (globalSet.size === 0) {
-          globalWatchers.delete(this.storageKey(key))
+          this.watchRegistry.delete(this.storageKey(key))
         }
       }
     })
   }
 
   private emitWatch(key: string, change: StorageChange) {
-    notifyGlobal(this.storageKey(key), change)
+    notifyGlobal(this.storageKey(key), change, this.watchRegistry)
   }
 }

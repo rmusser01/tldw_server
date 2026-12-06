@@ -95,7 +95,8 @@ Purpose: low-latency voice turns with streamed STT input and streamed TTS output
 High-level protocol:
 
 1. Client sends `auth`
-2. Server sends `auth_ok` (or closes)
+2. Server sends `auth_ok` (or closes). If initial session storage is unavailable,
+   the socket remains usable and `auth_ok` includes `"session_persisted": false`.
 3. Client sends `config`
 4. Client streams `audio` and/or sends `text`
 5. Client sends `commit` to finalize an utterance
@@ -103,7 +104,16 @@ High-level protocol:
 
 ### Client → Server Messages
 
-First message must be `auth`.
+First message must be `auth`. It is the only frame the server reads before it knows the caller, and its token is
+verified like `Authorization: Bearer` on HTTP (revocation, API-key `read` scope, single-user key and IP allowlist):
+
+- any other first message: `auth_error` "Expected AUTH message", then close `4400`;
+- a missing, refused or revoked token: `auth_error` "Invalid credentials", then close `4401`;
+- no `auth` message within 10 seconds: `auth_error` "Authentication timeout", then close `4401`.
+
+A frame without a token falls back to the single-user WebUI session cookie, then to a credential on the upgrade
+request, then to the deprecated `?token=` query parameter (logged as deprecated; URLs end up in access logs).
+`?api_key=` is not read. A first message over 16,384 characters is refused like any other non-`auth` message, unparsed.
 
 Auth:
 
@@ -125,7 +135,12 @@ Config:
 }
 ```
 
-Audio (base64 PCM float32 frames):
+Use the recording's sample rate in hertz, from 8,000 to 192,000 (default 16,000).
+Commit or cancel the current recording before changing its rate. Send mono
+little-endian float32 PCM, base64-encoded in one or more frames. The default STT
+provider is `parakeet`. The waveform adapter also supports `canary`,
+`qwen2audio`, configured `external` providers and Faster Whisper models such as
+`whisper-small`. The server passes `stt_language` to the adapter.
 
 ```json
 {"type": "audio", "data": "<base64_float32_pcm>", "sequence": 1}
@@ -136,6 +151,13 @@ Commit:
 ```json
 {"type": "commit"}
 ```
+
+The server combines the frames into one utterance for transcription. Its
+default limit is 1,920,000 decoded bytes (30 seconds at 16 kHz). Operators can
+set `VOICE_ASSISTANT_MAX_AUDIO_BYTES` to a positive byte count. If an utterance
+exceeds the limit or contains an invalid base64 frame, the server returns a
+recoverable error and discards that utterance. Send `commit` or `cancel` before
+starting the next recording on the same connection.
 
 Text (bypass STT):
 
@@ -217,4 +239,3 @@ Targeted test commands:
   - `python -m pytest -q tldw_Server_API/tests/VoiceAssistant/test_rest_endpoints.py`
 - Pipeline behaviors:
   - `python -m pytest -q tldw_Server_API/tests/VoiceAssistant/test_e2e_pipeline.py`
-

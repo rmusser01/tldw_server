@@ -25,10 +25,11 @@ describe("WatchlistsPlaygroundPage accessibility hardening", () => {
     expect(pageSource).toContain('data-testid="watchlists-help-panel"')
     expect(pageSource.indexOf('data-testid="watchlists-main-docs-link"'))
       .toBeGreaterThan(pageSource.indexOf('data-testid="watchlists-help-panel"'))
-    expect(pageSource.lastIndexOf('data-testid="watchlists-create-container"'))
-      .toBeGreaterThan(pageSource.indexOf('data-testid="watchlists-help-panel"'))
-    expect(pageSource.lastIndexOf('data-testid="watchlists-edit-container"'))
-      .toBeGreaterThan(pageSource.indexOf('data-testid="watchlists-help-panel"'))
+    // Managing a Watchlist is not help: those controls stay in the header.
+    for (const control of ["create", "edit"]) {
+      expect(pageSource.lastIndexOf(`data-testid="watchlists-${control}-container"`))
+        .toBeLessThan(pageSource.indexOf('data-testid="watchlists-help-panel"'))
+    }
   })
 
   it("uses the existing caption scale for attention badges", () => {

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db import (
     legacy_content_queries,
     legacy_maintenance,
@@ -31,6 +32,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories import (
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_repository import (
     MediaLookupRepository,
+    bounded_media_page_size,
+    visible_trash_filter,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository import (
     MediaSearchRepository,
@@ -57,6 +60,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
 from tldw_Server_API.app.core.DB_Management.media_db.services import (
     media_details_service,
 )
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Sharing.clone_models import MediaCloneSnapshot
@@ -95,7 +99,7 @@ def _supports_keyword_delete_repository(db_instance: Any) -> bool:
     required_attrs = (
         "client_id",
         "transaction",
-        "_fetchone_with_connection",
+        "_fetchall_with_connection",
         "_execute_with_connection",
         "_get_current_utc_timestamp_str",
         "_log_sync_event",
@@ -110,14 +114,16 @@ def create_media_database(
     db_path: str | None = None,
     backend: Any = None,
     config: Any = None,
+    existing_only: bool = False,
 ) -> MediaDbLike:
-    """Create a MediaDatabase using the shared content runtime defaults."""
+    """Create a MediaDatabase, optionally opening only existing, unmodified schema."""
     return runtime_create_media_database(
         client_id,
         db_path=db_path,
         backend=backend,
         config=config,
         runtime=build_media_runtime_config(),
+        **({"existing_only": True} if existing_only else {}),
     )
 
 
@@ -129,18 +135,20 @@ def managed_media_database(
     backend=None,
     config=None,
     initialize: bool = True,
+    existing_only: bool = False,
     suppress_init_exceptions: tuple[type[BaseException], ...] = (),
     suppress_close_exceptions: tuple[type[BaseException], ...] = (),
 ) -> Iterator[MediaDbLike]:
-    """Create a MediaDatabase, optionally initialize it, and always close it on exit."""
+    """Manage a MediaDatabase; existing-only sessions never bootstrap its schema."""
     db = create_media_database(
         client_id,
         db_path=db_path,
         backend=backend,
         config=config,
+        **({"existing_only": True} if existing_only else {}),
     )
     try:
-        if initialize:
+        if initialize and not existing_only:
             if suppress_init_exceptions:
                 with contextlib.suppress(*suppress_init_exceptions):
                     db.initialize_db()
@@ -346,20 +354,29 @@ def get_media_source_projection(
     *,
     max_chars: int,
     owner_user_id: str | None = None,
+    current_content_only: bool = False,
+    for_update: bool = False,
 ) -> dict[str, Any] | None:
-    """Return a bounded active text projection for standalone Slides generation."""
+    """Return a bounded active text projection for generation from stored media."""
     db_instance = unwrap_media_database_like(db)
     if is_media_database_like(db_instance):
         return MediaLookupRepository.from_legacy_db(db_instance).source_projection_by_id(
             media_id,
             max_chars=max_chars,
             owner_user_id=owner_user_id,
+            current_content_only=current_content_only,
+            for_update=for_update,
         )
     reader = _require_read_method(
         db,
         "get_media_source_projection",
         error_message="db must expose the bounded Media DB source read contract.",
     )
+    if current_content_only:
+        return reader.get_media_source_projection(
+            media_id, max_chars=max_chars, owner_user_id=owner_user_id,
+            current_content_only=True, for_update=for_update,
+        )
     if owner_user_id is None:
         return reader.get_media_source_projection(media_id, max_chars=max_chars)
     return reader.get_media_source_projection(
@@ -668,6 +685,7 @@ def get_paginated_files(
     results_per_page: int = 50,
 ) -> tuple[list[dict[str, Any]], int, int, int]:
     """Return paginated active media rows using the database's native list method."""
+    results_per_page = bounded_media_page_size(results_per_page)
     db_instance = unwrap_media_database_like(db)
     if is_media_database_like(db_instance):
         return MediaLookupRepository.from_legacy_db(db_instance).paginated_files(
@@ -690,33 +708,128 @@ def get_paginated_files(
     return reader.get_paginated_files(page=page, results_per_page=results_per_page)
 
 
+def list_trashed_media_ids(db: MediaDbLike) -> list[int]:
+    """Ids of every user-visible trashed media item (system-operation rows excluded)."""
+    where, params = visible_trash_filter(db)
+    rows = db.execute_query(f"SELECT id FROM Media WHERE {where}", params).fetchall()  # nosec B608 -- Fixed predicates.
+    return [int(row["id"]) for row in rows or []]
+
+
+def count_trashed_media(db: MediaDbLike) -> int:
+    where, params = visible_trash_filter(db)
+    row = db.execute_query(
+        f"SELECT COUNT(*) AS total_items FROM Media WHERE {where}", params,  # nosec B608 -- Fixed predicates.
+    ).fetchone()
+    return int(row["total_items"]) if row else 0
+
+
+def _false_literal(db: MediaDbLike) -> Any:
+    return False if "postgres" in str(getattr(db, "backend_type", "")).lower() else 0
+
+
+def list_document_structure_headings(db: MediaDbLike, media_id: int) -> list[Any]:
+    """Live section/header rows of a document's structure index, in reading order."""
+    return db.execute_query(
+        """
+        SELECT id, parent_id, level, title, start_char, end_char, order_index, path
+        FROM DocumentStructureIndex
+        WHERE media_id = ? AND deleted = ? AND kind IN ('section', 'header')
+        ORDER BY COALESCE(level, 0) ASC, COALESCE(order_index, 2147483647) ASC, start_char ASC, id ASC
+        """,
+        (media_id, _false_literal(db)),
+    ).fetchall() or []
+
+
+def list_chunk_metadata(db: MediaDbLike, media_id: int) -> list[Any]:
+    """Live unvectorized chunks that carry metadata, in chunk order."""
+    return db.execute_query(
+        """
+        SELECT chunk_index, start_char, end_char, metadata
+        FROM UnvectorizedMediaChunks
+        WHERE media_id = ? AND deleted = ? AND metadata IS NOT NULL
+        ORDER BY chunk_index ASC, id ASC
+        """,
+        (media_id, _false_literal(db)),
+    ).fetchall() or []
+
+
+def get_active_document_version_uuid(db: MediaDbLike, media_id: int, version_number: int) -> str | None:
+    """The uuid of a live version of a live, untrashed media item, or None."""
+    row = db.execute_query(
+        """
+        SELECT dv.uuid
+        FROM DocumentVersions dv
+        JOIN Media m ON dv.media_id = m.id
+        WHERE dv.media_id = ?
+          AND dv.version_number = ?
+          AND dv.deleted = 0
+          AND m.deleted = 0
+          AND m.is_trash = 0
+        """,
+        (media_id, version_number),
+    ).fetchone()
+    return None if not row else (row["uuid"] if hasattr(row, "keys") else row[0])
+
+
+def describe_media_schema(db: MediaDbLike) -> dict[str, Any]:
+    """SQLite schema diagnostics: table names, Media/MediaModifications columns, user media count."""
+    with db.get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        tables = [row[0] for row in cursor.fetchall()]
+
+        def _columns(name: str) -> list[str]:
+            try:
+                cursor.execute(f"PRAGMA table_info({name})")  # nosec B608 - fixed table names below
+                return [col[1] for col in cursor.fetchall()]
+            except Exception as exc:  # noqa: BLE001 - diagnostics degrade per table
+                logger.warning("Failed to introspect columns for table {}: {}", name, type(exc).__name__)
+                return []
+
+        media_columns = _columns("Media")
+        media_mods_columns = _columns("MediaModifications")
+        cursor.execute("SELECT COUNT(*) FROM Media WHERE system_operation_id IS NULL")
+        row = cursor.fetchone()
+    return {
+        "tables": tables,
+        "media_columns": media_columns,
+        "media_mods_columns": media_mods_columns,
+        "media_count": int(row[0]) if row else 0,
+    }
+
+
 def get_paginated_trash_files(
     db: MediaDbLike,
     *,
     page: int = 1,
     results_per_page: int = 50,
+    search: str | None = None,
 ) -> tuple[list[dict[str, Any]], int, int, int]:
     """Return paginated trashed media rows using the database's native list method."""
+    results_per_page = bounded_media_page_size(results_per_page)
     db_instance = unwrap_media_database_like(db)
     if is_media_database_like(db_instance):
         return MediaLookupRepository.from_legacy_db(db_instance).paginated_trash(
             page=page,
             results_per_page=results_per_page,
+            search=search,
         )
+    term = (search or "").strip()
+    search_arg = {"search": term} if term else {}
     paginated = getattr(db_instance, "get_paginated_trash_files", None)
     if callable(paginated):
-        return paginated(page=page, results_per_page=results_per_page)
+        return paginated(page=page, results_per_page=results_per_page, **search_arg)
 
     paginated = getattr(db_instance, "get_paginated_trash_list", None)
     if callable(paginated):
-        return paginated(page=page, results_per_page=results_per_page)
+        return paginated(page=page, results_per_page=results_per_page, **search_arg)
 
     reader = _require_read_method(
         db,
         "get_paginated_trash_files",
         error_message="db must expose the Media DB list contract.",
     )
-    return reader.get_paginated_trash_files(page=page, results_per_page=results_per_page)
+    return reader.get_paginated_trash_files(page=page, results_per_page=results_per_page, **search_arg)
 
 
 def get_distinct_media_types(
@@ -724,23 +837,19 @@ def get_distinct_media_types(
     *,
     include_deleted: bool = False,
     include_trash: bool = False,
+    limit: int | None = None,
 ) -> list[str]:
     """Return distinct media types through the package-level read contract."""
     db_instance = unwrap_media_database_like(db)
     if is_media_database_like(db_instance):
-        return MediaLookupRepository.from_legacy_db(db_instance).distinct_media_types(
-            include_deleted=include_deleted,
-            include_trash=include_trash,
-        )
-    reader = _require_read_method(
-        db,
-        "get_distinct_media_types",
-        error_message="db must expose the Media DB read contract.",
-    )
-    return reader.get_distinct_media_types(
-        include_deleted=include_deleted,
-        include_trash=include_trash,
-    )
+        read_types = MediaLookupRepository.from_legacy_db(db_instance).distinct_media_types
+    else:
+        read_types = _require_read_method(
+            db, "get_distinct_media_types", error_message="db must expose the Media DB read contract."
+        ).get_distinct_media_types
+    # Existing read adapters may implement only the original unbounded signature.
+    limit_options = {"limit": limit} if limit is not None else {}
+    return read_types(include_deleted=include_deleted, include_trash=include_trash, **limit_options)
 
 
 def get_unvectorized_chunk_count(
@@ -987,8 +1096,12 @@ def list_chunking_templates(
             params.append(include_builtin)
 
         if user_id:
-            conditions.append("user_id = ?")
-            params.append(user_id)
+            # Built-in templates are a shared catalog with no owner, so an owner
+            # filter must not hide them. Keyed on is_builtin rather than on a
+            # NULL owner: "owner IS NULL" would also match unowned *custom* rows,
+            # which is the widening that makes such predicates fail open.
+            conditions.append("(user_id = ? OR is_builtin = ?)")
+            params.extend([user_id, True])
 
         query = "SELECT * FROM ChunkingTemplates"
         if conditions:
@@ -1280,6 +1393,24 @@ def permanently_delete_item(db: MediaDbLike, media_id: int) -> bool:
     )
 
 
+def permanently_delete_items(
+    db: MediaDbLike,
+    media_ids: list[int],
+    *,
+    chunk_size: int = 500,
+    deleted_ids_out: list[int] | None = None,
+) -> int:
+    """Permanently delete many media items in chunked batch transactions; returns how many were deleted."""
+    kwargs: dict[str, Any] = {"chunk_size": chunk_size}
+    if deleted_ids_out is not None:
+        kwargs["deleted_ids_out"] = deleted_ids_out
+    return legacy_maintenance.permanently_delete_items(
+        db_instance=db,
+        media_ids=media_ids,
+        **kwargs,
+    )
+
+
 def get_latest_transcription(db: MediaDbLike, media_id: int) -> str | None:
     """Return the most recent transcript text for a media item."""
     return legacy_reads.get_latest_transcription(db_instance=db, media_id=media_id)
@@ -1300,6 +1431,63 @@ def fetch_all_keywords(db: MediaDbLike | MediaDbReadLike) -> list[str]:
         error_message="db must expose the Media DB read contract.",
     )
     return reader.fetch_all_keywords()
+
+
+def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 100) -> list[str]:
+    """Return up to ``limit`` active keywords matching ``query`` (TASK-13516).
+
+    An empty query returns the first page in the backend's keyword order.
+    Filtered suggestions match a literal case-insensitive substring and rank
+    prefixes first, preserving the same order within each group. Native reads
+    transfer at most ``limit`` rows across both groups.
+    """
+    if limit is None or limit <= 0:
+        return []
+    normalized_query = str(query or "").strip()
+    db_instance = unwrap_media_database_like(db)
+    if is_media_database_like(db_instance):
+        order_expr = db_instance._keyword_order_expression("keyword")
+        select = "SELECT keyword FROM Keywords WHERE deleted = ?"
+        order_limit = f"ORDER BY {order_expr} LIMIT ?"
+        if not normalized_query:
+            cursor = db_instance.execute_query(f"{select} {order_limit}", (False, limit))
+            return [row["keyword"] for row in cursor.fetchall()]
+
+        if getattr(db_instance, "backend_type", None) == BackendType.POSTGRESQL:
+            position = "strpos(lower(keyword), lower(?))"
+        else:
+            position = "instr(media_unicode_lower(keyword), media_unicode_lower(?))"
+        results = []
+        # Position 1 is a prefix; any later position is an infix-only match.
+        for comparison in ("= 1", "> 1"):
+            sql = f"{select} AND {position} {comparison} {order_limit}"
+            cursor = db_instance.execute_query(sql, (False, normalized_query, limit - len(results)))
+            results.extend(row["keyword"] for row in cursor.fetchall())
+            if len(results) == limit:
+                break
+        return results
+
+    # A reader that has not adopted ``search_keywords`` but still lists its
+    # keywords: filter that list here, ranking prefix matches before infix ones.
+    fetch_all_keywords = getattr(db_instance, "fetch_all_keywords", None)
+    if callable(fetch_all_keywords) and not callable(getattr(db_instance, "search_keywords", None)):
+        if not normalized_query:
+            return fetch_all_keywords()[:limit]
+        needle = normalize_keyword_identity(normalized_query)
+        matches = [
+            (keyword, normalize_keyword_identity(str(keyword)))
+            for keyword in fetch_all_keywords()
+            if needle in normalize_keyword_identity(str(keyword))
+        ]
+        matches.sort(key=lambda pair: (not pair[1].startswith(needle),))
+        return [keyword for keyword, _norm in matches[:limit]]
+
+    reader = _require_read_method(
+        db,
+        "search_keywords",
+        error_message="db must expose the Media DB read contract.",
+    )
+    return reader.search_keywords(query=normalized_query, limit=limit)
 
 
 def get_media_prompts(db: MediaDbLike, media_id: int) -> list[dict[str, Any]]:
@@ -1356,8 +1544,10 @@ __all__ = [
     "fetch_keywords_for_media",
     "fetch_keywords_for_media_batch",
     "fetch_all_keywords",
+    "search_keywords",
     "check_media_exists",
     "permanently_delete_item",
+    "permanently_delete_items",
     "read_media_clone_snapshots",
     "read_operation_owned_clone_media_readiness",
     "read_operation_owned_clone_media_publication_state",

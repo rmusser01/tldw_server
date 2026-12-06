@@ -29,6 +29,84 @@ FIXTURE_PATH = (
 FIXTURE = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
 
 EXPECTED_REGISTRY = {
+    "writing.feedback.mood": {
+        "label": "Writing feedback: Mood",
+        "description": "Controls mood classification guidance. The seven allowed moods, one-word response, passage and provider settings remain fixed.",
+        "parts": (("system_semantics", "Classifier guidance", "literal", ()), ("classification_semantics", "Classification instructions", "literal", ())),
+        "workflows": (("writing.feedback", "Writing Playground feedback"),),
+    },
+    "writing.feedback.echo": {
+        "label": "Writing feedback: Echo",
+        "description": "Controls the five reader reactions. Persona identities, rotation, passage and provider settings remain fixed.",
+        "parts": tuple((f"{name.lower()}_system", f"{name} instructions", "literal", ()) for name in ("Alex", "Sam", "Max", "Riley", "Jordan")),
+        "workflows": (("writing.feedback", "Writing Playground feedback"),),
+    },
+    "writing.agent.quick": {
+        "label": "Writing Agent: Quick",
+        "description": "Controls writing assistance instructions. Manuscript context and provider settings remain fixed.",
+        "parts": (("system", "System instructions", "literal", ()),),
+        "workflows": (("writing.agent", "Writing Playground AI Agent"),),
+    },
+    "writing.agent.planning": {
+        "label": "Writing Agent: Planning",
+        "description": "Controls writing assistance instructions. Manuscript context and provider settings remain fixed.",
+        "parts": (("system", "System instructions", "literal", ()),),
+        "workflows": (("writing.agent", "Writing Playground AI Agent"),),
+    },
+    "writing.agent.brainstorm": {
+        "label": "Writing Agent: Brainstorm",
+        "description": "Controls writing assistance instructions. Manuscript context and provider settings remain fixed.",
+        "parts": (("system", "System instructions", "literal", ()),),
+        "workflows": (("writing.agent", "Writing Playground AI Agent"),),
+    },
+    "writing.continuation.predict": {
+        "label": "Writing continuation: Predict",
+        "description": "Controls non-chat continuation instructions. Context, fill templates, stopping rules and provider settings remain fixed.",
+        "parts": (("system", "System instructions", "literal", ()),),
+        "workflows": (("writing.continuation", "Writing Playground continuation"),),
+    },
+    "writing.continuation.fill": {
+        "label": "Writing continuation: Fill",
+        "description": "Controls non-chat continuation instructions. Context, fill templates, stopping rules and provider settings remain fixed.",
+        "parts": (("system", "System instructions", "literal", ()),),
+        "workflows": (("writing.continuation", "Writing Playground continuation"),),
+    },
+    "study.assistant.explain": {
+        "label": "Study explanation",
+        "description": "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed.",
+        "parts": (("guidance", "Guidance", "literal", ()),),
+        "workflows": (
+            ("study.assistant.flashcard", "Flashcard Study Assistant"),
+            ("study.assistant.quiz", "Quiz Study Assistant"),
+        ),
+    },
+    "study.assistant.mnemonic": {
+        "label": "Study mnemonic",
+        "description": "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed.",
+        "parts": (("guidance", "Guidance", "literal", ()),),
+        "workflows": (
+            ("study.assistant.flashcard", "Flashcard Study Assistant"),
+            ("study.assistant.quiz", "Quiz Study Assistant"),
+        ),
+    },
+    "study.assistant.followup": {
+        "label": "Study follow-up",
+        "description": "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed.",
+        "parts": (("guidance", "Guidance", "literal", ()),),
+        "workflows": (
+            ("study.assistant.flashcard", "Flashcard Study Assistant"),
+            ("study.assistant.quiz", "Quiz Study Assistant"),
+        ),
+    },
+    "study.assistant.freeform": {
+        "label": "Study freeform response",
+        "description": "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed.",
+        "parts": (("guidance", "Guidance", "literal", ()),),
+        "workflows": (
+            ("study.assistant.flashcard", "Flashcard Study Assistant"),
+            ("study.assistant.quiz", "Quiz Study Assistant"),
+        ),
+    },
     "chat.rag.answer": {
         "label": "RAG answer",
         "description": "Controls how retrieved context and the current question are presented to the model.",
@@ -64,6 +142,69 @@ EXPECTED_REGISTRY = {
         "description": "Controls the instruction used to generate automatic conversation titles.",
         "parts": (("user_template", "User template", "template", ("query",)),),
         "workflows": (("chat.title.generation", "Automatic conversation titles"),),
+    },
+    "image.prompt.refinement": {
+        "label": "Image prompt refinement",
+        "description": "Controls the semantic instructions used to refine image-generation prompt drafts.",
+        "parts": (
+            ("system_semantics", "Refinement guidance", "literal", ()),
+            ("rewrite_semantics", "Rewrite guidance", "literal", ()),
+        ),
+        "workflows": (("image.prompt.refinement", "Image prompt refinement"),),
+    },
+    "media.document.summarization": {
+        "label": "Document summarization",
+        "description": "Controls system instructions for synchronous document analysis. Without a saved override, server defaults apply.",
+        "parts": (("system", "System instructions", "literal", ()),),
+        "workflows": (("media.document.summarization", "Synchronous document analysis"),),
+    },
+    "media.pdf.summarization": {
+        "label": "PDF summarization",
+        "description": "Controls system instructions for synchronous PDF analysis. Without a saved override, server defaults apply.",
+        "parts": (("system", "System instructions", "literal", ()),),
+        "workflows": (("media.pdf.summarization", "Synchronous PDF analysis"),),
+    },
+    "media.ebook.summarization": {
+        "label": "EPUB summarization",
+        "description": "Controls system instructions for synchronous EPUB analysis. Without a saved override, server defaults apply.",
+        "parts": (("system", "System instructions", "literal", ()),),
+        "workflows": (("media.ebook.summarization", "Synchronous EPUB analysis"),),
+    },
+    "media.email.summarization": {
+        "label": "Email summarization",
+        "description": "Controls system instructions for synchronous email analysis. Without a saved override, server defaults apply.",
+        "parts": (("system", "System instructions", "literal", ()),),
+        "workflows": (("media.email.summarization", "Synchronous email analysis"),),
+    },
+    "media.audio.analysis": {
+        "label": "Audio summarization",
+        "description": "Controls system and user instructions for synchronous audio analysis. Without a saved override, server defaults apply.",
+        "parts": (("system", "System instructions", "literal", ()), ("user", "User instructions", "literal", ())),
+        "workflows": (("media.audio.analysis", "Synchronous audio analysis"),),
+    },
+    "media.video.summarization": {
+        "label": "Video summarization",
+        "description": "Controls system instructions and recursive final-summary instructions for synchronous video analysis. Without a saved override, server defaults apply.",
+        "parts": (
+            ("system", "System instructions", "literal", ()),
+            ("final_summary", "Final-summary instructions", "literal", ()),
+        ),
+        "workflows": (("media.video.summarization", "Synchronous video analysis"),),
+    },
+    "media.web.summarization": {
+        "label": "Web article summarization",
+        "description": "Controls summary instructions for synchronous web scraping and web-content ingestion. Reset restores each scraping engine's existing defaults; the displayed defaults are the deployed web-article prompts.",
+        "parts": (("system", "System instructions", "literal", ()), ("user", "User instructions", "literal", ())),
+        "workflows": (("media.web.summarization", "Synchronous web scraping and ingestion"),),
+    },
+    "media.document.insights": {
+        "label": "Document Insights",
+        "description": "Controls analysis and presentation guidance for document insights. JSON output requirements and requested categories remain fixed.",
+        "parts": (
+            ("analysis_guidance", "Analysis guidance", "literal", ()),
+            ("presentation_guidance", "Presentation guidance", "literal", ()),
+        ),
+        "workflows": (("media.document.insights", "Document workspace insights"),),
     },
     "media.text.translation": {
         "label": "Text translation",
@@ -149,6 +290,33 @@ def test_registry_contains_exact_locked_metadata_and_workflows() -> None:
         assert (
             tuple((workflow.id, workflow.label) for workflow in definition.affected_workflows) == expected["workflows"]
         )
+
+
+@pytest.mark.parametrize("mode,default", [
+    ("predict", "Continue the text from the prompt. Respond with only the continuation."),
+    ("fill", "Fill in the missing text between the prefix and suffix. Respond with only the missing text."),
+])
+def test_continuation_defaults_are_literal(mode: str, default: str) -> None:
+    """Keep existing continuation instructions and literal authored braces."""
+    definition = get_service_prompt_definition(f"writing.continuation.{mode}")
+    assert dict(definition.default_parts) == {"system": default}
+    assert definition.parts[0].mode == "literal"
+    assert definition.parts[0].required_variables == ()
+
+
+@pytest.mark.parametrize("definition_id", ["writing.feedback.mood", "writing.feedback.echo"])
+def test_feedback_overrides_are_atomic_literal_parts(definition_id: str) -> None:
+    """For the selected mood/Echo definition, render complete literal overrides and reject incomplete bundles."""
+    definition = get_service_prompt_definition(definition_id)
+    parts = {key: f"Custom {key} {{literal}}" for key in FIXTURE["defaults"][definition_id]}
+    resolved = resolve_service_prompt(_FakePromptsDatabase(_OverrideRow(definition_id, json.dumps(parts), "revision-1")), definition_id)
+    assert dict(resolved.parts) == parts
+    for key, value in parts.items():
+        assert render_service_prompt_part(definition, key, value, {}) == value
+    incomplete = dict(parts)
+    incomplete.pop(next(iter(incomplete)))
+    with pytest.raises(ServicePromptValidationError):
+        validate_service_prompt_parts(definition, incomplete)
 
 
 def test_registry_and_resolved_mappings_are_immutable() -> None:

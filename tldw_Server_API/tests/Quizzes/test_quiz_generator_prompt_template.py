@@ -1,3 +1,4 @@
+import json
 import os
 from typing import Any
 
@@ -16,10 +17,14 @@ from tldw_Server_API.app.services.quiz_generator import (
 )
 
 
-@pytest.mark.parametrize("profile", ["unknown-profile", "osce_scenario"])
-def test_profile_normalization_uses_domain_error_for_invalid_requests(profile: str):
+def test_profile_normalization_uses_domain_error_for_invalid_requests():
     with pytest.raises(BadRequestError):
-        quiz_generator._normalize_generation_profile(profile)
+        quiz_generator._normalize_generation_profile("unknown-profile")
+
+
+def test_profile_normalization_accepts_available_osce_profile():
+    assert quiz_generator._normalize_generation_profile("osce_scenario") == "osce_scenario"
+    assert quiz_generator._normalize_generation_profile("osce") == "osce_scenario"
 
 
 def test_quiz_generation_prompt_template_formats_with_literal_citation_object():
@@ -162,10 +167,11 @@ def test_assertion_reasoning_profile_exposes_mcq_prompt_contract():
     assert assertion_reasoning["status"] == "available"
     assert assertion_reasoning["default_question_types"] == ["multiple_choice"]
     assert _coerce_question_types(None, generation_profile="assertion_reasoning") == ["multiple_choice"]
-    assert _coerce_question_types(
-        ["true_false", "fill_blank"],
-        generation_profile="assertion_reasoning",
-    ) == ["multiple_choice"]
+    with pytest.raises(ValueError, match="requested question types"):
+        _coerce_question_types(
+            ["true_false", "fill_blank"],
+            generation_profile="assertion_reasoning",
+        )
 
     instruction = _build_generation_profile_instruction("assertion_reasoning")
     assert "separate assertion and reason fields" in instruction
@@ -183,3 +189,20 @@ def test_common_prompt_supports_assertion_reasoning_fields_and_rules():
     assert '"reason": "Optional reason for assertion_reasoning"' in QUIZ_GENERATION_PROMPT
     assert "For Assertion / Reasoning" in QUIZ_GENERATION_PROMPT
     assert "Do not provide hidden chain-of-thought" in QUIZ_GENERATION_PROMPT
+
+
+@pytest.mark.parametrize(
+    "sources",
+    [
+        [{"source_type": "note", "source_id": "1787cbc3-6d29-4b00-97c3-da64a7259365"}],
+        [{"source_type": "media", "source_id": "7"}, {"source_type": "note", "source_id": "note-2"}],
+        [{"source_type": "note", "source_id": 'note-"quoted"-\n-雪'}],
+    ],
+    ids=["note_uuid", "mixed_sources", "escaped_identity"],
+)
+def test_source_contract_supplies_exact_json_citation_identities(sources):
+    contract = quiz_generator._build_source_contract(sources)
+    marker = "\n- Allowed citation identities (JSON): "
+    # The model must be able to copy identities without interpreting colon-delimited references.
+    assert marker in contract  # nosec B101 -- Prompt contract presence, not an application guard.
+    assert json.loads(contract.split(marker, 1)[1]) == sources  # nosec B101 -- Exact identity round-trip.

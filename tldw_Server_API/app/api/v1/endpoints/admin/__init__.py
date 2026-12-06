@@ -16,13 +16,11 @@ from tldw_Server_API.app.core.Admin_Webhooks.config import (
 from tldw_Server_API.app.core.AuthNZ.alerting import (
     get_security_alert_dispatcher as _core_get_security_alert_dispatcher,
 )
-from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DuplicateRoleError
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.rbac_repo import AuthnzRbacRepo
 from tldw_Server_API.app.core.DB_Management.Kanban_DB import InputError, KanbanDBError
 from tldw_Server_API.app.core.exceptions import ResourceNotFoundError
-from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.services import admin_profiles_service, admin_scope_service
 
 from . import admin_acp_agents as admin_acp_agents_endpoints
@@ -57,9 +55,10 @@ from . import admin_user as admin_user_endpoints
 from . import admin_webhooks as admin_webhooks_endpoints
 from . import context_integrity as context_integrity_endpoints
 from . import startup_warnings as startup_warnings_endpoints
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.testing as _testing
 
 _ADMIN_NONCRITICAL_EXCEPTIONS = (
-    asyncio.CancelledError,
     asyncio.TimeoutError,
     AssertionError,
     AttributeError,
@@ -87,7 +86,7 @@ _ADMIN_NONCRITICAL_EXCEPTIONS = (
 async def _is_postgres_backend() -> bool:
     """Return True when AuthNZ is backed by PostgreSQL."""
     try:
-        pool = await get_db_pool()
+        pool = await _database.get_db_pool()
     except _ADMIN_NONCRITICAL_EXCEPTIONS:
         logger.debug("Admin backend detection falling back to SQLite due to pool error")
         return False
@@ -164,7 +163,7 @@ async def _ensure_sqlite_authnz_ready_if_test_mode() -> None:
     """
     try:
         # Only act in obvious test contexts to avoid production overhead
-        is_test = is_test_mode() or os.getenv("PYTEST_CURRENT_TEST") is not None
+        is_test = _testing.is_test_mode() or os.getenv("PYTEST_CURRENT_TEST") is not None
         if not is_test:
             return
 
@@ -183,11 +182,8 @@ async def _ensure_sqlite_authnz_ready_if_test_mode() -> None:
             # Re-check existence of a core table after acquiring the lock in case
             # another coroutine completed migrations while we waited
             try:
-                async with pool.acquire() as conn:
-                    cur = await conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='organizations'")
-                    row = await cur.fetchone()
-                    if row:
-                        return
+                if await pool.sqlite_has_table("organizations"):
+                    return
             except _ADMIN_NONCRITICAL_EXCEPTIONS:
                 # Proceed to ensure migrations (best-effort check)
                 logger.debug("AuthNZ test ensure table check failed")

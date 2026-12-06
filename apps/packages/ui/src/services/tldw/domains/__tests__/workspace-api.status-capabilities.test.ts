@@ -31,7 +31,7 @@ describe("workspace API status and capabilities methods", () => {
     const result = await workspaceApiMethods.listWorkspaces()
 
     expect(bgRequest).toHaveBeenCalledWith({
-      path: "/api/v1/workspaces",
+      path: "/api/v1/workspaces/",
       method: "GET"
     })
     expect(result.items).toHaveLength(1)
@@ -88,6 +88,7 @@ describe("workspace API status and capabilities methods", () => {
   })
 
   it("fetches workspace context from the canonical page envelope endpoint", async () => {
+    const { signal } = new AbortController()
     vi.mocked(bgRequest).mockResolvedValueOnce({
       workspace_id: "ws-1",
       workspace_kind: "research_workspace",
@@ -102,10 +103,11 @@ describe("workspace API status and capabilities methods", () => {
       partial_errors: []
     })
 
-    await workspaceApiMethods.getWorkspaceContext("ws-1")
+    await workspaceApiMethods.getWorkspaceContext("ws-1", { signal })
 
     expect(bgRequest).toHaveBeenCalledWith({
       path: "/api/v1/workspaces/ws-1/context",
+      abortSignal: signal,
       method: "GET"
     })
   })

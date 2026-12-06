@@ -33,8 +33,7 @@ NOW = datetime(2026, 8, 21, 20, 0, tzinfo=timezone.utc)
 @pytest.fixture(autouse=True)
 def _resolved_target(monkeypatch):
     monkeypatch.setattr(
-        sharing,
-        "resolve_chat_target",
+        "tldw_Server_API.app.core.Chat.chat_target_resolution.resolve_chat_target",
         lambda **kwargs: ResolvedChatTarget("openai", "gpt-model"),
     )
 
@@ -511,7 +510,7 @@ async def test_reclaimed_frozen_receipt_rechecks_current_provider_override(
         captured.append(kwargs)
         return ResolvedChatTarget("openai", "newly-allowed-model")
 
-    monkeypatch.setattr(sharing, "resolve_chat_target", _drifted_target)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_target_resolution.resolve_chat_target", _drifted_target)
 
     with pytest.raises(HTTPException) as exc_info:
         await _run(frozen=True, frozen_snapshot_hash="snapshot-hash")
@@ -532,7 +531,7 @@ async def test_reclaimed_frozen_receipt_rejects_unavailable_adapter(
     def _unavailable_target(**kwargs):
         raise sharing.ChatConfigurationError(message="private adapter state")
 
-    monkeypatch.setattr(sharing, "resolve_chat_target", _unavailable_target)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_target_resolution.resolve_chat_target", _unavailable_target)
 
     with pytest.raises(HTTPException) as exc_info:
         await _run(frozen=True, frozen_snapshot_hash="snapshot-hash")
@@ -635,8 +634,7 @@ async def test_receipt_lease_derives_from_provider_timeout_and_stays_bounded(
 
     monkeypatch.setattr(chat_target_resolution, "get_default_provider", lambda: "openai")
     monkeypatch.setattr(
-        sharing,
-        "load_and_log_configs",
+        "tldw_Server_API.app.core.config.load_and_log_configs",
         lambda: {
             "openai_api": {"api_timeout": "90"},
             "ollama_api": {"api_timeout": "9009"},
@@ -656,8 +654,7 @@ async def test_receipt_lease_uses_qualified_model_provider_and_registry_alias(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(
-        sharing,
-        "load_and_log_configs",
+        "tldw_Server_API.app.core.config.load_and_log_configs",
         lambda: {
             "anthropic_api": {"api_timeout": "900"},
             "llama_api": {"api_timeout": "420"},
@@ -679,32 +676,33 @@ async def test_receipt_lease_uses_unique_catalog_provider_for_unqualified_model(
     monkeypatch,
 ) -> None:
     from tldw_Server_API.app.core.Chat import (
-        chat_service,
         chat_target_resolution,
     )
+    from tldw_Server_API.app.core.LLM_Calls import gateway
 
-    monkeypatch.setattr(chat_target_resolution, "get_default_provider", lambda: "openai")
-    monkeypatch.setattr(chat_service, "_load_models_with_case_cached", lambda provider: [])
+    # Catalog inference only switches between local providers; a commercial model
+    # needs a credentialed provider inventory (TASK-13460), so it never infers one.
+    monkeypatch.setattr(chat_target_resolution, "get_default_provider", lambda: "llama.cpp")
+    monkeypatch.setattr(gateway, "_load_models_with_case_cached", lambda provider: [])
     monkeypatch.setattr(
-        chat_service,
+        gateway,
         "_provider_has_model_cached",
         lambda provider, model: False,
     )
     monkeypatch.setattr(
-        chat_service,
+        gateway,
         "_find_catalog_providers_for_model_cached",
-        lambda model: ("anthropic",),
+        lambda model: ("ollama",),
     )
     monkeypatch.setattr(
-        sharing,
-        "load_and_log_configs",
+        "tldw_Server_API.app.core.config.load_and_log_configs",
         lambda: {
-            "openai_api": {"api_timeout": "240"},
-            "anthropic_api": {"api_timeout": "900"},
+            "llama_api": {"api_timeout": "240"},
+            "ollama_api": {"api_timeout": "900"},
         },
     )
     body = _body().model_copy(
-        update={"provider": None, "model": "claude-special"}
+        update={"provider": None, "model": "special-model"}
     )
 
     assert (
@@ -712,6 +710,17 @@ async def test_receipt_lease_uses_unique_catalog_provider_for_unqualified_model(
             requested_provider=body.provider,
             requested_model=body.model,
         )
-        == "anthropic"
+        == "ollama"
     )
     assert sharing._shared_chat_lease_seconds(body) == 960
+
+
+async def test_plain_http_exception_with_string_detail_is_a_clean_4xx() -> None:
+    """TASK-13950.27: a string ``detail`` (a gateway refusal's shape) must not crash the failure path into a 500."""
+    with pytest.raises(HTTPException) as exc_info:
+        await _run(failure=HTTPException(400, "text"))
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "text"
+    _events, store, _limiter, _audit = exc_info.value.test_state
+    assert store.retry_codes == ["shared_workspace_unavailable"]

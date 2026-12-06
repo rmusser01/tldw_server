@@ -2,6 +2,7 @@ import React from "react"
 import { resolveApiProviderForModel } from "@/utils/resolve-api-provider"
 import {
   captureChatRequestDebugSnapshot,
+  setChatRequestDebugEnabled,
   type ChatRequestDebugSnapshot,
   type ChatToolRequestDebugMetadata
 } from "@/services/tldw/chat-request-debug"
@@ -11,7 +12,7 @@ import type {
   ChatResearchContext
 } from "@/services/tldw/TldwApiClient"
 import { parseJsonObject } from "./utils"
-import { formatPinnedResults } from "@/utils/rag-format"
+import { appendPinnedContext } from "@/utils/note-pins"
 import { resolveChatToolRequest } from "@/utils/chat-tools"
 import {
   deriveRolePlayCompatibility,
@@ -387,9 +388,8 @@ export function usePlaygroundRawPreview(deps: UsePlaygroundRawPreviewDeps) {
     const compatibility = buildRolePlayCompatibility(intent)
     let draftMessage = intent.message.trim()
     // Append pinned source expansion to match submitForm behavior
-    if (!intent.isImageCommand && !fileRetrievalEnabled && ragPinnedResults && ragPinnedResults.length > 0) {
-      const pinnedText = formatPinnedResults(ragPinnedResults, "markdown")
-      draftMessage = draftMessage ? `${draftMessage}\n\n${pinnedText}` : pinnedText
+    if (!intent.isImageCommand) {
+      draftMessage = appendPinnedContext(draftMessage, ragPinnedResults, { fileRetrievalEnabled, t })
     }
     const modelDraftMessage =
       !intent.isImageCommand && importedSidepanelContext
@@ -624,8 +624,19 @@ export function usePlaygroundRawPreview(deps: UsePlaygroundRawPreviewDeps) {
     setToolsPopoverOpen(false)
     setRawRequestSnapshot(null)
     setRawRequestModalOpen(true)
+    // WP-22: the debug snapshot pipeline is disabled by default; opening the
+    // raw-request preview is the user-facing opt-in that re-enables it.
+    setChatRequestDebugEnabled(true)
     void refreshRawRequestSnapshot()
   }, [refreshRawRequestSnapshot, setToolsPopoverOpen])
+
+  const closeRawRequestModal = React.useCallback(() => {
+    setRawRequestModalOpen(false)
+    // WP-22 round 1: the opt-in holds only while the preview is open. Closing
+    // the modal disables the pipeline again so later chat requests keep no
+    // debug snapshot (page-lifetime retention otherwise).
+    setChatRequestDebugEnabled(false)
+  }, [])
 
   const copyRawRequestJson = React.useCallback(async () => {
     if (!rawRequestJson) return
@@ -657,6 +668,7 @@ export function usePlaygroundRawPreview(deps: UsePlaygroundRawPreviewDeps) {
     rolePlayCompatibility,
     refreshRawRequestSnapshot,
     openRawRequestModal,
+    closeRawRequestModal,
     copyRawRequestJson
   }
 }

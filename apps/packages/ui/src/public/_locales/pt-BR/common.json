@@ -810,7 +810,7 @@
     "message": "Pastas"
   },
   "chatSidebar_tabs_local": {
-    "message": "Local"
+    "message": "Neste dispositivo"
   },
   "chatSidebar_tabs_server": {
     "message": "Servidor"
@@ -1261,5 +1261,1172 @@
   },
   "modelSelect_sort_localFirst": {
     "message": "Local-first"
+  },
+  "help_loadFailed": {
+    "message": "Não foi possível carregar a ajuda. Reconecte-se, salve as alterações e recarregue a página."
+  },
+  "help_loading": {
+    "message": "Carregando ajuda…"
+  },
+  "help_confirmReload": {
+    "message": "Recarregar esta página? Alterações não salvas podem ser perdidas."
+  },
+  "help_reload": {
+    "message": "Recarregar página"
+  },
+  "back": {
+    "message": "Voltar"
+  },
+  "clear": {
+    "message": "Limpar"
+  },
+  "disabled": {
+    "message": "Desativado"
+  },
+  "enabled": {
+    "message": "Ativado"
+  },
+  "no": {
+    "message": "Não"
+  },
+  "yes": {
+    "message": "Sim"
+  },
+  "pagination_itemsPerPage": {
+    "message": "{{count}} / página"
+  },
+  "relativeTime_inMinutesShort": {
+    "message": "em {{count}}m"
+  },
+  "relativeTime_inHoursShort": {
+    "message": "em {{count}}h"
+  },
+  "relativeTime_inDaysShort": {
+    "message": "em {{count}}d"
+  },
+  "relativeTime_minutesAgo_one": {
+    "message": "há {{count}} minuto"
+  },
+  "relativeTime_minutesAgo_other": {
+    "message": "há {{count}} minutos"
+  },
+  "relativeTime_inMinutes_one": {
+    "message": "em {{count}} minuto"
+  },
+  "relativeTime_inMinutes_other": {
+    "message": "em {{count}} minutos"
+  },
+  "relativeTime_hoursAgo_one": {
+    "message": "há {{count}} hora"
+  },
+  "relativeTime_hoursAgo_other": {
+    "message": "há {{count}} horas"
+  },
+  "relativeTime_inHours_one": {
+    "message": "em {{count}} hora"
+  },
+  "relativeTime_inHours_other": {
+    "message": "em {{count}} horas"
+  },
+  "relativeTime_daysAgo_one": {
+    "message": "há {{count}} dia"
+  },
+  "relativeTime_daysAgo_other": {
+    "message": "há {{count}} dias"
+  },
+  "relativeTime_inDays_one": {
+    "message": "em {{count}} dia"
+  },
+  "relativeTime_inDays_other": {
+    "message": "em {{count}} dias"
+  },
+  "temporaryChatDiscardConfirmation": {
+    "message": "Descartar esta conversa temporária?\n\nCancelar a mantém neste dispositivo para que você possa copiar as mensagens antes de continuar. OK descarta as mensagens dela."
+  },
+  "modelSelect_saveFailed": {
+    "message": "Este modelo está selecionado para esta aba. Não foi possível salvar sua preferência."
+  },
+  "modelSelect_retrySave": {
+    "message": "Tentar salvar o modelo novamente"
+  },
+  "modelSelect_change": {
+    "message": "Trocar modelo"
+  },
+  "modelSelect_choose": {
+    "message": "Escolher modelo"
+  },
+  "modelSelect_group_default": {
+    "message": "Padrão"
+  },
+  "modelSelect_group_local": {
+    "message": "Local"
+  },
+  "modelSelect_readiness_notChecked": {
+    "message": "Não verificado"
+  },
+  "modelSelect_readiness_working": {
+    "message": "Funcionando"
+  },
+  "modelSelect_readiness_unreachable": {
+    "message": "Inacessível"
+  },
+  "requestDetails": {
+    "message": "Detalhes da solicitação"
+  },
+  "diagnostics": {
+    "message": "Diagnóstico"
+  },
+  "storageQuota_exceededTitle": {
+    "message": "Armazenamento quase cheio"
+  },
+  "storageQuota_exceededDescription": {
+    "message": "O armazenamento das áreas de trabalho está {{pct}}% cheio ({{usedMB}}/{{budgetMB}} MB). Novos dados podem não ser salvos. Arquive ou exclua áreas de trabalho antigas para liberar espaço."
+  },
+  "storageQuota_warningTitle": {
+    "message": "Armazenamento ficando cheio"
+  },
+  "storageQuota_warningDescription": {
+    "message": "O armazenamento das áreas de trabalho está {{pct}}% cheio ({{usedMB}}/{{budgetMB}} MB). Considere arquivar áreas de trabalho antigas."
+  },
+  "copyCode": {
+    "message": "Copiar código"
+  },
+  "codeCopied": {
+    "message": "Copiado"
+  },
+  "copyFailed": {
+    "message": "Não foi possível copiar"
+  },
+  "copyFailedHint": {
+    "message": "Selecione o texto e copie-o com Ctrl+C (⌘C no Mac)."
+  },
+  "table_scrollForMore": {
+    "message": "Role para ver mais colunas →"
+  },
+  "table_label": {
+    "message": "Tabela"
+  },
+  "table_labelWithColumns": {
+    "message": "Tabela: {{columns}}"
+  },
+  "deleteMessage_failed": {
+    "message": "Não foi possível confirmar a exclusão. Recarregue esta conversa para verificar a mensagem salva antes de tentar novamente."
+  },
+  "deleteMessage_descendants": {
+    "message": "Esta mensagem tem respostas. Exclua essas respostas primeiro, incluindo as de outros ramos, e tente novamente."
+  },
+  "deleteMessage_changed": {
+    "message": "A mensagem salva foi alterada. Recarregue esta conversa e revise a mensagem mais recente antes de excluí-la."
+  },
+  "deleteMessage_busy": {
+    "message": "Uma resposta ainda está em andamento. Aguarde a conclusão antes de excluir uma mensagem salva."
+  },
+  "deleteMessage_scope": {
+    "message": "O servidor ou a conta conectada mudou. Volte ao servidor e à conta pretendidos e recarregue esta conversa."
+  },
+  "deleteMessage_unsupported": {
+    "message": "Esta conversa ainda não permite excluir mensagens salvas nesta visualização."
+  },
+  "deleteMessage_sync": {
+    "message": "Sua configuração de sincronização ainda não permite excluir mensagens salvas nesta visualização."
+  },
+  "deleteMessage_unavailable": {
+    "message": "Esta mensagem salva não está disponível. Recarregue a conversa para revisar as mensagens atuais."
+  },
+  "deleteMessage_refreshFailed": {
+    "message": "A mensagem foi excluída, mas não foi possível atualizar esta visualização ou a cópia salva. Recarregue a conversa antes de continuar."
+  },
+  "editMessage_label": {
+    "message": "Editar mensagem"
+  },
+  "editMessage_failed": {
+    "message": "Não foi possível confirmar se sua edição foi salva. Seu texto editado foi mantido. Copie-o, cancele e recarregue esta conversa para verificar a mensagem salva antes de salvar novamente."
+  },
+  "editMessage_changed": {
+    "message": "A mensagem salva foi alterada. Seu texto editado foi mantido. Copie-o, cancele e recarregue esta conversa para revisar a versão mais recente."
+  },
+  "editMessage_busy": {
+    "message": "Uma resposta ainda está em andamento. Seu texto editado foi mantido. Aguarde a conclusão e depois salve sua edição."
+  },
+  "editMessage_scope": {
+    "message": "O servidor ou a conta conectada mudou. Seu texto editado foi mantido. Copie-o, volte ao servidor e à conta pretendidos e recarregue esta conversa."
+  },
+  "editMessage_unsupported": {
+    "message": "Esta conversa ainda não oferece suporte a esta ação de edição. Seu texto editado foi mantido. Copie-o antes de cancelar."
+  },
+  "editMessage_payload": {
+    "message": "Somente mensagens de texto simples não vazias podem ser salvas aqui. Seu texto editado foi mantido. Copie-o antes de cancelar."
+  },
+  "editMessage_sync": {
+    "message": "Sua configuração de sincronização ainda não permite editar mensagens salvas. Seu texto editado foi mantido. Copie-o antes de cancelar."
+  },
+  "editMessage_retired": {
+    "message": "A conversa ou o texto editado mudou durante o salvamento. Seu texto editado foi mantido. Revise a mensagem atual antes de salvar novamente."
+  },
+  "editMessage_setup": {
+    "message": "Seu texto editado foi mantido. Revise a configuração da conversa e tente Salvar & Enviar novamente."
+  },
+  "editMessage_unavailable": {
+    "message": "A mensagem salva não está disponível nesta conversa. Seu texto editado foi mantido. Copie-o, cancele e recarregue esta conversa para revisar as mensagens atuais."
+  },
+  "editMessage_access": {
+    "message": "Esta conta ou conexão não consegue acessar a mensagem salva. Seu texto editado foi mantido. Copie-o, verifique a conexão com o servidor e o login e recarregue esta conversa."
+  },
+  "editMessage_copy": {
+    "message": "Copiar edição"
+  },
+  "editMessage_copied": {
+    "message": "Edição copiada"
+  },
+  "editMessage_copying": {
+    "message": "Copiando edição..."
+  },
+  "editMessage_copyFailed": {
+    "message": "Falha ao copiar. Selecione o texto editado e use o comando Copiar do navegador."
+  },
+  "artifactsActions": {
+    "message": "Ações do artefato"
+  },
+  "modelSettings_samplingNotSupported": {
+    "message": "Não suportado por {{provider}}"
+  },
+  "modelSettings_samplingThisProvider": {
+    "message": "este provedor"
+  },
+  "modelSettings_samplingSupportUnknown": {
+    "message": "Não enviado: o servidor não informa se este modelo aceita este parâmetro"
+  },
+  "reasoning_edit": {
+    "message": "Editar raciocínio"
+  },
+  "reasoning_invalidEdit": {
+    "message": "Insira o texto do raciocínio e mantenha as tags de raciocínio balanceadas."
+  },
+  "error_providerUnavailableSummary": {
+    "message": "Não foi possível acessar {{model}}."
+  },
+  "error_providerUnavailableSummaryGeneric": {
+    "message": "Não foi possível acessar o provedor deste modelo."
+  },
+  "error_providerUnavailableHint": {
+    "message": "Seu servidor tldw está funcionando, mas o provedor deste modelo não respondeu. Inicie o provedor ou troque de modelo."
+  },
+  "error_gatewayUnavailableHint": {
+    "message": "O provedor do modelo, ou um proxy na frente do seu servidor tldw, não respondeu. Verifique se ambos estão em execução ou troque de modelo."
+  },
+  "error_switchModel": {
+    "message": "Trocar modelo"
+  },
+  "error_imageArtifactsUnsupportedSummary": {
+    "message": "Seu servidor tldw ainda não oferece suporte à geração de imagens."
+  },
+  "error_imageArtifactsUnsupportedHint": {
+    "message": "Atualize para uma versão do tldw_server2 com artefatos de arquivo ativados e tente novamente."
+  },
+  "error_imageBackendUnavailableSummary": {
+    "message": "A geração de imagens não está disponível no seu servidor."
+  },
+  "error_imageBackendUnavailableHint": {
+    "message": "Ative um mecanismo de imagens (por exemplo, Flux-Klein ou ZTurbo) na configuração do seu servidor tldw e tente novamente."
+  },
+  "commandPalette_loading": {
+    "message": "Carregando comandos…"
+  },
+  "commandPalette_loadFailed": {
+    "message": "Não foi possível carregar os comandos. Reconecte-se, salve as alterações e recarregue a página."
+  },
+  "commandPalette_goToKnowledge": {
+    "message": "Ir para Conhecimento"
+  },
+  "commandPalette_goToPrompts": {
+    "message": "Ir para Prompts"
+  },
+  "commandPalette_goToDocumentation": {
+    "message": "Ir para Documentação"
+  },
+  "commandPalette_toggleChatWithPage": {
+    "message": "Alternar chat com a página atual"
+  },
+  "commandPalette_toggleChatWithPageDesc": {
+    "message": "Responder usando a página aberta nesta aba do navegador"
+  },
+  "commandPalette_categoryChats": {
+    "message": "Chats"
+  },
+  "commandPalette_categoryNotes": {
+    "message": "Notas"
+  },
+  "commandPalette_searchingContent": {
+    "message": "Pesquisando chats e notas…"
+  },
+  "commandPalette_contentSearchFailed": {
+    "message": "Não foi possível pesquisar chats e notas."
+  },
+  "commandPalette_newNote": {
+    "message": "Nova nota"
+  },
+  "commandPalette_untitledChat": {
+    "message": "Chat sem título"
+  },
+  "commandPalette_untitledNote": {
+    "message": "Nota sem título"
+  },
+  "commandPalette_searchCommands": {
+    "message": "Pesquisar comandos"
+  },
+  "commandPalette_open": {
+    "message": "Pesquisar comandos"
+  },
+  "commandPalette_searchHistory": {
+    "message": "Encontrar conversas"
+  },
+  "commandPalette_searchHistoryDesc": {
+    "message": "Ir para a pesquisa no histórico de conversas"
+  },
+  "undo_action": {
+    "message": "Desfazer"
+  },
+  "undo_dismiss": {
+    "message": "Dispensar"
+  },
+  "undo_failed": {
+    "message": "Não foi possível restaurar. Tente novamente."
+  },
+  "undo_restoredStatus": {
+    "message": "Restaurado."
+  },
+  "chatSidebar_historyLandmark": {
+    "message": "Histórico de chats"
+  },
+  "chatSidebar_menuTitle": {
+    "message": "Menu"
+  },
+  "chatSidebar_tabs_all": {
+    "message": "Todos"
+  },
+  "chatSidebar_tabs_serverTotal": {
+    "message": "Servidor ({{count}} no total)"
+  },
+  "chatSidebar_tabs_foldersChats": {
+    "message": "Pastas ({count, plural, one {# chat} other {# chats}})"
+  },
+  "chatSidebar_local_search": {
+    "message": "Pesquisar chats neste dispositivo…"
+  },
+  "chatSidebar_local_help": {
+    "message": "Chats armazenados neste dispositivo. Chats vinculados a uma conta aparecem para a conta atual."
+  },
+  "chatSidebar_local_temporaryHelp": {
+    "message": "Seu chat temporário continua aberto. Selecione um chat para visualizar as mensagens armazenadas."
+  },
+  "chatSidebar_local_readError": {
+    "message": "Não foi possível carregar os chats neste dispositivo."
+  },
+  "chatSidebar_local_noMatches": {
+    "message": "Nenhum chat correspondente neste dispositivo."
+  },
+  "chatSidebar_local_empty": {
+    "message": "Nenhum chat disponível neste dispositivo."
+  },
+  "chatSidebar_local_previewAction": {
+    "message": "Visualizar chat: {{title}}"
+  },
+  "chatSidebar_local_moreError": {
+    "message": "Não foi possível carregar mais chats. Os chats carregados anteriormente continuam disponíveis."
+  },
+  "chatSidebar_local_previewError": {
+    "message": "As prévias das mensagens não estão disponíveis. Você ainda pode abrir um chat."
+  },
+  "chatSidebar_local_openError": {
+    "message": "Não foi possível abrir este chat. Selecione-o novamente para tentar de novo."
+  },
+  "chatSidebar_local_previewTitle": {
+    "message": "{{title}} — prévia somente leitura"
+  },
+  "chatSidebar_local_closePreview": {
+    "message": "Fechar prévia"
+  },
+  "chatSidebar_local_previewHelp": {
+    "message": "Seu chat temporário continua aberto. Estas são as mensagens armazenadas em ordem cronológica; alternativas e resultados de comparação podem estar incluídos."
+  },
+  "chatSidebar_local_previewReadError": {
+    "message": "Não foi possível ler este chat."
+  },
+  "chatSidebar_local_unavailable": {
+    "message": "Este chat não está mais disponível nesta visualização."
+  },
+  "chatSidebar_local_storedMessages": {
+    "message": "Mensagens armazenadas"
+  },
+  "chatSidebar_local_noMessages": {
+    "message": "Nenhuma mensagem armazenada neste chat."
+  },
+  "chatSidebar_local_alternative": {
+    "message": "Resposta alternativa {{index}} de {{count}}"
+  },
+  "chatSidebar_local_comparison": {
+    "message": "Resultado da comparação"
+  },
+  "chatSidebar_local_comparisonPrompt": {
+    "message": "Prompt de comparação"
+  },
+  "chatSidebar_local_image": {
+    "message": "Imagem {{index}} de {{speaker}}"
+  },
+  "chatSidebar_local_roles_user": {
+    "message": "Você"
+  },
+  "chatSidebar_local_roles_assistant": {
+    "message": "Assistente"
+  },
+  "chatSidebar_local_roles_system": {
+    "message": "Sistema"
+  },
+  "chatSidebar_local_roles_tool": {
+    "message": "Ferramenta"
+  },
+  "chatSidebar_local_cachedPreviewAction": {
+    "message": "Visualizar chat do servidor em cache: {{title}} · {{id}}"
+  },
+  "chatSidebar_local_cachedOrigin": {
+    "message": "Cópia do servidor em cache · Somente leitura"
+  },
+  "chatSidebar_local_cachedWorkspace": {
+    "message": "Área de trabalho {{id}}"
+  },
+  "chatSidebar_local_cachedUnknownScope": {
+    "message": "Escopo do chat desconhecido"
+  },
+  "chatSidebar_local_chatReference": {
+    "message": "Chat {{id}}"
+  },
+  "chatSidebar_local_cachedPreviewHelp": {
+    "message": "Estas são mensagens armazenadas neste dispositivo. A cópia pode estar incompleta ou conter edições locais. Seu chat aberto não é alterado; reconecte-se e abra o histórico do Servidor para continuar."
+  },
+  "chatSidebar_local_cachedVerifyError": {
+    "message": "Não foi possível verificar a conta das cópias do Servidor em cache. Os chats do perfil continuam disponíveis."
+  },
+  "chatSidebar_local_cachedVerifying": {
+    "message": "Verificando a conta das cópias do Servidor em cache. Os chats do perfil continuam disponíveis."
+  },
+  "chatSidebar_local_retryAccount": {
+    "message": "Tentar verificar a conta novamente"
+  },
+  "chatSidebar_findConversations": {
+    "message": "Encontrar conversas"
+  },
+  "chatSidebar_searchScope": {
+    "message": "Pesquisar no histórico de {{source}}."
+  },
+  "chatSidebar_searchFromFolders": {
+    "message": "Ao digitar, a pesquisa abrange o histórico de Servidor e Neste dispositivo."
+  },
+  "chatSidebar_discovery_allScope": {
+    "message": "Pesquisar no histórico de Servidor e Neste dispositivo."
+  },
+  "chatSidebar_discovery_serverGroup": {
+    "message": "Resultados do Servidor"
+  },
+  "chatSidebar_discovery_deviceGroup": {
+    "message": "Resultados de Neste dispositivo"
+  },
+  "chatSidebar_discovery_verifyError": {
+    "message": "Não foi possível verificar a conta do histórico do Servidor."
+  },
+  "chatSidebar_discovery_verifying": {
+    "message": "Verificando a conta do histórico do Servidor…"
+  },
+  "chatSidebar_discovery_offline": {
+    "message": "O histórico do Servidor está offline. Suas cópias em cache continuam disponíveis em Neste dispositivo."
+  },
+  "chatSidebar_discovery_refreshError": {
+    "message": "Não foi possível atualizar o histórico do Servidor. Tente novamente; as cópias em cache continuam em Neste dispositivo."
+  },
+  "chatSidebar_discovery_noServerMatches": {
+    "message": "Nenhum chat correspondente nesta página do Servidor."
+  },
+  "chatSidebar_discovery_foreignScope": {
+    "message": "Alguns resultados do Servidor foram excluídos porque pertencem a outro escopo de chat."
+  },
+  "chatSidebar_discovery_page": {
+    "message": "Página {{page}}"
+  },
+  "chatSidebar_folderConversationFallback": {
+    "message": "Conversa {{id}}"
+  },
+  "chatSidebar_folderAccountError": {
+    "message": "Não foi possível verificar esta conta."
+  },
+  "chatSidebar_foldersUnavailable": {
+    "message": "As pastas não estão disponíveis neste servidor."
+  },
+  "chatSidebar_folderLoadError": {
+    "message": "Não foi possível carregar as pastas desta conta."
+  },
+  "chatSidebar_folderReadOnly": {
+    "message": "O chat temporário pode visualizar o histórico. Mude para Histórico para organizá-lo."
+  },
+  "chatSidebar_folderTitlesLoading": {
+    "message": "Carregando detalhes das conversas…"
+  },
+  "chatSidebar_folderTitlesPartial": {
+    "message": "Alguns detalhes das conversas não estão disponíveis. Os links das pastas continuam visíveis."
+  },
+  "chatSidebar_foldersEmpty": {
+    "message": "Nenhuma pasta ainda. Crie uma pasta para organizar seus chats."
+  },
+  "chatSidebar_folderCreated": {
+    "message": "Pasta criada com sucesso"
+  },
+  "chatSidebar_deletedDeviceCopyRetained": {
+    "message": "Removido do histórico do servidor. Uma cópia em cache permanece neste dispositivo porque não foi possível removê-la."
+  },
+  "chatSidebar_navigation": {
+    "message": "Navegação"
+  },
+  "chatSidebar_state_inProgress": {
+    "message": "Em andamento"
+  },
+  "chatSidebar_state_resolved": {
+    "message": "Resolvido"
+  },
+  "chatSidebar_state_backlog": {
+    "message": "Pendente"
+  },
+  "chatSidebar_state_nonViable": {
+    "message": "Inviável"
+  },
+  "chatSidebar_groups_today": {
+    "message": "Hoje"
+  },
+  "chatSidebar_groups_thisWeek": {
+    "message": "Esta semana"
+  },
+  "chatSidebar_groups_older": {
+    "message": "Mais antigos"
+  },
+  "chatSidebar_movedChatToTrash": {
+    "message": "“{{title}}” foi movido para a Lixeira."
+  },
+  "chatSidebar_movedChatsToTrash_one": {
+    "message": "{{count}} chat foi movido para a Lixeira."
+  },
+  "chatSidebar_movedChatsToTrash_other": {
+    "message": "{{count}} chats foram movidos para a Lixeira."
+  },
+  "chatSidebar_undoPartialRestored": {
+    "message": "{{restored}} de {{total}} chats restaurados."
+  },
+  "chatSidebar_stillInTrashNamed": {
+    "message": "“{{title}}” ainda está na Lixeira."
+  },
+  "chatSidebar_stillInTrash_one": {
+    "message": "{{count}} chat ainda está na Lixeira."
+  },
+  "chatSidebar_stillInTrash_other": {
+    "message": "{{count}} chats ainda estão na Lixeira."
+  },
+  "chatSidebar_viewTrash": {
+    "message": "Ver Lixeira"
+  },
+  "chatSidebar_permanentlyDeleted": {
+    "message": "Chat excluído permanentemente."
+  },
+  "chatSidebar_noSearchMatches": {
+    "message": "Nenhum chat corresponde a “{{query}}”"
+  },
+  "chatSidebar_clearSearch": {
+    "message": "Limpar pesquisa"
+  },
+  "chatSidebar_chatSettings": {
+    "message": "Configurações do chat"
+  },
+  "chatSidebar_addToFolder": {
+    "message": "Adicionar à pasta…"
+  },
+  "chatSidebar_exportMarkdown": {
+    "message": "Markdown"
+  },
+  "chatSidebar_exportJson": {
+    "message": "JSON"
+  },
+  "chatSidebar_exportSuccess": {
+    "message": "Chat exportado."
+  },
+  "chatSidebar_exportFailed": {
+    "message": "Não foi possível exportar este chat. Tente novamente."
+  },
+  "chatSidebar_exporting": {
+    "message": "Exportando chat…"
+  },
+  "chatSidebar_exportTooLarge": {
+    "message": "Este chat é grande demais para ser exportado aqui. Use Livros de chat para exportá-lo."
+  },
+  "knowledgeSidebar_title": {
+    "message": "Histórico de conhecimento"
+  },
+  "contextCopilotPopup": {
+    "message": "Ação contextual"
+  },
+  "contextCopilotPopupNoSelection": {
+    "message": "Selecione um texto primeiro para usar a ação contextual."
+  },
+  "contextCopilotPopupNoTab": {
+    "message": "Nenhuma aba ativa encontrada para a ação contextual."
+  },
+  "contextCopilotPopupDeliveryFailed": {
+    "message": "Não foi possível abrir o pop-up contextual. Verifique se o tldw tem permissão neste site e tente novamente."
+  },
+  "popupStop": {
+    "message": "Parar"
+  },
+  "popupOpenSidepanel": {
+    "message": "Abrir painel lateral"
+  },
+  "popupCopy": {
+    "message": "Copiar"
+  },
+  "popupReplace": {
+    "message": "Substituir seleção"
+  },
+  "popupCancel": {
+    "message": "Cancelar"
+  },
+  "popupClose": {
+    "message": "Fechar"
+  },
+  "popupNoSelection": {
+    "message": "Nenhuma seleção encontrada."
+  },
+  "popupNoModel": {
+    "message": "Selecione um modelo para continuar."
+  },
+  "popupStreaming": {
+    "message": "Transmitindo…"
+  },
+  "popupError": {
+    "message": "Algo deu errado. Tente novamente."
+  },
+  "popupPreviewLabel": {
+    "message": "Prévia"
+  },
+  "popupResponseLabel": {
+    "message": "Resposta"
+  },
+  "help_pageHelp": {
+    "message": "Ajuda da página"
+  },
+  "help_tutorials": {
+    "message": "Tutoriais"
+  },
+  "help_shortcuts": {
+    "message": "Atalhos"
+  },
+  "help_tutorialsHint": {
+    "message": "Conclua os tutoriais para aprender a usar a interface"
+  },
+  "help_tutorialList": {
+    "message": "Lista de tutoriais"
+  },
+  "help_shortcutList": {
+    "message": "Lista de atalhos"
+  },
+  "shortcuts_title": {
+    "message": "Atalhos de teclado"
+  },
+  "shortcuts_showHelp": {
+    "message": "Mostrar ajuda e tutoriais"
+  },
+  "shortcuts_groups_general": {
+    "message": "Geral"
+  },
+  "shortcuts_groups_chat": {
+    "message": "Chat"
+  },
+  "shortcuts_groups_navigation": {
+    "message": "Navegação"
+  },
+  "shortcuts_groups_messageCards": {
+    "message": "Cartões de mensagem"
+  },
+  "shortcuts_openCommandPalette": {
+    "message": "Abrir a paleta de comandos"
+  },
+  "shortcuts_showKeyboardShortcuts": {
+    "message": "Mostrar atalhos de teclado"
+  },
+  "shortcuts_focusTextarea": {
+    "message": "Focar o campo de mensagem"
+  },
+  "shortcuts_newChat": {
+    "message": "Iniciar novo chat"
+  },
+  "shortcuts_toggleChatMode": {
+    "message": "Alternar chat com a página atual"
+  },
+  "shortcuts_toggleWebSearch": {
+    "message": "Alternar pesquisa na web"
+  },
+  "shortcuts_toggleQuickChat": {
+    "message": "Alternar o assistente de chat rápido"
+  },
+  "shortcuts_toggleSidebar": {
+    "message": "Alternar barra lateral"
+  },
+  "shortcuts_goToPlayground": {
+    "message": "Ir para o Playground"
+  },
+  "shortcuts_goToMedia": {
+    "message": "Ir para Mídia"
+  },
+  "shortcuts_goToKnowledge": {
+    "message": "Ir para Conhecimento"
+  },
+  "shortcuts_goToNotes": {
+    "message": "Ir para Notas"
+  },
+  "shortcuts_goToPrompts": {
+    "message": "Ir para Prompts"
+  },
+  "shortcuts_goToFlashcards": {
+    "message": "Ir para Cartões de estudo"
+  },
+  "shortcuts_customizeHint": {
+    "message": "Os atalhos podem ser personalizados em Configurações"
+  },
+  "shortcuts_forCommands": {
+    "message": "para comandos"
+  },
+  "shortcuts_goToChat": {
+    "message": "Ir para o chat"
+  },
+  "shortcuts_goToWorldBooks": {
+    "message": "Ir para Livros do mundo"
+  },
+  "shortcuts_goToDictionaries": {
+    "message": "Ir para Dicionários"
+  },
+  "shortcuts_goToCharacters": {
+    "message": "Ir para Personagens"
+  },
+  "shortcuts_toggleChatWithPage": {
+    "message": "Alternar chat com a página atual"
+  },
+  "shortcuts_searchThread": {
+    "message": "Pesquisar nesta conversa"
+  },
+  "shortcuts_switchModel": {
+    "message": "Trocar modelo"
+  },
+  "shortcuts_toggleArtifacts": {
+    "message": "Alternar painel de artefatos (quando disponível)"
+  },
+  "shortcuts_toggleCompare": {
+    "message": "Alternar modo de comparação (quando ativado)"
+  },
+  "shortcuts_toggleModes": {
+    "message": "Abrir o seletor de modos"
+  },
+  "shortcuts_variantSwitch": {
+    "message": "Variante de resposta anterior / próxima (com uma resposta em foco)"
+  },
+  "shortcuts_branchMessage": {
+    "message": "Ramificar a partir da mensagem em foco"
+  },
+  "shortcuts_regenerateLast": {
+    "message": "Gerar novamente a última resposta (com uma resposta em foco)"
+  },
+  "promptAssist_trigger": {
+    "message": "Melhorar prompt"
+  },
+  "promptAssist_label": {
+    "message": "Melhorar meu prompt"
+  },
+  "promptAssist_menuLabel": {
+    "message": "Ações de melhoria do prompt"
+  },
+  "promptAssist_autoModel": {
+    "message": "Automático"
+  },
+  "promptAssist_activeModel": {
+    "message": "Modelo ativo: {{model}}"
+  },
+  "promptAssist_emptyDraft": {
+    "message": "Escreva um rascunho para ativar a melhoria do prompt."
+  },
+  "promptAssist_unsupported": {
+    "message": "A melhoria do prompt requer uma versão mais recente do servidor."
+  },
+  "promptAssist_unknownCapability": {
+    "message": "Reconecte-se para verificar se a melhoria do prompt está disponível."
+  },
+  "promptAssist_selectModelRecovery": {
+    "message": "Selecione um modelo de chat para melhorar este rascunho."
+  },
+  "promptAssist_selectModel": {
+    "message": "Selecionar modelo"
+  },
+  "promptAssist_improveNow": {
+    "message": "Melhorar agora"
+  },
+  "promptAssist_improveNowHelp": {
+    "message": "Substitui este rascunho quando as verificações forem aprovadas."
+  },
+  "promptAssist_reviewChanges": {
+    "message": "Revisar alterações"
+  },
+  "promptAssist_reviewChangesHelp": {
+    "message": "Edite e compare antes de aplicar."
+  },
+  "promptAssist_buildFromRecipe": {
+    "message": "Criar a partir de uma receita"
+  },
+  "promptAssist_buildFromRecipeHelp": {
+    "message": "Compile localmente uma receita estruturada neste rascunho."
+  },
+  "promptAssist_recipeRegion": {
+    "message": "Construtor de receitas"
+  },
+  "promptAssist_recipeLoading": {
+    "message": "Carregando o construtor de receitas…"
+  },
+  "promptAssist_recipeTitle": {
+    "message": "Criar a partir de uma receita"
+  },
+  "promptAssist_recipeDescription": {
+    "message": "Compile localmente e, ao aplicar, substitua apenas o rascunho atual."
+  },
+  "promptAssist_recipeApplied": {
+    "message": "Receita aplicada."
+  },
+  "promptAssist_undoRecipe": {
+    "message": "Desfazer receita"
+  },
+  "promptAssist_untitledRecipe": {
+    "message": "Receita sem título"
+  },
+  "promptAssist_recipeOffline": {
+    "message": "Não é possível salvar receitas offline. Você ainda pode editar, visualizar e aplicar este rascunho local."
+  },
+  "promptAssist_recipeChecking": {
+    "message": "Verificando se este servidor permite salvar receitas. Você ainda pode editar, visualizar e aplicar."
+  },
+  "promptAssist_recipeUnsupported": {
+    "message": "Este servidor ainda não permite salvar receitas. Você ainda pode editar, visualizar e aplicar."
+  },
+  "promptAssist_recipeUnknown": {
+    "message": "Não é possível salvar receitas porque os recursos do servidor não puderam ser confirmados. Você ainda pode editar, visualizar e aplicar."
+  },
+  "promptAssist_recipePrivateMode": {
+    "message": "Não é possível salvar receitas na navegação privada. Você ainda pode editar, visualizar e aplicar."
+  },
+  "promptAssist_recipeAuthorizationDenied": {
+    "message": "Não é possível salvar ou atualizar receitas porque esta conta não está autorizada. Você ainda pode editar, visualizar e aplicar."
+  },
+  "promptAssist_recipeAuthorizationUnavailable": {
+    "message": "Não é possível salvar ou atualizar receitas porque a autorização não pôde ser confirmada. Você ainda pode editar, visualizar e aplicar."
+  },
+  "promptAssist_recipeSaveRollbackFailed": {
+    "message": "Não foi possível salvar a receita, e a reversão local também falhou. Atualize a biblioteca de prompts antes de tentar novamente."
+  },
+  "promptAssist_recipeUpdateRollbackFailed": {
+    "message": "Não foi possível atualizar a receita, e a reversão local também falhou. Atualize a biblioteca de prompts antes de tentar novamente."
+  },
+  "promptAssist_recipeSaveUnverified": {
+    "message": "A receita foi salva localmente, mas não foi possível verificar o resultado no servidor. Reconcilie esta receita antes de salvá-la ou atualizá-la novamente."
+  },
+  "promptAssist_recipeUpdateUnverified": {
+    "message": "A receita foi atualizada localmente, mas não foi possível verificar o resultado no servidor. Reconcilie esta receita antes de salvá-la ou atualizá-la novamente."
+  },
+  "promptAssist_recipePersistenceUnverified": {
+    "message": "Esta receita existe localmente, mas o resultado no servidor não foi verificado. Reconcilie-a antes de salvá-la ou atualizá-la novamente."
+  },
+  "promptAssist_recipeOwnerUnknown": {
+    "message": "O resultado no servidor e a conexão responsável são desconhecidos. Salvar e atualizar estão bloqueados em todas as conexões. Você ainda pode editar, visualizar e aplicar."
+  },
+  "promptAssist_recipeForgetOperation": {
+    "message": "Esquecer operação não resolvida"
+  },
+  "promptAssist_recipeForgetRisk": {
+    "message": "O servidor pode já ter salvo esta receita. Esquecer apenas remove este aviso local; tentar novamente pode criar uma duplicata. Nenhum dado do servidor será excluído."
+  },
+  "promptAssist_recipeConfirmForget": {
+    "message": "Confirmar esquecimento"
+  },
+  "promptAssist_recipeForgotten": {
+    "message": "Operação não resolvida esquecida. Nenhum dado do servidor foi alterado."
+  },
+  "promptAssist_recipeForgetFailed": {
+    "message": "Não foi possível esquecer esta operação. Ela continua bloqueada; tente novamente."
+  },
+  "promptAssist_recipeSavedPending": {
+    "message": "Receita salva localmente; ela será sincronizada quando o servidor estiver disponível."
+  },
+  "promptAssist_reviewTitle": {
+    "message": "Revisar prompt melhorado"
+  },
+  "promptAssist_appliedChanges": {
+    "message": "Alterações aplicadas"
+  },
+  "promptAssist_usedModel": {
+    "message": "{{model}} ({{provider}}) foi usado"
+  },
+  "promptAssist_notice_draft_changed": {
+    "message": "O rascunho mudou enquanto este resultado estava aberto. Aplicar normalmente não o sobrescreverá."
+  },
+  "promptAssist_notice_route_changed": {
+    "message": "O modelo ativo mudou enquanto este resultado estava aberto. Revise antes de aplicar."
+  },
+  "promptAssist_notice_review_required": {
+    "message": "Revise os avisos de segurança antes de aplicar."
+  },
+  "promptAssist_reviewSafety": {
+    "message": "Revise os avisos de segurança antes de aplicar."
+  },
+  "promptAssist_safetyNotices": {
+    "message": "Avisos de segurança"
+  },
+  "promptAssist_observations": {
+    "message": "Observações do modelo"
+  },
+  "promptAssist_reviewViews": {
+    "message": "Visualizações de revisão"
+  },
+  "promptAssist_editTab": {
+    "message": "Editar"
+  },
+  "promptAssist_changesTab": {
+    "message": "Alterações"
+  },
+  "promptAssist_candidateLabel": {
+    "message": "Candidato a prompt melhorado"
+  },
+  "promptAssist_plainCandidateLabel": {
+    "message": "Candidato a prompt melhorado sem formatação"
+  },
+  "promptAssist_changesLabel": {
+    "message": "Alterações no prompt"
+  },
+  "promptAssist_removed": {
+    "message": "Removido"
+  },
+  "promptAssist_added": {
+    "message": "Adicionado"
+  },
+  "promptAssist_diffTooLarge": {
+    "message": "Esta comparação é grande demais para ser destacada com segurança. Mostrando o candidato sem formatação."
+  },
+  "promptAssist_copy": {
+    "message": "Copiar"
+  },
+  "promptAssist_copied": {
+    "message": "Candidato copiado."
+  },
+  "promptAssist_copyFailed": {
+    "message": "Não foi possível copiar o candidato."
+  },
+  "promptAssist_apply": {
+    "message": "Aplicar ao rascunho"
+  },
+  "promptAssist_replaceCurrent": {
+    "message": "Substituir o rascunho atual"
+  },
+  "promptAssist_confirmReplaceQuestion": {
+    "message": "Substituir o rascunho atual por este candidato?"
+  },
+  "promptAssist_confirmReplace": {
+    "message": "Confirmar substituição"
+  },
+  "promptAssist_undo": {
+    "message": "Desfazer melhoria"
+  },
+  "promptAssist_viewChanges": {
+    "message": "Ver alterações"
+  },
+  "promptAssist_region": {
+    "message": "Melhoria do prompt"
+  },
+  "promptAssist_analyzing": {
+    "message": "Analisando com {{model}}"
+  },
+  "promptAssist_analyzingHelp": {
+    "message": "Verificando clareza, estrutura e conteúdo protegido."
+  },
+  "promptAssist_applied": {
+    "message": "Melhoria aplicada."
+  },
+  "promptAssist_undone": {
+    "message": "Melhoria desfeita."
+  },
+  "promptAssist_noChange": {
+    "message": "Nenhuma melhoria útil encontrada."
+  },
+  "promptAssist_modelRecovery": {
+    "message": "Selecione um modelo de chat e tente novamente."
+  },
+  "promptAssist_retryCountdown": {
+    "message": "Nova tentativa disponível em {{count}} segundos."
+  },
+  "promptAssist_errors_invalid_input": {
+    "message": "Verifique o rascunho e tente novamente."
+  },
+  "promptAssist_errors_missing_model": {
+    "message": "Selecione um modelo de chat e tente novamente."
+  },
+  "promptAssist_errors_unsupported_model": {
+    "message": "Escolha um modelo de chat compatível e tente novamente."
+  },
+  "promptAssist_errors_provider_not_configured": {
+    "message": "Configure o provedor selecionado e tente novamente."
+  },
+  "promptAssist_errors_draft_too_large": {
+    "message": "Encurte o rascunho e tente novamente."
+  },
+  "promptAssist_errors_provider_rate_limited": {
+    "message": "O provedor ativo está temporariamente com limite de taxa."
+  },
+  "promptAssist_errors_provider_timeout": {
+    "message": "A solicitação de melhoria do prompt excedeu o tempo limite."
+  },
+  "promptAssist_errors_provider_unavailable": {
+    "message": "O serviço de melhoria de prompts não está disponível."
+  },
+  "promptAssist_errors_model_refusal": {
+    "message": "O modelo ativo se recusou a melhorar este prompt."
+  },
+  "promptAssist_errors_invalid_model_output": {
+    "message": "O modelo retornou um resultado de melhoria inválido."
+  },
+  "promptAssist_errors_preservation_failed": {
+    "message": "O candidato não conseguiu preservar com segurança o conteúdo protegido."
+  },
+  "promptAssist_errors_internal_error": {
+    "message": "Falha na melhoria do prompt."
+  },
+  "promptAssist_warnings_unstructured_output": {
+    "message": "O modelo retornou um candidato sem estrutura."
+  },
+  "promptAssist_warnings_target_mismatch": {
+    "message": "O destino da resposta não corresponde a este rascunho."
+  },
+  "promptAssist_warnings_placeholder_mismatch": {
+    "message": "Um ou mais marcadores de posição foram alterados."
+  },
+  "promptAssist_warnings_url_mismatch": {
+    "message": "Um ou mais URLs foram alterados."
+  },
+  "promptAssist_warnings_protected_token_mismatch": {
+    "message": "O conteúdo protegido do prompt foi alterado."
+  },
+  "promptAssist_warnings_code_fence_mismatch": {
+    "message": "Um ou mais blocos de código foram alterados ou ficaram desbalanceados."
+  },
+  "promptAssist_warnings_wrapper_mismatch": {
+    "message": "Um ou mais limites de seção estruturada foram alterados."
+  },
+  "promptAssist_warnings_large_rewrite": {
+    "message": "A reescrita é extensa e precisa de revisão."
+  },
+  "promptAssist_warnings_unknown": {
+    "message": "Aviso de segurança do prompt."
+  },
+  "regenerateMessage_settings": {
+    "message": "Não foi possível verificar as configurações da conversa. Nenhuma nova resposta foi solicitada. Recarregue este chat salvo ou tente novamente; sua troca original e seu rascunho foram mantidos."
+  },
+  "regenerateMessage_context": {
+    "message": "O servidor recusou gerar novamente porque este chat salvo usa um contexto não suportado. Revise a configuração salva ou inicie um chat compatível; sua troca original e seu rascunho foram mantidos."
+  },
+  "regenerateMessage_changed": {
+    "message": "A mensagem salva ou a conversa foi alterada. Sua troca original e seu rascunho foram mantidos. Recarregue o chat pretendido antes de gerar novamente."
+  },
+  "regenerateMessage_scope": {
+    "message": "O servidor ou a conta conectada mudou. Sua troca original e seu rascunho foram mantidos. Volte ao servidor e à conta pretendidos e recarregue este chat."
+  },
+  "regenerateMessage_unsupported": {
+    "message": "Esta resposta ou a configuração ativa dela ainda não permite gerar novamente. Sua troca original e seu rascunho foram mantidos. Revise as configurações da conversa e da resposta ou inicie um chat salvo compatível."
+  },
+  "regenerateMessage_failed": {
+    "message": "Não foi possível confirmar a nova resposta. Sua troca original e seu rascunho foram mantidos. Recarregue este chat e revise a recuperação antes de gerar novamente."
+  },
+  "continueMessage_settings": {
+    "message": "Não foi possível verificar as configurações da conversa, então a resposta não foi continuada. Recarregue este chat salvo ou tente novamente; sua troca original e seu rascunho foram mantidos."
+  },
+  "continueMessage_context": {
+    "message": "O servidor não pôde continuar esta resposta porque este chat salvo usa um contexto não suportado. Revise a configuração salva ou inicie um chat compatível; sua troca original e seu rascunho foram mantidos."
+  },
+  "continueMessage_changed": {
+    "message": "A mensagem salva ou a conversa foi alterada. Sua troca original e seu rascunho foram mantidos. Recarregue o chat antes de continuar a resposta."
+  },
+  "continueMessage_scope": {
+    "message": "O servidor ou a conta conectada mudou. Sua troca original e seu rascunho foram mantidos. Volte ao servidor e à conta pretendidos e recarregue este chat."
+  },
+  "continueMessage_unsupported": {
+    "message": "Esta resposta não pode ser continuada aqui. Sua troca original e seu rascunho foram mantidos. Para continuar, use Novo ramo nesta resposta ou envie uma mensagem de acompanhamento."
+  },
+  "continueMessage_failed": {
+    "message": "Não foi possível confirmar a resposta continuada. Sua troca original e seu rascunho foram mantidos. Recarregue este chat e verifique se a resposta foi salva antes de tentar novamente."
+  },
+  "saveToNotesUnavailable": {
+    "message": "Notas não está disponível neste servidor."
+  },
+  "openNote": {
+    "message": "Abrir nota"
+  },
+  "help_glossary": {
+    "message": "Glossário"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "Uma série de mensagens entre você e um modelo."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Chat temporário"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "Um chat que não fica no seu histórico de chats."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Salvo"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "O app salvou suas alterações mais recentes neste dispositivo ou no servidor."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Etiqueta"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "Uma etiqueta que você adiciona para encontrar notas ou chats relacionados com mais facilidade."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Personagem"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "Um papel com instruções que definem como o modelo responde."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Foto do perfil"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "A imagem exibida para um personagem."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Conhecimento"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Fontes que você pode pesquisar e usar para embasar as respostas."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Busca e contexto"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "O painel onde você encontra fontes e escolhe o que o modelo pode ler em um chat."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Comparar modelos"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "Na página de chat completa, envie a mesma mensagem para vários modelos e compare as respostas."
   }
 }

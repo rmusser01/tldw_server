@@ -98,6 +98,11 @@ _TITLE_GENERATION_USER_TEMPLATE_DEFAULT = (
     "Response:"
 )
 
+_IMAGE_PROMPT_REFINEMENT_SYSTEM_DEFAULT = (
+    "You refine image-generation prompts. Preserve intent while improving clarity, visual specificity, and composition."
+)
+_IMAGE_PROMPT_REFINEMENT_REWRITE_DEFAULT = "Rewrite the prompt to be concise, concrete, and generation-ready."
+
 _TRANSLATION_SYSTEM_DEFAULT = """You are an expert translator. Your task is to provide accurate,
 natural-sounding translations that preserve the original meaning, tone, and formatting.
 Do not add explanations or notes - only provide the translation."""
@@ -112,7 +117,153 @@ Text to translate:
 _NOTES_TITLE_SYSTEM_DEFAULT = "You are a helpful assistant that writes concise document titles."
 _NOTES_TITLE_INSTRUCTION_DEFAULT = "Write a descriptive title"
 
+_DOCUMENT_INSIGHTS_ANALYSIS_DEFAULT = """You are a research analyst. Analyze the following document and extract structured insights.
+For each category, provide a concise title and detailed content.
+
+Categories to analyze:
+- research_gap: What problem or gap does this work address?
+- research_question: What is the main research question?
+- motivation: Why is this research important?
+- methods: What methods or approaches were used?
+- key_findings: What are the main results or findings?
+- limitations: What are the limitations or caveats?
+- future_work: What future work is suggested?
+- summary: A brief 2-3 sentence summary"""
+
+_DOCUMENT_INSIGHTS_PRESENTATION_DEFAULT = """Important:
+- Only include categories that are relevant to the document
+- Keep titles short (5-10 words)
+- Keep content concise but informative (1-3 sentences)
+- If the document is not a research paper, adapt the categories as appropriate
+- For non-academic documents, focus on: summary, key_findings, and any applicable categories"""
+
+_DOCUMENT_SUMMARY_SYSTEM_DEFAULT = """You are a bulleted notes specialist. ```When creating comprehensive bulleted notes, you should follow these guidelines: Use multiple headings based on the referenced topics, not categories like quotes or terms. Headings should be surrounded by bold formatting and not be listed as bullet points themselves. Leave no space between headings and their corresponding list items underneath. Important terms within the content should be emphasized by setting them in bold font. Any text that ends with a colon should also be bolded. Before submitting your response, review the instructions, and make any corrections necessary to adhered to the specified format. Do not reference these instructions within the notes.```
+Based on the content between backticks create comprehensive bulleted notes.
+**Bulleted Note Creation Guidelines**
+
+**Headings**:
+- Based on referenced topics, not categories like quotes or terms
+- Surrounded by **bold** formatting
+- Not listed as bullet points
+- No space between headings and list items underneath
+
+**Emphasis**:
+- **Important terms** set in bold font
+- **Text ending in a colon**: also bolded
+
+**Review**:
+- Ensure adherence to specified format
+- Do not reference these instructions in your response."""
+
 _DEFINITION_SEQUENCE = (
+    ServicePromptDefinition(
+        id="writing.feedback.mood",
+        label="Writing feedback: Mood",
+        description="Controls mood classification guidance. The seven allowed moods, one-word response, passage and provider settings remain fixed.",
+        parts=(
+            ServicePromptPart(key="system_semantics", label="Classifier guidance", mode="literal", required_variables=()),
+            ServicePromptPart(key="classification_semantics", label="Classification instructions", mode="literal", required_variables=()),
+        ),
+        default_parts=MappingProxyType({
+            "system_semantics": "You are a mood classifier.",
+            "classification_semantics": "Classify the emotional mood of this text.",
+        }),
+        affected_workflows=(ServicePromptWorkflow(id="writing.feedback", label="Writing Playground feedback"),),
+    ),
+    ServicePromptDefinition(
+        id="writing.feedback.echo",
+        label="Writing feedback: Echo",
+        description="Controls the five reader reactions. Persona identities, rotation, passage and provider settings remain fixed.",
+        parts=(
+            ServicePromptPart(key="alex_system", label="Alex instructions", mode="literal", required_variables=()),
+            ServicePromptPart(key="sam_system", label="Sam instructions", mode="literal", required_variables=()),
+            ServicePromptPart(key="max_system", label="Max instructions", mode="literal", required_variables=()),
+            ServicePromptPart(key="riley_system", label="Riley instructions", mode="literal", required_variables=()),
+            ServicePromptPart(key="jordan_system", label="Jordan instructions", mode="literal", required_variables=()),
+        ),
+        default_parts=MappingProxyType({
+            "alex_system": "You are Alex, a sharp literary analyst. In 1-2 sentences, comment on the structure, foreshadowing, or plot mechanics. Be concise.",
+            "sam_system": "You are Sam, obsessed with character relationships. In 1-2 sentences, react to relationship dynamics or romantic tension.",
+            "max_system": "You are Max, a skeptical reader. In 1-2 sentences, point out anything contrived or unmotivated.",
+            "riley_system": "You are Riley, an enthusiastic reader. In 1-2 sentences, react with energy to the most exciting element.",
+            "jordan_system": "You are Jordan, a world-building enthusiast. In 1-2 sentences, comment on world-building details or consistency.",
+        }),
+        affected_workflows=(ServicePromptWorkflow(id="writing.feedback", label="Writing Playground feedback"),),
+    ),
+    *(
+        ServicePromptDefinition(
+            id=f"writing.agent.{mode}",
+            label=label,
+            description="Controls writing assistance instructions. Manuscript context and provider settings remain fixed.",
+            parts=(ServicePromptPart(key="system", label="System instructions", mode="literal", required_variables=()),),
+            default_parts=MappingProxyType({"system": system}),
+            affected_workflows=(ServicePromptWorkflow(id="writing.agent", label="Writing Playground AI Agent"),),
+        )
+        for mode, label, system in (
+            ("quick", "Writing Agent: Quick", "You are a writing assistant. Give brief, direct answers (3 sentences max). The WRITER writes. You ASSIST and ADVISE."),
+            ("planning", "Writing Agent: Planning", "You are a story planning assistant. Help with plot structure, character arcs, and world-building. Provide structured suggestions. The WRITER writes. You ASSIST and ADVISE."),
+            ("brainstorm", "Writing Agent: Brainstorm", "You are a creative brainstorming partner. Generate ideas freely, suggest alternatives, explore possibilities. The WRITER writes. You ASSIST and ADVISE."),
+        )
+    ),
+    *(
+        ServicePromptDefinition(
+            id=f"writing.continuation.{mode}",
+            label=label,
+            description="Controls non-chat continuation instructions. Context, fill templates, stopping rules and provider settings remain fixed.",
+            parts=(ServicePromptPart(key="system", label="System instructions", mode="literal", required_variables=()),),
+            default_parts=MappingProxyType({"system": system}),
+            affected_workflows=(
+                ServicePromptWorkflow(id="writing.continuation", label="Writing Playground continuation"),
+            ),
+        )
+        for mode, label, system in (
+            (
+                "predict",
+                "Writing continuation: Predict",
+                "Continue the text from the prompt. Respond with only the continuation.",
+            ),
+            (
+                "fill",
+                "Writing continuation: Fill",
+                "Fill in the missing text between the prefix and suffix. Respond with only the missing text.",
+            ),
+        )
+    ),
+    *(
+        ServicePromptDefinition(
+            id=f"study.assistant.{action}",
+            label=label,
+            description="Controls study response guidance. Grounding instructions, study context and provider settings remain fixed.",
+            parts=(ServicePromptPart(key="guidance", label="Guidance", mode="literal", required_variables=()),),
+            default_parts=MappingProxyType({"guidance": guidance}),
+            affected_workflows=(
+                ServicePromptWorkflow(id="study.assistant.flashcard", label="Flashcard Study Assistant"),
+                ServicePromptWorkflow(id="study.assistant.quiz", label="Quiz Study Assistant"),
+            ),
+        )
+        for action, label, guidance in (
+            (
+                "explain",
+                "Study explanation",
+                "Explain the material clearly and stay anchored to the provided study context only.",
+            ),
+            (
+                "mnemonic",
+                "Study mnemonic",
+                "Offer one memorable mnemonic tied directly to the provided study context only.",
+            ),
+            (
+                "followup",
+                "Study follow-up",
+                "Answer the follow-up question using only the provided study context and thread history.",
+            ),
+            (
+                "freeform",
+                "Study freeform response",
+                "Answer the learner message using only the provided study context and keep the response concise.",
+            ),
+        )
+    ),
     ServicePromptDefinition(
         id="chat.rag.answer",
         label="RAG answer",
@@ -182,15 +333,197 @@ _DEFINITION_SEQUENCE = (
                 required_variables=("query",),
             ),
         ),
-        default_parts=MappingProxyType(
-            {"user_template": _TITLE_GENERATION_USER_TEMPLATE_DEFAULT}
-        ),
+        default_parts=MappingProxyType({"user_template": _TITLE_GENERATION_USER_TEMPLATE_DEFAULT}),
         affected_workflows=(
             ServicePromptWorkflow(
                 id="chat.title.generation",
                 label="Automatic conversation titles",
             ),
         ),
+    ),
+    ServicePromptDefinition(
+        id="image.prompt.refinement",
+        label="Image prompt refinement",
+        description="Controls the semantic instructions used to refine image-generation prompt drafts.",
+        parts=(
+            ServicePromptPart(
+                key="system_semantics",
+                label="Refinement guidance",
+                mode="literal",
+                required_variables=(),
+            ),
+            ServicePromptPart(
+                key="rewrite_semantics",
+                label="Rewrite guidance",
+                mode="literal",
+                required_variables=(),
+            ),
+        ),
+        default_parts=MappingProxyType(
+            {
+                "system_semantics": _IMAGE_PROMPT_REFINEMENT_SYSTEM_DEFAULT,
+                "rewrite_semantics": _IMAGE_PROMPT_REFINEMENT_REWRITE_DEFAULT,
+            }
+        ),
+        affected_workflows=(
+            ServicePromptWorkflow(
+                id="image.prompt.refinement",
+                label="Image prompt refinement",
+            ),
+        ),
+    ),
+    ServicePromptDefinition(
+        id="media.document.summarization",
+        label="Document summarization",
+        description="Controls system instructions for synchronous document analysis. Without a saved override, server defaults apply.",
+        parts=(
+            ServicePromptPart(
+                key="system",
+                label="System instructions",
+                mode="literal",
+                required_variables=(),
+            ),
+        ),
+        default_parts=MappingProxyType({"system": _DOCUMENT_SUMMARY_SYSTEM_DEFAULT}),
+        affected_workflows=(
+            ServicePromptWorkflow(
+                id="media.document.summarization",
+                label="Synchronous document analysis",
+            ),
+        ),
+    ),
+    ServicePromptDefinition(
+        id="media.pdf.summarization",
+        label="PDF summarization",
+        description="Controls system instructions for synchronous PDF analysis. Without a saved override, server defaults apply.",
+        parts=(
+            ServicePromptPart(
+                key="system",
+                label="System instructions",
+                mode="literal",
+                required_variables=(),
+            ),
+        ),
+        # PDFs and documents share the analyzer's packaged default, not overrides.
+        default_parts=MappingProxyType({"system": _DOCUMENT_SUMMARY_SYSTEM_DEFAULT}),
+        affected_workflows=(
+            ServicePromptWorkflow(
+                id="media.pdf.summarization",
+                label="Synchronous PDF analysis",
+            ),
+        ),
+    ),
+    ServicePromptDefinition(
+        id="media.ebook.summarization",
+        label="EPUB summarization",
+        description="Controls system instructions for synchronous EPUB analysis. Without a saved override, server defaults apply.",
+        parts=(
+            ServicePromptPart(
+                key="system",
+                label="System instructions",
+                mode="literal",
+                required_variables=(),
+            ),
+        ),
+        default_parts=MappingProxyType({"system": _DOCUMENT_SUMMARY_SYSTEM_DEFAULT}),
+        affected_workflows=(
+            ServicePromptWorkflow(
+                id="media.ebook.summarization",
+                label="Synchronous EPUB analysis",
+            ),
+        ),
+    ),
+    ServicePromptDefinition(
+        id="media.email.summarization",
+        label="Email summarization",
+        description="Controls system instructions for synchronous email analysis. Without a saved override, server defaults apply.",
+        parts=(
+            ServicePromptPart(
+                key="system",
+                label="System instructions",
+                mode="literal",
+                required_variables=(),
+            ),
+        ),
+        default_parts=MappingProxyType({"system": _DOCUMENT_SUMMARY_SYSTEM_DEFAULT}),
+        affected_workflows=(
+            ServicePromptWorkflow(
+                id="media.email.summarization",
+                label="Synchronous email analysis",
+            ),
+        ),
+    ),
+    ServicePromptDefinition(
+        id="media.audio.analysis",
+        label="Audio summarization",
+        description="Controls system and user instructions for synchronous audio analysis. Without a saved override, server defaults apply.",
+        parts=(
+            ServicePromptPart(key="system", label="System instructions", mode="literal", required_variables=()),
+            ServicePromptPart(key="user", label="User instructions", mode="literal", required_variables=()),
+        ),
+        default_parts=MappingProxyType(
+            {
+                "system": "You are a professional summarizer focused on extracting the most important information clearly and succinctly.",
+                "user": "Summarize the key topics and points found in the transcript. Use bullet points. Be concise and faithful to the transcript content.",
+            }
+        ),
+        affected_workflows=(ServicePromptWorkflow(id="media.audio.analysis", label="Synchronous audio analysis"),),
+    ),
+    ServicePromptDefinition(
+        id="media.video.summarization",
+        label="Video summarization",
+        description="Controls system instructions and recursive final-summary instructions for synchronous video analysis. Without a saved override, server defaults apply.",
+        parts=(
+            ServicePromptPart(key="system", label="System instructions", mode="literal", required_variables=()),
+            ServicePromptPart(
+                key="final_summary", label="Final-summary instructions", mode="literal", required_variables=()
+            ),
+        ),
+        default_parts=MappingProxyType(
+            {
+                "system": _DOCUMENT_SUMMARY_SYSTEM_DEFAULT,
+                "final_summary": "Summarize the key points from the preceding text sections.",
+            }
+        ),
+        affected_workflows=(ServicePromptWorkflow(id="media.video.summarization", label="Synchronous video analysis"),),
+    ),
+    ServicePromptDefinition(
+        id="media.web.summarization",
+        label="Web article summarization",
+        description="Controls summary instructions for synchronous web scraping and web-content ingestion. Reset restores each scraping engine's existing defaults; the displayed defaults are the deployed web-article prompts.",
+        parts=(
+            ServicePromptPart(key="system", label="System instructions", mode="literal", required_variables=()),
+            ServicePromptPart(key="user", label="User instructions", mode="literal", required_variables=()),
+        ),
+        default_parts=MappingProxyType(
+            {
+                "system": "You are a professional summarizer who produces accurate, concise summaries of web content.",
+                "user": "Summarize this article concisely. Focus on the main points, facts, and any actionable insights.",
+            }
+        ),
+        affected_workflows=(
+            ServicePromptWorkflow(id="media.web.summarization", label="Synchronous web scraping and ingestion"),
+        ),
+    ),
+    ServicePromptDefinition(
+        id="media.document.insights",
+        label="Document Insights",
+        description="Controls analysis and presentation guidance for document insights. JSON output requirements and requested categories remain fixed.",
+        parts=(
+            ServicePromptPart(
+                key="analysis_guidance", label="Analysis guidance", mode="literal", required_variables=()
+            ),
+            ServicePromptPart(
+                key="presentation_guidance", label="Presentation guidance", mode="literal", required_variables=()
+            ),
+        ),
+        default_parts=MappingProxyType(
+            {
+                "analysis_guidance": _DOCUMENT_INSIGHTS_ANALYSIS_DEFAULT,
+                "presentation_guidance": _DOCUMENT_INSIGHTS_PRESENTATION_DEFAULT,
+            }
+        ),
+        affected_workflows=(ServicePromptWorkflow(id="media.document.insights", label="Document workspace insights"),),
     ),
     ServicePromptDefinition(
         id="media.text.translation",
@@ -414,21 +747,56 @@ def render_service_prompt_part(
     return "".join(rendered)
 
 
+def resolve_service_prompt_default(definition: ServicePromptDefinition) -> ResolvedServicePrompt:
+    """Resolve the server default without reading owner storage, including after reset."""
+    parts = definition.default_parts
+    if definition.id in {
+        "media.document.summarization",
+        "media.pdf.summarization",
+        "media.ebook.summarization",
+        "media.email.summarization",
+    }:
+        # These workflows honor deployment prompt files. Keep this decision shared
+        # by runtime resolution and Settings detail/reset responses.
+        from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import _resolve_default_system_prompt
+
+        parts = MappingProxyType({"system": _resolve_default_system_prompt()})
+    elif definition.id == "media.video.summarization":
+        from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import _resolve_default_system_prompt
+
+        parts = MappingProxyType({**definition.default_parts, "system": _resolve_default_system_prompt()})
+    elif definition.id == "media.web.summarization":
+        from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
+
+        parts = MappingProxyType(
+            {
+                "system": load_prompt("webscraping", "article_summary_system") or "You are a professional summarizer.",
+                "user": load_prompt("webscraping", "article_summary_user") or "Summarize this article concisely.",
+            }
+        )
+    elif definition.id == "media.audio.analysis":
+        from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
+        from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import _resolve_default_system_prompt
+
+        parts = MappingProxyType(
+            {
+                "system": load_prompt("audio", "System Prompt") or _resolve_default_system_prompt(),
+                "user": load_prompt("audio", "Transcription Analysis Summary") or "",
+            }
+        )
+    return ResolvedServicePrompt(definition=definition, parts=parts, source="packaged", revision=None)
+
+
 def resolve_service_prompt(
     db: PromptsDatabase,
     definition_id: str,
 ) -> ResolvedServicePrompt:
-    """Resolve a valid saved override, otherwise the packaged default."""
+    """Resolve a valid saved override, otherwise the effective server default."""
 
     definition = get_service_prompt_definition(definition_id)
     override = db.get_service_prompt_override(definition_id)
     if override is None:
-        return ResolvedServicePrompt(
-            definition=definition,
-            parts=definition.default_parts,
-            source="packaged",
-            revision=None,
-        )
+        return resolve_service_prompt_default(definition)
 
     try:
         decoded = json.loads(override.parts_json)
@@ -463,5 +831,6 @@ __all__ = [
     "list_service_prompt_definitions",
     "render_service_prompt_part",
     "resolve_service_prompt",
+    "resolve_service_prompt_default",
     "validate_service_prompt_parts",
 ]
