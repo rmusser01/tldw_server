@@ -172,6 +172,44 @@ Your question: {question}
 
 Let me explain:"""
 
+    EVIDENCE_GAP_ASSESSMENT = """You are assessing whether the retrieved evidence is sufficient to answer the query.
+
+Query: {question}
+
+Retrieved Evidence:
+{context}
+
+Instructions:
+1. Determine if the evidence is SUFFICIENT or INSUFFICIENT to answer the query.
+2. If INSUFFICIENT, identify 1-3 specific gaps in the evidence.
+3. For each gap, generate a focused follow-up query to fill that gap.
+
+Respond in this exact format:
+STATUS: [SUFFICIENT or INSUFFICIENT]
+REASON: [Brief explanation]
+GAP_QUERIES:
+- [Follow-up query 1]
+- [Follow-up query 2]
+- [Follow-up query 3]
+
+If SUFFICIENT, omit the GAP_QUERIES section.
+"""
+
+    EVIDENCE_FACT_EXTRACTION = """Extract key facts from the following text that could support answering the query.
+
+Query: {question}
+
+Text:
+{context}
+
+Extract 1-5 atomic facts. Each fact should be:
+- A single, verifiable statement
+- Directly relevant to the query
+- Self-contained (understandable without context)
+
+Respond with one fact per line, prefixed with "- ".
+"""
+
     @staticmethod
     def _load_rag_prompt(
         name: str,
@@ -245,6 +283,8 @@ Let me explain:"""
             "detailed": cls.DETAILED,
             "concise": cls.CONCISE,
             "academic": cls.ACADEMIC,
+            "evidence_gap_assessment": cls.EVIDENCE_GAP_ASSESSMENT,
+            "evidence_fact_extraction": cls.EVIDENCE_FACT_EXTRACTION,
             "conversational": cls.CONVERSATIONAL
         }
         return templates.get(name, cls.DEFAULT)
