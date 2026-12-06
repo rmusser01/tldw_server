@@ -40,6 +40,7 @@ def parse_iso_utc(value: Any) -> datetime | None:
     try:
         return parsed.astimezone(timezone.utc)
     except OverflowError:
+        # A valid local timestamp at year 1 or 9999 can fall outside the UTC datetime range.
         return None
 
 

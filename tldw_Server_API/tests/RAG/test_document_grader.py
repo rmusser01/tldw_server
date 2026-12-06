@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from loguru import logger
 
+from tldw_Server_API.app.core.exceptions import StructuredOutputParseError
 from tldw_Server_API.app.core.RAG.rag_service.document_grader import (
     DocumentGrader,
     GradingConfig,
@@ -24,7 +25,6 @@ from tldw_Server_API.app.core.RAG.rag_service.document_grader import (
     GradingBatchResult,
     grade_and_filter_documents,
     _resolve_grading_config,
-    StructuredOutputParseError,
 )
 
 
@@ -234,7 +234,7 @@ class TestDocumentGrader:
         sink_id = logger.add(captured_logs.append, format="{message}")
         try:
             with patch(
-                "tldw_Server_API.app.core.RAG.rag_service.document_grader.parse_structured_output",
+                "tldw_Server_API.app.core.RAG.rag_service.document_grader.parse_grader_object",
                 side_effect=StructuredOutputParseError(parser_error),
             ):
                 grader = DocumentGrader(analyze_fn=analyze)

@@ -265,7 +265,7 @@ class CharacterStore:
         query += owner_filter
         params += owner_params
         try:
-            cursor = self._db.execute_query(query, params)
+            cursor = self._db.execute_query(query, params, read_only=True)
             row = cursor.fetchone()
             return self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS)
         except CharactersRAGDBError as e:
@@ -2226,7 +2226,7 @@ class CharacterStore:
             """
             sql += owner_filter
             sql += """
-                ORDER BY rank DESC, ce.updated_at DESC
+                ORDER BY rank DESC, ce.updated_at DESC, ce.id
             """
             query_params = [plain_query] + filter_params + [plain_query]
         elif normalized_query:
@@ -2244,7 +2244,7 @@ class CharacterStore:
             """
             sql += owner_filter
             sql += """
-                ORDER BY bm25_score, ce.updated_at DESC
+                ORDER BY bm25_score, ce.updated_at DESC, ce.id
             """
             query_params = [safe_fts] + filter_params
         else:
@@ -2258,7 +2258,7 @@ class CharacterStore:
             """
             sql += owner_filter
             sql += """
-                ORDER BY ce.updated_at DESC
+                ORDER BY ce.updated_at DESC, ce.id
             """
             query_params = filter_params
 

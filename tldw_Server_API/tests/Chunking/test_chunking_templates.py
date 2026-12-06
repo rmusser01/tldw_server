@@ -840,6 +840,23 @@ class TestIntegration:
         assert isinstance(body["chunks"], list)
         assert len(body["chunks"]) >= 2
 
+    def test_builtin_book_template_keeps_front_matter(self, test_client, auth_headers, temp_db):
+        db, _ = temp_db
+        initialize_chunking_templates(db=db)
+        sections = [
+            "Author’s preface about the journeys and places described in this book.",
+            "Chapter 1: The first journey takes us across the river before daybreak.",
+            "Chapter 2: The second journey begins in the forest beyond the village.",
+        ]
+        response = test_client.post(
+            "/api/v1/chunking/templates/apply",
+            json={"text": "\n\n".join(sections), "template_name": "book_chapters"},
+            params={"include_metadata": "false"},
+            headers=auth_headers,
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["chunks"] == sections
+
     def test_template_in_chunking_endpoint(self):
         """Test using templates in the main chunking endpoint."""
         from tldw_Server_API.app.api.v1.endpoints.chunking import process_text_for_chunking_json

@@ -34,7 +34,13 @@ def test_fractional_seconds_are_kept():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("value", [None, "", "   ", "garbage", "2024-13-40", 1700000000, object()])
+@pytest.mark.parametrize(
+    "value",
+    [
+        None, "", "   ", "garbage", "2024-13-40", 1700000000, object(),
+        "0001-01-01T00:00:00+23:59", "9999-12-31T23:59:59-12:00",
+    ],
+)
 def test_unparseable_input_is_none_never_now(value):
     assert parse_iso_utc(value) is None
 

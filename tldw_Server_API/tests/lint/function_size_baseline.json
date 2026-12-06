@@ -79,11 +79,6 @@
     "params": 5,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.chatbooks:import_chatbook": {
-    "lines": 303,
-    "params": 16,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.chunking:process_text_for_chunking_json": {
     "lines": 544,
     "params": 4,
@@ -257,11 +252,6 @@
   "tldw_Server_API.app.core.Character_Chat.character_conversation_factory:_materialize_roleplay_behavior_settings_once": {
     "lines": 446,
     "params": 7,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Character_Chat.modules.character_chat:process_db_messages_to_rich_ui_history": {
-    "lines": 350,
-    "params": 9,
     "reason": null
   },
   "tldw_Server_API.app.core.Character_Chat.modules.character_io:extract_json_from_image_file": {

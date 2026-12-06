@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import sys
 import types
 from pathlib import Path
@@ -8,11 +9,14 @@ from typing import Any
 import numpy as np
 import pytest
 import soundfile as sf  # type: ignore
+from hypothesis import given
+from hypothesis import strategies as st
 
 import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_VibeVoice as vv
 from tldw_Server_API.app.core.exceptions import (
     CancelCheckError,
     STTExecutionPlanError,
+    TranscriptionCancelled,
 )
 
 
@@ -116,6 +120,120 @@ def test_normalize_artifact_from_segments() -> None:
     assert artifact["diarization"]["speakers"] == 1
     assert len(artifact["segments"]) == 2
     assert artifact["segments"][0]["speaker"] == "SPEAKER_1"
+
+
+@pytest.mark.unit
+def test_vllm_untimed_utterances_share_the_recording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core import http_client
+
+    audio = tmp_path / "sample.wav"
+    sf.write(str(audio), np.zeros(30 * 8_000, dtype="float32"), 8_000)
+    settings = _minimal_settings(tmp_path)
+    settings.update(vllm_enabled=True, vllm_base_url="http://127.0.0.1:8000")
+    monkeypatch.setattr(vv, "_resolve_settings", lambda: settings)
+    raw = [{"text": word, "speaker_id": i} for i, word in enumerate(("one", "two", "three"))]
+    raw.insert(1, {"text": " "})
+    monkeypatch.setattr(http_client, "fetch_json", lambda **_: {"utterances": raw})
+
+    artifact = vv.transcribe_with_vibevoice(str(audio))
+
+    assert [(s["start_seconds"], s["end_seconds"], s["speaker_id"]) for s in artifact["segments"]] == [
+        (0, 10, 0), (10, 20, 1), (20, 30, 2)
+    ]
+    assert artifact["text"] == "one two three"
+
+
+@pytest.mark.unit
+def test_partial_timing_preserves_anchors_overlaps_and_zero_length_utterances() -> None:
+    raw = [
+        {"text": "zero", "start_seconds": 0, "start": 3, "end_seconds": 0, "end": 5},
+        {"text": "first", "end": "4"},
+        {"text": "second", "start": "bad"},
+        {"text": "third", "end": float("inf")},
+        {"text": "fourth", "begin": 10, "finish": 14, "speaker_id": 0},
+        {"text": "overlap", "start_time": 12, "end_time": 13},
+        {"text": "last", "start": -8, "end": -3},
+    ]
+    rows = vv._normalize_segments(raw, duration_seconds=18)
+    assert [(row["start_seconds"], row["end_seconds"]) for row in rows] == [
+        (0, 0), (0, 4), (4, 7), (7, 10), (10, 14), (12, 13), (13, 18),
+    ]
+    assert rows[4]["speaker"] == "SPEAKER_0"
+
+
+@pytest.mark.unit
+def test_unknown_duration_keeps_finite_ordered_intervals_after_a_late_anchor() -> None:
+    rows = vv._normalize_segments([
+        {"text": "a", "start": 4, "end": 1},
+        {"text": "b", "start": float("nan"), "end": "-inf"},
+    ], duration_seconds=0)
+    assert [(row["start_seconds"], row["end_seconds"]) for row in rows] == [(4, 4), (4, 4)]
+
+
+@pytest.mark.unit
+@given(st.lists(st.tuples(st.none() | st.floats(), st.none() | st.floats()), max_size=20))
+def test_missing_times_keep_valid_provider_boundaries(
+    times: list[tuple[float | None, float | None]],
+) -> None:
+    segments = [{"text": "spoken", "start": start, "end": end} for start, end in times]
+    rows = vv._normalize_segments(segments, duration_seconds=30.0)
+    for row, (start, end) in zip(rows, times, strict=True):
+        left, right = row["start_seconds"], row["end_seconds"]
+        assert 0 <= left <= right and math.isfinite(right)
+        if start is not None and math.isfinite(start) and start >= 0:
+            assert left == start
+        if end is not None and math.isfinite(end) and end >= left:
+            assert right == end
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("duration", [float("inf"), float("nan")])
+def test_unknown_recording_duration_produces_finite_text_fallback(duration: float) -> None:
+    artifact = vv._normalize_artifact(
+        {"text": "spoken"}, duration_seconds=duration, language_hint="en", model_id="model", source="local", hotwords=[]
+    )
+    assert artifact["segments"] == [{"start_seconds": 0.0, "end_seconds": 0.0, "Text": "spoken"}]
+    assert artifact["usage"]["duration_ms"] is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("at_check", [1, 2], ids=["before_http", "after_http"])
+@pytest.mark.parametrize("callback_fails", [False, True], ids=["cancelled", "check_error"])
+def test_one_shot_http_cancellation_stops_before_local_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at_check: int, callback_fails: bool
+) -> None:
+    from tldw_Server_API.app.core import http_client
+
+    audio = tmp_path / "sample.wav"
+    sf.write(str(audio), np.zeros(80, dtype="float32"), 8_000)
+    settings = _minimal_settings(tmp_path)
+    settings.update(vllm_enabled=True, vllm_base_url="http://127.0.0.1:8000")
+    monkeypatch.setattr(vv, "_resolve_settings", lambda: settings)
+    checks = 0
+    requests = 0
+    cause = OSError("test callback failed")
+
+    def cancel_check() -> bool:
+        nonlocal checks
+        checks += 1
+        if callback_fails and checks == at_check:
+            raise cause
+        return checks == at_check
+
+    def fetch(**_kwargs: Any) -> dict[str, str]:
+        nonlocal requests
+        requests += 1
+        return {"text": "transcribed"}
+
+    monkeypatch.setattr(http_client, "fetch_json", fetch)
+    monkeypatch.setattr(vv, "_load_audio", lambda *args, **kwargs: pytest.fail("unexpected local decode"))
+    monkeypatch.setattr(vv, "_transcribe_local", lambda **kwargs: pytest.fail("unexpected local inference"))
+    with pytest.raises(CancelCheckError if callback_fails else TranscriptionCancelled) as thrown:
+        vv.transcribe_with_vibevoice(str(audio), cancel_check=cancel_check)
+    assert checks == at_check
+    assert requests == at_check - 1
+    if callback_fails:
+        assert thrown.value.__cause__ is cause
 
 
 @pytest.mark.unit
