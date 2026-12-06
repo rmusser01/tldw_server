@@ -118,6 +118,8 @@ Provider-specific extensions:
 Saved grammar resource notes:
 - Grammars are user-scoped and stored in the chat domain.
 - Grammar records expose `validation_status` as `unchecked | valid | invalid`.
+- PATCH accepts `is_archived`, `validation_error`, and `last_validated_at`. Send `null` to clear a description, error, or validation timestamp. List archived grammars with `include_archived=true`.
+- To protect an edit against concurrent changes, include the version returned by GET. A stale edit receives HTTP 409. Fetch the current record before retrying.
 - `DELETE /api/v1/chat/grammars/{grammar_id}` soft-deletes unless `hard_delete=true` is sent.
 
 Minimal example (non-streaming):
