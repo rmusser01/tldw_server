@@ -238,20 +238,22 @@ async def update_annotation(
             detail="Annotation not found",
         )
 
-    row_dict = dict(row)
-    if body.text is None and body.color is None and body.note is None:
-        return _row_to_response(row_dict, media_id)
+    # Legacy clients can send null for required values. Only note is clearable.
+    changes = {
+        key: value
+        for key, value in body.model_dump(exclude_unset=True, mode="json").items()
+        if value is not None or key == "note"
+    }
+    if not changes:
+        return _row_to_response(dict(row), media_id)
 
-    now = _now_iso()
     try:
         updated = repo.update_annotation(
             annotation_id=annotation_id,
             media_id=media_id,
             user_id=user_id,
-            text=body.text,
-            color=body.color.value if body.color is not None else None,
-            note=body.note,
-            updated_at=now,
+            updated_at=_now_iso(),
+            **changes,
         )
     except Exception as e:
         logger.error("Error updating annotation")
@@ -390,12 +392,23 @@ async def sync_annotations(
             )
 
         repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
-        synced_rows = repo.sync_annotations(
-            media_id=media_id,
-            user_id=user_id,
-            annotation_rows=annotation_rows,
-            allow_replay=body.client_ids is not None,
-        )
+        # Validate the whole acknowledgement before committing. An ID-free retry
+        # creates new rows, so even a response conversion error must roll back.
+        with db.transaction():
+            synced_rows = repo.sync_annotations(
+                media_id=media_id,
+                user_id=user_id,
+                annotation_rows=annotation_rows,
+                allow_replay=body.client_ids is not None,
+            )
+            synced_annotations = [_row_to_response(row, media_id) for row in synced_rows]
+            id_mapping = {row["client_id"]: row["id"] for row in synced_rows if row.get("client_id")}
+            return AnnotationSyncResponse(
+                media_id=media_id,
+                synced_count=len(synced_annotations),
+                annotations=synced_annotations,
+                id_mapping=id_mapping or None,
+            )
 
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail="Annotation creation intent changed or is no longer active") from exc
@@ -405,16 +418,6 @@ async def sync_annotations(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to sync annotations",
         ) from e
-
-    synced_annotations = [_row_to_response(dict(row), media_id) for row in synced_rows]
-    id_mapping = {row["client_id"]: row["id"] for row in map(dict, synced_rows) if row.get("client_id")}
-
-    return AnnotationSyncResponse(
-        media_id=media_id,
-        synced_count=len(synced_annotations),
-        annotations=synced_annotations,
-        id_mapping=id_mapping if id_mapping else None,
-    )
 
 
 __all__ = ["router"]

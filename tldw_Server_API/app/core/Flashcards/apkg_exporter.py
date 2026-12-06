@@ -14,8 +14,9 @@ import tempfile
 import time
 import uuid
 import zipfile
+from collections.abc import Iterable
 from datetime import datetime, timezone
-from typing import Optional
+from typing import BinaryIO, Optional
 
 from loguru import logger
 
@@ -316,24 +317,34 @@ def _extract_media_from_html(
 
 
 def export_apkg_from_rows(
-    rows: list[dict],
+    rows: Iterable[dict],
     default_deck_name: str = "Default",
     include_reverse: bool = False,
     *,
     asset_loader=None,
     max_total_media_bytes: int | None = DEFAULT_MAX_TOTAL_MEDIA_BYTES,
 ) -> bytes:
-    """
-    Build an APKG bytes object from flashcard rows returned by list_flashcards().
-    Each row should contain: deck_name, front, back, notes, extra, model_type, ef, interval_days, repetitions, lapses, due_at.
-    """
-    if not rows:
-        raise ValueError("No flashcards to export")
+    """Build an APKG in memory for callers that require bytes."""
+    with io.BytesIO() as output:
+        write_apkg_from_rows(
+            output, rows, default_deck_name, include_reverse,
+            asset_loader=asset_loader, max_total_media_bytes=max_total_media_bytes,
+        )
+        return output.getvalue()
 
-    # Prepare deck ids
-    unique_decks = sorted({r.get("deck_name") or default_deck_name for r in rows})
+
+def write_apkg_from_rows(
+    output: BinaryIO,
+    rows: Iterable[dict],
+    default_deck_name: str = "Default",
+    include_reverse: bool = False,
+    *,
+    asset_loader=None,
+    max_total_media_bytes: int | None = DEFAULT_MAX_TOTAL_MEDIA_BYTES,
+) -> None:
+    """Write an APKG from a single pass over the ordered source rows."""
     base_id = _now_millis()
-    deck_ids: dict[str, int] = {name: base_id + i for i, name in enumerate(unique_decks)}
+    deck_ids: dict[str, int] = {}
 
     # Model ids
     basic_mid = base_id + 100000
@@ -419,17 +430,6 @@ def export_apkg_from_rows(
             crt = _day_start_secs()
             now_ms = _now_millis()
             models_json = _build_models_json(basic_mid, cloze_mid)
-            decks_json = _build_decks_json({deck_ids[name]: name for name in unique_decks})
-            dconf_json = _build_dconf_json()
-            conf_json = _build_conf_json(next(iter(deck_ids.values())))
-            tags_json = {}
-            c.execute(
-                "INSERT INTO col(id,crt,mod,scm,ver,dty,usn,ls,conf,models,decks,dconf,tags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    col_id, crt, now_ms, now_ms, 11, 0, 0, now_ms,
-                    json.dumps(conf_json), json.dumps(models_json), json.dumps(decks_json), json.dumps(dconf_json), json.dumps(tags_json)
-                )
-            )
 
             # Insert notes + cards
             next_new_pos = 1
@@ -474,6 +474,8 @@ def export_apkg_from_rows(
 
             for i, r in enumerate(rows):
                 deck_name = r.get("deck_name") or default_deck_name
+                if deck_name not in deck_ids:
+                    deck_ids[deck_name] = base_id + len(deck_ids)
                 did = deck_ids[deck_name]
                 model_type = r.get("model_type") or ("cloze" if r.get("is_cloze") else "basic")
                 is_cloze = (model_type == 'cloze')
@@ -586,18 +588,30 @@ def export_apkg_from_rows(
                             (cid2, nid, did, 1, _now_secs(), -1, type_v, queue_v, due_v, ivl_v, factor_v, reps_v, lapses_v, 0, 0, 0, 0, "")
                         )
 
+            if not deck_ids:
+                raise ValueError("No flashcards to export")
+            decks_json = _build_decks_json({deck_ids[name]: name for name in sorted(deck_ids)})
+            dconf_json = _build_dconf_json()
+            conf_json = _build_conf_json(deck_ids[min(deck_ids)])
+            tags_json = {}
+            c.execute(
+                "INSERT INTO col(id,crt,mod,scm,ver,dty,usn,ls,conf,models,decks,dconf,tags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    col_id, crt, now_ms, now_ms, 11, 0, 0, now_ms,
+                    json.dumps(conf_json), json.dumps(models_json), json.dumps(decks_json), json.dumps(dconf_json), json.dumps(tags_json)
+                )
+            )
+
             conn.commit()
 
-        # Package zip
-        apkg_bytes = io.BytesIO()
-        with zipfile.ZipFile(apkg_bytes, 'w', zipfile.ZIP_DEFLATED) as z:
+        # Package directly into the caller's seekable destination.
+        with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as z:
             z.write(col_path, arcname='collection.anki2')
             # Build media mapping: index string -> filename
             media_mapping = {str(idx): fname for idx, (fname, _) in enumerate(media_accum)}
             for idx, (_fname, content) in enumerate(media_accum):
                 z.writestr(str(idx), content)
             z.writestr('media', json.dumps(media_mapping))
-        return apkg_bytes.getvalue()
 
 #
 # End of apkg_exporter.py

@@ -59,12 +59,15 @@ try:
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
         OpenAIModelCfg,
         create_embedding,
+        create_embeddings_batch,
         get_embedding_config,
     )
     _RAG_EMBEDDINGS_AVAILABLE = True
 except ImportError:
     _RAG_EMBEDDINGS_AVAILABLE = False
     def create_embedding(*args, **kwargs):  # type: ignore[misc]
+        raise RuntimeError("Embeddings backend unavailable; install required dependencies")
+    def create_embeddings_batch(*args, **kwargs):  # type: ignore[misc]
         raise RuntimeError("Embeddings backend unavailable; install required dependencies")
     def get_embedding_config():  # type: ignore[misc]
         return {"embedding_config": {"default_model_id": ""}}
@@ -207,7 +210,8 @@ class RAGEvaluator:
         self.provider_credentials = provider_credentials
 
         # If either provider or model is not specified (None/empty), treat embeddings as disabled.
-        if not self.embedding_provider or not self.embedding_model:
+        self._embeddings_enabled = bool(self.embedding_provider and self.embedding_model and _RAG_EMBEDDINGS_AVAILABLE)
+        if not self._embeddings_enabled:
             # Minimal config stub to avoid downstream KeyErrors when referenced
             self.embedding_config = {"embedding_config": {"default_model_id": ""}}
             # Explicitly mark as unavailable so property does not probe backends
@@ -261,7 +265,9 @@ class RAGEvaluator:
 
     @property
     def embedding_available(self) -> bool:
-        """Check if embeddings are available (lazy evaluation)."""
+        """Report the last embedding outcome, probing only for an explicit cold status read."""
+        if not self._embeddings_enabled:
+            return False
         if self._embedding_available is None:
             self._embedding_available = self._test_embeddings()
             if not self._embedding_available:
@@ -271,7 +277,8 @@ class RAGEvaluator:
     @embedding_available.setter
     def embedding_available(self, value: bool):
         """Set embedding availability (for testing)."""
-        self._embedding_available = value
+        self._embeddings_enabled = bool(value and self.embedding_provider and self.embedding_model and _RAG_EMBEDDINGS_AVAILABLE)
+        self._embedding_available = self._embeddings_enabled
 
     def _test_embeddings(self) -> bool:
         """Test if embeddings are available."""
@@ -684,21 +691,13 @@ class RAGEvaluator:
 
     async def _evaluate_answer_similarity(self, response: str, ground_truth: str, api_name: str = "openai", model: Optional[str] = None) -> tuple:
         """Evaluate similarity between response and ground truth"""
-        # Imported here rather than at module scope: sklearn pulls scipy and
-        # pandas (~0.9 s, ~1,300 modules) into every process that registers the
-        # evaluations router, which startup does whether or not this runs.
-        from sklearn.metrics.pairwise import cosine_similarity
+        if self._embeddings_enabled:
+            def embed_and_compare() -> float:
+                # Import numerical dependencies and run synchronous provider I/O in the worker.
+                from sklearn.metrics.pairwise import cosine_similarity
 
-        # Use embedding-based similarity if available
-        if self.embedding_available:
-            try:
-                # Get embeddings for both texts (create_embedding is synchronous, so run in executor)
-                loop = asyncio.get_event_loop()
-                response_embedding = await loop.run_in_executor(
-                    None, create_embedding, response, self.embedding_config, self.embedding_model
-                )
-                ground_truth_embedding = await loop.run_in_executor(
-                    None, create_embedding, ground_truth, self.embedding_config, self.embedding_model
+                response_embedding, ground_truth_embedding = create_embeddings_batch(
+                    [response, ground_truth], self.embedding_config, model_id_override=self.embedding_model,
                 )
 
                 # Convert to numpy arrays and calculate cosine similarity
@@ -713,6 +712,15 @@ class RAGEvaluator:
 
                 similarity = _bounded_cosine(cosine_similarity(response_embedding, ground_truth_embedding)[0][0])
 
+                return similarity
+
+            try:
+                similarity = await await_bounded_sync_call(
+                    embed_and_compare,
+                    pool=SYNC_ADAPTER_CALL_POOL,
+                    exhaustion_message="RAG similarity embedding capacity is exhausted",
+                )
+                self._embedding_available = True
                 # Convert similarity to 1-5 scale for consistency
                 # Cosine similarity ranges from -1 to 1, but typically 0 to 1 for text
                 # Map [0, 1] to [1, 5]
@@ -727,7 +735,11 @@ class RAGEvaluator:
                     "method": "embeddings"
                 })
 
+            except DaemonCapacityError:
+                raise
             except _RAG_EVAL_NONCRITICAL_EXCEPTIONS as e:
+                # A later pair may succeed. Only explicit disablement suppresses future calls.
+                self._embedding_available = False
                 logger.warning(
                     "Embedding-based similarity failed error_type={}; using fallback",
                     type(e).__name__,
@@ -735,6 +747,8 @@ class RAGEvaluator:
                 # Only synthesize embeddings in TEST_MODE when an API key was explicitly provided
                 if is_test_mode() and self.api_key and (self.embedding_provider == "openai"):
                     import hashlib
+
+                    from sklearn.metrics.pairwise import cosine_similarity
                     def _cheap_embed(text: str, dim: int = 128):
                         h = hashlib.sha256((text or "").encode("utf-8")).digest()
                         # Expand digest to desired dim deterministically
@@ -762,6 +776,8 @@ class RAGEvaluator:
         else:
             if is_test_mode() and self.api_key and (self.embedding_provider == "openai"):
                 import hashlib
+
+                from sklearn.metrics.pairwise import cosine_similarity
                 def _cheap_embed(text: str, dim: int = 128):
                     h = hashlib.sha256((text or "").encode("utf-8")).digest()
                     vals = []
