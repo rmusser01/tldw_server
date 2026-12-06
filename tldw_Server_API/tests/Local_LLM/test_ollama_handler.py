@@ -1,6 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from tldw_Server_API.app.core.Local_LLM.Ollama_Handler import OllamaHandler
@@ -14,27 +15,18 @@ async def test_ollama_inference_404_pull_then_retry(monkeypatch):
     cfg = OllamaConfig()
     handler = OllamaHandler(cfg, global_app_config={})
 
-    # Pretend ollama is installed
-    monkeypatch.setattr(handler, "is_ollama_installed", lambda: asyncio.sleep(0, result=True))
-    # Model not available initially
-    monkeypatch.setattr(handler, "is_model_available", lambda model_name: asyncio.sleep(0, result=False))
-    # pull_model succeeds
-    monkeypatch.setattr(handler, "pull_model", lambda model_name: asyncio.sleep(0, result="ok"))
-
-    # First request_json raises 404, second returns success
     import tldw_Server_API.app.core.Local_LLM.Ollama_Handler as ol_mod
 
-    calls = {"n": 0}
+    responses = iter([
+        httpx.Response(404, json={"error": "model not found"}),
+        httpx.Response(200, json={"status": "success"}),
+        httpx.Response(200, json={"response": "ok"}),
+    ])
 
-    async def fake_request_json(client, method, url, json=None, headers=None, retries=2, backoff=0.0):
-        if calls["n"] == 0:
-            calls["n"] += 1
-            exc = NetworkError("model not found")
-            setattr(exc, "status_code", 404)
-            raise exc
-        return {"response": "ok"}
+    async def fake_fetch(**kwargs):
+        return next(responses)
 
-    monkeypatch.setattr(ol_mod, "request_json", fake_request_json)
+    monkeypatch.setattr(ol_mod.http_utils, "afetch", fake_fetch)
 
     result = await handler.inference(model_name="m", prompt="hi")
     assert result["response"] == "ok"
@@ -87,14 +79,14 @@ async def test_ollama_serve_model_not_ready(monkeypatch):
     monkeypatch.setattr(ol_mod.psutil, "net_connections", lambda: [])
 
     class DummyStderr:
-        async def read(self):
+        async def read(self, size):
             return b""
 
     class DummyProc:
         def __init__(self):
             self.pid = 123
             self.returncode = None
-            self.stderr = DummyStderr()
+            self.stdout = self.stderr = DummyStderr()
 
         async def wait(self):
             self.returncode = 0
