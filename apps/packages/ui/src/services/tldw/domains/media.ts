@@ -834,6 +834,56 @@ export const mediaMethods = {
     })
   },
 
+  async getDocumentNavigation(
+    mediaId: string | number,
+    options?: {
+      includeGeneratedFallback?: boolean
+      maxDepth?: number
+      maxNodes?: number
+      signal?: AbortSignal
+    }
+  ): Promise<{
+    nodes?: Array<{
+      id?: string
+      title?: string
+      label?: string
+      page?: number
+      start_page?: number
+      level?: number
+      children?: unknown[]
+    }>
+    items?: Array<{
+      id?: string
+      title?: string
+      label?: string
+      page?: number
+      start_page?: number
+      level?: number
+      children?: unknown[]
+    }>
+    tree?: Array<{
+      id?: string
+      title?: string
+      label?: string
+      page?: number
+      start_page?: number
+      level?: number
+      children?: unknown[]
+    }>
+  }> {
+    const id = encodeURIComponent(String(mediaId))
+    const query = buildQuery({
+      include_generated_fallback: options?.includeGeneratedFallback ?? true,
+      max_depth: options?.maxDepth ?? 4,
+      max_nodes: options?.maxNodes ?? 200
+    })
+    return await bgRequest({
+      path: `/api/v1/media/${id}/navigation${query}` as AllowedPath,
+      method: "GET",
+      abortSignal: options?.signal
+    })
+  },
+
   async generateDocumentInsights(
     mediaId: string | number,
     options?: {
@@ -897,6 +947,7 @@ export const mediaMethods = {
       format: string
       data_url?: string
       caption?: string
+      bbox?: number[]
     }>
     total_count: number
   }> {
@@ -913,6 +964,7 @@ export const mediaMethods = {
       format: string
       data_url?: string
       caption?: string
+      bbox?: number[]
     }>
     total_count: number
   }>({
@@ -1056,6 +1108,75 @@ export const mediaMethods = {
   // Document Annotations
   // ─────────────────────────────────────────────────────────────────────────────
 
+  async listAllAnnotations(
+    params?: {
+      q?: string
+      color?: "yellow" | "green" | "blue" | "pink"
+      media_id?: number
+      annotation_type?: "highlight" | "page_note"
+      limit?: number
+      offset?: number
+    },
+    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
+  ): Promise<{
+    annotations: Array<{
+      id: string
+      media_id: number
+      media_title?: string | null
+      media_type?: string | null
+      location: string
+      text: string
+      color: "yellow" | "green" | "blue" | "pink"
+      note?: string
+      annotation_type: "highlight" | "page_note"
+      chapter_title?: string
+      percentage?: number
+      rects?: Array<{ x: number; y: number; width: number; height: number }>
+      quote_prefix?: string
+      quote_suffix?: string
+      created_at: string
+      updated_at: string
+    }>
+    total_count: number
+    limit: number
+    offset: number
+  }> {
+    const query = buildQuery({
+      q: params?.q?.trim() || undefined,
+      color: params?.color,
+      media_id: params?.media_id,
+      annotation_type: params?.annotation_type,
+      limit: params?.limit ?? 50,
+      offset: params?.offset ?? 0
+    })
+    return await bgRequest({
+      path: `/api/v1/media/annotations${query}` as AllowedPath,
+      method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
+  },
+
+  async createMediaFileStreamToken(
+    mediaId: string | number,
+    fileType = "original",
+    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
+  ): Promise<{
+    token: string
+    stream_url: string
+    url: string
+    expires_in: number
+  }> {
+    const id = encodeURIComponent(String(mediaId))
+    const query = buildQuery({ file_type: fileType })
+    return await bgRequest({
+      path: `/api/v1/media/${id}/file-token${query}` as AllowedPath,
+      method: "POST",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
+  },
+
   async listAnnotations(
     mediaId: string | number,
     options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
@@ -1069,6 +1190,11 @@ export const mediaMethods = {
       color: "yellow" | "green" | "blue" | "pink"
       note?: string
       annotation_type: "highlight" | "page_note"
+      chapter_title?: string
+      percentage?: number
+      rects?: Array<{ x: number; y: number; width: number; height: number }>
+      quote_prefix?: string
+      quote_suffix?: string
       created_at: string
       updated_at: string
     }>
@@ -1085,6 +1211,11 @@ export const mediaMethods = {
       color: "yellow" | "green" | "blue" | "pink"
       note?: string
       annotation_type: "highlight" | "page_note"
+      chapter_title?: string
+      percentage?: number
+      rects?: Array<{ x: number; y: number; width: number; height: number }>
+      quote_prefix?: string
+      quote_suffix?: string
       created_at: string
       updated_at: string
     }>
@@ -1107,6 +1238,9 @@ export const mediaMethods = {
       annotation_type?: "highlight" | "page_note"
       chapter_title?: string
       percentage?: number
+      rects?: Array<{ x: number; y: number; width: number; height: number }>
+      quote_prefix?: string
+      quote_suffix?: string
     },
     options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
   ): Promise<{
@@ -1117,6 +1251,11 @@ export const mediaMethods = {
       color: "yellow" | "green" | "blue" | "pink"
       note?: string
       annotation_type: "highlight" | "page_note"
+      chapter_title?: string
+      percentage?: number
+      rects?: Array<{ x: number; y: number; width: number; height: number }>
+      quote_prefix?: string
+      quote_suffix?: string
       created_at: string
       updated_at: string
     }> {
@@ -1129,6 +1268,11 @@ export const mediaMethods = {
       color: "yellow" | "green" | "blue" | "pink"
       note?: string
       annotation_type: "highlight" | "page_note"
+      chapter_title?: string
+      percentage?: number
+      rects?: Array<{ x: number; y: number; width: number; height: number }>
+      quote_prefix?: string
+      quote_suffix?: string
       created_at: string
       updated_at: string
     }>({
@@ -1148,6 +1292,9 @@ export const mediaMethods = {
       text?: string
       color?: "yellow" | "green" | "blue" | "pink"
       note?: string
+      rects?: Array<{ x: number; y: number; width: number; height: number }>
+      quote_prefix?: string
+      quote_suffix?: string
     },
     options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
   ): Promise<{
@@ -1158,6 +1305,11 @@ export const mediaMethods = {
       color: "yellow" | "green" | "blue" | "pink"
       note?: string
       annotation_type: "highlight" | "page_note"
+      chapter_title?: string
+      percentage?: number
+      rects?: Array<{ x: number; y: number; width: number; height: number }>
+      quote_prefix?: string
+      quote_suffix?: string
       created_at: string
       updated_at: string
     }> {
@@ -1171,6 +1323,11 @@ export const mediaMethods = {
       color: "yellow" | "green" | "blue" | "pink"
       note?: string
       annotation_type: "highlight" | "page_note"
+      chapter_title?: string
+      percentage?: number
+      rects?: Array<{ x: number; y: number; width: number; height: number }>
+      quote_prefix?: string
+      quote_suffix?: string
       created_at: string
       updated_at: string
     }>({
@@ -1208,6 +1365,9 @@ export const mediaMethods = {
       annotation_type?: "highlight" | "page_note"
       chapter_title?: string
       percentage?: number
+      rects?: Array<{ x: number; y: number; width: number; height: number }>
+      quote_prefix?: string
+      quote_suffix?: string
     }>,
     clientIds?: string[],
     options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
@@ -1222,6 +1382,11 @@ export const mediaMethods = {
       color: "yellow" | "green" | "blue" | "pink"
       note?: string
       annotation_type: "highlight" | "page_note"
+      chapter_title?: string
+      percentage?: number
+      rects?: Array<{ x: number; y: number; width: number; height: number }>
+      quote_prefix?: string
+      quote_suffix?: string
       created_at: string
       updated_at: string
     }>
@@ -1239,6 +1404,11 @@ export const mediaMethods = {
       color: "yellow" | "green" | "blue" | "pink"
       note?: string
       annotation_type: "highlight" | "page_note"
+      chapter_title?: string
+      percentage?: number
+      rects?: Array<{ x: number; y: number; width: number; height: number }>
+      quote_prefix?: string
+      quote_suffix?: string
       created_at: string
       updated_at: string
     }>

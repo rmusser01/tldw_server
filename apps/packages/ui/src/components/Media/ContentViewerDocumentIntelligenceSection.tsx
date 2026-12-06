@@ -169,14 +169,26 @@ export function ContentViewerDocumentIntelligenceSection({
 
     if (modals.activeIntelligenceTab === 'figures') {
       return (
-        <ul className="space-y-1 text-xs" data-testid="media-intelligence-figures-list">
+        <ul className="space-y-2 text-xs" data-testid="media-intelligence-figures-list">
           {modals.activeDocumentIntelligencePanel.data.map((entry: any, index: number) => (
             <li
               key={`${entry?.id || 'figure'}-${index}`}
-              className="rounded bg-surface2 px-2 py-1 text-text"
+              className="rounded border border-border bg-surface2 p-2 text-text"
               data-testid="media-intelligence-figure-item"
             >
-              {entry?.caption || `Figure ${index + 1}`} (p.{entry?.page ?? '\u2014'})
+              {entry?.data_url ? (
+                <div className="mb-1.5 flex max-h-40 items-center justify-center overflow-hidden rounded bg-surface p-1">
+                  <img
+                    src={entry.data_url}
+                    alt={entry?.caption || `Figure ${index + 1}`}
+                    loading="lazy"
+                    className="max-h-36 w-auto max-w-full object-contain"
+                  />
+                </div>
+              ) : null}
+              <p className="text-xs text-text">
+                {entry?.caption || `Figure ${index + 1}`} (p.{entry?.page ?? '\u2014'})
+              </p>
             </li>
           ))}
         </ul>

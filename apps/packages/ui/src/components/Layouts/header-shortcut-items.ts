@@ -220,7 +220,9 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
         to: DOCUMENT_WORKSPACE_PATH,
         icon: FileSearch,
         labelKey: "option:header.documentWorkspace",
-        labelDefault: "Document Workspace"
+        labelDefault: "Document Workspace",
+        descriptionKey: "option:header.documentWorkspaceDesc",
+        descriptionDefault: "Deep PDF & EPUB reader with highlights, annotations, narration, and document chat"
       },
       {
         id: "repo2txt",

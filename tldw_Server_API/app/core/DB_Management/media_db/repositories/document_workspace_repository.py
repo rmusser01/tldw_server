@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import sqlite3
-from itertools import batched
-from typing import Any
+from typing import Any, Iterable
+
+try:
+    from itertools import batched  # type: ignore[attr-defined]
+except ImportError:
+    def batched(iterable: Iterable[Any], n: int):  # type: ignore[misc]
+        it = iter(iterable)
+        while batch := tuple(itertools.islice(it, n)):
+            yield batch
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
@@ -59,6 +67,33 @@ class DocumentWorkspaceRepository:
         with self.db.transaction() as conn:
             progress: dict[str, Any] | None = self.db._fetchone_with_connection(conn, query, (media_id, user_id))
         return progress
+
+    def get_reading_progress_batch(
+        self, *, media_ids: list[int], user_id: str
+    ) -> dict[int, dict[str, Any]]:
+        """Return reading-progress rows keyed by media_id in bounded parameterized chunks."""
+        unique_ids = sorted({int(mid) for mid in media_ids if int(mid) > 0})
+        if not unique_ids:
+            return {}
+        results: dict[int, dict[str, Any]] = {}
+        with self.db.transaction() as conn:
+            for start in range(0, len(unique_ids), 100):
+                chunk = unique_ids[start : start + 100]
+                placeholders = ", ".join("?" for _ in chunk)
+                query = (
+                    "SELECT media_id, user_id, current_page, total_pages, zoom_level, "
+                    "view_mode, cfi, percentage, last_read_at "
+                    "FROM document_reading_progress "
+                    f"WHERE user_id = ? AND media_id IN ({placeholders})"  # nosec B608
+                )
+                rows = self.db._fetchall_with_connection(conn, query, (user_id, *chunk))
+                for row in rows or []:
+                    row_dict = dict(row)
+                    try:
+                        results[int(row_dict["media_id"])] = row_dict
+                    except (KeyError, TypeError, ValueError):
+                        continue
+        return results
 
     def upsert_reading_progress(
         self,
@@ -128,7 +163,8 @@ class DocumentWorkspaceRepository:
     def list_annotations(self, *, media_id: int, user_id: str) -> list[dict[str, Any]]:
         """Return active annotations for a media item and user."""
         query = """
-        SELECT id, location, text, color, note, annotation_type, chapter_title, percentage, created_at, updated_at
+        SELECT id, location, text, color, note, annotation_type, chapter_title, percentage,
+               rects_json, quote_prefix, quote_suffix, created_at, updated_at
         FROM document_annotations
         WHERE media_id = ? AND user_id = ? AND deleted = ?
         ORDER BY created_at DESC, id ASC
@@ -137,34 +173,96 @@ class DocumentWorkspaceRepository:
             rows: list[dict[str, Any]] = self.db._fetchall_with_connection(conn, query, (media_id, user_id, _ACTIVE))
         return rows
 
-    def list_annotations_for_export(self, *, media_id: int, user_id: str) -> list[dict[str, Any]]:
+    def list_all_annotations(
+        self,
+        *,
+        user_id: str,
+        q: str | None = None,
+        color: str | None = None,
+        media_id: int | None = None,
+        annotation_type: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return paginated active annotations across all non-deleted documents for a user."""
+        conditions = ["a.user_id = ?", "a.deleted = ?", "(m.deleted IS NULL OR m.deleted = ?)"]
+        params: list[Any] = [user_id, _ACTIVE, _ACTIVE]
+        if media_id is not None:
+            conditions.append("a.media_id = ?")
+            params.append(int(media_id))
+        if color:
+            conditions.append("a.color = ?")
+            params.append(color)
+        if annotation_type:
+            conditions.append("a.annotation_type = ?")
+            params.append(annotation_type)
+        if q and q.strip():
+            needle = f"%{q.strip().lower()}%"
+            conditions.append(
+                "(LOWER(a.text) LIKE ? OR LOWER(COALESCE(a.note, '')) LIKE ? OR LOWER(COALESCE(m.title, '')) LIKE ?)"
+            )
+            params.extend([needle, needle, needle])
+
+        where_clause = " AND ".join(conditions)
+        count_sql = (
+            "SELECT COUNT(*) AS cnt "
+            "FROM document_annotations a "
+            "LEFT JOIN Media m ON m.id = a.media_id "
+            f"WHERE {where_clause}"  # nosec B608
+        )
+        list_sql = (
+            "SELECT a.id, a.media_id, a.location, a.text, a.color, a.note, a.annotation_type, "
+            "a.chapter_title, a.percentage, a.rects_json, a.quote_prefix, a.quote_suffix, "
+            "a.created_at, a.updated_at, m.title AS media_title, m.type AS media_type "
+            "FROM document_annotations a "
+            "LEFT JOIN Media m ON m.id = a.media_id "
+            f"WHERE {where_clause} "  # nosec B608
+            "ORDER BY a.created_at DESC, a.id ASC "
+            "LIMIT ? OFFSET ?"
+        )
+        safe_limit = max(1, min(int(limit), 200))
+        safe_offset = max(0, int(offset))
+        with self.db.transaction() as conn:
+            count_row = self.db._fetchone_with_connection(conn, count_sql, tuple(params))
+            total = int((count_row or {}).get("cnt", 0))
+            rows = self.db._fetchall_with_connection(
+                conn, list_sql, tuple([*params, safe_limit, safe_offset])
+            )
+        return [dict(r) for r in (rows or [])], total
+
+    def list_annotations_for_export(
+        self, *, media_id: int, user_id: str, include_geometry: bool = False
+    ) -> list[dict[str, Any]]:
         """Bound rows and text before materializing the canonical export payload."""
         # SQLite SUBSTR stops at NUL; PostgreSQL TEXT cannot contain NUL.
+        geom_select = ", SUBSTR(rects_json, 1, 16385) AS rects_json" if include_geometry else ""
         if self._is_postgres():
-            query = """
-        SELECT 0 AS invalid_text, SUBSTR(location, 1, 65) AS location, SUBSTR(text, 1, 6001) AS text,
-               SUBSTR(color, 1, 16) AS color, SUBSTR(note, 1, 6001) AS note,
-               SUBSTR(annotation_type, 1, 32) AS annotation_type
-        FROM document_annotations
-        WHERE media_id = ? AND user_id = ? AND deleted = ?
-        ORDER BY created_at ASC, id ASC
-        LIMIT 501
-        """
+            query = (
+                "SELECT 0 AS invalid_text, SUBSTR(location, 1, 65) AS location, SUBSTR(text, 1, 6001) AS text, "
+                "SUBSTR(color, 1, 16) AS color, SUBSTR(note, 1, 6001) AS note, "
+                f"SUBSTR(annotation_type, 1, 32) AS annotation_type{geom_select} "  # nosec B608
+                "FROM document_annotations "
+                "WHERE media_id = ? AND user_id = ? AND deleted = ? "
+                "ORDER BY created_at ASC, id ASC "
+                "LIMIT 501"
+            )
         else:
-            query = """
-        SELECT CASE WHEN
-            INSTR(CAST(location AS BLOB), X'00') > 0 OR INSTR(CAST(text AS BLOB), X'00') > 0 OR
-            INSTR(CAST(note AS BLOB), X'00') > 0 OR INSTR(CAST(color AS BLOB), X'00') > 0 OR
-            INSTR(CAST(annotation_type AS BLOB), X'00') > 0 THEN 1 ELSE 0 END AS invalid_text, SUBSTR(location, 1, 65) AS location, SUBSTR(text, 1, 6001) AS text,
-               SUBSTR(color, 1, 16) AS color, SUBSTR(note, 1, 6001) AS note,
-               SUBSTR(annotation_type, 1, 32) AS annotation_type
-        FROM document_annotations
-        WHERE media_id = ? AND user_id = ? AND deleted = ?
-        ORDER BY created_at ASC, id ASC
-        LIMIT 501
-        """
+            geom_nul = " OR INSTR(CAST(rects_json AS BLOB), X'00') > 0" if include_geometry else ""
+            query = (
+                "SELECT CASE WHEN "
+                "INSTR(CAST(location AS BLOB), X'00') > 0 OR INSTR(CAST(text AS BLOB), X'00') > 0 OR "
+                "INSTR(CAST(note AS BLOB), X'00') > 0 OR INSTR(CAST(color AS BLOB), X'00') > 0 OR "
+                f"INSTR(CAST(annotation_type AS BLOB), X'00') > 0{geom_nul} THEN 1 ELSE 0 END AS invalid_text, "
+                "SUBSTR(location, 1, 65) AS location, SUBSTR(text, 1, 6001) AS text, "
+                "SUBSTR(color, 1, 16) AS color, SUBSTR(note, 1, 6001) AS note, "
+                f"SUBSTR(annotation_type, 1, 32) AS annotation_type{geom_select} "  # nosec B608
+                "FROM document_annotations "
+                "WHERE media_id = ? AND user_id = ? AND deleted = ? "
+                "ORDER BY created_at ASC, id ASC "
+                "LIMIT 501"
+            )
         with self.db.transaction() as conn:
-            return self.db._fetchall_with_connection(conn, query, (media_id, user_id, 0))
+            return self.db._fetchall_with_connection(conn, query, (media_id, user_id, _ACTIVE))
 
     def create_annotation(
         self,
@@ -181,12 +279,16 @@ class DocumentWorkspaceRepository:
         percentage: float | None,
         created_at: str,
         updated_at: str,
+        rects_json: str | None = None,
+        quote_prefix: str | None = None,
+        quote_suffix: str | None = None,
     ) -> dict[str, Any]:
         """Insert an annotation row and return it."""
         insert_sql = """
         INSERT INTO document_annotations
-        (id, media_id, user_id, location, text, color, note, annotation_type, chapter_title, percentage, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, media_id, user_id, location, text, color, note, annotation_type, chapter_title, percentage,
+         rects_json, quote_prefix, quote_suffix, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
         with self.db.transaction() as conn:
             self.db._execute_with_connection(
@@ -203,6 +305,9 @@ class DocumentWorkspaceRepository:
                     annotation_type,
                     chapter_title,
                     percentage,
+                    rects_json,
+                    quote_prefix,
+                    quote_suffix,
                     created_at,
                     updated_at,
                 ),
@@ -215,7 +320,8 @@ class DocumentWorkspaceRepository:
     def get_annotation(self, *, annotation_id: str, media_id: int, user_id: str) -> dict[str, Any] | None:
         """Return one active annotation row."""
         query = """
-        SELECT id, location, text, color, note, annotation_type, chapter_title, percentage, created_at, updated_at
+        SELECT id, location, text, color, note, annotation_type, chapter_title, percentage,
+               rects_json, quote_prefix, quote_suffix, created_at, updated_at
         FROM document_annotations
         WHERE id = ? AND media_id = ? AND user_id = ? AND deleted = ?
         """
@@ -234,6 +340,9 @@ class DocumentWorkspaceRepository:
         text: Any = _UNSET,
         color: Any = _UNSET,
         note: Any = _UNSET,
+        rects_json: Any = _UNSET,
+        quote_prefix: Any = _UNSET,
+        quote_suffix: Any = _UNSET,
         updated_at: str,
     ) -> dict[str, Any] | None:
         """Update mutable annotation fields and return the active row."""
@@ -252,6 +361,15 @@ class DocumentWorkspaceRepository:
         if note is not _UNSET:
             updates.append("note = ?")
             params.append(note)
+        if rects_json is not _UNSET:
+            updates.append("rects_json = ?")
+            params.append(rects_json)
+        if quote_prefix is not _UNSET:
+            updates.append("quote_prefix = ?")
+            params.append(quote_prefix)
+        if quote_suffix is not _UNSET:
+            updates.append("quote_suffix = ?")
+            params.append(quote_suffix)
 
         if not updates:
             return existing
@@ -285,7 +403,8 @@ class DocumentWorkspaceRepository:
             "*"
             if allow_replay
             else (
-                "id, client_id, location, text, color, note, annotation_type, chapter_title, percentage, created_at, updated_at"
+                "id, client_id, location, text, color, note, annotation_type, chapter_title, percentage, "
+                "rects_json, quote_prefix, quote_suffix, created_at, updated_at"
             )
         )
         found: dict[tuple[str, str], dict[str, Any]] = {}
@@ -302,7 +421,18 @@ class DocumentWorkspaceRepository:
 
         result = []
         seen_ids = set()
-        intent_fields = ("location", "text", "color", "note", "annotation_type", "chapter_title", "percentage")
+        intent_fields = (
+            "location",
+            "text",
+            "color",
+            "note",
+            "annotation_type",
+            "chapter_title",
+            "percentage",
+            "rects_json",
+            "quote_prefix",
+            "quote_suffix",
+        )
         for row, key in zip(annotation_rows, keys, strict=True):
             saved = found.get(key)
             if allow_replay:
@@ -338,8 +468,8 @@ class DocumentWorkspaceRepository:
         insert_sql = """
         INSERT INTO document_annotations
         (id, media_id, user_id, location, text, color, note, annotation_type, chapter_title, percentage,
-         created_at, updated_at, client_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         rects_json, quote_prefix, quote_suffix, created_at, updated_at, client_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (user_id, media_id, client_id) DO NOTHING
         """
         if allow_replay:
@@ -364,6 +494,9 @@ class DocumentWorkspaceRepository:
                         row["annotation_type"],
                         row.get("chapter_title"),
                         row.get("percentage"),
+                        row.get("rects_json"),
+                        row.get("quote_prefix"),
+                        row.get("quote_suffix"),
                         row["created_at"],
                         row["updated_at"],
                         row.get("client_id") or None,

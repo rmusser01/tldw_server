@@ -3,6 +3,13 @@
 #
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import time
 from typing import Any
 from urllib.parse import quote
 
@@ -10,12 +17,72 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Resp
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import (
+    get_media_db_for_user,
+    managed_media_db_for_owner,
+)
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 import tldw_Server_API.app.core.Storage as _Storage
 
 router = APIRouter(tags=["Media Files"])
+
+_STREAM_TOKEN_TTL_SECONDS = 300
+_EPHEMERAL_STREAM_SECRET = secrets.token_bytes(32)
+
+
+def _get_stream_token_secret() -> bytes:
+    configured = (
+        settings.get("JWT_SECRET_KEY")
+        or os.getenv("JWT_SECRET_KEY")
+        or os.getenv("SINGLE_USER_API_KEY")
+    )
+    if isinstance(configured, str) and configured.strip():
+        return hashlib.sha256(f"media-stream:{configured.strip()}".encode("utf-8")).digest()
+    return _EPHEMERAL_STREAM_SECRET
+
+
+def _create_stream_token(*, user_id: int, media_id: int, file_type: str, ttl_seconds: int = _STREAM_TOKEN_TTL_SECONDS) -> str:
+    payload = {
+        "u": int(user_id),
+        "m": int(media_id),
+        "t": str(file_type or "original"),
+        "exp": int(time.time()) + int(ttl_seconds),
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    sig = hmac.new(_get_stream_token_secret(), encoded.encode("ascii"), hashlib.sha256).digest()
+    sig_b64 = base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
+    return f"{encoded}.{sig_b64}"
+
+
+def _verify_stream_token(token: str, *, expected_media_id: int, expected_file_type: str) -> int:
+    if not token or "." not in token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid stream token")
+    encoded, sig_b64 = token.split(".", 1)
+    expected_sig = hmac.new(
+        _get_stream_token_secret(), encoded.encode("ascii"), hashlib.sha256
+    ).digest()
+    expected_sig_b64 = base64.urlsafe_b64encode(expected_sig).decode("ascii").rstrip("=")
+    if not hmac.compare_digest(sig_b64, expected_sig_b64):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid stream token")
+    try:
+        padded = encoded + "=" * (-len(encoded) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        user_id = int(payload["u"])
+        media_id = int(payload["m"])
+        file_type = str(payload["t"])
+        exp = int(payload["exp"])
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed stream token") from exc
+    if exp < int(time.time()):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Stream token expired")
+    if media_id != int(expected_media_id) or file_type != str(expected_file_type or "original"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Stream token scope mismatch")
+    if user_id <= 0:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid stream token owner")
+    return user_id
 
 
 def _build_content_disposition(disposition_type: str, filename: str) -> str:
@@ -236,8 +303,13 @@ async def get_media_file(
                     headers={"ETag": etag},
                 )
 
-        # Determine Content-Disposition: inline for PDFs (viewable), attachment for others
-        disposition_type = "inline" if mime_type == "application/pdf" else "attachment"
+        # Determine Content-Disposition: inline for PDFs and playable audio/video, attachment for others
+        is_inline_mime = (
+            mime_type == "application/pdf"
+            or mime_type.startswith("audio/")
+            or mime_type.startswith("video/")
+        )
+        disposition_type = "inline" if is_inline_mime else "attachment"
         disposition = _build_content_disposition(disposition_type, original_filename)
 
         # Build base headers
@@ -274,8 +346,14 @@ async def get_media_file(
                 media_id,
             )
 
-            # Stream partial content
+            # Stream partial content (use direct seek when storage supports it)
             async def partial_iterator():
+                range_streamer = getattr(storage, "retrieve_range_stream", None)
+                if callable(range_streamer):
+                    async for chunk in range_streamer(storage_path, start, end):
+                        yield chunk
+                    return
+
                 bytes_sent = 0
                 target_bytes = content_length
                 current_pos = 0
@@ -447,6 +525,76 @@ async def head_media_file(
         content=None,
         headers=headers,
     )
+
+
+@router.post(
+    "/{media_id:int}/file-token",
+    status_code=status.HTTP_200_OK,
+    summary="Issue short-lived Range-capable stream token for media file",
+)
+async def create_media_file_stream_token(
+    media_id: int = Path(..., description="The ID of the media item"),
+    file_type: str = Query(
+        "original",
+        description="Type of file to stream (e.g., 'original', 'thumbnail')",
+    ),
+    db: Any = Depends(get_media_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    """Issue a short-lived HMAC-signed stream token for <audio>/<video> Range streaming."""
+    media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+    if not media:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Media not found or is inactive/trashed",
+        )
+    file_record = db.get_media_file(media_id, file_type)
+    if not file_record or not file_record.get("storage_path"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No {file_type} file available for this media item",
+        )
+    user_id = getattr(current_user, "id_int", None)
+    if user_id is None:
+        user_id = int(getattr(current_user, "id", 1))
+    token = _create_stream_token(user_id=user_id, media_id=media_id, file_type=file_type)
+    stream_url = f"/api/v1/media/{media_id}/stream?token={quote(token, safe='')}&file_type={quote(file_type, safe='')}"
+    return {
+        "token": token,
+        "stream_url": stream_url,
+        "url": stream_url,
+        "expires_in": _STREAM_TOKEN_TTL_SECONDS,
+    }
+
+
+@router.get(
+    "/{media_id:int}/stream",
+    status_code=status.HTTP_200_OK,
+    summary="Stream media file using short-lived signed token with HTTP Range support",
+)
+async def stream_media_file_with_token(
+    media_id: int = Path(..., description="The ID of the media item"),
+    token: str = Query(..., description="Short-lived stream token from POST /{media_id}/file-token"),
+    file_type: str = Query("original", description="Type of file to stream"),
+    range_header: str | None = Header(None, alias="Range"),
+    if_none_match: str | None = Header(None, alias="If-None-Match"),
+):
+    """Stream media bytes with HTTP Range support using a verified single-resource token."""
+    owner_user_id = _verify_stream_token(
+        token,
+        expected_media_id=media_id,
+        expected_file_type=file_type,
+    )
+    with managed_media_db_for_owner(owner_user_id) as db:
+        owner_user = User(id=owner_user_id, username=f"owner-{owner_user_id}", email="")
+        return await get_media_file(
+            media_id=media_id,
+            file_type=file_type,
+            range_header=range_header,
+            if_none_match=if_none_match,
+            db=db,
+            current_user=owner_user,
+        )
 
 
 __all__ = ["router"]
