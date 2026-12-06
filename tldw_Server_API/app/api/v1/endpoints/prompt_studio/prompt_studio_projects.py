@@ -506,21 +506,9 @@ async def delete_project(
             data={"message": f"Project {'permanently' if permanent else 'soft'} deleted"}
         )
 
-    except DatabaseError:
+    except DatabaseError as e:
         logger.error("Database error deleting project")
-        # Fallback: try to mark as archived to keep operation idempotent for tests
-        try:
-            _ = db.update_project(project_id, {"status": "archived"})
-            logger.warning("Fallback archive applied after project delete failure")
-            return StandardResponse(
-                success=True,
-                data={"message": "Project soft deleted (fallback archive applied)"}
-            )
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to delete project"
-            ) from None
+        raise map_db_error_to_http(e, default_detail="Failed to delete project", log_error=False) from e
 
 @router.post("/archive/{project_id}", response_model=StandardResponse, openapi_extra={
     "responses": {

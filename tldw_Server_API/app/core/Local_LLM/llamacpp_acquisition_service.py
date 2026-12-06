@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import errno
 import hashlib
 import inspect
 import ipaddress
 import os
 import re
 import socket
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -59,6 +63,14 @@ class LlamaCppDownloadCancelled(Exception):
     """Raised when a llama.cpp acquisition download observes cancellation."""
 
 
+class PublicationUnsupported(ServerError):
+    """The model volume cannot supply a required publication guarantee."""
+
+    def __init__(self, message: str, code: str):
+        super().__init__(message)
+        self.failure_code = code
+
+
 class LlamaCppDownloadError(ServerError):
     """Retryable download transport failure for llama.cpp acquisition jobs."""
 
@@ -104,13 +116,17 @@ def validate_download_request(
 def validate_download_payload(
     payload: dict[str, Any],
     saved_config: dict[str, Any] | None = None,
+    *,
+    check_remote: bool = True,
 ) -> LlamaCppValidatedDownload:
     """Validate a stored acquisition job payload before the worker downloads it."""
     if not isinstance(payload, dict):
         raise ServerError("Invalid llama.cpp acquisition job payload.")
     config = saved_config if saved_config is not None else _read_saved_config()
     warnings = _string_list(payload.get("warnings"))
-    source_url = _validate_source_url(str(payload.get("source_url") or ""), config, warnings)
+    source_url = str(payload.get("source_url") or "")
+    if check_remote:
+        source_url = _validate_source_url(source_url, config, warnings)
     destination_raw = str(payload.get("destination_path") or "").strip()
     if not destination_raw:
         raise ServerError("Download destination path is required.")
@@ -194,7 +210,7 @@ def validate_completed_download(
     if expected_size_bytes is not None and path.stat().st_size != expected_size_bytes:
         raise ServerError("Downloaded file size did not match expected size.")
     expected_digest = _normalize_sha256(expected_sha256)
-    if expected_digest is not None and _sha256_file(path) != expected_digest:
+    if expected_digest is not None and download_sha256(path) != expected_digest:
         raise ServerError("Downloaded file checksum did not match expected sha256.")
     return []
 
@@ -256,14 +272,62 @@ async def download_to_partial(
         raise LlamaCppDownloadError("Download failed while reading remote asset.") from exc
 
 
+_UNSUPPORTED_LINK_ERRORS = {errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV, errno.EMLINK}
+
+
+def link_if_supported(source: Path, destination: Path) -> bool:
+    """Link siblings if the volume permits it, propagating conflicts and storage failures."""
+    try:
+        os.link(source, destination)
+    except OSError as exc:
+        if exc.errno not in _UNSUPPORTED_LINK_ERRORS:
+            raise
+        return False
+    return True
+
+
+def _rename_exclusive(source: Path, destination: Path) -> None:
+    """Use the OS no-replace rename when the model volume cannot create hard links."""
+    if os.name == "nt":
+        # MoveFileEx without REPLACE_EXISTING is the behavior of os.rename on Windows.
+        source.rename(destination)
+        return
+    # Python's POSIX os.rename always replaces. Only fixed libc calls and flags
+    # are used here, with both sibling pathnames passed as ordinary filesystem bytes.
+    libc = ctypes.CDLL(None, use_errno=True)
+    old, new = os.fsencode(source), os.fsencode(destination)
+    if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        rc = libc.renamex_np(old, new, 4)  # RENAME_EXCL
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        rc = libc.renameat2(-100, old, -100, new, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        rc = -1
+        ctypes.set_errno(errno.ENOTSUP)
+    if rc != 0:
+        error = ctypes.get_errno()
+        if error in _UNSUPPORTED_LINK_ERRORS or error == errno.EINVAL:
+            raise PublicationUnsupported(
+                "This filesystem cannot publish a model atomically without replacing existing files.",
+                "atomic_publication_unavailable",
+            )
+        raise OSError(error, os.strerror(error), str(destination))
+
+
 def promote_partial_download(partial_path: Path, final_path: Path, *, overwrite: bool = False) -> Path:
-    """Atomically move a validated partial file into its final destination path."""
+    """Atomically install the complete file, preserving an existing destination by default."""
     if not partial_path.exists():
         raise ServerError("Partial download file does not exist.")
-    if final_path.exists() and not overwrite:
-        raise ServerError("Destination file already exists; set overwrite=true to replace it.")
     final_path.parent.mkdir(parents=True, exist_ok=True)
-    partial_path.replace(final_path)
+    if overwrite:
+        partial_path.replace(final_path)
+    else:
+        try:
+            if link_if_supported(partial_path, final_path):
+                partial_path.unlink()
+            else:
+                _rename_exclusive(partial_path, final_path)
+        except FileExistsError as exc:
+            raise ServerError("Destination file already exists; set overwrite=true to replace it.") from exc
     return final_path
 
 
@@ -503,7 +567,7 @@ def _string_list(value: Any) -> list[str]:
     return [str(item) for item in value]
 
 
-def _sha256_file(path: Path) -> str:
+def download_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -604,42 +668,38 @@ class _HttpxDownloadStream:
     def __init__(self, url: str, *, timeout_seconds: float) -> None:
         self._url = url
         self._timeout_seconds = timeout_seconds
-        self._client: httpx.AsyncClient | None = None
-        self._response_cm: Any | None = None
+        self._resources = AsyncExitStack()
         self._response: httpx.Response | None = None
         self.total_bytes: int | None = None
 
     async def __aenter__(self) -> _HttpxDownloadStream:
-        self._client = http_client.create_async_client(timeout=self._timeout_seconds)
-        config = await asyncio.to_thread(_read_saved_config)
-        warnings: list[str] = []
-        next_url = self._url
-        for _redirect_count in range(_MAX_DOWNLOAD_REDIRECTS + 1):
-            next_url = await asyncio.to_thread(_validate_source_url, next_url, config, warnings)
-            self._response_cm = self._client.stream("GET", next_url)
-            self._response = await self._response_cm.__aenter__()
-            if self._is_redirect(self._response):
-                location = self._response.headers.get("location")
-                await self._response_cm.__aexit__(None, None, None)
-                self._response_cm = None
-                self._response = None
-                if not location:
-                    raise LlamaCppDownloadError("Download redirect did not include a Location header.")
-                next_url = urljoin(next_url, location)
-                continue
-            self._response.raise_for_status()
-            break
-        else:
+        async with AsyncExitStack() as resources:
+            client = http_client.create_async_client(timeout=self._timeout_seconds)
+            resources.push_async_callback(client.aclose)
+            config = await asyncio.to_thread(_read_saved_config)
+            warnings: list[str] = []
+            next_url = self._url
+            for _redirect_count in range(_MAX_DOWNLOAD_REDIRECTS + 1):
+                next_url = await asyncio.to_thread(_validate_source_url, next_url, config, warnings)
+                async with AsyncExitStack() as opened:
+                    response = await opened.enter_async_context(client.stream("GET", next_url))
+                    if self._is_redirect(response):
+                        location = response.headers.get("location")
+                        if not location:
+                            raise LlamaCppDownloadError("Download redirect did not include a Location header.")
+                        next_url = urljoin(next_url, location)
+                        continue
+                    response.raise_for_status()
+                    self.total_bytes = _content_length(response.headers.get("content-length"))
+                    self._response = response
+                    resources.push_async_exit(opened.pop_all())
+                    self._resources = resources.pop_all()
+                    return self
             raise LlamaCppDownloadError("Download exceeded the maximum redirect count.")
-        self.total_bytes = _content_length(self._response.headers.get("content-length"))
-        return self
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> bool:
-        if self._response_cm is not None:
-            await self._response_cm.__aexit__(exc_type, exc, tb)
-        if self._client is not None:
-            await self._client.aclose()
-        return False
+        self._response = None
+        return await self._resources.__aexit__(exc_type, exc, tb)
 
     async def aiter_bytes(self) -> AsyncIterator[bytes]:
         if self._response is None:

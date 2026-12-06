@@ -213,8 +213,10 @@ class TestCaseManager:
                 test_cases,
                 signature_id=signature_id,
             )
+        except (ConflictError, InputError):
+            raise
         except Exception as exc:  # noqa: BLE001
-            logger.error(f"Failed to create test cases in bulk: {exc}")
+            logger.error("Failed to create test cases in bulk")
             raise DatabaseError(f"Bulk creation failed: {exc}") from exc
 
     ####################################################################################################################

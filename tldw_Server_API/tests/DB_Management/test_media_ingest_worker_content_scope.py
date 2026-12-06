@@ -112,7 +112,6 @@ def ingest_store(request, monkeypatch, tmp_path):
     monkeypatch.setattr(persistence, "create_media_database", factory)
     monkeypatch.setattr(worker.DatabasePaths, "get_media_db_path", lambda owner: tmp_path / f"media-{owner}.db")
     monkeypatch.setattr(worker, "_mark_collection_item_status", lambda **_: None)
-    monkeypatch.setattr(worker, "_sync_collection_item_terminal_result", lambda **_: None)
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
     monkeypatch.delenv("JOBS_DB_URL", raising=False)
     try:
@@ -209,14 +208,29 @@ async def test_document_terminal_warnings_are_not_duplicated_or_mutated(ingest_s
     supplied = list(warnings)
     status, error = ("Error", "controlled analysis failure") if failed else ("Warning", None)
     result_from_processor = processor(monkeypatch, supplied, status=status, error=error)
+    converted = []
+    process_document = worker.process_document_like_item
+
+    async def observe(**kwargs):
+        result = await process_document(**kwargs)
+        converted.append(result)
+        return result
+
+    monkeypatch.setattr(worker, "process_document_like_item", observe)
     jm, job = queued_job(ingest_store)
     with scoped_context(user_id=1):
-        result = await worker._handle_job(job, jm, worker._ProgressState())
-    assert result["warnings"] == (warnings or None)
+        if failed:
+            with pytest.raises(worker.MediaIngestJobError, match=error):
+                await worker._handle_job(job, jm, worker._ProgressState())
+        else:
+            result = await worker._handle_job(job, jm, worker._ProgressState())
+            assert result["media_id"] == converted[0]["db_id"]  # nosec B101
+            assert result["warnings"] == (warnings or None)
+    [item] = converted
+    assert item["warnings"] == (warnings or None)  # nosec B101
     assert result_from_processor["warnings"] == warnings
-    assert result["status"] == status
-    assert result["error"] == error
-    assert (result["media_id"] is None) is failed
+    assert (item["status"], item["error"]) == (status, error)  # nosec B101
+    assert (item["db_id"] is None) is failed  # nosec B101
 
 
 @pytest.mark.asyncio
@@ -323,9 +337,8 @@ async def test_worker_scope_retires_after_failed_or_cancelled_executor(ingest_st
             assert jm.get_job(job["id"])["status"] == "cancelled"
         release.set()
         if exit_kind == "error":
-            result = await task
-            assert result["media_id"] is None
-            assert "controlled persistence failure" in result["error"]
+            with pytest.raises(worker.MediaIngestJobError, match="controlled persistence failure"):
+                await task
         await original_submit(executor, finished.wait, 5)
         assert observed[0] is not None and observed[0].user_id == 1
         assert observed[0].is_admin is False
@@ -452,8 +465,8 @@ async def test_failed_keyword_write_rolls_back_media_and_scope(ingest_store, mon
     payload = job["payload"] if isinstance(job["payload"], dict) else json.loads(job["payload"])
     payload["options"]["keywords"] = "rollback-fixture"
     job["payload"] = payload
-    result = await worker._handle_job(job, jm, worker._ProgressState())
-    assert result["media_id"] is None
+    with pytest.raises(worker.MediaIngestJobError, match="fixture keyword failure"):
+        await worker._handle_job(job, jm, worker._ProgressState())
     db = store.factory("1", db_path=store.root / "media-1.db")
     with scoped_context(user_id=1):
         assert search_media(db, "Amber", search_fields=["title"])[0] == []

@@ -14,11 +14,13 @@ from loguru import logger
 
 from tldw_Server_API.app.core.config import legacy_get as _legacy_get
 from tldw_Server_API.app.core.testing import env_flag_enabled as _env_flag_enabled
+from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.services.lifecycle_worker_specs import (
     WorkerLifecycleContext,
     WorkerSpec,
 )
 from tldw_Server_API.app.services.lifecycle_worker_startup_adapters import (
+    run_start_stop_service_until_stop,
     run_started_task_until_stop,
 )
 from tldw_Server_API.app.services.lifecycle_workers import ManagedWorker, ShutdownPhase
@@ -59,6 +61,14 @@ def provide_auxiliary_worker_specs(
             task_name="claims_review_metrics_scheduler",
             enabled=_claims_review_metrics_scheduler_enabled,
             starter=_start_claims_review_metrics_scheduler_service,
+        ),
+        WorkerSpec(
+            name="personalization_consolidation",
+            task_name="personalization_consolidation_loop",
+            category="auxiliary",
+            phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+            enabled=lambda context: _personalization_consolidation_enabled(context.settings),
+            factory=_run_personalization_consolidation,
         ),
     )
 
@@ -271,13 +281,19 @@ async def _cancel_unregistered_task(task: Any, *, timeout: float = 1.0) -> None:
         logger.debug(f"Auxiliary scheduler raised during startup rollback: {exc}")
 
 
+def _personalization_consolidation_enabled(app_settings: Mapping[str, Any]) -> bool:
+    enabled = _legacy_get("PERSONALIZATION_ENABLED", app_settings.get("PERSONALIZATION_ENABLED", True))
+    return is_truthy(str(enabled)) and not _env_flag_enabled("DISABLE_PERSONALIZATION_CONSOLIDATION")
+
+
+async def _run_personalization_consolidation(_context: WorkerLifecycleContext, stop_event: asyncio.Event) -> None:
+    service = _get_consolidation_service()
+    await run_start_stop_service_until_stop(stop_event, starter=service.start, stopper=service.stop)
+
+
 async def _start_personalization_consolidation(app_settings: Mapping[str, Any]) -> None:
     try:
-        personalization_enabled = bool(
-            _legacy_get("PERSONALIZATION_ENABLED", app_settings.get("PERSONALIZATION_ENABLED", True))
-        )
-        skip_consolidation = _env_flag_enabled("DISABLE_PERSONALIZATION_CONSOLIDATION")
-        if not personalization_enabled or skip_consolidation:
+        if not _personalization_consolidation_enabled(app_settings):
             logger.info("Personalization consolidation disabled (flag or env)")
             return
         consolidation_service = _get_consolidation_service()

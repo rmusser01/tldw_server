@@ -34,6 +34,7 @@ from ....core.Provider_Credentials.provider_credential_runtime import (
 )
 from ..structured_prompts import StructuredPromptAssemblyError
 from .gateway_call import call_prompt_studio_llm
+from .optimization_budget import OptimizationTokenBudget, check_provider_budget, reported_tokens
 from .program_evaluator import ProgramEvaluator
 from .prompt_executor import PromptExecutor
 
@@ -76,6 +77,7 @@ class TestRunner:
         credentials_resolved: bool = False,
         provider_credentials: ProviderCallCredentials | None = None,
         timeout_seconds: Optional[float] = None,
+        budget: OptimizationTokenBudget | None = None,
     ) -> Any:
         provider_name = normalize_provider(provider)
         if not provider_name:
@@ -124,7 +126,7 @@ class TestRunner:
         }
         if provider_credentials is not None:
             request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
-        return call_prompt_studio_llm(provider_name, request, timeout=timeout_seconds)
+        return call_prompt_studio_llm(provider_name, request, timeout=timeout_seconds, budget=budget)
 
     async def run_test_case(
         self,
@@ -172,6 +174,8 @@ class TestRunner:
 
         # Assembly errors are input failures; provider errors stay sanitized.
         prompt_request = None
+        tokens_used = None
+        budget = check_provider_budget()
         try:
             signature = None
             if prompt.get("signature_id"):
@@ -184,7 +188,7 @@ class TestRunner:
                 {"role": "user", "content": prompt_request.get("prompt", "")}
             ]
 
-            async def _dispatch_and_extract() -> str:
+            async def _dispatch_and_extract() -> tuple[str, int | None]:
                 adapter_kwargs: dict[str, Any] = {
                     "provider": provider,
                     "model": model,
@@ -197,6 +201,8 @@ class TestRunner:
                     "credentials_resolved": credentials_resolved,
                     "timeout_seconds": timeout_seconds,
                 }
+                if budget is not None:
+                    adapter_kwargs["budget"] = budget
                 if provider_credentials is not None:
                     adapter_kwargs["provider_credentials"] = provider_credentials
                 response = await await_bounded_sync_call(
@@ -204,9 +210,13 @@ class TestRunner:
                     pool=SYNC_ADAPTER_CALL_POOL,
                     exhaustion_message="Prompt Studio adapter capacity is exhausted",
                 )
-                return self._extract_response_text(response)
+                text = self._extract_response_text(response)
+                tokens = reported_tokens(provider, response)
+                if budget is not None:
+                    budget.estimate_unreported(tokens, text)
+                return text, tokens
 
-            response_text = await await_owned_worker(
+            response_text, tokens_used = await await_owned_worker(
                 _dispatch_and_extract(),
                 on_cancel_success=on_provider_success,
             )
@@ -251,7 +261,6 @@ class TestRunner:
                 }
 
         execution_time_ms = int((time.time() - start_time) * 1000)
-        tokens_used = None
 
         stored_run: dict[str, Any] = {}
         if persist_run:
