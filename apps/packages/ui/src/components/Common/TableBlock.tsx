@@ -55,7 +55,7 @@ function syncStackedTable(table: HTMLTableElement): void {
   const canStack = head?.rows.length === 1 &&
     headerRow !== undefined &&
     !table.tFoot &&
-    !head.querySelector("th :not(code, del, em, strong), [tabindex], [contenteditable]") &&
+    !head.querySelector("th :not(code, del, em, mark, strong), [tabindex], [contenteditable]") &&
     headers.length > 0 &&
     headers.every((cell) =>
       cell.localName === "th" && isUnmerged(cell) && (!cell.scope || cell.scope === "col")) &&
@@ -348,7 +348,7 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
                 : t("table.label", "Table")
             }
             tabIndex={0}
-            className="overflow-x-auto rounded-b-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus">
+            className="markdown-table-scroll-region overflow-x-auto rounded-b-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus">
             <div className="prose dark:prose-invert max-w-none">
               <table
                 ref={ref}
