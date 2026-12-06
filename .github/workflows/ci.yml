@@ -1712,6 +1712,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
+              tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
           - name: product-evaluations-integration
             paths: >-
@@ -3481,6 +3482,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
+              tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
           - name: product-evaluations-integration
             paths: >-
@@ -5056,6 +5058,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
+              tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
           - name: product-evaluations-integration
             paths: >-
@@ -6535,6 +6538,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
+              tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
           - name: product-evaluations-integration
             paths: >-
@@ -8005,6 +8009,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
+              tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
           - name: product-evaluations-integration
             paths: >-
