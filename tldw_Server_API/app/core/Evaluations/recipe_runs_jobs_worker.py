@@ -30,6 +30,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import run_abtest_full
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution import (
@@ -790,13 +791,14 @@ def _execute_summarization_recipe_run(
                 source_text=source_text,
                 run_config=run_config,
             )
+            generation_latency_ms = (time.perf_counter() - started) * 1000.0
             evaluation = _score_summary_with_geval(
                 source_text=source_text,
                 summary=summary,
                 run_config=run_config,
                 reference_summary=reference_summary,
             )
-            latency_ms = (time.perf_counter() - started) * 1000.0
+            total_latency_ms = (time.perf_counter() - started) * 1000.0
             sample_results.append(
                 {
                     "sample_id": sample_id,
@@ -805,7 +807,8 @@ def _execute_summarization_recipe_run(
                     "metrics": dict(evaluation.get("metrics") or {}),
                     "assessment": evaluation.get("assessment"),
                     "average_score": evaluation.get("average_score"),
-                    "latency_ms": latency_ms,
+                    "latency_ms": generation_latency_ms,
+                    "total_latency_ms": total_latency_ms,
                 }
             )
 
@@ -1165,7 +1168,9 @@ def handle_recipe_run_job(
             "reused": True,
         }
 
-    running_metadata = dict(record.metadata)
+    # Legacy interrupted runs can have durable evidence only in their report arguments.
+    running_metadata = dict(recover_recipe_evidence(record.recipe_id, record.metadata))
+    record = record.model_copy(update={"metadata": running_metadata})
     running_metadata["jobs"] = {
         "job_id": job_id,
         "worker_state": "running",
