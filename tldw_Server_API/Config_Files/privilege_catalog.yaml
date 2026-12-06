@@ -75,6 +75,21 @@ scopes:
     feature_flag_id: null
     ownership_predicates: []
     doc_url: https://github.com/rmusser01/tldw_server/blob/dev/Docs/API-related/VN_ASSET_PACKS_API.md
+  - id: vn_assets.cleanup_history
+    description: Read owner-scoped VN asset cleanup history entries for a pack.
+    resource_tags:
+      - vn_assets
+      - audit
+    sensitivity_tier: low
+    rate_limit_class: standard
+    default_roles:
+      - admin
+      - analyst
+      - developer
+      - user
+    feature_flag_id: null
+    ownership_predicates: []
+    doc_url: https://github.com/rmusser01/tldw_server/blob/dev/Docs/API-related/VN_ASSET_PACKS_API.md
   - id: rag.search
     description: Execute RAG searches across organization knowledge bases.
     resource_tags:
