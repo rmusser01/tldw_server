@@ -191,3 +191,136 @@ def test_task_mutations_log_scheduler_sync_failures(reminders_app, monkeypatch):
     assert "880" not in rendered_logs
     assert "/private/" not in rendered_logs
     assert "failed for" not in rendered_logs
+
+
+@pytest.fixture()
+def live_reminders(reminders_app, monkeypatch, tmp_path):
+    """Mount both reminder routes against real per-user SQLite and a paused APS scheduler."""
+    from tldw_Server_API.app.api.v1.endpoints.scheduled_tasks_control_plane import router as control_router
+    from tldw_Server_API.app.services import reminders_scheduler, scheduled_tasks_control_plane_service
+
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.setenv("REMINDERS_SCHEDULER_TZ", "America/New_York")
+    scheduler = reminders_scheduler._RemindersScheduler()
+    monkeypatch.setattr(scheduler, "_enumerate_user_ids", set)
+    monkeypatch.setattr(reminders_scheduler, "get_reminders_scheduler", lambda: scheduler)
+    monkeypatch.setattr(scheduled_tasks_control_plane_service, "get_reminders_scheduler", lambda: scheduler)
+    reminders_app.include_router(control_router, prefix="/api/v1")
+    with TestClient(reminders_app, raise_server_exceptions=False) as client:
+        client.portal.call(scheduler.start)
+        scheduler._aps.pause()
+        try:
+            yield client, scheduler._aps
+        finally:
+            client.portal.call(scheduler.stop)
+
+
+_ONCE = {"title": "Remind me", "schedule_kind": "one_time", "run_at": "2099-05-01T09:00:00"}
+_RECURRING = {"title": "Weekly", "schedule_kind": "recurring", "cron": "0 9 * * MON", "timezone": "Asia/Tokyo"}
+
+
+@pytest.mark.parametrize("payload", [
+    {**_ONCE, "run_at": "not-a-date"},
+    {**_ONCE, "timezone": "Not/A_Timezone"},
+    {**_RECURRING, "cron": "61 * * * *"},
+    {**_RECURRING, "cron": "0 9 31 2 *"},
+    {**_RECURRING, "timezone": "Not/A_Timezone"},
+])
+def test_unusable_create_never_stores_task_or_arms_timer(live_reminders, payload):
+    client, aps = live_reminders
+    response = client.post("/api/v1/tasks", json=payload)
+    assert response.status_code == 422, response.text  # nosec B101
+    assert client.get("/api/v1/tasks").json()["items"] == []  # nosec B101
+    assert aps.get_jobs() == []  # nosec B101
+
+
+@pytest.mark.parametrize("patch", [
+    {"title": None}, {"enabled": None}, {"schedule_kind": None}, {"run_at": None},
+    {"run_at": "not-a-date"}, {"timezone": "Not/A_Timezone"}, {"schedule_kind": "recurring"},
+    {"schedule_kind": "recurring", "cron": "61 * * * *", "timezone": "UTC"},
+])
+def test_unusable_edit_preserves_complete_row_and_original_timer(live_reminders, patch):
+    client, aps = live_reminders
+    created = client.post("/api/v1/tasks", json=_ONCE)
+    assert created.status_code == 201, created.text  # nosec B101
+    previous = created.json()
+    path = f"/api/v1/tasks/{previous['id']}"
+    timer = aps.get_job(previous["id"])
+    assert timer.next_run_time.isoformat() == "2099-05-01T09:00:00-04:00"  # nosec B101
+    response = client.patch(path, json=patch)
+    assert response.status_code == 422, response.text  # nosec B101
+    assert client.get(path).json() == previous  # nosec B101
+    assert aps.get_job(previous["id"]) is timer  # nosec B101
+
+
+@pytest.mark.parametrize("workbench", [False, True])
+def test_patch_returns_actual_timer_and_clears_it_on_disable(live_reminders, workbench):
+    client, aps = live_reminders
+    prefix = "/api/v1/scheduled-tasks/reminders" if workbench else "/api/v1/tasks"
+    created = client.post(prefix, json=_ONCE)
+    assert created.status_code == 201, created.text  # nosec B101
+    raw_id = created.json()["id"].split(":")[-1]
+    patch_path = f"{prefix}/{raw_id}"
+    get_path = f"/api/v1/scheduled-tasks/reminder_task:{raw_id}" if workbench else patch_path
+    rescheduled = client.patch(patch_path, json={"run_at": "2099-05-02T08:00:00+02:00"})
+    assert rescheduled.status_code == 200, rescheduled.text  # nosec B101
+    assert rescheduled.json()["next_run_at"] == "2099-05-02T08:00:00+02:00"  # nosec B101
+    assert client.get(get_path).json()["next_run_at"] == rescheduled.json()["next_run_at"]  # nosec B101
+    assert aps.get_job(raw_id).next_run_time.isoformat() == rescheduled.json()["next_run_at"]  # nosec B101
+    switched = client.patch(patch_path, json={key: _RECURRING[key] for key in ("schedule_kind", "cron", "timezone")})
+    assert switched.status_code == 200, switched.text  # nosec B101
+    assert switched.json()["next_run_at"] == aps.get_job(raw_id).next_run_time.isoformat()  # nosec B101
+    edited = client.patch(patch_path, json={"title": "Renamed"})
+    assert edited.status_code == 200, edited.text  # nosec B101
+    assert edited.json()["next_run_at"] == switched.json()["next_run_at"]  # nosec B101
+    disabled = client.patch(patch_path, json={"enabled": False})
+    assert disabled.status_code == 200, disabled.text  # nosec B101
+    assert disabled.json()["next_run_at"] is None  # nosec B101
+    assert client.get(get_path).json()["next_run_at"] is None  # nosec B101
+    assert aps.get_job(raw_id) is None  # nosec B101
+
+
+def test_legacy_invalid_reminder_can_be_disabled_and_repaired(live_reminders):
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+
+    client, aps = live_reminders
+    db = CollectionsDatabase.for_user(user_id=880)
+    try:
+        # Older API versions accepted this row. Give it a stale next-run value, too.
+        task_id = db.create_reminder_task(
+            title="Legacy", body=None, schedule_kind="one_time", run_at="old date", cron=None, timezone="UTC",
+        )
+        db.update_reminder_task(task_id, {"next_run_at": "2099-01-01T09:00:00+00:00"})
+        path = f"/api/v1/tasks/{task_id}"
+        assert client.patch(path, json={"enabled": False, "run_at": "invalid"}).status_code == 422  # nosec B101
+        disabled = client.patch(path, json={"enabled": False})
+        assert disabled.status_code == 200, disabled.text  # nosec B101
+        assert disabled.json()["next_run_at"] is None  # nosec B101
+        assert aps.get_job(task_id) is None  # nosec B101
+        assert client.patch(path, json={"enabled": True}).status_code == 422  # nosec B101
+
+        new_time = "2099-06-05T10:15:00+00:00"
+        repaired = client.patch(path, json={"enabled": True, "run_at": new_time})
+        assert repaired.status_code == 200, repaired.text  # nosec B101
+        assert client.get(path).json()["next_run_at"] == new_time  # nosec B101
+        assert aps.get_job(task_id).next_run_time.isoformat() == new_time  # nosec B101
+    finally:
+        db.close()
+
+
+def test_delayed_scheduler_write_keeps_disabled_reminder_unscheduled(live_reminders):
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+
+    client, _ = live_reminders
+    task = client.post("/api/v1/tasks", json=_ONCE).json()
+    path = f"/api/v1/tasks/{task['id']}"
+    assert client.patch(path, json={"enabled": False}).status_code == 200  # nosec B101
+    db = CollectionsDatabase.for_user(user_id=880)
+    try:
+        # A scheduler can finish reconciling an older snapshot after another worker disables it.
+        db.update_reminder_task(task["id"], {"next_run_at": task["next_run_at"], "last_status": "queued"})
+        saved = client.get(path).json()
+        assert saved["next_run_at"] is None  # nosec B101
+        assert saved["last_status"] == "queued"  # nosec B101
+    finally:
+        db.close()
