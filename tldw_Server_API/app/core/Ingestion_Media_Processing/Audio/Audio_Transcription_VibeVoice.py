@@ -49,8 +49,8 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
 )
 from tldw_Server_API.app.core.testing import is_truthy
 
-# Global cache for local model components
-_MODEL_CACHE: dict[str, tuple[Any, Any, str]] = {}
+# Retain the latest successful configuration. Active requests keep their own references.
+_MODEL_CACHE: dict[tuple[str, str | None, str, str, bool, Path], tuple[Any, Any, str]] = {}
 _MODEL_LOCK = threading.Lock()
 
 _VIBEVOICE_PARSE_EXCEPTIONS = (TypeError, ValueError, json.JSONDecodeError)
@@ -448,10 +448,7 @@ def _load_local_components(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             "VibeVoice loaded device does not match the execution plan"
         )
 
-    cache_key = (
-        f"{model_id}|{model_revision}|{device}|{dtype_name}|"
-        f"{allow_download}"
-    )
+    cache_key = (model_id, model_revision, device, dtype_name, allow_download, cache_dir)
     with _MODEL_LOCK:
         cached = _MODEL_CACHE.get(cache_key)
         if cached is not None:
@@ -492,6 +489,7 @@ def _load_local_components(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             model = model.to(device)
         model.eval()
 
+        _MODEL_CACHE.clear()
         _MODEL_CACHE[cache_key] = (processor, model, device)
         logger.info("VibeVoice: loaded local model on device '{}'", device)
         return processor, model, device
