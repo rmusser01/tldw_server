@@ -1109,6 +1109,8 @@ class CharactersRAGDB:
 
         def get_message_rag_context(self, message_id: str) -> dict[str, Any] | None: ...
 
+        def get_recent_tagging_messages(self, conversation_id: str, limit: int) -> list[dict[str, str]]: ...
+
         def get_messages_for_conversation(
             self,
             conversation_id: str,
@@ -12183,6 +12185,7 @@ for _message_store_method in (
     "get_message_images",
     "get_message_conversation_id",
     "get_message_by_id",
+    "get_recent_tagging_messages",
     "get_messages_for_conversation",
     "get_recent_memory_messages",
     "count_root_messages_for_conversation",
