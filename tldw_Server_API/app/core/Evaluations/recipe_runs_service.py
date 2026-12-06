@@ -120,6 +120,13 @@ class RecipeRunsService:
         self.user_id = (user_id or "").strip()
         self.recipe_registry = recipe_registry or get_builtin_recipe_registry()
 
+    def record_embedding_apply_audit(self, run_id: str, audit: dict[str, Any]) -> None:
+        """Persist a recommendation apply transition for the authenticated run owner."""
+        if not self.db.record_embedding_apply_audit(
+            run_id, audit, owner_user_id=self.user_id, allow_legacy_unowned=is_single_user_mode()
+        ):
+            raise RecipeRunNotFoundError(run_id)
+
     def list_manifests(self) -> list[RecipeManifest]:
         """Return all manifests in stable recipe-id order."""
         manifests = self.recipe_registry.list_manifests().values()
