@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { ReactElement } from "react"
@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { OsceStationEditor } from "../OsceStationEditor"
 import { createOsceStation, getOsceStation, updateOsceStation } from "@/services/osce"
+import { expectInsideDesignSystemAlert, expectInsideDesignSystemAlertAsync } from "@/test-utils/designSystemAlert"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -93,7 +94,9 @@ describe("OsceStationEditor", () => {
     expect(screen.getByText("Expected key points")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Move checklist item 2 up" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Remove rubric level 1 from domain 1" })).toBeInTheDocument()
-    expect(screen.getByText(/Do not enter real patient information/i)).toBeInTheDocument()
+    const guidance = expectInsideDesignSystemAlert("Use fictional or deidentified scenarios")
+    expect(guidance).toHaveAttribute("role", "alert")
+    expect(guidance).toHaveTextContent("Do not enter real patient information. Keep expected answers out of candidate-facing text.")
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
   })
 
@@ -151,12 +154,23 @@ describe("OsceStationEditor", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Save station" }))
 
-    expect(await screen.findByText("Station creation status is unknown.")).toBeInTheDocument()
-    expect(screen.getByText(/inspect Manage or reload the station list/i)).toBeInTheDocument()
+    const warning = await expectInsideDesignSystemAlertAsync("Station creation status is unknown.")
+    expect(warning).toHaveAttribute("role", "alert")
+    expect(warning).toHaveTextContent(/inspect Manage or reload the station list/i)
     expect(screen.getByLabelText("Station title")).toHaveValue("Preserved draft")
     expect(screen.getByRole("button", { name: "Save station" })).toBeDisabled()
     fireEvent.click(screen.getByRole("button", { name: "Save station" }))
     expect(createOsceStation).toHaveBeenCalledTimes(1)
+  })
+
+  it("lets the caller show the controlled uncertain-create warning without enabling Save", () => {
+    renderWithQueryClient(
+      <OsceStationEditor quizId={7} initialContent={station.content} createStatusUncertain />
+    )
+    fireEvent.change(screen.getByLabelText("Station title"), { target: { value: "Preserved draft" } })
+
+    expect(screen.queryByText("Station creation status is unknown.")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Save station" })).toBeDisabled()
   })
 
   it("keeps a definitive direct station rejection retryable", async () => {
@@ -201,7 +215,7 @@ describe("OsceStationEditor", () => {
     expect(sourceId).toHaveFocus()
   })
 
-  it("preserves a dirty draft across same-station prop refresh and reaches conflict recovery", async () => {
+  it("preserves a dirty draft across a same-station refresh until the user reloads the server version", async () => {
     const view = renderWithQueryClient(
       <OsceStationEditor quizId={7} station={station} />
     )
@@ -228,7 +242,16 @@ describe("OsceStationEditor", () => {
         content: expect.objectContaining({ title: "Local draft" })
       })
     ))
-    expect(await screen.findByText("This station changed on the server.")).toBeInTheDocument()
+    const conflict = await expectInsideDesignSystemAlertAsync("This station changed on the server.")
+    expect(conflict).toHaveAttribute("role", "alert")
+    expect(conflict).toHaveTextContent("Server version 5 was loaded for conflict recovery. Your local draft is unchanged.")
+    expect(screen.getByLabelText("Station title")).toHaveValue("Local draft")
+
+    fireEvent.click(within(conflict).getByRole("button", { name: "Reload server version" }))
+    expect(screen.getByLabelText("Station title")).toHaveValue("Server refresh")
+    expect(conflict).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Save station" })).toBeDisabled()
+    expect(updateOsceStation).toHaveBeenCalledTimes(1)
   })
 
   it("adopts server content when clean or when station identity changes", () => {
@@ -267,12 +290,23 @@ describe("OsceStationEditor", () => {
     fireEvent.change(screen.getByLabelText("Station title"), { target: { value: "Local draft" } })
     fireEvent.click(screen.getByRole("button", { name: "Save station" }))
 
-    expect(await screen.findByText("This station changed on the server.")).toBeInTheDocument()
+    const conflict = await expectInsideDesignSystemAlertAsync("This station changed on the server.")
     expect(screen.getByLabelText("Station title")).toHaveValue("Local draft")
-    fireEvent.click(screen.getByRole("button", { name: "Keep local draft" }))
-    fireEvent.click(screen.getByRole("button", { name: "Save station" }))
-    const confirmButton = await screen.findByRole("button", { name: "Confirm overwrite" })
-    fireEvent.click(confirmButton)
+    fireEvent.click(within(conflict).getByRole("button", { name: "Keep local draft" }))
+    expect(conflict).not.toBeInTheDocument()
+
+    const save = screen.getByRole("button", { name: "Save station" })
+    fireEvent.click(save)
+    const confirmation = expectInsideDesignSystemAlert("Save the local draft against server version 6?")
+    expect(confirmation).toHaveAttribute("role", "alert")
+    fireEvent.click(within(confirmation).getByRole("button", { name: "Cancel" }))
+    expect(confirmation).not.toBeInTheDocument()
+    expect(screen.getByLabelText("Station title")).toHaveValue("Local draft")
+    expect(updateOsceStation).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(save)
+    const retryConfirmation = expectInsideDesignSystemAlert("Save the local draft against server version 6?")
+    fireEvent.click(within(retryConfirmation).getByRole("button", { name: "Confirm overwrite" }))
 
     await waitFor(() => expect(updateOsceStation).toHaveBeenLastCalledWith(
       7,
@@ -392,8 +426,11 @@ describe("OsceStationEditor", () => {
 
     fireEvent.change(screen.getByLabelText("Station title"), { target: { value: "Changed title" } })
 
-    expect(screen.getByText("Recommended duration must be a whole number of seconds.")).toBeInTheDocument()
-    expect(screen.getByText("Document citation page numbers must be whole numbers.")).toBeInTheDocument()
+    const validation = expectInsideDesignSystemAlert("Complete required station fields")
+    expect(validation).toHaveAttribute("role", "alert")
+    const errors = within(validation).getByRole("list")
+    expect(errors).toHaveTextContent("Recommended duration must be a whole number of seconds.")
+    expect(errors).toHaveTextContent("Document citation page numbers must be whole numbers.")
     expect(screen.getByRole("spinbutton", { name: "Recommended duration in seconds" })).toHaveAttribute("step", "30")
     expect(screen.getByRole("spinbutton", { name: "Patient context citation 1 page number" })).toHaveAttribute("step", "1")
     expect(screen.getByRole("button", { name: "Save station" })).toBeDisabled()
