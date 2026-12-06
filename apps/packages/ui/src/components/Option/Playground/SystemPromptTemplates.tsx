@@ -532,7 +532,7 @@ export const SystemPromptTemplatesModal: React.FC<Props> = ({
                         {template.tags.map((tag) => (
                           <span
                             key={tag}
-                            className="rounded bg-surface-hover px-1.5 py-0.5 text-[10px] text-text-subtle"
+                            className="rounded bg-surface-hover px-1.5 py-0.5 text-caption text-text-subtle"
                           >
                             {tag}
                           </span>

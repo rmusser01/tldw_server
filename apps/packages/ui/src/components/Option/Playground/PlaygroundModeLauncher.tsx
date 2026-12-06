@@ -56,7 +56,7 @@ export const PlaygroundModeLauncher: React.FC<PlaygroundModeLauncherProps> =
 
     const content = (
       <div onKeyDown={handleEscape} className="flex w-72 flex-col gap-1 p-1">
-        <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+        <div className="px-2 py-1 text-label font-semibold uppercase tracking-wider text-text-muted">
           {t("playground:composer.modes", "Modes")}
         </div>
         {/* Modes holds conversation modes only (CC-08, decision [1]). Search &

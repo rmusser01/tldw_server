@@ -183,7 +183,7 @@ export const PlaygroundMcpSettingsModal: React.FC<PlaygroundMcpSettingsModalProp
                         >
                           <div className="flex flex-col">
                             <span className="text-sm">{catalog.name}</span>
-                            <span className="text-[11px] text-text-muted">
+                            <span className="text-caption text-text-muted">
                               ID {catalog.id}
                             </span>
                           </div>
@@ -206,7 +206,7 @@ export const PlaygroundMcpSettingsModal: React.FC<PlaygroundMcpSettingsModalProp
                         >
                           <div className="flex flex-col">
                             <span className="text-sm">{catalog.name}</span>
-                            <span className="text-[11px] text-text-muted">
+                            <span className="text-caption text-text-muted">
                               ID {catalog.id}
                             </span>
                           </div>
@@ -229,7 +229,7 @@ export const PlaygroundMcpSettingsModal: React.FC<PlaygroundMcpSettingsModalProp
                         >
                           <div className="flex flex-col">
                             <span className="text-sm">{catalog.name}</span>
-                            <span className="text-[11px] text-text-muted">
+                            <span className="text-caption text-text-muted">
                               ID {catalog.id}
                             </span>
                           </div>
@@ -326,7 +326,7 @@ export const PlaygroundMcpSettingsModal: React.FC<PlaygroundMcpSettingsModalProp
                 </Select>
               </div>
               {isSmallModel && (
-                <div className="rounded-md border border-border bg-surface2/60 px-2 py-1 text-[11px] text-text-muted">
+                <div className="rounded-md border border-border bg-surface2/60 px-2 py-1 text-caption text-text-muted">
                   {t(
                     "playground:composer.mcpSmallModelHint",
                     "Small/fast model: use catalog/module filters or the discovery tools (mcp.catalogs.list → mcp.modules.list → mcp.tools.list) to keep tool context light."

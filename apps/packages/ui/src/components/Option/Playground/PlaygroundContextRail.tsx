@@ -360,7 +360,7 @@ export const PlaygroundContextRail = ({
                         </span>
                         {source.state && source.state !== "active" && (
                           <span
-                            className={`rounded-full border px-1.5 py-0.5 text-[10px] ${sourceStateClass(
+                            className={`rounded-full border px-1.5 py-0.5 text-caption ${sourceStateClass(
                               source.state,
                             )}`}
                           >

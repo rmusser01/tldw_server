@@ -87,7 +87,7 @@ export const ConversationBranching: React.FC<Props> = ({
         )}
       </p>
       <div className="space-y-2">
-        <div className="text-[10px] font-medium uppercase tracking-wide text-text-subtle">
+        <div className="text-label font-medium uppercase tracking-wide text-text-subtle">
           {t("playground:branching.branchFrom", "Branch from")}
         </div>
         <div className="max-h-48 space-y-1 overflow-y-auto">
@@ -104,7 +104,7 @@ export const ConversationBranching: React.FC<Props> = ({
                 className="flex w-full items-start gap-2 rounded-lg border border-border p-2 text-left transition-colors hover:border-primary/50 hover:bg-surface-hover">
                 <MessageSquare className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-text-muted" />
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1 text-[10px] text-text-subtle">
+                  <div className="flex items-center gap-1 text-caption text-text-subtle">
                     <span>#{msg.index + 1}</span>
                     <ChevronRight className="h-3 w-3" />
                     <span className="capitalize">{msg.role}</span>
@@ -332,7 +332,7 @@ export const BranchIndicator: React.FC<BranchIndicatorProps> = ({
       <button
         type="button"
         onClick={onClick}
-        className={`flex items-center gap-1 rounded bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/20 ${className || ""}`}>
+        className={`flex items-center gap-1 rounded bg-accent/10 px-1.5 py-0.5 text-caption font-medium text-accent hover:bg-accent/20 ${className || ""}`}>
         <GitBranch className="h-3 w-3" />
         {branchCount}
       </button>
