@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_reposi
 #
 # Local Imports
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock, LockAcquisitionError
 from tldw_Server_API.app.core.Utils.Utils import logging
 
 try:  # Optional embeddings dependencies
@@ -326,6 +327,7 @@ def get_safe_checkpoint_path(
     checkpoint_dir: Optional[Path] = None,
     *,
     identity_scope: Optional[str] = None,
+    import_key: Optional[dict[str, Any]] = None,
 ) -> Path:
     """Generate safe checkpoint file path.
 
@@ -333,6 +335,7 @@ def get_safe_checkpoint_path(
         wiki_name: Wiki name for checkpoint
         checkpoint_dir: Directory for checkpoint files (default: current directory)
         identity_scope: Optional request identity used to isolate resumable state
+        import_key: Content and processing identity for revision-based checkpoints
 
     Returns:
         Safe Path object for checkpoint file
@@ -351,7 +354,10 @@ def get_safe_checkpoint_path(
     # Construct checkpoint filename
     scope_suffix = ""
     normalized_scope = str(identity_scope).strip() if identity_scope is not None else ""
-    if normalized_scope:
+    if import_key is not None:
+        identity = json.dumps([normalized_scope, import_key], sort_keys=True, separators=(",", ":"))
+        scope_suffix = "_v2_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    elif normalized_scope:
         scope_digest = hashlib.sha256(normalized_scope.encode("utf-8")).hexdigest()[:16]
         scope_suffix = f"_{scope_digest}"
     checkpoint_filename = f"{safe_wiki_name}{scope_suffix}_import_checkpoint.json"
@@ -603,6 +609,10 @@ def _mediawiki_collection_name(wiki_name: str) -> str:
     return safe_wiki
 
 
+def _mediawiki_vector_user_id(user_id: Optional[str]) -> str:
+    return (str(user_id).strip() if user_id is not None else "") or str(settings.get("SINGLE_USER_FIXED_ID", 1))
+
+
 def _store_mediawiki_chunks_in_vector_db(
     *,
     chunks: list[dict[str, Any]],
@@ -616,6 +626,14 @@ def _store_mediawiki_chunks_in_vector_db(
     vector_user_id: Optional[str] = None,
     chroma_manager: Any | None = None,
 ) -> tuple[bool, str]:
+    indexed_chunks = [
+        (idx, ch)
+        for idx, ch in enumerate(chunks)
+        if isinstance(ch, dict) and str(ch.get("text") or "").strip()
+    ]
+    if not indexed_chunks:
+        return True, "No chunk text available for embeddings; skipped vector storage."
+
     if ChromaDBManager is None or create_embeddings_batch is None:
         return False, "Embeddings dependencies unavailable."
 
@@ -635,11 +653,7 @@ def _store_mediawiki_chunks_in_vector_db(
         "embedding_config": embedding_config,
     }
 
-    resolved_vector_user_id = (
-        str(vector_user_id).strip() if vector_user_id is not None else ""
-    )
-    if not resolved_vector_user_id:
-        resolved_vector_user_id = str(settings.get("SINGLE_USER_FIXED_ID", 1))
+    resolved_vector_user_id = _mediawiki_vector_user_id(vector_user_id)
     owns_manager = chroma_manager is None
     manager = chroma_manager
     if manager is None:
@@ -650,16 +664,7 @@ def _store_mediawiki_chunks_in_vector_db(
             )
         except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
             return False, f"Vector store init failed: {exc}"
-
     try:
-        indexed_chunks = [
-            (idx, ch)
-            for idx, ch in enumerate(chunks)
-            if isinstance(ch, dict) and str(ch.get("text") or "").strip()
-        ]
-        if not indexed_chunks:
-            return False, "No chunk text available for embeddings."
-
         texts = [str(ch.get("text")) for _, ch in indexed_chunks]
         model_id = embedding_config.get("default_model_id")
         try:
@@ -781,7 +786,8 @@ def process_single_item(
                     result = get_media_repository(db_instance).add_media_with_keywords(
                         url=url,
                         title=title,
-                        media_type="mediawiki_page",  # Adjusted type
+                        media_type="mediawiki_page",
+                        touch_existing=False,
                         content=content,
                         keywords=["mediawiki", wiki_name, "page"],
                         prompt="",
@@ -794,7 +800,8 @@ def process_single_item(
                 result = media_writer.add_media_with_keywords(
                     url=url,
                     title=title,
-                    media_type="mediawiki_page",  # Adjusted type
+                    media_type="mediawiki_page",
+                    touch_existing=False,
                     content=content,
                     keywords=["mediawiki", wiki_name, "page"],
                     prompt="",
@@ -820,28 +827,35 @@ def process_single_item(
 
         vector_store_error = None
         if store_to_vector_db and media_id:
-            success, message = _store_mediawiki_chunks_in_vector_db(
-                chunks=chunks,
-                media_id=media_id,
-                title=title,
-                wiki_name=wiki_name,
-                page_id=item.get("page_id"),
-                revision_id=item.get("revision_id"),
-                api_name_vector_db=api_name_vector_db,
-                api_key_vector_db=api_key_vector_db,
-                vector_user_id=vector_user_id,
-                chroma_manager=chroma_manager,
+            has_vector_text = any(
+                isinstance(ch, dict) and str(ch.get("text") or "").strip()
+                for ch in chunks
             )
-            if success:
-                processed_data["message"] += f" {message}"
+            if not has_vector_text:
+                processed_data["message"] += " No chunk text available for embeddings; skipped vector storage."
             else:
-                vector_store_error = message
-                logging.warning(
-                    "Vector storage skipped for '%s': %s",
-                    title,
-                    message,
+                success, message = _store_mediawiki_chunks_in_vector_db(
+                    chunks=chunks,
+                    media_id=media_id,
+                    title=title,
+                    wiki_name=wiki_name,
+                    page_id=item.get("page_id"),
+                    revision_id=item.get("revision_id"),
+                    api_name_vector_db=api_name_vector_db,
+                    api_key_vector_db=api_key_vector_db,
+                    vector_user_id=vector_user_id,
+                    chroma_manager=chroma_manager,
                 )
-                processed_data["message"] += f" Skipped vector storage ({message})."
+                if success:
+                    processed_data["message"] += f" {message}"
+                else:
+                    vector_store_error = message
+                    logging.warning(
+                        "Vector storage skipped for '%s': %s",
+                        title,
+                        message,
+                    )
+                    processed_data["message"] += f" Skipped vector storage ({message})."
         elif store_to_vector_db and not media_id:
             logging.warning(
                 f"Cannot store to vector DB for '{title}': media_id is missing (store_to_db may be False or failed).")
@@ -881,11 +895,12 @@ def process_single_item(
         }
 
 
-def load_checkpoint(file_path: str) -> int:
+def load_checkpoint(file_path: str, *, position_field: str = "last_processed_id") -> int:
     """Load checkpoint from file.
 
     Args:
         file_path: Path to checkpoint file (must be within ./checkpoints directory)
+        position_field: Position used by this checkpoint format
 
     Returns:
         The last processed ID from the checkpoint, or 0 if not found/invalid
@@ -915,13 +930,14 @@ def load_checkpoint(file_path: str) -> int:
     try:
         with open(resolved_path) as f:
             data = json.load(f)
-            return data.get('last_processed_id', 0)
+            position = data.get(position_field) if isinstance(data, dict) else None
+            return position if type(position) is int and position >= 0 else 0
     except (json.JSONDecodeError, OSError):
         logging.warning("Checkpoint file is corrupted or unreadable. Starting from beginning.")
         return 0
 
 
-def save_checkpoint(file_path: str, last_processed_id: int):
+def save_checkpoint(file_path: str, last_processed_id: int, *, position_field: str = "last_processed_id") -> None:
     # Check for null bytes
     if '\x00' in str(file_path):
         raise InvalidStoragePathError("Null byte in checkpoint path")
@@ -952,7 +968,7 @@ def save_checkpoint(file_path: str, last_processed_id: int):
     fd, temp_path = tempfile.mkstemp(dir=safe_path.parent, prefix='.tmp_', suffix='.json')
     try:
         with os.fdopen(fd, 'w') as f:
-            json.dump({'last_processed_id': last_processed_id}, f)
+            json.dump({position_field: last_processed_id}, f)
         # Atomic rename (on POSIX systems)
         Path(temp_path).replace(safe_path)
     except Exception:
@@ -960,6 +976,23 @@ def save_checkpoint(file_path: str, last_processed_id: int):
         with contextlib.suppress(OSError):
             os.unlink(temp_path)
         raise
+
+
+def _checkpoint_writer_scope(explicit_scope: Optional[str], media_writer: Any) -> Optional[str]:
+    """Identify the primary destination independently of the optional vector owner."""
+    if explicit_scope and str(explicit_scope).strip():
+        return str(explicit_scope).strip()
+    session = getattr(media_writer, "session", media_writer)
+    owner = getattr(session, "client_id", None)
+    if owner is None:
+        # An opaque custom writer needs its caller to supply a stable identity to resume.
+        return None
+    config = getattr(getattr(session, "backend", None), "config", None)
+    return json.dumps([
+        str(owner), str(getattr(session, "db_path", "")),
+        getattr(config, "pg_host", None), getattr(config, "pg_port", None), getattr(config, "pg_database", None),
+        getattr(session, "org_id", None), getattr(session, "team_id", None),
+    ])
 
 
 def import_mediawiki_dump(
@@ -977,6 +1010,7 @@ def import_mediawiki_dump(
         media_writer: Any | None = None,
         vector_user_id: Optional[str] = None,
         checkpoint_identity_scope: Optional[str] = None,
+        staged_dump_sha256: Optional[str] = None,
 ) -> Iterator[dict[str, Any]]:
     try:
         # Sanitize wiki_name and validate file_path
@@ -990,41 +1024,59 @@ def import_mediawiki_dump(
         cfg = get_mediawiki_import_config()
         final_chunk_options = chunk_options_override if chunk_options_override else cfg.get('chunking', {})
 
-        # Get safe checkpoint path
-        normalized_vector_user_id = (
-            str(vector_user_id).strip() if vector_user_id is not None else ""
-        )
-        normalized_checkpoint_scope = (
-            str(checkpoint_identity_scope).strip()
-            if checkpoint_identity_scope is not None
-            else normalized_vector_user_id
-        )
-        checkpoint_file = (
-            get_safe_checkpoint_path(
-                safe_wiki_name,
-                identity_scope=normalized_checkpoint_scope,
-            )
-            if normalized_checkpoint_scope
-            else get_safe_checkpoint_path(safe_wiki_name)
-        )
-        last_processed_id = 0
-        if store_to_db:  # Checkpoints only make sense if we are saving progress to DB
-            last_processed_id = load_checkpoint(str(checkpoint_file))
-
-        # Single-pass import: the pre-count decompressed+parsed the ENTIRE
-        # dump (up to 10GB) just to produce a progress denominator. Emit
-        # indeterminate progress (None) while streaming and finalize
-        # total_pages once the pass completes.
+        # Single-pass import: stream without a pre-count pass, emit indeterminate
+        # progress while streaming, and finalize total_pages once the pass completes.
         processed_pages_count = 0
         announced_total = False
-
+        failed_revisions = 0
+        position = 0
         with contextlib.ExitStack() as stack:
+            checkpoint_file = None
+            completed_revisions = 0
             shared_media_writer = media_writer
-            if store_to_db and shared_media_writer is None:
-                db_instance = stack.enter_context(
-                    managed_media_database(client_id="mediawiki_import")
+            checkpoint_scope = None
+            if store_to_db:
+                if shared_media_writer is None:
+                    db_instance = stack.enter_context(managed_media_database(client_id="mediawiki_import"))
+                    shared_media_writer = get_media_repository(db_instance)
+                    checkpoint_scope = _checkpoint_writer_scope(checkpoint_identity_scope, db_instance) or "mediawiki_import"
+                else:
+                    checkpoint_scope = _checkpoint_writer_scope(checkpoint_identity_scope, shared_media_writer)
+            if checkpoint_scope is not None:
+                if staged_dump_sha256 is None:
+                    with safe_file_path.open("rb") as source:
+                        staged_dump_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
+                vector_target = None
+                if store_to_vector_db:
+                    embedding_config = _build_mediawiki_embedding_config(
+                        api_name_vector_db=api_name_vector_db, api_key_vector_db=None,
+                    )
+                    model_id = (embedding_config or {}).get("default_model_id")
+                    model = (embedding_config or {}).get("models", {}).get(model_id, {})
+                    vector_target = {
+                        "user": _mediawiki_vector_user_id(vector_user_id),
+                        "collection": _mediawiki_collection_name(wiki_name),
+                        "model": model_id,
+                        "api_url": model.get("api_url"),
+                        "chunk_size": final_chunk_options.get(
+                            "max_size", cfg.get("chunking", {}).get("default_size", 1000)
+                        ),
+                    }
+                checkpoint_file = get_safe_checkpoint_path(
+                    safe_wiki_name,
+                    identity_scope=checkpoint_scope,
+                    import_key={
+                        "wiki": wiki_name,
+                        "dump_sha256": staged_dump_sha256,
+                        "namespaces": sorted(set(namespaces or ())),
+                        "skip_redirects": skip_redirects,
+                        "vectors": vector_target,
+                    },
                 )
-                shared_media_writer = get_media_repository(db_instance)
+                stack.enter_context(FileLock(checkpoint_file.with_suffix(".lock"), timeout=0))
+                completed_revisions = load_checkpoint(str(checkpoint_file), position_field="completed_revisions")
+                if not checkpoint_file.exists():
+                    save_checkpoint(str(checkpoint_file), 0, position_field="completed_revisions")
 
             shared_chroma_manager = None
             if (
@@ -1039,10 +1091,7 @@ def import_mediawiki_dump(
                 )
                 user_db_base_dir = settings.get("USER_DB_BASE_DIR")
                 if embedding_config and user_db_base_dir:
-                    resolved_vector_user_id = (
-                        normalized_vector_user_id
-                        or str(settings.get("SINGLE_USER_FIXED_ID", 1))
-                    )
+                    resolved_vector_user_id = _mediawiki_vector_user_id(vector_user_id)
                     user_embedding_config: dict[str, Any] = {
                         "USER_DB_BASE_DIR": user_db_base_dir,
                         "embedding_config": embedding_config,
@@ -1061,13 +1110,14 @@ def import_mediawiki_dump(
                         )
                         shared_chroma_manager = None
 
-            for item_dict in parse_mediawiki_dump(
+            revisions = parse_mediawiki_dump(
                 safe_file_path,
                 namespaces,
                 skip_redirects,
                 allowed_dir=resolved_allowed_dir,
                 prevalidated_path=safe_file_path,
-            ):
+            )
+            for position, item_dict in enumerate(revisions, start=1):
                 current_page_id = item_dict.get('page_id', 0)
                 processed_pages_count += 1
                 if not announced_total:
@@ -1079,7 +1129,7 @@ def import_mediawiki_dump(
                     }
                 current_title = item_dict.get('title', 'Unknown Title')
 
-                if store_to_db and current_page_id <= last_processed_id:
+                if position <= completed_revisions:
                     if progress_callback:
                         progress_callback(None, f"Skipped (checkpoint): {current_title}")
                     yield {
@@ -1106,9 +1156,12 @@ def import_mediawiki_dump(
                     chroma_manager=shared_chroma_manager,
                 )
 
-                if store_to_db and processed_item_details.get("status") == "Success" and processed_item_details.get(
-                        "media_id") is not None:
-                    save_checkpoint(str(checkpoint_file), current_page_id)
+                if processed_item_details.get("status") != "Success" or (
+                    store_to_db and processed_item_details.get("media_id") is None
+                ):
+                    failed_revisions += 1
+                elif checkpoint_file is not None and not failed_revisions:
+                    save_checkpoint(str(checkpoint_file), position, position_field="completed_revisions")
 
                 if progress_callback:
                     progress_callback(None, f"Processed page: {current_title}")
@@ -1120,6 +1173,9 @@ def import_mediawiki_dump(
                     "progress_percent": None,
                 }
 
+            if checkpoint_file is not None and not failed_revisions:
+                checkpoint_file.unlink(missing_ok=True)
+
         total_pages = processed_pages_count
         if not announced_total:
             # Zero-page dump (empty/filtered): preserve the contract of an
@@ -1127,32 +1183,23 @@ def import_mediawiki_dump(
             yield {"type": "progress_total", "total_pages": 0,
                    "message": f"No pages matched for '{wiki_name}'."}
 
-        if store_to_db and checkpoint_file.exists():
-            try:
-                # Validate checkpoint file path before deletion to ensure it's still safe
-                checkpoint_resolved = checkpoint_file.resolve()
-                checkpoints_dir = Path('./checkpoints').resolve()
+        if failed_revisions:
+            yield {
+                "type": "summary",
+                "status": "failed" if failed_revisions == position else "partial",
+                "total_pages": total_pages,
+                "failed_revisions": failed_revisions,
+                "message": f"MediaWiki import incomplete. {failed_revisions} revision(s) need retry.",
+            }
+        else:
+            yield {
+                "type": "summary",
+                "total_pages": total_pages,
+                "message": f"Successfully processed MediaWiki dump: {wiki_name}. Processed {processed_pages_count}/{total_pages} pages.",
+            }
 
-                # Use os.path.commonpath to verify the file is still within expected directory
-                try:
-                    common_path = os.path.commonpath([str(checkpoint_resolved), str(checkpoints_dir)])
-                    if common_path == str(checkpoints_dir):
-                        checkpoint_file.unlink()
-                        logging.info(f"Successfully removed checkpoint file: {checkpoint_file}")
-                    else:
-                        logging.warning(f"Checkpoint file {checkpoint_file} is outside expected directory, not removing")
-                except ValueError:
-                    # Paths are on different drives or incomparable
-                    logging.warning(f"Checkpoint file {checkpoint_file} path validation failed, not removing")
-            except OSError as e:
-                logging.warning(f"Could not remove checkpoint file {checkpoint_file}: {e}")
-
-        yield {
-            "type": "summary",
-            "total_pages": total_pages,
-            "message": f"Successfully processed MediaWiki dump: {wiki_name}. Processed {processed_pages_count}/{total_pages} pages.",
-        }
-
+    except LockAcquisitionError:
+        yield {"type": "error", "message": "The checkpoint is unavailable. An identical import may be in progress. Retry later."}
     except FileNotFoundError:
         logger.exception(f"MediaWiki dump file not found: {file_path}")
         yield {"type": "error", "message": f"Error: File not found - {file_path}"}
