@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import time
 from dataclasses import dataclass, field
@@ -23,9 +24,14 @@ from .extractors.kotlin_extractor import KotlinTreeSitterExtractor
 from .extractors.python_extractor import PythonAstExtractor
 from .extractors.tree_sitter_loader import load_parser
 from .extractors.typescript_extractor import TypeScriptTreeSitterExtractor
+from .incremental import extracted_imports, extraction_generation, imports_match
 from .language_registry import CodeGraphLanguageRegistry
-from .models import ExtractionResult
-from .resolver import CodeGraphReferenceResolver
+from .models import CachedExtraction, ExtractionResult
+from .resolver import CodeGraphReferenceResolver, ResolutionResult
+
+# Guard against POSIX filesystems whose coarse kernel clocks advance only once per tick
+# (e.g. Linux CLOCK_REALTIME_COARSE at 1-10ms), so freshly written files hash once until aged.
+_RACY_STAT_MARGIN_NS = 100_000_000
 
 
 @dataclass(frozen=True)
@@ -48,6 +54,7 @@ class _Candidate:
     symbol_extraction: bool
     size: int
     modified_at: float
+    stat_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -153,7 +160,6 @@ class CodeGraphIndexer:
         max_files: int | None,
     ) -> IndexingResult:
         """Execute shared index or sync flow with size and wall-clock safeguards."""
-        del force  # Stage 1 records file inventory only; extraction cache comes later.
         repository.initialize()
         run_id = repository.record_index_run_start(workspace_key=workspace_key, mode=mode)
         counters = _empty_counters()
@@ -195,13 +201,18 @@ class CodeGraphIndexer:
                 )
                 return IndexingResult(status=status, counters=counters, errors=tuple(errors))
 
-            indexed_paths: set[str] = set()
             discovered_paths = discovery.unavailable_paths | {
                 candidate.relative_path for candidate in foundation_candidates
             }
             partial = bool(discovery.errors or discovery.unavailable_paths)
             start = self._monotonic()
             status = "complete"
+            cached = {} if force else repository.cached_extractions([c.relative_path for c in foundation_candidates])
+            languages_present = {candidate.language_id for candidate in foundation_candidates}
+            generations = {
+                lang: extraction_generation(workspace_key, lang, getattr(self._extractors[lang], "extraction_version", 1))
+                for lang in languages_present
+            }
 
             for candidate in foundation_candidates:
                 if self._monotonic() - start > self._settings.max_index_seconds:
@@ -209,13 +220,21 @@ class CodeGraphIndexer:
                     break
                 extraction = ExtractionResult()
                 content_hash = ""
-                if candidate.size > self._settings.max_file_size_bytes:
+                too_large = candidate.size > self._settings.max_file_size_bytes
+                generation = generations[candidate.language_id]
+                previous = cached.get(candidate.relative_path)
+                if previous and (
+                    previous.generation != generation
+                    or not imports_match(previous.imports, workspace_root, candidate.relative_path)
+                ):
+                    previous = None
+                if too_large:
                     file_status = "too_large"
                     counters["files_too_large"] += 1
                 else:
                     has_extractor = candidate.language_id in self._extractors
                     try:
-                        content = self._read_candidate_content(candidate, needs_source=has_extractor)
+                        content = self._read_candidate_content(candidate, needs_source=has_extractor, previous=previous)
                     except OSError as exc:
                         partial = True
                         message = exc.strerror or str(exc)
@@ -235,12 +254,30 @@ class CodeGraphIndexer:
                         continue
                     content_hash = content.content_hash
                     file_status = "binary" if content.is_binary else "indexed"
-                    if not content.is_binary and has_extractor:
-                        extraction = self._extract(workspace_root, candidate, workspace_key, content.source or b"")
+                if previous and previous.status == file_status and previous.content_hash == content_hash:
+                    if (
+                        candidate.stat_key and candidate.stat_key == previous.stat_key
+                    ) or repository.refresh_file_observation(
+                        candidate.relative_path,
+                        previous,
+                        stat_key=candidate.stat_key,
+                        size=candidate.size,
+                        modified_at=candidate.modified_at,
+                    ):
+                        counters["files_unchanged"] += 1
+                        if file_status != "indexed":
+                            counters["files_skipped"] += 1
+                        continue
+                if file_status == "indexed":
+                    extraction = self._extract(workspace_root, candidate, workspace_key, content.source or b"")
                 if extraction.errors:
                     counters["errors"] += len(extraction.errors)
                     file_status = "extraction_failed"
                     errors.append(f"{candidate.relative_path}: {'; '.join(extraction.errors[:3])}")
+                cache = None
+                if not extraction.errors:
+                    imports = extracted_imports(candidate.language_id, extraction) if file_status == "indexed" else ""
+                    cache = CachedExtraction(generation, candidate.stat_key, imports, content_hash, file_status)
                 repository.upsert_file_and_replace_graph(
                     path=candidate.relative_path,
                     language=candidate.language_id,
@@ -253,11 +290,11 @@ class CodeGraphIndexer:
                     nodes=extraction.nodes,
                     edges=extraction.edges,
                     unresolved_refs=extraction.unresolved_refs,
+                    cache=cache,
                 )
                 if file_status in {"binary", "too_large"}:
                     counters["files_skipped"] += 1
                 else:
-                    indexed_paths.add(candidate.relative_path)
                     counters["files_indexed"] += 1
 
             if status == "complete" and not languages and not discovery.errors:
@@ -268,17 +305,21 @@ class CodeGraphIndexer:
                     max_files=limit,
                     foreground_max_bytes=self._settings.foreground_max_bytes,
                 )
-                # Replacing a readable target can invalidate incoming edges from an unreadable caller.
-                source_paths: set[str] | None = indexed_paths
-                if partial:
+                scope = json.dumps([workspace_key, sorted(set(languages or ()))])
+                revision, resolved = repository.resolution_generation(scope)
+                resolution = ResolutionResult()
+                if not resolved or partial:
+                    # Include any caller published after discovery but before this revision.
                     source_paths = repository.file_paths_for_languages(languages) if languages else None
-                resolution = CodeGraphReferenceResolver(repository).resolve(
-                    source_file_paths=source_paths,
-                    max_import_nodes=resolution_limit,
-                    max_refs=resolution_limit,
-                    deadline_monotonic=start + self._settings.max_index_seconds,
-                    monotonic=self._monotonic,
-                )
+                    resolution = CodeGraphReferenceResolver(repository).resolve(
+                        source_file_paths=source_paths,
+                        max_import_nodes=resolution_limit,
+                        max_refs=resolution_limit,
+                        deadline_monotonic=start + self._settings.max_index_seconds,
+                        monotonic=self._monotonic,
+                    )
+                    if not partial and not resolution.truncated:
+                        repository.finish_resolution(revision, scope)
                 counters["cross_file_calls_resolved"] = resolution.resolved_calls
                 counters["cross_file_imports_resolved"] = resolution.resolved_imports
                 counters["stale_reference_resolutions_cleared"] = resolution.stale_resolutions_cleared
@@ -317,10 +358,9 @@ class CodeGraphIndexer:
         """Walk the workspace and collect supported-language candidate files."""
         root = workspace_root.expanduser().resolve(strict=False)
         selected_languages = set(languages or [])
-        candidates: list[_Candidate] = []
+        candidates: dict[str, _Candidate] = {}
         errors: list[str] = []
         unavailable_paths: set[str] = set()
-        foundation_count = 0
         foundation_bytes = 0
         started_at = self._monotonic()
 
@@ -341,7 +381,7 @@ class CodeGraphIndexer:
 
             for file_name in sorted(file_names):
                 if self._monotonic() - started_at > self._settings.max_index_seconds:
-                    return _DiscoveryResult(candidates=candidates, errors=errors, status="index_timed_out_for_foreground")
+                    return _DiscoveryResult(candidates=list(candidates.values()), errors=errors, status="index_timed_out_for_foreground")
 
                 file_path = current_path / file_name
                 language = self._registry.language_for_path(file_path)
@@ -384,17 +424,27 @@ class CodeGraphIndexer:
                     symbol_extraction=language.symbol_extraction,
                     size=int(stat_result.st_size),
                     modified_at=float(stat_result.st_mtime),
+                    # Unix ctime changes even when a same-size edit restores mtime. On platforms
+                    # where ctime is creation time, verify the content hash instead.
+                    stat_key=_stat_key(stat_result),
                 )
-                candidates.append(candidate)
-
+                # Aliases share one stored path. Preserve the last eligible language
+                # in sorted walk order, as a full rebuild did before receipt reuse.
+                previous = candidates.get(relative_path)
+                candidates[relative_path] = candidate
                 if candidate.stage == "foundation":
-                    foundation_count += 1
-                    foundation_bytes += candidate.size
-                    if foundation_count > max_files or foundation_bytes > self._settings.foreground_max_bytes:
-                        return _DiscoveryResult(candidates=candidates, errors=errors, status="index_too_large_for_foreground")
-        return _DiscoveryResult(candidates=candidates, unavailable_paths=unavailable_paths, errors=errors)
+                    foundation_bytes += candidate.size - (previous.size if previous else 0)
+                    if len(candidates) > max_files or foundation_bytes > self._settings.foreground_max_bytes:
+                        return _DiscoveryResult(
+                            candidates=list(candidates.values()), errors=errors, status="index_too_large_for_foreground"
+                        )
+        return _DiscoveryResult(
+            candidates=list(candidates.values()), unavailable_paths=unavailable_paths, errors=errors
+        )
 
-    def _extract(self, workspace_root: Path, candidate: _Candidate, workspace_key: str, source: bytes) -> ExtractionResult:
+    def _extract(
+        self, workspace_root: Path, candidate: _Candidate, workspace_key: str, source: bytes
+    ) -> ExtractionResult:
         """Run the language extractor for a candidate when one is implemented."""
         extractor = self._extractors.get(candidate.language_id)
         if extractor is None:
@@ -413,13 +463,26 @@ class CodeGraphIndexer:
             return ExtractionResult(errors=(str(exc),))
 
     @staticmethod
-    def _read_candidate_content(candidate: _Candidate, *, needs_source: bool) -> _CandidateContent:
+    def _read_candidate_content(
+        candidate: _Candidate, *, needs_source: bool, previous: CachedExtraction | None = None
+    ) -> _CandidateContent:
         """Read or hash one candidate from a single open stream."""
         digest = hashlib.sha256()
         with candidate.path.open("rb") as handle:
             probe = handle.read(4096)
             if CodeGraphIndexer._is_binary(probe):
                 return _CandidateContent(content_hash="", is_binary=True)
+            if (
+                previous
+                and previous.status == "indexed"
+                and os.name == "posix"
+                and previous.stat_key
+                and previous.stat_key == candidate.stat_key
+            ):
+                opened = os.fstat(handle.fileno())
+                # A missing inode or low-resolution change clock can hide a same-size edit.
+                if opened.st_ino and opened.st_ctime_ns % 1000 and candidate.stat_key == _stat_key(opened):
+                    return _CandidateContent(content_hash=previous.content_hash)
 
             if needs_source:
                 source = probe + handle.read()
@@ -444,11 +507,22 @@ class CodeGraphIndexer:
         return b"\x00" in source[:4096]
 
 
+def _stat_key(stat_result: os.stat_result) -> str:
+    """Return a stat identity once timestamps are safely past coarse-clock tick granularity."""
+    if time.time_ns() - max(stat_result.st_mtime_ns, stat_result.st_ctime_ns) <= _RACY_STAT_MARGIN_NS:
+        return ""
+    return (
+        f"{stat_result.st_dev}:{stat_result.st_ino}:{stat_result.st_size}:"
+        f"{stat_result.st_mtime_ns}:{stat_result.st_ctime_ns}"
+    )
+
+
 def _empty_counters() -> dict[str, int]:
     """Return a fresh counter map for a single index run."""
     return {
         "files_seen": 0,
         "files_indexed": 0,
+        "files_unchanged": 0,
         "files_skipped": 0,
         "files_too_large": 0,
         "planned_language_skipped": 0,
