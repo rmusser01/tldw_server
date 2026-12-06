@@ -5036,9 +5036,9 @@ class MultiDatabaseRetriever:
                 credential_runtime=credential_runtime,
             )
 
-        if "notes_db" in db_paths:
+        if "notes_db" in db_paths or chacha_db is not None:
             self.retrievers[DataSource.NOTES] = NotesDBRetriever(
-                db_paths["notes_db"],
+                db_paths.get("notes_db"),
                 chacha_db=chacha_db,
             )
 
@@ -5049,7 +5049,7 @@ class MultiDatabaseRetriever:
             )
 
         character_db_path = db_paths.get("character_cards_db") or db_paths.get("notes_db")
-        if character_db_path:
+        if character_db_path or chacha_db is not None:
             self.retrievers[DataSource.CHARACTER_CARDS] = CharacterCardsRetriever(
                 character_db_path,
                 chacha_db=chacha_db,
