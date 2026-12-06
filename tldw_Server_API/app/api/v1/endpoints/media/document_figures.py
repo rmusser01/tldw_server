@@ -103,10 +103,10 @@ def _extract_pdf_figures(
 
     figures: list[Figure] = []
 
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
-        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-
-        for page_num in range(doc.page_count):
+        total_pages = doc.page_count
+        for page_num in range(total_pages):
             page = doc[page_num]
             image_list = page.get_images(full=True)
             pw = float(page.rect.width) if page.rect.width else 0.0
@@ -118,7 +118,6 @@ def _extract_pdf_figures(
 
             for img_index, img_info in enumerate(image_list):
                 xref = img_info[0]
-                image = None
                 try:
                     image = doc.extract_image(xref)
                 except Exception:
@@ -127,7 +126,8 @@ def _extract_pdf_figures(
                         xref,
                         page_num + 1,
                     )
-                if image is None:
+                    continue
+                if not image:
                     continue
 
                 # Filter out small images (icons, bullets, etc.)
@@ -173,18 +173,14 @@ def _extract_pdf_figures(
                     )
                 )
 
-        page_count = doc.page_count
-        doc.close()
         logger.debug(
             "Extracted {} figures from PDF with {} pages",
             len(figures),
-            page_count,
+            total_pages,
         )
         return figures
-
-    except Exception:
-        logger.error("Error extracting PDF figures")
-        return []
+    finally:
+        doc.close()
 
 
 @router.get(
@@ -250,7 +246,7 @@ async def get_document_figures(
 
     # 1. Verify media item exists
     try:
-        media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+        media = db.get_media_status_by_id(media_id, include_deleted=False, include_trash=False)
     except Exception as e:
         logger.error("Database error fetching media item")
         raise HTTPException(
@@ -382,7 +378,8 @@ async def get_document_figures(
 
     # 5. Extract figures
     try:
-        figures = _extract_pdf_figures(pdf_file, min_size)
+        with pdf_file:
+            figures = _extract_pdf_figures(pdf_file, min_size)
 
         return DocumentFiguresResponse(
             media_id=media_id,
