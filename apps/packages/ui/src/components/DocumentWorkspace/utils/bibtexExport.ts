@@ -12,6 +12,14 @@ interface BibTeXReference {
   arxivId?: string
 }
 
+function escapeBibTeX(value: string): string {
+  return value
+    .replace(/\\/g, "\\textbackslash{}")
+    .replace(/([&%$#_{}])/g, "\\$1")
+    .replace(/~/g, "\\textasciitilde{}")
+    .replace(/\^/g, "\\textasciicircum{}")
+}
+
 /**
  * Convert a reference to BibTeX format.
  */
@@ -24,9 +32,12 @@ export function referenceToBibTeX(ref: BibTeXReference, index: number): string {
       : ref.authors
   if (authorList && authorList.length > 0) {
     const firstAuthor = authorList[0].trim().split(" ")
-    citeKey = (firstAuthor[firstAuthor.length - 1] || "ref").toLowerCase()
+    const cleanLast = (firstAuthor[firstAuthor.length - 1] || "ref")
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "")
+    citeKey = cleanLast || "ref"
   }
-  citeKey += ref.year ? String(ref.year) : ""
+  citeKey += ref.year ? String(ref.year).replace(/[^0-9]/g, "") : ""
   // Ensure uniqueness with index suffix
   citeKey += `_${index + 1}`
 
@@ -34,11 +45,11 @@ export function referenceToBibTeX(ref: BibTeXReference, index: number): string {
   lines.push(`@article{${citeKey},`)
 
   // Title
-  lines.push(`  title = {${ref.title}},`)
+  lines.push(`  title = {${escapeBibTeX(ref.title)}},`)
 
   // Authors
   if (authorList && authorList.length > 0) {
-    lines.push(`  author = {${authorList.join(" and ")}},`)
+    lines.push(`  author = {${authorList.map(escapeBibTeX).join(" and ")}},`)
   }
 
   // Year
@@ -48,7 +59,7 @@ export function referenceToBibTeX(ref: BibTeXReference, index: number): string {
 
   // Venue/Journal
   if (ref.venue) {
-    lines.push(`  journal = {${ref.venue}},`)
+    lines.push(`  journal = {${escapeBibTeX(ref.venue)}},`)
   }
 
   // DOI

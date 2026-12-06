@@ -1,12 +1,13 @@
-import React, { useState, useCallback } from "react"
+import React, { useState, useCallback, useEffect } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Empty,
   Spin,
   Button,
   Segmented,
+  Select,
+  Input,
   InputNumber,
-  Collapse,
   Radio,
   Space,
   Tag,
@@ -14,14 +15,16 @@ import {
 } from "antd"
 import {
   HelpCircle,
-  Sparkles,
+  GraduationCap,
   Check,
   X,
   RotateCcw,
   Download,
-  ChevronRight,
-  ChevronDown
+  ExternalLink,
+  Layers,
+  BookOpen
 } from "lucide-react"
+import { SafeLink as Link } from "../utils/safeRouter"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import {
   useDocumentQuiz,
@@ -55,8 +58,16 @@ const QuestionCard: React.FC<{
 }) => {
   const { t } = useTranslation(["option", "common"])
 
-  const isCorrect = selectedAnswer === question.correctAnswer
-  const hasAnswered = selectedAnswer !== null
+  const isOpenEnded = !question.options || question.options.length === 0
+  const isCorrect = isOpenEnded
+    ? Boolean(
+        selectedAnswer &&
+          question.correctAnswer &&
+          selectedAnswer.trim().toLowerCase() ===
+            question.correctAnswer.trim().toLowerCase()
+      )
+    : selectedAnswer === question.correctAnswer
+  const hasAnswered = selectedAnswer !== null && selectedAnswer.trim().length > 0
 
   const handleCheckAnswer = () => {
     onCheckAnswer(index)
@@ -126,13 +137,29 @@ const QuestionCard: React.FC<{
         </div>
       )}
 
-      {/* For non-multiple choice, show answer directly */}
-      {(!question.options || question.options.length === 0) && showAnswer && (
-        <div className="mb-3 rounded-lg border border-success bg-success/10 p-3 pl-8">
-          <p className="text-sm">
-            <span className="font-medium">{t("option:documentWorkspace.answer", "Answer:")}</span>{" "}
-            {question.correctAnswer}
-          </p>
+      {/* For short-answer / open-ended questions, provide a response input before reveal */}
+      {isOpenEnded && (
+        <div className="mb-3 space-y-2 pl-8">
+          <Input.TextArea
+            value={selectedAnswer ?? ""}
+            onChange={(e) => onAnswerChange(index, e.target.value)}
+            disabled={showAnswer}
+            placeholder={t(
+              "option:documentWorkspace.shortAnswerPlaceholder",
+              "Type your answer..."
+            )}
+            autoSize={{ minRows: 2, maxRows: 4 }}
+          />
+          {showAnswer && (
+            <div className="rounded-lg border border-success bg-success/10 p-3">
+              <p className="text-sm">
+                <span className="font-medium">
+                  {t("option:documentWorkspace.answer", "Answer:")}
+                </span>{" "}
+                {question.correctAnswer}
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -143,9 +170,11 @@ const QuestionCard: React.FC<{
             size="small"
             type="primary"
             onClick={handleCheckAnswer}
-            disabled={!hasAnswered && question.options && question.options.length > 0}
+            disabled={!hasAnswered && !isOpenEnded}
           >
-            {t("option:documentWorkspace.checkAnswer", "Check Answer")}
+            {isOpenEnded && !hasAnswered
+              ? t("option:documentWorkspace.revealAnswer", "Reveal Answer")
+              : t("option:documentWorkspace.checkAnswer", "Check Answer")}
           </Button>
         ) : (
           <Button
@@ -168,8 +197,8 @@ const QuestionCard: React.FC<{
 
       {/* Explanation */}
       {showAnswer && question.explanation && (
-        <div className="mt-3 rounded-lg bg-surface-hover p-3 pl-8">
-          <p className="text-xs text-text-secondary">
+        <div className="mt-3 rounded-lg bg-surface2 p-3 pl-8">
+          <p className="text-xs text-text-muted">
             <span className="font-medium">{t("option:documentWorkspace.explanation", "Explanation:")}</span>{" "}
             {question.explanation}
           </p>
@@ -232,6 +261,19 @@ export const QuizPanel: React.FC = () => {
   const [answers, setAnswers] = useState<Record<number, string>>({})
   const [revealedAnswers, setRevealedAnswers] = useState<Record<number, boolean>>({})
 
+  // Reset local quiz state when switching documents
+  useEffect(() => {
+    setAnswers({})
+    setRevealedAnswers({})
+  }, [activeDocumentId])
+
+  // Refresh quiz history when a newly generated quiz arrives
+  useEffect(() => {
+    if (quiz?.quizId) {
+      refreshHistory()
+    }
+  }, [quiz?.quizId, refreshHistory])
+
   const persistProgress = useCallback((nextAnswers: Record<number, string>) => {
     if (!quiz) {
       persistAnswer(nextAnswers)
@@ -250,7 +292,10 @@ export const QuizPanel: React.FC = () => {
       : undefined
 
     persistAnswer(nextAnswers, score, completedAt)
-  }, [quiz, persistAnswer])
+    if (completedAt) {
+      refreshHistory()
+    }
+  }, [quiz, persistAnswer, refreshHistory])
 
   const handleAnswerChange = useCallback((questionIndex: number, answer: string) => {
     setAnswers((prev) => {
@@ -336,7 +381,7 @@ export const QuizPanel: React.FC = () => {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4 p-4">
         <Spin size="large" />
-        <p className="text-sm text-text-secondary">
+        <p className="text-sm text-text-muted">
           {t("option:documentWorkspace.generatingQuiz", "Generating quiz...")}
         </p>
       </div>
@@ -365,16 +410,16 @@ export const QuizPanel: React.FC = () => {
         // Config panel
         <div className="flex-1 overflow-y-auto p-4">
           <div className="mb-4 flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-primary" />
+            <GraduationCap className="h-5 w-5 text-primary" />
             <h3 className="font-medium">
-              {t("option:documentWorkspace.generateQuiz", "Generate Quiz")}
+              {t("option:documentWorkspace.studyAndQuiz", "Study & Quick Quiz")}
             </h3>
           </div>
 
           <div className="space-y-4">
             {/* Number of questions */}
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-text-secondary">
+              <label className="mb-1.5 block text-xs font-medium text-text-muted">
                 {t("option:documentWorkspace.numQuestions", "Number of Questions")}
               </label>
               <InputNumber
@@ -388,18 +433,19 @@ export const QuizPanel: React.FC = () => {
 
             {/* Question type */}
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-text-secondary">
+              <label className="mb-1.5 block text-xs font-medium text-text-muted">
                 {t("option:documentWorkspace.questionType", "Question Type")}
               </label>
-              <Segmented
+              <Select
+                aria-label={t("option:documentWorkspace.questionType", "Question Type")}
                 value={questionType}
                 onChange={(v) => setQuestionType(v as QuestionType)}
                 options={Object.entries(QUESTION_TYPE_INFO).map(([key, info]) => ({
-                  value: key,
+                  value: key as QuestionType,
                   label: info.label
                 }))}
-                block
                 size="small"
+                className="w-full"
               />
               <p className="mt-1 text-[11px] text-text-muted">
                 {QUESTION_TYPE_INFO[questionType].description}
@@ -408,7 +454,7 @@ export const QuizPanel: React.FC = () => {
 
             {/* Difficulty */}
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-text-secondary">
+              <label className="mb-1.5 block text-xs font-medium text-text-muted">
                 {t("option:documentWorkspace.difficulty", "Difficulty")}
               </label>
               <Segmented
@@ -426,18 +472,58 @@ export const QuizPanel: React.FC = () => {
               </p>
             </div>
 
+            {/* Generate button */}
+            <Button
+              type="primary"
+              icon={<GraduationCap className="h-4 w-4" />}
+              onClick={handleGenerate}
+              className="w-full"
+            >
+              {t("option:documentWorkspace.generateQuizAction", "Generate Quiz")}
+            </Button>
+
+            {/* Study ecosystem handoffs (ADR-146 Decision 3B) */}
+            <div className="border-t border-border pt-3">
+              <div className="mb-2 text-xs font-medium text-text-muted">
+                {t("option:documentWorkspace.studyToolsHandoff", "Study Tools")}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  to={`/quiz?media_id=${encodeURIComponent(String(activeDocumentId))}`}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+                >
+                  <ExternalLink className="h-3.5 w-3.5 text-primary" />
+                  {t("option:documentWorkspace.openQuizStudio", "Quiz Studio")}
+                </Link>
+                <Link
+                  to={`/flashcards?tab=generate&media_id=${encodeURIComponent(String(activeDocumentId))}`}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+                >
+                  <Layers className="h-3.5 w-3.5 text-primary" />
+                  {t("option:documentWorkspace.createFlashcards", "Flashcards")}
+                </Link>
+                <Link
+                  to="/flashcards?tab=study-packs"
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+                >
+                  <BookOpen className="h-3.5 w-3.5 text-primary" />
+                  {t("option:documentWorkspace.studyPacks", "Study Packs")}
+                </Link>
+              </div>
+            </div>
+
             {/* Quiz History */}
             {quizHistory.length > 0 && (
               <div className="border-t border-border pt-4">
-                <h4 className="text-xs font-medium text-text-secondary mb-2">
+                <h4 className="mb-2 text-xs font-medium text-text-muted">
                   {t("option:documentWorkspace.quizHistory", "Previous Quizzes")}
                 </h4>
-                <div className="space-y-2 max-h-40 overflow-y-auto">
+                <div className="max-h-40 space-y-2 overflow-y-auto">
                   {quizHistory.slice(0, 5).map((entry) => (
                     <button
                       key={entry.id}
                       type="button"
-                      className="w-full text-left rounded-lg border border-border p-2 hover:border-primary/50 transition-colors"
+                      className="w-full rounded-lg border border-border p-2 text-left transition-colors hover:border-primary/50"
                       onClick={() => {
                         loadQuiz(entry.quiz, entry.id)
                         setAnswers(entry.answers || {})
@@ -450,7 +536,7 @@ export const QuizPanel: React.FC = () => {
                       }}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-xs text-text-secondary">
+                        <span className="text-xs text-text-muted">
                           {entry.quiz.questions.length} {t("option:documentWorkspace.questions", "questions")}
                         </span>
                         {entry.score !== undefined && (
@@ -459,7 +545,7 @@ export const QuizPanel: React.FC = () => {
                           </Tag>
                         )}
                       </div>
-                      <div className="text-[10px] text-text-muted mt-1">
+                      <div className="mt-1 text-[10px] text-text-muted">
                         {new Date(entry.createdAt).toLocaleDateString(undefined, {
                           month: "short",
                           day: "numeric",
@@ -477,16 +563,6 @@ export const QuizPanel: React.FC = () => {
                 </div>
               </div>
             )}
-
-            {/* Generate button */}
-            <Button
-              type="primary"
-              icon={<Sparkles className="h-4 w-4" />}
-              onClick={handleGenerate}
-              className="w-full"
-            >
-              {t("option:documentWorkspace.generate", "Generate")}
-            </Button>
           </div>
         </div>
       ) : (
@@ -503,9 +579,30 @@ export const QuizPanel: React.FC = () => {
               </p>
             </div>
             <div className="flex items-center gap-1">
+              <Link
+                to={
+                  quiz.serverQuizId != null
+                    ? `/quiz?quizId=${encodeURIComponent(String(quiz.serverQuizId))}`
+                    : `/quiz?media_id=${encodeURIComponent(String(activeDocumentId))}`
+                }
+                className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-primary hover:bg-primary/5"
+                title={t("option:documentWorkspace.openInQuiz", "Open in Quiz Studio")}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>{t("option:documentWorkspace.openInQuizShort", "Quiz")}</span>
+              </Link>
+              <Link
+                to={`/flashcards?tab=generate&media_id=${encodeURIComponent(String(activeDocumentId))}`}
+                className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-primary hover:bg-primary/5"
+                title={t("option:documentWorkspace.openInFlashcards", "Create Flashcards")}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>{t("option:documentWorkspace.openInFlashcardsShort", "Flashcards")}</span>
+              </Link>
               <Button
                 size="small"
                 type="text"
+                aria-label={t("option:documentWorkspace.exportQuiz", "Export Quiz")}
                 icon={<Download className="h-3.5 w-3.5" />}
                 onClick={handleExport}
                 title={t("option:documentWorkspace.exportQuiz", "Export Quiz")}

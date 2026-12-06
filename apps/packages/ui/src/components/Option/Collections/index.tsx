@@ -27,6 +27,22 @@ export const CollectionsPlaygroundPage: React.FC = () => {
   const setActiveTab = useCollectionsStore((s) => s.setActiveTab)
   const resetStore = useCollectionsStore((s) => s.resetStore)
 
+  // Support deep links such as /collections?tab=highlights (ADR-146)
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const tabParam = new URLSearchParams(window.location.search).get("tab")
+    const validTabs: CollectionsTab[] = [
+      "reading",
+      "highlights",
+      "templates",
+      "digests",
+      "import-export"
+    ]
+    if (tabParam && validTabs.includes(tabParam as CollectionsTab)) {
+      setActiveTab(tabParam as CollectionsTab)
+    }
+  }, [setActiveTab])
+
   // Reset store on unmount — use ref to avoid re-firing if selector returns new reference
   const resetStoreRef = React.useRef(resetStore)
   resetStoreRef.current = resetStore

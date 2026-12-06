@@ -1,12 +1,17 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
-import { Button, Empty, Collapse, Segmented } from "antd"
+import { useSafeNavigate } from "../utils/safeRouter"
+import { Button, Empty, Collapse, Segmented, message } from "antd"
 import {
   Lightbulb,
   AlertTriangle,
   RefreshCw,
-  Sparkles,
+  Copy,
+  FilePlus2,
+  BookOpen
 } from "lucide-react"
+import { bgRequest } from "@/services/background-proxy"
+import { buildNotePath } from "@/routes/hooks/useNotesRouteAddress"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import {
   useDocumentInsights,
@@ -20,23 +25,23 @@ import type { InsightDetailLevel } from "../types"
 import { CATEGORY_ICONS } from "../config"
 
 /**
- * Detail level configuration - maps to max_content_length parameter
+ * Reading coverage configuration - maps to backend max_content_length (up to 50,000 chars)
  */
 const DETAIL_LEVEL_CONFIG: Record<InsightDetailLevel, { label: string; maxLength: number; description: string }> = {
   brief: {
-    label: "Brief",
-    maxLength: 500,
-    description: "Quick summary highlights"
+    label: "Quick",
+    maxLength: 8000,
+    description: "First ~8k characters for fast overview"
   },
   standard: {
     label: "Standard",
-    maxLength: 2000,
-    description: "Balanced detail level"
+    maxLength: 20000,
+    description: "First ~20k characters for balanced coverage"
   },
   detailed: {
-    label: "Detailed",
-    maxLength: 5000,
-    description: "Comprehensive analysis"
+    label: "Deep",
+    maxLength: 50000,
+    description: "Up to 50k characters for full-paper analysis"
   }
 }
 
@@ -61,7 +66,7 @@ const InsightItemDisplay: React.FC<{ insight: InsightItem }> = ({ insight }) => 
             </div>
           ),
           children: (
-            <div className="text-sm text-text-secondary leading-relaxed">
+            <div className="text-sm text-text-muted leading-relaxed">
               {insight.content}
             </div>
           ),
@@ -104,11 +109,11 @@ const GeneratePromptState: React.FC<{
 
   return (
     <div className="flex flex-col items-center justify-center p-6 text-center">
-      <Sparkles className="h-12 w-12 text-primary mb-4" />
+      <Lightbulb className="mb-4 h-12 w-12 text-primary" />
       <h3 className="text-base font-medium mb-2">
         {t("option:documentWorkspace.insightsTitle", "AI Document Insights")}
       </h3>
-      <p className="text-sm text-text-secondary mb-4 max-w-xs">
+      <p className="mb-4 max-w-xs text-sm text-text-muted">
         {t(
           "option:documentWorkspace.insightsDescription",
           "Analyze this document to extract key research insights, findings, and summaries."
@@ -117,7 +122,7 @@ const GeneratePromptState: React.FC<{
 
       {/* Detail level selector */}
       <div className="mb-4 w-full max-w-xs">
-        <label className="mb-1.5 block text-xs font-medium text-text-secondary">
+        <label className="mb-1.5 block text-xs font-medium text-text-muted">
           {t("option:documentWorkspace.detailLevel", "Detail Level")}
         </label>
         <Segmented
@@ -140,14 +145,14 @@ const GeneratePromptState: React.FC<{
         onClick={onGenerate}
         loading={isGenerating}
         disabled={!isServerAvailable}
-        icon={<Sparkles className="h-4 w-4" />}
+        icon={<BookOpen className="h-4 w-4" />}
       >
         {isGenerating
           ? t("option:documentWorkspace.generating", "Generating...")
           : t("option:documentWorkspace.generateInsights", "Generate Insights")}
       </Button>
       {!isServerAvailable && (
-        <p className="text-xs text-warning mt-2">
+        <p className="text-xs text-warn mt-2">
           {t(
             "option:documentWorkspace.serverUnavailable",
             "Connect to your server in Settings to use this feature"
@@ -170,11 +175,11 @@ const ErrorState: React.FC<{
 
   return (
     <div className="flex flex-col items-center justify-center p-6 text-center">
-      <AlertTriangle className="h-10 w-10 text-error mb-3" />
-      <h3 className="text-sm font-medium text-error mb-2">
+      <AlertTriangle className="h-10 w-10 text-danger mb-3" />
+      <h3 className="text-sm font-medium text-danger mb-2">
         {t("option:documentWorkspace.insightsError", "Failed to generate insights")}
       </h3>
-      <p className="text-xs text-text-secondary mb-4 max-w-xs">
+      <p className="text-xs text-text-muted mb-4 max-w-xs">
         {error.message || t("common:unknownError", "An unknown error occurred")}
       </p>
       <Button
@@ -224,9 +229,14 @@ const InsightPlaceholders: React.FC = () => {
  */
 export const QuickInsightsTab: React.FC = () => {
   const { t } = useTranslation(["option", "common"])
+  const navigate = useSafeNavigate()
   const activeDocumentId = useDocumentWorkspaceStore((s) => s.activeDocumentId)
+  const activeDocumentTitle = useDocumentWorkspaceStore(
+    (s) => s.openDocuments.find((d) => d.id === s.activeDocumentId)?.title
+  )
   const insightDetailLevel = useDocumentWorkspaceStore((s) => s.insightDetailLevel)
   const setInsightDetailLevel = useDocumentWorkspaceStore((s) => s.setInsightDetailLevel)
+  const [savingNote, setSavingNote] = React.useState(false)
 
   // Connection state
   const isConnected = useConnectionStore((s) => s.state.isConnected)
@@ -234,8 +244,13 @@ export const QuickInsightsTab: React.FC = () => {
   const isServerAvailable = isConnected && mode !== "demo"
 
   // Query and mutation
-  const { data: insights, isLoading, error } = useDocumentInsights(activeDocumentId)
+  const { data: insights, isLoading } = useDocumentInsights(activeDocumentId)
   const generateMutation = useGenerateInsightsMutation()
+
+  // Prevent error state from leaking across document switches
+  React.useEffect(() => {
+    generateMutation.reset?.()
+  }, [activeDocumentId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Handle generate click
   const handleGenerate = (force: boolean = false) => {
@@ -298,42 +313,111 @@ export const QuickInsightsTab: React.FC = () => {
     return 0
   })
 
+  const formatInsightsMarkdown = () => {
+    const title = activeDocumentTitle || `Document #${activeDocumentId}`
+    const sections = sortedInsights
+      .map((item) => `## ${item.title}\n\n${item.content}`)
+      .join("\n\n")
+    return `# Insights: ${title}\n\n${sections}`
+  }
+
+  const handleCopyInsights = async () => {
+    try {
+      await navigator.clipboard.writeText(formatInsightsMarkdown())
+      message.success(t("option:documentWorkspace.copiedToClipboard", "Copied to clipboard"))
+    } catch {
+      message.error(t("option:documentWorkspace.copyFailed", "Failed to copy"))
+    }
+  }
+
+  const handleSaveInsightsToNote = async () => {
+    if (savingNote || !isServerAvailable) return
+    setSavingNote(true)
+    try {
+      const created = await bgRequest<{ id?: string; note_id?: string }>({
+        path: "/api/v1/notes/" as any,
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: {
+          title: `Insights: ${activeDocumentTitle || `Document #${activeDocumentId}`}`,
+          content: formatInsightsMarkdown()
+        }
+      })
+      const noteId = created?.id ?? created?.note_id
+      message.success(t("option:documentWorkspace.savedToNotes", "Saved to Notes"))
+      if (noteId) {
+        navigate(buildNotePath(String(noteId)))
+      }
+    } catch {
+      message.error(t("option:documentWorkspace.saveToNotesError", "Could not save note"))
+    } finally {
+      setSavingNote(false)
+    }
+  }
+
   return (
     <div className="h-full overflow-y-auto">
       <div className="space-y-1 p-3">
-        {/* Header with model info and detail level */}
+        {/* Header with model info, actions, and coverage level */}
         <div className="mb-3 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-text-muted">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-xs text-text-muted">
               {t("option:documentWorkspace.generatedWith", "Generated with")}{" "}
-              <span className="text-text-secondary">{insights.model_used}</span>
+              <span className="font-medium text-text">{insights.model_used}</span>
             </span>
-            <Button
-              size="small"
-              type="text"
-              icon={<RefreshCw className="h-3.5 w-3.5" />}
-              onClick={() => handleGenerate(true)}
-              loading={generateMutation.isPending}
-              title={t("option:documentWorkspace.regenerate", "Regenerate")}
-            />
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Button
+                size="small"
+                type="text"
+                icon={<Copy className="h-3.5 w-3.5" />}
+                onClick={handleCopyInsights}
+                title={t("common:copy", "Copy")}
+                aria-label={t("option:documentWorkspace.copyInsights", "Copy insights")}
+              />
+              <Button
+                size="small"
+                type="text"
+                icon={<FilePlus2 className="h-3.5 w-3.5" />}
+                onClick={handleSaveInsightsToNote}
+                loading={savingNote}
+                disabled={!isServerAvailable}
+                title={t("option:documentWorkspace.saveToNotes", "Save to Notes")}
+                aria-label={t("option:documentWorkspace.saveToNotes", "Save to Notes")}
+              />
+              <Button
+                size="small"
+                type="text"
+                icon={<RefreshCw className="h-3.5 w-3.5" />}
+                onClick={() => handleGenerate(true)}
+                loading={generateMutation.isPending}
+                disabled={!isServerAvailable}
+                title={t("option:documentWorkspace.regenerate", "Regenerate")}
+                aria-label={t("option:documentWorkspace.regenerate", "Regenerate")}
+              />
+            </div>
           </div>
 
-          {/* Detail level selector for regeneration */}
+          {/* Reading coverage selector for regeneration */}
           <div className="flex items-center gap-2">
             <span className="text-xs text-text-muted shrink-0">
-              {t("option:documentWorkspace.detailLevel", "Detail")}:
+              {t("option:documentWorkspace.coverageLevel", "Coverage")}:
             </span>
             <Segmented
               value={insightDetailLevel}
-              onChange={handleDetailLevelChange}
+              onChange={(value) => {
+                handleDetailLevelChange(value)
+              }}
               options={Object.entries(DETAIL_LEVEL_CONFIG).map(([key, config]) => ({
                 value: key,
-                label: config.label
+                label: t(`option:documentWorkspace.detail_${key}`, config.label)
               }))}
               size="small"
               className="flex-1"
             />
           </div>
+          <p className="text-[11px] text-text-subtle">
+            {DETAIL_LEVEL_CONFIG[insightDetailLevel].description}
+          </p>
         </div>
 
         {/* Insights list */}

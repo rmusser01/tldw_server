@@ -1,11 +1,23 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Button, Spin } from "antd"
-import { FileText, AlertCircle, Highlighter, MessageSquare, Lightbulb, HelpCircle, X } from "lucide-react"
+import { Button, Progress, Spin } from "antd"
+import {
+  FileText,
+  AlertCircle,
+  Highlighter,
+  MessageSquare,
+  Lightbulb,
+  HelpCircle,
+  X,
+  Play,
+  Pause,
+  Square,
+  Volume2,
+} from "lucide-react"
 import type { PdfDocumentProxy } from "@/hooks/document-workspace/usePdfSearch"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import { ViewerToolbar } from "./ViewerToolbar"
-import { DocumentNarrationProvider } from "./DocumentNarration"
+import { DocumentNarrationConsumer, DocumentNarrationProvider } from "./DocumentNarration"
 import type { DocumentType } from "../types"
 import { isEditableTarget } from "@/utils/editable-target"
 
@@ -76,20 +88,59 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   const currentPage = useDocumentWorkspaceStore((s) => s.currentPage)
   const totalPages = useDocumentWorkspaceStore((s) => s.totalPages)
   const zoomLevel = useDocumentWorkspaceStore((s) => s.zoomLevel)
+  const pdfZoomMode = useDocumentWorkspaceStore((s) => s.pdfZoomMode)
+  const pdfAppearance = useDocumentWorkspaceStore((s) => s.pdfAppearance)
+  const epubFontSize = useDocumentWorkspaceStore((s) => s.epubFontSize)
   const viewMode = useDocumentWorkspaceStore((s) => s.viewMode)
 
   const setCurrentPage = useDocumentWorkspaceStore((s) => s.setCurrentPage)
   const setTotalPages = useDocumentWorkspaceStore((s) => s.setTotalPages)
   const setZoomLevel = useDocumentWorkspaceStore((s) => s.setZoomLevel)
+  const setPdfZoomMode = useDocumentWorkspaceStore((s) => s.setPdfZoomMode)
+  const setPdfAppearance = useDocumentWorkspaceStore((s) => s.setPdfAppearance)
+  const setEpubFontSize = useDocumentWorkspaceStore((s) => s.setEpubFontSize)
   const setViewMode = useDocumentWorkspaceStore((s) => s.setViewMode)
   const goToNextPage = useDocumentWorkspaceStore((s) => s.goToNextPage)
   const goToPreviousPage = useDocumentWorkspaceStore((s) => s.goToPreviousPage)
   const setSearchOpen = useDocumentWorkspaceStore((s) => s.setSearchOpen)
-  const searchOpen = useDocumentWorkspaceStore((s) => s.searchOpen)
   const currentPercentage = useDocumentWorkspaceStore((s) => s.currentPercentage)
   const currentChapterTitle = useDocumentWorkspaceStore((s) => s.currentChapterTitle)
 
   const activeDocument = openDocuments.find((d) => d.id === activeDocumentId)
+
+  const stepPage = useCallback(
+    (direction: "next" | "prev") => {
+      if (activeDocumentType === "epub") {
+        window.dispatchEvent(
+          new CustomEvent("epub-step-page", { detail: { direction } })
+        )
+        return
+      }
+      if (direction === "next") goToNextPage()
+      else goToPreviousPage()
+    },
+    [activeDocumentType, goToNextPage, goToPreviousPage]
+  )
+
+  const getVisibleReaderText = useCallback((): string | null => {
+    if (typeof document === "undefined") return null
+    if (activeDocumentType === "epub") {
+      const iframe = document.querySelector<HTMLIFrameElement>(
+        '[data-testid="document-viewer"] iframe'
+      )
+      const raw = iframe?.contentDocument?.body?.innerText?.trim()
+      return raw ? raw.slice(0, 2500) : null
+    }
+    const pageEl =
+      document.querySelector<HTMLElement>(
+        `[data-testid="document-viewer"] [data-page-number="${currentPage}"] .react-pdf__Page__textContent`
+      ) ??
+      document.querySelector<HTMLElement>(
+        `[data-testid="document-viewer"] [data-page-number="${currentPage}"]`
+      )
+    const raw = pageEl?.innerText?.trim()
+    return raw ? raw.slice(0, 2500) : null
+  }, [activeDocumentType, currentPage])
 
   // Keyboard navigation and search shortcut
   useEffect(() => {
@@ -99,7 +150,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
       const mod = e.metaKey || e.ctrlKey
 
       // Cmd/Ctrl+F to open search (always handle, even in inputs)
-      if (mod && e.key === "f") {
+      if (mod && e.key.toLowerCase() === "f") {
         e.preventDefault()
         setSearchOpen(true)
         return
@@ -118,20 +169,35 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         return
       }
 
-      // Zoom shortcuts (work even in inputs)
+      // Zoom / font-size shortcuts (work even in inputs)
       if (mod && (e.key === "=" || e.key === "+")) {
         e.preventDefault()
-        setZoomLevel(Math.min(zoomLevel + 25, 400))
+        if (activeDocumentType === "epub") {
+          setEpubFontSize(Math.min(epubFontSize + 10, 200))
+        } else {
+          setPdfZoomMode("custom")
+          setZoomLevel(Math.min(zoomLevel + 25, 400))
+        }
         return
       }
       if (mod && e.key === "-") {
         e.preventDefault()
-        setZoomLevel(Math.max(zoomLevel - 25, 25))
+        if (activeDocumentType === "epub") {
+          setEpubFontSize(Math.max(epubFontSize - 10, 50))
+        } else {
+          setPdfZoomMode("custom")
+          setZoomLevel(Math.max(zoomLevel - 25, 25))
+        }
         return
       }
       if (mod && e.key === "0") {
         e.preventDefault()
-        setZoomLevel(100)
+        if (activeDocumentType === "epub") {
+          setEpubFontSize(100)
+        } else {
+          setPdfZoomMode("custom")
+          setZoomLevel(100)
+        }
         return
       }
 
@@ -158,12 +224,12 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         case "ArrowRight":
         case "PageDown":
           e.preventDefault()
-          goToNextPage()
+          stepPage("next")
           break
         case "ArrowLeft":
         case "PageUp":
           e.preventDefault()
-          goToPreviousPage()
+          stepPage("prev")
           break
         case "Home":
           e.preventDefault()
@@ -182,13 +248,16 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [
     activeDocumentId,
+    activeDocumentType,
     totalPages,
     zoomLevel,
-    goToNextPage,
-    goToPreviousPage,
+    epubFontSize,
+    stepPage,
     setCurrentPage,
     setSearchOpen,
-    setZoomLevel
+    setZoomLevel,
+    setPdfZoomMode,
+    setEpubFontSize
   ])
 
   const handleLoadSuccess = useCallback(
@@ -247,22 +316,22 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   if (!activeDocumentId || !activeDocument) {
     const featureCards = [
       {
-        icon: <Highlighter className="h-5 w-5 text-yellow-500" />,
+        icon: <Highlighter className="h-5 w-5 text-primary" />,
         title: t("option:documentWorkspace.featureHighlight", "Highlight and take notes"),
         description: t("option:documentWorkspace.featureHighlightDesc", "Select text to highlight in multiple colors and add notes.")
       },
       {
-        icon: <MessageSquare className="h-5 w-5 text-blue-500" />,
+        icon: <MessageSquare className="h-5 w-5 text-primary" />,
         title: t("option:documentWorkspace.featureChat", "Ask questions about your document"),
         description: t("option:documentWorkspace.featureChatDesc", "Ask AI questions and get answers based on your document's content.")
       },
       {
-        icon: <Lightbulb className="h-5 w-5 text-amber-500" />,
+        icon: <Lightbulb className="h-5 w-5 text-primary" />,
         title: t("option:documentWorkspace.featureInsights", "Get AI summaries and key findings"),
         description: t("option:documentWorkspace.featureInsightsDesc", "Get AI-generated summaries, key findings, and analysis.")
       },
       {
-        icon: <HelpCircle className="h-5 w-5 text-green-500" />,
+        icon: <HelpCircle className="h-5 w-5 text-primary" />,
         title: t("option:documentWorkspace.featureQuiz", "Test your understanding with quizzes"),
         description: t("option:documentWorkspace.featureQuizDesc", "Generate quizzes from document content to test your understanding.")
       }
@@ -270,9 +339,9 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
 
     return (
       <div
-        className={`flex h-full flex-col items-center justify-center gap-4 p-8 text-center ${className || ""}`}
+        className={`flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-6 sm:p-8 text-center ${className || ""}`}
       >
-        <FileText className="h-16 w-16 text-muted" />
+        <FileText className="h-14 w-14 text-muted" />
         <div>
           <h3 className="text-lg font-medium">
             {t("option:documentWorkspace.noDocument", "No document selected")}
@@ -302,6 +371,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         {/* Show tips link when cards are dismissed */}
         {onboardingDismissed && (
           <button
+            type="button"
             onClick={() => {
               try { localStorage.removeItem(ONBOARDING_KEY) } catch { /* noop */ }
               setOnboardingDismissed(false)
@@ -315,19 +385,20 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         {/* Feature discovery cards */}
         {!onboardingDismissed && (
           <div className="mt-4 w-full max-w-xl">
-            <div className="flex items-center justify-between mb-2">
+            <div className="mb-2 flex items-center justify-between">
               <span className="text-xs font-medium text-text-muted">
                 {t("option:documentWorkspace.whatYouCanDo", "What you can do")}
               </span>
               <button
+                type="button"
                 onClick={dismissOnboarding}
-                className="rounded p-1 text-text-muted hover:text-text hover:bg-hover"
+                className="rounded p-1 text-text-muted hover:bg-surface2 hover:text-text"
                 aria-label={t("common:dismiss", "Dismiss")}
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {featureCards.map((card) => (
                 <div
                   key={card.title}
@@ -358,10 +429,14 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
               documentId={activeDocumentId}
               currentPage={currentPage}
               zoomLevel={zoomLevel}
+              pdfZoomMode={pdfZoomMode}
+              pdfAppearance={pdfAppearance}
               viewMode={viewMode}
               onLoadSuccess={handleLoadSuccess}
               onLoadError={handleLoadError}
               onPageChange={setCurrentPage}
+              onViewModeChange={setViewMode}
+              onZoomChange={setZoomLevel}
               pdfDocumentRef={pdfDocumentRef}
             />
           </Suspense>
@@ -373,8 +448,8 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
               key={activeDocumentId}
               url={activeDocument.url!}
               documentId={activeDocumentId}
-              onLoadSuccess={({ chapterCount }) => {
-                // chapterCount is available if needed
+              onLoadSuccess={() => {
+                // chapterCount is tracked via store
               }}
               onLoadError={handleLoadError}
             />
@@ -383,7 +458,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
       default:
         return (
           <div className="flex h-full flex-col items-center justify-center gap-4 p-8">
-            <AlertCircle className="h-12 w-12 text-warning" />
+            <AlertCircle className="h-12 w-12 text-warn" />
             <p className="text-muted">Unsupported document type</p>
           </div>
         )
@@ -397,15 +472,21 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
           currentPage={currentPage}
           totalPages={totalPages}
           zoomLevel={zoomLevel}
+          pdfZoomMode={pdfZoomMode}
+          pdfAppearance={pdfAppearance}
           viewMode={viewMode}
           documentType={activeDocumentType}
           percentage={currentPercentage}
           chapterTitle={currentChapterTitle}
+          getDefaultText={getVisibleReaderText}
           onPageChange={setCurrentPage}
           onZoomChange={setZoomLevel}
+          onPdfZoomModeChange={setPdfZoomMode}
+          onPdfAppearanceChange={setPdfAppearance}
           onViewModeChange={setViewMode}
-          onPreviousPage={goToPreviousPage}
-          onNextPage={goToNextPage}
+          onPreviousPage={() => stepPage("prev")}
+          onNextPage={() => stepPage("next")}
+          onOpenSearch={() => setSearchOpen(true)}
         />
         <div className="relative min-h-0 flex-1 overflow-hidden bg-surface2">
           {loadingDocumentId !== null && loadingDocumentId !== undefined && (
@@ -423,6 +504,69 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
           )}
           {renderViewer()}
         </div>
+
+        {/* Slim active narration mini-player bar */}
+        <DocumentNarrationConsumer>
+          {(player) => {
+            const active =
+              player.state.isPlaying ||
+              player.state.isPaused ||
+              player.state.isLoading
+            if (!active) return null
+            return (
+              <div
+                data-testid="narration-mini-bar"
+                className="flex h-10 shrink-0 items-center gap-3 border-t border-border bg-surface px-3 text-xs"
+              >
+                <Volume2 className="h-4 w-4 shrink-0 text-primary" />
+                <button
+                  type="button"
+                  onClick={() =>
+                    player.state.isPlaying ? player.pause() : player.resume()
+                  }
+                  disabled={player.state.isLoading}
+                  aria-label={
+                    player.state.isPlaying
+                      ? t("option:documentWorkspace.pauseNarration", "Pause narration")
+                      : t("option:documentWorkspace.resumeNarration", "Resume narration")
+                  }
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                >
+                  {player.state.isLoading ? (
+                    <Spin size="small" />
+                  ) : player.state.isPlaying ? (
+                    <Pause className="h-3.5 w-3.5" />
+                  ) : (
+                    <Play className="ml-0.5 h-3.5 w-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={player.stop}
+                  aria-label={t("option:documentWorkspace.stopNarration", "Stop narration")}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-text-muted hover:bg-surface2 hover:text-text"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-text">
+                    {player.state.currentText ||
+                      t("option:documentWorkspace.readingAloud", "Reading aloud…")}
+                  </div>
+                  <Progress
+                    percent={Math.round(player.progress)}
+                    size="small"
+                    showInfo={false}
+                    className="!m-0"
+                  />
+                </div>
+                <span className="shrink-0 tabular-nums text-text-muted">
+                  {player.speed}x
+                </span>
+              </div>
+            )
+          }}
+        </DocumentNarrationConsumer>
       </div>
     </DocumentNarrationProvider>
   )
