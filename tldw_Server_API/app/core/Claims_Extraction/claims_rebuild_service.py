@@ -23,6 +23,8 @@ from tldw_Server_API.app.core.Claims_Extraction.monitoring import (
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
+from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 
 _CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AssertionError,
@@ -49,6 +51,8 @@ _TIMESTAMP_PARSE_EXCEPTIONS: tuple[type[BaseException], ...] = (
 class ClaimsRebuildTask:
     media_id: int
     db_path: str
+    # The user the rebuild's LLM calls are recorded and quota-checked for (ADR-067).
+    owner_user_id: int | str | None = None
 
 
 def _claims_monitoring_system_user_id() -> int:
@@ -62,9 +66,70 @@ def _format_timestamp(ts: float | None) -> str | None:
     if not ts:
         return None
     try:
-        return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+        return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     except _TIMESTAMP_PARSE_EXCEPTIONS:
         return None
+
+
+def rebuild_claims_for_media(*, db_path: str, media_id: int) -> dict[str, Any]:
+    """Rebuild persisted claims for one media item and return an outcome summary."""
+    media_id = int(media_id)
+    with managed_media_database(
+        client_id=str(settings.get("SERVER_CLIENT_ID", "SERVER_API_V1")),
+        db_path=str(db_path),
+        initialize=False,
+        suppress_close_exceptions=_CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS,
+    ) as db:
+        media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+        if not media:
+            logger.warning(f"Claims rebuild: media_id={media_id} not found")
+            return {"outcome": "skipped", "reason": "media_missing", "media_id": media_id}
+        content = media.get("content") or ""
+        title = media.get("title") or f"media_{media_id}.txt"
+        chunks = chunk_for_embedding(content, file_name=title)
+        max_per = int(settings.get("CLAIMS_MAX_PER_CHUNK", 3))
+        mode = str(settings.get("CLAIM_EXTRACTOR_MODE", "heuristic"))
+        budget = resolve_claims_job_budget(settings=settings)
+        claims = extract_claims_for_chunks(
+            chunks,
+            extractor_mode=mode,
+            max_per_chunk=max_per,
+            budget=budget,
+        )
+        if not claims:
+            logger.info(f"Claims rebuild: no claims extracted for media_id={media_id}")
+            with db.transaction():
+                deleted = db.soft_delete_claims_for_media(media_id)
+            return {
+                "outcome": "ok",
+                "reason": "no_claims_extracted",
+                "media_id": media_id,
+                "deleted": int(deleted),
+                "inserted": 0,
+            }
+        chunk_text_map: dict[int, str] = {}
+        for ch in chunks:
+            meta = (ch or {}).get("metadata", {}) or {}
+            idx = int(meta.get("chunk_index") or meta.get("index") or 0)
+            chunk_text_map[idx] = (ch or {}).get("text") or (ch or {}).get("content") or ""
+        # Replace old claims atomically so failed writes keep the previous claim set active.
+        with db.transaction():
+            deleted = db.soft_delete_claims_for_media(media_id)
+            inserted = store_claims(
+                db,
+                media_id=media_id,
+                chunk_texts_by_index=chunk_text_map,
+                claims=claims,
+            )
+            if inserted <= 0:
+                raise RuntimeError(f"Claims rebuild stored zero replacement claims for media_id={media_id}")
+        logger.info(f"Claims rebuild: media_id={media_id} deleted={deleted} inserted={inserted}")
+        return {
+            "outcome": "ok",
+            "media_id": media_id,
+            "deleted": int(deleted),
+            "inserted": int(inserted),
+        }
 
 
 class ClaimsRebuildService:
@@ -112,8 +177,10 @@ class ClaimsRebuildService:
             q=self._queue.qsize(),
         )
 
-    def submit(self, media_id: int, db_path: str) -> None:
-        self._queue.put_nowait(ClaimsRebuildTask(media_id=int(media_id), db_path=str(db_path)))
+    def submit(self, media_id: int, db_path: str, owner_user_id: int | str | None = None) -> None:
+        self._queue.put_nowait(
+            ClaimsRebuildTask(media_id=int(media_id), db_path=str(db_path), owner_user_id=owner_user_id)
+        )
         with self._stats_lock:
             self._stats["enqueued"] += 1
         record_claims_rebuild_metrics(queue_size=self._queue.qsize())
@@ -192,13 +259,20 @@ class ClaimsRebuildService:
                     queue_size=self._queue.qsize(),
                 )
                 self._persist_health()
-            except _CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS as e:
-                logger.error(f"Claims rebuild failed for media_id={task.media_id}: {e}")
+            # A quota refusal fails this task only; uncaught, it would end the worker thread.
+            except (*_CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS, LLMQuotaExceededError, LLMPolicyRefusal) as e:
+                if isinstance(e, (LLMQuotaExceededError, LLMPolicyRefusal)):
+                    # The owner's limit or a moderation refusal, not a fault: a warning, and no details in the shared health row.
+                    error = "llm_quota_exceeded" if isinstance(e, LLMQuotaExceededError) else "llm_policy_refused"
+                    logger.warning(f"Claims rebuild refused for media_id={task.media_id}: {error}")
+                else:
+                    error = str(e)
+                    logger.error(f"Claims rebuild failed for media_id={task.media_id}: {e}")
                 with self._stats_lock:
                     self._stats["failed"] += 1
                 self._last_failure = {
                     "media_id": task.media_id,
-                    "error": str(e),
+                    "error": error,
                     "timestamp": time.time(),
                 }
                 record_claims_rebuild_metrics(
@@ -211,43 +285,8 @@ class ClaimsRebuildService:
                 self._queue.task_done()
 
     def _process_task(self, task: ClaimsRebuildTask) -> None:
-        with managed_media_database(
-            client_id=str(settings.get("SERVER_CLIENT_ID", "SERVER_API_V1")),
-            db_path=task.db_path,
-            initialize=False,
-            suppress_close_exceptions=_CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS,
-        ) as db:
-            media = db.get_media_by_id(task.media_id, include_deleted=False, include_trash=False)
-            if not media:
-                logger.warning(f"Claims rebuild: media_id={task.media_id} not found")
-                return
-            content = media.get("content") or ""
-            title = media.get("title") or f"media_{task.media_id}.txt"
-            # Chunk content
-            chunks = chunk_for_embedding(content, file_name=title)
-            # Extract
-            max_per = int(settings.get("CLAIMS_MAX_PER_CHUNK", 3))
-            mode = str(settings.get("CLAIM_EXTRACTOR_MODE", "heuristic"))
-            budget = resolve_claims_job_budget(settings=settings)
-            claims = extract_claims_for_chunks(
-                chunks,
-                extractor_mode=mode,
-                max_per_chunk=max_per,
-                budget=budget,
-            )
-            if not claims:
-                logger.info(f"Claims rebuild: no claims extracted for media_id={task.media_id}")
-                return
-            # Build map
-            chunk_text_map: dict[int, str] = {}
-            for ch in chunks:
-                meta = (ch or {}).get("metadata", {}) or {}
-                idx = int(meta.get("chunk_index") or meta.get("index") or 0)
-                chunk_text_map[idx] = (ch or {}).get("text") or (ch or {}).get("content") or ""
-            # Soft delete old claims and store new
-            deleted = db.soft_delete_claims_for_media(task.media_id)
-            inserted = store_claims(db, media_id=task.media_id, chunk_texts_by_index=chunk_text_map, claims=claims)
-            logger.info(f"Claims rebuild: media_id={task.media_id} deleted={deleted} inserted={inserted}")
+        with llm_call_root(task.owner_user_id):
+            rebuild_claims_for_media(db_path=task.db_path, media_id=task.media_id)
 
     def get_stats(self) -> dict[str, int]:
         with self._stats_lock:

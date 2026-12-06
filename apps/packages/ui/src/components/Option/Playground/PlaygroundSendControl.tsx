@@ -14,6 +14,7 @@ import {
   Settings2
 } from "lucide-react"
 import { Button as TldwButton } from "@/components/Common/Button"
+import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 import type { KnowledgeTab } from "@/components/Knowledge"
 
 // ---------------------------------------------------------------------------
@@ -22,7 +23,6 @@ import type { KnowledgeTab } from "@/components/Knowledge"
 
 export interface PlaygroundAttachmentButtonProps {
   isProMode: boolean
-  isMobileViewport: boolean
   chatMode: string
   onImageUpload: () => void
   onDocumentUpload: () => void
@@ -36,7 +36,6 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
   React.memo(function PlaygroundAttachmentButton(props) {
     const {
       isProMode,
-      isMobileViewport,
       chatMode,
       onImageUpload,
       onDocumentUpload,
@@ -50,7 +49,7 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
       chatMode === "rag"
         ? t(
             "playground:attachments.imageDisabledBody",
-            "Disable Knowledge Search to attach images."
+            "Images can't be attached while answers come from Search & Context. Type /search to turn that off."
           )
         : null
 
@@ -84,7 +83,7 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
           <span>
             {t(
               "playground:attachments.manageContext",
-              "Manage in Knowledge Panel"
+              "Manage in Search & Context"
             )}
           </span>
           <Settings2 className="h-4 w-4" />
@@ -92,16 +91,20 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
       </div>
     )
 
+    // Toolbar size tokens: 32px desktop, 44px touch (decision [3]).
+    const attachControlClass = `${
+      isProMode
+        ? COMPOSER_TOOLBAR_TOKENS.textControl
+        : COMPOSER_TOOLBAR_TOKENS.iconButton
+    } border border-border bg-transparent text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50`
+
     return (
       <div className="inline-flex items-center">
         <Tooltip title={imageAttachmentDisabled || undefined}>
           <span>
-            <TldwButton
-              variant="outline"
-              size={isMobileViewport ? "lg" : "sm"}
-              shape={isProMode ? "rounded" : "pill"}
-              iconOnly={!isProMode}
-              ariaLabel={
+            <button
+              type="button"
+              aria-label={
                 t(
                   "playground:actions.attachImage",
                   "Attach image"
@@ -116,7 +119,7 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
               disabled={chatMode === "rag"}
               data-testid="attachment-button"
               onClick={onImageUpload}
-              className="rounded-r-none"
+              className={`${attachControlClass} rounded-r-none`}
             >
               {isProMode ? (
                 <span className="inline-flex items-center gap-1.5">
@@ -131,23 +134,20 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
                   </span>
                 </>
               )}
-            </TldwButton>
+            </button>
           </span>
         </Tooltip>
         <Popover
           trigger="click"
           placement="topRight"
           content={menuContent}
-          overlayClassName="playground-attachment-menu"
+          classNames={{ root: "playground-attachment-menu" }}
           open={attachmentMenuOpen}
           onOpenChange={onAttachmentMenuChange}
         >
-          <TldwButton
-            variant="outline"
-            size={isMobileViewport ? "lg" : "sm"}
-            shape={isProMode ? "rounded" : "pill"}
-            iconOnly
-            ariaLabel={
+          <button
+            type="button"
+            aria-label={
               t(
                 "playground:actions.attachMore",
                 "More attachments"
@@ -159,10 +159,10 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
                 "More attachments"
               ) as string
             }
-            className="-ml-px rounded-l-none"
+            className={`${COMPOSER_TOOLBAR_TOKENS.iconButton} -ml-px rounded-l-none border border-border bg-transparent text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
           >
             <ChevronDown className="h-4 w-4" aria-hidden="true" />
-          </TldwButton>
+          </button>
         </Popover>
       </div>
     )
@@ -174,6 +174,7 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
 
 export type PlaygroundSendBlocker = {
   active: boolean
+  disabled?: boolean
   title: string
   actionLabel: string
   onAction: () => void
@@ -183,6 +184,9 @@ export interface PlaygroundSendControlProps {
   isProMode: boolean
   isMobileViewport: boolean
   isSending: boolean
+  isPreparingDocuments?: boolean
+  /** A fresh chat's history selection is not idle yet (CS-01, #3106). */
+  isHistorySelectionPending?: boolean
   isConnectionReady: boolean
   sendWhenEnter: boolean
   onSendWhenEnterChange: (checked: boolean) => void
@@ -191,7 +195,12 @@ export interface PlaygroundSendControlProps {
   onStopStreaming: () => void
   onStopListening: () => void
   onSubmitForm: () => void
+  submitDisabledReason?: string | null
   characterChatSendBlocker?: PlaygroundSendBlocker | null
+  /** False while there is nothing to send; Send is dimmed then (CC-07). */
+  hasDraftContent?: boolean
+  /** The first server check is still running and nothing has failed yet (CC-03). */
+  connectionPending?: boolean
 
   // Send menu
   sendMenuOpen: boolean
@@ -210,6 +219,8 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
       isProMode,
       isMobileViewport,
       isSending,
+      isPreparingDocuments = false,
+      isHistorySelectionPending = false,
       isConnectionReady,
       sendWhenEnter,
       onSendWhenEnterChange,
@@ -219,6 +230,9 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
       onStopListening,
       onSubmitForm,
       characterChatSendBlocker,
+      submitDisabledReason,
+      hasDraftContent = true,
+      connectionPending = false,
       sendMenuOpen,
       onSendMenuChange,
       t
@@ -226,11 +240,14 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
 
     const activeCharacterSendBlocker =
       characterChatSendBlocker?.active === true
-    const shouldQueuePrimaryAction = isSending || !isConnectionReady
+    const shouldQueuePrimaryAction = isSending && isConnectionReady
     const primaryActionLabel = activeCharacterSendBlocker
       ? characterChatSendBlocker.actionLabel
-      : shouldQueuePrimaryAction
-      ? t("common:queue", "Queue")
+      : isPreparingDocuments
+        ? t(
+            "playground:documentProcessing.preparingForSend",
+            "Preparing documents"
+          )
       : sendLabel
     const isMac =
       typeof navigator !== "undefined" &&
@@ -242,16 +259,22 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
         ) as string)
       : activeCharacterSendBlocker
         ? characterChatSendBlocker.title
+        : !isConnectionReady
+          ? (connectionPending
+              ? t("playground:composer.connectionPendingSend", "Still connecting to your tldw server. Your draft has not been sent.")
+              : t("playground:composer.connectionRequired", "Connect to your tldw server before sending. Your draft has not been queued.")) as string
+        : isPreparingDocuments
+          ? (t(
+              "playground:documentProcessing.preparingForSend",
+              "Preparing documents"
+            ) as string)
+      : isHistorySelectionPending
+        ? (t(
+            "playground:composer.historySelectionPending",
+            "Conversation history isn't ready yet. Wait for it to load, or start a new chat."
+          ) as string)
       : shouldQueuePrimaryAction
-        ? ((isSending
-            ? t(
-                "playground:composer.queue.primaryWhileBusy",
-                "Queue this request to run after the current response."
-              )
-            : t(
-                "playground:composer.queue.primaryWhileOffline",
-                "Queue this request until your tldw server reconnects."
-              )) as string)
+        ? (t("playground:composer.queue.primaryWhileBusy", "Sends your message after the current reply finishes.") as string)
         : sendWhenEnter
           ? (t(
               "playground:composer.submitAriaEnter",
@@ -265,15 +288,38 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
             ) as string)
     const primaryActionAriaLabel = activeCharacterSendBlocker
       ? characterChatSendBlocker.actionLabel
+      : isPreparingDocuments
+        ? (t(
+            "playground:documentProcessing.preparingForSend",
+            "Preparing documents"
+          ) as string)
       : shouldQueuePrimaryAction
         ? (t(
             "playground:composer.queue.primaryAria",
-            "Queue request"
+            "Send after this reply"
           ) as string)
         : (t(
             "playground:composer.submitAria",
             "Send message"
           ) as string)
+    const compactMobileBlockerAction =
+      isMobileViewport && activeCharacterSendBlocker
+    const primaryDisabled =
+      Boolean(submitDisabledReason) ||
+      compareNeedsMoreModels ||
+      isPreparingDocuments ||
+      isHistorySelectionPending ||
+      (!isConnectionReady && !activeCharacterSendBlocker) ||
+      (activeCharacterSendBlocker && characterChatSendBlocker.disabled === true)
+    // Quiet (but keep) the plain Send action while the draft is empty: a
+    // default button rather than a faded primary one, so its label keeps its
+    // contrast. A disabled button already has its own muted style.
+    const draftEmpty =
+      !hasDraftContent &&
+      !primaryDisabled &&
+      !activeCharacterSendBlocker &&
+      !shouldQueuePrimaryAction
+    const controlSize = isMobileViewport ? "large" : "middle"
     const handlePrimaryButtonClick =
       activeCharacterSendBlocker || shouldQueuePrimaryAction
         ? () => {
@@ -288,32 +334,28 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
 
     return (
       <div className="flex items-center gap-2">
+        {/* No fixed 36px height when Send is 44px (mobile): it overflowed the
+            group, so the composer row didn't contain it (AX-04 review). */}
         <Space.Compact
           className={`!justify-end !w-auto ${
-            isProMode ? "" : "!h-9 !rounded-full !px-3 !text-xs"
+            isProMode
+              ? ""
+              : `${isMobileViewport ? "" : "!h-9 "}!rounded-full !px-3 !text-xs`
           }`}
         >
           <Button
-            size={
-              isMobileViewport
-                ? "large"
-                : isProMode
-                  ? "middle"
-                  : "small"
-            }
+            type={draftEmpty ? "default" : "primary"}
+            size={controlSize}
             htmlType={
               activeCharacterSendBlocker || shouldQueuePrimaryAction
                 ? "button"
                 : "submit"
             }
             onClick={handlePrimaryButtonClick}
-            disabled={compareNeedsMoreModels}
-            className={
-              isMobileViewport
-                ? "min-h-[44px] min-w-[44px]"
-                : undefined
-            }
-            title={primaryActionTitle}
+            disabled={primaryDisabled}
+            className={isMobileViewport ? "min-h-[44px] min-w-[44px]" : undefined}
+            data-draft-empty={draftEmpty ? "true" : undefined}
+            title={submitDisabledReason ?? primaryActionTitle}
             aria-label={primaryActionAriaLabel}
           >
             <div
@@ -321,7 +363,11 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
                 isProMode ? "gap-2" : "gap-1"
               }`}
             >
-              {!activeCharacterSendBlocker &&
+              {compactMobileBlockerAction ? (
+                <Settings2 className="h-5 w-5" aria-hidden="true" />
+              ) : null}
+              {!compactMobileBlockerAction &&
+              !activeCharacterSendBlocker &&
               !shouldQueuePrimaryAction &&
               sendWhenEnter ? (
                 <svg
@@ -338,21 +384,17 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
                   <path d="M20 4v7a4 4 0 01-4 4H4"></path>
                 </svg>
               ) : null}
-              <span
-                className={
-                  isProMode
-                    ? ""
-                    : "text-[11px] font-semibold uppercase tracking-[0.12em]"
-                }
-              >
-                {primaryActionLabel}
-              </span>
+              {!compactMobileBlockerAction ? (
+                <span className={COMPOSER_TOOLBAR_TOKENS.label}>
+                  {primaryActionLabel}
+                </span>
+              ) : null}
             </div>
           </Button>
           <Dropdown
             open={sendMenuOpen}
             onOpenChange={(open) => onSendMenuChange(open)}
-            disabled={compareNeedsMoreModels}
+            disabled={compareNeedsMoreModels || isPreparingDocuments}
             trigger={["click"]}
             menu={{
               items: [
@@ -373,14 +415,8 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
             }}
           >
             <Button
-              size={
-                isMobileViewport
-                  ? "large"
-                  : isProMode
-                    ? "middle"
-                    : "small"
-              }
-              disabled={compareNeedsMoreModels}
+              size={controlSize}
+              disabled={compareNeedsMoreModels || isPreparingDocuments}
               className={
                 isMobileViewport
                   ? "min-h-[44px] min-w-[44px]"

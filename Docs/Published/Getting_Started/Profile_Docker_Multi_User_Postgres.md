@@ -11,13 +11,18 @@ Prerequisites:
 - Docker Engine or Docker Desktop
 - Docker Compose
 - Git
-- Python 3.10+ for the lightweight `tldw-setup` helper used by the Makefile
+- Python 3.12+ for the lightweight `tldw-setup` helper used by the Makefile
+
+Choose a unique admin password with at least 10 characters, uppercase and lowercase letters, a number, and a symbol. Avoid your username and three-character repeats or sequences. The prompt below hides your input.
 
 ```bash
 git clone https://github.com/rmusser01/tldw_server.git
 cd tldw_server
 export ADMIN_USERNAME=tldw-admin
-export ADMIN_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+printf 'Admin password: '
+IFS= read -rs ADMIN_PASSWORD
+printf '\n'
+export ADMIN_PASSWORD
 make setup-docker-multi
 ```
 
@@ -25,7 +30,8 @@ PowerShell / no-`make` equivalent:
 
 ```powershell
 $env:ADMIN_USERNAME="tldw-admin"
-$env:ADMIN_PASSWORD = py -3.12 -c "import secrets; print(secrets.token_urlsafe(24))"
+$setupAdminPassword = Read-Host "Admin password" -AsSecureString
+$env:ADMIN_PASSWORD = [System.Net.NetworkCredential]::new("", $setupAdminPassword).Password
 py -3.12 -m venv .setup-venv
 .\.setup-venv\Scripts\python -m pip install --upgrade pip setuptools wheel
 .\.setup-venv\Scripts\python -m pip install "typer>=0.12.0" "loguru>=0.7.0" "httpx>=0.24.0" "python-dotenv>=1.0.0" "cryptography>=41.0.0"
@@ -104,6 +110,7 @@ After this profile is running, continue with one of:
 - If startup fails, check the bundled `postgres` service logs and only inspect `TLDW_DATABASE_URL_OVERRIDE` / `TLDW_JOBS_DB_URL_OVERRIDE` if you intentionally configured external databases.
 - If login fails, check app logs with `docker compose -f Dockerfiles/docker-compose.multi-user-postgres.yml logs --tail=200 app`.
 - If port `8000` is already in use, stop the conflicting process or change the host port mapping in the compose file.
+- If provider validation or first chat cannot reach your inference server, remember the API server makes that outbound request, not the browser. Egress allows ports `80`, `443`, and `8080` by default; inference servers on ports such as `9099` or private/LAN/loopback addresses need `WORKFLOWS_EGRESS_ALLOWED_PORTS` and possibly `WORKFLOWS_EGRESS_BLOCK_PRIVATE=false`, then a restart. In Docker, use an address reachable from the app container.
 - If you need a full reset, stop the stack and remove volumes with `docker compose -f Dockerfiles/docker-compose.multi-user-postgres.yml down -v`.
 
 ## Optional Add-ons

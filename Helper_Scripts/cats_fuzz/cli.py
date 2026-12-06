@@ -20,6 +20,7 @@ from Helper_Scripts.cats_fuzz.runner import run_contract_block, run_runtime_bloc
 from Helper_Scripts.cats_fuzz.server import start_server, stop_server
 
 OPENAPI_EXPORT_TIMEOUT_SECONDS = 120
+CATS_VERSION_TIMEOUT_SECONDS = 15
 _TIMEOUT_EXIT_CODE = 124
 
 
@@ -53,6 +54,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.block is None:
         args.block = ["contract", "public-read"]
+    if args.start_server is True and args.server_url is not None:
+        parser.error("--start-server and --server-url are mutually exclusive")
     if args.start_server is None:
         args.start_server = args.server_url is None
     first_runtime_block = _first_runtime_block(args.block)
@@ -81,7 +84,7 @@ def _cats_version_line(value: str) -> str | None:
     return None
 
 
-def _cats_version(cats_bin: str) -> str:
+def _cats_version(cats_bin: str, env: Mapping[str, str] | None = None) -> str:
     """Read the installed CATS version without failing the harness on lookup errors."""
     try:
         # Fixed argv, shell=False; cats_bin selects the local CATS executable.
@@ -90,8 +93,10 @@ def _cats_version(cats_bin: str) -> str:
             check=False,
             capture_output=True,
             text=True,
+            timeout=CATS_VERSION_TIMEOUT_SECONDS,
+            env=None if env is None else dict(env),
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return "unknown"
 
     if result.returncode != 0:
@@ -132,6 +137,8 @@ def _is_loopback_server_url(server_url: str) -> bool:
 def _validate_server_url(parser: argparse.ArgumentParser, server_url: str, selected_blocks: list[str]) -> None:
     """Reject runtime server URLs that could send fuzzing traffic outside loopback or path roots."""
     parsed = urlparse(server_url)
+    if parsed.username is not None or parsed.password is not None:
+        parser.error("--server-url must not include embedded credentials")
     if parsed.path not in {"", "/"} or parsed.params or parsed.query or parsed.fragment:
         parser.error("--server-url must be an origin URL without a path, query, or fragment")
 
@@ -195,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
     if export_exit_code != 0:
         return export_exit_code
 
-    cats_version = _cats_version(args.cats_bin)
+    cats_version = _cats_version(args.cats_bin, env=child_env)
     started_server = None
     exit_code = 0
 
@@ -211,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
                     output_dir,
                     cats_version,
                     cats_bin=args.cats_bin,
+                    env=child_env,
                 )
             else:
                 server_url = started_server.url if started_server is not None else args.server_url

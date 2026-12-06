@@ -17,6 +17,18 @@ vi.mock("antd", () => ({
 }))
 
 describe("AttachmentsSummary integration", () => {
+  it("shows the actual image filename as text next to its preview", async () => {
+    const user = userEvent.setup()
+    const filename = '<img src=x onerror="alert(1)">.png'
+    render(<AttachmentsSummary image="data:image/png;base64,fixture"
+      imageFilename={filename} documents={[]} files={[]}
+      onRemoveImage={vi.fn()} onRemoveDocument={vi.fn()} onClearDocuments={vi.fn()}
+      onRemoveFile={vi.fn()} onClearFiles={vi.fn()} />)
+    await user.click(screen.getByRole("button", { name: /Attachments/i }))
+    expect(screen.getByText(filename)).toBeVisible()
+    expect(screen.getAllByRole("img")).toHaveLength(1)
+  })
+
   it("shows large attachment warning with actionable alternatives", async () => {
     const user = userEvent.setup()
     const onOpenKnowledgePanel = vi.fn()
@@ -95,5 +107,38 @@ describe("AttachmentsSummary integration", () => {
 
     await user.click(screen.getByRole("button", { name: /Attachments/i }))
     expect(screen.queryByTestId("attachments-large-warning")).toBeNull()
+  })
+
+  it("shows document processing status without hiding remove", async () => {
+    const user = userEvent.setup()
+    const onRemoveFile = vi.fn()
+
+    render(
+      <AttachmentsSummary
+        image=""
+        documents={[]}
+        files={[
+          {
+            id: "file-1",
+            filename: "blocked.pdf",
+            size: 1 * 1024 * 1024,
+            processingMode: "ocr_pages",
+            processingStatus: "blocked"
+          }
+        ]}
+        onRemoveImage={vi.fn()}
+        onRemoveDocument={vi.fn()}
+        onClearDocuments={vi.fn()}
+        onRemoveFile={onRemoveFile}
+        onClearFiles={vi.fn()}
+        onOpenKnowledgePanel={vi.fn()}
+      />
+    )
+
+    await user.click(screen.getByRole("button", { name: /Attachments/i }))
+
+    expect(screen.getByText("Document processing blocked")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Remove" }))
+    expect(onRemoveFile).toHaveBeenCalledWith("file-1")
   })
 })

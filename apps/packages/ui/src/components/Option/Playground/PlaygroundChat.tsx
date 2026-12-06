@@ -1,10 +1,20 @@
+import type { ChatMessageView } from "@/services/settings/ui-settings"
+import { useExplicitStopFocus } from "@/hooks/useExplicitStopFocus"
+import { EMPTY_CHAT_MODELS, useChatModelCatalog } from "@/hooks/useChatModelCatalog"
+import { resolveCharacterMessageType } from "@/utils/character-greetings"
+import { getAssistantSelectionMode, isProtectedTrackedPersonaUnavailable } from "@/types/assistant-selection"
+import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import React from "react"
+import { VirtualChatTimeline, type ChatTimelineNavigation } from "./VirtualChatTimeline"
+import { buildChatTimelineBlocks, resolveTimelineMessageType } from "./chat-timeline-blocks"
+import { useCharacterChatSteeringScope } from "./hooks/useCharacterChatSteeringScope"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "react-router-dom"
 import { useMessageOption } from "@/hooks/useMessageOption"
 import { useDynamicUIActionBridge } from "@/hooks/chat/useDynamicUIActionBridge"
-import { useSelectedCharacter } from "@/hooks/useSelectedCharacter"
+import { assistantSelectionToCharacter } from "@/types/assistant-selection"
 import { PlaygroundEmpty } from "./PlaygroundEmpty"
+import { ServerChatLoadFailurePanel } from "./ServerChatLoadFailurePanel"
 import {
   PlaygroundMessage,
   type MessageResearchActions
@@ -12,7 +22,7 @@ import {
 import { useStorage } from "@plasmohq/storage/hook"
 import { useTranslation } from "react-i18next"
 import { generateID, updateMessageMedia } from "@/db/dexie/helpers"
-import { fetchChatModels, clearChatModelsCache } from "@/services/tldw-server"
+import { clearChatModelsCache } from "@/services/tldw-server";
 import { useIsConnected } from "@/hooks/useConnectionState"
 import { tldwClient, type ChatLinkedResearchRun } from "@/services/tldw/TldwApiClient"
 import { NoProviderBanner } from "@/components/Common/NoProviderBanner"
@@ -44,28 +54,20 @@ import {
   normalizeImageGenerationVariantBundle,
   type ImageGenerationRequestSnapshot
 } from "@/utils/image-generation-chat"
-
-type TimelineBlock =
-  | { kind: "single"; index: number }
-  | {
-      kind: "compare"
-      userIndex: number
-      assistantIndices: number[]
-      clusterId: string
-    }
-
-type TimelineMessageShape = {
-  messageType?: string
-  message_type?: string
-  clusterId?: string
-}
-
-const resolveTimelineMessageType = (
-  message: TimelineMessageShape
-): string | undefined => message.messageType ?? message.message_type
-
-const shouldHideTimelineMessage = (message: TimelineMessageShape): boolean =>
-  resolveTimelineMessageType(message) === IMAGE_GENERATION_USER_MESSAGE_TYPE
+import { ExpressionPicker } from "@/components/Common/VisualIdentity/ExpressionPicker"
+import { VisualIdentityStage } from "@/components/Common/VisualIdentity/VisualIdentityStage"
+import {
+  useVisualIdentityExpressionAvailability,
+  useVisualIdentityResolver
+} from "@/hooks/useVisualIdentityResolver"
+import { VISUAL_IDENTITY_EXPRESSION_OPTIONS } from "@/utils/visual-identity-expressions"
+import { savedReplyActionAvailability, savedReplyRegenerateUnavailableReason, savedReplyStatusOffersActions } from "@/hooks/chat/saved-reply-actions"
+import { variantBranchCursor } from "@/utils/newest-leaf-path"
+import { isReplyRequestPending } from "@/hooks/chat/pending-reply"
+import { usePageAssist } from "@/context"
+import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
+import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
+import { DEFAULT_TLDW_TTS_MODEL, DEFAULT_TTS_PROVIDER } from "@/services/tts"
 
 const LazyPlaygroundCompareCluster = React.lazy(() =>
   import("./PlaygroundCompareCluster").then((module) => ({
@@ -77,13 +79,12 @@ const LazyResearchRunStatusStack = React.lazy(() =>
     default: module.ResearchRunStatusStack
   }))
 )
-const LazyChatGreetingPicker = React.lazy(() =>
-  import("@/components/Common/ChatGreetingPicker").then((module) => ({
-    default: module.ChatGreetingPicker
-  }))
-)
+
 
 type PlaygroundChatProps = {
+  messageView?: ChatMessageView
+  scrollParentRef?: React.RefObject<HTMLDivElement>
+  navigationRef?: React.MutableRefObject<ChatTimelineNavigation | null>
   showStarterDeck?: boolean
   searchQuery?: string
   matchedMessageIndices?: Set<number>
@@ -95,49 +96,12 @@ type PlaygroundChatProps = {
   onDynamicUIAction?: (payload: unknown) => void
 }
 
-const buildBlocks = (messages: TimelineMessageShape[]): TimelineBlock[] => {
-  const blocks: TimelineBlock[] = []
-  const used = new Set<number>()
-
-  messages.forEach((msg, idx) => {
-    if (used.has(idx)) return
-    if (shouldHideTimelineMessage(msg)) {
-      used.add(idx)
-      return
-    }
-    const messageType = resolveTimelineMessageType(msg)
-
-    if (messageType === "compare:user" && msg.clusterId) {
-      const assistants: number[] = []
-      messages.forEach((m, j) => {
-        if (j === idx || used.has(j)) return
-        if (shouldHideTimelineMessage(m)) {
-          used.add(j)
-          return
-        }
-        if (m.clusterId === msg.clusterId) {
-          if (resolveTimelineMessageType(m) === "compare:reply") {
-            assistants.push(j)
-          }
-          used.add(j)
-        }
-      })
-      used.add(idx)
-      blocks.push({
-        kind: "compare",
-        userIndex: idx,
-        assistantIndices: assistants,
-        clusterId: msg.clusterId
-      })
-    } else {
-      blocks.push({ kind: "single", index: idx })
-    }
-  })
-
-  return blocks
-}
+const EMPTY_IMAGES: string[] = []
 
 export const PlaygroundChat = ({
+  messageView,
+  scrollParentRef,
+  navigationRef,
   showStarterDeck = true,
   searchQuery,
   matchedMessageIndices,
@@ -148,8 +112,13 @@ export const PlaygroundChat = ({
   onDismissReturnedResearchRun,
   onDynamicUIAction
 }: PlaygroundChatProps) => {
+  const historySelection = useHistorySelectionContext()
   const { t } = useTranslation(["playground", "common"])
   const notification = useAntdNotification()
+  const [
+    visualManualExpressionKey,
+    setVisualManualExpressionKey
+  ] = React.useState<string | null>(null)
   const {
     messages,
     setMessages,
@@ -195,8 +164,24 @@ export const PlaygroundChat = ({
     setCompareParentForHistory,
     compareSplitChats,
     setCompareSplitChat,
-    compareMaxModels
-  } = useMessageOption()
+    compareMaxModels,
+    selectedAssistant: resolvedAssistantSelection,
+    effectiveAssistantState
+  } = useMessageOption({
+    visualIdentityManualExpressionOverride: visualManualExpressionKey,
+    setVisualIdentityManualExpressionOverride: setVisualManualExpressionKey
+  })
+  const regenerateDisabledReason = isProtectedTrackedPersonaUnavailable(
+    Boolean(historySelection), effectiveAssistantState?.kind,
+    effectiveAssistantState?.mode === "overlay" ? "overlay" : "tracked"
+  ) ? t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null
+  // CM-01: a saved reply the server cannot regenerate or continue says so up front.
+  const savedReplyActions = savedReplyActionAvailability({ historySelection, messages, temporaryChat })
+  const savedStatusActions = savedReplyStatusOffersActions(historySelection, messages)
+  // G19: the reply bubble a request is filling offers Stop before streaming starts.
+  const { controller: requestController } = usePageAssist()
+  const requestPending = isReplyRequestPending(requestController, messages)
+  const stopStreamingFromUi = useExplicitStopFocus(stopStreamingRequest)
   const confirmSensitiveValues = React.useCallback(async () => {
     if (typeof window === "undefined" || typeof window.confirm !== "function") {
       return false
@@ -215,19 +200,33 @@ export const PlaygroundChat = ({
   })
   const resolvedDynamicUIAction = onDynamicUIAction ?? bridgedDynamicUIAction
   const [openReasoning] = useStorage("openReasoning", false)
-  const [selectedCharacter] = useSelectedCharacter<Character | null>(null)
-  const isConnected = useIsConnected()
-  const { data: chatModels = [], isFetched: chatModelsFetched, refetch: refetchChatModels } = useQuery({
-    queryKey: ["playground:chatModels"],
-    queryFn: () => fetchChatModels({ returnEmpty: true }),
-    enabled: isConnected,
-    staleTime: 30_000,
+  const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
+  const [tldwTtsModel] = useStorage("tldwTtsModel", DEFAULT_TLDW_TTS_MODEL)
+  // One audio status for all rows: a row-level hook gave every row its own
+  // polling audio-health observers.
+  const { healthState: audioHealthState, voicesAvailable: audioVoicesAvailable } = useTldwAudioStatus({
+    enabled: messages.length > 0,
+    requireVoices: ttsProvider === "tldw",
+    tldwTtsModel
   })
+  const rowAudioStatus = React.useMemo(
+    () => ({ healthState: audioHealthState, voicesAvailable: audioVoicesAvailable }),
+    [audioHealthState, audioVoicesAvailable]
+  )
+  const selectedAssistant = effectiveAssistantState?.mode === "plain"
+    ? null
+    : resolvedAssistantSelection
+  const selectedCharacter = React.useMemo(
+    () => assistantSelectionToCharacter<Character>(selectedAssistant),
+    [selectedAssistant]
+  )
+  const isConnected = useIsConnected()
+  const { data: chatModels = EMPTY_CHAT_MODELS, isSuccess: chatModelsFetched, isError: chatModelsFailed, catalogGeneration, refetch: refetchChatModels } = useChatModelCatalog(isConnected)
   const {
     data: providersStatus,
     refetch: refetchProvidersStatus,
   } = useQuery({
-    queryKey: ["playground:providersStatus"],
+    queryKey: ["playground:providersStatus", catalogGeneration],
     queryFn: async () => {
       await tldwClient.initialize().catch(() => null)
       return await tldwClient.getProvidersStatus()
@@ -279,10 +278,11 @@ export const PlaygroundChat = ({
   const [conversationInstanceId, setConversationInstanceId] = React.useState(
     () => generateID()
   )
-  const [linkedResearchRunErrorCount, setLinkedResearchRunErrorCount] = React.useState(0)
   const previousMessageCount = React.useRef(messages.length)
-  const latestLinkedResearchSuccessAt = React.useRef(0)
-  const latestLinkedResearchErrorAt = React.useRef(0)
+  // Consecutive linked-research failures, counted from the query state in
+  // refetchInterval: reading dataUpdatedAt/errorUpdatedAt in render made every
+  // poll re-render this component and all its rows, even with unchanged runs.
+  const linkedResearchFailures = React.useRef({ errorUpdatedAt: 0, count: 0 })
 
   const linkedResearchRunsQuery = useQuery({
     queryKey: ["playground:chat-linked-research-runs", serverChatId],
@@ -296,9 +296,23 @@ export const PlaygroundChat = ({
     enabled: linkedResearchRunsEnabled,
     retry: false,
     refetchInterval: (query) => {
-      const data = query.state.data as { runs?: ChatLinkedResearchRun[] } | undefined
+      const { data, status, errorUpdatedAt } = query.state
+      const failures = linkedResearchFailures.current
+      if (!linkedResearchRunsEnabled) {
+        // Switched off: reset, and treat the error the query keeps as seen so
+        // switching back on does not count it again.
+        failures.errorUpdatedAt = errorUpdatedAt
+        failures.count = 0
+        return false
+      }
+      if (status === "success") {
+        failures.count = 0
+      } else if (status === "error" && errorUpdatedAt !== failures.errorUpdatedAt) {
+        failures.errorUpdatedAt = errorUpdatedAt
+        failures.count += 1
+      }
       const runs = Array.isArray(data?.runs) ? data.runs : []
-      return getChatLinkedResearchRefetchInterval(runs, linkedResearchRunErrorCount)
+      return getChatLinkedResearchRefetchInterval(runs, failures.count)
     }
   })
 
@@ -314,37 +328,21 @@ export const PlaygroundChat = ({
     previousMessageCount.current = messages.length
   }, [messages.length, serverChatId, stableHistoryId])
 
-  React.useEffect(() => {
-    if (!linkedResearchRunsEnabled) {
-      latestLinkedResearchSuccessAt.current = 0
-      latestLinkedResearchErrorAt.current = 0
-      setLinkedResearchRunErrorCount(0)
-    }
-  }, [linkedResearchRunsEnabled])
-
-  React.useEffect(() => {
-    if (
-      linkedResearchRunsQuery.isSuccess &&
-      linkedResearchRunsQuery.dataUpdatedAt > 0 &&
-      linkedResearchRunsQuery.dataUpdatedAt !== latestLinkedResearchSuccessAt.current
-    ) {
-      latestLinkedResearchSuccessAt.current = linkedResearchRunsQuery.dataUpdatedAt
-      latestLinkedResearchErrorAt.current = 0
-      setLinkedResearchRunErrorCount(0)
-    }
-  }, [linkedResearchRunsQuery.dataUpdatedAt, linkedResearchRunsQuery.isSuccess])
-
-  React.useEffect(() => {
-    if (
-      linkedResearchRunsQuery.isError &&
-      linkedResearchRunsQuery.errorUpdatedAt > 0 &&
-      linkedResearchRunsQuery.errorUpdatedAt !== latestLinkedResearchErrorAt.current
-    ) {
-      latestLinkedResearchErrorAt.current = linkedResearchRunsQuery.errorUpdatedAt
-      setLinkedResearchRunErrorCount((current) => current + 1)
-    }
-  }, [linkedResearchRunsQuery.errorUpdatedAt, linkedResearchRunsQuery.isError])
-  const blocks = React.useMemo(() => buildBlocks(messages), [messages])
+  const blocks = React.useMemo(
+    () => buildChatTimelineBlocks(messages, "chat"),
+    [messages]
+  )
+  const messageBlocks = React.useMemo(() => {
+    const indices = new Map<number, number>()
+    blocks.forEach((block, index) => {
+      for (const messageIndex of block.kind === "single" ? [block.index] : [block.userIndex, ...block.assistantIndices]) indices.set(messageIndex, index)
+    })
+    return indices
+  }, [blocks])
+  const blockKey = React.useCallback((index: number) => {
+    const block = blocks[index]
+    return block.kind === "compare" ? "compare:" + block.clusterId : "message:" + (messages[block.index].id ?? messages[block.index].serverMessageId ?? block.index)
+  }, [blocks, messages])
   const linkedResearchRuns = React.useMemo(() => {
     if (!linkedResearchRunsEnabled || !linkedResearchRunsQuery.isSuccess) {
       return []
@@ -454,16 +452,45 @@ export const PlaygroundChat = ({
     },
     [getMessageResearchHandoffState, handleAttachResearchRun, onPrepareResearchFollowUp]
   )
+  const researchActionsCacheRef = React.useRef(
+    new Map<
+      string,
+      {
+        metadataExtra: Record<string, unknown> | undefined
+        builder: typeof buildMessageResearchActions
+        actions: MessageResearchActions | undefined
+      }
+    >()
+  )
+  const getRowResearchActions = React.useCallback(
+    (
+      messageId: string | undefined,
+      metadataExtra: Record<string, unknown> | undefined
+    ) => {
+      const cache = researchActionsCacheRef.current
+      const key = messageId ?? ""
+      const cached = cache.get(key)
+      if (
+        cached &&
+        cached.metadataExtra === metadataExtra &&
+        cached.builder === buildMessageResearchActions
+      ) {
+        return cached.actions
+      }
+      const actions = buildMessageResearchActions(metadataExtra)
+      cache.set(key, {
+        metadataExtra,
+        builder: buildMessageResearchActions,
+        actions
+      })
+      return actions
+    },
+    [buildMessageResearchActions]
+  )
   const showSelectedServerChatLoadFailure =
     messages.length === 0 &&
     Boolean(serverChatId) &&
     serverChatLoadState === "failed"
-  const selectedServerChatLoadFailureMessage =
-    serverChatLoadError?.trim() ||
-    (t(
-      "playground:selectedServerChatLoadFailure",
-      "Failed to load the selected conversation."
-    ) as string)
   const showNoProvidersNotice =
     isConnected &&
     noProvidersConfigured &&
@@ -923,34 +950,6 @@ export const PlaygroundChat = ({
     },
     [normalizeImageVariantState, setMessages, stableHistoryId]
   )
-  const selectedGreeting = React.useMemo(() => {
-    if (!selectedCharacter || typeof selectedCharacter.greeting !== "string") {
-      return ""
-    }
-    return selectedCharacter.greeting.trim()
-  }, [selectedCharacter])
-  const normalizeGreetingText = React.useCallback(
-    (value: string) => value.replace(/\s+/g, " ").trim().toLowerCase(),
-    []
-  )
-  const greetingNeedle = React.useMemo(() => {
-    if (!selectedGreeting) return ""
-    const normalized = normalizeGreetingText(selectedGreeting)
-    if (!normalized) return ""
-    return normalized.slice(0, 180)
-  }, [normalizeGreetingText, selectedGreeting])
-  const firstAssistantIndex = React.useMemo(
-    () => messages.findIndex((msg) => msg?.role === "assistant" || msg?.isBot),
-    [messages]
-  )
-  const firstUserIndex = React.useMemo(
-    () =>
-      messages.findIndex(
-        (msg) => msg?.role === "user" || msg?.isBot === false
-      ),
-    [messages]
-  )
-  const hasSelectedCharacter = Boolean(selectedCharacter?.id)
   const characterIdentityEnabled = React.useMemo(() => {
     if (!selectedCharacter?.id) return false
     if (compareModeActive) return false
@@ -965,50 +964,114 @@ export const PlaygroundChat = ({
     serverChatCharacterId,
     serverChatId
   ])
-  const resolveMessageType = React.useCallback(
-    (message: any, index: number) => {
-      const explicit = message?.messageType ?? message?.message_type
-      if (explicit) return explicit
-      if (!serverChatId && hasSelectedCharacter) {
-        const isFirstAssistant = index === firstAssistantIndex
-        const hasNoUserBefore = firstUserIndex === -1 || firstUserIndex > index
-        if (
-          isFirstAssistant &&
-          hasNoUserBefore &&
-          message?.isBot &&
-          typeof message?.message === "string"
-        ) {
-          const normalizedMessage = normalizeGreetingText(message.message)
-          if (greetingNeedle && normalizedMessage.includes(greetingNeedle)) {
-            return "character:greeting"
-          }
-        }
+  // A saved role-play chat refuses steered sends (sendSavedRoleplay), so steering
+  // is offered, and kept armed, only where it can run (CM-01).
+  const messageSteeringEnabled = characterIdentityEnabled && !isSavedRoleplayConversation(historySelection)
+  useCharacterChatSteeringScope(messageSteeringEnabled)
+  const latestAssistantMood = React.useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]
+      if (message?.isBot && typeof message.moodLabel === "string") {
+        const mood = message.moodLabel.trim()
+        if (mood) return mood
       }
-      return undefined
-    },
-    [
-      firstAssistantIndex,
-      firstUserIndex,
-      hasSelectedCharacter,
-      greetingNeedle,
-      normalizeGreetingText,
-      serverChatId
-    ]
+    }
+    return null
+  }, [messages])
+  const visualStageActor = React.useMemo(() => {
+    if (characterIdentityEnabled && selectedCharacter?.id != null) {
+      return {
+        kind: "character" as const,
+        id: selectedCharacter.id,
+        name: selectedCharacterName || "Character"
+      }
+    }
+    if (selectedAssistant?.kind === "persona" && selectedAssistant.id != null) {
+      return {
+        kind: "persona" as const,
+        id: selectedAssistant.id,
+        name: selectedAssistant.name || "Persona"
+      }
+    }
+    return null
+  }, [
+    characterIdentityEnabled,
+    selectedAssistant,
+    selectedCharacter?.id,
+    selectedCharacterName
+  ])
+  React.useEffect(() => {
+    setVisualManualExpressionKey(null)
+  }, [visualStageActor?.kind, visualStageActor?.id])
+
+  const stageExpressionKey =
+    visualManualExpressionKey || latestAssistantMood || "neutral"
+  const visualIdentityResolution = useVisualIdentityResolver({
+    actorKind: visualStageActor?.kind ?? null,
+    actorId: visualStageActor?.id ?? null,
+    expressionKey: stageExpressionKey,
+    manualOverrideExpressionKey: visualManualExpressionKey,
+    moodExpressionKey: latestAssistantMood,
+    enabled: Boolean(visualStageActor)
+  })
+  const visualExpressionKeys = React.useMemo(
+    () => VISUAL_IDENTITY_EXPRESSION_OPTIONS.map((option) => option.key),
+    []
   )
-  const getPreviousUserMessage = React.useCallback(
-    (index: number) => {
-      for (let i = index - 1; i >= 0; i--) {
-        const candidate = messages[i]
-        if (
-          !candidate?.isBot &&
-          !isImageGenerationMessageType(resolveTimelineMessageType(candidate))
-        ) {
-          return candidate
-        }
+  const visualExpressionAvailability = useVisualIdentityExpressionAvailability({
+    actorKind: visualStageActor?.kind ?? null,
+    actorId: visualStageActor?.id ?? null,
+    expressions: visualExpressionKeys,
+    enabled: Boolean(
+      visualStageActor && visualIdentityResolution.resolution?.pack_id != null
+    )
+  })
+  const expressionPickerEntries = React.useMemo(() => {
+    const activeExpression =
+      visualIdentityResolution.resolution?.expression_key || stageExpressionKey
+    return VISUAL_IDENTITY_EXPRESSION_OPTIONS.map((option) => ({
+      ...option,
+      hasAsset:
+        option.key === activeExpression ||
+        Boolean(visualExpressionAvailability.availability[option.key])
+    }))
+  }, [
+    stageExpressionKey,
+    visualExpressionAvailability.availability,
+    visualIdentityResolution.resolution?.expression_key
+  ])
+  const shouldShowVisualIdentityControls = Boolean(
+    visualStageActor && visualIdentityResolution.resolution?.asset_url &&
+    (messages.length > 0 || historyId || serverChatId || getAssistantSelectionMode(selectedAssistant) !== "tracked")
+  )
+  const resolveMessageType = React.useCallback(
+    (message: any, index: number) => resolveCharacterMessageType(message, index, Boolean(serverChatId && characterIdentityEnabled)),
+    [serverChatId, characterIdentityEnabled]
+  )
+  // Previous user message per index, precomputed in one forward pass per
+  // `messages` identity so row rendering is O(1) per row instead of an O(n)
+  // backward scan per row (WP-05).
+  const previousUserMessageByIndex = React.useMemo(() => {
+    const map = new Map<number, (typeof messages)[number] | null>()
+    let previous: (typeof messages)[number] | null = null
+    for (let i = 0; i < messages.length; i++) {
+      map.set(i, previous)
+      const candidate = messages[i]
+      if (
+        candidate &&
+        !candidate.isBot &&
+        !isImageGenerationMessageType(resolveTimelineMessageType(candidate))
+      ) {
+        previous = candidate
       }
-      return null
-    },
-    [messages]
+    }
+    return map
+  }, [messages])
+  // O(1) lookup over the precomputed map; kept as a function for the
+  // compare-cluster child API (per-block lookups in PlaygroundCompareCluster).
+  const getPreviousUserMessage = React.useCallback(
+    (index: number) => previousUserMessageByIndex.get(index) ?? null,
+    [previousUserMessageByIndex]
   )
   const modelMetaById = React.useMemo(() => {
     const map = new Map<string, { label: string; provider: string }>()
@@ -1058,6 +1121,15 @@ export const PlaygroundChat = ({
   const handleVariantSwipe = React.useCallback(
     (messageId: string | undefined, direction: "prev" | "next") => {
       if (!messageId) return
+      if (historySelection) {
+        const message = messages.find(row => row.id === messageId)
+        const variants = message?.variants || []
+        const currentIndex = message?.activeVariantIndex ?? variants.length - 1
+        const candidate = variants[currentIndex + (direction === "prev" ? -1 : 1)]
+        // CM-N2: show the rest of that alternative's branch, not just the reply.
+        if (candidate?.id) void historySelection.choose(variantBranchCursor(historySelection, candidate.id))
+        return
+      }
       setMessages((prev) =>
         prev.map((msg) => {
           if (msg.id !== messageId) return msg
@@ -1074,20 +1146,87 @@ export const PlaygroundChat = ({
         })
       )
     },
-    [setMessages]
+    [historySelection, messages, setMessages]
   )
+
+  // Stable row callbacks, ported from the side panel's TASK-13521 pattern
+  // (Sidepanel/Chat/body.tsx). These actions are re-created every render, so
+  // rows get wrappers that keep one identity and call the latest committed
+  // render's action at call time with the same arguments, returning its
+  // result. Otherwise
+  // PlaygroundMessage's strict memo never holds and every re-render here
+  // re-renders every row.
+  const rowActions = {
+    editMessage,
+    deleteMessage,
+    toggleMessagePinned,
+    createChatBranch,
+    handleVariantSwipe,
+    regenerateLastMessage,
+    stopStreaming: stopStreamingFromUi,
+    runContinue,
+    runSteeredContinue,
+    regenerateImage: handleRegenerateGeneratedImage,
+    dynamicUIAction: resolvedDynamicUIAction
+  }
+  const latestRowActions = React.useRef(rowActions)
+  // Updated when a render commits, before any event can run, so a click never
+  // reaches the actions of a render that did not commit.
+  React.useLayoutEffect(() => {
+    latestRowActions.current = rowActions
+  })
+  const rowCallbacks = React.useMemo(() => ({
+    regenerate: (...args: Parameters<typeof regenerateLastMessage>) =>
+      latestRowActions.current.regenerateLastMessage(...args),
+    // The focus-handoff Stop, never the raw request abort (TASK-13570).
+    stopStreaming: (...args: Parameters<typeof stopStreamingFromUi>) =>
+      latestRowActions.current.stopStreaming(...args),
+    continueReply: () => latestRowActions.current.runContinue(),
+    steeredContinue: (...args: Parameters<typeof runSteeredContinue>) =>
+      latestRowActions.current.runSteeredContinue(...args),
+    regenerateImage: (payload: Parameters<typeof handleRegenerateGeneratedImage>[0]) => {
+      void latestRowActions.current.regenerateImage(payload)
+    },
+    dynamicUIAction: (payload: unknown) => latestRowActions.current.dynamicUIAction(payload)
+  }), [])
+  // Per-row handlers, interned by row index and rebuilt only when what they
+  // capture changes, so each acts on the row exactly as it was rendered.
+  // Keyed by index, the cache never outgrows the longest chat shown.
+  const rowHandlerCache = React.useRef(new Map<string, { deps: unknown[]; handler: unknown }>())
+  const internRowHandler = <T,>(key: string, deps: unknown[], create: () => T): T => {
+    const cached = rowHandlerCache.current.get(key)
+    if (cached && cached.deps.every((dep, i) => Object.is(dep, deps[i]))) return cached.handler as T
+    const handler = create()
+    rowHandlerCache.current.set(key, { deps, handler })
+    return handler
+  }
+  // Delete is callable and carries a `current` getter. PlaygroundMessage reads
+  // `.current` when its confirmation opens, so the confirmed delete runs the
+  // action that was live then, not one adopted later (TASK-13570); its
+  // result reaches the row either way.
+  const createRowDeleteSource = (index: number) => {
+    const resolve = () => {
+      const deleteNow = latestRowActions.current.deleteMessage
+      return () => deleteNow(index)
+    }
+    return Object.defineProperty(() => resolve()(), "current", { get: resolve })
+  }
 
   return (
     <>
-      <div className="relative flex w-full flex-col items-center pt-8 pb-4">
+      <div className="relative flex w-full flex-col items-center pt-1 pb-4 sm:pt-8">
         {showSelectedServerChatLoadFailure ? (
-          <div className="mt-32 w-full px-6">
-            <div className="mx-auto max-w-xl rounded-xl border border-destructive/30 bg-destructive/5 px-5 py-4 text-center text-sm text-text">
-              {selectedServerChatLoadFailureMessage}
-            </div>
-          </div>
+          <ServerChatLoadFailurePanel serverChatId={serverChatId as string} technicalDetail={serverChatLoadError} />
         ) : showEmptyStarterRegion && (
-          <div className="mt-4 w-full">
+          <div className="mt-1 w-full sm:mt-4">
+            {chatModelsFailed && (
+              <div role="alert" className="mx-auto mb-2 max-w-xl rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-center text-sm text-text sm:mb-4 sm:px-5 sm:py-4">
+                <p>{t("playground:composer.modelsDiscoveryFailed", "Could not check chat models")}</p>
+                <button type="button" className="underline" onClick={() => { void refetchChatModels() }}>
+                  {t("playground:characterChatReadiness.model.retryAction", "Try again")}
+                </button>
+              </div>
+            )}
             {showNoProvidersNotice && (
               <NoProviderBanner
                 className="mb-4"
@@ -1130,18 +1269,28 @@ export const PlaygroundChat = ({
                 </p>
               </div>
             )}
-            {showStarterDeck && !showSetupRecoveryNotice && <PlaygroundEmpty />}
+            {showStarterDeck && !showSetupRecoveryNotice && !(selectedCharacter && getAssistantSelectionMode(selectedAssistant) === "tracked" && !historyId && !serverChatId) && <PlaygroundEmpty />}
           </div>
         )}
-        <React.Suspense fallback={null}>
-          <LazyChatGreetingPicker
-            selectedCharacter={selectedCharacter}
-            messages={messages}
-            historyId={historyId}
-            serverChatId={serverChatId}
-            className="mb-6 mt-4"
-          />
-        </React.Suspense>
+        {shouldShowVisualIdentityControls && visualStageActor ? (
+          <div className="mb-4 w-full max-w-5xl px-4">
+            <VisualIdentityStage
+              actorName={visualStageActor.name}
+              resolution={visualIdentityResolution.resolution}
+              className="rounded-md"
+            />
+            <div className="mt-2 flex justify-center">
+              <ExpressionPicker
+                value={
+                  visualIdentityResolution.resolution?.expression_key ||
+                  stageExpressionKey
+                }
+                expressions={expressionPickerEntries}
+                onChange={setVisualManualExpressionKey}
+              />
+            </div>
+          </div>
+        ) : null}
         {returnedResearchRun &&
         returnedResearchActionPolicy &&
         returnedResearchBannerState ? (
@@ -1248,27 +1397,31 @@ export const PlaygroundChat = ({
             onFollowUp={onPrepareResearchFollowUp}
           />
         </React.Suspense>
-        {blocks.map((block, blockIndex) => {
+        <VirtualChatTimeline key={`${historySelection?.view?.owner_key ?? ""}:${historySelection?.view?.conversation_id ?? historyId ?? ""}`} blocks={blocks} getKey={blockKey} messageBlocks={messageBlocks} scrollParentRef={scrollParentRef} navigationRef={navigationRef} log={{ label: t("playground:aria.chatTranscript", "Chat messages"), busy: streaming || requestPending }} renderBlock={(block, blockIndex) => {
           if (block.kind === "single") {
             const message = messages[block.index]
-            const previousUserMessage = getPreviousUserMessage(block.index)
+            const rowIndex = block.index
+            const rowId = message.id
+            const rowIsBot = message.isBot
+            const previousUserMessage = previousUserMessageByIndex.get(block.index) ?? null
             const resolvedMessageType = resolveMessageType(message, block.index)
             const isImageGenerationAssistantEvent =
               resolvedMessageType === IMAGE_GENERATION_ASSISTANT_MESSAGE_TYPE
             return (
               <PlaygroundMessage
-                key={`m-${blockIndex}`}
+                messageView={messageView}
                 isBot={message.isBot}
                 message={message.message}
                 name={message.name}
                 role={message.role}
-                images={message.images || []}
+                images={message.images || EMPTY_IMAGES}
                 currentMessageIndex={block.index}
                 totalMessages={messages.length}
-                onRegenerate={regenerateLastMessage}
-                onRegenerateImage={(payload) => {
-                  void handleRegenerateGeneratedImage(payload)
-                }}
+                onRegenerate={rowCallbacks.regenerate}
+                regenerateDisabledReason={regenerateDisabledReason ?? savedReplyRegenerateUnavailableReason(savedReplyActions.regenerate, t)}
+                continueDisabledReason={regenerateDisabledReason}
+                savedStatusActions={savedStatusActions}
+                onRegenerateImage={rowCallbacks.regenerateImage}
                 onDeleteImage={handleDeleteGeneratedImage}
                 onSelectImageVariant={handleSelectGeneratedImageVariant}
                 onKeepImageVariant={handleKeepGeneratedImageVariant}
@@ -1277,32 +1430,40 @@ export const PlaygroundChat = ({
                 isProcessing={isProcessing}
                 isSearchingInternet={isSearchingInternet}
                 sources={message.sources}
-                onEditFormSubmit={(value, isSend) => {
-                  editMessage(block.index, value, !message.isBot, isSend)
-                }}
-                onDeleteMessage={() => {
-                  deleteMessage(block.index)
-                }}
-                onTogglePinned={() => {
-                  void toggleMessagePinned(block.index)
-                }}
-                onNewBranch={() => {
-                  createChatBranch(block.index)
-                }}
+                onEditFormSubmit={internRowHandler(`edit:${rowIndex}`, [rowIsBot], () =>
+                  (value: string, isSend: boolean, editIsCurrent?: () => boolean, editOriginIsCurrent?: () => boolean) =>
+                    latestRowActions.current.editMessage(
+                      rowIndex,
+                      value,
+                      !rowIsBot,
+                      isSend,
+                      editIsCurrent,
+                      editOriginIsCurrent
+                    )
+                )}
+                onDeleteMessage={internRowHandler(`delete:${rowIndex}`, [], () => createRowDeleteSource(rowIndex))}
+                onTogglePinned={internRowHandler(`pin:${rowIndex}`, [], () => () => {
+                  void latestRowActions.current.toggleMessagePinned(rowIndex)
+                })}
+                onNewBranch={internRowHandler(`branch:${rowIndex}`, [rowId], () => () => {
+                  void latestRowActions.current.createChatBranch(rowId ?? "")
+                })}
                 isTTSEnabled={ttsEnabled}
+                audioStatus={rowAudioStatus}
                 generationInfo={message?.generationInfo}
                 toolCalls={message?.toolCalls}
                 toolResults={message?.toolResults}
-                isStreaming={streaming}
+                isStreaming={streaming && block.index === messages.length - 1}
+                isPending={requestPending && block.index === messages.length - 1}
                 reasoningTimeTaken={message?.reasoning_time_taken}
                 openReasoning={openReasoning}
                 modelImage={message?.modelImage}
                 modelName={message?.modelName}
                 createdAt={message?.createdAt}
                 temporaryChat={temporaryChat}
-                onStopStreaming={stopStreamingRequest}
-                onContinue={runContinue}
-                onRunSteeredContinue={runSteeredContinue}
+                onStopStreaming={rowCallbacks.stopStreaming}
+                onContinue={savedReplyActions.continue ? undefined : rowCallbacks.continueReply}
+                onRunSteeredContinue={messageSteeringEnabled ? rowCallbacks.steeredContinue : undefined}
                 documents={message?.documents}
                 actionInfo={actionInfo}
                 serverChatId={serverChatId}
@@ -1311,8 +1472,8 @@ export const PlaygroundChat = ({
                 pinned={Boolean(message.pinned)}
                 metadataExtra={message.metadataExtra}
                 dynamicUISurface="web-chat"
-                onDynamicUIAction={resolvedDynamicUIAction}
-                researchActions={buildMessageResearchActions(message.metadataExtra)}
+                onDynamicUIAction={rowCallbacks.dynamicUIAction}
+                researchActions={getRowResearchActions(message.id, message.metadataExtra)}
                 discoSkillComment={message.discoSkillComment}
                 historyId={stableHistoryId ?? undefined}
                 conversationInstanceId={conversationInstanceId}
@@ -1325,18 +1486,27 @@ export const PlaygroundChat = ({
                 moodLabel={message.moodLabel ?? null}
                 moodConfidence={message.moodConfidence ?? null}
                 moodTopic={message.moodTopic ?? null}
+                visualActorKind={message.visualActorKind ?? null}
+                visualActorId={message.visualActorId ?? null}
+                visualPackId={message.visualPackId ?? null}
+                visualPackVersionId={message.visualPackVersionId ?? null}
+                visualExpressionKey={message.visualExpressionKey ?? null}
+                visualAssetId={message.visualAssetId ?? null}
+                visualAssetUrl={message.visualAssetUrl ?? null}
+                visualFallbackReason={message.visualFallbackReason ?? null}
+                visualIsAnimated={message.visualIsAnimated ?? null}
                 searchQuery={normalizedSearchQuery || undefined}
                 searchMatch={resolveSearchMatch(block.index)}
                 message_type={resolvedMessageType}
                 variants={message.variants}
                 activeVariantIndex={message.activeVariantIndex}
-                onSwipePrev={() => handleVariantSwipe(message.id, "prev")}
-                onSwipeNext={() => handleVariantSwipe(message.id, "next")}
+                onSwipePrev={historySelection && (!historySelection.view || historySelection.status === "loading") ? undefined : internRowHandler(`swipe-prev:${rowIndex}`, [rowId], () => () => latestRowActions.current.handleVariantSwipe(rowId, "prev"))}
+                onSwipeNext={historySelection && (!historySelection.view || historySelection.status === "loading") ? undefined : internRowHandler(`swipe-next:${rowIndex}`, [rowId], () => () => latestRowActions.current.handleVariantSwipe(rowId, "next"))}
                 messageSteeringMode={messageSteeringMode}
-                onMessageSteeringModeChange={setMessageSteeringMode}
+                onMessageSteeringModeChange={messageSteeringEnabled ? setMessageSteeringMode : undefined}
                 messageSteeringForceNarrate={messageSteeringForceNarrate}
-                onMessageSteeringForceNarrateChange={setMessageSteeringForceNarrate}
-                onClearMessageSteering={clearMessageSteering}
+                onMessageSteeringForceNarrateChange={messageSteeringEnabled ? setMessageSteeringForceNarrate : undefined}
+                onClearMessageSteering={messageSteeringEnabled ? clearMessageSteering : undefined}
                 hideEditAndRegenerate={isImageGenerationAssistantEvent}
                 hideContinue={isImageGenerationAssistantEvent}
               />
@@ -1357,6 +1527,7 @@ export const PlaygroundChat = ({
                 </div>
               }>
               <LazyPlaygroundCompareCluster
+                messageView={messageView}
                 block={block}
                 blockIndex={blockIndex}
                 messages={messages}
@@ -1371,6 +1542,7 @@ export const PlaygroundChat = ({
                 isEmbedding={isEmbedding}
                 selectedCharacter={selectedCharacter}
                 characterIdentityEnabled={characterIdentityEnabled}
+                messageSteeringEnabled={messageSteeringEnabled}
                 normalizedSearchQuery={normalizedSearchQuery}
                 historyId={historyId}
                 stableHistoryId={stableHistoryId}
@@ -1403,7 +1575,7 @@ export const PlaygroundChat = ({
                 deleteMessage={deleteMessage}
                 toggleMessagePinned={toggleMessagePinned}
                 createChatBranch={createChatBranch}
-                stopStreamingRequest={stopStreamingRequest}
+                stopStreamingRequest={stopStreamingFromUi}
                 runContinue={runContinue}
                 runSteeredContinue={runSteeredContinue}
                 buildMessageResearchActions={buildMessageResearchActions}
@@ -1427,7 +1599,7 @@ export const PlaygroundChat = ({
               />
             </React.Suspense>
           )
-        })}
+        }} />
       </div>
     </>
   )

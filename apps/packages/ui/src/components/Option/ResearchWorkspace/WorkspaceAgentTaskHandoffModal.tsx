@@ -5,7 +5,8 @@ import { ExternalLink } from "lucide-react"
 
 import { Alert } from "@/components/ui"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
-import { buildACPAuthHeaders } from "@/services/acp/connection"
+import { buildACPClientConfig } from "@/services/acp/connection"
+import { fetchACPRequest } from "@/services/acp/client"
 import {
   resolveBrowserRequestTransport,
   type BrowserRequestTransport
@@ -38,11 +39,18 @@ type CreatedAgentTask = {
   taskId: number
 }
 
+export type WorkspaceAgentTaskPrefill = {
+  title?: string | null
+  description?: string | null
+  metadata?: Record<string, unknown> | null
+}
+
 export interface WorkspaceAgentTaskHandoffModalProps {
   open: boolean
   workspaceId?: string | null
   workspaceName?: string | null
   workspaceTag?: string | null
+  prefill?: WorkspaceAgentTaskPrefill | null
   onBeforeSubmit?: () => Promise<void> | void
   onCancel: () => void
   onOpenAgentTasks: () => void
@@ -87,6 +95,7 @@ export const WorkspaceAgentTaskHandoffModal: React.FC<
   workspaceId,
   workspaceName,
   workspaceTag,
+  prefill,
   onBeforeSubmit,
   onCancel,
   onOpenAgentTasks
@@ -118,17 +127,18 @@ export const WorkspaceAgentTaskHandoffModal: React.FC<
     wasOpenRef.current = true
     setRootPath("")
     setTaskTitle(
-      t("playground:workspace.agentTaskDefaultTitle", {
-        defaultValue: "Continue {{workspace}} work",
-        workspace: workspaceDisplayName
-      })
+      prefill?.title?.trim() ||
+        t("playground:workspace.agentTaskDefaultTitle", {
+          defaultValue: "Continue {{workspace}} work",
+          workspace: workspaceDisplayName
+        })
     )
-    setTaskDescription("")
+    setTaskDescription(prefill?.description?.trim() || "")
     setAgentType("codex")
     setSubmitting(false)
     setError(null)
     setCreatedTask(null)
-  }, [open, t, workspaceDisplayName])
+  }, [open, prefill, t, workspaceDisplayName])
 
   const buildRequestTransport = React.useCallback(
     (path: string): BrowserRequestTransport | null => {
@@ -137,16 +147,6 @@ export const WorkspaceAgentTaskHandoffModal: React.FC<
         config: connectionConfig,
         path
       })
-    },
-    [connectionConfig]
-  )
-
-  const getHeaders = React.useCallback(
-    (transport: BrowserRequestTransport | null) => {
-      if (transport?.mode === "hosted") {
-        return { "Content-Type": "application/json" }
-      }
-      return buildACPAuthHeaders(connectionConfig, { includeContentType: true })
     },
     [connectionConfig]
   )
@@ -168,17 +168,17 @@ export const WorkspaceAgentTaskHandoffModal: React.FC<
         )
       }
 
-      const response = await fetch(transport.url, {
-        method: "POST",
-        headers: getHeaders(transport),
-        body: JSON.stringify(payload)
-      })
+      const response = await fetchACPRequest(
+        buildACPClientConfig(connectionConfig),
+        path,
+        { method: "POST", body: JSON.stringify(payload) }
+      )
       if (!response.ok) {
         throw new Error(await readApiErrorMessage(response))
       }
       return (await response.json()) as T
     },
-    [buildRequestTransport, connectionConfigLoading, getHeaders, t]
+    [buildRequestTransport, connectionConfig, connectionConfigLoading, t]
   )
 
   const deleteProject = React.useCallback(
@@ -198,15 +198,16 @@ export const WorkspaceAgentTaskHandoffModal: React.FC<
         )
       }
 
-      const response = await fetch(transport.url, {
-        method: "DELETE",
-        headers: getHeaders(transport)
-      })
+      const response = await fetchACPRequest(
+        buildACPClientConfig(connectionConfig),
+        `${PROJECTS_PATH}/${projectId}`,
+        { method: "DELETE" }
+      )
       if (!response.ok) {
         throw new Error(await readApiErrorMessage(response))
       }
     },
-    [buildRequestTransport, connectionConfigLoading, getHeaders, t]
+    [buildRequestTransport, connectionConfig, connectionConfigLoading, t]
   )
 
   const handleSubmit = async () => {
@@ -259,6 +260,10 @@ export const WorkspaceAgentTaskHandoffModal: React.FC<
       workspace_name: workspaceName?.trim() || null,
       workspace_tag: workspaceTag?.trim() || null
     }
+    const prefillMetadata =
+      prefill?.metadata && typeof prefill.metadata === "object"
+        ? prefill.metadata
+        : null
 
     let createdProjectId: number | null = null
     try {
@@ -286,7 +291,10 @@ export const WorkspaceAgentTaskHandoffModal: React.FC<
 
       const metadata = {
         ...baseMetadata,
-        acp_workspace_id: acpWorkspaceId
+        acp_workspace_id: acpWorkspaceId,
+        ...(prefillMetadata
+          ? { research_workspace_task_context: prefillMetadata }
+          : {})
       }
       const project = await postJson<ProjectResponse>(PROJECTS_PATH, {
         name: `${workspaceDisplayName} agent work`,
@@ -425,6 +433,13 @@ export const WorkspaceAgentTaskHandoffModal: React.FC<
             </div>
           </Alert>
         )}
+
+        <Alert>
+          {t(
+            "playground:workspace.agentTaskGovernanceNotice",
+            "Agent tasks run through existing ACP capabilities, sandbox checks, and approvals. Run history shows observable events, artifacts, diagnostics, and results without exposing hidden reasoning."
+          )}
+        </Alert>
 
         <div className="space-y-1.5">
           <label

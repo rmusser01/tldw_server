@@ -3,47 +3,44 @@
 #
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
 
+import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as _Summarization_General_Lib
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    User,
+    get_request_user,
+    require_expected_user_if_present,
+)
+from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
 from tldw_Server_API.app.api.v1.schemas.translate_schemas import (
     TranslateRequest,
     TranslateResponse,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.config import load_and_log_configs
-from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import resolve_provider_api_key_from_config
+from tldw_Server_API.app.core.Prompt_Management.service_prompts import (
+    render_service_prompt_part,
+    resolve_service_prompt,
+)
 
 router = APIRouter(tags=["Translation"])
 
-# Translation prompt template
-TRANSLATION_PROMPT = """Translate the following text to {target_language}.
-Preserve the original formatting, meaning, and tone.
-Only output the translation, no explanations, notes, or additional text.
-
-Text to translate:
-{text}"""
-
-# System message for translation
-TRANSLATION_SYSTEM_MESSAGE = """You are an expert translator. Your task is to provide accurate,
-natural-sounding translations that preserve the original meaning, tone, and formatting.
-Do not add explanations or notes - only provide the translation."""
-
 
 def _get_default_provider() -> str:
-    """Get the default LLM provider from config."""
+    """Select the first configured translation provider."""
     try:
-        config = load_and_log_configs()
-        # Check for a configured default provider
-        if config:
-            # Check common provider sections
-            for provider in ["openai", "anthropic", "openrouter", "groq", "deepseek"]:
-                section = config.get(provider, {})
-                if section.get("api_key"):
-                    return provider
-        return "openai"  # Fallback default
+        config = load_and_log_configs() or {}
+        for provider in ("openai", "anthropic", "openrouter", "groq", "deepseek"):
+            api_key = resolve_provider_api_key_from_config(provider, config)
+            if isinstance(api_key, str) and api_key.strip():
+                return provider
     except Exception:
         return "openai"
+    return "openai"
 
 
 @router.post(
@@ -51,6 +48,7 @@ def _get_default_provider() -> str:
     response_model=TranslateResponse,
     status_code=status.HTTP_200_OK,
     summary="Translate text to target language",
+    dependencies=[Depends(require_expected_user_if_present)],
     responses={
         200: {"description": "Translation successful"},
         400: {"description": "Invalid request (text too long, etc.)"},
@@ -61,6 +59,7 @@ def _get_default_provider() -> str:
 async def translate_text(
     request: TranslateRequest,
     current_user: User = Depends(get_request_user),
+    db: PromptsDatabase = Depends(get_prompts_db_for_user),
 ) -> TranslateResponse:
     """
     Translate text to a target language using an LLM.
@@ -89,27 +88,32 @@ async def translate_text(
         getattr(current_user, "id", "?"),
     )
 
-    # Build the translation prompt
-    prompt = TRANSLATION_PROMPT.format(
-        target_language=request.target_language,
-        text=request.text,
-    )
-
     # Determine provider
     provider = request.provider or _get_default_provider()
     model = request.model  # None means use provider default
 
+    resolved = resolve_service_prompt(db, "media.text.translation")
+    prompt = render_service_prompt_part(
+        resolved.definition,
+        "user_template",
+        resolved.parts["user_template"],
+        {"target_language": request.target_language, "text": request.text},
+    )
+
     try:
-        # Use the existing analyze function for LLM call
-        result = analyze(
+        # Use the existing analyze function for LLM call, off the event loop: a sync LLM call
+        # on the loop blocks the server and cannot be quota-checked (LLM usage accounting spec §4b).
+        result = await asyncio.to_thread(
+            _Summarization_General_Lib.analyze,
             api_name=provider,
             input_data=prompt,
             custom_prompt_arg=None,
             api_key=None,  # Uses configured key
-            system_message=TRANSLATION_SYSTEM_MESSAGE,
+            system_message=resolved.parts["system"],
             temp=0.3,  # Low temperature for consistent translation
             streaming=False,
             model_override=model,
+            input_is_literal_text=True,
         )
 
         # Check for error response

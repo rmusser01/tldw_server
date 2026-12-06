@@ -94,7 +94,7 @@ def _patch_allowed_roots(monkeypatch: pytest.MonkeyPatch, allowed_root: Path) ->
     )
 
 
-def _write_openwebui_hydration_db(data_root: Path) -> None:
+def _write_openwebui_hydration_db(data_root: Path, *, files: list[dict] | None = None) -> None:
     conn = sqlite3.connect(data_root / "webui.db")
     try:
         conn.execute(
@@ -168,11 +168,22 @@ def _write_openwebui_hydration_db(data_root: Path) -> None:
             )
             """
         )
-        conn.execute(
+        if files is None:
+            files = [
+                {
+                    "id": "file-image",
+                    "user_id": "ow-user",
+                    "filename": "image.png",
+                    "path": "uploads/file-image_image.png",
+                    "hash": "hash-image",
+                }
+            ]
+        conn.executemany(
             """
             INSERT INTO file (id, user_id, hash, filename, path, data, meta, created_at, updated_at)
-            VALUES ('file-image', 'ow-user', 'hash-image', 'image.png', 'uploads/file-image_image.png', '{}', '{}', 1, 1)
-            """
+            VALUES (?, ?, ?, ?, ?, '{}', '{}', 1, 1)
+            """,
+            [(row["id"], row["user_id"], row["hash"], row["filename"], row["path"]) for row in files],
         )
         conn.commit()
     finally:
@@ -449,6 +460,49 @@ def test_db_chat_file_fallback_skips_conversations_without_source_row_id():
     assert preview.items == ()
 
 
+def test_preview_hydration_resolves_selected_import_scope(real_hydration_db, tmp_path, monkeypatch):
+    data_root = tmp_path / "openwebui-data"
+    uploads = data_root / "uploads"
+    uploads.mkdir(parents=True)
+    (uploads / "file-image_image.png").write_bytes(PNG_BYTES)
+    _write_openwebui_hydration_db(data_root)
+    _patch_allowed_roots(monkeypatch, tmp_path)
+    real_hydration_db.upsert_conversation_settings(
+        "conv-a",
+        {
+            "openwebui_import": {
+                "source": "openwebui",
+                "external_ref": "source-chat-a",
+                "history_current_id": "source-msg-a",
+                "branched": False,
+                "metadata": {
+                    "import_scope_id": "scope-ow-user",
+                    "source_kind": "openwebui_db",
+                    "source_user_id": "ow-user",
+                    "source_user_label": "OpenWebUI User",
+                    "row_id": "source-chat-a",
+                },
+            }
+        },
+    )
+    service = ChatbookService(user_id="101", db=real_hydration_db)
+
+    preview = service.preview_openwebui_attachment_hydration(
+        openwebui_data_root=str(data_root),
+        scope={"import_scope_id": "scope-ow-user"},
+        process_supported_files=False,
+    )
+
+    assert preview["scope"] == {
+        "import_scope_id": "scope-ow-user",
+        "conversation_ids": ["conv-a"],
+        "source_user_id": "ow-user",
+    }
+    assert preview["summary"]["referenced_files"] == 1
+    assert preview["items"][0]["status"] == "resolved"
+    assert preview["items"][0]["conversation_id"] == "conv-a"
+
+
 def test_hydrate_png_ref_appends_image_and_preserves_openwebui_metadata(real_hydration_db, tmp_path):
     image_path = tmp_path / "image.png"
     image_path.write_bytes(PNG_BYTES)
@@ -647,6 +701,48 @@ def test_register_pdf_ref_creates_owned_media_and_media_file(real_hydration_db, 
     assert safe_metadata["source_file_id"] == "file-pdf"
     assert safe_metadata["sha256"] == expected_hash
     assert "source_path" not in safe_metadata
+
+
+def test_overlapping_attachment_registrations_keep_independent_originals(
+    real_hydration_db: CharactersRAGDB,
+    media_db: MediaDatabase,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second hydration finishing before the first registration cannot overwrite its bytes."""
+    pdf_path = tmp_path / "source.pdf"
+    pdf_path.write_bytes(PDF_BYTES)
+    storage_root = tmp_path / "storage"
+    reference = _reference(file_id="overlapping-pdf")
+    resolved = _resolved_file(pdf_path, file_id="overlapping-pdf")
+    insert = media_db.insert_media_file
+    overlapping: list[hydration.OpenWebUIHydrationPreviewItem] = []
+    first_call = True
+    updated_bytes = PDF_BYTES + b"\nupdated"
+
+    def finish_other_hydration_before_registering(**kwargs: Any) -> str:
+        """Model another worker finishing after this worker copied but before it registered."""
+        nonlocal first_call
+        if first_call:
+            first_call = False
+            pdf_path.write_bytes(updated_bytes)
+            overlapping.append(hydration.register_non_image_reference(
+                real_hydration_db, media_db, reference, resolved,
+                owner_user_id=101, storage_root=storage_root, job_id="second-worker",
+            ))
+        return insert(**kwargs)
+
+    monkeypatch.setattr(media_db, "insert_media_file", finish_other_hydration_before_registering)
+    first = hydration.register_non_image_reference(
+        real_hydration_db, media_db, reference, resolved,
+        owner_user_id=101, storage_root=storage_root, job_id="first-worker",
+    )
+    second = overlapping[0]
+    assert first.status == second.status == "registered_media"
+    assert first.media_id == second.media_id
+    assert first.storage_path != second.storage_path
+    assert (storage_root / first.storage_path).read_bytes() == PDF_BYTES
+    assert (storage_root / second.storage_path).read_bytes() == updated_bytes
 
 
 def test_register_same_source_file_reuses_owned_media_link(real_hydration_db, media_db, tmp_path):
@@ -887,6 +983,48 @@ def test_preview_and_run_hydration_cap_response_items(tmp_path, monkeypatch):
     assert result["summary"]["warning_count"] == 5
     assert len(result["items"]) == 3
     assert len(result["warnings"]) == 3
+
+
+@pytest.mark.parametrize("failure_stage", ["copy", "registration"])
+def test_failed_hydration_retries_remove_attempt_owned_files(
+    real_hydration_db: CharactersRAGDB,
+    media_db: MediaDatabase,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_stage: str,
+) -> None:
+    """Failed copying or registration cleans up each retry's unique original file."""
+    source_path = tmp_path / "source.pdf"
+    source_path.write_bytes(PDF_BYTES)
+    storage_root = tmp_path / "storage"
+
+    def fail_copy(source: Any, target: Any, **kwargs: Any) -> None:
+        """Leave partial output before simulating a full disk."""
+        target.write(source.read(4))
+        raise OSError("disk full")
+
+    def fail_insert(**kwargs: Any) -> None:
+        """Reject database registration after the original has been copied."""
+        raise RuntimeError("registration unavailable")
+
+    if failure_stage == "copy":
+        monkeypatch.setattr(hydration.shutil, "copyfileobj", fail_copy)
+    else:
+        monkeypatch.setattr(media_db, "insert_media_file", fail_insert)
+    for _ in range(2):
+        item = hydration.register_non_image_reference(
+            real_hydration_db,
+            media_db,
+            _reference(file_id="failed-retry"),
+            _resolved_file(source_path, file_id="failed-retry"),
+            owner_user_id=101,
+            storage_root=storage_root,
+        )
+        assert item.status == "media_registration_failed"
+        assert item.media_id is not None
+        assert media_db.get_media_files(item.media_id) == []
+    assert [path for path in storage_root.rglob("*") if path.is_file()] == []
+    assert source_path.read_bytes() == PDF_BYTES
 
 
 def test_openwebui_attachment_storage_root_is_private(tmp_path, monkeypatch):

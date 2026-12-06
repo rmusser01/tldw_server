@@ -13,6 +13,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.Scheduler.base.registry import task
 
 
@@ -57,6 +58,9 @@ async def acp_run(payload: dict[str, Any]) -> dict[str, Any]:
             "duration_ms": 0,
             "error": "Missing user_id",
         }
+
+    if await blocked_owners.owner_blocked_async(user_id):
+        return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
 
     # Normalize prompt to message-list format
     if isinstance(prompt, str):

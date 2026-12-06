@@ -10,11 +10,12 @@ import importlib
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.api.v1.endpoints.notes_graph import _can_use_heavy_graph_limits
 from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_settings
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.api.v1.endpoints.notes_graph import _can_use_heavy_graph_limits
+from tldw_Server_API.app.core.Notes_Graph import graph_service as graph_service_module
 
 pytestmark = pytest.mark.integration
 
@@ -22,7 +23,11 @@ pytestmark = pytest.mark.integration
 def _make_token(scope: str) -> str:
     svc = JWTService(get_settings())
     return svc.create_virtual_access_token(
-        user_id=1, username="tester", role="user", scope=scope, ttl_minutes=5,
+        user_id=1,
+        username="tester",
+        role="user",
+        scope=scope,
+        ttl_minutes=5,
     )
 
 
@@ -37,7 +42,7 @@ def client_and_db(tmp_path, monkeypatch):
     reset_settings()
 
     db_path = tmp_path / "graph_endpoint.db"
-    db = CharactersRAGDB(str(db_path), client_id="integration_user")
+    db = CharactersRAGDB(str(db_path), client_id="1")
 
     async def override_user():
         return User(
@@ -49,8 +54,8 @@ def client_and_db(tmp_path, monkeypatch):
             permissions=["notes.graph.read", "notes.graph.write"],
         )
 
-    from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
     from tldw_Server_API.app import main as app_main
+    from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 
     def override_db_dep():
         return db
@@ -117,10 +122,10 @@ def test_graph_returns_manual_links(client_and_db):
         json={"to_note_id": n2, "directed": False},
         headers=h,
     )
-    assert link_resp.status_code == 200
+    assert link_resp.status_code == 200, link_resp.text
 
     resp = client.get(f"/api/v1/notes/graph?center_note_id={n1}&radius=1", headers=h)
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     data = resp.json()
     note_ids = {n["id"] for n in data["nodes"] if n["type"] == "note"}
     assert n1 in note_ids
@@ -134,23 +139,55 @@ def test_graph_returns_wikilink_edges(client_and_db):
     h = _headers()
     n1 = _create_note(client, "A")
     n2 = _create_note(client, "B")
-    # Update note content to include a wikilink
-    # Use direct DB to set content with wikilink
-    db.execute_query(
-        "UPDATE notes SET content = ? WHERE id = ?",
-        (f"See [[id:{n2}]] for details", n1),
-        commit=True,
+    # Use the canonical note writer so the derived graph projection advances
+    # atomically with the note content.
+    db.update_note(
+        n1,
+        {"content": f"See [[id:{n2}]] for details"},
+        expected_version=1,
     )
 
     resp = client.get(
         f"/api/v1/notes/graph?center_note_id={n1}&radius=1&edge_types=wikilink",
         headers=h,
     )
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     data = resp.json()
     wl = [e for e in data["edges"] if e["type"] == "wikilink"]
     assert len(wl) >= 1
     assert wl[0]["directed"] is True
+
+
+@pytest.mark.parametrize(
+    "edge_type_params",
+    [
+        [("edge_types", "manual,wikilink")],
+        [("edge_types", "manual"), ("edge_types", "wikilink")],
+    ],
+)
+def test_graph_accepts_csv_and_repeated_edge_types(client_and_db, edge_type_params):
+    client, db = client_and_db
+    note_id = _create_note(client, "Filtered graph", "body")
+    manual_target = _create_note(client, "Manual target", "body")
+    wiki_target = _create_note(client, "Wikilink target", "body")
+    link = client.post(
+        f"/api/v1/notes/{note_id}/links",
+        json={"to_note_id": manual_target, "directed": False},
+        headers=_headers(),
+    )
+    assert link.status_code == 200, link.text
+    db.update_note(note_id, {"content": f"[[id:{wiki_target}]]"}, expected_version=1)
+    keyword_id = db.add_keyword("filtered-tag")
+    db.link_note_to_keyword(note_id, keyword_id)
+
+    response = client.get(
+        "/api/v1/notes/graph",
+        params=[("center_note_id", note_id), *edge_type_params],
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200, response.text
+    assert {edge["type"] for edge in response.json()["edges"]} == {"manual", "wikilink"}
 
 
 def test_graph_returns_tag_edges(client_and_db):
@@ -164,7 +201,7 @@ def test_graph_returns_tag_edges(client_and_db):
         f"/api/v1/notes/graph?center_note_id={n1}&radius=1&edge_types=tag_membership",
         headers=h,
     )
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     data = resp.json()
     tm = [e for e in data["edges"] if e["type"] == "tag_membership"]
     assert len(tm) >= 1
@@ -205,6 +242,39 @@ def test_cytoscape_format(client_and_db):
     assert "edges" in data["elements"]
     assert "truncated" in data
     assert "limits" in data
+    assert data["active_note_count"] == 1
+    # The All-notes cap, not this focused response's max_nodes (NL-11).
+    assert data["all_notes_note_cap"] == graph_service_module._all_notes_note_cap()
+    assert data["all_notes_eligible"] is True
+
+
+def test_graph_read_metadata_is_owner_scoped_and_reports_the_all_notes_cap(
+    client_and_db,
+    monkeypatch,
+):
+    client, db = client_and_db
+    h = _headers()
+    note_ids = [_create_note(client, f"Owner note {index}") for index in range(3)]
+    other_owner = CharactersRAGDB(f"{db.db_path_str}.owner-2", client_id="2")
+    try:
+        other_owner.add_note("Other owner private note", "private body")
+        monkeypatch.setenv("NOTES_GRAPH_ALL_NOTES_NOTE_CAP", "100")
+        response = client.get(
+            "/api/v1/notes/graph",
+            params={"center_note_id": note_ids[0], "max_nodes": 2},
+            headers=h,
+        )
+    finally:
+        other_owner.close_all_connections()
+
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["active_note_count"] == 3
+    # An All-notes request has its own node budget, so a focused graph's
+    # max_nodes no longer clamps the cap it reports (NL-11).
+    assert data["all_notes_note_cap"] == 100
+    assert data["all_notes_eligible"] is True
+    assert data["limits"]["max_nodes"] == 2
 
 
 def test_seedless_small_collection(client_and_db):
@@ -263,7 +333,7 @@ def test_edge_type_filter(client_and_db):
 
     # Only request manual edges
     resp = client.get(
-        f"/api/v1/notes/graph",
+        "/api/v1/notes/graph",
         params={"center_note_id": n1, "edge_types": ["manual"]},
         headers=h,
     )

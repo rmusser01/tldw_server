@@ -1,4 +1,13 @@
+import { serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import React from "react"
+import {
+  loadServicePromptSnapshot,
+  type ServicePromptSnapshot
+} from "@/services/service-prompts"
+import {
+  buildKnowledgeNoteScopePath,
+  parseKnowledgeScope
+} from "@/utils/knowledge-scope-handoff"
 import { useTranslation } from "react-i18next"
 import ClipDestinationFields, {
   type FolderPickerOption,
@@ -10,6 +19,10 @@ import {
   clearPendingClipDraft,
   type PendingClipDraft
 } from "@/services/web-clipper/pending-draft"
+import {
+  buildPendingWebClipAgentTaskRequest,
+  writePendingWebClipAgentTaskRequest
+} from "@/services/web-clipper/agent-task-handoff"
 import {
   buildPendingEnrichmentResults,
   buildPendingWebClipAnalyzeRequest,
@@ -32,7 +45,7 @@ type WebClipperPanelProps = {
   onCancel: () => void
 }
 
-type SubmitAction = "save" | "open" | "analyze"
+type SubmitAction = "save" | "open" | "analyze" | "agent"
 
 type EnrichmentStatusTone = "success" | "warning" | "error"
 
@@ -102,8 +115,8 @@ const normalizeWorkspaceOptions = (
 }
 
 const createOpenTargetUrl = (
-  destinationMode: WebClipperDestination,
-  response: WebClipperSaveResponse
+  response: WebClipperSaveResponse,
+  askCapturedSource = false
 ): string | null => {
   const chromeApi = globalThis.chrome
   if (!chromeApi?.runtime?.getURL) {
@@ -114,11 +127,42 @@ const createOpenTargetUrl = (
     return null
   }
 
-  if (destinationMode === "workspace" && response.workspace_placement) {
+  if (askCapturedSource) {
+    const path = buildKnowledgeNoteScopePath([response.note?.id ?? ""])
+    return parseKnowledgeScope(path.split("?")[1])?.invalid
+      ? null
+      : chromeApi.runtime.getURL(`options.html#${path}`)
+  }
+
+  if (response.workspace_placement) {
     return chromeApi.runtime.getURL("options.html#/research-workspace")
   }
 
   return chromeApi.runtime.getURL("options.html#/notes")
+}
+
+const createWorkspaceAgentTaskTargetUrl = (
+  response: WebClipperSaveResponse,
+  handoffId: string
+): string | null => {
+  const chromeApi = globalThis.chrome
+  if (
+    !chromeApi?.runtime?.getURL ||
+    response.status === "failed" ||
+    response.workspace_placement_saved !== true
+  ) {
+    return null
+  }
+  const workspaceId = response.workspace_placement?.workspace_id?.trim()
+  if (!workspaceId) return null
+  const params = new URLSearchParams({
+    workspace: workspaceId,
+    agent_task_handoff: "web_clip",
+    handoff_id: handoffId
+  })
+  return chromeApi.runtime.getURL(
+    `options.html#/research-workspace?${params.toString()}`
+  )
 }
 
 const parseOptionalFolderId = (value: string): number | null => {
@@ -187,6 +231,7 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
   const [destinationMode, setDestinationMode] =
     React.useState<WebClipperDestination>("note")
   const [workspaceId, setWorkspaceId] = React.useState("")
+  const [addToNeedsReview, setAddToNeedsReview] = React.useState(false)
   const [runOcr, setRunOcr] = React.useState(false)
   const [runVlm, setRunVlm] = React.useState(false)
   const [folderValidation, setFolderValidation] =
@@ -217,6 +262,9 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
   const [activeAction, setActiveAction] =
     React.useState<SubmitAction | null>(null)
   const [isSaving, setIsSaving] = React.useState(false)
+  const [savedCapture, setSavedCapture] =
+    React.useState<WebClipperSaveResponse | null>(null)
+  const saveOwnerRef = React.useRef<ServicePromptSnapshot | null>(null)
   const tRef = React.useRef(t)
   const hasRequestedFolderOptionsRef = React.useRef(false)
   const hasRequestedWorkspaceOptionsRef = React.useRef(false)
@@ -235,6 +283,7 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
     setFolderId("")
     setDestinationMode("note")
     setWorkspaceId("")
+    setAddToNeedsReview(false)
     setRunOcr(false)
     setRunVlm(false)
     setFolderValidation(null)
@@ -249,17 +298,22 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
     setWorkspaceValidation(null)
     setSubmissionError(null)
     setSaveRuntime(null)
+    setSavedCapture(null)
+    saveOwnerRef.current?.release()
+    saveOwnerRef.current = null
     setEnrichmentResults(null)
     setActiveAction(null)
     setIsSaving(false)
   }, [draft.clipId, draft.pageTitle])
 
-  React.useEffect(
-    () => () => {
+  React.useEffect(() => {
+    isMountedRef.current = true
+    return () => {
       isMountedRef.current = false
-    },
-    []
-  )
+      saveOwnerRef.current?.release()
+      saveOwnerRef.current = null
+    }
+  }, [])
 
   React.useEffect(() => {
     if (destinationMode === "workspace" || hasRequestedFolderOptionsRef.current) {
@@ -432,10 +486,23 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
     const hasInvalidFolderId = Boolean(folderId.trim()) && parsedFolderId == null
 
     setSaveRuntime(null)
+    setSavedCapture(null)
+    saveOwnerRef.current?.release()
+    saveOwnerRef.current = null
     setEnrichmentResults(null)
     setFolderValidation(null)
     setWorkspaceValidation(null)
     setSubmissionError(null)
+
+    if (action === "agent" && !needsWorkspace) {
+      setSubmissionError(
+        t(
+          "sidepanel:clipper.agentTaskRequiresWorkspaceDestination",
+          "Choose Workspace or Both before starting an agent task."
+        )
+      )
+      return
+    }
 
     if (hasInvalidFolderId) {
       setFolderValidation(
@@ -473,7 +540,12 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
         keywords: withCapturedNoteKeyword(splitKeywords(tags))
       },
       workspace: needsWorkspace
-        ? { workspace_id: trimmedWorkspaceId }
+        ? {
+            workspace_id: trimmedWorkspaceId,
+            ...(addToNeedsReview
+              ? { default_review_state: "needs_review" as const }
+              : {})
+          }
         : null,
       content: {
         visible_body: draft.visibleBody,
@@ -495,16 +567,46 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
 
     try {
       await tldwClient.initialize().catch(() => undefined)
-      const response = await tldwClient.saveWebClip(payload)
+      const owner = await loadServicePromptSnapshot([])
       if (
         !isMountedRef.current ||
-        activeClipIdRef.current !== submittedClipId
+        activeClipIdRef.current !== submittedClipId ||
+        owner.scopeSignal.aborted
+      ) {
+        owner.release()
+        return
+      }
+      saveOwnerRef.current = owner
+      owner.scopeInvalidatedSignal.addEventListener(
+        "abort",
+        () => {
+          if (isMountedRef.current && saveOwnerRef.current === owner) {
+            setSavedCapture(null)
+            setSaveRuntime(null)
+            setSubmissionError(
+              "Connection changed. Save the clip again for the current account."
+            )
+            setIsSaving(false)
+          }
+        },
+        { once: true }
+      )
+      const response = await tldwClient.saveWebClip(payload, {
+        requestScope: owner.requestScope,
+        signal: owner.scopeSignal
+      })
+      if (
+        !isMountedRef.current ||
+        activeClipIdRef.current !== submittedClipId ||
+        owner.scopeSignal.aborted ||
+        saveOwnerRef.current !== owner
       ) {
         return
       }
       setSaveRuntime(buildWebClipSaveRuntime(response))
 
       if (hasSavedCanonicalNote(response)) {
+        if (createOpenTargetUrl(response, true)) setSavedCapture(response)
         clearPendingClipDraft(draft.clipId)
       }
 
@@ -558,6 +660,7 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
       if (action === "analyze" && hasSavedCanonicalNote(response) && response.note) {
         writePendingWebClipAnalyzeRequest(
           buildPendingWebClipAnalyzeRequest({
+            ownerKey: serverChatMirrorOwnerKey(owner),
             draft,
             clipId: response.clip_id,
             noteId: response.note.id,
@@ -575,9 +678,30 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
       }
 
       if (action === "open") {
-        const url = createOpenTargetUrl(destinationMode, response)
+        const url = createOpenTargetUrl(response)
         if (url) {
           globalThis.chrome?.tabs?.create?.({ url })
+        }
+      }
+
+      if (action === "agent") {
+        const request = buildPendingWebClipAgentTaskRequest({
+          draft,
+          response
+        })
+        const url = request
+          ? createWorkspaceAgentTaskTargetUrl(response, request.id)
+          : null
+        if (request && url) {
+          await writePendingWebClipAgentTaskRequest(request)
+          globalThis.chrome?.tabs?.create?.({ url })
+        } else {
+          setSubmissionError(
+            t(
+              "sidepanel:clipper.agentTaskRequiresWorkspace",
+              "Save the clip to a workspace before starting an agent task."
+            )
+          )
         }
       }
     } catch (error) {
@@ -593,14 +717,10 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
           : t("sidepanel:clipper.saveFailed", "The clip could not be saved.")
       )
     } finally {
-      if (
-        !isMountedRef.current ||
-        activeClipIdRef.current !== submittedClipId
-      ) {
-        return
+      if (isMountedRef.current && activeClipIdRef.current === submittedClipId) {
+        setActiveAction(null);
+        setIsSaving(false);
       }
-      setActiveAction(null)
-      setIsSaving(false)
     }
   }
 
@@ -671,6 +791,7 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
         workspaceOptionsError={workspaceOptionsError}
         workspaceId={workspaceId}
         workspaceValidation={workspaceValidation}
+        addToNeedsReview={addToNeedsReview}
         onDestinationChange={(nextValue) => {
           setDestinationMode(nextValue)
           if (nextValue === "note") {
@@ -698,6 +819,7 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
             setWorkspaceValidation(null)
           }
         }}
+        onAddToNeedsReviewChange={setAddToNeedsReview}
       />
 
       <ClipEnhancementFields
@@ -718,6 +840,27 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
         >
           <p className="text-sm font-semibold">{saveRuntime.banner.title}</p>
           <p className="mt-1 text-sm">{saveRuntime.banner.message}</p>
+          {savedCapture && (
+            <div className="mt-2">
+              <p className="text-sm">{savedCapture.note?.title}</p>
+              <button
+                type="button"
+                className="mt-1 rounded border border-border px-3 py-1 text-sm"
+                onClick={() => {
+                  if (
+                    !saveOwnerRef.current ||
+                    saveOwnerRef.current.scopeSignal.aborted ||
+                    !isMountedRef.current
+                  )
+                    return
+                  const url = createOpenTargetUrl(savedCapture, true)
+                  if (url) globalThis.chrome?.tabs?.create?.({ url })
+                }}
+              >
+                Ask captured source
+              </button>
+            </div>
+          )}
           {saveRuntime.banner.warnings.length > 0 ? (
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
               {saveRuntime.banner.warnings.map((warning) => (
@@ -760,6 +903,18 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
         </section>
       ) : null}
 
+      <p className="text-xs text-text-muted">
+        {destinationMode === "workspace" || destinationMode === "both"
+          ? t(
+              "sidepanel:clipper.workspaceActionHint",
+              "Save to workspace, then open it, ask chat, or start an agent task with this page."
+            )
+          : t(
+              "sidepanel:clipper.noteActionHint",
+              "Save as a note, or ask chat about the captured page."
+            )}
+      </p>
+
       <div className="flex flex-wrap gap-2" data-testid="web-clipper-actions">
         <button
           type="button"
@@ -789,7 +944,7 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
         >
           {isSaving && activeAction === "analyze"
             ? t("sidepanel:clipper.savingLabel", "Saving...")
-            : t("sidepanel:clipper.analyzeNowLabel", "Analyze now")}
+            : t("sidepanel:clipper.askChatLabel", "Ask chat")}
         </button>
 
         <button
@@ -801,6 +956,17 @@ const WebClipperPanel = ({ draft, onCancel }: WebClipperPanelProps) => {
           {isSaving && activeAction === "open"
             ? t("sidepanel:clipper.savingLabel", "Saving...")
             : t("sidepanel:clipper.saveAndOpenLabel", "Save and open")}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void submitSave("agent")}
+          disabled={isSaving}
+          className="min-w-[8rem] flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm font-semibold text-text disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {isSaving && activeAction === "agent"
+            ? t("sidepanel:clipper.savingLabel", "Saving...")
+            : t("sidepanel:clipper.startAgentTaskLabel", "Start agent task")}
         </button>
       </div>
     </div>

@@ -1,56 +1,73 @@
 import ICU, { type IcuConfig } from "i18next-icu"
-import type { i18n, InterpolationOptions } from "i18next"
 
 declare module "i18next-icu" {
+  // The generic name must match the upstream declaration for interface merging.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   interface IcuInstance<TOptions = IcuConfig> {
+    addLookupKeys(
+      finalKeys: string[],
+      key: string,
+      code: string,
+      ns: string,
+      options?: Record<string, unknown>
+    ): string[]
     parse(
-      res: string,
+      res: unknown,
       options: Record<string, unknown>,
       lng: string,
       ns: string,
       key: string,
-      info?: { resolved?: { res?: string } }
-    ): string
+      info?: { resolved?: { res?: unknown } }
+    ): unknown
   }
 }
 
-// Bridge ICU formatting with existing {{var}} interpolation.
-export default class ICUWithInterpolation extends ICU {
-  private _i18next?: i18n
-  private interpolationOptions?: InterpolationOptions
+const pluralKey = (key: string, lng: string, options?: Record<string, unknown>): string =>
+  typeof options?.count === "number"
+    ? `${key}_${new Intl.PluralRules(lng).select(options.count)}`
+    : key
 
-  init(i18next: i18n, options?: IcuConfig) {
-    super.init(i18next, options)
-    // Store the i18next instance so we can lazily access the interpolator
-    // in parse(). At init() time, services.interpolator may not exist yet.
-    this._i18next = i18next
-    this.interpolationOptions = i18next?.options?.interpolation
+const I18NEXT_VARIABLE_PATTERN = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g
+
+// Convert existing i18next placeholders to ICU arguments before ICU memoizes
+// the message template. Interpolating values first would cache the first value.
+export default class ICUWithInterpolation extends ICU {
+  // i18next-icu expects ICU plural syntax and looks up nothing but the base key,
+  // so resources written with i18next `_one`/`_other` keys were never selected.
+  // i18next tries the last key first.
+  addLookupKeys(
+    finalKeys: string[],
+    key: string,
+    code: string,
+    _ns: string,
+    options?: Record<string, unknown>
+  ): string[] {
+    const plural = pluralKey(key, code, options)
+    if (plural !== key) finalKeys.push(plural)
+    return finalKeys
   }
 
   parse(
-    res: string,
+    res: unknown,
     options: Record<string, unknown>,
     lng: string,
     ns: string,
     key: string,
-    info?: { resolved?: { res?: string } }
+    info?: { resolved?: { res?: unknown } }
   ) {
-    const interpolationOptions =
-      (options as { interpolation?: InterpolationOptions })?.interpolation ??
-      this.interpolationOptions ??
-      {}
-    // Lazily resolve the interpolator from the i18next instance at parse time,
-    // since it may not be available when init() runs.
-    const interpolator = this._i18next?.services?.interpolator
-    const interpolated =
-      typeof res === "string" && interpolator
-        ? interpolator.interpolate(
-            res,
-            options as Record<string, unknown>,
-            lng,
-            interpolationOptions
+    // Upstream ICU also accepts syntax trees and handles invalid resources via
+    // its configured parse-error handler. Only strings need our conversion.
+    const icuMessage =
+      typeof res === "string"
+        ? res.replace(
+            I18NEXT_VARIABLE_PATTERN,
+            (placeholder, variable: string) =>
+              Object.prototype.hasOwnProperty.call(options, variable)
+                ? `{${variable}}`
+                : placeholder
           )
         : res
-    return super.parse(interpolated, options, lng, ns, key, info)
+    // ICU caches one template per key; each plural form needs its own entry.
+    return super.parse(icuMessage, options, lng, ns, pluralKey(key, lng, options), info)
   }
 }

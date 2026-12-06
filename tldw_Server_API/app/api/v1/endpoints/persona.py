@@ -4,17 +4,15 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import contextlib
-import hashlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 import uuid
-from collections import defaultdict, deque
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -22,14 +20,36 @@ from urllib.parse import urljoin
 
 import aiofiles
 import aiofiles.os
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile, WebSocket, WebSocketDisconnect, status
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+    WebSocketException,
+    status,
+)
 from loguru import logger
-from starlette.requests import Request as StarletteRequest
 from starlette.responses import FileResponse
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_request_user, User, verify_jwt_and_fetch_user
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    User,
+    check_rate_limit,
+    get_request_user,
+    require_expected_user,
+)
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.schemas.persona import (
+    PersonaBuddyPreferencesOverrideResponse,
+    PersonaBuddyPreferencesOverrideUpdate,
+    PersonaBuddyPreferencesResponse,
+    PersonaBuddyPreferencesUpdate,
     PersonaBuddyResponse,
     PersonaCommandDryRunRequest,
     PersonaCommandDryRunResponse,
@@ -56,6 +76,7 @@ from tldw_Server_API.app.api.v1.schemas.persona import (
     PersonaLiveVoiceAnalyticsSummary,
     PersonaLiveVoiceSessionSummary,
     PersonaLiveVoiceSessionUpdateRequest,
+    PersonaPendingPlanReview,
     PersonaPolicyRulesReplaceRequest,
     PersonaPolicyRulesResponse,
     PersonaProfileCreate,
@@ -74,24 +95,19 @@ from tldw_Server_API.app.api.v1.schemas.persona import (
     PersonaSetupEventCreate,
     PersonaSetupEventWriteResponse,
     PersonaSetupState,
-    PersonaStateHistoryResponse,
     PersonaStateArchiveRequest,
+    PersonaStateHistoryResponse,
     PersonaStateResponse,
     PersonaStateRestoreRequest,
     PersonaStateUpdateRequest,
-    PersonaVoiceAnalyticsResponse,
-    PersonaVoiceAnalyticsSummary,
-    PersonaVoiceCommandAnalyticsItem,
-    PersonaVoiceDefaults,
-    PersonaVoiceFallbackAnalytics,
     PersonaVisualAssetResponse,
     PersonaVisualCandidateListResponse,
     PersonaVisualCandidateResponse,
     PersonaVisualCandidateReviewRequest,
     PersonaVisualDeactivateResponse,
     PersonaVisualGenerationJobResponse,
-    PersonaVisualGenerationRequest,
     PersonaVisualGenerationReadinessResponse,
+    PersonaVisualGenerationRequest,
     PersonaVisualImportCommitRequest,
     PersonaVisualImportCommitStartResponse,
     PersonaVisualImportPreviewResponse,
@@ -103,17 +119,25 @@ from tldw_Server_API.app.api.v1.schemas.persona import (
     PersonaVisualLibraryUpdateRequest,
     PersonaVisualLibraryUseRequest,
     PersonaVisualManifestUpdate,
+    PersonaVisualPackActivateRequest,
     PersonaVisualPackExportRequest,
     PersonaVisualPackExportResponse,
+    PersonaVisualPackForkRequest,
     PersonaVisualPackCreate,
     PersonaVisualPackDuplicateRequest,
     PersonaVisualPackResponse,
+    PersonaVisualPackReviewRequest,
     PersonaVisualPortabilityJobResponse,
     PersonaVisualRendererCapabilitiesResponse,
     PersonaVisualRendererCapabilityResponse,
     PersonaVisualStarterPackCopyRequest,
     PersonaVisualStarterPackDetailResponse,
     PersonaVisualStarterPackListResponse,
+    PersonaVoiceAnalyticsResponse,
+    PersonaVoiceAnalyticsSummary,
+    PersonaVoiceCommandAnalyticsItem,
+    PersonaVoiceDefaults,
+    PersonaVoiceFallbackAnalytics,
 )
 from tldw_Server_API.app.api.v1.schemas.voice_assistant_schemas import (
     VoiceActionType,
@@ -122,85 +146,30 @@ from tldw_Server_API.app.api.v1.schemas.voice_assistant_schemas import (
     VoiceCommandListResponse,
     VoiceCommandToggleRequest,
 )
-from tldw_Server_API.app.core.AuthNZ.api_key_manager import (
-    get_api_key_manager,
-    has_scope,
-    normalize_scope,
+from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
+    auth_subprotocol,
 )
-from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, InvalidTokenError, TokenExpiredError
-from tldw_Server_API.app.core.AuthNZ.ip_allowlist import resolve_client_ip
-from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
-from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.AuthNZ.websocket_session_auth import cookie_websocket_rejection_code
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+from tldw_Server_API.app.core.Notes_Graph.semantic_publication import run_quiescent_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import (
     PersonaVisualPortabilityRepository,
 )
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.feature_flags import (
-    is_mcp_hub_policy_enforcement_enabled,
-    is_persona_enabled,
-)
-from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
-from tldw_Server_API.app.core.Image_Generation.adapter_registry import (
-    get_registry as get_image_generation_registry,
-)
-from tldw_Server_API.app.core.MCP_unified import MCPRequest, get_mcp_server
-from tldw_Server_API.app.core.MCP_unified.auth.jwt_manager import get_jwt_manager
-from tldw_Server_API.app.core.MCP_unified.persona_scope import normalize_persona_scope_payload
-from tldw_Server_API.app.core.Metrics import increment_counter
+from tldw_Server_API.app.core.http_client import RetryPolicy
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.MCP_unified import MCPRequest
+from tldw_Server_API.app.core.MCP_unified.auth_scope import project_authenticated_execution_scope
+from tldw_Server_API.app.core.MCP_unified.protocol_types import AuthenticatedExecutionScope
+from tldw_Server_API.app.core.Persona import live_conversation  # noqa: F401  tests read it here
 from tldw_Server_API.app.core.Persona.buddy import (
     build_persona_buddy_summary,
-    ensure_persona_buddy_for_profile,
-)
-from tldw_Server_API.app.core.Persona.visual_renderer_capabilities import (
-    list_persona_visual_renderer_capabilities,
-)
-from tldw_Server_API.app.core.Persona.visual_jobs import (
-    create_generate_candidate_job,
-    create_visual_pack_export_job,
-    create_visual_pack_import_commit_job,
-    create_visual_pack_import_preview_job,
-    persona_visual_generation_queue,
-)
-from tldw_Server_API.app.core.Persona.visual_generation_recipes import (
-    PersonaVisualRecipeGenerationError,
-    build_persona_visual_recipe_generation_intent,
-    normalize_persona_visual_generation_request_id,
-)
-from tldw_Server_API.app.core.Persona.visual_portability.archive import (
-    DEFAULT_MAX_ARCHIVE_SIZE_BYTES,
-)
-from tldw_Server_API.app.core.Persona.visual_portability.commit_eligibility import (
-    import_preview_plan_from_stored_json,
-    is_import_preview_plan_committable,
-)
-from tldw_Server_API.app.core.Persona.visual_portability.constants import (
-    PERSONA_VISUAL_PACK_EXTENSION,
-)
-from tldw_Server_API.app.core.Persona.visuals import (
-    MAX_TRIGGER_DURATION_MS,
-    MIN_TRIGGER_DURATION_MS,
-    VISUAL_STATE_IDS,
-    custom_visual_state_id_error,
-)
-from tldw_Server_API.app.core.Persona.visual_service import (
-    MAX_VISUAL_UPLOAD_BYTES,
-    PersonaVisualService,
-    PersonaVisualServiceError,
-)
-from tldw_Server_API.app.core.Persona.visual_library_service import (
-    PersonaVisualLibraryService,
-    PersonaVisualLibraryServiceError,
-)
-from tldw_Server_API.app.core.Persona.visual_starter_catalog import (
-    PersonaVisualStarterCatalogError,
-    PersonaVisualStarterCatalogService,
 )
 from tldw_Server_API.app.core.Persona.connections import (
     PERSONA_CONNECTION_STATUS_FIELD,
@@ -218,36 +187,13 @@ from tldw_Server_API.app.core.Persona.connections import (
     safe_template_context,
     validate_connection_request_target,
 )
+from tldw_Server_API.app.core.Persona.dialogue_tree_context import build_runtime_tree_context
 from tldw_Server_API.app.core.Persona.exemplar_ingestion import (
     append_exemplar_review_note,
     build_transcript_exemplar_candidates,
 )
 from tldw_Server_API.app.core.Persona.exemplar_runtime import (
-    append_persona_exemplar_sections,
-    resolve_persona_exemplar_runtime_context,
-)
-from tldw_Server_API.app.core.Persona.exemplar_turn_classifier import classify_persona_turn
-from tldw_Server_API.app.core.Persona.memory_integration import (
-    persist_persona_turn,
-    persist_tool_outcome,
-    retrieve_top_memories,
-)
-from tldw_Server_API.app.core.Persona.policy_evaluator import (
-    default_allow_rules,
-    evaluate_canonical_policy,
-    normalize_policy_rules,
-)
-from tldw_Server_API.app.core.Persona.dialogue_tree_context import build_runtime_tree_context
-from tldw_Server_API.app.core.Persona.runtime_explorer import (
-    PersonaRuntimeExplorer,
-    RuntimeExplorationResult,
-    RuntimeExplorerConfig,
-    RuntimeScorer,
-)
-from tldw_Server_API.app.core.Persona.session_manager import get_session_manager
-from tldw_Server_API.app.core.Persona.session_materialization import (
-    materialize_persona_session,
-    scope_snapshot_id_from_snapshot,
+    resolve_persona_exemplar_runtime_context,  # noqa: F401  read through _PersonaStreamDeps
 )
 from tldw_Server_API.app.core.Persona.live_control import (
     create_or_resume_live_session,
@@ -256,16 +202,74 @@ from tldw_Server_API.app.core.Persona.live_control import (
     persona_live_stream_registry,
     stop_live_session,
 )
+from tldw_Server_API.app.core.Persona.live_stt import (
+    create_persona_live_stt_transcriber as _create_persona_live_stt_transcriber,  # noqa: F401  read through _PersonaStreamDeps
+)
+from tldw_Server_API.app.core.Persona.live_voice_runtime import (
+    persona_live_voice_registry,
+)
+from tldw_Server_API.app.core.Persona.policy_evaluator import (
+    normalize_policy_rules,
+)
+from tldw_Server_API.app.core.Persona.runtime_explorer import (
+    PersonaRuntimeExplorer,
+    RuntimeExplorationResult,
+    RuntimeExplorerConfig,
+    RuntimeScorer,
+)
+from tldw_Server_API.app.core.Persona.session_manager import get_session_manager
+from tldw_Server_API.app.core.Persona.session_materialization import (
+    ensure_default_persona_profile,
+    materialize_persona_session,
+    persona_session_transcript_snapshot,
+    scope_snapshot_id_from_snapshot,
+)
+from tldw_Server_API.app.core.Persona.visual_generation_recipes import (
+    PersonaVisualRecipeGenerationError,
+    build_persona_visual_recipe_generation_intent,
+    normalize_persona_visual_generation_request_id,
+)
+from tldw_Server_API.app.core.Persona.visual_jobs import (
+    create_generate_candidate_job,
+    create_visual_pack_export_job,
+    create_visual_pack_import_commit_job,
+    create_visual_pack_import_preview_job,
+    persona_visual_generation_queue,
+)
+from tldw_Server_API.app.core.Persona.visual_library_service import (
+    PersonaVisualLibraryService,
+    PersonaVisualLibraryServiceError,
+)
+from tldw_Server_API.app.core.Persona.visual_portability.archive import (
+    DEFAULT_MAX_ARCHIVE_SIZE_BYTES,
+)
+from tldw_Server_API.app.core.Persona.visual_portability.commit_eligibility import (
+    import_preview_plan_from_stored_json,
+    is_import_preview_plan_committable,
+)
+from tldw_Server_API.app.core.Persona.visual_portability.constants import (
+    PERSONA_VISUAL_PACK_EXTENSION,
+)
+from tldw_Server_API.app.core.Persona.visual_renderer_capabilities import (
+    list_persona_visual_renderer_capabilities,
+)
+from tldw_Server_API.app.core.Persona.visual_service import (
+    MAX_VISUAL_UPLOAD_BYTES,
+    PersonaVisualService,
+    PersonaVisualServiceError,
+)
+from tldw_Server_API.app.core.Persona.visual_starter_catalog import (
+    PersonaVisualStarterCatalogError,
+    PersonaVisualStarterCatalogService,
+)
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     normalize_persona_activity_surface,
     record_persona_session_started,
-    record_persona_session_summarized,
-    record_persona_tool_executed,
 )
-from tldw_Server_API.app.core.Personalization.companion_context import load_companion_context
-from tldw_Server_API.app.core.Skills.context_integration import handle_skill_tool_call
+from tldw_Server_API.app.core.Skills.context_integration import handle_skill_tool_call  # noqa: F401  read through _PersonaStreamDeps
 from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.VoiceAssistant import (
     ActionType as VoiceActionTypeInternal,
 )
@@ -277,7 +281,6 @@ from tldw_Server_API.app.core.VoiceAssistant import (
     get_voice_command_router,
     get_voice_resolution_stats,
     get_voice_top_commands,
-    record_persona_live_voice_event,
     save_voice_command,
 )
 from tldw_Server_API.app.core.VoiceAssistant import (
@@ -286,15 +289,57 @@ from tldw_Server_API.app.core.VoiceAssistant import (
 from tldw_Server_API.app.core.VoiceAssistant import (
     get_voice_command as get_voice_command_db,
 )
+import tldw_Server_API.app.core.AuthNZ.websocket_principal as _websocket_principal
+import tldw_Server_API.app.core.Image_Generation.adapter_registry as _adapter_registry
+import tldw_Server_API.app.core.Persona.buddy as _buddy
+import tldw_Server_API.app.core.Persona.session_manager as _session_manager
+import tldw_Server_API.app.core.Streaming.streams as _streams
+import tldw_Server_API.app.core.feature_flags as _feature_flags
+import tldw_Server_API.app.core.http_client as _http_client
+from tldw_Server_API.app.core.Persona.live_stream_helpers import (
+    _DEFAULT_PERSONA_ID,
+    _PERSONA_RUNTIME_EXPLORER_DIAGNOSTICS_KEY,
+    _PERSONA_RUNTIME_EXPLORER_SELECTED_KEY,
+    _PERSONA_RUNTIME_MODES,
+    _PERSONA_SETTING_READ_EXCEPTIONS,
+    _PERSONA_STATE_FIELD_TO_MEMORY_TYPE,
+    _PERSONA_STATE_MEMORY_TYPES,
+    _PERSONA_STATE_MEMORY_TYPE_TO_FIELD,
+    _bounded_client_message_id,
+    _bounded_label,
+    _chunk_persona_audio_bytes,  # noqa: F401  tests read it here
+    _clamp_persona_live_float,
+    _clamp_persona_live_int,
+    _coerce_bool,
+    _default_session_policy_rules,
+    _evaluate_step_policy,
+    _get_persona_memory_top_k,
+    _get_persona_session_scopes,
+    _get_persona_state_rows,
+    _increment_persona_metric,
+    _log_persona_setting_fallback,
+    _match_persona_wake_phrase,  # noqa: F401  tests read it here
+    _normalize_persisted_persona_session_preferences,
+    _normalize_persona_wake_phrase,  # noqa: F401  tests read it here
+    _normalize_ws_identifier,
+    _persona_int_setting,
+    _persona_live_voice_commit_message,  # noqa: F401  tests read it here
+    _persona_visual_override_payload_from_tool_result,  # noqa: F401  tests read it here
+    _redacted_id_for_logs,
+    _runtime_safe_denial_plan,
+    _send_persona_live_audio_pair,  # noqa: F401  tests read it here
+    _send_voice_session_unavailable,
+)
+from tldw_Server_API.app.core.Persona import live_stream_state as _live_state
 
 router = APIRouter()
+
 
 _PERSONA_KNOWN_TOOLS = {
     "ingest_url",
     "rag_search",
     "summarize",
 }
-_DEFAULT_PERSONA_ID = "research_assistant"
 _DEFAULT_PERSONA_NAME = "Research Assistant"
 _DEFAULT_PERSONA_DESCRIPTION = "Helps ingest, search, and summarize content"
 _DEFAULT_PERSONA_DEFAULT_TOOLS = ["ingest_url", "rag_search", "summarize"]
@@ -305,19 +350,8 @@ _DEFAULT_PERSONA_POLICY_RULES: list[dict[str, Any]] = [
     {"rule_kind": "mcp_tool", "rule_name": "notes.create", "allowed": True, "require_confirmation": True},
 ]
 _EXPLICIT_SCOPE_RULE_TYPES = {"conversation_id", "character_id", "media_id", "note_id"}
-_PERSONA_RUNTIME_MODES = {"session_scoped", "persistent_scoped"}
-_PERSONA_WS_REQUIRED_NOTICE_LEVELS = {"info", "warning", "error"}
-_PERSONA_WS_ALLOWED_STEP_TYPES = {"mcp_tool", "skill", "rag_query", "final_answer"}
 _PERSONA_LIVE_PROCESSING_NOTICE_DELAY_S = 2.0
-_PERSONA_WAKE_BEHAVIORS = {"one_shot", "continuous", "push_to_talk_after_wake"}
-_PERSONA_WAKE_DEACTIVATION_REASONS = {
-    "disarmed",
-    "stop_live_voice",
-    "persona_switch",
-    "tab_switch",
-    "route_leave",
-    "session_close",
-}
+_PERSONA_LIVE_STT_INITIALIZE_TIMEOUT_SECONDS = 30.0
 _PERSONA_VISUAL_TERMINAL_JOB_STATUSES = {"completed", "failed", "cancelled", "quarantined"}
 _PERSONA_VISUAL_PACK_UPLOAD_CHUNK_SIZE_BYTES = 1024 * 1024
 _PERSONA_VISUAL_IMPORT_PREVIEW_ARCHIVE_EXTENSIONS = {
@@ -327,68 +361,13 @@ _PERSONA_VISUAL_IMPORT_PREVIEW_ARCHIVE_EXTENSIONS = {
 _PERSONA_CONNECTION_MEMORY_TYPE = "persona_connection"
 _PERSONA_CONNECTION_ALLOWED_AUTH_TYPES = {"none", "bearer", "api_key", "basic", "custom_header"}
 _PERSONA_CONNECTION_TEST_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}
-_PERSONA_STATE_FIELD_TO_MEMORY_TYPE = {
-    "soul_md": "persona_state_soul",
-    "identity_md": "persona_state_identity",
-    "heartbeat_md": "persona_state_heartbeat",
-}
-_PERSONA_STATE_MEMORY_TYPES = set(_PERSONA_STATE_FIELD_TO_MEMORY_TYPE.values())
-_PERSONA_STATE_MEMORY_TYPE_TO_FIELD = {
-    memory_type: field_name
-    for field_name, memory_type in _PERSONA_STATE_FIELD_TO_MEMORY_TYPE.items()
-}
-_PERSONA_STATE_FIELD_LABELS = {
-    "soul_md": "soul",
-    "identity_md": "identity",
-    "heartbeat_md": "heartbeat",
-}
-_PERSONA_RUNTIME_EXPLORER_SELECTED_KEY = "_runtime_explorer_selected"
-_PERSONA_RUNTIME_EXPLORER_DIAGNOSTICS_KEY = "_runtime_explorer_diagnostics"
 _PERSONA_RUNTIME_SAFE_DENIAL_TEXT = RuntimeExplorerConfig().safe_denial_text
 _PERSONA_RUNTIME_EXPLORER_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
-
-
-def _bounded_label(value: Any, *, allowed: set[str], fallback: str) -> str:
-    candidate = str(value or "").strip().lower()
-    if candidate in allowed:
-        return candidate
-    return fallback
 
 
 def _persona_runtime_mode_value(value: Any) -> str:
     """Normalize stored Persona runtime mode values for public responses."""
     return _bounded_label(value, allowed=_PERSONA_RUNTIME_MODES, fallback="session_scoped")
-
-
-def _redacted_id_for_logs(raw_id: Any) -> str:
-    text = str(raw_id or "").strip()
-    if not text:
-        return "na"
-    digest = hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()
-    return digest[:12]
-
-
-def _metric_reason_bucket(reason_code: Any) -> str:
-    candidate = str(reason_code or "").strip().upper()
-    allowed = {
-        "POLICY_DENIED",
-        "POLICY_SCOPE_MISSING",
-        "POLICY_EXPORT_DISABLED",
-        "POLICY_DELETE_DISABLED",
-        "POLICY_PERSONA_NO_RULES",
-        "POLICY_PERSONA_NO_MATCH",
-        "POLICY_PERSONA_EXPLICIT_DENY",
-        "POLICY_SESSION_NO_RULES",
-        "POLICY_SESSION_NO_MATCH",
-        "POLICY_SESSION_EXPLICIT_DENY",
-        "POLICY_SKILL_NO_RULES",
-        "POLICY_SKILL_NO_MATCH",
-        "POLICY_SKILL_EXPLICIT_DENY",
-        "POLICY_INVALID_ACTION",
-    }
-    if candidate in allowed:
-        return candidate.lower()
-    return "other"
 
 
 def _runtime_explorer_safe_token(value: Any, *, fallback: str = "other") -> str:
@@ -440,56 +419,6 @@ def _runtime_explorer_diagnostics_payload(result: RuntimeExplorationResult) -> d
     return payload
 
 
-def _runtime_explorer_notice_reason_code(diagnostics: dict[str, Any]) -> str | None:
-    fallback = str(diagnostics.get("fallback") or "")
-    if fallback == "hard_safe_denial" or bool(diagnostics.get("safe_denial")):
-        return "RUNTIME_EXPLORER_SAFE_DENIAL"
-    if fallback == "circuit_open" or bool(diagnostics.get("circuit_open")):
-        return "RUNTIME_EXPLORER_CIRCUIT_OPEN"
-    if fallback == "soft_existing_behavior":
-        return "RUNTIME_EXPLORER_FALLBACK"
-    return None
-
-
-def _runtime_explorer_notice_message(diagnostics: dict[str, Any]) -> str:
-    reason_code = _runtime_explorer_notice_reason_code(diagnostics)
-    if reason_code == "RUNTIME_EXPLORER_SAFE_DENIAL":
-        return "Persona runtime explorer selected a safe denial."
-    if reason_code == "RUNTIME_EXPLORER_CIRCUIT_OPEN":
-        return "Persona runtime explorer is temporarily paused after repeated failures; using existing planning."
-    return "Persona runtime explorer fell back to existing planning."
-
-
-def _increment_persona_metric(metric_name: str, labels: dict[str, str]) -> None:
-    safe_labels = {str(k): str(v) for k, v in labels.items()}
-    with contextlib.suppress(Exception):
-        increment_counter(metric_name, 1, labels=safe_labels)
-
-
-_PERSONA_SETTING_READ_EXCEPTIONS = (AttributeError, ImportError, TypeError, ValueError)
-
-
-def _log_persona_setting_fallback(key: str, default: int | float, exc: Exception) -> None:
-    logger.debug(
-        "Falling back to default persona setting {}={} after config read failure: {}",
-        key,
-        default,
-        exc,
-    )
-
-
-def _persona_int_setting(key: str, default: int, min_val: int, max_val: int) -> int:
-    """Read an integer persona setting, then clamp it into the supported range."""
-    try:
-        from tldw_Server_API.app.core.config import settings as _app_settings
-
-        value = int(_app_settings.get(key, default))
-    except _PERSONA_SETTING_READ_EXCEPTIONS as exc:
-        _log_persona_setting_fallback(key, default, exc)
-        value = default
-    return max(min_val, min(value, max_val))
-
-
 def _persona_float_setting(
     key: str,
     default: float,
@@ -513,18 +442,6 @@ def _persona_float_setting(
 
 def _get_persona_max_tool_steps() -> int:
     return _persona_int_setting("PERSONA_MAX_TOOL_STEPS", 3, 1, 20)
-
-
-def _get_persona_memory_top_k() -> int:
-    return _persona_int_setting("PERSONA_MEMORY_TOP_K", 3, 1, 10)
-
-
-def _get_persona_state_hint_max_chars() -> int:
-    return _persona_int_setting("PERSONA_STATE_HINT_MAX_CHARS", 1024, 128, 8192)
-
-
-def _get_persona_state_hint_per_doc_max_chars() -> int:
-    return _persona_int_setting("PERSONA_STATE_HINT_PER_DOC_MAX_CHARS", 384, 64, 2048)
 
 
 def _get_persona_state_doc_max_chars() -> int:
@@ -551,23 +468,8 @@ def _get_persona_audio_chunk_max_bytes() -> int:
 
 
 def _get_persona_audio_chunks_per_minute() -> int:
-    return _persona_int_setting("PERSONA_AUDIO_CHUNKS_PER_MINUTE", 120, 1, 1200)
-
-
-def _get_persona_tts_chunk_size_bytes() -> int:
-    return _persona_int_setting("PERSONA_TTS_CHUNK_SIZE_BYTES", 8192, 256, 65536)
-
-
-def _get_persona_tts_max_chunks() -> int:
-    return _persona_int_setting("PERSONA_TTS_MAX_CHUNKS", 16, 1, 256)
-
-
-def _get_persona_tts_max_total_bytes() -> int:
-    return _persona_int_setting("PERSONA_TTS_MAX_TOTAL_BYTES", 131072, 1024, 2_097_152)
-
-
-def _get_persona_tts_max_in_flight_chunks() -> int:
-    return _persona_int_setting("PERSONA_TTS_MAX_IN_FLIGHT_CHUNKS", 4, 1, 32)
+    # Browser capture emits 4096 samples at 16 kHz (~235 chunks/minute).
+    return _persona_int_setting("PERSONA_AUDIO_CHUNKS_PER_MINUTE", 300, 1, 1200)
 
 
 def _get_persona_ws_auth_revalidate_interval_s() -> float:
@@ -728,21 +630,6 @@ def _sanitize_persona_runtime_plan(raw_plan: Any) -> dict[str, Any]:
     return {"steps": steps}
 
 
-def _runtime_safe_denial_plan(message: str) -> dict[str, Any]:
-    return {
-        "steps": [
-            {
-                "idx": 0,
-                "step_type": "final_answer",
-                "tool": "summarize",
-                "args": {"text": str(message or "I cannot safely proceed with that request.")},
-                "description": "Decline unsafe runtime candidate",
-                "why": "Runtime exploration found a hard policy or safety violation.",
-            }
-        ]
-    }
-
-
 def _apply_persona_runtime_explorer_to_plan(
     *,
     base_plan: dict[str, Any],
@@ -821,27 +708,6 @@ def _apply_persona_runtime_explorer_to_plan(
         fallback_plan[_PERSONA_RUNTIME_EXPLORER_DIAGNOSTICS_KEY] = runtime_diagnostics
         return fallback_plan
     return base_plan
-
-
-def _get_persona_session_scopes(*, allow_export: bool, allow_delete: bool) -> set[str]:
-    scopes = {"read", "write:preview"}
-    if allow_export:
-        scopes.add("write:export")
-    if allow_delete:
-        scopes.add("write:delete")
-    return scopes
-
-
-def _normalize_persona_step_type(value: Any, *, tool_name: str) -> str:
-    candidate = str(value or "").strip().lower()
-    if candidate in {"mcp_tool", "skill", "rag_query", "final_answer"}:
-        return candidate
-    normalized_tool = str(tool_name or "").strip().lower()
-    if normalized_tool == "rag_search":
-        return "rag_query"
-    if normalized_tool == "summarize":
-        return "final_answer"
-    return "mcp_tool"
 
 
 async def _run_persona_db_call(func, *args, **kwargs):
@@ -1166,7 +1032,7 @@ async def _test_persona_connection(
 
     started_at = time.perf_counter()
     try:
-        response = await afetch(**request_kwargs)
+        response = await _http_client.afetch(**request_kwargs)
         try:
             body_preview = _parse_persona_connection_test_response_body(response)
         finally:
@@ -1279,44 +1145,6 @@ def _build_dry_run_safety_gate(
     )
 
 
-def _default_session_policy_rules() -> list[dict[str, Any]]:
-    # Explicit session rules keep the intersection model deterministic.
-    return [
-        *default_allow_rules("mcp_tool"),
-        *default_allow_rules("skill"),
-    ]
-
-
-def _session_policy_rules_from_preferences(preferences: dict[str, Any] | None) -> list[dict[str, Any]]:
-    if isinstance(preferences, dict) and "session_policy_rules" in preferences:
-        return normalize_policy_rules(preferences.get("session_policy_rules"))
-    return _default_session_policy_rules()
-
-
-def _normalize_persisted_persona_session_preferences(preferences: Any) -> dict[str, Any]:
-    if not isinstance(preferences, dict):
-        return {}
-    normalized: dict[str, Any] = {}
-    if "use_memory_context" in preferences:
-        normalized["use_memory_context"] = _coerce_bool(preferences.get("use_memory_context"), default=True)
-    if "use_companion_context" in preferences:
-        normalized["use_companion_context"] = _coerce_bool(preferences.get("use_companion_context"), default=True)
-    if "use_persona_state_context" in preferences:
-        normalized["use_persona_state_context"] = _coerce_bool(
-            preferences.get("use_persona_state_context"),
-            default=True,
-        )
-    if "memory_top_k" in preferences:
-        try:
-            normalized_top_k = int(preferences.get("memory_top_k"))
-        except (TypeError, ValueError):
-            normalized_top_k = _get_persona_memory_top_k()
-        normalized["memory_top_k"] = max(1, normalized_top_k)
-    if "session_policy_rules" in preferences:
-        normalized["session_policy_rules"] = normalize_policy_rules(preferences.get("session_policy_rules"))
-    return normalized
-
-
 def _merge_persisted_persona_session_preferences(*payloads: Any) -> dict[str, Any]:
     merged: dict[str, Any] = {}
     for payload in payloads:
@@ -1363,17 +1191,24 @@ def _default_persisted_persona_session_preferences(profile: dict[str, Any] | Non
     )
 
 
-def _resolve_step_action_name(
+def _admit_persona_stream_session_id(
+    db: CharactersRAGDB | None,
     *,
-    step_type: str,
-    tool_name: str,
-    args: dict[str, Any] | None,
-) -> str:
-    normalized_step_type = _normalize_persona_step_type(step_type, tool_name=tool_name)
-    if normalized_step_type in {"mcp_tool", "rag_query"}:
-        resolved_name, _ = _translate_persona_tool_request(tool_name, args or {})
-        return str(resolved_name or tool_name or "").strip().lower()
-    return str(tool_name or "").strip().lower()
+    session_manager: Any,
+    session_id: str,
+    user_id: str,
+    connection_session_id: str,
+) -> bool:
+    """Admit owned IDs or this connection's server-issued temporary ID."""
+    current = session_manager.get(session_id)
+    if current is not None:
+        return str(current.user_id) == user_id
+    if session_id == connection_session_id:
+        return True
+    if db is None:
+        return False
+    # Lookup errors propagate; they cannot authorize a fresh temporary alias.
+    return db.get_persona_session(session_id, user_id=user_id, include_deleted=False) is not None
 
 
 def _load_persona_policy_rules_for_session(
@@ -1437,41 +1272,6 @@ def _load_persona_policy_rules_for_session(
         return dict(default_payload)
 
 
-def _get_session_preferences_with_activity_surface(
-    *,
-    session_manager: Any,
-    session_id: str,
-    user_id: str,
-    persisted_preferences: Any = None,
-    persisted_activity_surface: Any = None,
-) -> tuple[dict[str, Any], str]:
-    runtime_preferences = dict(
-        session_manager.get_preferences(
-            session_id=session_id,
-            user_id=user_id,
-        )
-    )
-    merged_preferences = dict(runtime_preferences)
-    merged_preferences.update(
-        _normalize_persisted_persona_session_preferences(persisted_preferences)
-    )
-    activity_surface = normalize_persona_activity_surface(
-        runtime_preferences.get("companion_activity_surface", persisted_activity_surface)
-    )
-    merged_preferences["companion_activity_surface"] = activity_surface
-    if merged_preferences == runtime_preferences:
-        return merged_preferences, activity_surface
-
-    updated_preferences = merged_preferences
-    with contextlib.suppress(Exception):
-        updated_preferences = session_manager.update_preferences(
-            session_id=session_id,
-            user_id=user_id,
-            preferences=merged_preferences,
-        )
-    return dict(updated_preferences), activity_surface
-
-
 def _persist_persona_session_preferences(
     db: CharactersRAGDB | None,
     *,
@@ -1506,229 +1306,6 @@ def _persist_persona_session_preferences(
             exc,
         )
     return merged_preferences
-
-
-def _skill_policy_rules_for_step(
-    *,
-    step_type: str,
-) -> list[dict[str, Any]]:
-    normalized_step_type = _normalize_persona_step_type(step_type, tool_name="")
-    if normalized_step_type == "skill":
-        return default_allow_rules("skill")
-    return default_allow_rules("mcp_tool")
-
-
-def _evaluate_step_policy(
-    *,
-    step_type: str,
-    tool_name: str,
-    args: dict[str, Any] | None,
-    persona_policy_rules: list[dict[str, Any]],
-    session_policy_rules: list[dict[str, Any]],
-    session_scopes: set[str],
-    allow_export: bool,
-    allow_delete: bool,
-) -> dict[str, Any]:
-    normalized_step_type = _normalize_persona_step_type(step_type, tool_name=tool_name)
-    action_name = _resolve_step_action_name(step_type=normalized_step_type, tool_name=tool_name, args=args)
-    skill_policy_rules = _skill_policy_rules_for_step(step_type=normalized_step_type)
-    return evaluate_canonical_policy(
-        step_type=normalized_step_type,
-        action_name=action_name,
-        persona_policy_rules=persona_policy_rules,
-        session_policy_rules=session_policy_rules,
-        skill_policy_rules=skill_policy_rules,
-        session_scopes=session_scopes,
-        allow_export=allow_export,
-        allow_delete=allow_delete,
-    )
-
-
-def _build_tool_result(
-    *,
-    ok: bool,
-    output: Any = None,
-    error: str | None = None,
-    reason_code: str | None = None,
-    policy: dict[str, Any] | None = None,
-    approval: dict[str, Any] | None = None,
-    external_access: dict[str, Any] | None = None,
-    path_scope: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "ok": bool(ok),
-        "output": output,
-        # Canonical wire key is `output`; keep `result` as a temporary compatibility alias.
-        "result": output,
-    }
-    if error is not None:
-        payload["error"] = str(error)
-    if reason_code:
-        payload["reason_code"] = str(reason_code)
-    if isinstance(policy, dict):
-        payload["policy"] = dict(policy)
-    if isinstance(approval, dict):
-        payload["approval"] = dict(approval)
-    if isinstance(external_access, dict):
-        payload["external_access"] = dict(external_access)
-    if isinstance(path_scope, dict):
-        payload["path_scope"] = dict(path_scope)
-    return payload
-
-
-def _summarize_retention_value(value: Any) -> tuple[str, int | None, int | None, str]:
-    value_type = type(value).__name__
-    if value is None:
-        return value_type, 0, None, "na"
-    if isinstance(value, str):
-        digest = hashlib.sha1(value.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
-        return value_type, len(value), None, digest
-    if isinstance(value, (bytes, bytearray)):
-        raw = bytes(value)
-        digest = hashlib.sha1(raw, usedforsecurity=False).hexdigest()[:16]
-        return value_type, len(raw), None, digest
-    if isinstance(value, dict):
-        signature = f"dict:{len(value)}"
-        digest = hashlib.sha1(signature.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
-        return value_type, None, len(value), digest
-    if isinstance(value, (list, tuple, set)):
-        signature = f"{value_type}:{len(value)}"
-        digest = hashlib.sha1(signature.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
-        return value_type, None, len(value), digest
-    text = str(value)
-    digest = hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
-    return value_type, len(text), None, digest
-
-
-def _summarize_tool_result_for_retention(result_payload: dict[str, Any] | None) -> str:
-    payload = dict(result_payload or {})
-    output_value = payload.get("output")
-    if "output" not in payload:
-        output_value = payload.get("result")
-    output_type, output_char_count, output_item_count, output_digest = _summarize_retention_value(output_value)
-    error_text = str(payload.get("error") or "").strip()
-    error_digest = (
-        hashlib.sha1(error_text.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
-        if error_text
-        else "na"
-    )
-    summary = {
-        "ok": bool(payload.get("ok", False)),
-        "reason_code": str(payload.get("reason_code") or ""),
-        "output_type": output_type,
-        "output_char_count": output_char_count,
-        "output_item_count": output_item_count,
-        "output_digest": output_digest,
-        "error_present": bool(error_text),
-        "error_char_count": len(error_text),
-        "error_digest": error_digest,
-    }
-    return json.dumps(summary, ensure_ascii=True, sort_keys=True)
-
-
-def _max_base64_length_for_decoded_bytes(max_decoded_bytes: int) -> int:
-    safe_limit = max(0, int(max_decoded_bytes))
-    return ((safe_limit + 2) // 3) * 4
-
-
-def _project_base64_decoded_size(encoded_payload: str) -> int:
-    payload = str(encoded_payload or "")
-    payload_len = len(payload)
-    if payload_len <= 0:
-        return 0
-    if payload_len % 4 != 0:
-        return ((payload_len + 3) // 4) * 3
-
-    padding = 0
-    if payload.endswith("=="):
-        padding = 2
-    elif payload.endswith("="):
-        padding = 1
-    return (payload_len // 4) * 3 - padding
-
-
-def _decode_audio_chunk(bytes_base64: str, *, max_decoded_bytes: int) -> bytes:
-    encoded = str(bytes_base64 or "").strip()
-    if not encoded:
-        raise ValueError("bytes_base64 is required")
-    max_encoded_bytes = _max_base64_length_for_decoded_bytes(max_decoded_bytes)
-    if len(encoded) > max_encoded_bytes:
-        raise ValueError(
-            f"Audio chunk encoded payload exceeds max bytes ({len(encoded)} > {max_encoded_bytes})"
-        )
-    projected_decoded = _project_base64_decoded_size(encoded)
-    if projected_decoded > max_decoded_bytes:
-        raise ValueError(
-            "Audio chunk projected decoded size exceeds max bytes "
-            f"({projected_decoded} > {max_decoded_bytes})"
-        )
-    try:
-        decoded = base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise ValueError("Invalid base64 payload for audio chunk") from exc
-    if len(decoded) > max_decoded_bytes:
-        raise ValueError(
-            f"Audio chunk exceeds max bytes ({len(decoded)} > {max_decoded_bytes})"
-        )
-    return decoded
-
-
-def _coerce_bool(value: Any, *, default: bool) -> bool:
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return default
-    if isinstance(value, (int, float)):
-        return bool(value)
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"true", "1", "yes", "on", "enabled"}:
-            return True
-        if normalized in {"false", "0", "no", "off", "disabled"}:
-            return False
-    return default
-
-
-def _normalize_ws_identifier(raw_value: Any, *, fallback: str, max_len: int = 128) -> str:
-    candidate = str(raw_value or "").strip()
-    if not candidate:
-        return fallback
-    safe = "".join(ch for ch in candidate if ch.isalnum() or ch in {"-", "_", ":", "."})
-    if not safe:
-        return fallback
-    return safe[:max_len]
-
-
-def _bounded_client_message_id(raw_value: Any) -> str | None:
-    return str(raw_value or "").strip()[:128] or None
-
-
-def _persona_live_voice_commit_message(
-    *,
-    session_id: str,
-    transcript: str,
-    source: str,
-    commit_source: str,
-    client_message_id: Any = None,
-) -> dict[str, Any]:
-    msg: dict[str, Any] = {
-        "session_id": session_id,
-        "transcript": transcript,
-        "source": source,
-        "commit_source": commit_source,
-    }
-    bounded_client_message_id = _bounded_client_message_id(client_message_id)
-    if bounded_client_message_id:
-        msg["client_message_id"] = bounded_client_message_id
-    return msg
-
-
-def _memory_mode_allows_personalization_retrieval(runtime_mode: str, *, session_exists: bool) -> bool:
-    normalized = str(runtime_mode or "").strip().lower()
-    if normalized == "persistent_scoped":
-        return True
-    # Backward compatibility for pre-session-scaffold clients that don't create persisted sessions first.
-    return not (normalized == "session_scoped" and session_exists)
 
 
 def _require_current_user_id(current_user: User) -> str:
@@ -1781,68 +1358,11 @@ def _open_persona_ws_db(user_id: str) -> CharactersRAGDB | None:
         return None
     try:
         db_path = DatabasePaths.get_chacha_db_path(uid)
-        return CharactersRAGDB(db_path=str(db_path), client_id=f"persona_ws_{uid}")
+        # PostgreSQL uses client_id as the tenant key.
+        return CharactersRAGDB(db_path=str(db_path), client_id=str(uid))
     except (OSError, RuntimeError, ValueError, CharactersRAGDBError) as exc:
         logger.debug("persona ws scope DB init skipped: {}", exc)
         return None
-
-
-def _load_persona_scope_metadata_for_session(
-    db: CharactersRAGDB | None,
-    *,
-    session_id: str,
-    user_id: str,
-) -> dict[str, Any] | None:
-    if db is None:
-        return None
-    sid = str(session_id or "").strip()
-    uid = str(user_id or "").strip()
-    if not sid or not uid:
-        return None
-    try:
-        row = db.get_persona_session(sid, user_id=uid, include_deleted=False)
-    except (OSError, RuntimeError, ValueError, CharactersRAGDBError) as exc:
-        logger.debug(
-            "persona ws scope lookup skipped for session_hash {}: {}",
-            _redacted_id_for_logs(sid),
-            exc,
-        )
-        return None
-    if not row:
-        return None
-    payload = normalize_persona_scope_payload(row.get("scope_snapshot") or {})
-    if not payload:
-        return None
-    payload["persona_id"] = str(row.get("persona_id") or "")
-    return payload
-
-
-def _translate_persona_tool_request(name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    normalized = str(name or "").strip().lower()
-    if normalized == "rag_search":
-        query = str(arguments.get("query") or "").strip()
-        try:
-            limit = int(arguments.get("limit") or 20)
-        except (TypeError, ValueError):
-            limit = 20
-        try:
-            offset = int(arguments.get("offset") or 0)
-        except (TypeError, ValueError):
-            offset = 0
-        translated: dict[str, Any] = {
-            "query": query,
-            "limit": max(1, min(limit, 100)),
-            "offset": max(0, offset),
-            "sources": ["media", "chats", "notes"],
-        }
-        if isinstance(arguments.get("sources"), list):
-            candidate_sources = [str(s).strip() for s in arguments["sources"] if str(s).strip()]
-            if candidate_sources:
-                translated["sources"] = candidate_sources
-        if isinstance(arguments.get("filters"), dict):
-            translated["filters"] = dict(arguments["filters"])
-        return "knowledge.search", translated
-    return name, arguments
 
 
 def _build_scope_snapshot(rules: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, object]]:
@@ -2046,7 +1566,7 @@ def _ensure_persona_buddy_after_profile_mutation(
     profile: dict[str, Any],
 ) -> dict[str, Any]:
     """Keep buddy state aligned after a committed profile mutation."""
-    return ensure_persona_buddy_for_profile(db, profile)
+    return _buddy.ensure_persona_buddy_for_profile(db, profile)
 
 
 def _persona_exemplar_to_response(exemplar: dict[str, Any]) -> PersonaExemplarResponse:
@@ -2142,7 +1662,7 @@ def _build_persona_visual_generation_readiness(
     requested_backend = str(backend or "").strip() or None
     worker_enabled = env_flag_enabled("PERSONA_VISUAL_GENERATION_WORKER_ENABLED")
     try:
-        registry = get_image_generation_registry()
+        registry = _adapter_registry.get_registry()
         enabled_backends = registry.list_backend_names(include_disabled=False)
         default_backend = registry.resolve_backend(None)
         resolved_backend = registry.resolve_backend(requested_backend) if requested_backend else default_backend
@@ -2189,75 +1709,6 @@ def _build_persona_visual_generation_readiness(
     )
 
 
-def _persona_visual_override_payload_from_tool_result(
-    *,
-    tool_name: str,
-    result: dict[str, Any],
-    persona_id: str,
-    session_id: str,
-) -> dict[str, Any] | None:
-    """Extract a bounded visual-state override from a successful MCP trigger result."""
-    if str(tool_name or "") != "persona_visuals.trigger_state":
-        return None
-    if not isinstance(result, dict) or result.get("ok") is False:
-        return None
-    payload = result.get("output")
-    if not isinstance(payload, dict):
-        payload = result.get("result")
-    if not isinstance(payload, dict) or payload.get("type") != "visual_state_override":
-        return None
-
-    state = _safe_persona_visual_override_state(
-        payload.get("state") or payload.get("visual_state")
-    )
-    if state is None:
-        return None
-
-    try:
-        duration_ms = int(payload.get("duration_ms", 1500))
-    except (TypeError, ValueError):
-        duration_ms = 1500
-    duration_ms = max(MIN_TRIGGER_DURATION_MS, min(MAX_TRIGGER_DURATION_MS, duration_ms))
-
-    resolved_persona_id = str(payload.get("persona_id") or persona_id or "").strip()
-    resolved_session_id = str(payload.get("session_id") or session_id or "").strip()
-    if not resolved_persona_id or not resolved_session_id:
-        return None
-
-    reason = _safe_persona_visual_override_reason(payload.get("reason"))
-    return {
-        "type": "visual_state_override",
-        "persona_id": resolved_persona_id,
-        "session_id": resolved_session_id,
-        "state": state,
-        "duration_ms": duration_ms,
-        "reason": reason,
-        "tool": "persona_visuals.trigger_state",
-    }
-
-
-def _safe_persona_visual_override_state(value: Any) -> str | None:
-    """Return a built-in or safe custom visual state ID for runtime payloads."""
-    state = str(value or "").strip()
-    if not state:
-        return None
-    if state in VISUAL_STATE_IDS:
-        return state
-    if custom_visual_state_id_error(state) is None:
-        return state
-    return None
-
-
-def _safe_persona_visual_override_reason(value: Any) -> str:
-    """Return a bounded, single-line reason for trace-safe runtime payloads."""
-    if value is not None and not isinstance(value, str):
-        return "persona_visuals.trigger_state"
-    reason = " ".join(str(value or "persona_visuals.trigger_state").split())
-    if not reason:
-        return "persona_visuals.trigger_state"
-    return reason[:200]
-
-
 def _persona_visual_pack_to_response(
     pack: dict[str, Any],
     *,
@@ -2273,6 +1724,12 @@ def _persona_visual_pack_to_response(
         status=str(pack.get("status") or "draft"),
         manifest_version=int(pack.get("manifest_version") or 1),
         manifest=pack.get("manifest") if isinstance(pack.get("manifest"), dict) else {},
+        companion_behavior=(
+            pack.get("companion_behavior")
+            if isinstance(pack.get("companion_behavior"), dict)
+            else None
+        ),
+        review=pack.get("review") if isinstance(pack.get("review"), dict) else None,
         parent_pack_id=pack.get("parent_pack_id"),
         revision_number=int(pack.get("revision_number") or 1),
         provenance=str(pack.get("provenance") or "uploaded"),
@@ -2397,7 +1854,15 @@ def _persona_visual_service_error_to_http(exc: PersonaVisualServiceError) -> HTT
         status_code = status.HTTP_403_FORBIDDEN
     elif exc.code in {"upload_too_large"}:
         status_code = status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
-    elif exc.code in {"source_asset_missing", "source_asset_checksum_mismatch", "candidate_status_conflict"}:
+    elif exc.code in {
+        "source_asset_missing",
+        "source_asset_checksum_mismatch",
+        "candidate_status_conflict",
+        "activation_conflict",
+        "review_conflict",
+        "stale_review",
+        "fork_conflict",
+    }:
         status_code = status.HTTP_409_CONFLICT
     return HTTPException(
         status_code=status_code,
@@ -2423,11 +1888,14 @@ def _persona_visual_library_service_error_to_http(exc: PersonaVisualLibraryServi
 
 def _persona_visual_starter_catalog_error_to_http(exc: PersonaVisualStarterCatalogError) -> HTTPException:
     status_code = status.HTTP_400_BAD_REQUEST
-    if exc.code in {"starter_pack_not_found", "target_persona_not_found"}:
+    if exc.code in {"starter_pack_not_found", "starter_asset_not_found", "target_persona_not_found"}:
         status_code = status.HTTP_404_NOT_FOUND
-    elif exc.code in {"invalid_starter_fixture", "duplicate_starter_fixture"}:
-        status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
-    elif exc.code in {"invalid_starter_asset", "invalid_starter_manifest"}:
+    elif exc.code in {
+        "invalid_starter_fixture",
+        "duplicate_starter_fixture",
+        "invalid_starter_asset",
+        "invalid_starter_manifest",
+    }:
         status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
     elif exc.code in {"persona_id_required", "user_id_required"}:
         status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
@@ -2441,8 +1909,15 @@ def _resolve_persona_visual_asset_path(*, user_id: str, storage_key: str) -> Pat
     parts = str(storage_key or "").split("/")
     if len(parts) < 4 or parts[0] != "persona_visuals" or any(part in {"", ".", ".."} for part in parts):
         raise HTTPException(status_code=404, detail="Persona visual asset not found")
+    # lgtm[py/path-injection]: user_id and storage_key are constrained to the user's persona visual root.
     base = DatabasePaths.get_user_persona_visuals_dir(user_id).resolve(strict=False)
-    target = base.joinpath(*parts[1:]).resolve(strict=False)
+    target_str = safe_join(
+        str(base),
+        "/".join(parts[1:]),
+        error_factory=lambda _exc: HTTPException(status_code=404, detail="Persona visual asset not found"),
+    )
+    target = Path(target_str)
+    # lgtm[py/path-injection]: target is constrained by safe_join under the user's persona visual root.
     if not target.is_relative_to(base) or not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Persona visual asset not found")
     return target
@@ -2508,14 +1983,24 @@ def _persona_visual_portability_repo(db: CharactersRAGDB) -> PersonaVisualPortab
 def _persona_visual_pack_export_staging_root(user_id: str) -> Path:
     configured = (os.getenv("PERSONA_VISUAL_PACK_EXPORT_STAGING_ROOT") or "").strip()
     if configured:
-        return Path(configured) / str(user_id)
+        joined = safe_join(
+            str(Path(configured).expanduser().resolve(strict=False)),
+            str(user_id),
+            error_factory=lambda _exc: ValueError("persona visual export staging path escapes configured root"),
+        )
+        return Path(joined)
     return DatabasePaths.get_user_temp_outputs_dir(user_id) / "persona_visual_packs"
 
 
 def _persona_visual_pack_import_preview_staging_root(user_id: str) -> Path:
     configured = (os.getenv("PERSONA_VISUAL_PACK_IMPORT_PREVIEW_STAGING_ROOT") or "").strip()
     if configured:
-        return Path(configured) / str(user_id)
+        joined = safe_join(
+            str(Path(configured).expanduser().resolve(strict=False)),
+            str(user_id),
+            error_factory=lambda _exc: ValueError("persona visual import-preview staging path escapes configured root"),
+        )
+        return Path(joined)
     return DatabasePaths.get_user_temp_outputs_dir(user_id) / "persona_visual_pack_import_previews"
 
 
@@ -2544,6 +2029,7 @@ def _validated_persona_visual_export_archive_path(user_id: str, archive_path: st
     if not archive_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="export_archive_not_found")
     root = _persona_visual_pack_export_staging_root(user_id).resolve(strict=False)
+    # lgtm[py/path-injection] persisted archive_path is accepted only after root containment and suffix checks.
     path = Path(archive_path).resolve(strict=False)
     try:
         path.relative_to(root)
@@ -2563,6 +2049,7 @@ def _validated_persona_visual_import_preview_archive_path(user_id: str, archive_
     if not archive_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="import_preview_archive_not_found")
     root = _persona_visual_pack_import_preview_staging_root(user_id).resolve(strict=False)
+    # lgtm[py/path-injection] persisted archive_path is accepted only after root containment and suffix checks.
     path = Path(archive_path).resolve(strict=False)
     try:
         path.relative_to(root)
@@ -2579,7 +2066,9 @@ def _validated_persona_visual_import_preview_archive_path(user_id: str, archive_
 async def _save_persona_visual_import_preview_archive(archive: UploadFile, archive_path: Path) -> int:
     total_bytes = 0
     try:
+        # lgtm[py/path-injection] archive_path is generated under the user's import-preview staging root.
         await aiofiles.os.makedirs(archive_path.parent, exist_ok=True)
+        # lgtm[py/path-injection] archive_path is generated under the user's import-preview staging root.
         async with aiofiles.open(archive_path, "wb") as output:
             while chunk := await archive.read(_PERSONA_VISUAL_PACK_UPLOAD_CHUNK_SIZE_BYTES):
                 total_bytes += len(chunk)
@@ -2588,10 +2077,12 @@ async def _save_persona_visual_import_preview_archive(archive: UploadFile, archi
                 await output.write(chunk)
     except HTTPException:
         with contextlib.suppress(OSError):
+            # lgtm[py/path-injection] archive_path is generated under the user's import-preview staging root.
             archive_path.unlink(missing_ok=True)
         raise
     except OSError as exc:
         with contextlib.suppress(OSError):
+            # lgtm[py/path-injection] archive_path is generated under the user's import-preview staging root.
             archive_path.unlink(missing_ok=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="archive_save_failed") from exc
     finally:
@@ -2753,144 +2244,6 @@ def _persona_state_history_response_from_rows(
             }
         )
     return PersonaStateHistoryResponse(persona_id=str(persona_id or ""), entries=entries)
-
-
-def _get_persona_state_rows(
-    db: CharactersRAGDB,
-    *,
-    user_id: str,
-    persona_id: str,
-) -> list[dict[str, Any]]:
-    return db.list_persona_memory_entries(
-        user_id=user_id,
-        persona_id=persona_id,
-        include_archived=False,
-        include_deleted=False,
-        limit=500,
-        offset=0,
-    )
-
-
-def _normalize_persona_state_hint_text(text: Any, *, max_chars: int) -> str:
-    value = " ".join(str(text or "").strip().split())
-    safe_limit = max(1, int(max_chars))
-    if len(value) <= safe_limit:
-        return value
-    suffix = "... [truncated]"
-    if safe_limit <= len(suffix):
-        return value[:safe_limit]
-    return f"{value[: safe_limit - len(suffix)]}{suffix}"
-
-
-def _load_persona_state_hints_for_runtime(
-    db: CharactersRAGDB | None,
-    *,
-    user_id: str,
-    persona_id: str,
-    runtime_mode: str,
-) -> dict[str, str]:
-    if db is None:
-        return {}
-    if str(runtime_mode or "").strip().lower() != "persistent_scoped":
-        return {}
-
-    per_doc_limit = _get_persona_state_hint_per_doc_max_chars()
-    total_limit = _get_persona_state_hint_max_chars()
-    try:
-        rows = _get_persona_state_rows(
-            db,
-            user_id=user_id,
-            persona_id=persona_id,
-        )
-    except Exception as exc:
-        logger.debug(
-            "persona state hint lookup skipped for persona_hash {}: {}",
-            _redacted_id_for_logs(persona_id),
-            exc,
-        )
-        return {}
-
-    out: dict[str, str] = {}
-    total_used = 0
-    for row in rows:
-        memory_type = str(row.get("memory_type") or "").strip()
-        if memory_type not in _PERSONA_STATE_MEMORY_TYPES:
-            continue
-        field_name = _PERSONA_STATE_MEMORY_TYPE_TO_FIELD.get(memory_type)
-        label = _PERSONA_STATE_FIELD_LABELS.get(str(field_name or ""), "")
-        if not field_name or not label or label in out:
-            continue
-        normalized = _normalize_persona_state_hint_text(
-            row.get("content"),
-            max_chars=per_doc_limit,
-        )
-        if not normalized:
-            continue
-        projected = total_used + len(normalized)
-        if projected > total_limit:
-            remaining = total_limit - total_used
-            if remaining <= 0:
-                break
-            normalized = _normalize_persona_state_hint_text(normalized, max_chars=remaining)
-            if not normalized:
-                break
-            projected = total_used + len(normalized)
-        out[label] = normalized
-        total_used = projected
-    return out
-
-
-def _persona_identity_query_requested(text: str) -> bool:
-    lowered = str(text or "").strip().lower()
-    if not lowered:
-        return False
-    signals = (
-        "who are you",
-        "your identity",
-        "your personality",
-        "about yourself",
-        "what are your values",
-        "how should you behave",
-    )
-    return any(signal in lowered for signal in signals)
-
-
-def _build_persona_state_identity_answer(state_hints: dict[str, str]) -> str:
-    if not state_hints:
-        return "I don't have persistent persona state configured yet."
-    fragments: list[str] = []
-    if state_hints.get("identity"):
-        fragments.append(f"Identity: {state_hints['identity']}")
-    if state_hints.get("soul"):
-        fragments.append(f"Soul: {state_hints['soul']}")
-    if state_hints.get("heartbeat"):
-        fragments.append(f"Heartbeat: {state_hints['heartbeat']}")
-    answer = " ".join(fragment.strip() for fragment in fragments if fragment.strip())
-    return _normalize_persona_state_hint_text(answer, max_chars=_get_persona_state_hint_max_chars())
-
-
-def _build_persona_state_hint_lines(state_hints: dict[str, str]) -> list[str]:
-    if not isinstance(state_hints, dict):
-        return []
-    lines: list[str] = []
-    for field_name in ("identity", "soul", "heartbeat"):
-        value = str(state_hints.get(field_name) or "").strip()
-        if not value:
-            continue
-        label = field_name.capitalize()
-        lines.append(f"- {label}: {value}")
-    return lines
-
-
-def _join_applied_context_labels(labels: list[str]) -> str:
-    compact = [str(label or "").strip() for label in labels if str(label or "").strip()]
-    if not compact:
-        return ""
-    if len(compact) == 1:
-        return compact[0]
-    if len(compact) == 2:
-        return f"{compact[0]} and {compact[1]}"
-    return f"{', '.join(compact[:-1])}, and {compact[-1]}"
 
 
 def _replace_persona_state_docs(
@@ -3092,45 +2445,7 @@ def _load_persona_buddy_rows_for_projection(
 
 
 def _ensure_default_persona_profile(db: CharactersRAGDB, *, user_id: str) -> dict[str, Any]:
-    profile = db.get_persona_profile(_DEFAULT_PERSONA_ID, user_id=user_id, include_deleted=False)
-    if profile is None:
-        try:
-            _ = db.create_persona_profile(
-                {
-                    "id": _DEFAULT_PERSONA_ID,
-                    "user_id": user_id,
-                    "name": _DEFAULT_PERSONA_NAME,
-                    "mode": "session_scoped",
-                    "system_prompt": _DEFAULT_PERSONA_DESCRIPTION,
-                    "is_active": True,
-                }
-            )
-        except ConflictError:
-            # A raced creator likely inserted it first; re-fetch below.
-            pass
-        profile = db.get_persona_profile(_DEFAULT_PERSONA_ID, user_id=user_id, include_deleted=False)
-    if profile is None:
-        profiles = db.list_persona_profiles(user_id=user_id, active_only=True, limit=1)
-        if not profiles:
-            raise ConflictError(
-                "Unable to resolve a default persona profile for user.",
-                entity="persona_profiles",
-                entity_id=_DEFAULT_PERSONA_ID,
-            )
-        profile = profiles[0]
-
-    if str(profile.get("id") or "") == _DEFAULT_PERSONA_ID:
-        try:
-            existing = db.list_persona_policy_rules(persona_id=_DEFAULT_PERSONA_ID, user_id=user_id)
-            if not existing:
-                _ = db.replace_persona_policy_rules(
-                    persona_id=_DEFAULT_PERSONA_ID,
-                    user_id=user_id,
-                    rules=_DEFAULT_PERSONA_POLICY_RULES,
-                )
-        except CharactersRAGDBError as exc:
-            logger.warning("Failed to ensure default persona policy rules: {}", exc)
-    return profile
+    return ensure_default_persona_profile(db, user_id=user_id)
 
 
 def _persona_catalog_items() -> list[PersonaInfo]:
@@ -3292,144 +2607,6 @@ def _persona_session_export_from_db(
     )
 
 
-async def _transcribe_audio_chunk(audio_bytes: bytes, audio_format: str) -> str:
-    """
-    Lightweight scaffold transcription.
-
-    This is intentionally simple to keep persona WS independent from heavy STT
-    runtime requirements during early-stage rollout and tests.
-    """
-    if not audio_bytes:
-        return ""
-    try:
-        text = audio_bytes.decode("utf-8", errors="ignore").strip()
-    except Exception:
-        text = ""
-    if text:
-        return text
-    return f"[audio:{audio_format or 'unknown'}:{len(audio_bytes)} bytes]"
-
-
-def _normalize_persona_live_stt_model(raw_model: Any) -> tuple[str, str, str | None]:
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.model_utils import (
-        normalize_model_and_variant,
-    )
-
-    normalized_raw = str(raw_model or "").strip().lower() or None
-    model_name, model_variant = normalize_model_and_variant(
-        normalized_raw,
-        "parakeet",
-        "standard",
-    )
-    whisper_model_size: str | None = None
-    if model_name == "whisper" and normalized_raw and normalized_raw not in {"whisper", "whisper-1"}:
-        whisper_model_size = normalized_raw
-    return model_name, model_variant, whisper_model_size
-
-
-def _build_persona_live_stt_config(voice_runtime: dict[str, Any] | None) -> Any:
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified import (
-        UnifiedStreamingConfig,
-    )
-
-    config = UnifiedStreamingConfig()
-    model_name, model_variant, whisper_model_size = _normalize_persona_live_stt_model(
-        (voice_runtime or {}).get("stt_model")
-    )
-    config.model = model_name
-    config.model_variant = model_variant
-    if whisper_model_size:
-        config.whisper_model_size = whisper_model_size
-    language = str((voice_runtime or {}).get("stt_language") or "").strip()
-    config.language = language or None
-    config.sample_rate = 16000
-    config.enable_vad = False
-    config.enable_partial = True
-    config.partial_interval = 0.35
-    config.min_partial_duration = 0.3
-    return config
-
-
-def _create_persona_live_stt_transcriber(*, voice_runtime: dict[str, Any] | None) -> Any:
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified import (
-        UnifiedStreamingTranscriber,
-    )
-
-    config = _build_persona_live_stt_config(voice_runtime)
-    return UnifiedStreamingTranscriber(config)
-
-
-def _normalize_persona_live_stt_audio(audio_bytes: bytes, *, audio_format: str) -> bytes:
-    import numpy as np
-
-    fmt = str(audio_format or "").strip().lower()
-    if fmt in {"pcm16", "pcm", "s16le"}:
-        audio_np = np.frombuffer(audio_bytes, dtype="<i2").astype(np.float32, copy=False)
-        if audio_np.size == 0:
-            return b""
-        audio_np = audio_np / 32768.0
-        return audio_np.astype(np.float32, copy=False).tobytes()
-    if fmt in {"float32", "f32le", "f32"}:
-        if len(audio_bytes) % 4 != 0:
-            raise ValueError("float32 audio size must be divisible by 4")
-        return bytes(audio_bytes)
-    raise ValueError(f"Unsupported live STT audio_format '{fmt}'")
-
-
-def _persona_live_transcript_snapshot(
-    *,
-    transcriber: Any,
-    result: dict[str, Any],
-) -> str:
-    finalized = str(getattr(transcriber, "get_full_transcript", lambda: "")() or "").strip()
-    result_text = str(result.get("text") or "").strip()
-    if str(result.get("type") or "").strip().lower() == "final":
-        return finalized or result_text
-    if finalized and result_text:
-        if result_text.startswith(finalized):
-            return result_text
-        return f"{finalized} {result_text}".strip()
-    return result_text or finalized
-
-
-def _persona_live_forward_delta(previous_snapshot: str, next_snapshot: str) -> str:
-    previous = str(previous_snapshot or "").strip()
-    current = str(next_snapshot or "").strip()
-    if not current:
-        return ""
-    if not previous:
-        return current
-    if current.startswith(previous):
-        return current[len(previous) :].strip()
-    return ""
-
-
-def _clamp_persona_live_float(
-    value: Any,
-    *,
-    default: float,
-    min_value: float,
-    max_value: float,
-) -> float:
-    try:
-        return max(min_value, min(max_value, float(value)))
-    except (TypeError, ValueError):
-        return default
-
-
-def _clamp_persona_live_int(
-    value: Any,
-    *,
-    default: int,
-    min_value: int,
-    max_value: int,
-) -> int:
-    try:
-        return int(max(min_value, min(max_value, int(value))))
-    except (TypeError, ValueError):
-        return default
-
-
 def _create_persona_live_turn_detector(*, voice_runtime: dict[str, Any] | None) -> Any:
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified import (
         SileroTurnDetector,
@@ -3468,33 +2645,6 @@ def _create_persona_live_turn_detector(*, voice_runtime: dict[str, Any] | None) 
     )
 
 
-def _apply_persona_live_trigger_phrases(
-    transcript: str,
-    *,
-    trigger_phrases: list[str] | None,
-) -> tuple[bool, str]:
-    normalized_transcript = str(transcript or "").strip()
-    normalized_phrases = [
-        str(phrase or "").strip()
-        for phrase in list(trigger_phrases or [])
-        if str(phrase or "").strip()
-    ]
-    if not normalized_phrases:
-        return True, normalized_transcript
-
-    lowered_transcript = normalized_transcript.lower()
-    matched = any(phrase.lower() in lowered_transcript for phrase in normalized_phrases)
-    if not matched:
-        return False, normalized_transcript
-
-    cleaned = normalized_transcript
-    for phrase in normalized_phrases:
-        pattern = re.compile(rf"\b{re.escape(phrase)}\b", re.IGNORECASE)
-        cleaned = pattern.sub(" ", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return True, cleaned
-
-
 def _get_persona_wake_no_command_timeout_s() -> float:
     """Return the bounded wake activation grace period for one-shot wake modes."""
     try:
@@ -3506,318 +2656,109 @@ def _get_persona_wake_no_command_timeout_s() -> float:
         return 30.0
 
 
-def _normalize_persona_wake_phrase(value: object) -> str:
-    """Normalize wake phrases so client-reported matches can be compared safely."""
-    text = re.sub(r"[^\w\s]+|_", " ", str(value or "").strip().lower())
-    return re.sub(r"\s+", " ", text).strip()
+async def _prepare_persona_live_tts(voice_runtime: dict[str, Any], *, user_id: int | None = None, auth_request: Any = None) -> None:
+    """Validate the authenticated Live speech selection before recording begins."""
+    from tldw_Server_API.app.core.Persona.live_tts import prepare_persona_speech
 
-
-def _match_persona_wake_phrase(
-    matched_phrase: object,
-    configured_phrases: list[str] | None,
-) -> str | None:
-    """Return the configured phrase matching a client wake activation, if any."""
-    normalized_match = _normalize_persona_wake_phrase(matched_phrase)
-    if not normalized_match:
-        return None
-    for phrase in configured_phrases or []:
-        candidate = str(phrase or "").strip()
-        if not candidate:
-            continue
-        if _normalize_persona_wake_phrase(candidate) == normalized_match:
-            return candidate
-    return None
-
-
-async def _generate_tts_audio_chunks(
-    text: str,
-    audio_format: str,
-    *,
-    chunk_size_bytes: int,
-    max_chunks: int,
-    max_total_bytes: int,
-) -> list[bytes]:
-    """
-    Lightweight scaffold TTS chunk generator.
-
-    The event contract (`tts_audio` + binary frame) is implemented here; a full
-    provider-backed synthesis path can be added without changing WS semantics.
-    """
-    spoken = str(text or "").strip()
-    if not spoken:
-        return []
-    encoded = spoken.encode("utf-8")
-    return _chunk_persona_audio_bytes(
-        encoded,
-        chunk_size_bytes=chunk_size_bytes,
-        max_chunks=max_chunks,
-        max_total_bytes=max_total_bytes,
-    )
-
-
-def _chunk_persona_audio_bytes(
-    audio_bytes: bytes,
-    *,
-    chunk_size_bytes: int,
-    max_chunks: int,
-    max_total_bytes: int,
-) -> list[bytes]:
-    if not audio_bytes:
-        return []
-    data = bytes(audio_bytes)
-    if max_total_bytes > 0:
-        data = data[:max_total_bytes]
-    if not data:
-        return []
-    size = max(1, int(chunk_size_bytes))
-    chunks = [data[i : i + size] for i in range(0, len(data), size)]
-    if max_chunks > 0:
-        chunks = chunks[:max_chunks]
-    return chunks
+    await prepare_persona_speech(voice_runtime, user_id=user_id, auth_request=auth_request)
 
 
 async def _generate_persona_live_tts_audio(
-    text: str,
-    *,
-    provider: str | None,
-    voice: str | None,
-    response_format: str = "mp3",
+    text: str, *, provider: str | None, voice: str | None, model: str | None = None,
+    response_format: str = "mp3", user_id: int | None = None, auth_request: Any = None,
 ) -> tuple[bytes, str]:
-    provider_norm = str(provider or "").strip().lower()
-    voice_norm = str(voice or "").strip()
-    if not provider_norm or provider_norm == "browser":
-        return b"", response_format
+    """Return Live audio bytes and format through the selected authenticated provider."""
+    from tldw_Server_API.app.core.Persona.live_tts import generate_persona_speech
 
-    model_name = "kokoro" if provider_norm == "tldw" else provider_norm
-
-    from tldw_Server_API.app.api.v1.schemas.audio_schemas import OpenAISpeechRequest
-    from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
-
-    tts_service = await get_tts_service_v2()
-    request = OpenAISpeechRequest(
-        model=model_name,
-        input=text,
-        voice=voice_norm or "af_heart",
-        response_format=response_format,
-        stream=False,
+    return await generate_persona_speech(
+        text, provider=provider, model=model, voice=voice,
+        response_format=response_format, user_id=user_id, auth_request=auth_request,
     )
 
-    audio_chunks: list[bytes] = []
-    async for chunk in tts_service.generate_speech(
-        request=request,
-        provider=provider_norm,
-        fallback=True,
-    ):
-        if chunk:
-            audio_chunks.append(chunk)
 
-    return b"".join(audio_chunks), response_format
+def _persona_conversation_headers(ws: WebSocket) -> dict[str, str]:
+    """Forward the credential the socket was verified with, and the original proxy context.
 
-
-def _is_authnz_access_token(token: str) -> bool:
-    """Return True when token verifies as an AuthNZ access token."""
-    try:
-        jwt_service = get_jwt_service()
-        jwt_service.decode_access_token(token)
-        return True
-    except TokenExpiredError:
-        return True
-    except InvalidTokenError:
-        return False
-    except Exception:
-        return False
-
-
-def _looks_like_jwt(token: str | None) -> bool:
-    raw = str(token or "").strip()
-    if not raw:
-        return False
-    parts = raw.split(".")
-    return len(parts) == 3 and all(bool(part.strip()) for part in parts)
-
-
-def _should_treat_bearer_as_api_key(
-    token: str | None,
-    resolved_api_key: str | None,
-) -> bool:
-    """Mirror HTTP auth behavior for WS: single-user bearer or non-JWT bearer -> API key."""
-    if not token or resolved_api_key:
-        return False
-
-    try:
-        settings = get_settings()
-        if getattr(settings, "AUTH_MODE", None) == "single_user":
-            return True
-    except Exception as settings_error:
-        # Fall through to token-shape heuristics when settings resolution fails.
-        logger.debug("Failed to resolve auth settings for WS bearer handling", exc_info=settings_error)
-
-    return not _looks_like_jwt(token)
-
-
-def _extract_auth_credentials(
-    ws: WebSocket,
-    token: str | None,
-    api_key: str | None,
-) -> tuple[str | None, str | None]:
-    """Resolve auth credentials with headers taking precedence over query params."""
-    auth_token = token
-    resolved_api_key = api_key
-
-    try:
-        authz = ws.headers.get("authorization") or ws.headers.get("Authorization")
-        if authz and authz.lower().startswith("bearer "):
-            auth_token = authz.split(" ", 1)[1].strip()
-    except Exception as authz_header_error:
-        logger.debug("Failed to parse websocket authorization header", exc_info=authz_header_error)
-
-    try:
-        header_key = ws.headers.get("x-api-key") or ws.headers.get("X-API-KEY")
-        if header_key:
-            resolved_api_key = header_key.strip()
-    except Exception as api_key_header_error:
-        logger.debug("Failed to parse websocket x-api-key header", exc_info=api_key_header_error)
-
-    try:
-        proto = ws.headers.get("sec-websocket-protocol") or ws.headers.get("Sec-WebSocket-Protocol")
-        if proto and not auth_token:
-            parts = [p.strip() for p in proto.split(",")]
-            if len(parts) >= 2 and parts[0].lower() == "bearer" and parts[1]:
-                auth_token = parts[1]
-    except Exception as protocol_header_error:
-        logger.debug("Failed to parse websocket subprotocol auth header", exc_info=protocol_header_error)
-
-    return auth_token, resolved_api_key
-
-
-def _build_request_from_websocket(ws: WebSocket) -> StarletteRequest:
-    scope: dict[str, Any] = {
-        "type": "http",
-        "method": "GET",
-        "path": "/api/v1/persona/stream",
-        "headers": [
-            (k.encode("latin-1"), v.encode("latin-1"))
-            for k, v in ws.headers.items()
-        ],
+    The caller keeps the original socket peer as the internal ASGI client, so
+    HTTP authentication applies the same trusted-proxy rules again. Duplicate
+    forwarding values stay ordered rather than silently selecting one value.
+    """
+    headers = {
+        name: ",".join(values)
+        for name in (
+            "origin", "host", "user-agent", "forwarded", "x-forwarded-for",
+            "x-real-ip", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port",
+        )
+        if (values := ws.headers.getlist(name))
     }
+    method = getattr(ws.state, "persona_auth_method", "")
+    if method == "single_user_session":
+        # This server-owned method is set only after cookie authentication's
+        # exact trusted-Origin check. HTTP revalidates expiry, ownership and CSRF.
+        if cookie := ws.headers.get("cookie"):
+            headers["cookie"] = cookie
+        if csrf_token := ws.cookies.get("csrf_token"):
+            headers["x-csrf-token"] = csrf_token
+    elif method:
+        # The one credential HTTP accepted at the handshake (the JWT, or the API key), never a
+        # loser beside it, recorded by the core resolver.
+        headers.update(getattr(ws.state, "ws_credential_headers", None) or {})
+    return headers
+
+
+async def _resolve_authenticated_user_id(ws: WebSocket) -> tuple[str | None, bool, bool]:
+    """Resolve the caller with the core WebSocket resolver (TASK-13950.7).
+
+    Returns ``(user_id, credentials_supplied, auth_ok)``. On success it records how the caller
+    authenticated in ``ws.state.persona_auth_method`` (the principal's token type) and, for a scoped
+    API key only, its scopes in ``ws.state.persona_api_key_scopes`` for per-tool checks. The
+    deprecated ``?token=`` / ``?api_key=`` channel stays readable for persona-stream.ts, which falls
+    back to it for a credential that is not subprotocol-safe (TASK-13950.61).
+
+    The state changes only once the verdict is in: the watchdog re-verifies in its own task while
+    tools run, and a cleared scope list would read as "not a scoped key" and allow every tool.
+    """
     try:
-        client = ws.client
-        if isinstance(client, (list, tuple)) and len(client) >= 2:
-            scope["client"] = (client[0], client[1])
-        elif client is not None and getattr(client, "host", None) is not None:
-            scope["client"] = (client.host, getattr(client, "port", 0))
-    except Exception as client_scope_error:
-        logger.debug("Failed to propagate websocket client scope details", exc_info=client_scope_error)
-    return StarletteRequest(scope)
-
-
-async def _resolve_authenticated_user_id(
-    ws: WebSocket,
-    token: str | None,
-    api_key: str | None,
-    *,
-    required_api_key_scope: str | None = "read",
-) -> tuple[str | None, bool, bool]:
-    """
-    Resolve authenticated user id from WS credentials.
-
-    Returns: (user_id, credentials_supplied, auth_ok)
-    """
-    auth_token, resolved_api_key = _extract_auth_credentials(ws, token, api_key)
-    if _should_treat_bearer_as_api_key(auth_token, resolved_api_key):
-        resolved_api_key = auth_token
-        auth_token = None
-
-    def _set_auth_context(*, method: str | None, api_key_scopes: set[str] | None = None) -> None:
-        try:
-            ws.state.persona_auth_method = str(method or "").strip().lower()
-            ws.state.persona_api_key_scopes = sorted(
-                str(scope).strip().lower() for scope in (api_key_scopes or set()) if str(scope).strip()
-            )
-        except Exception:
-            return
-
-    def _clear_auth_context() -> None:
-        _set_auth_context(method=None, api_key_scopes=set())
-
-    credentials_supplied = bool(auth_token or resolved_api_key)
-    user_id: str | None = None
-    auth_method: str | None = None
-    api_key_scopes: set[str] = set()
-
-    if auth_token:
-        auth_ok = False
-        authnz_token_failed = False
-        try:
-            req = _build_request_from_websocket(ws)
-            user = await verify_jwt_and_fetch_user(req, auth_token)
-            uid = str(getattr(user, "id", None) or "")
-            if uid:
-                user_id = uid
-                auth_ok = True
-                auth_method = "jwt_authnz"
-                logger.debug("persona stream: authenticated via AuthNZ JWT")
-        except Exception as exc:
-            logger.debug(f"persona stream: AuthNZ JWT auth failed: {exc}")
-            if _is_authnz_access_token(auth_token):
-                authnz_token_failed = True
-                if not resolved_api_key:
-                    _clear_auth_context()
-                    return None, True, False
-        if not auth_ok and not authnz_token_failed:
-            try:
-                token_data = get_jwt_manager().verify_token(auth_token)
-                uid = str(getattr(token_data, "sub", "") or "")
-                if uid:
-                    user_id = uid
-                    auth_ok = True
-                    auth_method = "jwt_mcp"
-                    logger.debug("persona stream: authenticated via MCP JWT")
-            except Exception as exc:
-                logger.debug(f"persona stream: MCP JWT auth failed: {exc}")
-        if auth_token and not auth_ok and not resolved_api_key:
-            _clear_auth_context()
-            return None, True, False
-
-    if resolved_api_key and not user_id:
-        try:
-            api_mgr = await get_api_key_manager()
-            client_ip = resolve_client_ip(ws, None)
-            required_scope = (
-                str(required_api_key_scope or "").strip().lower()
-                if required_api_key_scope is not None
-                else None
-            )
-            info = await api_mgr.validate_api_key(
-                resolved_api_key,
-                required_scope=required_scope,
-                ip_address=client_ip,
-            )
-            if info and info.get("user_id") is not None:
-                user_id = str(info["user_id"])
-                auth_method = "api_key"
-                api_key_scopes = normalize_scope(info.get("scope"))
-                logger.debug("persona stream: authenticated via API key")
-            else:
-                _clear_auth_context()
-                return None, True, False
-        except (DatabaseError, InvalidTokenError) as exc:
-            logger.debug(f"persona stream: API key authentication failed: {exc}")
-            _clear_auth_context()
-            return None, True, False
-        except Exception:
-            logger.exception("persona stream: unexpected API key authentication error")
-            _clear_auth_context()
-            return None, True, False
-
-    if not credentials_supplied:
-        _clear_auth_context()
-        return None, False, False
-    if not user_id:
-        _clear_auth_context()
+        principal = await _websocket_principal.resolve_ws_principal_or_deprecated_query(ws, required_scope="read")
+    except WebSocketException as exc:
+        # Fail closed until the socket closes: forward no credential and deny every scoped tool.
+        ws.state.persona_auth_method, ws.state.persona_api_key_scopes = "", []
+        ws.state.persona_server_auth_scope = None
+        return None, exc.reason != "authentication_required", False
+    if principal.user_id is None:  # a service token has no user to own persona state
+        ws.state.persona_auth_method, ws.state.persona_api_key_scopes = "", []
+        ws.state.persona_server_auth_scope = None
         return None, True, False
-    _set_auth_context(method=auth_method, api_key_scopes=api_key_scopes)
-    return user_id, True, True
+    try:
+        server_auth_scope = project_authenticated_execution_scope(
+            authenticated_user_id=str(principal.user_id),
+            principal_user_id=principal.user_id,
+            principal_active_org_id=principal.active_org_id,
+            principal_active_team_id=principal.active_team_id,
+        )
+    except ValueError:
+        ws.state.persona_auth_method, ws.state.persona_api_key_scopes = "", []
+        ws.state.persona_server_auth_scope = None
+        return None, True, False
+    ws.state.persona_auth_method = principal.token_type or ""
+    ws.state.persona_api_key_scopes = getattr(ws.state, "ws_api_key_scopes", None)
+    ws.state.persona_server_auth_scope = server_auth_scope
+    return str(principal.user_id), True, True
+
+
+async def _forward_persona_mcp_request(
+    server: Any,
+    request: MCPRequest,
+    ws: WebSocket,
+    user_id: str,
+    metadata: dict[str, Any],
+) -> Any:
+    """Forward only the server-authenticated scope, outside caller audit metadata."""
+    context: dict[str, Any] = {"user_id": user_id, "metadata": metadata}
+    scope: AuthenticatedExecutionScope | None = getattr(ws.state, "persona_server_auth_scope", None)
+    if scope is not None:
+        context["server_auth_scope"] = scope
+    return await server.handle_http_request(request, **context)
 
 
 @router.get("/profiles", response_model=list[PersonaProfileResponse], tags=["persona"], status_code=status.HTTP_200_OK)
@@ -3829,7 +2770,7 @@ async def list_persona_profiles(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> list[PersonaProfileResponse]:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -3860,7 +2801,7 @@ async def create_persona_profile(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaProfileResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -3912,7 +2853,7 @@ async def get_persona_profile(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaProfileResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -3934,6 +2875,7 @@ async def get_persona_profile(
     response_model=PersonaProfileResponse,
     tags=["persona"],
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_expected_user)],
 )
 async def update_persona_profile(
     persona_id: str,
@@ -3942,7 +2884,7 @@ async def update_persona_profile(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaProfileResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     update_data = payload.model_dump(exclude_unset=True)
@@ -4009,14 +2951,14 @@ async def get_persona_buddy(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaBuddyResponse:
     """Return the resolved buddy profile for one active persona profile."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
         profile = await _run_persona_db_call(db.get_persona_profile, persona_id, user_id=user_id, include_deleted=False)
         if profile is None:
             raise HTTPException(status_code=404, detail="Persona profile not found")
-        buddy = await _run_persona_db_call(ensure_persona_buddy_for_profile, db, profile)
+        buddy = await _run_persona_db_call(_buddy.ensure_persona_buddy_for_profile, db, profile)
         if buddy is None:
             raise HTTPException(status_code=500, detail="Failed to load persona buddy")
         return _persona_buddy_to_response(buddy)
@@ -4026,6 +2968,155 @@ async def get_persona_buddy(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (InputError, ConflictError, CharactersRAGDBError) as exc:
         raise _to_http_exception(exc, action="get persona buddy") from exc
+
+
+@router.get(
+    "/buddy/preferences",
+    response_model=PersonaBuddyPreferencesResponse,
+    tags=["persona"],
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(check_rate_limit)],
+)
+async def get_persona_buddy_preferences(
+    _current_user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+) -> PersonaBuddyPreferencesResponse:
+    """Return the authenticated user's global companion preference or its safe default."""
+    if not _feature_flags.is_persona_enabled():
+        raise HTTPException(status_code=404, detail="Persona disabled")
+    user_id = _require_current_user_id(_current_user)
+    try:
+        preferences = await _run_persona_db_call(db.get_persona_buddy_preferences, user_id=user_id)
+        if preferences is None:
+            return PersonaBuddyPreferencesResponse(
+                ambient_mode="expressive",
+                version=None,
+                stored=False,
+            )
+        return PersonaBuddyPreferencesResponse(
+            ambient_mode=str(preferences["ambient_mode"]),
+            version=int(preferences["version"]),
+            stored=True,
+        )
+    except (InputError, ConflictError, CharactersRAGDBError) as exc:
+        raise _to_http_exception(exc, action="get persona buddy preferences") from exc
+
+
+@router.patch(
+    "/buddy/preferences",
+    response_model=PersonaBuddyPreferencesResponse,
+    tags=["persona"],
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(check_rate_limit)],
+)
+async def update_persona_buddy_preferences(
+    payload: PersonaBuddyPreferencesUpdate,
+    _current_user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+) -> PersonaBuddyPreferencesResponse:
+    """Version-check and persist the authenticated user's global companion preference."""
+    if not _feature_flags.is_persona_enabled():
+        raise HTTPException(status_code=404, detail="Persona disabled")
+    user_id = _require_current_user_id(_current_user)
+    try:
+        preferences = await _run_persona_db_call(
+            db.upsert_persona_buddy_preferences,
+            user_id=user_id,
+            ambient_mode=payload.ambient_mode,
+            expected_version=payload.expected_version,
+        )
+        return PersonaBuddyPreferencesResponse(
+            ambient_mode=str(preferences["ambient_mode"]),
+            version=int(preferences["version"]),
+            stored=True,
+        )
+    except (InputError, ConflictError, CharactersRAGDBError) as exc:
+        raise _to_http_exception(exc, action="update persona buddy preferences") from exc
+
+
+@router.get(
+    "/profiles/{persona_id}/buddy/preferences",
+    response_model=PersonaBuddyPreferencesOverrideResponse,
+    tags=["persona"],
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(check_rate_limit)],
+)
+async def get_persona_buddy_override_preferences(
+    persona_id: str,
+    _current_user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+) -> PersonaBuddyPreferencesOverrideResponse:
+    """Return the current user's per-Persona ambient overlay preference."""
+    if not _feature_flags.is_persona_enabled():
+        raise HTTPException(status_code=404, detail="Persona disabled")
+    user_id = _require_current_user_id(_current_user)
+    try:
+        profile = await _get_persona_profile_or_404(
+            db,
+            persona_id=persona_id,
+            user_id=user_id,
+            include_deleted=False,
+        )
+        buddy = await _run_persona_db_call(
+            _buddy.ensure_persona_buddy_for_profile,
+            db,
+            profile,
+        )
+        overlay_preferences = buddy.get("overlay_preferences") or {}
+        ambient_mode = overlay_preferences.get("ambient_mode")
+        return PersonaBuddyPreferencesOverrideResponse(
+            ambient_mode=str(ambient_mode) if ambient_mode is not None else None,
+            version=int(buddy["version"]),
+            stored=ambient_mode is not None,
+        )
+    except HTTPException:
+        raise
+    except (InputError, ConflictError, CharactersRAGDBError) as exc:
+        raise _to_http_exception(exc, action="get persona buddy override preferences") from exc
+
+
+@router.patch(
+    "/profiles/{persona_id}/buddy/preferences",
+    response_model=PersonaBuddyPreferencesOverrideResponse,
+    tags=["persona"],
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(check_rate_limit)],
+)
+async def update_persona_buddy_override_preferences(
+    persona_id: str,
+    payload: PersonaBuddyPreferencesOverrideUpdate,
+    _current_user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+) -> PersonaBuddyPreferencesOverrideResponse:
+    """Patch only a current user's per-Persona ambient-mode overlay preference."""
+    if not _feature_flags.is_persona_enabled():
+        raise HTTPException(status_code=404, detail="Persona disabled")
+    user_id = _require_current_user_id(_current_user)
+    try:
+        await _get_persona_profile_or_404(
+            db,
+            persona_id=persona_id,
+            user_id=user_id,
+            include_deleted=False,
+        )
+        buddy = await _run_persona_db_call(
+            db.patch_persona_buddy_overlay_preferences,
+            persona_id=persona_id,
+            user_id=user_id,
+            patch={"ambient_mode": payload.ambient_mode},
+            expected_version=payload.expected_version,
+        )
+        overlay_preferences = buddy.get("overlay_preferences") or {}
+        ambient_mode = overlay_preferences.get("ambient_mode")
+        return PersonaBuddyPreferencesOverrideResponse(
+            ambient_mode=str(ambient_mode) if ambient_mode is not None else None,
+            version=int(buddy["version"]),
+            stored=ambient_mode is not None,
+        )
+    except HTTPException:
+        raise
+    except (InputError, ConflictError, CharactersRAGDBError) as exc:
+        raise _to_http_exception(exc, action="update persona buddy override preferences") from exc
 
 
 @router.get(
@@ -4039,7 +3130,7 @@ async def list_persona_visual_renderers(
     _current_user: User = Depends(get_request_user),
 ) -> PersonaVisualRendererCapabilitiesResponse:
     """List known Persona/Buddy visual renderer capabilities for this server."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     _require_current_user_id(_current_user)
     return PersonaVisualRendererCapabilitiesResponse(
@@ -4087,7 +3178,7 @@ async def list_persona_visual_starter_packs(
     starter_service: PersonaVisualStarterCatalogService = Depends(get_persona_visual_starter_catalog_service),
 ) -> PersonaVisualStarterPackListResponse:
     """List bundled Persona Visual starter packs available for draft copy."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     _require_current_user_id(_current_user)
     try:
@@ -4110,13 +3201,43 @@ async def get_persona_visual_starter_pack(
     starter_service: PersonaVisualStarterCatalogService = Depends(get_persona_visual_starter_catalog_service),
 ) -> PersonaVisualStarterPackDetailResponse:
     """Return one bundled Persona Visual starter pack fixture preview."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     _require_current_user_id(_current_user)
     try:
         return await _run_persona_db_call(starter_service.get_starter_pack, starter_pack_id)
     except PersonaVisualStarterCatalogError as exc:
         raise _persona_visual_starter_catalog_error_to_http(exc) from exc
+
+
+@router.get(
+    "/visual-starter-packs/{starter_pack_id}/assets/{asset_key}/content",
+    tags=["persona"],
+    dependencies=[Depends(check_rate_limit)],
+)
+async def get_persona_visual_starter_asset_content(
+    starter_pack_id: str,
+    asset_key: str,
+    _current_user: User = Depends(get_request_user),
+    starter_service: PersonaVisualStarterCatalogService = Depends(get_persona_visual_starter_catalog_service),
+) -> Response:
+    """Preview immutable bundled artwork without creating a Persona or draft."""
+    if not _feature_flags.is_persona_enabled():
+        raise HTTPException(status_code=404, detail="Persona disabled")
+    _require_current_user_id(_current_user)
+    try:
+        content, mime_type = await _run_persona_db_call(
+            starter_service.get_starter_asset_content,
+            starter_pack_id,
+            asset_key,
+        )
+    except PersonaVisualStarterCatalogError as exc:
+        raise _persona_visual_starter_catalog_error_to_http(exc) from exc
+    return Response(
+        content,
+        media_type=mime_type,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.post(
@@ -4133,7 +3254,7 @@ async def copy_persona_visual_starter_pack(
     starter_service: PersonaVisualStarterCatalogService = Depends(get_persona_visual_starter_catalog_service),
 ) -> PersonaVisualPackResponse:
     """Copy a bundled starter pack to a target persona as an inactive draft."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4166,7 +3287,7 @@ async def list_persona_visual_library_items(
     library_service: PersonaVisualLibraryService = Depends(get_persona_visual_library_service),
 ) -> PersonaVisualLibraryListResponse:
     """List the current user's personal Persona Visual pack library."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4200,7 +3321,7 @@ async def update_persona_visual_library_item(
     library_service: PersonaVisualLibraryService = Depends(get_persona_visual_library_service),
 ) -> PersonaVisualLibraryItemResponse:
     """Update display metadata for one personal Persona Visual library item."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     update_kwargs: dict[str, Any] = {}
     if "title" in payload.model_fields_set:
@@ -4241,7 +3362,7 @@ async def delete_persona_visual_library_item(
     library_service: PersonaVisualLibraryService = Depends(get_persona_visual_library_service),
 ) -> PersonaVisualLibraryDeleteResponse:
     """Soft-delete one personal Persona Visual library item."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4277,7 +3398,7 @@ async def use_persona_visual_library_item(
     library_service: PersonaVisualLibraryService = Depends(get_persona_visual_library_service),
 ) -> PersonaVisualPackResponse:
     """Use a personal library item by duplicating its source pack to a target persona as a draft."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4313,7 +3434,7 @@ async def save_persona_visual_pack_to_library(
     library_service: PersonaVisualLibraryService = Depends(get_persona_visual_library_service),
 ) -> PersonaVisualLibraryItemResponse:
     """Save a same-user Persona Visual pack as a reference-backed personal library item."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4359,7 +3480,7 @@ async def list_persona_visual_packs(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> list[PersonaVisualPackResponse]:
     """List visual packs owned by the current user for one active persona profile."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4374,6 +3495,11 @@ async def list_persona_visual_packs(
             persona_id=persona_id,
             user_id=user_id,
         )
+        reviews = await _run_persona_db_call(
+            db.list_persona_visual_pack_current_reviews,
+            persona_id=persona_id,
+            user_id=user_id,
+        )
         responses: list[PersonaVisualPackResponse] = []
         for pack in packs:
             pack_id = str(pack.get("id") or "")
@@ -4383,6 +3509,7 @@ async def list_persona_visual_packs(
                 persona_id=persona_id,
                 user_id=user_id,
             )
+            pack["review"] = reviews.get(pack_id)
             responses.append(_persona_visual_pack_to_response(pack, assets=assets))
         return responses
     except HTTPException:
@@ -4405,7 +3532,7 @@ async def create_persona_visual_pack(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaVisualPackResponse:
     """Create a draft visual pack manifest for one active persona profile."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4421,6 +3548,7 @@ async def create_persona_visual_pack(
             user_id=user_id,
             title=payload.title,
             manifest=payload.manifest,
+            companion_behavior=payload.companion_behavior,
         )
         return _persona_visual_pack_to_response(pack, assets=[])
     except HTTPException:
@@ -4443,7 +3571,7 @@ async def deactivate_persona_visual_pack(
     visual_service: PersonaVisualService = Depends(get_persona_visual_service),
 ) -> PersonaVisualDeactivateResponse:
     """Deactivate the current active visual pack for one persona profile."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4481,7 +3609,7 @@ async def get_persona_visual_pack(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaVisualPackResponse:
     """Return one visual pack and its projected asset URLs."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4501,6 +3629,12 @@ async def get_persona_visual_pack(
             raise HTTPException(status_code=404, detail="Persona visual pack not found")
         assets = await _run_persona_db_call(
             db.list_persona_visual_assets,
+            pack_id=pack_id,
+            persona_id=persona_id,
+            user_id=user_id,
+        )
+        pack["review"] = await _run_persona_db_call(
+            db.get_persona_visual_pack_current_review,
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
@@ -4527,7 +3661,7 @@ async def update_persona_visual_pack_manifest(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaVisualPackResponse:
     """Replace a draft visual-pack manifest with optimistic version protection."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4537,16 +3671,27 @@ async def update_persona_visual_pack_manifest(
             user_id=user_id,
             include_deleted=False,
         )
-        pack = await _run_persona_db_call(
-            db.update_persona_visual_pack_manifest,
+        current = await _run_persona_db_call(
+            db.get_persona_visual_pack,
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
+        )
+        if current is None:
+            raise HTTPException(status_code=404, detail="Persona visual pack not found")
+        companion_behavior = (
+            payload.companion_behavior
+            if "companion_behavior" in payload.model_fields_set
+            else current.get("companion_behavior")
+        )
+        pack = await _run_persona_db_call(
+            db.update_persona_visual_pack_payload,
+            pack_id=pack_id,
+            user_id=user_id,
             manifest=payload.manifest,
+            companion_behavior=companion_behavior,
             expected_version=payload.expected_version,
         )
-        if pack is None:
-            raise HTTPException(status_code=404, detail="Persona visual pack not found")
         assets = await _run_persona_db_call(
             db.list_persona_visual_assets,
             pack_id=pack_id,
@@ -4575,7 +3720,7 @@ async def duplicate_persona_visual_pack(
     visual_service: PersonaVisualService = Depends(get_persona_visual_service),
 ) -> PersonaVisualPackResponse:
     """Duplicate a persona visual pack to another same-user persona as a draft."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4612,7 +3757,7 @@ async def upload_persona_visual_asset(
     visual_service: PersonaVisualService = Depends(get_persona_visual_service),
 ) -> PersonaVisualAssetResponse:
     """Validate and store one raster asset for a persona visual pack."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4656,7 +3801,7 @@ async def get_persona_visual_asset_content(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> FileResponse:
     """Stream stored visual-pack asset bytes after user and pack ownership checks."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4679,6 +3824,7 @@ async def get_persona_visual_asset_content(
             user_id=user_id,
             storage_key=str(asset.get("storage_key") or ""),
         )
+        # lgtm[py/path-injection] asset_path is resolved from a contained persona visual storage key.
         return FileResponse(
             asset_path,
             media_type=str(asset.get("mime_type") or "application/octet-stream"),
@@ -4692,6 +3838,131 @@ async def get_persona_visual_asset_content(
 
 
 @router.post(
+    "/profiles/{persona_id}/visual-packs/{pack_id}/reviews",
+    response_model=PersonaVisualPackResponse,
+    tags=["persona"],
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(check_rate_limit)],
+)
+async def review_persona_visual_pack(
+    persona_id: str,
+    pack_id: str,
+    payload: PersonaVisualPackReviewRequest,
+    _current_user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    visual_service: PersonaVisualService = Depends(get_persona_visual_service),
+) -> PersonaVisualPackResponse:
+    """Validate and record the authenticated user's review of an inactive pack revision."""
+    if not _feature_flags.is_persona_enabled():
+        raise HTTPException(status_code=404, detail="Persona disabled")
+    user_id = _require_current_user_id(_current_user)
+    try:
+        await _get_persona_profile_or_404(
+            db,
+            persona_id=persona_id,
+            user_id=user_id,
+            include_deleted=False,
+        )
+        pack = await _run_persona_db_call(
+            db.get_persona_visual_pack,
+            pack_id=pack_id,
+            persona_id=persona_id,
+            user_id=user_id,
+        )
+        if pack is None:
+            raise HTTPException(status_code=404, detail="Persona visual pack not found")
+        review = await _run_persona_db_call(
+            visual_service.review_pack,
+            pack_id=pack_id,
+            user_id=user_id,
+            reviewer_user_id=user_id,
+            expected_version=payload.expected_version,
+        )
+        pack = await _run_persona_db_call(
+            db.get_persona_visual_pack,
+            pack_id=pack_id,
+            persona_id=persona_id,
+            user_id=user_id,
+        )
+        if pack is None:
+            raise HTTPException(status_code=404, detail="Persona visual pack not found")
+        assets = await _run_persona_db_call(
+            db.list_persona_visual_assets,
+            pack_id=pack_id,
+            persona_id=persona_id,
+            user_id=user_id,
+        )
+        pack["review"] = review
+        return _persona_visual_pack_to_response(pack, assets=assets)
+    except HTTPException:
+        raise
+    except PersonaVisualServiceError as exc:
+        raise _persona_visual_service_error_to_http(exc) from exc
+    except (InputError, ConflictError, CharactersRAGDBError) as exc:
+        raise _to_http_exception(exc, action="review persona visual pack") from exc
+
+
+@router.post(
+    "/profiles/{persona_id}/visual-packs/{pack_id}/fork",
+    response_model=PersonaVisualPackResponse,
+    tags=["persona"],
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(check_rate_limit)],
+)
+async def fork_persona_visual_pack_revision(
+    persona_id: str,
+    pack_id: str,
+    payload: PersonaVisualPackForkRequest,
+    _current_user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    visual_service: PersonaVisualService = Depends(get_persona_visual_service),
+) -> PersonaVisualPackResponse:
+    """Fork an owned pack revision after validating the source version."""
+    if not _feature_flags.is_persona_enabled():
+        raise HTTPException(status_code=404, detail="Persona disabled")
+    user_id = _require_current_user_id(_current_user)
+    try:
+        await _get_persona_profile_or_404(
+            db,
+            persona_id=persona_id,
+            user_id=user_id,
+            include_deleted=False,
+        )
+        pack = await _run_persona_db_call(
+            db.get_persona_visual_pack,
+            pack_id=pack_id,
+            persona_id=persona_id,
+            user_id=user_id,
+        )
+        if pack is None:
+            raise HTTPException(status_code=404, detail="Persona visual pack not found")
+        if str(pack.get("status") or "") not in {"active", "archived"}:
+            raise PersonaVisualServiceError(
+                "fork_conflict",
+                "Only a sealed visual pack can be forked.",
+                details={"pack_id": pack_id, "status": pack.get("status")},
+            )
+        forked = await _run_persona_db_call(
+            visual_service.fork_pack_revision,
+            pack_id=pack_id,
+            user_id=user_id,
+            expected_version=payload.expected_version,
+            manifest=payload.manifest,
+            companion_behavior=payload.companion_behavior,
+        )
+        return _persona_visual_pack_to_response(
+            forked,
+            assets=list(forked.get("assets") or []),
+        )
+    except HTTPException:
+        raise
+    except PersonaVisualServiceError as exc:
+        raise _persona_visual_service_error_to_http(exc) from exc
+    except (InputError, ConflictError, CharactersRAGDBError) as exc:
+        raise _to_http_exception(exc, action="fork persona visual pack revision") from exc
+
+
+@router.post(
     "/profiles/{persona_id}/visual-packs/{pack_id}/activate",
     response_model=PersonaVisualPackResponse,
     tags=["persona"],
@@ -4701,12 +3972,13 @@ async def get_persona_visual_asset_content(
 async def activate_persona_visual_pack(
     persona_id: str,
     pack_id: str,
+    payload: PersonaVisualPackActivateRequest,
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     visual_service: PersonaVisualService = Depends(get_persona_visual_service),
 ) -> PersonaVisualPackResponse:
     """Validate the manifest and make this pack the active visual for a persona."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4721,8 +3993,16 @@ async def activate_persona_visual_pack(
             persona_id=persona_id,
             user_id=user_id,
             pack_id=pack_id,
+            expected_version=payload.expected_version,
+            reviewed_fingerprint=payload.reviewed_fingerprint,
         )
         assets = list(active.get("assets") or [])
+        active["review"] = await _run_persona_db_call(
+            db.get_persona_visual_pack_current_review,
+            pack_id=pack_id,
+            persona_id=persona_id,
+            user_id=user_id,
+        )
         return _persona_visual_pack_to_response(active, assets=assets)
     except HTTPException:
         raise
@@ -4747,7 +4027,7 @@ async def list_persona_visual_generated_candidates(
     visual_service: PersonaVisualService = Depends(get_persona_visual_service),
 ) -> PersonaVisualCandidateListResponse:
     """Return generated visual candidates and preview asset URLs for review."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4809,7 +4089,7 @@ async def get_persona_visual_generated_candidate(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaVisualCandidateResponse:
     """Return one generated visual candidate and its preview asset URLs."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4861,7 +4141,7 @@ async def get_persona_visual_generation_readiness(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaVisualGenerationReadinessResponse:
     """Report whether visual generation can be queued for this pack."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -4902,7 +4182,7 @@ async def create_persona_visual_generation_job(
     jobs_manager: JobManager = Depends(get_persona_visual_job_manager),
 ) -> PersonaVisualGenerationJobResponse:
     """Queue a generated visual candidate job for later human review."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5013,7 +4293,7 @@ async def start_persona_visual_pack_export(
     jobs_manager: JobManager = Depends(get_persona_visual_job_manager),
 ) -> PersonaVisualPackExportResponse:
     """Queue a persona visual pack export job for a portable archive."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     export_request = payload or PersonaVisualPackExportRequest()
@@ -5103,7 +4383,7 @@ async def get_persona_visual_pack_export_status(
     jobs_manager: JobManager = Depends(get_persona_visual_job_manager),
 ) -> PersonaVisualPortabilityJobResponse:
     """Return one persona visual pack export job row for the current user."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5162,7 +4442,7 @@ async def cancel_persona_visual_pack_export(
     jobs_manager: JobManager = Depends(get_persona_visual_job_manager),
 ) -> PersonaVisualPortabilityJobResponse:
     """Cancel a queued or processing persona visual pack export job."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5256,6 +4536,7 @@ async def download_persona_visual_pack_export(
         user_id,
         portability_job.get("archive_path") if portability_job else None,
     )
+    # lgtm[py/path-injection] archive_path is validated under the user's export staging root.
     return FileResponse(
         path=str(archive_path),
         filename=archive_path.name,
@@ -5278,7 +4559,7 @@ async def start_persona_visual_pack_import_preview(
     jobs_manager: JobManager = Depends(get_persona_visual_job_manager),
 ) -> PersonaVisualImportPreviewStartResponse:
     """Upload a persona visual pack archive and queue import-preview validation."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     filename = str(archive.filename or "")
@@ -5294,7 +4575,13 @@ async def start_persona_visual_pack_import_preview(
         )
         request_id = uuid.uuid4().hex
         archive_root = _persona_visual_pack_import_preview_staging_root(user_id)
-        archive_path = archive_root / f"{request_id}{archive_suffix}"
+        archive_path_str = safe_join(
+            # lgtm[py/path-injection]: archive_root is a per-user import-preview staging root.
+            str(archive_root.resolve(strict=False)),
+            f"{request_id}{archive_suffix}",
+            error_factory=lambda _exc: HTTPException(status_code=400, detail="invalid_archive_path"),
+        )
+        archive_path = Path(archive_path_str)
         uploaded_bytes = await _save_persona_visual_import_preview_archive(archive, archive_path)
         repo = await _run_persona_db_call(_persona_visual_portability_repo, db)
         preview = await _run_persona_db_call(
@@ -5364,7 +4651,7 @@ async def get_persona_visual_pack_import_preview(
     jobs_manager: JobManager = Depends(get_persona_visual_job_manager),
 ) -> PersonaVisualImportPreviewResponse:
     """Return one import-preview validation row for the current user."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5415,7 +4702,7 @@ async def cancel_persona_visual_pack_import_preview(
     jobs_manager: JobManager = Depends(get_persona_visual_job_manager),
 ) -> PersonaVisualImportPreviewResponse:
     """Cancel a queued or processing persona visual pack import-preview job."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5488,7 +4775,7 @@ async def delete_persona_visual_pack_import_preview(
     jobs_manager: JobManager = Depends(get_persona_visual_job_manager),
 ) -> Response:
     """Delete import-preview staging metadata and the user-owned staged archive."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5526,6 +4813,7 @@ async def delete_persona_visual_pack_import_preview(
             str(preview.get("archive_path") or ""),
         )
         if archive_path.is_file():
+            # lgtm[py/path-injection] archive_path is validated under the user's import-preview staging root.
             await asyncio.to_thread(archive_path.unlink, missing_ok=True)
         await _run_persona_db_call(
             repo.update_import_preview,
@@ -5562,7 +4850,7 @@ async def start_persona_visual_pack_import_commit(
     jobs_manager: JobManager = Depends(get_persona_visual_job_manager),
 ) -> PersonaVisualImportCommitStartResponse:
     """Queue a reviewed import preview for commit into a new draft visual pack."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5684,7 +4972,7 @@ async def get_persona_visual_pack_import_commit_status(
     jobs_manager: JobManager = Depends(get_persona_visual_job_manager),
 ) -> PersonaVisualPortabilityJobResponse:
     """Return import-commit status for the current user and target persona."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5734,7 +5022,7 @@ async def review_persona_visual_candidate(
     visual_service: PersonaVisualService = Depends(get_persona_visual_service),
 ) -> PersonaVisualCandidateResponse:
     """Accept, reject, or mark a generated visual candidate as failed."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5794,7 +5082,7 @@ async def delete_persona_profile(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaDeleteResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5827,7 +5115,7 @@ async def restore_persona_profile(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaProfileResponse:
     """Restore a soft-deleted persona profile and resume its buddy projection."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5874,7 +5162,7 @@ async def list_persona_exemplars(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> list[PersonaExemplarResponse]:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5914,7 +5202,7 @@ async def create_persona_exemplar(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaExemplarResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -5958,7 +5246,7 @@ async def import_persona_exemplars(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> list[PersonaExemplarResponse]:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6014,7 +5302,7 @@ async def get_persona_exemplar(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaExemplarResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6056,7 +5344,7 @@ async def update_persona_exemplar(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaExemplarResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     update_data = payload.model_dump(exclude_unset=True)
@@ -6109,7 +5397,7 @@ async def review_persona_exemplar(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaExemplarResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6177,7 +5465,7 @@ async def delete_persona_exemplar(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaExemplarDeleteResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6213,7 +5501,7 @@ async def get_persona_profile_state(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaStateResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6243,7 +5531,7 @@ async def replace_persona_profile_state(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaStateResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     updates_raw = payload.model_dump(exclude_unset=True)
@@ -6300,7 +5588,7 @@ async def list_persona_profile_state_history(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaStateHistoryResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
 
@@ -6353,7 +5641,7 @@ async def restore_persona_profile_state_entry(
     restored entry becomes active for its state field, sibling active entries
     for that field are archived, and the updated state-doc view is returned.
     """
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     target_entry_id = str(payload.entry_id or "").strip()
@@ -6444,7 +5732,7 @@ async def archive_persona_profile_state_entry(
     returns the updated state-doc view; missing Persona or entry ownership
     failures return 404.
     """
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     target_entry_id = str(payload.entry_id or "").strip()
@@ -6508,7 +5796,7 @@ async def list_persona_scope_rules(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaScopeRulesResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6535,7 +5823,7 @@ async def replace_persona_scope_rules(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaScopeRulesResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6566,7 +5854,7 @@ async def list_persona_policy_rules(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaPolicyRulesResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6593,7 +5881,7 @@ async def replace_persona_policy_rules(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaPolicyRulesResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6628,7 +5916,7 @@ async def get_persona_setup_analytics(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaSetupAnalyticsResponse:
     """Return aggregated setup analytics and recent setup runs for one persona."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6675,7 +5963,7 @@ async def create_persona_setup_event(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaSetupEventWriteResponse:
     """Append one persona setup analytics event and return its dedupe status."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6726,7 +6014,7 @@ async def get_persona_voice_analytics(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaVoiceAnalyticsResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6898,7 +6186,7 @@ async def update_persona_live_voice_session_analytics(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaLiveVoiceSessionSummary:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -6975,7 +6263,7 @@ async def update_persona_live_voice_session_analytics(
     response_model=VoiceCommandListResponse,
     tags=["persona"],
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(check_rate_limit)],
+    dependencies=[Depends(check_rate_limit), Depends(require_expected_user)],
 )
 async def list_persona_voice_commands(
     persona_id: str,
@@ -6984,7 +6272,7 @@ async def list_persona_voice_commands(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> VoiceCommandListResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -7035,7 +6323,7 @@ async def create_persona_voice_command(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> VoiceCommandInfo:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     normalized_persona_id = _normalize_command_path_persona_id(persona_id, payload.persona_id)
@@ -7104,7 +6392,7 @@ async def update_persona_voice_command(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> VoiceCommandInfo:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     normalized_persona_id = _normalize_command_path_persona_id(persona_id, payload.persona_id)
@@ -7188,7 +6476,7 @@ async def toggle_persona_voice_command(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> VoiceCommandInfo:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -7257,7 +6545,7 @@ async def delete_persona_voice_command(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> None:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -7294,7 +6582,7 @@ async def dry_run_persona_voice_command(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaCommandDryRunResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -7388,14 +6676,14 @@ async def dry_run_persona_voice_command(
     response_model=list[PersonaConnectionResponse],
     tags=["persona"],
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(check_rate_limit)],
+    dependencies=[Depends(check_rate_limit), Depends(require_expected_user)],
 )
 async def list_persona_connections(
     persona_id: str,
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> list[PersonaConnectionResponse]:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -7420,7 +6708,7 @@ async def create_persona_connection(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaConnectionResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -7463,7 +6751,7 @@ async def update_persona_connection(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaConnectionResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -7511,7 +6799,7 @@ async def delete_persona_connection(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaConnectionDeleteResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -7549,7 +6837,7 @@ async def test_persona_connection(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaConnectionTestResponse:
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -7575,31 +6863,31 @@ async def persona_catalog(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> list[PersonaInfo]:
     """Return persona catalog backed by ChaCha profile records."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
-        profiles = db.list_persona_profiles(user_id=user_id, active_only=True, limit=200)
-        if not profiles:
-            profiles = [_ensure_default_persona_profile(db, user_id=user_id)]
-        buddy_rows = _load_persona_buddy_rows_for_projection(db, profiles=profiles)
-        catalog: list[PersonaInfo] = []
-        for profile in profiles:
-            policy_rules = db.list_persona_policy_rules(
-                persona_id=str(profile.get("id") or ""),
-                user_id=user_id,
-                include_deleted=False,
-            )
-            catalog.append(
-                _persona_info_from_profile(
-                    profile,
-                    policy_rules=policy_rules,
-                    buddy_row=buddy_rows.get(str(profile.get("id") or "").strip()),
-                )
-            )
-        return catalog
+        return await _run_persona_db_call(_build_persona_catalog, db, user_id=user_id)
     except (InputError, ConflictError, CharactersRAGDBError) as exc:
         raise _to_http_exception(exc, action="list persona catalog") from exc
+
+
+def _build_persona_catalog(db: CharactersRAGDB, *, user_id: str) -> list[PersonaInfo]:
+    """Load profiles, buddies and policy rules in a fixed number of queries."""
+    profiles = db.list_persona_profiles(user_id=user_id, active_only=True, limit=200)
+    if not profiles:
+        profiles = [_ensure_default_persona_profile(db, user_id=user_id)]
+    buddy_rows = _load_persona_buddy_rows_for_projection(db, profiles=profiles)
+    persona_ids = [str(profile.get("id") or "").strip() for profile in profiles]
+    rules_by_persona = db.list_persona_policy_rules_for_personas(persona_ids=persona_ids, user_id=user_id)
+    return [
+        _persona_info_from_profile(
+            profile,
+            policy_rules=rules_by_persona.get(persona_id, []),
+            buddy_row=buddy_rows.get(persona_id),
+        )
+        for profile, persona_id in zip(profiles, persona_ids)
+    ]
 
 
 @router.post("/session", response_model=PersonaSessionResponse, tags=["persona"], status_code=status.HTTP_200_OK)
@@ -7609,10 +6897,10 @@ async def persona_session(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaSessionResponse:
     """Create or resume a persona session with a materialized scope snapshot."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
-    session_manager = get_session_manager()
+    session_manager = _session_manager.get_session_manager()
 
     try:
         materialized = materialize_persona_session(
@@ -7680,7 +6968,7 @@ async def persona_live_sessions(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaLiveSessionListResponse:
     """List user-scoped Persona Live control session summaries."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -7709,13 +6997,13 @@ async def persona_live_session_create(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaLiveSessionFocusResponse:
     """Create or resume a text-capable Persona Live session and focus it."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
         session = create_or_resume_live_session(
             db,
-            session_manager=get_session_manager(),
+            session_manager=_session_manager.get_session_manager(),
             user_id=user_id,
             persona_id=req.persona_id,
             reuse_policy=req.reuse_policy,
@@ -7746,7 +7034,7 @@ async def persona_live_session_focus(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaLiveSessionFocusResponse:
     """Focus a Persona Live session as the current Buddy target."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -7779,7 +7067,7 @@ async def persona_live_session_stop(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaLiveSessionStopResponse:
     """Stop a Persona Live session and clear focus metadata."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
@@ -7806,10 +7094,10 @@ async def persona_sessions(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> list[PersonaSessionSummary]:
     """List persisted persona sessions for the authenticated user."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
-    manager = get_session_manager()
+    manager = _session_manager.get_session_manager()
     try:
         rows = db.list_persona_sessions(
             user_id=user_id,
@@ -7823,10 +7111,12 @@ async def persona_sessions(
             str(item.get("session_id") or ""): item
             for item in manager.list_sessions(user_id=user_id, persona_id=persona_id, limit=max(limit, 200))
         }
+        durable_counts = db.persona_transcript_store.list_persona_transcript_counts(user_id=user_id, session_ids=[str(row["id"]) for row in rows])
         return [
             _persona_session_summary_from_db(
                 row,
-                manager_row=manager_rows.get(str(row.get("id") or "")),
+                manager_row={**manager_rows.get(str(row.get("id") or ""), {}),
+                             **durable_counts.get(str(row.get("id") or ""), {})},
             )
             for row in rows
         ]
@@ -7846,21 +7136,29 @@ async def persona_session_detail(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaSessionDetail:
-    """Get a single persisted persona session with local runtime turn snapshot (if present)."""
-    if not is_persona_enabled():
+    """Get an owned session with retained durable transcript and current runtime plans."""
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
-    manager = get_session_manager()
+    manager = _session_manager.get_session_manager()
     try:
         row = db.get_persona_session(session_id, user_id=user_id, include_deleted=False)
         if row is None:
             raise HTTPException(status_code=404, detail="Persona session not found")
-        snapshot = manager.get_session_snapshot(
-            session_id=session_id,
-            user_id=user_id,
+        snapshot = persona_session_transcript_snapshot(
+            db, session_manager=manager, session_id=session_id, user_id=user_id,
             limit_turns=None if limit_turns <= 0 else limit_turns,
         )
-        return _persona_session_detail_from_db(row, manager_snapshot=snapshot)
+        detail = _persona_session_detail_from_db(row, manager_snapshot=snapshot)
+        if str(row.get("status") or "active").strip().lower() == "active":
+            pending_plan = manager.get_latest_plan_snapshot(
+                session_id=session_id,
+                user_id=user_id,
+                persona_id=str(row.get("persona_id") or ""),
+            )
+            if pending_plan is not None:
+                detail.pending_plan = PersonaPendingPlanReview.model_validate(pending_plan)
+        return detail
     except HTTPException:
         raise
     except (InputError, ConflictError, CharactersRAGDBError) as exc:
@@ -7880,24 +7178,23 @@ async def persona_session_export(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaSessionExportResponse:
     """Export a redacted transcript for one selected Persona session owned by the user."""
-    if not is_persona_enabled():
+    if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     _require_persona_export_allowed()
-    manager = get_session_manager()
+    manager = _session_manager.get_session_manager()
     try:
         row = db.get_persona_session(session_id, user_id=user_id, include_deleted=False)
         if row is None:
             raise HTTPException(status_code=404, detail="Persona session not found")
-        snapshot = manager.get_session_snapshot(
-            session_id=session_id,
-            user_id=user_id,
+        snapshot = persona_session_transcript_snapshot(
+            db, session_manager=manager, session_id=session_id, user_id=user_id,
             limit_turns=None if limit_turns <= 0 else limit_turns,
         )
         if snapshot is None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="Persona transcript is only available for active live sessions",
+                detail="No retained transcript is available for this legacy Persona session",
             )
         return _persona_session_export_from_db(row, manager_snapshot=snapshot)
     except HTTPException:
@@ -7906,11 +7203,54 @@ async def persona_session_export(
         raise _to_http_exception(exc, action="export persona session") from exc
 
 
+_THIS_MODULE = sys.modules[__name__]
+
+
+class _PersonaStreamDeps:
+    """Call-time view of this module for the code lifted out of ``persona_stream`` into ``core/Persona`` (TASK-13950.26).
+
+    Tests patch these names on this module, so the lifted code reads them here at the moment of the call: the proxy
+    stores nothing and never captures a value.
+    """
+
+    __slots__ = ()
+    NAMES: frozenset[str] = frozenset(
+        {
+            "_PERSONA_LIVE_PROCESSING_NOTICE_DELAY_S",
+            "_PERSONA_LIVE_STT_INITIALIZE_TIMEOUT_SECONDS",
+            "_apply_persona_runtime_explorer_to_plan",
+            "_create_persona_live_stt_transcriber",
+            "_create_persona_live_turn_detector",
+            "_forward_persona_mcp_request",
+            "_generate_persona_live_tts_audio",
+            "_get_persona_allowed_audio_formats",
+            "_get_persona_audio_chunk_max_bytes",
+            "_get_persona_audio_chunks_per_minute",
+            "_get_persona_max_tool_steps",
+            "_get_persona_rbac_flags",
+            "_get_persona_runtime_explorer_config",
+            "_get_persona_wake_no_command_timeout_s",
+            "_load_persona_policy_rules_for_session",
+            "_persist_persona_session_preferences",
+            "_prepare_persona_live_tts",
+            "_resolve_authenticated_user_id",
+            "handle_skill_tool_call",
+            "resolve_persona_exemplar_runtime_context",
+        }
+    )
+
+    def __getattr__(self, name: str) -> Any:
+        if name not in self.NAMES:
+            raise AttributeError(name)
+        return getattr(_THIS_MODULE, name)
+
+
+_PERSONA_STREAM_DEPS = _PersonaStreamDeps()
+
+
 @router.websocket("/stream")
 async def persona_stream(
     ws: WebSocket,
-    token: str | None = Query(default=None),
-    api_key: str | None = Query(default=None),
     runtime_explorer_provider: PersonaRuntimeExplorerProvider = Depends(get_persona_runtime_explorer_provider),
 ):
     """
@@ -7921,14 +7261,17 @@ async def persona_stream(
 
     Security model:
     - Feature-gated via PERSONA_ENABLED.
-    - Supports token/api-key auth resolution similar to MCP.
+    - Callers resolve through the core WebSocket resolver, as on HTTP (TASK-13950.7).
     - Tool execution requires an authenticated user_id.
     - Connections must authenticate before the stream is accepted.
     """
-    if not is_persona_enabled():
+    st = _live_state.PersonaLiveStream.from_call_locals(locals())
+    st.deps = _PERSONA_STREAM_DEPS
+
+    if not _feature_flags.is_persona_enabled():
         with contextlib.suppress(RuntimeError, OSError):
-            await ws.accept()
-            await ws.send_json(
+            await st.ws.accept()
+            await st.ws.send_json(
                 {
                     "event": "notice",
                     "session_id": "system",
@@ -7939,2909 +7282,224 @@ async def persona_stream(
                     "message": "Persona disabled",
                 }
             )
-            await ws.close(code=1000)
+            await st.ws.close(code=1000)
         return
 
-    stream: WebSocketStream | None = None
-    persona_scope_db: CharactersRAGDB | None = None
-    auth_watchdog_task: asyncio.Task | None = None
-    auth_watchdog_stop: asyncio.Event | None = None
-    auth_revoked_event: asyncio.Event | None = None
-    persona_live_stt_state_by_session: dict[str, dict[str, Any]] = {}
-    persona_live_wake_state_by_session: dict[str, dict[str, Any]] = {}
-    persona_live_summary_sessions_seen: set[str] = set()
-    observed_live_control_session_ids: set[str] = set()
-    live_control_stream_user_id = ""
+    st.stream: _streams.WebSocketStream | None = None
+    st.persona_scope_db: CharactersRAGDB | None = None
+    st.auth_watchdog_task: asyncio.Task | None = None
+    st.auth_watchdog_stop: asyncio.Event | None = None
+    st.auth_revoked_event: asyncio.Event | None = None
+    st.persona_live_stt_state_by_session: dict[str, dict[str, Any]] = {}
+    st.persona_live_voice_configs: dict[str, dict[str, Any]] = {}
+    st.voice_connection_id = str(uuid.uuid4())
+    st.owned_turn_tasks: set[asyncio.Task] = set()
+    st.turn_locks: dict[str, asyncio.Lock] = {}
+    # One per session: held across each read-then-save of the session's preferences.
+    st.preference_locks: dict[str, asyncio.Lock] = {}
+    st.owned_control_tasks: set[asyncio.Task] = set()
+    st.persona_voice_prepare_tasks: set[asyncio.Task[None]] = set()
+    st.persona_voice_initialization_pending = threading.Event()
+    st.persona_retired_recognizers: list[Any] = []
+    st.persona_live_wake_state_by_session: dict[str, dict[str, Any]] = {}
+    st.persona_live_summary_sessions_seen: set[str] = set()
+    st.observed_live_control_session_ids: set[str] = set()
+    st.live_control_stream_user_id = ""
     try:
-        user_id, credentials_supplied, auth_ok = await _resolve_authenticated_user_id(ws, token=token, api_key=api_key)
+        user_id, credentials_supplied, auth_ok = await _resolve_authenticated_user_id(st.ws)
         if not auth_ok:
             auth_message = "Authentication failed" if credentials_supplied else "Authentication required"
             logger.info(f"persona stream rejected: {auth_message}")
             with contextlib.suppress(RuntimeError, OSError):
-                await ws.close(code=1008)
+                await st.ws.close(code=cookie_websocket_rejection_code(st.ws) or 4401)
             return
 
-        # Wrap socket for lifecycle and metrics; keep domain payloads unchanged
-        stream = WebSocketStream(
-            ws,
+        # Wrap socket for lifecycle and metrics; keep domain payloads unchanged. Browsers need
+        # the offered auth marker echoed, never the credential following it.
+        if auth_protocol := auth_subprotocol(st.ws):
+            await st.ws.accept(subprotocol=auth_protocol)
+        st.stream = _streams.WebSocketStream(
+            st.ws,
             heartbeat_interval_s=0.0,  # disable WS pings for this scaffold
             idle_timeout_s=None,
             close_on_done=False,
             labels={"component": "persona", "endpoint": "persona_ws"},
         )
-        await stream.start()
-        authenticated_user_id = str(user_id or "").strip()
-        if not authenticated_user_id:
+        await st.stream.start()
+        st.authenticated_user_id = str(user_id or "").strip()
+        if not st.authenticated_user_id:
             with contextlib.suppress(RuntimeError, OSError):
-                await stream.ws.close(code=1008)
+                await st.stream.ws.close(code=1008)
             return
-        live_control_stream_user_id = authenticated_user_id
-        auth_watchdog_stop = asyncio.Event()
-        auth_revoked_event = asyncio.Event()
+        st.live_control_stream_user_id = st.authenticated_user_id
+        st.conversation_headers = _persona_conversation_headers(st.ws)
+        st.auth_watchdog_stop = asyncio.Event()
+        st.auth_revoked_event = asyncio.Event()
 
-        async def _is_stream_auth_valid() -> bool:
-            try:
-                revalidated_user_id, _credentials_supplied, revalidated_ok = await _resolve_authenticated_user_id(
-                    ws,
-                    token=token,
-                    api_key=api_key,
-                )
-            except Exception as exc:
-                logger.debug("persona stream auth revalidation failed with exception: {}", exc)
-                return False
-            if not revalidated_ok:
-                return False
-            return str(revalidated_user_id or "").strip() == authenticated_user_id
+        st.auth_revalidate_interval_s = _get_persona_ws_auth_revalidate_interval_s()
+        if st.auth_revalidate_interval_s > 0:
 
-        async def _close_for_auth_revocation() -> None:
-            if auth_revoked_event is not None and auth_revoked_event.is_set():
-                return
-            if auth_revoked_event is not None:
-                auth_revoked_event.set()
-            _increment_persona_metric(
-                "persona_ws_auth_revalidation_total",
-                {"result": "revoked"},
-            )
-            with contextlib.suppress(RuntimeError, OSError):
-                await stream.ws.close(code=1008)
+            _auth_revalidation_watchdog = st._auth_revalidation_watchdog
 
-        auth_revalidate_interval_s = _get_persona_ws_auth_revalidate_interval_s()
-        if auth_revalidate_interval_s > 0:
+            st.auth_watchdog_task = asyncio.create_task(_auth_revalidation_watchdog())
 
-            async def _auth_revalidation_watchdog() -> None:
-                if auth_watchdog_stop is None:
-                    return
-                while not auth_watchdog_stop.is_set():
-                    try:
-                        await asyncio.wait_for(
-                            auth_watchdog_stop.wait(),
-                            timeout=auth_revalidate_interval_s,
-                        )
-                        return
-                    except asyncio.TimeoutError:
-                        pass
-                    if not await _is_stream_auth_valid():
-                        await _close_for_auth_revocation()
-                        return
-                    _increment_persona_metric(
-                        "persona_ws_auth_revalidation_total",
-                        {"result": "ok"},
-                    )
+        st.persona_scope_db = _open_persona_ws_db(st.authenticated_user_id)
+        st.connection_user_id = st.authenticated_user_id
+        st.session_manager = _session_manager.get_session_manager()
+        st.default_session_id = uuid.uuid4().hex
+        st.persona_id = "research_assistant"
+        st.ws_event_seq_by_session: dict[str, int] = defaultdict(int)
 
-            auth_watchdog_task = asyncio.create_task(_auth_revalidation_watchdog())
-
-        persona_scope_db = _open_persona_ws_db(authenticated_user_id)
-        connection_user_id = authenticated_user_id
-        session_manager = get_session_manager()
-        default_session_id = uuid.uuid4().hex
-        persona_id = "research_assistant"
-        ws_event_seq_by_session: dict[str, int] = defaultdict(int)
-
-        def _mark_live_control_stream_connected(session_id: str) -> None:
-            sid = str(session_id or "").strip()
-            if not sid:
-                return
-            if sid in observed_live_control_session_ids:
-                return
-            observed_live_control_session_ids.add(sid)
-            persona_live_stream_registry.mark_connected(
-                user_id=authenticated_user_id,
-                session_id=sid,
-            )
-
-        def _api_key_scope_allows(required_scope: Any) -> bool:
-            try:
-                auth_method = str(getattr(ws.state, "persona_auth_method", "") or "").strip().lower()
-            except Exception:
-                auth_method = ""
-            if auth_method != "api_key":
-                return True
-            required = str(required_scope or "").strip().lower()
-            if not required:
-                return True
-            try:
-                key_scopes = normalize_scope(getattr(ws.state, "persona_api_key_scopes", None))
-            except Exception:
-                key_scopes = set()
-            return has_scope(key_scopes, required)
-
-        def _next_ws_event_meta(session_id: str) -> dict[str, Any]:
-            sid = _normalize_ws_identifier(session_id, fallback=default_session_id)
-            seq = ws_event_seq_by_session[sid]
-            ws_event_seq_by_session[sid] += 1
-            return {
-                "session_id": sid,
-                "timestamp_ms": int(time.time() * 1000),
-                "event_seq": int(seq),
-            }
-
-        async def _emit_notice(
-            *,
-            session_id: str,
-            level: str = "info",
-            message: str,
-            reason_code: str | None = None,
-            **extra: Any,
-        ) -> None:
-            payload: dict[str, Any] = {
-                "event": "notice",
-                **_next_ws_event_meta(session_id),
-                "level": _bounded_label(level, allowed=_PERSONA_WS_REQUIRED_NOTICE_LEVELS, fallback="info"),
-                "message": str(message or ""),
-                "reason_code": str(reason_code) if reason_code else None,
-            }
-            payload.update(extra)
-            await stream.send_json(payload)
-
-        async def _emit_assistant_delta(
-            *,
-            session_id: str,
-            text_delta: str,
-            **extra: Any,
-        ) -> None:
-            _mark_persona_live_processing_progress(session_id)
-            payload: dict[str, Any] = {
-                "event": "assistant_delta",
-                **_next_ws_event_meta(session_id),
-                "text_delta": str(text_delta or ""),
-            }
-            payload.update(extra)
-            await stream.send_json(payload)
-
-        async def _emit_tool_plan(
-            *,
-            session_id: str,
-            plan_id: str,
-            steps: list[dict[str, Any]],
-            memory: dict[str, Any],
-            companion: dict[str, Any],
-            persona_id_value: str,
-        ) -> None:
-            _mark_persona_live_processing_progress(session_id)
-            payload: dict[str, Any] = {
-                "event": "tool_plan",
-                **_next_ws_event_meta(session_id),
-                "plan_id": str(plan_id or ""),
-                "steps": list(steps),
-                "memory": dict(memory or {}),
-                "companion": dict(companion or {}),
-                "persona_id": str(persona_id_value or ""),
-            }
-            await stream.send_json(payload)
-
-        async def _emit_tool_call(
-            *,
-            session_id: str,
-            plan_id: str,
-            step_idx: int,
-            step_type: str,
-            tool: str,
-            args: dict[str, Any],
-            policy: dict[str, Any],
-            why: str | None = None,
-        ) -> None:
-            _mark_persona_live_processing_progress(session_id)
-            payload: dict[str, Any] = {
-                "event": "tool_call",
-                **_next_ws_event_meta(session_id),
-                "plan_id": str(plan_id or ""),
-                "step_idx": int(step_idx),
-                "step_type": _bounded_label(step_type, allowed=_PERSONA_WS_ALLOWED_STEP_TYPES, fallback="mcp_tool"),
-                "tool": str(tool or ""),
-                "args": dict(args or {}),
-                "policy": dict(policy or {}),
-                "why": str(why or ""),
-            }
-            await stream.send_json(payload)
-            _schedule_persona_live_processing_notice(
-                session_id=session_id,
-                reason_code="VOICE_TOOL_EXECUTION_PROCESSING",
-                message="Tool execution is still in progress.",
-                tool=str(tool or ""),
-                step_idx=int(step_idx),
-                why=str(why or ""),
-            )
-
-        async def _emit_tool_result(
-            *,
-            session_id: str,
-            plan_id: str,
-            step_idx: int,
-            step_type: str,
-            tool: str,
-            result: dict[str, Any],
-        ) -> None:
-            _mark_persona_live_processing_progress(session_id)
-            payload: dict[str, Any] = {
-                "event": "tool_result",
-                **_next_ws_event_meta(session_id),
-                "plan_id": str(plan_id or ""),
-                "step_idx": int(step_idx),
-                "step_type": _bounded_label(step_type, allowed=_PERSONA_WS_ALLOWED_STEP_TYPES, fallback="mcp_tool"),
-                "tool": str(tool or ""),
-                **dict(result or {}),
-            }
-            payload.setdefault("ok", False)
-            payload.setdefault("output", None)
-            payload.setdefault("result", payload.get("output"))
-            payload.setdefault("reason_code", None)
-            await stream.send_json(payload)
-
-        def _cancel_persona_live_processing_notice(session_id: str) -> None:
-            task = persona_live_processing_notice_tasks_by_session.pop(session_id, None)
-            if task is None:
-                return
-            with contextlib.suppress(Exception):
-                task.cancel()
-
-        def _mark_persona_live_processing_progress(session_id: str) -> None:
-            _cancel_persona_live_processing_notice(session_id)
-
-        def _schedule_persona_live_processing_notice(
-            session_id: str,
-            *,
-            reason_code: str = "VOICE_TURN_PROCESSING",
-            message: str = "Still processing this voice turn.",
-            **extra: Any,
-        ) -> None:
-            _cancel_persona_live_processing_notice(session_id)
-            notice_extra = dict(extra or {})
-
-            async def _emit_after_delay() -> None:
-                current_task = asyncio.current_task()
-                try:
-                    await asyncio.sleep(_PERSONA_LIVE_PROCESSING_NOTICE_DELAY_S)
-                    if (
-                        persona_live_processing_notice_tasks_by_session.get(session_id)
-                        is not current_task
-                    ):
-                        return
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="info",
-                        reason_code=reason_code,
-                        message=message,
-                        **notice_extra,
-                    )
-                except asyncio.CancelledError:
-                    return
-                except Exception as exc:
-                    logger.debug(
-                        "persona live processing notice skipped for session {}: {}",
-                        session_id,
-                        exc,
-                    )
-                finally:
-                    if (
-                        persona_live_processing_notice_tasks_by_session.get(session_id)
-                        is current_task
-                    ):
-                        persona_live_processing_notice_tasks_by_session.pop(session_id, None)
-
-            persona_live_processing_notice_tasks_by_session[session_id] = (
-                asyncio.create_task(_emit_after_delay())
-            )
+        _emit_notice = st._emit_notice
 
         await _emit_notice(
-            session_id=default_session_id,
+            session_id=st.default_session_id,
             level="info",
             message="persona stream connected (scaffold)",
             reason_code="WS_CONNECTED",
         )
 
-        allow_export, allow_delete = _get_persona_rbac_flags()
-        session_scopes = _get_persona_session_scopes(
-            allow_export=allow_export,
-            allow_delete=allow_delete,
-        )
-        allowed_audio_formats = _get_persona_allowed_audio_formats()
-        audio_chunk_max_bytes = _get_persona_audio_chunk_max_bytes()
-        audio_chunks_per_minute = _get_persona_audio_chunks_per_minute()
-        tts_chunk_size_bytes = _get_persona_tts_chunk_size_bytes()
-        tts_max_chunks = _get_persona_tts_max_chunks()
-        tts_max_total_bytes = _get_persona_tts_max_total_bytes()
-        tts_max_in_flight_chunks = _get_persona_tts_max_in_flight_chunks()
-        audio_rate_windows: dict[str, deque[float]] = defaultdict(deque)
-        transcript_seq_by_session: dict[str, int] = defaultdict(int)
-        voice_transcript_buffer_by_session: dict[str, str] = defaultdict(str)
-        tts_seq_by_session: dict[str, int] = defaultdict(int)
-        tts_in_flight_by_session: dict[str, int] = defaultdict(int)
-        persona_live_processing_notice_tasks_by_session: dict[str, asyncio.Task[Any]] = {}
+        _live_state.read_persona_stream_limits(st)
 
-        async def _record_turn(
-            *,
-            session_id: str,
-            role: str,
-            content: str,
-            turn_type: str,
-            metadata: dict[str, Any] | None = None,
-            persist_as_memory: bool = False,
-            persist_personalization: bool = True,
-            persona_id_override: str | None = None,
-            runtime_mode_override: str | None = None,
-            scope_snapshot_id_override: str | None = None,
-            memory_kind: str | None = None,
-        ) -> None:
-            effective_persona_id = str(persona_id_override or persona_id or "").strip() or persona_id
-            effective_runtime_mode = str(runtime_mode_override or "session_scoped").strip().lower()
-            effective_scope_snapshot_id = str(scope_snapshot_id_override or "").strip() or None
-            should_store_memory = bool(
-                persist_as_memory
-                and effective_runtime_mode == "persistent_scoped"
-                and str(memory_kind or "").strip().lower() == "summary"
-            )
-            try:
-                session_manager.append_turn(
-                    session_id=session_id,
-                    user_id=connection_user_id,
-                    persona_id=effective_persona_id,
-                    role=role,
-                    content=content,
-                    turn_type=turn_type,
-                    metadata=metadata,
-                )
-            except Exception as exc:
-                logger.debug(f"persona turn append skipped: {exc}")
-            if persist_personalization:
-                _ = await asyncio.to_thread(
-                    persist_persona_turn,
-                    user_id=authenticated_user_id,
-                    session_id=session_id,
-                    persona_id=effective_persona_id,
-                    role=role,
-                    content=content,
-                    turn_type=turn_type,
-                    metadata=metadata,
-                    store_as_memory=should_store_memory,
-                    runtime_mode=effective_runtime_mode,
-                    scope_snapshot_id=effective_scope_snapshot_id,
-                )
+        _cleanup_persona_live_stt_state = st._cleanup_persona_live_stt_state
 
-        async def _emit_persona_live_tts_for_assistant_text(
-            *,
-            session_id: str,
-            assistant_text: str,
-        ) -> None:
-            preferences = session_manager.get_preferences(
-                session_id=session_id,
-                user_id=connection_user_id,
-            )
-            if str(preferences.get("last_turn_type") or "").strip().lower() != "voice_commit":
-                return
-            voice_runtime = preferences.get("voice_runtime")
-            if not isinstance(voice_runtime, dict):
-                return
-            if bool(voice_runtime.get("text_only_due_to_tts_failure")):
-                return
-
-            provider = str(voice_runtime.get("tts_provider") or "").strip().lower()
-            voice = str(voice_runtime.get("tts_voice") or "").strip() or None
-            if not provider or provider == "browser":
-                return
-
-            try:
-                audio_bytes, audio_format = await _generate_persona_live_tts_audio(
-                    assistant_text,
-                    provider=provider,
-                    voice=voice,
-                    response_format="mp3",
-                )
-                if not audio_bytes:
-                    raise RuntimeError("TTS returned no audio")
-            except Exception as exc:
-                updated_voice_runtime = dict(voice_runtime)
-                updated_voice_runtime["text_only_due_to_tts_failure"] = True
-                with contextlib.suppress(Exception):
-                    session_manager.update_preferences(
-                        session_id=session_id,
-                        user_id=connection_user_id,
-                        preferences={"voice_runtime": updated_voice_runtime},
-                    )
-                logger.debug(f"persona live TTS unavailable for session {session_id}: {exc}")
-                _mark_persona_live_processing_progress(session_id)
-                _upsert_persona_live_session_summary_safe(
-                    session_id=session_id,
-                    voice_runtime=updated_voice_runtime,
-                    text_only_tts_increment=1,
-                )
-                await _emit_notice(
-                    session_id=session_id,
-                    level="warning",
-                    reason_code="TTS_UNAVAILABLE_TEXT_ONLY",
-                    message="Live TTS unavailable for this session. Continuing in text-only mode.",
-                )
-                return
-
-            tts_chunks = _chunk_persona_audio_bytes(
-                audio_bytes,
-                chunk_size_bytes=tts_chunk_size_bytes,
-                max_chunks=tts_max_chunks,
-                max_total_bytes=tts_max_total_bytes,
-            )
-            total_chunks = len(tts_chunks)
-            for idx, chunk in enumerate(tts_chunks):
-                if tts_in_flight_by_session[session_id] >= tts_max_in_flight_chunks:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="warning",
-                        reason_code="TTS_BACKPRESSURE_DROP",
-                        message=f"Dropping TTS chunk due to in-flight limit ({tts_max_in_flight_chunks})",
-                    )
-                    break
-
-                chunk_seq = tts_seq_by_session[session_id]
-                tts_seq_by_session[session_id] += 1
-                chunk_id = uuid.uuid4().hex
-                tts_in_flight_by_session[session_id] += 1
-                await stream.send_json(
-                    {
-                        "event": "tts_audio",
-                        "session_id": session_id,
-                        "audio_format": str(audio_format or "mp3"),
-                        "chunk_id": chunk_id,
-                        "chunk_index": idx,
-                        "chunk_count": total_chunks,
-                        "seq": chunk_seq,
-                        "timestamp_ms": int(time.time() * 1000),
-                    }
-                )
-                try:
-                    await stream.ws.send_bytes(chunk)
-                except Exception as exc:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="warning",
-                        message=f"Failed to send tts audio binary chunk: {exc}",
-                        reason_code="TTS_SEND_FAILED",
-                    )
-                    tts_in_flight_by_session[session_id] = max(
-                        0, tts_in_flight_by_session[session_id] - 1
-                    )
-                    break
-                tts_in_flight_by_session[session_id] = max(
-                    0, tts_in_flight_by_session[session_id] - 1
-                )
-
-        def _cleanup_persona_live_stt_state(session_id: str) -> None:
-            _cancel_persona_live_processing_notice(session_id)
-            state = persona_live_stt_state_by_session.pop(session_id, None)
-            transcriber = state.get("transcriber") if isinstance(state, dict) else None
-            turn_detector = state.get("turn_detector") if isinstance(state, dict) else None
-            if transcriber is not None:
-                with contextlib.suppress(Exception):
-                    transcriber.cleanup()
-            if turn_detector is not None:
-                with contextlib.suppress(Exception):
-                    turn_detector.reset()
-            voice_transcript_buffer_by_session.pop(session_id, None)
-
-        def _clear_persona_live_commit_state(state: dict[str, Any]) -> None:
-            state["current_utterance_committed"] = False
-            state["current_commit_source"] = None
-            state["committed_transcript"] = ""
-
-        def _reset_persona_live_active_turn(session_id: str) -> None:
-            state = persona_live_stt_state_by_session.get(session_id) or {}
-            transcriber = state.get("transcriber")
-            turn_detector = state.get("turn_detector")
-            if transcriber is not None:
-                with contextlib.suppress(Exception):
-                    transcriber.reset()
-            if turn_detector is not None:
-                with contextlib.suppress(Exception):
-                    turn_detector.reset()
-            voice_transcript_buffer_by_session.pop(session_id, None)
-
-        def _clear_persona_live_wake_state(session_id: str) -> None:
-            persona_live_wake_state_by_session.pop(session_id, None)
-
-        def _get_active_persona_live_wake_state(session_id: str) -> dict[str, Any] | None:
-            state = persona_live_wake_state_by_session.get(session_id)
-            if not isinstance(state, dict):
-                return None
-            expires_at = state.get("expires_at_monotonic")
-            if isinstance(expires_at, (int, float)) and time.monotonic() > float(expires_at):
-                _clear_persona_live_wake_state(session_id)
-                return None
-            return state
-
-        async def _get_saved_wake_phrases_for_session(session_id: str) -> list[str]:
-            runtime_context = await asyncio.to_thread(
-                _load_persona_policy_rules_for_session,
-                persona_scope_db,
-                session_id=session_id,
-                user_id=authenticated_user_id,
-            )
-            if not bool(runtime_context.get("session_exists")):
-                return []
-            runtime_persona_id = str(runtime_context.get("persona_id") or "").strip()
-            if not runtime_persona_id or persona_scope_db is None:
-                return []
-            profile = await asyncio.to_thread(
-                persona_scope_db.get_persona_profile,
-                runtime_persona_id,
-                user_id=authenticated_user_id,
-                include_deleted=False,
-            )
-            if not isinstance(profile, dict):
-                return []
-            voice_defaults = profile.get("voice_defaults")
-            if not isinstance(voice_defaults, dict):
-                return []
-            return [
-                str(phrase or "").strip()
-                for phrase in voice_defaults.get("voice_chat_trigger_phrases") or []
-                if str(phrase or "").strip()
-            ]
-
-        def _get_or_create_persona_live_stt_state(
-            session_id: str,
-        ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-            preferences = session_manager.get_preferences(
-                session_id=session_id,
-                user_id=connection_user_id,
-            )
-            voice_runtime = preferences.get("voice_runtime")
-            if not isinstance(voice_runtime, dict):
-                return None, None
-
-            existing_state = persona_live_stt_state_by_session.get(session_id)
-            if isinstance(existing_state, dict):
-                existing_state["voice_runtime"] = voice_runtime
-                return existing_state, voice_runtime
-
-            try:
-                transcriber = _create_persona_live_stt_transcriber(
-                    voice_runtime=voice_runtime,
-                )
-                transcriber.initialize()
-            except Exception as exc:
-                logger.debug(
-                    "persona live STT initialization failed for session {}: {}",
-                    session_id,
-                    exc,
-                )
-                return None, voice_runtime
-
-            turn_detector = None
-            manual_mode_reason: str | None = None
-            try:
-                turn_detector = _create_persona_live_turn_detector(
-                    voice_runtime=voice_runtime,
-                )
-                if turn_detector is not None and not bool(getattr(turn_detector, "available", False)):
-                    manual_mode_reason = str(
-                        getattr(turn_detector, "unavailable_reason", "") or "vad_unavailable"
-                    )
-            except Exception as exc:
-                logger.debug(
-                    "persona live VAD initialization failed for session {}: {}",
-                    session_id,
-                    exc,
-                )
-                turn_detector = None
-                manual_mode_reason = str(exc)
-
-            state = {
-                "transcriber": transcriber,
-                "turn_detector": turn_detector,
-                "voice_runtime": voice_runtime,
-                "current_utterance_committed": False,
-                "current_commit_source": None,
-                "committed_transcript": "",
-                "manual_mode_notice_sent": False,
-                "manual_mode_reason": manual_mode_reason,
-            }
-            persona_live_stt_state_by_session[session_id] = state
-            return state, voice_runtime
-
-        def _current_persona_live_transcript(session_id: str) -> str:
-            buffered = str(voice_transcript_buffer_by_session.get(session_id) or "").strip()
-            if buffered:
-                return buffered
-            state = persona_live_stt_state_by_session.get(session_id) or {}
-            transcriber = state.get("transcriber")
-            if transcriber is None:
-                return ""
-            with contextlib.suppress(Exception):
-                return str(transcriber.get_full_transcript() or "").strip()
-            return ""
-
-        def _resolve_persona_live_event_persona_id(session_id: str) -> str | None:
-            if persona_scope_db is None or not authenticated_user_id:
-                return None
-            try:
-                runtime_context = _load_persona_policy_rules_for_session(
-                    persona_scope_db,
-                    session_id=session_id,
-                    user_id=authenticated_user_id,
-                )
-            except Exception as exc:
-                logger.debug(
-                    "persona live analytics persona resolution failed for session {}: {}",
-                    session_id,
-                    exc,
-                )
-                return None
-            normalized_persona_id = str(runtime_context.get("persona_id") or "").strip()
-            return normalized_persona_id or None
-
-        def _persona_live_session_summary_snapshot(
-            voice_runtime: dict[str, Any] | None,
-        ) -> dict[str, Any]:
-            runtime = dict(voice_runtime or {})
-            return {
-                "auto_commit_enabled": _coerce_bool(runtime.get("enable_vad"), default=True),
-                "vad_threshold": _clamp_persona_live_float(
-                    runtime.get("vad_threshold"),
-                    default=0.5,
-                    min_value=0.0,
-                    max_value=1.0,
-                ),
-                "min_silence_ms": _clamp_persona_live_int(
-                    runtime.get("vad_min_silence_ms"),
-                    default=250,
-                    min_value=50,
-                    max_value=10_000,
-                ),
-                "turn_stop_secs": _clamp_persona_live_float(
-                    runtime.get("vad_turn_stop_secs"),
-                    default=0.2,
-                    min_value=0.05,
-                    max_value=10.0,
-                ),
-                "min_utterance_secs": _clamp_persona_live_float(
-                    runtime.get("vad_min_utterance_secs"),
-                    default=0.4,
-                    min_value=0.0,
-                    max_value=10.0,
-                ),
-            }
-
-        def _upsert_persona_live_session_summary_safe(
-            *,
-            session_id: str,
-            voice_runtime: dict[str, Any] | None = None,
-            commit_source: str | None = None,
-            manual_mode_required_increment: int = 0,
-            text_only_tts_increment: int = 0,
-            finalize: bool = False,
-        ) -> None:
-            if persona_scope_db is None or not authenticated_user_id:
-                return
-            try:
-                user_id_int = int(str(authenticated_user_id))
-            except (TypeError, ValueError):
-                return
-            persona_id_value = _resolve_persona_live_event_persona_id(session_id)
-            if not persona_id_value:
-                return
-            snapshot = (
-                _persona_live_session_summary_snapshot(voice_runtime)
-                if isinstance(voice_runtime, dict)
-                else {}
-            )
-            persona_live_summary_sessions_seen.add(session_id)
-            try:
-                persona_scope_db.upsert_persona_live_voice_session_summary(
-                    user_id=user_id_int,
-                    persona_id=persona_id_value,
-                    session_id=session_id,
-                    auto_commit_enabled=snapshot.get("auto_commit_enabled"),
-                    vad_threshold=snapshot.get("vad_threshold"),
-                    min_silence_ms=snapshot.get("min_silence_ms"),
-                    turn_stop_secs=snapshot.get("turn_stop_secs"),
-                    min_utterance_secs=snapshot.get("min_utterance_secs"),
-                    commit_source=commit_source,
-                    manual_mode_required_increment=manual_mode_required_increment,
-                    text_only_tts_increment=text_only_tts_increment,
-                    finalize=finalize,
-                )
-            except Exception as exc:
-                logger.debug(
-                    "persona live session summary update skipped for session {}: {}",
-                    session_id,
-                    exc,
-                )
-
-        def _record_persona_live_voice_event_safe(
-            *,
-            session_id: str,
-            event_type: str,
-            commit_source: str | None = None,
-        ) -> None:
-            if persona_scope_db is None or not authenticated_user_id:
-                return
-            try:
-                user_id_int = int(str(authenticated_user_id))
-            except (TypeError, ValueError):
-                return
-            persona_id_value = _resolve_persona_live_event_persona_id(session_id)
-            if not persona_id_value:
-                return
-            try:
-                record_persona_live_voice_event(
-                    persona_scope_db,
-                    user_id=user_id_int,
-                    persona_id=persona_id_value,
-                    session_id=session_id,
-                    event_type=event_type,
-                    commit_source=commit_source,
-                )
-            except Exception as exc:
-                logger.debug(
-                    "persona live analytics event skipped for session {}: {}",
-                    session_id,
-                    exc,
-                )
-
-        async def _ensure_persona_live_manual_mode_notice(
-            session_id: str,
-            state: dict[str, Any],
-        ) -> None:
-            if bool(state.get("manual_mode_notice_sent")):
-                return
-            state["manual_mode_notice_sent"] = True
-            await _emit_notice(
-                session_id=session_id,
-                level="warning",
-                reason_code="VOICE_MANUAL_MODE_REQUIRED",
-                message="Server VAD unavailable for this live session. Use Send now to commit heard speech manually.",
-                details=str(state.get("manual_mode_reason") or "vad_unavailable"),
-            )
-            _record_persona_live_voice_event_safe(
-                session_id=session_id,
-                event_type="manual_mode_required",
-            )
-            _upsert_persona_live_session_summary_safe(
-                session_id=session_id,
-                voice_runtime=state.get("voice_runtime") if isinstance(state, dict) else None,
-                manual_mode_required_increment=1,
-            )
-
-        async def _commit_persona_live_turn(
-            *,
-            session_id: str,
-            transcript: str,
-            commit_source: str,
-            source: str,
-            client_message_id: Any = None,
-        ) -> bool:
-            state = persona_live_stt_state_by_session.get(session_id) or {}
-            if bool(state.get("current_utterance_committed")):
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="VOICE_COMMIT_IGNORED_ALREADY_COMMITTED",
-                    message="This utterance was already committed.",
-                    commit_source=str(state.get("current_commit_source") or commit_source),
-                    transcript=str(state.get("committed_transcript") or "").strip() or None,
-                )
-                return False
-
-            voice_runtime = state.get("voice_runtime")
-            trigger_phrases = (
-                list(voice_runtime.get("trigger_phrases") or [])
-                if isinstance(voice_runtime, dict)
-                else []
-            )
-            wake_state = _get_active_persona_live_wake_state(session_id)
-            if wake_state:
-                trigger_matched = True
-                cleaned_transcript = str(transcript or "").strip()
-            else:
-                trigger_matched, cleaned_transcript = _apply_persona_live_trigger_phrases(
-                    transcript,
-                    trigger_phrases=trigger_phrases,
-                )
-            if not trigger_matched:
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="VOICE_TRIGGER_NOT_HEARD",
-                    message="No trigger phrase was heard, so the transcript was ignored.",
-                )
-                _reset_persona_live_active_turn(session_id)
-                return False
-            if not cleaned_transcript:
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="VOICE_EMPTY_COMMAND_AFTER_TRIGGER",
-                    message="The trigger phrase was removed, but no spoken command remained.",
-                )
-                _reset_persona_live_active_turn(session_id)
-                return False
-
-            state["current_utterance_committed"] = True
-            state["current_commit_source"] = commit_source
-            state["committed_transcript"] = cleaned_transcript
-            await _emit_notice(
-                session_id=session_id,
-                level="info",
-                reason_code="VOICE_TURN_COMMITTED",
-                message="Voice turn committed.",
-                commit_source=commit_source,
-                transcript=cleaned_transcript,
-            )
-            _record_persona_live_voice_event_safe(
-                session_id=session_id,
-                event_type="commit",
-                commit_source=commit_source,
-            )
-            _upsert_persona_live_session_summary_safe(
-                session_id=session_id,
-                voice_runtime=voice_runtime if isinstance(voice_runtime, dict) else None,
-                commit_source=commit_source,
-            )
-            if wake_state and wake_state.get("wake_behavior") in {
-                "one_shot",
-                "push_to_talk_after_wake",
-            }:
-                _clear_persona_live_wake_state(session_id)
-            _reset_persona_live_active_turn(session_id)
-            _schedule_persona_live_processing_notice(session_id)
-            await _handle_persona_live_turn(
-                msg=_persona_live_voice_commit_message(
-                    session_id=session_id,
-                    transcript=cleaned_transcript,
-                    source=source,
-                    commit_source=commit_source,
-                    client_message_id=client_message_id,
-                ),
-                text=cleaned_transcript,
-                turn_type="voice_commit",
-                source=source,
-            )
-            return True
-
-        def _pending_retry_key(*, plan_id: str, step_idx: int, tool_name: str) -> str:
-            """Return the stable storage key for a pending approval-backed retry."""
-            return f"{str(plan_id or '').strip()}|{int(step_idx)}|{str(tool_name or '').strip()}"
-
-        def _load_pending_retry_approvals(session_id: str) -> dict[str, dict[str, Any]]:
-            """Load sanitized pending retry approvals from session preferences."""
-            preferences = session_manager.get_preferences(
-                session_id=session_id,
-                user_id=connection_user_id,
-            )
-            raw = preferences.get("pending_retry_approvals")
-            if not isinstance(raw, dict):
-                return {}
-            out: dict[str, dict[str, Any]] = {}
-            for key, value in raw.items():
-                if not isinstance(key, str) or not isinstance(value, dict):
-                    continue
-                out[key] = dict(value)
-            return out
-
-        def _store_pending_retry_approval(
-            *,
-            session_id: str,
-            plan_id: str,
-            step_idx: int,
-            step_type: str,
-            tool_name: str,
-            args: dict[str, Any],
-            why: str | None,
-            description: str | None,
-        ) -> None:
-            """Persist approval retry state so the client cannot tamper with retried args."""
-            retries = _load_pending_retry_approvals(session_id)
-            key = _pending_retry_key(plan_id=plan_id, step_idx=step_idx, tool_name=tool_name)
-            retries[key] = {
-                "plan_id": str(plan_id or ""),
-                "step_idx": int(step_idx),
-                "step_type": _bounded_label(
-                    step_type,
-                    allowed=_PERSONA_WS_ALLOWED_STEP_TYPES,
-                    fallback="mcp_tool",
-                ),
-                "tool": str(tool_name or ""),
-                "args": dict(args or {}),
-                "why": str(why or ""),
-                "description": str(description or ""),
-            }
-            session_manager.update_preferences(
-                session_id=session_id,
-                user_id=connection_user_id,
-                preferences={"pending_retry_approvals": retries},
-            )
-
-        def _consume_pending_retry_approval(
-            *,
-            session_id: str,
-            plan_id: str,
-            step_idx: int,
-            tool_name: str,
-        ) -> dict[str, Any] | None:
-            """Remove and return a stored retry approval entry for one tool step."""
-            retries = _load_pending_retry_approvals(session_id)
-            key = _pending_retry_key(plan_id=plan_id, step_idx=step_idx, tool_name=tool_name)
-            entry = retries.pop(key, None)
-            session_manager.update_preferences(
-                session_id=session_id,
-                user_id=connection_user_id,
-                preferences={"pending_retry_approvals": retries},
-            )
-            return dict(entry) if isinstance(entry, dict) else None
-
-        async def _call_mcp_tool(
-            name: str,
-            arguments: dict,
-            *,
-            session_id: str,
-            plan_id: str,
-            step_idx: int,
-            policy: dict[str, Any],
-            why: str | None = None,
-            description: str | None = None,
-            allowed_tools: list[str] | None = None,
-        ) -> dict:
-            if not authenticated_user_id:
-                _increment_persona_metric(
-                    "persona_ws_tool_calls_total",
-                    {"kind": "mcp", "status": "auth_required"},
-                )
-                return _build_tool_result(
-                    ok=False,
-                    output=None,
-                    error="Authentication required for tool execution",
-                    reason_code="AUTH_REQUIRED",
-                    policy=policy,
-                )
-            if not bool(policy.get("allow", False)):
-                deny_reason = str(policy.get("reason") or f"Tool '{name}' not permitted by policy")
-                _increment_persona_metric(
-                    "persona_ws_tool_calls_total",
-                    {"kind": "mcp", "status": "denied"},
-                )
-                return _build_tool_result(
-                    ok=False,
-                    output=None,
-                    error=deny_reason,
-                    reason_code=str(policy.get("reason_code") or "POLICY_DENIED"),
-                    policy=policy,
-                )
-            required_scope = str(policy.get("required_scope") or "").strip().lower()
-            if not _api_key_scope_allows(required_scope):
-                _increment_persona_metric(
-                    "persona_ws_tool_calls_total",
-                    {"kind": "mcp", "status": "api_key_scope_denied"},
-                )
-                return _build_tool_result(
-                    ok=False,
-                    output=None,
-                    error=f"API key missing required scope '{required_scope}'",
-                    reason_code="API_KEY_SCOPE_MISSING",
-                    policy=policy,
-                )
-            resolved_name, resolved_arguments = _translate_persona_tool_request(name, arguments or {})
-            req = MCPRequest(method="tools/call", params={"name": resolved_name, "arguments": resolved_arguments})
-            server = get_mcp_server()
-            if not server.initialized:
-                await server.initialize()
-            audit_metadata = {
-                "mcp_policy_context_enabled": is_mcp_hub_policy_enforcement_enabled(),
-                "persona_id": runtime_persona_id,
-                "session_id": session_id,
-                "persona_audit": {
-                    "source": "persona_ws",
-                    "plan_id": plan_id,
-                    "step_idx": step_idx,
-                    "tool": name,
-                    "mapped_tool": resolved_name,
-                    "why": str(why or ""),
-                    "description": str(description or ""),
-                },
-            }
-            allowed_tools_effective = [str(t).strip() for t in (allowed_tools or []) if str(t).strip()]
-            if resolved_name and resolved_name not in allowed_tools_effective:
-                allowed_tools_effective.append(str(resolved_name))
-            if allowed_tools_effective:
-                audit_metadata["allowed_tools"] = allowed_tools_effective
-            scope_metadata = _load_persona_scope_metadata_for_session(
-                persona_scope_db,
-                session_id=session_id,
-                user_id=authenticated_user_id,
-            )
-            if scope_metadata:
-                audit_metadata["persona_scope"] = scope_metadata
-                _increment_persona_metric(
-                    "persona_ws_scope_resolution_total",
-                    {"source": "mcp_tool", "result": "hit"},
-                )
-            else:
-                _increment_persona_metric(
-                    "persona_ws_scope_resolution_total",
-                    {"source": "mcp_tool", "result": "miss"},
-                )
-            resp = await server.handle_http_request(req, user_id=authenticated_user_id, metadata=audit_metadata)
-            if resp is None:
-                logger.warning(
-                    "Persona MCP tool call returned no response: tool={} mapped_tool={} session_id={} plan_id={}",
-                    name,
-                    resolved_name,
-                    session_id,
-                    plan_id,
-                )
-                _increment_persona_metric(
-                    "persona_ws_tool_calls_total",
-                    {"kind": "mcp", "status": "empty_response"},
-                )
-                return _build_tool_result(
-                    ok=False,
-                    output=None,
-                    error="Tool execution returned no response",
-                    reason_code="TOOL_EXECUTION_EMPTY_RESPONSE",
-                    policy=policy,
-                )
-            if resp.error:
-                error_data = getattr(resp.error, "data", None)
-                approval_payload = (
-                    dict(error_data.get("approval") or {})
-                    if isinstance(error_data, dict) and isinstance(error_data.get("approval"), dict)
-                    else None
-                )
-                governance_payload = (
-                    dict(error_data.get("governance") or {})
-                    if isinstance(error_data, dict) and isinstance(error_data.get("governance"), dict)
-                    else None
-                )
-                external_access_payload = (
-                    dict(governance_payload.get("external_access") or {})
-                    if isinstance(governance_payload, dict)
-                    and isinstance(governance_payload.get("external_access"), dict)
-                    else None
-                )
-                path_scope_payload = (
-                    dict(governance_payload.get("path_scope") or {})
-                    if isinstance(governance_payload, dict)
-                    and isinstance(governance_payload.get("path_scope"), dict)
-                    else None
-                )
-                reason_code = (
-                    str(governance_payload.get("reason_code") or "").strip()
-                    if isinstance(governance_payload, dict)
-                    else ""
-                )
-                _increment_persona_metric(
-                    "persona_ws_tool_calls_total",
-                    {"kind": "mcp", "status": "error"},
-                )
-                return _build_tool_result(
-                    ok=False,
-                    output=None,
-                    error=resp.error.message,
-                    reason_code=(
-                        "APPROVAL_REQUIRED"
-                        if approval_payload
-                        else reason_code or "TOOL_EXECUTION_ERROR"
-                    ),
-                    policy=policy,
-                    approval=approval_payload,
-                    external_access=external_access_payload,
-                    path_scope=path_scope_payload,
-                )
-            _increment_persona_metric(
-                "persona_ws_tool_calls_total",
-                {"kind": "mcp", "status": "success"},
-            )
-            return _build_tool_result(ok=True, output=resp.result, policy=policy)
-
-        async def _call_skill(
-            skill_name: str,
-            skill_args: str,
-            *,
-            policy: dict[str, Any],
-        ) -> dict[str, Any]:
-            if not authenticated_user_id:
-                _increment_persona_metric(
-                    "persona_ws_tool_calls_total",
-                    {"kind": "skill", "status": "auth_required"},
-                )
-                return _build_tool_result(
-                    ok=False,
-                    output=None,
-                    error="Authentication required for skill execution",
-                    reason_code="AUTH_REQUIRED",
-                    policy=policy,
-                )
-            if not bool(policy.get("allow", False)):
-                deny_reason = str(policy.get("reason") or f"Skill '{skill_name}' not permitted by policy")
-                _increment_persona_metric(
-                    "persona_ws_tool_calls_total",
-                    {"kind": "skill", "status": "denied"},
-                )
-                return _build_tool_result(
-                    ok=False,
-                    output=None,
-                    error=deny_reason,
-                    reason_code=str(policy.get("reason_code") or "POLICY_DENIED"),
-                    policy=policy,
-                )
-            required_scope = str(policy.get("required_scope") or "").strip().lower()
-            if not _api_key_scope_allows(required_scope):
-                _increment_persona_metric(
-                    "persona_ws_tool_calls_total",
-                    {"kind": "skill", "status": "api_key_scope_denied"},
-                )
-                return _build_tool_result(
-                    ok=False,
-                    output=None,
-                    error=f"API key missing required scope '{required_scope}'",
-                    reason_code="API_KEY_SCOPE_MISSING",
-                    policy=policy,
-                )
-            try:
-                uid_int = int(str(authenticated_user_id))
-            except (TypeError, ValueError):
-                return _build_tool_result(
-                    ok=False,
-                    output=None,
-                    error="Authenticated persona user must be numeric for skills execution",
-                    reason_code="SKILL_USER_ID_INVALID",
-                    policy=policy,
-                )
-            try:
-                skill_result = await handle_skill_tool_call(
-                    skill_name=skill_name,
-                    args=skill_args,
-                    user_id=uid_int,
-                    base_path=DatabasePaths.get_user_base_directory(uid_int),
-                    db=persona_scope_db,
-                    request_context=None,
-                )
-            except Exception as exc:
-                logger.debug("persona skill execution error for {}: {}", skill_name, exc)
-                _increment_persona_metric(
-                    "persona_ws_tool_calls_total",
-                    {"kind": "skill", "status": "error"},
-                )
-                return _build_tool_result(
-                    ok=False,
-                    output=None,
-                    error=f"Skill execution failed: {exc}",
-                    reason_code="SKILL_EXECUTION_ERROR",
-                    policy=policy,
-                )
-            if not bool(skill_result.get("success")):
-                _increment_persona_metric(
-                    "persona_ws_tool_calls_total",
-                    {"kind": "skill", "status": "error"},
-                )
-                return _build_tool_result(
-                    ok=False,
-                    output=None,
-                    error=str(skill_result.get("error") or f"Skill '{skill_name}' failed"),
-                    reason_code="SKILL_EXECUTION_ERROR",
-                    policy=policy,
-                )
-            _increment_persona_metric(
-                "persona_ws_tool_calls_total",
-                {"kind": "skill", "status": "success"},
-            )
-            return _build_tool_result(ok=True, output=skill_result, policy=policy)
-
-        async def _emit_and_persist_tool_step_result(
-            *,
-            session_id: str,
-            plan_id: str,
-            step_idx: int,
-            step_type: str,
-            tool_name: str,
-            result: dict[str, Any],
-            persona_id: str,
-            runtime_mode_value: str,
-            scope_snapshot_id: str | None,
-        ) -> None:
-            """Emit a tool result and persist its retention/audit side effects."""
-            await _emit_tool_result(
-                session_id=session_id,
-                plan_id=plan_id,
-                step_idx=step_idx,
-                step_type=step_type,
-                tool=tool_name,
-                result=result,
-            )
-            await _record_turn(
-                session_id=session_id,
-                role="tool",
-                content=_summarize_tool_result_for_retention(result),
-                turn_type="tool_result",
-                metadata={"tool": tool_name, "step_idx": step_idx, "step_type": step_type},
-                persist_as_memory=False,
-                persist_personalization=False,
-                persona_id_override=persona_id,
-                runtime_mode_override=runtime_mode_value,
-                scope_snapshot_id_override=scope_snapshot_id,
-            )
-            _ = await asyncio.to_thread(
-                persist_tool_outcome,
-                user_id=authenticated_user_id,
-                session_id=session_id,
-                persona_id=persona_id,
-                tool_name=tool_name,
-                step_idx=step_idx,
-                outcome=result,
-                store_as_memory=False,
-                runtime_mode=runtime_mode_value,
-                scope_snapshot_id=scope_snapshot_id,
-            )
-
-        async def _emit_denied_tool_step(
-            *,
-            session_id: str,
-            plan_id: str,
-            step_idx: int,
-            step_type: str,
-            tool_name: str,
-            step_policy: dict[str, Any],
-            persona_id: str,
-            runtime_mode_value: str,
-            scope_snapshot_id: str | None,
-        ) -> dict[str, Any]:
-            """Emit, persist, and return a denied tool step result."""
-            deny_reason = str(step_policy.get("reason") or f"Tool '{tool_name}' not permitted by policy")
-            reason_code = str(step_policy.get("reason_code") or "POLICY_DENIED")
-            _increment_persona_metric(
-                "persona_ws_policy_denials_total",
-                {
-                    "step_type": _bounded_label(step_type, allowed=_PERSONA_WS_ALLOWED_STEP_TYPES, fallback="mcp_tool"),
-                    "reason": _metric_reason_bucket(reason_code),
-                },
-            )
-            await _emit_notice(
-                session_id=session_id,
-                step_idx=step_idx,
-                tool=tool_name,
-                step_type=step_type,
-                level="warning",
-                reason_code=reason_code,
-                message=deny_reason,
-            )
-            result = _build_tool_result(
-                ok=False,
-                output=None,
-                error=deny_reason,
-                reason_code=reason_code,
-                policy=step_policy,
-            )
-            await _emit_and_persist_tool_step_result(
-                session_id=session_id,
-                plan_id=plan_id,
-                step_idx=step_idx,
-                step_type=step_type,
-                tool_name=tool_name,
-                result=result,
-                persona_id=persona_id,
-                runtime_mode_value=runtime_mode_value,
-                scope_snapshot_id=scope_snapshot_id,
-            )
-            return result
-
-        async def _execute_persona_tool_step(
-            *,
-            session_id: str,
-            plan_id: str,
-            step_idx: int,
-            step_type: str,
-            tool_name: str,
-            step_args: dict[str, Any],
-            step_policy: dict[str, Any],
-            why: str | None,
-            description: str | None,
-            persona_id: str,
-            runtime_mode_value: str,
-            scope_snapshot_id: str | None,
-        ) -> dict[str, Any]:
-            """Execute, emit, and persist one non-final persona tool step."""
-            await _emit_tool_call(
-                session_id=session_id,
-                plan_id=plan_id,
-                step_idx=step_idx,
-                step_type=step_type,
-                tool=tool_name,
-                args=step_args,
-                why=why,
-                policy=step_policy,
-            )
-            if step_type == "skill":
-                result = await _call_skill(
-                    tool_name,
-                    str(step_args.get("args") or ""),
-                    policy=step_policy,
-                )
-            else:
-                result = await _call_mcp_tool(
-                    tool_name,
-                    step_args,
-                    session_id=session_id,
-                    plan_id=plan_id,
-                    step_idx=step_idx,
-                    policy=step_policy,
-                    why=why,
-                    description=description,
-                    allowed_tools=step_policy.get("effective_allowed_tools")
-                    if isinstance(step_policy.get("effective_allowed_tools"), list)
-                    else None,
-                )
-            if isinstance(result.get("approval"), dict):
-                _store_pending_retry_approval(
-                    session_id=session_id,
-                    plan_id=plan_id,
-                    step_idx=step_idx,
-                    step_type=step_type,
-                    tool_name=tool_name,
-                    args=step_args,
-                    why=why,
-                    description=description,
-                )
-            visual_override = _persona_visual_override_payload_from_tool_result(
-                tool_name=tool_name,
-                result=result,
-                persona_id=persona_id,
-                session_id=session_id,
-            )
-            if visual_override:
-                result["visual_state_override"] = visual_override
-                await stream.send_json(
-                    {
-                        "event": "visual_state_override",
-                        **_next_ws_event_meta(session_id),
-                        **visual_override,
-                    }
-                )
-            await _emit_and_persist_tool_step_result(
-                session_id=session_id,
-                plan_id=plan_id,
-                step_idx=step_idx,
-                step_type=step_type,
-                tool_name=tool_name,
-                result=result,
-                persona_id=persona_id,
-                runtime_mode_value=runtime_mode_value,
-                scope_snapshot_id=scope_snapshot_id,
-            )
-            return result
-
-        async def _propose_plan(
-            text: str,
-            memory_context: list[str] | None = None,
-            persona_state_hints: dict[str, str] | None = None,
-            companion_context: dict[str, Any] | None = None,
-            persona_exemplar_sections: list[tuple[str, str, int]] | None = None,
-        ) -> dict:
-            steps = []
-            text_clean = str(text or "").strip()
-            t = text_clean.lower()
-            compact_state_hints = {
-                str(k).strip().lower(): str(v).strip()
-                for k, v in dict(persona_state_hints or {}).items()
-                if str(k).strip() and str(v).strip()
-            }
-            if t.startswith("skill:"):
-                payload = text_clean.split(":", 1)[1].strip()
-                if payload:
-                    skill_name, _, skill_args = payload.partition(" ")
-                    steps.append(
-                        {
-                            "idx": 0,
-                            "step_type": "skill",
-                            "tool": skill_name.strip().lower(),
-                            "args": {"args": skill_args.strip()},
-                            "description": f"Execute skill '{skill_name.strip()}'",
-                            "why": "Input explicitly requested skill execution.",
-                        }
-                    )
-                    return {"steps": steps}
-            if _persona_identity_query_requested(t) and compact_state_hints:
-                state_answer = _build_persona_state_identity_answer(compact_state_hints)
-                steps.append(
-                    {
-                        "idx": 0,
-                        "step_type": "final_answer",
-                        "tool": "summarize",
-                        "args": {"text": state_answer},
-                        "description": "Answer using persistent persona state docs",
-                        "why": "Identity/personality question with persistent persona state available.",
-                    }
-                )
-                return {"steps": steps}
-            if "http" in t or "ingest" in t or "url" in t:
-                steps.append(
-                    {
-                        "idx": 0,
-                        "step_type": "mcp_tool",
-                        "tool": "ingest_url",
-                        "args": {"url": text},
-                        "description": "Ingest the provided URL",
-                        "why": "Input looks like a URL or ingestion request.",
-                    }
-                )
-                steps.append(
-                    {
-                        "idx": 1,
-                        "step_type": "final_answer",
-                        "tool": "summarize",
-                        "args": {},
-                        "description": "Summarize the ingested content",
-                        "why": "User likely wants a concise summary after ingestion.",
-                    }
-                )
-            else:
-                query_text = text
-                compact_memories = [m.strip() for m in (memory_context or []) if str(m or "").strip()]
-                compact_state_lines = _build_persona_state_hint_lines(compact_state_hints)
-                companion_payload = dict(companion_context or {})
-                companion_knowledge_lines = [
-                    str(line).strip()
-                    for line in companion_payload.get("knowledge_lines", [])
-                    if str(line or "").strip()
-                ]
-                companion_goal_lines = [
-                    str(line).strip()
-                    for line in companion_payload.get("goal_lines", [])
-                    if str(line or "").strip()
-                ]
-                companion_activity_lines = [
-                    str(line).strip()
-                    for line in companion_payload.get("activity_lines", [])
-                    if str(line or "").strip()
-                ]
-                if compact_state_lines:
-                    query_text = f"{query_text}\n\nPersistent persona state hints:\n" + "\n".join(compact_state_lines)
-                if compact_memories:
-                    memory_lines = "\n".join(f"- {m}" for m in compact_memories[: _get_persona_memory_top_k()])
-                    query_text = f"{query_text}\n\nPersona memory hints:\n{memory_lines}"
-                if companion_knowledge_lines:
-                    query_text = (
-                        f"{query_text}\n\nCompanion knowledge:\n"
-                        + "\n".join(companion_knowledge_lines)
-                    )
-                if companion_goal_lines:
-                    query_text = (
-                        f"{query_text}\n\nActive companion goals:\n"
-                        + "\n".join(companion_goal_lines)
-                    )
-                if companion_activity_lines:
-                    query_text = (
-                        f"{query_text}\n\nRecent explicit companion activity:\n"
-                        + "\n".join(companion_activity_lines)
-                    )
-                applied_context_labels: list[str] = []
-                if compact_state_lines:
-                    applied_context_labels.append("persistent persona state")
-                if compact_memories:
-                    applied_context_labels.append("personalization memories")
-                if companion_knowledge_lines or companion_goal_lines or companion_activity_lines:
-                    applied_context_labels.append("companion context")
-                query_text = append_persona_exemplar_sections(query_text, persona_exemplar_sections)
-                has_exemplar_guidance = any(
-                    str(content or "").strip()
-                    for _, content, _ in list(persona_exemplar_sections or [])
-                )
-                if has_exemplar_guidance:
-                    applied_context_labels.append("persona exemplar guidance")
-                if applied_context_labels:
-                    why_text = (
-                        "Input appears to be a knowledge query with applied "
-                        f"{_join_applied_context_labels(applied_context_labels)}."
-                    )
-                else:
-                    why_text = "Input appears to be a knowledge query."
-                steps.append(
-                    {
-                        "idx": 0,
-                        "step_type": "rag_query",
-                        "tool": "rag_search",
-                        "args": {"query": query_text},
-                        "description": "Search your knowledge base",
-                        "why": why_text,
-                    }
-                )
-            return {"steps": steps}
-
-        async def _handle_persona_live_turn(
-            *,
-            msg: dict[str, Any],
-            text: str,
-            turn_type: str = "user_message",
-            source: str = "ws",
-        ) -> None:
-            normalized_text = str(text or "").strip()
-            original_session_id = msg.get("session_id")
-            session_id = _normalize_ws_identifier(original_session_id, fallback=default_session_id)
-            if str(original_session_id or "").strip() and str(original_session_id).strip() != session_id:
-                await _emit_notice(
-                    session_id=session_id,
-                    level="warning",
-                    message="Invalid session_id normalized to a safe identifier.",
-                    reason_code="SESSION_ID_NORMALIZED",
-                )
-            forbidden_client_fields = [
-                field_name
-                for field_name in ("persona_scope", "allowed_tools", "persona_audit", "metadata")
-                if field_name in msg
-            ]
-            if forbidden_client_fields:
-                await _emit_notice(
-                    session_id=session_id,
-                    level="warning",
-                    message="Ignored unsupported client-controlled security fields.",
-                    reason_code="SECURITY_FIELDS_IGNORED",
-                    ignored_fields=forbidden_client_fields,
-                )
-
-            runtime_context = _load_persona_policy_rules_for_session(
-                persona_scope_db,
-                session_id=session_id,
-                user_id=authenticated_user_id,
-            )
-            if bool(runtime_context.get("session_terminal", False)):
-                await _emit_notice(
-                    session_id=session_id,
-                    level="error",
-                    message="Persona session is stopped.",
-                    reason_code="SESSION_TERMINAL",
-                )
-                return
-            runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
-            runtime_mode = _bounded_label(
-                runtime_context.get("runtime_mode"),
-                allowed=_PERSONA_RUNTIME_MODES,
-                fallback="session_scoped",
-            )
-            runtime_scope_snapshot_id = str(runtime_context.get("scope_snapshot_id") or "").strip() or None
-            persona_policy_rules = normalize_policy_rules(runtime_context.get("policy_rules"))
-            session_exists = bool(runtime_context.get("session_exists", False))
-            _increment_persona_metric(
-                "persona_ws_runtime_mode_total",
-                {"mode": runtime_mode, "session_exists": "true" if session_exists else "false"},
-            )
-            _ = session_manager.create(
-                user_id=connection_user_id,
-                persona_id=runtime_persona_id,
-                resume_session_id=session_id,
-            )
-            _mark_live_control_stream_connected(session_id)
-            existing_preferences, activity_surface = _get_session_preferences_with_activity_surface(
-                session_manager=session_manager,
-                session_id=session_id,
-                user_id=connection_user_id,
-                persisted_preferences=runtime_context.get("preferences"),
-                persisted_activity_surface=runtime_context.get("activity_surface"),
-            )
-            configured_top_k = _get_persona_memory_top_k()
-            default_use_memory = _coerce_bool(
-                existing_preferences.get("use_memory_context"),
-                default=True,
-            )
-            requested_use_memory_context = _coerce_bool(
-                msg.get("use_memory_context"),
-                default=default_use_memory,
-            )
-            use_memory_context = requested_use_memory_context
-            default_use_companion_context = _coerce_bool(
-                existing_preferences.get("use_companion_context"),
-                default=True,
-            )
-            requested_use_companion_context = _coerce_bool(
-                msg.get("use_companion_context"),
-                default=default_use_companion_context,
-            )
-            use_companion_context = requested_use_companion_context
-            runtime_persona_state_context_default = _coerce_bool(
-                runtime_context.get("persona_state_context_default"),
-                default=True,
-            )
-            default_use_persona_state_context = _coerce_bool(
-                existing_preferences.get("use_persona_state_context"),
-                default=runtime_persona_state_context_default,
-            )
-            requested_use_persona_state_context = _coerce_bool(
-                msg.get("use_persona_state_context"),
-                default=default_use_persona_state_context,
-            )
-            state_context_override = "use_persona_state_context" in msg
-            use_persona_state_context = requested_use_persona_state_context
-            memory_allowed_by_mode = _memory_mode_allows_personalization_retrieval(
-                runtime_mode,
-                session_exists=session_exists,
-            )
-            if not memory_allowed_by_mode:
-                use_memory_context = False
-            state_context_allowed_by_mode = runtime_mode == "persistent_scoped"
-            if not state_context_allowed_by_mode:
-                use_persona_state_context = False
-            pref_top_k_raw = existing_preferences.get("memory_top_k", configured_top_k)
-            try:
-                pref_top_k = int(pref_top_k_raw)
-            except (TypeError, ValueError):
-                pref_top_k = configured_top_k
-            requested_top_k_raw = msg.get("memory_top_k", pref_top_k)
-            try:
-                memory_top_k = int(requested_top_k_raw)
-            except (TypeError, ValueError):
-                memory_top_k = pref_top_k
-            memory_top_k = max(1, min(memory_top_k, configured_top_k))
-            if "session_policy_rules" in msg:
-                session_policy_rules = normalize_policy_rules(msg.get("session_policy_rules"))
-            else:
-                session_policy_rules = _session_policy_rules_from_preferences(existing_preferences)
-            preferences_patch: dict[str, Any] = {
-                "use_memory_context": use_memory_context,
-                "use_companion_context": use_companion_context,
-                "use_persona_state_context": use_persona_state_context,
-                "memory_top_k": memory_top_k,
-            }
-            if "session_policy_rules" in msg:
-                preferences_patch["session_policy_rules"] = session_policy_rules
-            with contextlib.suppress(Exception):
-                session_manager.update_preferences(
-                    session_id=session_id,
-                    user_id=connection_user_id,
-                    preferences=preferences_patch,
-                )
-            with contextlib.suppress(Exception):
-                session_manager.update_preferences(
-                    session_id=session_id,
-                    user_id=connection_user_id,
-                    preferences={
-                        "last_input_source": source,
-                        "last_turn_type": turn_type,
-                    },
-                )
-            _ = _persist_persona_session_preferences(
-                persona_scope_db,
-                session_id=session_id,
-                user_id=authenticated_user_id,
-                base_preferences=runtime_context.get("persisted_preferences"),
-                patch_preferences=preferences_patch,
-            )
-            persona_turn_classifier = classify_persona_turn(normalized_text)
-            persona_exemplar_context = await resolve_persona_exemplar_runtime_context(
-                persona_scope_db=persona_scope_db,
-                user_id=authenticated_user_id,
-                persona_id=runtime_persona_id,
-                classifier=persona_turn_classifier,
-                current_turn_text=normalized_text,
-                lookup_limit=50,
-            )
-            persona_exemplar_assembly = persona_exemplar_context.assembly
-            persona_exemplar_selection = persona_exemplar_context.selection_metadata
-            client_message_id = _bounded_client_message_id(msg.get("client_message_id"))
-            turn_metadata = {
-                "source": source,
-                "use_memory_context": use_memory_context,
-                "use_companion_context": use_companion_context,
-                "use_persona_state_context": use_persona_state_context,
-                "memory_top_k": memory_top_k,
-                "session_policy_rule_count": len(session_policy_rules),
-                "runtime_mode": runtime_mode,
-                "session_exists": session_exists,
-                "persona_exemplar_selection": persona_exemplar_selection,
-            }
-            if client_message_id:
-                turn_metadata["client_message_id"] = client_message_id
-            await _record_turn(
-                session_id=session_id,
-                role="user",
-                content=normalized_text,
-                turn_type=turn_type,
-                metadata=turn_metadata,
-                persist_as_memory=False,
-                persona_id_override=runtime_persona_id,
-                runtime_mode_override=runtime_mode,
-                scope_snapshot_id_override=runtime_scope_snapshot_id,
-            )
-            memory_context: list[str] = []
-            if use_memory_context and memory_allowed_by_mode:
-                memories = retrieve_top_memories(
-                    user_id=authenticated_user_id,
-                    query_text=normalized_text,
-                    top_k=memory_top_k,
-                    persona_id=runtime_persona_id,
-                    runtime_mode=runtime_mode,
-                    scope_snapshot_id=runtime_scope_snapshot_id,
-                    session_id=session_id,
-                )
-                memory_context = [m.content for m in memories]
-            companion_context = {
-                "knowledge_lines": [],
-                "activity_lines": [],
-                "card_count": 0,
-                "activity_count": 0,
-            }
-            if use_companion_context:
-                companion_context = await asyncio.to_thread(
-                    load_companion_context,
-                    user_id=authenticated_user_id,
-                    query=normalized_text,
-                )
-            persona_state_hints: dict[str, str] = {}
-            if use_persona_state_context and state_context_allowed_by_mode:
-                persona_state_hints = _load_persona_state_hints_for_runtime(
-                    persona_scope_db,
-                    user_id=authenticated_user_id,
-                    persona_id=runtime_persona_id,
-                    runtime_mode=runtime_mode,
-                )
-            persona_state_fields = sorted(persona_state_hints.keys())
-            memory_usage = {
-                "enabled": use_memory_context,
-                "requested_enabled": requested_use_memory_context,
-                "requested_top_k": memory_top_k,
-                "applied_count": len(memory_context),
-                "runtime_mode": runtime_mode,
-                "persona_state_enabled": use_persona_state_context,
-                "persona_state_requested_enabled": requested_use_persona_state_context,
-                "persona_state_profile_default": runtime_persona_state_context_default,
-                "persona_state_mode_allowed": state_context_allowed_by_mode,
-                "persona_state_applied_count": len(persona_state_fields),
-                "persona_state_fields": persona_state_fields,
-            }
-            companion_usage = {
-                "enabled": use_companion_context,
-                "requested_enabled": requested_use_companion_context,
-                "mode": str(companion_context.get("mode") or "recent_fallback"),
-                "applied_card_count": int(companion_context.get("card_count", 0) or 0),
-                "applied_goal_count": int(companion_context.get("goal_count", 0) or 0),
-                "applied_activity_count": int(companion_context.get("activity_count", 0) or 0),
-            }
-            if use_memory_context and memory_context:
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="MEMORY_CONTEXT_APPLIED",
-                    message=f"Applied {len(memory_context)} personalization memories",
-                )
-            elif requested_use_memory_context and not memory_allowed_by_mode:
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="MEMORY_CONTEXT_MODE_DISABLED",
-                    message="Memory context is disabled for session_scoped personas.",
-                )
-            elif not use_memory_context:
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="MEMORY_CONTEXT_DISABLED",
-                    message="Memory context disabled for this message",
-                )
-            if use_companion_context and (
-                companion_usage["applied_card_count"]
-                or companion_usage["applied_goal_count"]
-                or companion_usage["applied_activity_count"]
-            ):
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="COMPANION_CONTEXT_APPLIED",
-                    message=(
-                        "Applied companion context from "
-                        f"{companion_usage['applied_card_count']} knowledge cards and "
-                        f"{companion_usage['applied_goal_count']} goals and "
-                        f"{companion_usage['applied_activity_count']} recent activities"
-                    ),
-                )
-            elif not use_companion_context:
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="COMPANION_CONTEXT_DISABLED",
-                    message="Companion context disabled for this message",
-                )
-            if persona_state_fields:
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="PERSONA_STATE_HINTS_APPLIED",
-                    message=f"Applied {len(persona_state_fields)} persona state docs",
-                )
-            elif state_context_override and requested_use_persona_state_context and not state_context_allowed_by_mode:
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="PERSONA_STATE_MODE_DISABLED",
-                    message="Persona state context is disabled for session_scoped personas.",
-                )
-            elif state_context_override and not use_persona_state_context:
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="PERSONA_STATE_DISABLED",
-                    message="Persona state context disabled for this message",
-                )
-            plan = await _propose_plan(
-                normalized_text,
-                memory_context=memory_context,
-                persona_state_hints=persona_state_hints,
-                companion_context=companion_context,
-                persona_exemplar_sections=persona_exemplar_assembly.sections,
-            )
-            plan = await asyncio.to_thread(
-                _apply_persona_runtime_explorer_to_plan,
-                base_plan=plan,
-                user_message=normalized_text,
-                session_id=session_id,
-                persona_id=runtime_persona_id,
-                runtime_mode=runtime_mode,
-                memory_context=memory_context,
-                persona_state_fields=persona_state_fields,
-                companion_usage=companion_usage,
-                persona_exemplar_selection=persona_exemplar_selection,
-                runtime_explorer_provider=runtime_explorer_provider,
-                include_diagnostics=True,
-            )
-            runtime_explorer_diagnostics = plan.pop(_PERSONA_RUNTIME_EXPLORER_DIAGNOSTICS_KEY, None)
-            runtime_explorer_selected_plan = bool(plan.pop(_PERSONA_RUNTIME_EXPLORER_SELECTED_KEY, False))
-            if isinstance(runtime_explorer_diagnostics, dict):
-                runtime_notice_reason = _runtime_explorer_notice_reason_code(runtime_explorer_diagnostics)
-                if runtime_notice_reason:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="warning",
-                        message=_runtime_explorer_notice_message(runtime_explorer_diagnostics),
-                        reason_code=runtime_notice_reason,
-                        runtime_explorer=runtime_explorer_diagnostics,
-                    )
-            plan_id = uuid.uuid4().hex
-            max_tool_steps = _get_persona_max_tool_steps()
-            proposed_steps = list(plan.get("steps", []))
-            if len(proposed_steps) > max_tool_steps:
-                proposed_steps = proposed_steps[:max_tool_steps]
-                await _emit_notice(
-                    session_id=session_id,
-                    level="warning",
-                    message=f"Plan truncated to max_tool_steps={max_tool_steps}",
-                    reason_code="PLAN_TRUNCATED",
-                )
-            try:
-                pending_plan = session_manager.put_plan(
-                    session_id=session_id,
-                    user_id=connection_user_id,
-                    persona_id=runtime_persona_id,
-                    plan_id=plan_id,
-                    steps=proposed_steps,
-                )
-            except ValueError as exc:
-                _cancel_persona_live_processing_notice(session_id)
-                await _emit_notice(
-                    session_id=session_id,
-                    level="error",
-                    message=str(exc),
-                    reason_code="PLAN_INVALID",
-                )
-                return
-            def _build_stored_steps_with_policy() -> tuple[list[dict[str, Any]], bool]:
-                stored: list[dict[str, Any]] = []
-                denied = False
-                for step in pending_plan.steps:
-                    step_type = _normalize_persona_step_type(step.step_type, tool_name=step.tool)
-                    policy = _evaluate_step_policy(
-                        step_type=step_type,
-                        tool_name=step.tool,
-                        args=step.args,
-                        persona_policy_rules=persona_policy_rules,
-                        session_policy_rules=session_policy_rules,
-                        session_scopes=session_scopes,
-                        allow_export=allow_export,
-                        allow_delete=allow_delete,
-                    )
-                    if not bool(policy.get("allow", False)):
-                        denied = True
-                        _increment_persona_metric(
-                            "persona_ws_policy_denials_total",
-                            {
-                                "step_type": _bounded_label(
-                                    step_type,
-                                    allowed=_PERSONA_WS_ALLOWED_STEP_TYPES,
-                                    fallback="mcp_tool",
-                                ),
-                                "reason": _metric_reason_bucket(policy.get("reason_code")),
-                            },
-                        )
-                    stored.append(
-                        {
-                            "idx": step.idx,
-                            "step_type": step_type,
-                            "tool": step.tool,
-                            "args": step.args,
-                            "description": step.description,
-                            "why": step.why,
-                            "policy": policy,
-                        }
-                    )
-                return stored, denied
-
-            async def _rewrite_runtime_policy_denial_to_safe_plan() -> list[dict[str, Any]] | None:
-                nonlocal pending_plan
-                safe_plan = _runtime_safe_denial_plan(_get_persona_runtime_explorer_config().safe_denial_text)
-                try:
-                    pending_plan = session_manager.put_plan(
-                        session_id=session_id,
-                        user_id=connection_user_id,
-                        persona_id=runtime_persona_id,
-                        plan_id=plan_id,
-                        steps=list(safe_plan.get("steps", [])),
-                    )
-                except ValueError as exc:
-                    _cancel_persona_live_processing_notice(session_id)
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        message=str(exc),
-                        reason_code="PLAN_INVALID",
-                    )
-                    return None
-                rewritten_steps, _has_safe_denial_policy_denial = _build_stored_steps_with_policy()
-                return rewritten_steps
-
-            stored_steps, has_policy_denial = _build_stored_steps_with_policy()
-            if runtime_explorer_selected_plan and has_policy_denial:
-                rewritten_steps = await _rewrite_runtime_policy_denial_to_safe_plan()
-                if rewritten_steps is None:
-                    return
-                stored_steps = rewritten_steps
-            await _emit_tool_plan(
-                session_id=session_id,
-                plan_id=plan_id,
-                steps=stored_steps,
-                memory=memory_usage,
-                companion=companion_usage,
-                persona_id_value=runtime_persona_id,
-            )
-
-        def _normalize_voice_runtime_config(msg: dict[str, Any]) -> dict[str, Any]:
-            voice_payload = msg.get("voice") if isinstance(msg.get("voice"), dict) else {}
-            stt_payload = msg.get("stt") if isinstance(msg.get("stt"), dict) else {}
-            tts_payload = msg.get("tts") if isinstance(msg.get("tts"), dict) else {}
-
-            normalized_trigger_phrases: list[str] = []
-            seen_phrases: set[str] = set()
-            for raw_phrase in voice_payload.get("trigger_phrases") or []:
-                phrase = str(raw_phrase or "").strip()
-                if not phrase or phrase in seen_phrases:
-                    continue
-                seen_phrases.add(phrase)
-                normalized_trigger_phrases.append(phrase)
-
-            return {
-                "trigger_phrases": normalized_trigger_phrases,
-                "auto_resume": _coerce_bool(voice_payload.get("auto_resume"), default=False),
-                "barge_in": _coerce_bool(voice_payload.get("barge_in"), default=False),
-                "wake_behavior": _bounded_label(
-                    voice_payload.get("wake_behavior"),
-                    allowed=_PERSONA_WAKE_BEHAVIORS,
-                    fallback="one_shot",
-                ),
-                "stt_language": str(stt_payload.get("language") or "").strip() or None,
-                "stt_model": str(stt_payload.get("model") or "").strip() or None,
-                "enable_vad": _coerce_bool(stt_payload.get("enable_vad"), default=True),
-                "vad_threshold": _clamp_persona_live_float(
-                    stt_payload.get("vad_threshold"),
-                    default=0.5,
-                    min_value=0.0,
-                    max_value=1.0,
-                ),
-                "vad_min_silence_ms": _clamp_persona_live_int(
-                    stt_payload.get("min_silence_ms"),
-                    default=250,
-                    min_value=50,
-                    max_value=10_000,
-                ),
-                "vad_turn_stop_secs": _clamp_persona_live_float(
-                    stt_payload.get("turn_stop_secs"),
-                    default=0.2,
-                    min_value=0.05,
-                    max_value=10.0,
-                ),
-                "vad_min_utterance_secs": _clamp_persona_live_float(
-                    stt_payload.get("min_utterance_secs"),
-                    default=0.4,
-                    min_value=0.0,
-                    max_value=10.0,
-                ),
-                "tts_provider": str(tts_payload.get("provider") or "").strip() or None,
-                "tts_voice": str(tts_payload.get("voice") or "").strip() or None,
-                "text_only_due_to_tts_failure": False,
-            }
+        _upsert_persona_live_session_summary_safe = st._upsert_persona_live_session_summary_safe
 
         while True:
-            raw = await stream.receive_text()
+            raw = await st.stream.receive_text()
             try:
-                msg = json.loads(raw)
+                st.msg = json.loads(raw)
             except Exception:
-                msg = {"type": "unknown", "raw": raw}
+                st.msg = {"type": "unknown", "raw": raw}
 
-            mtype = msg.get("type") or msg.get("event") or "unknown"
-            if mtype == "user_message":
-                _cancel_persona_live_processing_notice(
-                    _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
+            st.mtype = st.msg.get("type") or st.msg.get("event") or "unknown"
+            admission_session_id = _normalize_ws_identifier(st.msg.get("session_id"), fallback=st.default_session_id)
+            try:
+                admitted = await run_quiescent_operation(
+                    asyncio.to_thread(
+                        chacha_operation(independent=True)(_admit_persona_stream_session_id),
+                        st.persona_scope_db,
+                        session_manager=st.session_manager,
+                        session_id=admission_session_id,
+                        user_id=st.authenticated_user_id,
+                        connection_session_id=st.default_session_id,
+                    )
                 )
-                await _handle_persona_live_turn(
-                    msg=msg,
-                    text=msg.get("text") or msg.get("message") or "",
-                    turn_type="user_message",
-                    source="ws",
-                )
-            elif mtype == "voice_config":
-                original_session_id = msg.get("session_id")
-                session_id = _normalize_ws_identifier(original_session_id, fallback="")
-                if not session_id:
-                    await _emit_notice(
-                        session_id=default_session_id,
-                        level="error",
-                        message="session_id is required",
-                        reason_code="SESSION_ID_REQUIRED",
+            except (OSError, RuntimeError, ValueError, CharactersRAGDBError) as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Persona session admission lookup failed")
+                if st.mtype == "voice_prepare":
+                    await _send_voice_session_unavailable(
+                        st.stream, session_id=admission_session_id,
+                        client_message_id=_bounded_client_message_id(st.msg.get("client_message_id")),
                     )
                     continue
-                if str(original_session_id or "").strip() != session_id:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="warning",
-                        message="Invalid session_id normalized to a safe identifier.",
-                        reason_code="SESSION_ID_NORMALIZED",
-                    )
-                runtime_context = _load_persona_policy_rules_for_session(
-                    persona_scope_db,
-                    session_id=session_id,
-                    user_id=authenticated_user_id,
-                )
-                if bool(runtime_context.get("session_terminal", False)):
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        message="Persona session is stopped.",
-                        reason_code="SESSION_TERMINAL",
-                    )
-                    continue
-                runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
-                _ = session_manager.create(
-                    user_id=connection_user_id,
-                    persona_id=runtime_persona_id,
-                    resume_session_id=session_id,
-                )
-                _mark_live_control_stream_connected(session_id)
-                voice_runtime = _normalize_voice_runtime_config(msg)
-                session_manager.update_preferences(
-                    session_id=session_id,
-                    user_id=connection_user_id,
-                    preferences={"voice_runtime": voice_runtime},
-                )
-                _upsert_persona_live_session_summary_safe(
-                    session_id=session_id,
-                    voice_runtime=voice_runtime,
-                )
-                _clear_persona_live_wake_state(session_id)
-                _cleanup_persona_live_stt_state(session_id)
                 await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    message="Voice runtime updated for this live session.",
-                    reason_code="VOICE_CONFIG_UPDATED",
+                    session_id=admission_session_id, level="error",
+                    reason_code="SESSION_ADMISSION_FAILED",
+                    client_message_id=_bounded_client_message_id(st.msg.get("client_message_id")),
+                    message="Session ownership could not be checked. Reconnect and try again.",
                 )
-            elif mtype == "wake_activation":
-                original_session_id = msg.get("session_id")
-                session_id = _normalize_ws_identifier(original_session_id, fallback="")
-                if not session_id:
-                    await _emit_notice(
-                        session_id=default_session_id,
-                        level="error",
-                        message="session_id is required",
-                        reason_code="SESSION_ID_REQUIRED",
+                continue
+            if not admitted:
+                if st.mtype == "voice_prepare":
+                    await _send_voice_session_unavailable(
+                        st.stream, session_id=admission_session_id,
+                        client_message_id=_bounded_client_message_id(st.msg.get("client_message_id")),
                     )
                     continue
-                matched_phrase = str(msg.get("matched_phrase") or "").strip()
-                detector_kind = _bounded_label(
-                    msg.get("detector_kind"),
-                    allowed={"browser_transcript", "native_companion", "test"},
-                    fallback="browser_transcript",
-                )
-                saved_phrases = await _get_saved_wake_phrases_for_session(session_id)
-                runtime_preferences = session_manager.get_preferences(
-                    session_id=session_id,
-                    user_id=connection_user_id,
-                )
-                voice_runtime = runtime_preferences.get("voice_runtime")
-                runtime_phrases = (
-                    list(voice_runtime.get("trigger_phrases") or [])
-                    if isinstance(voice_runtime, dict)
-                    else []
-                )
-                wake_behavior = _bounded_label(
-                    voice_runtime.get("wake_behavior")
-                    if isinstance(voice_runtime, dict)
-                    else None,
-                    allowed=_PERSONA_WAKE_BEHAVIORS,
-                    fallback="one_shot",
-                )
-                saved_match = _match_persona_wake_phrase(matched_phrase, saved_phrases)
-                runtime_match = _match_persona_wake_phrase(matched_phrase, runtime_phrases)
-                if not saved_match or not runtime_match:
-                    wake_rejection_reason = "phrase_not_configured"
-                    if not saved_match and runtime_match:
-                        wake_rejection_reason = "not_saved_in_profile"
-                    elif saved_match and not runtime_match:
-                        wake_rejection_reason = "missing_from_runtime_config"
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="warning",
-                        reason_code="WAKE_ACTIVATION_REJECTED",
-                        message="Wake activation was rejected for this persona session.",
-                        wake_rejection_reason=wake_rejection_reason,
-                    )
-                    continue
-
-                expires_at: float | None = None
-                if wake_behavior in {"one_shot", "push_to_talk_after_wake"}:
-                    expires_at = time.monotonic() + _get_persona_wake_no_command_timeout_s()
-                persona_live_wake_state_by_session[session_id] = {
-                    "wake_behavior": wake_behavior,
-                    "matched_phrase": saved_match,
-                    "detector_kind": detector_kind,
-                    "expires_at_monotonic": expires_at,
-                }
                 await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="WAKE_ACTIVATION_ACCEPTED",
-                    message="Wake activation accepted for this live session.",
-                    wake_behavior=wake_behavior,
-                    detector_kind=detector_kind,
+                    session_id=admission_session_id, level="error",
+                    reason_code="SESSION_ID_UNAVAILABLE",
+                    client_message_id=_bounded_client_message_id(st.msg.get("client_message_id")),
+                    message="Connect an owned session or use the temporary session ID offered by this connection.",
                 )
-            elif mtype == "wake_deactivation":
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback="")
-                if not session_id:
-                    await _emit_notice(
-                        session_id=default_session_id,
-                        level="error",
-                        message="session_id is required",
-                        reason_code="SESSION_ID_REQUIRED",
-                    )
-                    continue
-                reason = _bounded_label(
-                    msg.get("reason"),
-                    allowed=_PERSONA_WAKE_DEACTIVATION_REASONS,
-                    fallback="disarmed",
-                )
-                _clear_persona_live_wake_state(session_id)
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="WAKE_DEACTIVATED",
-                    message="Wake activation cleared for this live session.",
-                    reason=reason,
-                )
-            elif mtype == "voice_commit":
-                original_session_id = msg.get("session_id")
-                session_id = _normalize_ws_identifier(original_session_id, fallback="")
-                if not session_id:
-                    await _emit_notice(
-                        session_id=default_session_id,
-                        level="error",
-                        message="session_id is required",
-                        reason_code="SESSION_ID_REQUIRED",
-                    )
-                    continue
-                _cancel_persona_live_processing_notice(session_id)
-                state = persona_live_stt_state_by_session.get(session_id) or {}
-                if bool(state.get("current_utterance_committed")) and not _current_persona_live_transcript(
-                    session_id
-                ):
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="info",
-                        reason_code="VOICE_COMMIT_IGNORED_ALREADY_COMMITTED",
-                        message="This utterance was already committed.",
-                        commit_source=str(state.get("current_commit_source") or "vad_auto"),
-                        transcript=str(state.get("committed_transcript") or "").strip() or None,
-                    )
-                    continue
-                transcript = str(msg.get("transcript") or msg.get("text") or "").strip()
-                if not transcript:
-                    transcript = _current_persona_live_transcript(session_id)
-                if not transcript:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        message="transcript is required",
-                        reason_code="TRANSCRIPT_REQUIRED",
-                    )
-                    continue
-                runtime_context = _load_persona_policy_rules_for_session(
-                    persona_scope_db,
-                    session_id=session_id,
-                    user_id=authenticated_user_id,
-                )
-                if bool(runtime_context.get("session_terminal", False)):
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        message="Persona session is stopped.",
-                        reason_code="SESSION_TERMINAL",
-                    )
-                    continue
-                await _commit_persona_live_turn(
-                    session_id=session_id,
-                    transcript=transcript,
-                    commit_source="manual",
-                    source=str(msg.get("source") or "persona_live_voice").strip()
-                    or "persona_live_voice",
-                    client_message_id=msg.get("client_message_id"),
-                )
-            elif mtype == "audio_chunk":
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
-                runtime_context = _load_persona_policy_rules_for_session(
-                    persona_scope_db,
-                    session_id=session_id,
-                    user_id=authenticated_user_id,
-                )
-                if bool(runtime_context.get("session_terminal", False)):
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        message="Persona session is stopped.",
-                        reason_code="SESSION_TERMINAL",
-                    )
-                    continue
-                runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
-                _mark_live_control_stream_connected(session_id)
-                runtime_mode = _bounded_label(
-                    runtime_context.get("runtime_mode"),
-                    allowed=_PERSONA_RUNTIME_MODES,
-                    fallback="session_scoped",
-                )
-                runtime_scope_snapshot_id = str(runtime_context.get("scope_snapshot_id") or "").strip() or None
-                audio_format = str(msg.get("audio_format") or "pcm16").strip().lower()
-                if audio_format not in allowed_audio_formats:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        reason_code="AUDIO_FORMAT_UNSUPPORTED",
-                        message=f"Unsupported audio_format '{audio_format}'",
-                    )
-                    continue
-
-                try:
-                    audio_bytes = _decode_audio_chunk(
-                        str(msg.get("bytes_base64") or ""),
-                        max_decoded_bytes=audio_chunk_max_bytes,
-                    )
-                except ValueError as exc:
-                    error_message = str(exc)
-                    reason_code = "AUDIO_CHUNK_INVALID"
-                    if (
-                        "exceeds max bytes" in error_message
-                        or "projected decoded size exceeds" in error_message
-                    ):
-                        reason_code = "AUDIO_CHUNK_TOO_LARGE"
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        message=error_message,
-                        reason_code=reason_code,
-                    )
-                    continue
-
-                if len(audio_bytes) > audio_chunk_max_bytes:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        reason_code="AUDIO_CHUNK_TOO_LARGE",
-                        message=f"Audio chunk exceeds max bytes ({len(audio_bytes)} > {audio_chunk_max_bytes})",
-                    )
-                    continue
-
-                now_mono = time.monotonic()
-                session_window = audio_rate_windows[session_id]
-                while session_window and (now_mono - session_window[0]) >= 60.0:
-                    session_window.popleft()
-                if len(session_window) >= audio_chunks_per_minute:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="warning",
-                        reason_code="AUDIO_RATE_LIMITED",
-                        message=f"Audio chunk rate limit exceeded ({audio_chunks_per_minute}/minute)",
-                    )
-                    continue
-                session_window.append(now_mono)
-
-                timestamp_ms = int(time.time() * 1000)
-                transcript_delta = ""
-                auto_commit_triggered = False
-                should_fallback_to_scaffold = True
-                buffer_updated_from_snapshot = False
-                stt_state, _voice_runtime = _get_or_create_persona_live_stt_state(session_id)
-                if stt_state is not None:
-                    should_fallback_to_scaffold = False
-                    transcriber = stt_state.get("transcriber")
-                    turn_detector = stt_state.get("turn_detector")
-                    try:
-                        normalized_audio = _normalize_persona_live_stt_audio(
-                            audio_bytes,
-                            audio_format=audio_format,
-                        )
-                        if turn_detector is None or not bool(getattr(turn_detector, "available", False)):
-                            await _ensure_persona_live_manual_mode_notice(session_id, stt_state)
-                        previous_snapshot = str(
-                            voice_transcript_buffer_by_session.get(session_id) or ""
-                        ).strip()
-                        result = await transcriber.process_audio_chunk(normalized_audio)
-                        if isinstance(result, dict):
-                            next_snapshot = _persona_live_transcript_snapshot(
-                                transcriber=transcriber,
-                                result=result,
-                            )
-                        else:
-                            next_snapshot = str(transcriber.get_full_transcript() or "").strip()
-                        next_snapshot = str(next_snapshot or "").strip()
-                        if next_snapshot and bool(stt_state.get("current_utterance_committed")):
-                            _clear_persona_live_commit_state(stt_state)
-                        if next_snapshot:
-                            voice_transcript_buffer_by_session[session_id] = next_snapshot
-                            buffer_updated_from_snapshot = True
-                        transcript_delta = _persona_live_forward_delta(
-                            previous_snapshot,
-                            next_snapshot,
-                        )
-                        if turn_detector is not None and bool(getattr(turn_detector, "available", False)):
-                            auto_commit_triggered = bool(turn_detector.observe(normalized_audio))
-                            if not bool(getattr(turn_detector, "available", False)):
-                                stt_state["manual_mode_reason"] = str(
-                                    getattr(turn_detector, "unavailable_reason", "") or "vad_unavailable"
-                                )
-                                await _ensure_persona_live_manual_mode_notice(session_id, stt_state)
-                                auto_commit_triggered = False
-                    except Exception as exc:
-                        logger.debug(
-                            "persona live STT processing failed for session {}: {}",
-                            session_id,
-                            exc,
-                        )
-                        _cleanup_persona_live_stt_state(session_id)
-                        should_fallback_to_scaffold = True
-
-                if should_fallback_to_scaffold:
-                    transcript_delta = await _transcribe_audio_chunk(
-                        audio_bytes,
-                        audio_format=audio_format,
-                    )
-                if transcript_delta:
-                    transcript_seq = transcript_seq_by_session[session_id]
-                    transcript_seq_by_session[session_id] += 1
-                    if not buffer_updated_from_snapshot:
-                        existing_buffer = str(
-                            voice_transcript_buffer_by_session.get(session_id) or ""
-                        ).strip()
-                        voice_transcript_buffer_by_session[session_id] = (
-                            f"{existing_buffer} {transcript_delta}".strip()
-                            if existing_buffer
-                            else transcript_delta
-                        )
-                    await stream.send_json(
-                        {
-                            "event": "partial_transcript",
-                            "session_id": session_id,
-                            "text_delta": transcript_delta,
-                            "audio_format": audio_format,
-                            "seq": transcript_seq,
-                            "timestamp_ms": timestamp_ms,
-                        }
-                    )
-
-                if auto_commit_triggered:
-                    _ = await _commit_persona_live_turn(
-                        session_id=session_id,
-                        transcript=_current_persona_live_transcript(session_id),
-                        commit_source="vad_auto",
-                        source="persona_live_voice_auto",
-                        client_message_id=msg.get("client_message_id"),
-                    )
-
-                if "tts_text" not in msg:
-                    continue
-
-                tts_text = str(msg.get("tts_text") or f"You said: {transcript_delta or 'audio received.'}")
-                tts_source_len = len(tts_text.encode("utf-8"))
-                tts_chunks = await _generate_tts_audio_chunks(
-                    tts_text,
-                    audio_format=audio_format,
-                    chunk_size_bytes=tts_chunk_size_bytes,
-                    max_chunks=tts_max_chunks,
-                    max_total_bytes=tts_max_total_bytes,
-                )
-                emitted_tts_bytes = sum(len(chunk) for chunk in tts_chunks)
-                if tts_chunks and emitted_tts_bytes < tts_source_len:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="warning",
-                        reason_code="TTS_OUTPUT_TRUNCATED",
-                        message=f"TTS output truncated ({emitted_tts_bytes} of {tts_source_len} bytes)",
-                    )
-
-                total_chunks = len(tts_chunks)
-                for idx, chunk in enumerate(tts_chunks):
-                    if tts_in_flight_by_session[session_id] >= tts_max_in_flight_chunks:
-                        await _emit_notice(
-                            session_id=session_id,
-                            level="warning",
-                            reason_code="TTS_BACKPRESSURE_DROP",
-                            message=f"Dropping TTS chunk due to in-flight limit ({tts_max_in_flight_chunks})",
-                        )
-                        break
-
-                    chunk_seq = tts_seq_by_session[session_id]
-                    tts_seq_by_session[session_id] += 1
-                    chunk_id = uuid.uuid4().hex
-                    tts_in_flight_by_session[session_id] += 1
-                    await stream.send_json(
-                        {
-                            "event": "tts_audio",
-                            "session_id": session_id,
-                            "audio_format": audio_format,
-                            "chunk_id": chunk_id,
-                            "chunk_index": idx,
-                            "chunk_count": total_chunks,
-                            "seq": chunk_seq,
-                            "timestamp_ms": int(time.time() * 1000),
-                        }
-                    )
-                    try:
-                        await stream.ws.send_bytes(chunk)
-                    except Exception as exc:
-                        await _emit_notice(
-                            session_id=session_id,
-                            level="warning",
-                            message=f"Failed to send tts audio binary chunk: {exc}",
-                            reason_code="TTS_SEND_FAILED",
-                        )
-                        tts_in_flight_by_session[session_id] = max(
-                            0, tts_in_flight_by_session[session_id] - 1
-                        )
-                        break
-                    tts_in_flight_by_session[session_id] = max(
-                        0, tts_in_flight_by_session[session_id] - 1
-                    )
-                await _record_turn(
-                    session_id=session_id,
-                    role="assistant",
-                    content=tts_text,
-                    turn_type="tts_audio",
-                    metadata={"audio_format": audio_format, "chunks": len(tts_chunks)},
-                    persist_as_memory=False,
-                    persona_id_override=runtime_persona_id,
-                    runtime_mode_override=runtime_mode,
-                    scope_snapshot_id_override=runtime_scope_snapshot_id,
-                )
-            elif mtype == "confirm_plan":
-                if not await _is_stream_auth_valid():
-                    await _close_for_auth_revocation()
+                continue
+            if st.mtype == "user_message":
+                if await st._on_user_message():
                     break
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
-                plan_id = _normalize_ws_identifier(msg.get("plan_id"), fallback="")
-                if not plan_id:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        message="plan_id is required",
-                        reason_code="PLAN_ID_REQUIRED",
-                    )
-                    continue
-
-                approved_steps_raw = msg.get("approved_steps", [])
-                if not isinstance(approved_steps_raw, list):
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        message="approved_steps must be a list",
-                        reason_code="APPROVED_STEPS_INVALID",
-                    )
-                    continue
-                approved_step_indices: list[int] = []
-                for raw_idx in approved_steps_raw:
-                    try:
-                        approved_step_indices.append(int(raw_idx))
-                    except (TypeError, ValueError):
-                        continue
-                if not approved_step_indices:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="warning",
-                        message="No valid approved steps",
-                        reason_code="APPROVED_STEPS_EMPTY",
-                    )
-                    continue
-                max_tool_steps = _get_persona_max_tool_steps()
-                approved_step_indices = sorted(set(approved_step_indices))[:max_tool_steps]
-
-                pending_plan = session_manager.get_plan(
-                    session_id=session_id,
-                    plan_id=plan_id,
-                    user_id=connection_user_id,
-                    consume=True,
-                )
-                if pending_plan is None:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        message="Invalid plan_id/session_id",
-                        reason_code="PLAN_NOT_FOUND",
-                    )
-                    continue
-
-                runtime_context = _load_persona_policy_rules_for_session(
-                    persona_scope_db,
-                    session_id=session_id,
-                    user_id=authenticated_user_id,
-                )
-                runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
-                runtime_mode = _bounded_label(
-                    runtime_context.get("runtime_mode"),
-                    allowed=_PERSONA_RUNTIME_MODES,
-                    fallback="session_scoped",
-                )
-                runtime_scope_snapshot_id = str(runtime_context.get("scope_snapshot_id") or "").strip() or None
-                persona_policy_rules = normalize_policy_rules(runtime_context.get("policy_rules"))
-                current_preferences, activity_surface = _get_session_preferences_with_activity_surface(
-                    session_manager=session_manager,
-                    session_id=session_id,
-                    user_id=connection_user_id,
-                    persisted_preferences=runtime_context.get("preferences"),
-                    persisted_activity_surface=runtime_context.get("activity_surface"),
-                )
-                if "session_policy_rules" in msg:
-                    session_policy_rules = normalize_policy_rules(msg.get("session_policy_rules"))
-                    with contextlib.suppress(Exception):
-                        session_manager.update_preferences(
-                            session_id=session_id,
-                            user_id=connection_user_id,
-                            preferences={"session_policy_rules": session_policy_rules},
-                        )
-                    _ = _persist_persona_session_preferences(
-                        persona_scope_db,
-                        session_id=session_id,
-                        user_id=authenticated_user_id,
-                        base_preferences=runtime_context.get("persisted_preferences"),
-                        patch_preferences={"session_policy_rules": session_policy_rules},
-                    )
-                else:
-                    session_policy_rules = _session_policy_rules_from_preferences(current_preferences)
-
-                executed_steps = 0
-                for step in pending_plan.steps:
-                    if step.idx not in approved_step_indices:
-                        continue
-                    step_type = _normalize_persona_step_type(step.step_type, tool_name=step.tool)
-                    step_policy = _evaluate_step_policy(
-                        step_type=step_type,
-                        tool_name=step.tool,
-                        args=step.args,
-                        persona_policy_rules=persona_policy_rules,
-                        session_policy_rules=session_policy_rules,
-                        session_scopes=session_scopes,
-                        allow_export=allow_export,
-                        allow_delete=allow_delete,
-                    )
-                    if not bool(step_policy.get("allow", False)):
-                        await _emit_denied_tool_step(
-                            session_id=session_id,
-                            plan_id=plan_id,
-                            step_idx=step.idx,
-                            step_type=step_type,
-                            tool_name=step.tool,
-                            step_policy=step_policy,
-                            persona_id=runtime_persona_id,
-                            runtime_mode_value=runtime_mode,
-                            scope_snapshot_id=runtime_scope_snapshot_id,
-                        )
-                        executed_steps += 1
-                        continue
-
-                    if step_type == "final_answer":
-                        executed_steps += 1
-                        assistant_text = str(
-                            (step.args or {}).get("text")
-                            or step.description
-                            or "Final answer step executed."
-                        )
-                        _ = await asyncio.to_thread(
-                            record_persona_session_summarized,
-                            user_id=authenticated_user_id,
-                            session_id=session_id,
-                            persona_id=runtime_persona_id,
-                            plan_id=plan_id,
-                            step_idx=step.idx,
-                            runtime_mode=runtime_mode,
-                            scope_snapshot_id=runtime_scope_snapshot_id,
-                            summary_text=assistant_text,
-                            surface=activity_surface,
-                        )
-                        await _record_turn(
-                            session_id=session_id,
-                            role="assistant",
-                            content=assistant_text,
-                            turn_type="assistant_delta",
-                            metadata={"source": "plan", "step_idx": step.idx, "step_type": step_type},
-                            persist_as_memory=True,
-                            persona_id_override=runtime_persona_id,
-                            runtime_mode_override=runtime_mode,
-                            scope_snapshot_id_override=runtime_scope_snapshot_id,
-                            memory_kind="summary",
-                        )
-                        await _emit_assistant_delta(
-                            session_id=session_id,
-                            step_idx=step.idx,
-                            text_delta=assistant_text,
-                        )
-                        await _emit_persona_live_tts_for_assistant_text(
-                            session_id=session_id,
-                            assistant_text=assistant_text,
-                        )
-                        continue
-
-                    executed_steps += 1
-                    result = await _execute_persona_tool_step(
-                        session_id=session_id,
-                        plan_id=plan_id,
-                        step_idx=step.idx,
-                        step_type=step_type,
-                        tool_name=step.tool,
-                        step_args=step.args or {},
-                        step_policy=step_policy,
-                        why=step.why,
-                        description=step.description,
-                        persona_id=runtime_persona_id,
-                        runtime_mode_value=runtime_mode,
-                        scope_snapshot_id=runtime_scope_snapshot_id,
-                    )
-                    _ = await asyncio.to_thread(
-                        record_persona_tool_executed,
-                        user_id=authenticated_user_id,
-                        session_id=session_id,
-                        persona_id=runtime_persona_id,
-                        plan_id=plan_id,
-                        step_idx=step.idx,
-                        step_type=step_type,
-                        tool_name=step.tool,
-                        runtime_mode=runtime_mode,
-                        scope_snapshot_id=runtime_scope_snapshot_id,
-                        outcome=result,
-                        surface=activity_surface,
-                    )
-                if executed_steps == 0:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="warning",
-                        message="No approved steps matched plan",
-                        reason_code="APPROVED_STEPS_NO_MATCH",
-                    )
-            elif mtype == "retry_tool_call":
-                if not await _is_stream_auth_valid():
-                    await _close_for_auth_revocation()
+            elif st.mtype in {"voice_prepare", "voice_stop"}:
+                if await st._on_voice_prepare_or_stop():
                     break
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
-                plan_id = _normalize_ws_identifier(msg.get("plan_id"), fallback="")
-                tool_name = str(msg.get("tool") or "").strip()
-                if not tool_name:
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        message="tool is required",
-                        reason_code="TOOL_REQUIRED",
-                    )
-                    continue
-                try:
-                    step_idx = int(msg.get("step_idx"))
-                except (TypeError, ValueError):
-                    await _emit_notice(
-                        session_id=session_id,
-                        level="error",
-                        message="step_idx must be an integer",
-                        reason_code="STEP_IDX_INVALID",
-                    )
-                    continue
-                step_type = _normalize_persona_step_type(
-                    str(msg.get("step_type") or "mcp_tool"),
-                    tool_name=tool_name,
-                )
-                pending_retry = _consume_pending_retry_approval(
-                    session_id=session_id,
-                    plan_id=plan_id,
-                    step_idx=step_idx,
-                    tool_name=tool_name,
-                )
-                if pending_retry is None:
-                    await _emit_notice(
-                        session_id=session_id,
-                        step_idx=step_idx,
-                        tool=tool_name,
-                        step_type=step_type,
-                        level="warning",
-                        message="No pending approval retry found for this tool step",
-                        reason_code="APPROVAL_RETRY_NOT_FOUND",
-                    )
-                    continue
-                plan_id = str(pending_retry.get("plan_id") or plan_id)
-                step_idx = int(pending_retry.get("step_idx") or step_idx)
-                tool_name = str(pending_retry.get("tool") or tool_name)
-                step_type = _normalize_persona_step_type(
-                    pending_retry.get("step_type"),
-                    tool_name=tool_name,
-                )
-                step_args = pending_retry.get("args")
-                if not isinstance(step_args, dict):
-                    step_args = {}
-                why = str(pending_retry.get("why") or "").strip() or None
-                description = str(pending_retry.get("description") or "").strip() or None
+            elif st.mtype == "voice_config":
+                if await st._on_voice_config():
+                    break
+            elif st.mtype == "wake_activation":
+                if await st._on_wake_activation():
+                    break
+            elif st.mtype == "wake_deactivation":
+                if await st._on_wake_deactivation():
+                    break
+            elif st.mtype == "voice_commit":
+                if await st._on_voice_commit():
+                    break
+            elif st.mtype == "audio_chunk":
+                if await st._on_audio_chunk():
+                    break
 
-                runtime_context = _load_persona_policy_rules_for_session(
-                    persona_scope_db,
-                    session_id=session_id,
-                    user_id=authenticated_user_id,
-                )
-                runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
-                runtime_mode = _bounded_label(
-                    runtime_context.get("runtime_mode"),
-                    allowed=_PERSONA_RUNTIME_MODES,
-                    fallback="session_scoped",
-                )
-                runtime_scope_snapshot_id = str(runtime_context.get("scope_snapshot_id") or "").strip() or None
-                persona_policy_rules = normalize_policy_rules(runtime_context.get("policy_rules"))
-                current_preferences = session_manager.get_preferences(
-                    session_id=session_id,
-                    user_id=connection_user_id,
-                )
-                session_policy_rules = _session_policy_rules_from_preferences(current_preferences)
-                step_policy = _evaluate_step_policy(
-                    step_type=step_type,
-                    tool_name=tool_name,
-                    args=step_args,
-                    persona_policy_rules=persona_policy_rules,
-                    session_policy_rules=session_policy_rules,
-                    session_scopes=session_scopes,
-                    allow_export=allow_export,
-                    allow_delete=allow_delete,
-                )
-                if not bool(step_policy.get("allow", False)):
-                    await _emit_denied_tool_step(
-                        session_id=session_id,
-                        plan_id=plan_id,
-                        step_idx=step_idx,
-                        step_type=step_type,
-                        tool_name=tool_name,
-                        step_policy=step_policy,
-                        persona_id=runtime_persona_id,
-                        runtime_mode_value=runtime_mode,
-                        scope_snapshot_id=runtime_scope_snapshot_id,
-                    )
-                    continue
-
-                await _execute_persona_tool_step(
-                    session_id=session_id,
-                    plan_id=plan_id,
-                    step_idx=step_idx,
-                    step_type=step_type,
-                    tool_name=tool_name,
-                    step_args=step_args,
-                    step_policy=step_policy,
-                    why=why,
-                    description=description,
-                    persona_id=runtime_persona_id,
-                    runtime_mode_value=runtime_mode,
-                    scope_snapshot_id=runtime_scope_snapshot_id,
-                )
-            elif mtype == "cancel":
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
-                reason = str(msg.get("reason") or "user_cancelled")
-                _cancel_persona_live_processing_notice(session_id)
-                cleared = session_manager.clear_plans(session_id=session_id, user_id=connection_user_id)
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="PLAN_CANCELLED",
-                    message=f"Cancelled pending work ({cleared} plan(s) cleared): {reason}",
-                )
+            elif st.mtype == "confirm_plan":
+                if await st._on_confirm_plan():
+                    break
+            elif st.mtype == "retry_tool_call":
+                if await st._on_retry_tool_call():
+                    break
+            elif st.mtype == "cancel":
+                if await st._on_cancel():
+                    break
             else:
-                session_id = _normalize_ws_identifier(msg.get("session_id"), fallback=default_session_id)
-                runtime_context = _load_persona_policy_rules_for_session(
-                    persona_scope_db,
-                    session_id=session_id,
-                    user_id=authenticated_user_id,
-                )
-                runtime_persona_id = str(runtime_context.get("persona_id") or _DEFAULT_PERSONA_ID).strip() or _DEFAULT_PERSONA_ID
-                runtime_mode = _bounded_label(
-                    runtime_context.get("runtime_mode"),
-                    allowed=_PERSONA_RUNTIME_MODES,
-                    fallback="session_scoped",
-                )
-                runtime_scope_snapshot_id = str(runtime_context.get("scope_snapshot_id") or "").strip() or None
-                assistant_text = "(scaffold)"
-                await _emit_assistant_delta(
-                    session_id=session_id,
-                    text_delta=assistant_text,
-                )
-                await _emit_notice(
-                    session_id=session_id,
-                    level="info",
-                    reason_code="ECHO_EVENT",
-                    message=f"echo: {mtype}",
-                )
-                await _record_turn(
-                    session_id=session_id,
-                    role="assistant",
-                    content=assistant_text,
-                    turn_type="assistant_delta",
-                    metadata={"echo_type": str(mtype)},
-                    persist_as_memory=False,
-                    persona_id_override=runtime_persona_id,
-                    runtime_mode_override=runtime_mode,
-                    scope_snapshot_id_override=runtime_scope_snapshot_id,
-                )
+                if await st._on_other_frame():
+                    break
+
     except WebSocketDisconnect:
-        if auth_revoked_event is not None and auth_revoked_event.is_set():
+        if st.auth_revoked_event is not None and st.auth_revoked_event.is_set():
             logger.info("Persona stream disconnected after auth revalidation failure")
         else:
             logger.info("Persona stream disconnected")
     except Exception as e:
         logger.warning(f"Persona stream error: {e}")
-        if stream is not None:
+        if st.stream is not None:
             with contextlib.suppress(Exception):
-                await stream.error("internal_error", "Internal error")
+                await st.stream.error("internal_error", "Internal error")
         else:
             with contextlib.suppress(Exception):
-                await ws.close(code=1011)
+                await st.ws.close(code=1011)
     finally:
-        if auth_watchdog_stop is not None:
-            auth_watchdog_stop.set()
-        if auth_watchdog_task is not None:
-            auth_watchdog_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await auth_watchdog_task
-        for session_id in list(persona_live_summary_sessions_seen):
-            _upsert_persona_live_session_summary_safe(
-                session_id=session_id,
-                voice_runtime=None,
-                finalize=True,
-            )
-        for session_id in list(observed_live_control_session_ids):
-            if live_control_stream_user_id:
-                persona_live_stream_registry.mark_disconnected(
-                    user_id=live_control_stream_user_id,
-                    session_id=session_id,
+        # ASGI servers may cancel the request scope on disconnect. Complete
+        # owned cleanup under that scope rather than abandoning model workers.
+        from anyio import CancelScope
+
+        with CancelScope(shield=True):
+            for session_id in list(st.observed_live_control_session_ids):
+                if st.live_control_stream_user_id:
+                    persona_live_voice_registry.clear(user_id=st.live_control_stream_user_id, session_id=session_id, connection_id=st.voice_connection_id)
+                    persona_live_stream_registry.mark_disconnected(
+                        user_id=st.live_control_stream_user_id, session_id=session_id, connection_id=st.voice_connection_id,
+                    )
+            cleanup_tasks = list(st.owned_control_tasks | st.owned_turn_tasks | st.persona_voice_prepare_tasks)
+            for task in cleanup_tasks:
+                task.cancel()
+            if cleanup_tasks:
+                await asyncio.gather(*cleanup_tasks, return_exceptions=True)
+            # Finalize last: the owned turn tasks, which also write summaries, are done.
+            for session_id in list(st.persona_live_summary_sessions_seen):
+                await _upsert_persona_live_session_summary_safe(
+                    session_id=session_id, voice_runtime=None, finalize=True,
                 )
-        for session_id in list(persona_live_stt_state_by_session.keys()):
-            _cleanup_persona_live_stt_state(session_id)
-        persona_live_wake_state_by_session.clear()
-        if stream is not None:
-            with contextlib.suppress(Exception):
-                await stream.stop()
-            with contextlib.suppress(Exception):
-                await stream.ws.close()
-        if persona_scope_db is not None:
-            with contextlib.suppress(Exception):
-                persona_scope_db.close_all_connections()
-            with contextlib.suppress(Exception):
-                persona_scope_db.close_connection()
+            if st.auth_watchdog_stop is not None:
+                st.auth_watchdog_stop.set()
+            if st.auth_watchdog_task is not None:
+                st.auth_watchdog_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await st.auth_watchdog_task
+            for session_id in list(st.persona_live_stt_state_by_session.keys()):
+                _cleanup_persona_live_stt_state(session_id)
+            st.persona_live_wake_state_by_session.clear()
+            if st.stream is not None:
+                with contextlib.suppress(Exception):
+                    await st.stream.stop()
+                with contextlib.suppress(Exception):
+                    await st.stream.ws.close()
+            if st.persona_scope_db is not None:
+                with contextlib.suppress(Exception):
+                    st.persona_scope_db.close_all_connections()
+                with contextlib.suppress(Exception):
+                    st.persona_scope_db.close_connection()

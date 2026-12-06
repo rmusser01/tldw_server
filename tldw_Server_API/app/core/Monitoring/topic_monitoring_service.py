@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -29,7 +30,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.Character_Chat.regex_safety import validate_regex_safety
-from tldw_Server_API.app.api.v1.schemas.monitoring_schemas import Watchlist, WatchlistRule
+from tldw_Server_API.app.core.Monitoring.monitoring_schemas import Watchlist, WatchlistRule
 from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import (
     TopicAlert,
@@ -104,8 +105,12 @@ class TopicMonitoringService:
         self._dedupe_state: dict[str, dict[str, deque[tuple[float, int]]]] = {}
         self._dedupe_stream_last_seen: dict[str, float] = {}
         self._dedupe_last_cleanup: float = 0.0
-        self._seed_watchlists_from_file()
-        self._load_watchlists_from_db()
+        try:
+            view = self._reconcile_watchlists(self._db, self._watchlists_path)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            logger.bind(error_type=type(exc).__name__).warning("Topic monitor seed failed; loading stored definitions")
+            view = self._read_watchlists(self._db)
+        self._watchlists, self._compiled = view
 
     @staticmethod
     def _coerce_int(value: Any, default: int) -> int:
@@ -203,30 +208,17 @@ class TopicMonitoringService:
         return str(wl_p), str(db_p)
 
     # --------------------- File I/O (seed/import) ---------------------
-    def _load_watchlists_file(self) -> list[Watchlist] | None:
+    @staticmethod
+    def _load_watchlists_file(path: str) -> list[Watchlist] | None:
         try:
-            if not self._watchlists_path or not os.path.exists(self._watchlists_path):
-                logger.info(
-                    'Topic monitoring: watchlists file not found at {}, skipping seed',
-                    self._watchlists_path,
-                )
-                return None
-            with open(self._watchlists_path, encoding="utf-8") as f:
-                data = json.load(f)
-            raw = data.get("watchlists") if isinstance(data, dict) else data
-            if not isinstance(raw, list):
-                raw = []
-            watchlists: list[Watchlist] = []
-            for it in raw:
-                try:
-                    wl = Watchlist(**it)
-                    watchlists.append(wl)
-                except _TOPIC_MONITOR_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(f"Skipping invalid watchlist entry: {e}")
-            return watchlists
-        except _TOPIC_MONITOR_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to load watchlists: {e}")
+            with open(path, encoding="utf-8") as source:
+                data = json.load(source)
+        except FileNotFoundError:
             return None
+        raw = data.get("watchlists") if isinstance(data, dict) else data
+        if not isinstance(raw, list):
+            raise ValueError("Monitoring configuration requires a list of watchlists")
+        return [Watchlist.model_validate(entry) for entry in raw]
 
     @staticmethod
     def _normalize_scope(scope_type: str, scope_id: str | None) -> tuple[str, str | None]:
@@ -276,18 +268,17 @@ class TopicMonitoringService:
         wl_id: str,
         rules: list[WatchlistRule],
         *,
-        strict: bool = False,
+        from_config: bool = False,
     ) -> list[WatchlistRuleRecord]:
         out: list[WatchlistRuleRecord] = []
         seen: set[str] = set()
         for rule in rules:
             severity = (rule.severity or "info").strip().lower()
             if severity not in self._ALLOWED_SEVERITIES:
-                if strict:
-                    raise ValueError(f"Invalid rule severity '{rule.severity}'")
-                logger.warning("Topic monitoring: skipped rule with invalid severity '{}'", rule.severity)
-                continue
+                raise ValueError(f"Invalid rule severity '{rule.severity}'")
             pattern = str(rule.pattern or "").strip()
+            if from_config and (not pattern or self._compile_rule(rule) is None):
+                raise ValueError("Invalid configured watchlist pattern")
             if not pattern:
                 logger.warning("Topic monitoring: skipped rule with empty pattern")
                 continue
@@ -308,76 +299,76 @@ class TopicMonitoringService:
             )
         return out
 
-    def _seed_watchlists_from_file(
+    def _save_watchlist(
         self,
+        db: TopicMonitoringDB,
+        conn: sqlite3.Connection,
+        wl: Watchlist,
+        *,
+        from_config: bool = False,
+        include_unmanaged: bool = False,
+    ) -> str:
+        scope_type, scope_id = self._normalize_scope(wl.scope_type, wl.scope_id)
+        if scope_type != "global" and not scope_id:
+            raise ValueError("scope_id required for non-global watchlists")
+        existing = db.get_watchlist(wl.id, connection=conn) if wl.id else None
+        if existing is None and (from_config or not wl.id):
+            existing = db.get_watchlist_by_key(wl.name, scope_type, scope_id, connection=conn)
+        if existing:
+            wl.id = str(existing["id"])
+        elif not wl.id:
+            wl.id = str(uuid.uuid4())
+        wl.scope_type, wl.scope_id = scope_type, scope_id
+        rules = self._coerce_rule_records(wl.id, wl.rules, from_config=from_config)
+        if from_config:
+            if existing and existing["managed_by"] != "config" and not include_unmanaged:
+                return wl.id
+            wl.managed_by = "config"
+        elif wl.managed_by is None:
+            wl.managed_by = str(existing["managed_by"]) if existing else "api"
+        wl.managed_by = wl.managed_by.strip().lower()
+        db.upsert_watchlist(self._coerce_watchlist_record(wl), connection=conn)
+        db.replace_watchlist_rules(wl.id, rules, connection=conn)
+        return wl.id
+
+    def _reconcile_watchlists(
+        self,
+        db: TopicMonitoringDB,
+        path: str,
         *,
         delete_missing: bool = False,
         disable_missing: bool = False,
         include_unmanaged: bool = False,
-    ) -> None:
-        watchlists = self._load_watchlists_file()
-        if watchlists is None:
-            if delete_missing or disable_missing:
-                logger.info("Topic monitoring: seed file missing; skipping delete/disable operations")
-            return
-        active_ids: set[str] = set()
-        for wl in watchlists:
-            try:
-                scope_type, scope_id = self._normalize_scope(wl.scope_type, wl.scope_id)
-                if scope_type != "global" and not scope_id:
-                    logger.warning("Topic monitoring: skipping watchlist with missing scope_id: {}", wl.name)
-                    continue
-                wl.scope_type = scope_type
-                wl.scope_id = scope_id
-                wl.managed_by = "config"
-                existing = None
-                if wl.id:
-                    existing = self._db.get_watchlist(str(wl.id))
-                if existing is None:
-                    existing = self._db.get_watchlist_by_key(wl.name, scope_type, scope_id)
-                if existing:
-                    if not include_unmanaged and str(existing.get("managed_by")) != "config":
-                        logger.info(
-                            'Topic monitoring: skipping seed update for unmanaged watchlist {}',
-                            existing.get("id"),
-                        )
+    ) -> tuple[dict[str, Watchlist], dict[str, list[CompiledRule]]]:
+        prune = delete_missing or disable_missing
+        # An absent or empty optional seed can load the durable view during an unrelated write.
+        if not prune and not self._load_watchlists_file(path):
+            return self._read_watchlists(db)
+        with db.watchlist_transaction() as conn:
+            # Another writer may have published a newer file while this reload waited.
+            watchlists = self._load_watchlists_file(path)
+            if watchlists is None:
+                if prune:
+                    raise FileNotFoundError("Monitoring configuration unavailable for pruning")
+                return self._read_watchlists(db, connection=conn)
+            active_ids = set()
+            for wl in watchlists:
+                wid = self._save_watchlist(db, conn, wl, from_config=True, include_unmanaged=include_unmanaged)
+                active_ids.add(wid)
+            if prune:
+                for row in db.list_watchlists(include_rules=False, connection=conn):
+                    if row["id"] in active_ids or (row["managed_by"] != "config" and not include_unmanaged):
                         continue
-                    wl.id = str(existing.get("id"))
-                else:
-                    if not wl.id:
-                        wl.id = str(uuid.uuid4())
-                record = self._coerce_watchlist_record(wl)
-                record.managed_by = "config"
-                self._db.upsert_watchlist(record)
-                rules = self._coerce_rule_records(record.id, wl.rules or [])
-                self._db.replace_watchlist_rules(record.id, rules)
-                active_ids.add(record.id)
-            except _TOPIC_MONITOR_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Topic monitoring: failed to seed watchlist {getattr(wl, 'name', '')}: {e}")
-        if delete_missing or disable_missing:
-            existing_rows = self._db.list_watchlists(include_rules=False)
-            for row in existing_rows:
-                if not include_unmanaged and str(row.get("managed_by")) != "config":
-                    continue
-                row_id = str(row.get("id"))
-                if row_id in active_ids:
-                    continue
-                if delete_missing:
-                    self._db.delete_watchlist(row_id)
-                elif disable_missing:
-                    record = WatchlistRecord(
-                        id=row_id,
-                        name=row.get("name") or "",
-                        description=row.get("description"),
-                        enabled=False,
-                        scope_type=row.get("scope_type") or "user",
-                        scope_id=row.get("scope_id"),
-                        managed_by=row.get("managed_by") or "config",
-                    )
-                    self._db.upsert_watchlist(record)
+                    if delete_missing:
+                        db.delete_watchlist(row["id"], connection=conn)
+                    elif row["enabled"]:
+                        db.disable_watchlist(row["id"], connection=conn)
+            return self._read_watchlists(db, connection=conn)
 
-    def _load_watchlists_from_db(self) -> None:
-        rows = self._db.list_watchlists(include_rules=True)
+    def _read_watchlists(
+        self, db: TopicMonitoringDB, *, connection: sqlite3.Connection | None = None
+    ) -> tuple[dict[str, Watchlist], dict[str, list[CompiledRule]]]:
+        rows = db.list_watchlists(include_rules=True, connection=connection)
         watchlists: dict[str, Watchlist] = {}
         wl_fields = {"id", "name", "description", "enabled", "scope_type", "scope_id", "managed_by"}
         rule_fields = {"rule_id", "pattern", "category", "severity", "note", "tags"}
@@ -402,8 +393,11 @@ class TopicMonitoringService:
                     watchlists[str(wl.id)] = wl
             except _TOPIC_MONITOR_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Topic monitoring: skipped invalid watchlist in DB: {e}")
-        self._watchlists = watchlists
-        self._recompile_all()
+        compiled = {
+            wid: [result for rule in wl.rules if (result := self._compile_rule(rule)) is not None]
+            for wid, wl in watchlists.items()
+        }
+        return watchlists, compiled
 
     # --------------------- Rule compilation ---------------------
     @staticmethod
@@ -479,51 +473,27 @@ class TopicMonitoringService:
             logger.warning(f"Invalid watchlist pattern '{pat_text}': {e}")
             return None
 
-    def _recompile_all(self) -> None:
-        self._compiled = {}
-        for wid, wl in self._watchlists.items():
-            compiled: list[CompiledRule] = []
-            for r in wl.rules or []:
-                cr = self._compile_rule(r)
-                if cr is not None:
-                    compiled.append(cr)
-            self._compiled[wid] = compiled
-
     # --------------------- Public CRUD ---------------------
     def list_watchlists(self) -> list[Watchlist]:
         with self._lock:
             return list(self._watchlists.values())
 
     def upsert_watchlist(self, wl: Watchlist) -> Watchlist:
-        scope_type, scope_id = self._normalize_scope(wl.scope_type, wl.scope_id)
-        if scope_type != "global" and not scope_id:
-            raise ValueError("scope_id required for non-global watchlists")
-        existing = None
-        if wl.id:
-            existing = self._db.get_watchlist(str(wl.id))
-        if not wl.id:
-            existing = self._db.get_watchlist_by_key(wl.name, scope_type, scope_id)
-            if existing:
-                wl.id = str(existing.get("id"))
-            else:
-                wl.id = str(uuid.uuid4())
-        wl.scope_type = scope_type
-        wl.scope_id = scope_id
-        if wl.managed_by is None:
-            wl.managed_by = str(existing.get("managed_by")) if existing else "api"
-        wl.managed_by = str(wl.managed_by).strip().lower()
-        record = self._coerce_watchlist_record(wl)
-        self._db.upsert_watchlist(record)
-        rules = self._coerce_rule_records(record.id, wl.rules or [], strict=True)
-        self._db.replace_watchlist_rules(record.id, rules)
-        self._load_watchlists_from_db()
-        return self._watchlists.get(record.id, wl)
+        with self._lock:
+            with self._db.watchlist_transaction() as conn:
+                wid = self._save_watchlist(self._db, conn, wl)
+                view = self._read_watchlists(self._db, connection=conn)
+            self._watchlists, self._compiled = view
+            return self._watchlists[wid]
 
     def delete_watchlist(self, watchlist_id: str) -> bool:
-        ok = self._db.delete_watchlist(watchlist_id)
-        if ok:
-            self._load_watchlists_from_db()
-        return ok
+        with self._lock:
+            with self._db.watchlist_transaction() as conn:
+                if not self._db.delete_watchlist(watchlist_id, connection=conn):
+                    return False
+                view = self._read_watchlists(self._db, connection=conn)
+            self._watchlists, self._compiled = view
+            return True
 
     def reload(
         self,
@@ -533,10 +503,20 @@ class TopicMonitoringService:
         include_unmanaged: bool = False,
     ) -> None:
         with self._lock:
-            self._config = load_and_log_configs() or {}
-            monitoring_cfg = (
-                self._config.get("monitoring") if isinstance(self._config, dict) else None
-            ) or {}
+            config = load_and_log_configs() or {}
+            monitoring_cfg = (config.get("monitoring") if isinstance(config, dict) else None) or {}
+            path, db_path = self._resolve_paths(monitoring_cfg)
+            db = self._db if db_path == self._db_path else TopicMonitoringDB(db_path=db_path)
+            view = self._reconcile_watchlists(
+                db,
+                path,
+                delete_missing=delete_missing,
+                disable_missing=disable_missing,
+                include_unmanaged=include_unmanaged,
+            )
+            self._watchlists, self._compiled = view
+            self._watchlists_path, self._db_path, self._db = path, db_path, db
+            self._config = config
             self._enabled = self._resolve_enabled(monitoring_cfg)
             self._max_scan_chars = self._resolve_max_scan_chars()
             self._dedup_window_seconds = self._coerce_int(
@@ -550,14 +530,6 @@ class TopicMonitoringService:
             self._dedupe_state = {}
             self._dedupe_stream_last_seen = {}
             self._dedupe_last_cleanup = 0.0
-            self._watchlists_path, self._db_path = self._resolve_paths(monitoring_cfg)
-            self._db = TopicMonitoringDB(db_path=self._db_path)
-            self._seed_watchlists_from_file(
-                delete_missing=delete_missing,
-                disable_missing=disable_missing,
-                include_unmanaged=include_unmanaged,
-            )
-            self._load_watchlists_from_db()
 
     # --------------------- Evaluation helpers ---------------------
     def _monitoring_active(self) -> bool:
@@ -752,10 +724,10 @@ class TopicMonitoringService:
         if not self._monitoring_active():
             return 0
         total_created = 0
-        applicable = self._applicable_watchlists(user_id, team_ids=team_ids, org_ids=org_ids)
-        if not applicable:
-            return 0
         with self._lock:
+            applicable = self._applicable_watchlists(user_id, team_ids=team_ids, org_ids=org_ids)
+            if not applicable:
+                return 0
             compiled_map = {wid: list(self._compiled.get(wid) or []) for wid, _ in applicable}
         streaming_mode = bool(source_id and (chunk_id is not None or chunk_seq is not None))
         alert_user_id = str(user_id) if user_id is not None else None

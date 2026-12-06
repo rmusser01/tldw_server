@@ -14,7 +14,7 @@ Active entrypoints:
 Primary source paths:
 
 - Routers: `tldw_Server_API/app/api/v1/endpoints/rag_unified.py` and `tldw_Server_API/app/api/v1/endpoints/rag_health.py`
-- Schemas: `tldw_Server_API/app/api/v1/schemas/rag_schemas_unified.py`
+- Schemas: `tldw_Server_API/app/core/RAG/rag_schemas_unified.py` (re-exported by `tldw_Server_API/app/api/v1/schemas/rag_schemas_unified.py`)
 - Pipeline: `tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py`
 
 ## Request Flow
@@ -27,7 +27,7 @@ POST /api/v1/rag/search
   -> auth/rate-limit/permission dependencies
   -> profile/default resolution
   -> per-user DB adapter/path injection
-  -> unified_rag_pipeline(...)
+  -> run_rag_pipeline(RagRunConfig)  (unified_rag_pipeline(...) is the kwargs shim)
   -> UnifiedRAGResponse mapping
 ```
 
@@ -135,13 +135,17 @@ Use narrower tests while iterating: schema/profile tests for request changes, re
 
 ## Advanced Notes
 
-`strategy` currently selects between `standard` and `agentic` request handling. The agentic branch builds a query-time synthetic chunk path, while the default path builds explicit pipeline kwargs and calls `unified_rag_pipeline()`.
+`strategy` currently selects between `standard` and `agentic` request handling. The agentic branch builds a query-time synthetic chunk path, while the default path builds explicit pipeline kwargs and calls `run_rag_pipeline(RagRunConfig.from_kwargs(**kwargs))`.
 
 Streaming search requires `enable_generation=true`; the endpoint rejects streaming requests without generation enabled. Batch search and batch resume use the batch schema/checkpoint path rather than requiring clients to loop over single-search calls.
 
 Vector search depends on embeddings and vector-store availability. Hybrid search can still use FTS when vector retrieval is unavailable or disabled.
 
 Citation, hard-citation, claim, numeric fidelity, and post-verification features may abstain or ask for clarification when evidence is weak. Reranking options carry cost and latency tradeoffs; `two_tier` reranking is quality-oriented because it combines a fast pass with LLM scoring.
+
+With `enable_faithfulness_eval`, an explicit empty claim list scores 1.0. The judge returns a boolean for each extracted claim. The evaluator also accepts case-insensitive `"true"` and `"false"` strings and the integers 1 and 0. If extraction or a verdict is malformed, `metadata.faithfulness` reports `faithfulness_score: null`, `verification_available: false`, and `failure_code: "invalid_model_output"`. Only scored requests update the online faithfulness gauge.
+
+The judge may surround a complete answer with prose or a JSON code fence. Adjacent answers, incomplete containers, and duplicate object keys leave the request unscored. For compatibility, when prose separates two complete nonempty lists of claim strings, extraction uses the first list. An empty list followed by another claim list gives an ambiguous answer.
 
 Multi-tenant or production usage should avoid assumptions about raw SQL fallbacks and should preserve user and tenant scoping through injected adapters, paths, and permissions.
 

@@ -1,11 +1,12 @@
-import os
 import sqlite3
 from datetime import datetime
 
 import pytest
 
-from tldw_Server_API.app.core.Jobs.migrations import ensure_jobs_tables
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.migrations import ensure_jobs_tables
+
+pytestmark = pytest.mark.integration
 
 
 def _parse_sqlite_ts(s: str) -> datetime:
@@ -92,7 +93,7 @@ def test_complete_transient_error_then_idempotent_finalize_sqlite(monkeypatch, t
     db_path = tmp_path / "jobs2.db"
     ensure_jobs_tables(db_path)
     jm = JobManager(db_path)
-    j = jm.create_job(domain="ps", queue="default", job_type="t", payload={}, owner_user_id="u")
+    jm.create_job(domain="ps", queue="default", job_type="t", payload={}, owner_user_id="u")
     acq = jm.acquire_next_job(domain="ps", queue="default", lease_seconds=5, worker_id="w1")
     lease_id = str(acq.get("lease_id"))
 
@@ -124,22 +125,21 @@ def test_renew_with_clock_skew_does_not_shrink_lease_sqlite(monkeypatch, tmp_pat
 
     db_path = tmp_path / "jobs3.db"
     ensure_jobs_tables(db_path)
+    initial_epoch = int(datetime.now().timestamp()) + 31_536_000
+    monkeypatch.setenv("JOBS_TEST_NOW_EPOCH", str(initial_epoch))
     jm = JobManager(db_path)
     jm.create_job(domain="ps", queue="default", job_type="t", payload={}, owner_user_id="u")
     acq = jm.acquire_next_job(domain="ps", queue="default", lease_seconds=20, worker_id="w")
     row = jm.get_job(int(acq["id"]))
     before = _parse_sqlite_ts(row["leased_until"]) if isinstance(row["leased_until"], str) else row["leased_until"]
 
-    # Move clock backwards and renew; leased_until should not move back
-    # Capture current epoch from manager clock and subtract skew
-    from time import time as _now
-    skewed = int(_now()) - 3600
-    monkeypatch.setenv("JOBS_TEST_NOW_EPOCH", str(skewed))
-    ok = jm.renew_job_lease(int(acq["id"]), seconds=5)
+    monkeypatch.setenv("JOBS_TEST_NOW_EPOCH", str(initial_epoch - 3600))
+    skewed_jm = JobManager(db_path)
+    ok = skewed_jm.renew_job_lease(int(acq["id"]), seconds=5, enforce=False)
     assert ok is True
-    row2 = jm.get_job(int(acq["id"]))
+    row2 = skewed_jm.get_job(int(acq["id"]))
     after = _parse_sqlite_ts(row2["leased_until"]) if isinstance(row2["leased_until"], str) else row2["leased_until"]
-    assert after >= before
+    assert after == before
 
 
 @pytest.mark.parametrize("idempotency_key", [None, "idem-k"])
@@ -198,6 +198,51 @@ def test_idempotent_existing_create_fails_when_job_created_event_insert_fails_sq
 
     if _count_jobs(db_path, "ps", "default", "event-fail-existing") != 1:
         raise AssertionError("failing idempotent create-existing call must not add a new job row")
+
+
+def test_idempotent_replay_in_process_event_uses_current_context_sqlite(monkeypatch, tmp_path):
+    import tldw_Server_API.app.core.Jobs.manager as mgr
+
+    monkeypatch.setenv("JOBS_EVENTS_OUTBOX", "false")
+    emitted: list[dict] = []
+
+    def _emit(_event_type, **kwargs):
+        emitted.append(dict(kwargs))
+
+    monkeypatch.setattr(mgr, "emit_job_event", _emit)
+
+    db_path = tmp_path / "jobs_create_idem_current_context.db"
+    ensure_jobs_tables(db_path)
+    jm = JobManager(db_path)
+
+    jm.create_job(
+        domain="ps",
+        queue="default",
+        job_type="event-idem-current-context",
+        payload={"x": 1},
+        owner_user_id="u",
+        idempotency_key="stable-idem-current-context",
+        request_id="request-first",
+        trace_id="trace-first",
+    )
+    emitted.clear()
+
+    replay = jm.create_job(
+        domain="ps",
+        queue="default",
+        job_type="event-idem-current-context",
+        payload={"x": 2},
+        owner_user_id="u",
+        idempotency_key="stable-idem-current-context",
+        request_id="request-replay",
+        trace_id="trace-replay",
+    )
+
+    assert replay["request_id"] == "request-first"
+    assert replay["trace_id"] == "trace-first"
+    assert len(emitted) == 1
+    assert emitted[0]["job"]["request_id"] == "request-replay"
+    assert emitted[0]["job"]["trace_id"] == "trace-replay"
 
 
 def test_create_failure_does_not_increment_created_metric_sqlite(monkeypatch, tmp_path):

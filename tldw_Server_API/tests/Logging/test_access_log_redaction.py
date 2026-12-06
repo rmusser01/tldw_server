@@ -4,7 +4,16 @@ from __future__ import annotations
 
 import logging
 
-from tldw_Server_API.app.core.Logging.access_log_middleware import redact_access_log_message, redact_access_log_path
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+from loguru import logger
+
+from tldw_Server_API.app.core.Logging.access_log_middleware import (
+    AccessLogMiddleware,
+    redact_access_log_message,
+    redact_access_log_path,
+)
 
 
 def test_redacts_audio_studio_media_ticket_token() -> None:
@@ -32,6 +41,17 @@ def test_redacts_ticket_token_in_uvicorn_access_message() -> None:
     assert "raw-secret-token-123" not in redacted
     assert "/api/v1/audio-studio/media-tickets/[REDACTED]?download=1" in redacted
     assert redacted.endswith('HTTP/1.1" 206')
+
+
+@pytest.mark.parametrize("path", ["/api/v1/auth/verify-email", "/api/v1/auth/verify-email/"])
+def test_redacts_verification_query_from_uvicorn_request_target(path: str) -> None:
+    message = f'127.0.0.1 - "GET {path}?source=email&token=fixture-value HTTP/1.1" 200'
+    assert redact_access_log_message(message) == f'127.0.0.1 - "GET {path}?[REDACTED] HTTP/1.1" 200'
+
+
+def test_keeps_query_for_unrelated_route_with_similar_name() -> None:
+    message = '127.0.0.1 - "GET /api/v1/auth/verify-email-status?detail=1 HTTP/1.1" 200'
+    assert redact_access_log_message(message) == message
 
 
 def test_intercept_handler_redacts_uvicorn_access_ticket_token(monkeypatch) -> None:
@@ -68,3 +88,28 @@ def test_intercept_handler_redacts_uvicorn_access_ticket_token(monkeypatch) -> N
     assert captured
     assert "raw-secret-token-123" not in captured[0][1]
     assert "/api/v1/audio-studio/media-tickets/[REDACTED]" in captured[0][1]
+
+
+def test_access_log_never_captures_standalone_source_body() -> None:
+    sentinel = "PRIVATE_HTML_ACCESS_LOG_52e7a5"
+    captured: list[str] = []
+    app = FastAPI()
+
+    @app.post("/api/v1/slides/generations")
+    async def _generation(request: Request) -> dict[str, bool]:
+        await request.body()
+        return {"ok": True}
+
+    app.add_middleware(AccessLogMiddleware)
+    sink_id = logger.add(lambda message: captured.append(str(message)))
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/v1/slides/generations",
+                content=sentinel,
+            )
+    finally:
+        logger.remove(sink_id)
+
+    assert response.status_code == 200
+    assert sentinel not in "".join(captured)

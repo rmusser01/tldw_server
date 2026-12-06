@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,13 +10,16 @@ from pathlib import Path
 from loguru import logger
 
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
+    FULL_ACCOUNT_EXPORT_MODE,
     ConflictResolution,
     ContentType,
     ExportStatus,
     ImportStatus,
     coerce_chatbook_export_version,
+    queued_import_content_selections,
 )
-from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
+from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService, record_failed_import_result
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -57,6 +61,144 @@ def _build_chacha_db_for_user(user_id: str) -> CharactersRAGDB:
         raise
 
 
+def _count_result_items(counts: object) -> int:
+    """Return the non-negative item total from redacted result counts."""
+    if not isinstance(counts, dict):
+        return 0
+    total = 0
+    for value in counts.values():
+        if isinstance(value, bool):
+            continue
+        try:
+            total += max(0, int(value or 0))
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
+def _safe_remove_export_file(export_dir: str | Path, path_value: str | None) -> None:
+    """Best-effort cleanup for export archives created after cancellation."""
+    if not path_value:
+        return
+    try:
+        export_path = Path(path_value).resolve()
+        export_dir = Path(export_dir).resolve()
+        if os.path.commonpath([str(export_path), str(export_dir)]) != str(export_dir):
+            logger.warning(f"Refusing to delete export outside export dir: {export_path}")
+            return
+        if export_path.exists() and export_path.is_file():
+            export_path.unlink()
+    except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS as cleanup_err:
+        logger.debug(f"Core Jobs Worker: failed to remove cancelled export file {path_value}: {cleanup_err}")
+
+
+async def _run_foreign_import(
+    svc: ChatbookService, payload: dict, job: dict, jm: JobManager,
+    worker_id: str, lease_id: str, chatbooks_job_id: str | None,
+    action: str, start_renewal,
+) -> None:
+    from tldw_Server_API.app.core.Chatbooks.services.jobs_worker import (
+        _handle_import,
+        _handle_openwebui_attachment_hydration,
+    )
+
+    _renew_task = None
+    result, failure = None, None
+    try:
+        current = jm.get_job(int(job["id"])) or {}
+        if str(current.get("status") or "").lower() != "processing":
+            return
+        ij = svc._get_import_job(chatbooks_job_id) if action == "import" else None
+        if not current.get("cancel_requested_at") and not (ij and ij.status == ImportStatus.CANCELLED):
+            _renew_task = await start_renewal(int(job["id"]))
+            try:
+                if action == "import":
+                    result = await _handle_import(svc, payload, chatbooks_job_id)
+                else:
+                    result = await _handle_openwebui_attachment_hydration(svc, payload, job)
+            except Exception as exc:  # noqa: BLE001 -- Finalize one leased job; never swallow worker cancellation.
+                failure = exc
+        current = jm.get_job(int(job["id"])) or {}
+        # Public cancellation persists the linked import before its core cancel request.
+        ij = svc._get_import_job(chatbooks_job_id) if action == "import" else None
+        if current.get("cancel_requested_at") or (ij and ij.status == ImportStatus.CANCELLED):
+            if ij:
+                ij.status = ImportStatus.CANCELLED
+                ij.completed_at = datetime.now(timezone.utc)
+                svc._save_import_job(ij)
+            jm.finalize_cancelled(
+                int(job["id"]),
+                reason="cancel requested during processing",
+                expected_uuid=str(job["uuid"]),
+                worker_id=worker_id,
+                lease_id=str(lease_id),
+            )
+        elif str(current.get("status") or "").lower() != "processing":
+            return
+        elif failure is not None:
+            jm.fail_job(
+                int(job["id"]),
+                error=str(failure),
+                retryable=bool(getattr(failure, "retryable", True)),
+                backoff_seconds=getattr(failure, "backoff_seconds", 1) or 1,
+                worker_id=worker_id,
+                lease_id=str(lease_id),
+                completion_token=str(lease_id),
+            )
+        else:
+            jm.complete_job(
+                int(job["id"]),
+                result=result,
+                worker_id=worker_id,
+                lease_id=str(lease_id),
+                completion_token=str(lease_id),
+            )
+    finally:
+        if _renew_task is not None:
+            _renew_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await _renew_task
+
+
+async def _acquire_chatbooks_job(jm: JobManager, *, lease_seconds: int, worker_id: str) -> dict[str, object] | None:
+    """Acquire the next chatbooks job off the event loop: the acquire is fully synchronous."""
+    return await asyncio.to_thread(
+        jm.acquire_next_job,
+        domain="chatbooks",
+        queue="default",
+        lease_seconds=lease_seconds,
+        worker_id=worker_id,
+    )
+
+
+def _poll_backoff_bounds() -> tuple[float, float]:
+    """Read and clamp (poll_sleep, max_backoff) for the core jobs worker."""
+    try:
+        raw_poll_sleep = float(os.getenv("JOBS_POLL_INTERVAL_SECONDS", "1.0") or "1.0")
+    except (TypeError, ValueError):
+        raw_poll_sleep = 1.0
+    if not math.isfinite(raw_poll_sleep):
+        raw_poll_sleep = 1.0
+    poll_sleep = max(0.05, raw_poll_sleep)
+    try:
+        raw_max_backoff = float(os.getenv("JOBS_EMPTY_POLL_MAX_SLEEP_SEC", "5") or "5")
+    except (TypeError, ValueError):
+        raw_max_backoff = 5.0
+    if not math.isfinite(raw_max_backoff):
+        raw_max_backoff = 5.0
+    max_backoff = max(poll_sleep, raw_max_backoff)
+    return poll_sleep, max_backoff
+
+
+async def _wait_for_backoff_or_stop(stop_event: asyncio.Event | None, timeout: float) -> None:
+    """Wait up to ``timeout`` seconds, waking immediately when ``stop_event`` is set."""
+    if stop_event is not None:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(stop_event.wait(), timeout=timeout)
+    else:
+        await asyncio.sleep(timeout)
+
+
 async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
     """Shared background worker for Chatbooks when using core Jobs backend.
 
@@ -65,20 +207,25 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
     logger.info("Starting Core Jobs worker for Chatbooks domain")
     jm = JobManager()
     worker_id = "cb-core-worker"
-    poll_sleep = float(os.getenv("JOBS_POLL_INTERVAL_SECONDS", "1.0") or "1.0")
+    poll_sleep, max_backoff = _poll_backoff_bounds()
+    backoff = poll_sleep
     import random
     while True:
         if stop_event and stop_event.is_set():
             logger.info("Stopping Core Jobs worker on shutdown signal")
             return
+        job_scope = contextlib.ExitStack()  # closed after every iteration, however it ends
+        job = None
         try:
             lease_seconds = int(os.getenv("JOBS_LEASE_SECONDS", "60") or "60")
             renew_interval = int(os.getenv("JOBS_LEASE_RENEW_SECONDS", "30") or "30")
             renew_jitter = int(os.getenv("JOBS_LEASE_RENEW_JITTER_SECONDS", "5") or "5")
-            job = jm.acquire_next_job(domain="chatbooks", queue="default", lease_seconds=lease_seconds, worker_id=worker_id)
+            job = await _acquire_chatbooks_job(jm, lease_seconds=lease_seconds, worker_id=worker_id)
             if not job:
-                await asyncio.sleep(poll_sleep)
+                await _wait_for_backoff_or_stop(stop_event, backoff)
+                backoff = min(max_backoff, backoff * 2)
                 continue
+            backoff = poll_sleep
 
             owner = job.get("owner_user_id") or (job.get("payload") or {}).get("user_id")
             if not owner:
@@ -86,6 +233,8 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                 continue
             lease_id = job.get("lease_id")
             # Build a per-user service
+            # This job owns the ChaCha checkouts it takes, on whichever thread.
+            job_scope.enter_context(chacha_operation(independent=True))
             try:
                 db = _build_chacha_db_for_user(str(owner))
             except (TypeError, ValueError) as e:
@@ -107,7 +256,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
             svc = ChatbookService(owner, db, user_id_int=owner_int)
 
             payload: dict = job.get("payload") or {}
-            action = payload.get("action")
+            action = payload.get("action") or job.get("job_type")
             chatbooks_job_id = payload.get("chatbooks_job_id")
             async def _start_renewal(job_id: int, _lease_seconds=lease_seconds, _lease_id=lease_id, _renew_interval=renew_interval, _renew_jitter=renew_jitter):
                 async def _loop():
@@ -131,20 +280,13 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                         await asyncio.sleep(max(1.0, slp))
                 return asyncio.create_task(_loop())
 
-            def _safe_remove_export_file(path_value: str | None) -> None:
-                """Best-effort cleanup for export archives created after cancellation."""
-                if not path_value:
-                    return
-                try:
-                    export_path = Path(path_value).resolve()
-                    export_dir = Path(svc.export_dir).resolve()
-                    if os.path.commonpath([str(export_path), str(export_dir)]) != str(export_dir):
-                        logger.warning(f"Refusing to delete export outside export dir: {export_path}")
-                        return
-                    if export_path.exists() and export_path.is_file():
-                        export_path.unlink()
-                except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS as cleanup_err:
-                    logger.debug(f"Core Jobs Worker: failed to remove cancelled export file {path_value}: {cleanup_err}")
+
+            source_format = str(payload.get("source_format") or "chatbook").strip().lower()
+            if action == "openwebui_attachment_hydration" or (action == "import" and source_format != "chatbook"):
+                await _run_foreign_import(
+                    svc, payload, job, jm, worker_id, lease_id, chatbooks_job_id, action, _start_renewal,
+                )
+                continue
 
             if action == "export":
                 _renew_task = None
@@ -172,14 +314,42 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                         ej.status = ExportStatus.CANCELLED
                         ej.completed_at = datetime.now(timezone.utc)
                         svc._save_export_job(ej)
-                    jm.finalize_cancelled(int(job["id"]), reason="cancel requested before start")
+                    jm.finalize_cancelled(
+                        int(job["id"]),
+                        reason="cancel requested before start",
+                        expected_uuid=str(job["uuid"]),
+                        worker_id=worker_id,
+                        lease_id=str(lease_id),
+                    )
                     continue
                 try:
                     # Build selections
-                    cs = {}
-                    for k, v in (payload.get("content_selections") or {}).items():
-                        with contextlib.suppress(_CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS):
-                            cs[ContentType(k)] = v
+                    raw_selections = payload.get("content_selections")
+                    selection_mode = str(
+                        payload.get("selection_mode")
+                        or (FULL_ACCOUNT_EXPORT_MODE if raw_selections is None or raw_selections == {} else "allowlist")
+                    )
+                    cs = None if selection_mode == FULL_ACCOUNT_EXPORT_MODE else {}
+                    if cs is not None:
+                        for k, v in (raw_selections or {}).items():
+                            with contextlib.suppress(_CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS):
+                                cs[ContentType(k)] = v
+                        if sum(len(ids or []) for ids in cs.values()) == 0:
+                            err_msg = "Export allowlist contains no exportable items."
+                            if ej:
+                                ej.status = ExportStatus.FAILED
+                                ej.completed_at = datetime.now(timezone.utc)
+                                ej.error_message = err_msg
+                                svc._save_export_job(ej)
+                            jm.fail_job(
+                                int(job["id"]),
+                                error=err_msg,
+                                retryable=False,
+                                worker_id=worker_id,
+                                lease_id=str(lease_id),
+                                completion_token=str(lease_id),
+                            )
+                            continue
                     try:
                         format_version = coerce_chatbook_export_version(payload.get("format_version"))
                     except ValueError as exc:
@@ -212,6 +382,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                         tags=payload.get("tags") or [],
                         categories=payload.get("categories") or [],
                         format_version=format_version,
+                        selection_mode=selection_mode,
                     )
                     if ok:
                         # Mid-flight cancel check (honor cancellation request or terminal state)
@@ -221,8 +392,14 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                                 ej.status = ExportStatus.CANCELLED
                                 ej.completed_at = datetime.now(timezone.utc)
                                 svc._save_export_job(ej)
-                            _safe_remove_export_file(file_path)
-                            jm.finalize_cancelled(int(job["id"]), reason="cancel requested during processing")
+                            _safe_remove_export_file(svc.export_dir, file_path)
+                            jm.finalize_cancelled(
+                                int(job["id"]),
+                                reason="cancel requested during processing",
+                                expected_uuid=str(job["uuid"]),
+                                worker_id=worker_id,
+                                lease_id=str(lease_id),
+                            )
                             continue
                         try:
                             ej = svc._get_export_job(chatbooks_job_id)
@@ -232,6 +409,21 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             ej.status = ExportStatus.COMPLETED
                             ej.completed_at = datetime.now(timezone.utc)
                             ej.output_path = file_path
+                            terminal_metadata = svc.build_export_job_metadata(file_path)
+                            inventory_summary = terminal_metadata.get("account_inventory_summary")
+                            counts = (
+                                inventory_summary.get("counts")
+                                if isinstance(inventory_summary, dict)
+                                else None
+                            )
+                            total_items = _count_result_items(counts)
+                            ej.progress_percentage = 100
+                            ej.total_items = total_items
+                            ej.processed_items = total_items
+                            ej.metadata = {
+                                **(ej.metadata if isinstance(ej.metadata, dict) else {}),
+                                **terminal_metadata,
+                            }
                             try:
                                 ej.file_size_bytes = Path(file_path).stat().st_size if file_path else None
                             except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS as e:
@@ -275,6 +467,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS:
                                 logger.debug("metrics increment failed for renew_task_cancel_failed")
             elif action == "import":
+                result = None
                 file_ref = payload.get("file_token") or payload.get("file_path")
                 _renew_task = None
                 try:
@@ -290,21 +483,29 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             ij.status = ImportStatus.CANCELLED
                             ij.completed_at = datetime.now(timezone.utc)
                             svc._save_import_job(ij)
-                        jm.finalize_cancelled(int(job["id"]), reason="cancel requested before start")
+                        jm.finalize_cancelled(
+                            int(job["id"]),
+                            reason="cancel requested before start",
+                            expected_uuid=str(job["uuid"]),
+                            worker_id=worker_id,
+                            lease_id=str(lease_id),
+                        )
                         continue
-                    cs = {}
-                    for k, v in (payload.get("content_selections") or {}).items():
-                        try:
-                            cs[ContentType(k)] = v
-                        except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS as e:
-                            logger.debug(f"Core Jobs Worker: invalid content type {k}: {e}")
+                    raw_content_selections = queued_import_content_selections(payload)
+                    cs = None if raw_content_selections is None else {}
+                    if cs is not None:
+                        for k, v in raw_content_selections.items():
                             try:
-                                get_metrics_registry().increment(
-                                    "app_warning_events_total",
-                                    labels={"component": "core_jobs_worker", "event": "invalid_content_type"},
-                                )
-                            except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS:
-                                logger.debug("metrics increment failed for invalid_content_type")
+                                cs[ContentType(k)] = v
+                            except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS as e:
+                                logger.debug(f"Core Jobs Worker: invalid content type {k}: {e}")
+                                try:
+                                    get_metrics_registry().increment(
+                                        "app_warning_events_total",
+                                        labels={"component": "core_jobs_worker", "event": "invalid_content_type"},
+                                    )
+                                except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS:
+                                    logger.debug("metrics increment failed for invalid_content_type")
                     conf_val = payload.get("conflict_resolution", "skip")
                     try:
                         conf = ConflictResolution(conf_val)
@@ -320,15 +521,9 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             f"Conflict resolution '{conf.value}' is not supported yet. "
                             "Use 'skip' or 'rename'."
                         )
-                    elif import_media or import_embeddings:
-                        ok = False
-                        msg = (
-                            "Media/embedding imports are not supported yet. "
-                            "Set import_media=false and import_embeddings=false."
-                        )
                     else:
                         _renew_task = await _start_renewal(int(job["id"]))
-                        ok, msg, _ = await asyncio.to_thread(
+                        ok, msg, result = await asyncio.to_thread(
                             svc._import_chatbook_sync,
                             file_ref, cs,
                             conf,
@@ -336,6 +531,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             import_media,
                             import_embeddings,
                         )
+                        ok, msg, result = await svc.finalize_account_restore(ok, msg, result)
                     ij = svc._get_import_job(chatbooks_job_id)
                     if ok:
                         # Mid-flight cancel check (honor cancellation request or terminal state)
@@ -345,15 +541,60 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                                 ij.status = ImportStatus.CANCELLED
                                 ij.completed_at = datetime.now(timezone.utc)
                                 svc._save_import_job(ij)
-                            jm.finalize_cancelled(int(job["id"]), reason="cancel requested during processing")
+                            jm.finalize_cancelled(
+                                int(job["id"]),
+                                reason="cancel requested during processing",
+                                expected_uuid=str(job["uuid"]),
+                                worker_id=worker_id,
+                                lease_id=str(lease_id),
+                            )
                             continue
                         if ij and ij.status != ImportStatus.CANCELLED:
                             ij.status = ImportStatus.COMPLETED
                             ij.completed_at = datetime.now(timezone.utc)
+                            ij.progress_percentage = 100
+                            if isinstance(result, dict):
+                                imported_items = (
+                                    result.get("imported_items")
+                                    if isinstance(result.get("imported_items"), dict)
+                                    else {}
+                                )
+                                skipped_non_restorable = (
+                                    result.get("skipped_non_restorable")
+                                    if isinstance(result.get("skipped_non_restorable"), dict)
+                                    else {}
+                                )
+                                successful_count = _count_result_items(imported_items)
+                                skipped_count = _count_result_items(skipped_non_restorable)
+                                total_items = successful_count + skipped_count
+                                ij.total_items = total_items
+                                ij.processed_items = total_items
+                                ij.successful_items = successful_count
+                                ij.skipped_items = skipped_count
+                                result_warnings = (
+                                    result.get("warnings")
+                                    if isinstance(result.get("warnings"), list)
+                                    else []
+                                )
+                                ij.warnings = list(ij.warnings or []) + [
+                                    warning
+                                    for warning in result_warnings
+                                    if warning not in (ij.warnings or [])
+                                ]
+                                ij.metadata = {
+                                    **(ij.metadata if isinstance(ij.metadata, dict) else {}),
+                                    "imported_items": imported_items,
+                                    "inventory_summary": result.get("inventory_summary"),
+                                    "skipped_non_restorable": skipped_non_restorable,
+                                }
+                            else:
+                                ij.total_items = 0
+                                ij.processed_items = 0
                             svc._save_import_job(ij)
                         jm.complete_job(int(job["id"]), worker_id=worker_id, lease_id=str(lease_id), completion_token=str(lease_id))
                     else:
-                        if ij:
+                        if ij and ij.status != ImportStatus.CANCELLED:
+                            record_failed_import_result(ij, result)
                             ij.status = ImportStatus.FAILED
                             ij.completed_at = datetime.now(timezone.utc)
                             ij.error_message = msg
@@ -394,6 +635,15 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
             except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS:
                 logger.debug("metrics increment failed for worker_loop_error")
             await asyncio.sleep(poll_sleep)
+        finally:
+            try:
+                job_scope.close()
+            except Exception as exc:  # noqa: BLE001 - nothing restarts this worker; log and take the next job
+                logger.warning(
+                    "Core Jobs worker: ChaCha operation cleanup failed for job {} ({})",
+                    (job or {}).get("id"),
+                    type(exc).__name__,
+                )
 
 
 if __name__ == "__main__":

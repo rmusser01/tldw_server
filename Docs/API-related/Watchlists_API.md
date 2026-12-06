@@ -31,7 +31,7 @@ Existing unscoped data is associated with a default `Imported Watchlist`. New so
 ## Endpoints
 
 Watchlists:
-- `GET /`
+- `GET /` (`include_summary=true` adds unread, feed and monitor health and next run to each Watchlist)
 - `POST /`
 - `GET /{watchlist_id}`
 - `PATCH /{watchlist_id}`
@@ -77,11 +77,12 @@ Runs:
 - `GET /runs/{run_id}/audio`
 - `GET /runs/{run_id}/tallies.csv`
 - `GET /runs/export.csv`
-- `WS /runs/{run_id}/stream`
+- `WS /runs/{run_id}/stream`: authenticate with `Authorization: Bearer <token>`, `X-API-KEY: <key>` (`read` scope), the `bearer, <token or key>` subprotocol (browsers; the server echoes `bearer`), or the single-user cookie. Deprecated: `?token=` / `?api_key=` still work but log a warning.
 
 Items:
 - `GET /items`
 - `GET /items/smart-counts`
+- `GET /items/stories?item_ids=<id>&item_ids=<id>` (up to 200 ids)
 - `POST /items/batch-update` (batch triage flags)
 - `GET /items/{item_id}`
 - `PATCH /items/{item_id}` (flagging)
@@ -334,7 +335,7 @@ Payload shape:
 }
 ```
 
-Filter types: `keyword`, `author`, `date_range`, `regex`, `all`  
+Filter types: `keyword`, `author`, `date_range`, `regex`, `all`
 Actions: `include`, `exclude`, `flag`
 
 ## Include-only quick semantics
@@ -454,6 +455,10 @@ The selected Watchlist review queue is user-facing "Updates" copy in the WebUI w
 
 `GET /items/smart-counts` accepts the same Watchlist, source, search, date, status, and alert filters. It also supports `queue_run_id` for queued-count scoping.
 
+A run records an article every time it meets it. Outside a `run_id` or `job_id` scope, lists and counts show each article once per Watchlist: full text first, then the latest failed or filtered copy, then a repeat. A repeat keeps the read state; getting the full text makes an article unread again. Articles left out by filters are not unread unless `status=filtered` is asked for.
+
+`GET /items/stories` groups the given items that report the same story. Two items are linked when they come from different feeds within three days and share a claim cluster, or have closely matching headlines (at least four shared content words, covering 80% of the shorter one). Items in no story are left out. Claim clusters only exist for items saved to the Media DB with claims extracted and clusters built.
+
 When `include_alert_summary=true`, each item may include:
 - `total`, `unread`, `read`, and `dismissed` alert counts.
 - `highest_severity`, `latest_alert_id`, `latest_alert_status`, and `latest_alert_created_at`.
@@ -467,6 +472,8 @@ The batch payload may set `reviewed`, `status`, and/or `queued_for_briefing`. `l
 
 Saved item views are Watchlist-scoped and persist via `/{watchlist_id}/item-views`. Each view stores `name`, `filters`, `sort`, `is_default`, timestamps, and the owning `watchlist_id`. Filters are intentionally the same server-backed item filters used by the Updates queue.
 
+Each user can select one default item view per Watchlist and one default job output preset across their Watchlists. Creating or updating a preference with `is_default: true` switches that default in one transaction. A failed switch keeps the previous selection. Setting the current default to `false` or deleting it leaves the scope without a default. When upgrading data with multiple historical defaults, the first previously listed default survives, ordered by `updated_at` descending and then by `id` descending. The upgrade preserves all preferences and their timestamps.
+
 Report/briefing handoff remains the `queued_for_briefing` flag on items. Stage 4 supports selecting and queueing evidence; it does not create defensible report artifacts, immutable evidence snapshots, weak-evidence warnings, or a full report builder. Those are Stage 5 responsibilities.
 
 ## Ingestion and persistence
@@ -474,6 +481,21 @@ Report/briefing handoff remains the `queued_for_briefing` flag on items. Stage 4
 - Watchlists always store run stats and scraped items in the Watchlists DB.
 - Set `ingest_prefs.persist_to_media_db=true` to persist items into the Media DB.
 - Items track status: `ingested`, `filtered`, `duplicate`, or `error`.
+
+### Run status
+
+A finished run is `succeeded`, `partial`, `failed` or `cancelled` (see `Docs/ADR/109-watchlists-partial-runs.md`):
+
+- `partial`: at least one source had a problem and at least one was usable. The briefing is still produced, and `error_msg` says how many feeds had problems.
+- `failed`: no source was usable, or the run itself failed. No briefing is produced.
+
+`stats.source_statuses` lists every source with its `status`, `error`, `items_found` and `items_ingested`. `error:backoff` is a source waiting to retry after errors; `deferred` is a source waiting because its feed is unchanged or asked for a delay.
+
+A source that cannot be reached 10 times in a row is paused (see `Docs/ADR/116-watchlists-feed-auto-pause.md`): `active` is false and `status` is `paused` or `paused:<code>`. Runs list paused sources in scope; a run with only paused sources is `failed`. Setting `active` to true on an inactive source clears its errors and wait. Sources report `last_success_at`, `consec_errors`, `consec_not_modified` and `defer_until`.
+
+### Testing a web page as a feed
+
+When `POST /sources/test` or `POST /sources/{source_id}/test` is given a web page that links to feeds, `diagnostics.suggested_feed_urls` lists them so a client can offer the right address.
 
 ## Outputs
 
@@ -487,7 +509,7 @@ Create a base report from a run:
 }
 ```
 
-Outputs can render templates (Markdown or HTML). Set `template_name` to use a named template.
+Outputs can render templates (Markdown or HTML). Set `template_name` to use a named template. Each manual report has its own download and evidence snapshot. Submitting the same title and format again adds a short suffix to the new output title. Automatic retries of the same briefing occurrence and version return the original output and its saved content.
 
 Output provenance:
 - Generated Watchlists outputs include `metadata.origin="watchlists"`.
@@ -503,6 +525,9 @@ Stage 5 defensible report fields on `POST /outputs`:
 - `require_reviewed_items`: warn when included Updates have not been reviewed. Default `false`.
 - `allow_weak_evidence`: allow generation when readiness is `warning`. Set `false` to reject weak evidence with `422 report_readiness_warning`.
 - `template_name` and `template_version`: render a stored Watchlists template. Built-in Stage 5 templates include `cti_osint_report_markdown` and `news_briefing_markdown`.
+- `summarize` and `summarize_prompt`: summarize each included item with the LLM before rendering. In `summarize_prompt`, and in `briefing_summary.prompt` and `briefing_summary.per_group_prompt`, the first `{text}` marks where the text goes; without it the text is appended after the prompt. Other braces are literal. With `summarize`, a user over an LLM quota gets a 402 and no output is created, unless the summaries' provider (`llm_provider`, else the job's `output_prefs.llm.provider`) runs on a key the user stored that bills them (see `Docs/User_Guides/Server/BYOK_User_Guide.md`): then the summaries run on that key, do not count, and the output is created. Briefing summaries and topic grouping run after the response, on the server's key, so a refusal there sets the output's `metadata.enrichment_status` to `failed` and `metadata.enrichment_error` to the 402 text (see `Docs/Operations/Usage_Quotas.md`).
+- Article summaries use the stored full text when available, then the feed summary or title. If the provider returns no usable answer, templates can still display the original excerpt. A later request calls the provider again.
+- Deferred group and briefing summaries record a failed phase when the provider gives no usable answer. Successful group replies remain available in `metadata.enriched_groups`. The Scheduler can retry transient provider failures and rate limits once. A permanent provider error or quota/policy refusal leaves the output available with failed enrichment.
 
 Create a CTI/OSINT report from queued Updates:
 ```json

@@ -63,6 +63,16 @@ async def get_add_media_form(
         None,
         description="List of URLs of the media items to add",
     ),
+    research_discovery_id: str | None = Form(
+        None,
+        max_length=128,
+        description="Persisted Research Discovery snapshot id",
+    ),
+    research_discovery_selections: str | None = Form(
+        None,
+        max_length=8192,
+        description="JSON array of Research Discovery result/candidate selections",
+    ),
     title: str | None = Form(
         None,
         description="Optional title (applied if only one item processed)",
@@ -240,6 +250,9 @@ async def get_add_media_form(
         False,
         description=("For emails: parse nested .eml attachments and ingest as " "separate items"),
     ),
+    extract_attachments: bool | None = Form(None, description="Override legacy flag; false retains metadata only"),
+    attachment_mime_allowlist: list[str] | None = Form(None, description="Repeated/comma-separated MIME allows"),
+    attachment_mime_denylist: list[str] | None = Form(None, description="Repeated/comma-separated MIME denies"),
     max_depth: int = Form(
         2,
         description=("Max depth for nested email parsing when ingest_attachments is true"),
@@ -373,6 +386,8 @@ async def get_add_media_form(
         form_instance = AddMediaForm(
             media_type=media_type,
             urls=urls,
+            research_discovery_id=research_discovery_id,
+            research_discovery_selections=research_discovery_selections,
             title=title,
             author=author,
             keywords=keywords,
@@ -427,6 +442,9 @@ async def get_add_media_form(
             context_strategy=context_strategy,
             context_token_budget=context_token_budget,
             ingest_attachments=ingest_attachments,
+            extract_attachments=extract_attachments,
+            attachment_mime_allowlist=attachment_mime_allowlist,
+            attachment_mime_denylist=attachment_mime_denylist,
             max_depth=max_depth,
             accept_archives=accept_archives,
             accept_mbox=accept_mbox,

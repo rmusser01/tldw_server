@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, render, screen } from "@testing-library/react"
+import { act, cleanup, render, screen } from "@testing-library/react"
 
 import { FloatingProgressWidget } from "../FloatingProgressWidget"
 import { IngestWizardProvider } from "../IngestWizardContext"
@@ -59,10 +59,12 @@ const renderWidget = ({
   processingStatus,
   itemStatus,
   lifecycle = "completed",
+  progressPercent = 100,
 }: {
   processingStatus: ProcessingStatus
-  itemStatus: ItemProgressStatus
-  lifecycle?: "completed" | "partial_failure" | "cancelled" | "interrupted"
+  itemStatus: ItemProgressStatus | ItemProgressStatus[]
+  progressPercent?: number
+  lifecycle?: "processing" | "completed" | "partial_failure" | "cancelled" | "interrupted"
 }) => {
   useQuickIngestSessionStore.setState({
     session: {
@@ -78,15 +80,9 @@ const renderWidget = ({
         isMinimized: true,
         processingState: {
           status: processingStatus,
-          perItemProgress: [
-            {
-              id: "item-1",
-              status: itemStatus,
-              progressPercent: 100,
-              currentStage: itemStatus,
-              estimatedRemaining: 0,
-            },
-          ],
+          perItemProgress: [itemStatus].flat().map((status, index) => ({
+            id: `item-${index}`, status, progressPercent, currentStage: status, estimatedRemaining: 0,
+          })),
           elapsed: 10,
           estimatedRemaining: 0,
         },
@@ -98,6 +94,31 @@ const renderWidget = ({
 }
 
 describe("FloatingProgressWidget", () => {
+  it("counts finished items instead of averaging an active percentage", () => {
+    renderWidget({ processingStatus: "running", itemStatus: "processing", lifecycle: "processing", progressPercent: 42 })
+    expect(screen.getByRole("progressbar", { name: "Finished items" })).toHaveAttribute("aria-valuenow", "0")
+    expect(screen.getByRole("status")).toHaveTextContent("Ingesting 0/1")
+    expect(screen.queryByText(/\d+%/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Waiting for server results/)).toBeInTheDocument()
+  })
+
+  it("distinguishes sources waiting for dispatch from active and failed sources", () => {
+    renderWidget({ processingStatus: "running", itemStatus: ["failed", "processing", "queued"], lifecycle: "processing" })
+    const widget = screen.getByRole("status")
+    expect(widget).toHaveTextContent("1 active")
+    expect(widget).toHaveTextContent("1 queued")
+  })
+
+  it("keeps active and failed sources visible past the terminal dismissal delay", () => {
+    vi.useFakeTimers()
+    renderWidget({ processingStatus: "running", itemStatus: ["failed", "processing", "complete"], lifecycle: "processing" })
+    expect(screen.getByRole("status")).toHaveTextContent("1 active")
+    expect(screen.getByRole("status")).toHaveTextContent("1 failed")
+    act(() => vi.advanceTimersByTime(11_000))
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "2")
+    expect(screen.getByRole("button", { name: "Open ingest wizard" })).toBeVisible()
+  })
+
   it("shows Done for complete minimized sessions", () => {
     renderWidget({ processingStatus: "complete", itemStatus: "complete" })
 

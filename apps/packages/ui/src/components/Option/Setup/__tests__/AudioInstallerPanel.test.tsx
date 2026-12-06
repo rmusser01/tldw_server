@@ -60,15 +60,15 @@ const createResponse = (data: unknown, status = 200) => ({
   text: async () => JSON.stringify(data ?? {})
 })
 
-const expectSetupAdminRequestsAuthenticated = (
-  calls: Array<[Record<string, unknown>]>
-) => {
-  const setupCalls = calls.filter(([init]) =>
-    String(init?.path || "").startsWith("/api/v1/setup/admin/")
-  )
+const expectSetupAdminRequestsAuthenticated = (calls: unknown[][]) => {
+  const setupCalls = calls
+    .map(([init]) => init as Record<string, unknown> | undefined)
+    .filter((init) =>
+      String(init?.path || "").startsWith("/api/v1/setup/admin/")
+    )
 
   expect(setupCalls.length).toBeGreaterThan(0)
-  for (const [init] of setupCalls) {
+  for (const init of setupCalls) {
     expect(init).not.toHaveProperty("noAuth", true)
   }
 }
@@ -225,7 +225,7 @@ describe("AudioInstallerPanel", () => {
     expect(screen.getByText("Apple Silicon Local")).toBeInTheDocument()
     expect(screen.getByText("Recommended profile")).toBeInTheDocument()
     expect(screen.getByRole("radio", { name: "Balanced" })).toBeChecked()
-    expect(screen.getByRole("button", { name: "Provision bundle" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /Provision bundle/ })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Run verification" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Safe rerun" })).toBeInTheDocument()
   })
@@ -315,7 +315,7 @@ describe("AudioInstallerPanel", () => {
 
     render(<AudioInstallerPanel />)
 
-    const provisionButton = await screen.findByRole("button", { name: "Provision bundle" })
+    const provisionButton = await screen.findByRole("button", { name: /Provision bundle/ })
     vi.useFakeTimers()
     await act(async () => {
       fireEvent.click(provisionButton)
@@ -443,7 +443,7 @@ describe("AudioInstallerPanel", () => {
     expect(screen.getByText("Curated TTS")).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("radio", { name: "KittenTTS" }))
-    fireEvent.click(screen.getByRole("button", { name: "Provision bundle" }))
+    fireEvent.click(screen.getByRole("button", { name: /Provision bundle/ }))
 
     await waitFor(() => {
       expect(mocks.bgRequest).toHaveBeenCalledWith(
@@ -512,7 +512,7 @@ describe("AudioInstallerPanel", () => {
     expect(
       await screen.findByText("Audio model installation requires server admin access.")
     ).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Provision bundle" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Provision bundle/ })).not.toBeInTheDocument()
   })
 
   it("shows an unavailable message when the admin installer endpoint is missing", async () => {

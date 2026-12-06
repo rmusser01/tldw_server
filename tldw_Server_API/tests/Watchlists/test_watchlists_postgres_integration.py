@@ -1,15 +1,17 @@
 from __future__ import annotations
 
-import os
 import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
-pytest_plugins = ["tldw_Server_API.tests.AuthNZ.conftest"]
+pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_full_fixtures"]
 
 
 def _pg_backend(db_name: str):
@@ -77,6 +79,38 @@ def test_watchlists_postgres_round_trip(request: pytest.FixtureRequest):
         status="new",
     )
     assert item.id > 0
+
+
+def test_watchlists_postgres_output_preset_name_races(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _client, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase(user_id="1", backend=_pg_backend(db_name))
+    existing = db.create_output_preset(name="Daily newsletter", is_default=True)
+    other = db.create_output_preset(name="Other preset")
+    check_name = db._check_output_preset_name_available
+    skip_preflight = True
+
+    def race_check(**kwargs):
+        nonlocal skip_preflight
+        if skip_preflight:
+            skip_preflight = False
+            return
+        check_name(**kwargs)
+
+    monkeypatch.setattr(db, "_check_output_preset_name_available", race_check)
+    with pytest.raises(ValueError, match="^output_preset_name_exists$") as created:
+        db.create_output_preset(name="daily newsletter", is_default=True)
+    assert str(created.value.__cause__) == "PostgreSQL query execution failed"
+    assert int(db.get_output_preset(preset_id=int(existing.id)).is_default) == 1
+
+    skip_preflight = True
+    with pytest.raises(ValueError, match="^output_preset_name_exists$") as updated:
+        db.update_output_preset(
+            preset_id=int(other.id), fields={"name": str(existing.name).upper(), "is_default": True}
+        )
+    assert str(updated.value.__cause__) == "PostgreSQL query execution failed"
+    assert int(db.get_output_preset(preset_id=int(existing.id)).is_default) == 1
 
 
 def test_watchlists_postgres_output_prefs_round_trip(request: pytest.FixtureRequest):
@@ -226,3 +260,153 @@ def test_watchlists_postgres_seen_state_round_trip(request: pytest.FixtureReques
     assert cleared == 1
     stats_after = db.get_seen_item_stats(source.id)
     assert int(stats_after.get("seen_count") or 0) == 0
+
+
+def test_watchlists_postgres_briefing_occurrence_round_trip(request: pytest.FixtureRequest):
+    _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
+
+    backend = _pg_backend(db_name)
+    owner = WatchlistsDatabase(user_id="1", backend=backend)
+    outsider = WatchlistsDatabase(user_id="2", backend=backend)
+    job = owner.create_job(
+        name="Briefing occurrence job",
+        description=None,
+        scope_json=json.dumps({}),
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=1,
+        per_host_delay_ms=0,
+        retry_policy_json=None,
+        output_prefs_json=None,
+        job_filters_json=None,
+    )
+    run = owner.create_run(int(job.id), status="finished")
+    occurrence = owner.create_or_get_briefing_occurrence(
+        run_id=int(run.id),
+        occurrence_key="postgres:briefing:round-trip",
+        contract_json='{"version":1}',
+    )
+
+    assert owner.get_briefing_occurrence(int(occurrence.id)).id == occurrence.id
+    updated = owner.update_briefing_occurrence(
+        int(occurrence.id),
+        artifact_status="ready",
+        delivery_status="unknown",
+        output_id=901,
+        audio_task_id="audio-123",
+        delivery_task_id="delivery-456",
+        selected_count=2,
+        omitted_count=1,
+    )
+    assert updated.artifact_status == "ready"
+    assert updated.delivery_status == "unknown"
+    cleared = owner.update_briefing_occurrence(
+        int(occurrence.id),
+        output_id=None,
+        audio_task_id=None,
+        delivery_task_id=None,
+    )
+    assert (cleared.output_id, cleared.audio_task_id, cleared.delivery_task_id) == (None, None, None)
+    with pytest.raises(KeyError, match="briefing_occurrence_not_found"):
+        outsider.get_briefing_occurrence(int(occurrence.id))
+    with pytest.raises(KeyError, match="briefing_occurrence_not_found"):
+        outsider.update_briefing_occurrence(int(occurrence.id), artifact_status="failed")
+
+    race_run = owner.create_run(int(job.id), status="finished")
+    barrier = Barrier(4)
+
+    def create_same_occurrence() -> int:
+        barrier.wait()
+        row = owner.create_or_get_briefing_occurrence(
+            run_id=int(race_run.id),
+            occurrence_key="postgres:briefing:race",
+            contract_json='{"version":1}',
+        )
+        return int(row.id)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        occurrence_ids = list(pool.map(lambda _: create_same_occurrence(), range(4)))
+
+    assert len(set(occurrence_ids)) == 1
+
+    attempt_barrier = Barrier(4)
+
+    def claim_same_attempt() -> int:
+        attempt_barrier.wait()
+        return int(
+            owner.claim_briefing_attempt(
+                occurrence_id=occurrence_ids[0],
+                artifact_version=1,
+                adapter="email",
+            ).id
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        attempt_ids = list(pool.map(lambda _: claim_same_attempt(), range(4)))
+
+    assert len(set(attempt_ids)) == 1
+    queued = owner.transition_briefing_attempt(
+        attempt_ids[0],
+        expected_states={"intent"},
+        state="queued",
+        scheduler_task_id="pg-task",
+    )
+    stale = owner.transition_briefing_attempt(
+        attempt_ids[0],
+        expected_states={"intent"},
+        state="queued",
+        scheduler_task_id="stale-task",
+    )
+    assert queued is not None and queued.scheduler_task_id == "pg-task"
+    assert stale is None
+    finalized = owner.finalize_briefing_attempt(
+        attempt_ids[0],
+        expected_states={"queued"},
+        state="successful",
+        stage_updates={
+            "deliver:email": {
+                "status": "ready",
+                "outcome": "successful",
+                "attempt_count": 1,
+            }
+        },
+        delivery_status="delivered",
+    )
+    assert finalized is not None and finalized.delivery_status == "delivered"
+    assert owner.get_briefing_attempt(attempt_ids[0]).state == "successful"
+
+
+def test_watchlists_postgres_summaries(request: pytest.FixtureRequest):
+    from tldw_Server_API.tests.Watchlists.test_watchlist_summaries import expected, seed
+
+    _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
+    db = WatchlistsDatabase(user_id="1", backend=_pg_backend(db_name))
+    ids = seed(db)
+
+    assert db.get_watchlist_summaries(list(ids)) == expected(*ids)
+
+
+def test_watchlists_postgres_labels_paused_feeds(request: pytest.FixtureRequest):
+    _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
+    db = WatchlistsDatabase(user_id="1", backend=_pg_backend(db_name))
+    source = db.create_source(
+        name="Gone", url="https://example.com/gone", source_type="rss", active=True, settings_json=None, tags=[]
+    )
+    db.update_source_scrape_meta(source.id, status="error:404", consec_errors=10, active=0)
+
+    db._label_auto_paused_sources()
+
+    assert db.get_source(source.id).status == "paused:404"
+    assert db.update_source(source.id, {"active": True}).consec_errors == 0
+
+
+def test_watchlists_postgres_counts_articles_once(request: pytest.FixtureRequest):
+    from tldw_Server_API.tests.Watchlists.test_watchlist_unread_counts import CHECKS, Feed, unread
+
+    _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
+    for user, check in enumerate(CHECKS, start=1):
+        check(Feed(WatchlistsDatabase(user_id=str(user), backend=_pg_backend(db_name))))
+    feed = Feed(WatchlistsDatabase(user_id="9", backend=_pg_backend(db_name)))
+    feed.run(("x" * 3000 + "1", "error"), ("x" * 3000 + "2", "error"))
+    assert unread(feed) == 2

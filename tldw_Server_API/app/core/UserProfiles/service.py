@@ -16,15 +16,20 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError, UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.mfa_service import get_mfa_service
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
-from tldw_Server_API.app.core.AuthNZ.repos.user_provider_secrets_repo import (
+from tldw_Server_API.app.core.Provider_Credentials.repos.user_provider_secrets_repo import (
     AuthnzUserProviderSecretsRepo,
 )
+from tldw_Server_API.app.core.UserProfiles.limits_precedence import LIMITS_PREFIX, most_generous_values
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import (
     OrgProfileOverridesRepo,
     TeamProfileOverridesRepo,
     UserProfileOverridesRepo,
 )
 from tldw_Server_API.app.core.UserProfiles.user_profile_catalog import load_user_profile_catalog
+from tldw_Server_API.app.core.UserProfiles.version_gateway import (
+    ProfileVersionGateway,
+    ProfileVersionGatewayProtocol,
+)
 
 KNOWN_SECTIONS: set[str] = {
     "identity",
@@ -77,9 +82,17 @@ _PROFILE_NONCRITICAL_EXCEPTIONS = (
 class UserProfileService:
     """Service that assembles user profile data from multiple sources."""
 
-    def __init__(self, db_pool: DatabasePool):
+    def __init__(
+        self,
+        db_pool: DatabasePool,
+        *,
+        profile_version_gateway: ProfileVersionGatewayProtocol | None = None,
+    ):
         self._db_pool = db_pool
         self._orgs_repo = AuthnzOrgsTeamsRepo(db_pool)
+        self._profile_version_gateway = (
+            profile_version_gateway or ProfileVersionGateway(db_pool)
+        )
 
     @staticmethod
     def parse_sections(raw: Iterable[str] | None | str | None) -> set[str] | None:
@@ -405,12 +418,13 @@ class UserProfileService:
 
     async def _get_membership_ids(self, user_id: int) -> tuple[list[int], list[int]]:
         orgs = await self._orgs_repo.list_org_memberships_for_user(user_id)
-        teams = await self._orgs_repo.list_memberships_for_user(user_id)
+        teams = await self._orgs_repo.list_active_team_memberships_for_user(user_id)
         org_ids = sorted(
             {
                 int(row["org_id"])
                 for row in orgs
                 if row.get("org_id") is not None
+                and row.get("status") in (None, "active")
             }
         )
         team_ids = sorted(
@@ -423,16 +437,17 @@ class UserProfileService:
         return org_ids, team_ids
 
     async def _build_quotas(self, user: dict[str, Any]) -> dict[str, Any]:
+        user_id = int(user.get("id"))
+        from tldw_Server_API.app.services.storage_quota_service import (
+            get_storage_service,
+            resolved_storage_quota_mb,
+        )
+
         quotas: dict[str, Any] = {
-            "storage_quota_mb": int(user.get("storage_quota_mb", 0) or 0),
+            "storage_quota_mb": await resolved_storage_quota_mb(user_id),
             "storage_used_mb": float(user.get("storage_used_mb", 0.0) or 0.0),
         }
-        user_id = int(user.get("id"))
         try:
-            from tldw_Server_API.app.services.storage_quota_service import (
-                get_storage_service,
-            )
-
             storage_service = await get_storage_service()
             storage_info = await storage_service.calculate_user_storage(
                 user_id=user_id,
@@ -440,18 +455,25 @@ class UserProfileService:
             )
             live_quota = storage_info.get("quota_mb")
             live_used = storage_info.get("total_mb")
-            if live_quota is not None:
-                quotas["storage_quota_mb"] = int(live_quota)
+            quotas["storage_quota_mb"] = live_quota
             if live_used is not None:
                 quotas["storage_used_mb"] = float(live_used)
+            quotas['legacy_storage_used_mb'] = storage_info.get('legacy_mb')
+            quotas['native_storage_used_mb'] = storage_info.get('native_mb')
         except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Live storage quotas unavailable for user {}: {}", user_id, exc)
+            # A scan failure may fall back to the stored legacy counter, never to an empty native ledger.
+            storage_service = await get_storage_service()
+            native = await storage_service.native_usage(user_id)
+            quotas['storage_used_mb'] = float(user.get('legacy_storage_used_mb', user.get('storage_used_mb', 0.0)) or 0.0) + native['bytes'] / 1048576
+            quotas['legacy_storage_used_mb'] = float(user.get('legacy_storage_used_mb', user.get('storage_used_mb', 0.0)) or 0.0)
+            quotas['native_storage_used_mb'] = native['bytes'] / 1048576
 
         try:
             from tldw_Server_API.app.core.Usage.audio_quota import (
-                active_streams_count,
                 get_daily_minutes_used,
                 get_limits_for_user,
+                get_monthly_minutes_used,
             )
 
             limits = await get_limits_for_user(user_id)
@@ -460,17 +482,24 @@ class UserProfileService:
             remaining = None
             if daily_limit is not None:
                 remaining = max(0.0, float(daily_limit) - float(used))
-            active_streams = await active_streams_count(user_id)
+            monthly_limit = limits.get("monthly_minutes")
+            monthly_used = await get_monthly_minutes_used(user_id)
+            monthly_remaining = None
+            if monthly_limit is not None:
+                monthly_remaining = max(0.0, float(monthly_limit) - float(monthly_used))
             quotas["audio"] = {
                 "daily_minutes_limit": daily_limit,
                 "daily_minutes_used": float(used),
                 "daily_minutes_remaining": remaining,
+                "monthly_minutes_limit": monthly_limit,
+                "monthly_minutes_used": float(monthly_used),
+                "monthly_minutes_remaining": monthly_remaining,
                 "concurrent_streams_limit": (
                     int(limits["concurrent_streams"])
                     if limits.get("concurrent_streams") is not None
                     else None
                 ),
-                "concurrent_streams_active": int(active_streams),
+                "concurrent_streams_active": None,
                 "concurrent_jobs_limit": (
                     int(limits["concurrent_jobs"])
                     if limits.get("concurrent_jobs") is not None
@@ -517,6 +546,13 @@ class UserProfileService:
         except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Prompt Studio quotas unavailable for user {}: {}", user_id, exc)
 
+        try:
+            from tldw_Server_API.app.core.Usage.quota_checks import llm_quota_summary
+
+            quotas["llm"] = await llm_quota_summary(user_id)
+        except Exception as exc:  # noqa: BLE001 - one unavailable block must not fail the quotas section
+            logger.debug("LLM quotas unavailable for user {}: {}", user_id, exc)
+
         return quotas
 
     async def _build_preferences(
@@ -562,6 +598,8 @@ class UserProfileService:
 
         org_overrides: dict[str, dict[str, Any]] = {}
         team_overrides: dict[str, dict[str, Any]] = {}
+        org_rows: list[dict[str, Any]] = []
+        team_rows: list[dict[str, Any]] = []
         try:
             org_ids, team_ids = await self._get_membership_ids(user_id)
             if org_ids:
@@ -577,12 +615,21 @@ class UserProfileService:
         except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Org/team overrides unavailable for user {}: {}", user_id, exc)
 
+        team_limits = most_generous_values(team_rows)
+        org_limits = most_generous_values(org_rows)
+
         effective: dict[str, Any] = {}
         for entry in entries:
             key = str(entry.key)
             if key in overrides:
                 value = overrides.get(key)
                 source = "user"
+            elif key.startswith(LIMITS_PREFIX) and key in team_limits:
+                value = team_limits[key]
+                source = "team"
+            elif key.startswith(LIMITS_PREFIX) and key in org_limits:
+                value = org_limits[key]
+                source = "org"
             elif key in team_overrides:
                 value = team_overrides[key]["value"]
                 source = "team"
@@ -726,51 +773,37 @@ class UserProfileService:
         *,
         user_id: int,
         user_updated_at: Any | None = None,
+        db_conn: Any | None = None,
+        lock_user: bool = False,
     ) -> datetime:
-        user_ts = self._normalize_timestamp(user_updated_at)
-        if user_ts is None:
-            row = await self._db_pool.fetchone(
-                "SELECT updated_at FROM users WHERE id = $1",
+        del user_updated_at
+        if db_conn is not None:
+            return await self._profile_version_gateway.read_in_transaction(
+                db_conn,
                 user_id,
+                lock_user=lock_user,
             )
-            user_ts = self._normalize_timestamp(row.get("updated_at") if row else None)
+        return await self._profile_version_gateway.read(user_id)
 
-        override_ts: datetime | None = None
-        try:
-            repo = UserProfileOverridesRepo(self._db_pool)
-            await repo.ensure_tables()
-            override_raw = await repo.get_latest_update_for_user(user_id)
-            override_ts = self._normalize_timestamp(override_raw)
-        except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Overrides timestamp lookup failed for user {}: {}", user_id, exc)
-
-        org_override_ts: datetime | None = None
-        team_override_ts: datetime | None = None
-        try:
-            org_ids, team_ids = await self._get_membership_ids(user_id)
-            if org_ids:
-                org_repo = OrgProfileOverridesRepo(self._db_pool)
-                await org_repo.ensure_tables()
-                org_override_ts = self._normalize_timestamp(
-                    await org_repo.get_latest_update_for_orgs(org_ids)
-                )
-            if team_ids:
-                team_repo = TeamProfileOverridesRepo(self._db_pool)
-                await team_repo.ensure_tables()
-                team_override_ts = self._normalize_timestamp(
-                    await team_repo.get_latest_update_for_teams(team_ids)
-                )
-        except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Org/team override timestamp lookup failed for user {}: {}", user_id, exc)
-
-        candidates = [
-            ts
-            for ts in (user_ts, override_ts, org_override_ts, team_override_ts)
-            if ts is not None
-        ]
-        if candidates:
-            return max(candidates)
-        return datetime.now(timezone.utc)
+    async def lock_profile_users(
+        self,
+        *,
+        user_ids: tuple[int, ...],
+        db_conn: Any,
+    ) -> dict[int, datetime]:
+        """Lock profile user rows once in caller-supplied canonical order."""
+        if user_ids != tuple(sorted(set(user_ids))) or any(
+            type(user_id) is not int or user_id <= 0 for user_id in user_ids
+        ):
+            raise ValueError("Profile user locks require sorted unique positive IDs")
+        return {
+            user_id: await self._profile_version_gateway.read_in_transaction(
+                db_conn,
+                user_id,
+                lock_user=True,
+            )
+            for user_id in user_ids
+        }
 
     async def _get_byok_repo(self) -> AuthnzUserProviderSecretsRepo:
         repo = AuthnzUserProviderSecretsRepo(self._db_pool)
@@ -837,14 +870,10 @@ class UserProfileService:
         response: dict[str, Any] = {
             "catalog_version": catalog.version,
         }
-        try:
-            response["profile_version"] = await self.get_profile_version(
-                user_id=int(user["id"]),
-                user_updated_at=user.get("updated_at"),
-            )
-        except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Failed to resolve profile version: {}", exc)
-            response["profile_version"] = datetime.now(timezone.utc)
+        response["profile_version"] = await self.get_profile_version(
+            user_id=int(user["id"]),
+            user_updated_at=user.get("updated_at"),
+        )
 
         unknown_sections = requested - KNOWN_SECTIONS
         for section in sorted(unknown_sections):

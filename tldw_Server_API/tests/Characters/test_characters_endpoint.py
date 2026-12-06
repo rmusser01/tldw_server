@@ -576,6 +576,57 @@ def test_unit_restore_character_db_error_from_lib(mock_restore: MagicMock, clien
     assert response.json()["detail"] == "Failed to restore character"
 
 
+@pytest.mark.parametrize("legacy_column", [False, True], ids=["entity_id", "entity_uuid"])
+def test_diff_and_revert_read_only_requested_retained_versions(client, test_db, monkeypatch, legacy_column):
+    created = client.post(f"{CHARACTERS_ENDPOINT_PREFIX}/", json=create_sample_character_payload("Retained"))
+    assert created.status_code == 201, created.text
+    card_id = int(created.json()["id"])
+    with test_db.transaction() as conn:
+        # A second change at the same version wins even after 500 newer versions.
+        conn.execute(
+            "INSERT INTO sync_log(entity, entity_id, operation, timestamp, client_id, version, payload) "
+            "SELECT entity, entity_id, operation, timestamp, client_id, version, "
+            "json_set(payload, '$.description', ?) FROM sync_log WHERE entity = ? AND entity_id = ?",
+            ("Corrected baseline", "character_cards", str(card_id)),
+        )
+        for version in range(2, 502):
+            conn.execute(
+                "UPDATE character_cards SET version = ?, description = ? WHERE id = ?",
+                (version, f"Revision {version}", card_id),
+            )
+    if legacy_column:
+        test_db.execute_query("ALTER TABLE sync_log RENAME COLUMN entity_id TO entity_uuid", commit=True)
+    reads = []
+    plans = []
+    execute = test_db.execute_query
+
+    def watch_selection(sql, params=(), **kwargs):
+        cursor = execute(sql, params, **kwargs)
+        if sql.upper().startswith("SELECT") and "FROM sync_log" in sql and "payload" in sql:
+            rows = cursor.fetchall()
+            reads.append(len(rows))
+            plans.extend(row["detail"] for row in execute("EXPLAIN QUERY PLAN " + sql, params).fetchall())
+            return SimpleNamespace(fetchall=lambda: rows)
+        return cursor
+
+    monkeypatch.setattr(test_db, "execute_query", watch_selection)
+    url = f"{CHARACTERS_ENDPOINT_PREFIX}/{card_id}"
+    diff = client.get(f"{url}/versions/diff?from_version=1&to_version=501")
+    assert diff.status_code == 200, diff.text
+    assert diff.json()["from_entry"]["payload"]["description"] == "Corrected baseline"
+    assert diff.json()["to_entry"]["payload"]["description"] == "Revision 501"
+    assert reads == [2]
+    assert any("idx_sync_log_entity" in plan for plan in plans)
+    assert client.get(f"{url}/versions/diff?from_version=1&to_version=502").status_code == 404
+    assert client.post(f"{url}/revert", json={"target_version": 502}).status_code == 404
+    reads.clear()
+    reverted = client.post(f"{url}/revert", json={"target_version": 1})
+    assert reverted.status_code == 200, reverted.text
+    assert reverted.json()["description"] == "Corrected baseline"
+    assert reverted.json()["version"] == 502
+    assert reads == [1]
+
+
 @patch(f"{UNIT_TEST_PATCH_PREFIX}.update_existing_character_details")
 @patch(f"{UNIT_TEST_PATCH_PREFIX}.get_character_details")
 def test_unit_revert_character_input_error_from_lib(
@@ -589,7 +640,7 @@ def test_unit_revert_character_input_error_from_lib(
     monkeypatch.setattr(
         test_db,
         "get_character_version_history",
-        lambda character_id, limit=500: [
+        lambda character_id, *, versions: [
             {"version": 1, "payload": {"name": "Snapshot Name", "description": "Baseline"}}
         ],
     )
@@ -617,7 +668,7 @@ def test_unit_revert_character_conflict_from_lib(
     monkeypatch.setattr(
         test_db,
         "get_character_version_history",
-        lambda character_id, limit=500: [
+        lambda character_id, *, versions: [
             {"version": 1, "payload": {"name": "Snapshot Name", "description": "Baseline"}}
         ],
     )
@@ -645,7 +696,7 @@ def test_unit_revert_character_db_error_from_lib(
     monkeypatch.setattr(
         test_db,
         "get_character_version_history",
-        lambda character_id, limit=500: [
+        lambda character_id, *, versions: [
             {"version": 1, "payload": {"name": "Snapshot Name", "description": "Baseline"}}
         ],
     )
@@ -669,7 +720,7 @@ def test_unit_get_character_version_diff_db_error_from_lib(
 ):
     mock_get_details.return_value = {"id": 1, "name": "Versioned", "version": 2}
 
-    def _raise_db_error(character_id: int, limit: int = 500):
+    def _raise_db_error(character_id: int, *, versions: tuple[int, ...]):
         raise CharactersRAGDBError("version diff backend unavailable")
 
     monkeypatch.setattr(test_db, "get_character_version_history", _raise_db_error)
@@ -1448,9 +1499,8 @@ def test_unit_select_character_exemplars_debug_input_error(
             "get_character_card_by_id",
             return_value={"id": 7},
         ),
-        patch.object(
-            characters_api_module,
-            "select_character_exemplars",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector.select_character_exemplars",
             side_effect=InputError("invalid exemplar selection"),
         ),
     ):
@@ -1472,9 +1522,8 @@ def test_unit_select_character_exemplars_debug_db_error(
             "get_character_card_by_id",
             return_value={"id": 7},
         ),
-        patch.object(
-            characters_api_module,
-            "select_character_exemplars",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector.select_character_exemplars",
             side_effect=CharactersRAGDBError("exemplar debug backend unavailable"),
         ),
     ):
@@ -1524,19 +1573,16 @@ def test_unit_import_character_conflict_returns_existing_payload(
     }
 
     with (
-        patch.object(
-            characters_api_module,
-            "get_character_limits",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.character_limits.get_character_limits",
             return_value=SimpleNamespace(max_import_size_mb=10),
         ),
-        patch.object(
-            characters_api_module,
-            "get_character_rate_limiter",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.character_rate_limiter.get_character_rate_limiter",
             return_value=rate_limiter,
         ),
-        patch.object(
-            characters_api_module,
-            "import_and_save_character_from_file",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.import_and_save_character_from_file",
             side_effect=ConflictError("character already exists"),
         ),
         patch.object(
@@ -1561,19 +1607,16 @@ def test_unit_import_character_conflict_without_existing_payload_returns_409(
     rate_limiter = build_import_rate_limiter_stub()
 
     with (
-        patch.object(
-            characters_api_module,
-            "get_character_limits",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.character_limits.get_character_limits",
             return_value=SimpleNamespace(max_import_size_mb=10),
         ),
-        patch.object(
-            characters_api_module,
-            "get_character_rate_limiter",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.character_rate_limiter.get_character_rate_limiter",
             return_value=rate_limiter,
         ),
-        patch.object(
-            characters_api_module,
-            "import_and_save_character_from_file",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.import_and_save_character_from_file",
             side_effect=ConflictError("character already exists"),
         ),
         patch.object(
@@ -1597,19 +1640,16 @@ def test_unit_import_character_input_error_maps_to_400(
     rate_limiter = build_import_rate_limiter_stub()
 
     with (
-        patch.object(
-            characters_api_module,
-            "get_character_limits",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.character_limits.get_character_limits",
             return_value=SimpleNamespace(max_import_size_mb=10),
         ),
-        patch.object(
-            characters_api_module,
-            "get_character_rate_limiter",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.character_rate_limiter.get_character_rate_limiter",
             return_value=rate_limiter,
         ),
-        patch.object(
-            characters_api_module,
-            "import_and_save_character_from_file",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.import_and_save_character_from_file",
             side_effect=InputError("invalid character import payload"),
         ),
     ):
@@ -1628,19 +1668,16 @@ def test_unit_import_character_db_error_maps_to_400(
     rate_limiter = build_import_rate_limiter_stub()
 
     with (
-        patch.object(
-            characters_api_module,
-            "get_character_limits",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.character_limits.get_character_limits",
             return_value=SimpleNamespace(max_import_size_mb=10),
         ),
-        patch.object(
-            characters_api_module,
-            "get_character_rate_limiter",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.character_rate_limiter.get_character_rate_limiter",
             return_value=rate_limiter,
         ),
-        patch.object(
-            characters_api_module,
-            "import_and_save_character_from_file",
+        patch(
+            "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.import_and_save_character_from_file",
             side_effect=CharactersRAGDBError("character import backend unavailable"),
         ),
     ):
@@ -2662,7 +2699,7 @@ class TestCharacterAPIIntegration:
         def _raise_db_error(*args, **kwargs):
             raise CharactersRAGDBError("character search backend unavailable")
 
-        monkeypatch.setattr(characters_api_module, "search_characters_by_query_text", _raise_db_error)
+        monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.search_characters_by_query_text", _raise_db_error)
 
         response = client.get(f"{CHARACTERS_ENDPOINT_PREFIX}/search/?query=test")
 

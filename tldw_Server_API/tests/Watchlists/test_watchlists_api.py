@@ -85,7 +85,7 @@ def test_sources_crud_and_tags(client_with_user):
     assert r.status_code == 200, r.text
     src = r.json()
     sid = src["id"]
-    assert set(src.get("tags", [])) == {"news", "tech"}
+    assert set(src.get("tags", [])) == {"News", "Tech"}  # first-seen display casing
 
     # List sources filtered by tag
     r = c.get("/api/v1/watchlists/sources", params={"tags": ["tech"]})
@@ -108,7 +108,7 @@ def test_sources_crud_and_tags(client_with_user):
     r = c.patch(f"/api/v1/watchlists/sources/{sid}", json={"tags": ["updates", "tech"]})
     assert r.status_code == 200
     up = r.json()
-    assert set(up.get("tags", [])) == {"updates", "tech"}
+    assert set(up.get("tags", [])) == {"updates", "Tech"}  # "tech" reuses the stored "Tech"
 
     # Update source: replace group membership
     r = c.patch(f"/api/v1/watchlists/sources/{sid}", json={"group_ids": [group_b["id"]]})
@@ -131,7 +131,7 @@ def test_sources_crud_and_tags(client_with_user):
     assert tags_payload["has_more"] == pagination["has_more"]
     assert tags_payload["next_offset"] == pagination["next_offset"]
     names = {t["name"] for t in tags}
-    assert {"news", "tech", "updates"}.issubset(names)
+    assert {"News", "Tech", "updates"}.issubset(names)
 
     # Delete source
     r = c.delete(f"/api/v1/watchlists/sources/{sid}")
@@ -150,7 +150,7 @@ def test_sources_crud_and_tags(client_with_user):
     assert r.status_code == 200, r.text
     restored = r.json()
     assert int(restored["id"]) == sid
-    assert set(restored.get("tags", [])) == {"updates", "tech"}
+    assert set(restored.get("tags", [])) == {"updates", "Tech"}
     assert restored.get("group_ids") == [group_b["id"]]
 
 
@@ -275,7 +275,7 @@ def test_sources_check_now_reports_run_errors_and_missing_sources(client_with_us
     async def _raise_run_error(*_args, **_kwargs):
         raise RuntimeError("run_failed")
 
-    monkeypatch.setattr(watchlists_endpoints, "run_watchlist_job", _raise_run_error)
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.pipeline.run_watchlist_job", _raise_run_error)
 
     c = client_with_user
     src_resp = c.post(
@@ -303,6 +303,28 @@ def test_sources_check_now_reports_run_errors_and_missing_sources(client_with_us
     assert by_source[source_id]["status"] == "error"
     assert by_source[source_id]["detail"] == "run_trigger_failed"
     assert by_source[999999]["status"] == "not_found"
+
+
+@pytest.mark.parametrize("source_status", ["error:403", "error:extraction", "partial:extraction", "error"])
+def test_sources_check_now_preserves_source_failure_status(client_with_user, monkeypatch, source_status):
+    from tldw_Server_API.app.api.v1.endpoints import watchlists as endpoints
+
+    async def failed_run(user_id, _job_id, **kwargs):
+        db = WatchlistsDatabase.for_user(user_id)
+        for source_id in kwargs["source_ids_override"]:
+            db.update_source_scrape_meta(source_id, status=source_status)
+        return {"run_id": None, "status": "failed"}
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.pipeline.run_watchlist_job", failed_run)
+    response = client_with_user.post("/api/v1/watchlists/sources", json={
+        "name": "Failed source", "url": "https://example.com/failure.xml", "source_type": "rss",
+    })
+    assert response.status_code == 200  # nosec B101 - Pytest source-failure regression assertion.
+    checked = client_with_user.post("/api/v1/watchlists/sources/check-now", json={"source_ids": [response.json()["id"]]})
+    assert checked.status_code == 200  # nosec B101 - Pytest source-failure regression assertion.
+    payload = checked.json()
+    assert payload["success"] == 0 and payload["failed"] == 1  # nosec B101 - Pytest source-failure regression assertion.
+    assert payload["items"][0]["status"] == "error"  # nosec B101 - Pytest source-failure regression assertion.
 
 
 def test_source_group_validation_and_idempotent_create(client_with_user):
@@ -493,7 +515,10 @@ def test_job_delete_and_restore_fidelity(client_with_user):
     assert restored_job["max_concurrency"] == job_body["max_concurrency"]
     assert restored_job["per_host_delay_ms"] == job_body["per_host_delay_ms"]
     assert restored_job["retry_policy"] == job_body["retry_policy"]
-    assert restored_job["output_prefs"] == job_body["output_prefs"]
+    assert restored_job["output_prefs"] == created_job["output_prefs"]
+    restored_contract = restored_job["output_prefs"]["briefing_pipeline"]
+    assert restored_contract["text"]["template_name"] == "daily-brief"
+    assert restored_contract["delivery"]["chatbook"]["enabled"] is True
     restored_filters = restored_job.get("job_filters") or {}
     assert restored_filters.get("require_include") is None
     assert isinstance(restored_filters.get("filters"), list) and len(restored_filters["filters"]) == 1
@@ -655,6 +680,31 @@ def test_create_job_email_validation_returns_structured_detail(client_with_user)
     assert "bad-email" in (meta.get("invalid_recipients") or [])
 
 
+def test_create_job_validates_legacy_delivery_config_before_normalizing(client_with_user):
+    response = client_with_user.post(
+        "/api/v1/watchlists/jobs",
+        json={
+            "name": "Invalid legacy delivery",
+            "scope": {"tags": ["alpha"]},
+            "schedule_expr": None,
+            "timezone": "UTC",
+            "active": True,
+            "output_prefs": {
+                "delivery_config": {
+                    "email_enabled": True,
+                    "email_recipients": "reader@example.com",
+                }
+            },
+        },
+    )
+
+    _assert_watchlists_validation_error(
+        response,
+        rule="invalid_email_recipients",
+        message_key="watchlists:jobs.form.emailRecipientsInvalidSubmit",
+    )
+
+
 def test_update_job_email_validation_returns_structured_detail(client_with_user):
     c = client_with_user
     create_resp = c.post(
@@ -683,6 +733,39 @@ def test_update_job_email_validation_returns_structured_detail(client_with_user)
     assert isinstance(meta, dict)
     assert int(meta.get("count", 0)) == 1
     assert "not-an-email" in (meta.get("invalid_recipients") or [])
+
+
+@pytest.mark.parametrize(
+    ("delivery", "rule"),
+    [
+        ({"email": {"enabled": True, "recipients": []}}, "email_recipients_required"),
+        ({"email": {"enabled": True, "recipients": [None]}}, "invalid_email_recipients"),
+        (
+            {"email": {"enabled": True, "recipients": [f"user-{index}@example.com" for index in range(51)]}},
+            "too_many_email_recipients",
+        ),
+        ({"chatbook": {"enabled": True, "metadata": []}}, "invalid_chatbook_delivery"),
+        ({"chatbook": {"enabled": True, "conversation_id": True}}, "invalid_chatbook_delivery"),
+        ({"chatbook": {"enabled": True, "title": "x" * 256}}, "invalid_chatbook_delivery"),
+    ],
+)
+def test_create_job_rejects_invalid_delivery_contract(client_with_user, delivery, rule):
+    response = client_with_user.post(
+        "/api/v1/watchlists/jobs",
+        json={
+            "name": f"Invalid delivery {rule}",
+            "scope": {"tags": ["alpha"]},
+            "schedule_expr": None,
+            "timezone": "UTC",
+            "active": True,
+            "output_prefs": {"briefing_pipeline": {"delivery": delivery}},
+        },
+    )
+
+    detail = response.json().get("detail")
+    assert response.status_code == 422, response.text
+    assert isinstance(detail, dict)
+    assert detail["rule"] == rule
 
 
 def test_cancel_run_endpoint_marks_running_run_cancelled(client_with_user):
@@ -760,9 +843,12 @@ def test_forum_sources_feature_flag(client_with_user, monkeypatch):
 
 
 def test_watchlists_run_stream_ws(client_with_user, tmp_path):
-    from tldw_Server_API.app.core.AuthNZ.jwt_service import create_access_token
+    """The socket authenticates itself through the core resolver, not get_request_user. A browser
+    sends the single-user key in the bearer subprotocol, which must be echoed (TASK-13950.7)."""
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 
-    db = WatchlistsDatabase.for_user(555)
+    settings = get_settings()
+    db = WatchlistsDatabase.for_user(settings.SINGLE_USER_FIXED_ID)
     job = db.create_job(
         name="Job",
         description=None,
@@ -780,8 +866,10 @@ def test_watchlists_run_stream_ws(client_with_user, tmp_path):
     log_path.write_text("first line\n", encoding="utf-8")
     db.update_run(run.id, stats_json=json.dumps({"items_found": 1}), log_path=str(log_path))
 
-    token = create_access_token(555, "wluser", "admin")
-    with client_with_user.websocket_connect(f"/api/v1/watchlists/runs/{run.id}/stream?token={token}") as ws:
+    with client_with_user.websocket_connect(
+        f"/api/v1/watchlists/runs/{run.id}/stream", subprotocols=["bearer", settings.SINGLE_USER_API_KEY]
+    ) as ws:
+        assert ws.accepted_subprotocol == "bearer"
         message = ws.receive_json()
         assert message["type"] == "snapshot"
         assert message["run"]["id"] == run.id
@@ -1265,7 +1353,7 @@ def test_preview_site_sources_returns_items(client_with_user, monkeypatch):
 
     from tldw_Server_API.app.api.v1.endpoints import watchlists as watchlists_endpoints
 
-    monkeypatch.setattr(watchlists_endpoints, "fetch_site_items_with_rules", _fake_fetch)
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.fetchers.fetch_site_items_with_rules", _fake_fetch)
 
     # Create site source
     src_body = {
@@ -1366,6 +1454,41 @@ def test_output_deliveries_email_and_chatbook(client_with_user, monkeypatch, tmp
             assert stored_meta.get("origin") == "test"
 
 
+def test_output_reports_only_default_omits_external_delivery_plan(client_with_user, monkeypatch):
+    c = client_with_user
+    monkeypatch.setenv("TEST_MODE", "1")
+
+    source = c.post(
+        "/api/v1/watchlists/sources",
+        json={
+            "name": "Reports-only Feed",
+            "url": "https://example.com/reports-only.xml",
+            "source_type": "rss",
+            "tags": ["reports-only"],
+        },
+    )
+    assert source.status_code == 200, source.text
+
+    job = c.post(
+        "/api/v1/watchlists/jobs",
+        json={
+            "name": "Reports-only Digest",
+            "scope": {"tags": ["reports-only"]},
+        },
+    )
+    assert job.status_code == 200, job.text
+
+    run = c.post(f"/api/v1/watchlists/jobs/{job.json()['id']}/run")
+    assert run.status_code == 200, run.text
+
+    output = c.post(
+        "/api/v1/watchlists/outputs",
+        json={"run_id": run.json()["id"], "title": "Reports-only Digest"},
+    )
+    assert output.status_code == 200, output.text
+    assert "delivery_plan" not in output.json().get("metadata", {})
+
+
 def test_output_creation_schedules_pending_enrichment(client_with_user, monkeypatch):
     c = client_with_user
     monkeypatch.setenv("TEST_MODE", "1")
@@ -1376,7 +1499,7 @@ def test_output_creation_schedules_pending_enrichment(client_with_user, monkeypa
 
     endpoint_mod = import_module("tldw_Server_API.app.api.v1.endpoints.watchlists")
 
-    monkeypatch.setattr(endpoint_mod, "schedule_output_enrichment", fake_schedule_output_enrichment)
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.output_enrichment_handler.schedule_output_enrichment", fake_schedule_output_enrichment)
 
     r = c.post(
         "/api/v1/watchlists/sources",
@@ -1724,3 +1847,188 @@ def test_outputs_generate_audio_trigger_failure_marks_enqueue_failed_metadata(
     assert r.status_code == 200, r.text
     run_payload = r.json()
     assert run_payload.get("stats", {}).get("audio_briefing_task_id") is None
+
+
+def test_output_summaries_return_a_quota_refusal_as_402(client_with_user, monkeypatch):
+    """A refused summary call is not swallowed as a non-critical summarization failure (TASK-13636)."""
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summarization
+
+    c = client_with_user
+    monkeypatch.setenv("TEST_MODE", "1")
+
+    class _RefusingAdapter:
+        def chat(self, request, timeout=None):
+            raise LLMQuotaExceededError(
+                category="llm_tokens_month", current=12, limit=10, message="over", retry_after=60
+            )
+
+    monkeypatch.setattr(summarization, "get_registry", lambda: SimpleNamespace(get_adapter=lambda _p: _RefusingAdapter()))
+
+    r = c.post(
+        "/api/v1/watchlists/sources",
+        json={"name": "Quota Feed", "url": "https://example.com/quota.xml", "source_type": "rss", "tags": ["quota"]},
+    )
+    assert r.status_code == 200, r.text
+    r = c.post("/api/v1/watchlists/jobs", json={"name": "Quota Digest", "scope": {"tags": ["quota"]}})
+    assert r.status_code == 200, r.text
+    r = c.post(f"/api/v1/watchlists/jobs/{r.json()['id']}/run")
+    assert r.status_code == 200, r.text
+    run_id = r.json()["id"]
+
+    r = c.post(
+        "/api/v1/watchlists/outputs",
+        json={"run_id": run_id, "summarize": True, "llm_provider": "openai", "llm_model": "test-model"},
+    )
+    assert r.status_code == 402, r.text
+    assert r.json()["detail"]["error"] == "limit_exceeded"
+    # The refusal comes before the output is written: no output with fallback summaries is left behind.
+    r = c.get("/api/v1/watchlists/outputs", params={"run_id": run_id})
+    assert r.status_code == 200, r.text
+    assert r.json()["total"] == 0
+
+
+def test_output_renders_article_fallback_then_an_uncached_provider_answer(client_with_user, monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summarization
+
+    source = "Markets {today} and {text}."
+    captured = []
+
+    def chat(request, timeout=None):
+        captured.append((request["model"], request["messages"][0]["content"]))
+        if len(captured) == 1:
+            raise TimeoutError("temporary provider failure")
+        return {"choices": [{"message": {"content": "Adapter answer."}}]}
+
+    providers = {"openai": SimpleNamespace(chat=chat)}
+    monkeypatch.setattr(summarization, "get_registry", lambda: SimpleNamespace(get_adapter=providers.get))
+    db = WatchlistsDatabase.for_user(555)
+    job = db.create_job(
+        name="News",
+        description=None,
+        scope_json="{}",
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=None,
+    )
+    feed = db.create_source(
+        name="Source",
+        url="https://example.test/feed",
+        source_type="rss",
+        active=True,
+        settings_json=None,
+        tags=[],
+        group_ids=[],
+    )
+    run = db.create_run(job.id, status="finished")
+    db.record_scraped_item(
+        run_id=run.id,
+        job_id=job.id,
+        source_id=feed.id,
+        media_id=None,
+        media_uuid=None,
+        url="https://example.test/news",
+        title="News",
+        content=source,
+        summary="Display excerpt.",
+        published_at=None,
+        tags=[],
+        status="ingested",
+    )
+    CollectionsDatabase.for_user(555).create_output_template(
+        "summary-proof", "briefing", "md", "{{ items[0].llm_summary or items[0].summary }}", None, False
+    )
+    payload = {
+        "run_id": run.id,
+        "template_name": "summary-proof",
+        "summarize": True,
+        "summarize_prompt": "Describe: {text}",
+        "llm_provider": "openai",
+        "llm_model": "article-model",
+    }
+    for expected in ("Display excerpt.", "Adapter answer."):
+        output = client_with_user.post("/api/v1/watchlists/outputs", json=payload)
+        assert output.status_code == 200, output.text
+        file = client_with_user.get(f"/api/v1/watchlists/outputs/{output.json()['id']}/download")
+        assert file.status_code == 200, file.text
+        assert file.text == expected
+    assert captured == [("article-model", f"Describe: {source}")] * 2
+
+
+def _over_quota_run(c, monkeypatch) -> tuple[int, list[list[dict]]]:
+    """A finished run for a user over an LLM quota; returns the run id and the summary calls made."""
+    from tldw_Server_API.app.api.v1.endpoints import watchlists as watchlists_endpoint
+    from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
+
+    monkeypatch.setenv("TEST_MODE", "1")
+    summarized: list[list[dict]] = []
+
+    async def _summarize(items, **_kwargs):
+        summarized.append(items)
+        return items
+
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.summarize_items_for_output", _summarize)
+    r = c.post(
+        "/api/v1/watchlists/sources",
+        json={"name": "Quota Feed", "url": "https://example.com/quota.xml", "source_type": "rss", "tags": ["quota"]},
+    )
+    assert r.status_code == 200, r.text
+    r = c.post("/api/v1/watchlists/jobs", json={"name": "Quota Digest", "scope": {"tags": ["quota"]}})
+    assert r.status_code == 200, r.text
+    r = c.post(f"/api/v1/watchlists/jobs/{r.json()['id']}/run")
+    assert r.status_code == 200, r.text
+    refuse_llm_work(monkeypatch)
+    return int(r.json()["id"]), summarized
+
+
+@pytest.mark.parametrize("own_key", [True, False], ids=["own-key", "server-key"])
+def test_output_summaries_name_their_provider_to_the_llm_quota(client_with_user, monkeypatch, own_key):
+    """The summaries' boundary names the request's provider (TASK-15426): an over-limit user with their own key for
+    it is served, with the handle passed to the summaries; any other is refused before any summary or output."""
+    from tldw_Server_API.app.api.v1.endpoints import watchlists as watchlists_endpoint
+    from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
+    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402, users_own_key
+
+    c = client_with_user
+    run_id, _ = _over_quota_run(c, monkeypatch)
+    asked = users_own_key(monkeypatch, "openai" if own_key else "anthropic")
+    seen: list[tuple] = []
+
+    async def _summarize(items, **kwargs):
+        seen.append((getattr(kwargs.get("provider_credentials"), "api_key", None), current_llm_call_context().prechecked))
+        return items
+
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.summarize_items_for_output", _summarize)
+
+    r = c.post("/api/v1/watchlists/outputs", json={"run_id": run_id, "summarize": True, "llm_provider": "openai"})
+
+    assert asked == ["openai"]
+    if own_key:
+        assert r.status_code == 200, r.text
+        assert seen == [("sk-users-own-key", False)]
+    else:
+        assert_llm_quota_402(r)
+        assert seen == []
+        r = c.get("/api/v1/watchlists/outputs", params={"run_id": run_id})
+        assert r.status_code == 200, r.text
+        assert r.json()["total"] == 0
+
+
+def test_output_without_summaries_is_not_refused_for_an_over_quota_user(client_with_user, monkeypatch):
+    """Without summarize there is no LLM work to refuse, so the output is written (TASK-13864)."""
+    c = client_with_user
+    run_id, summarized = _over_quota_run(c, monkeypatch)
+
+    r = c.post("/api/v1/watchlists/outputs", json={"run_id": run_id, "summarize": False})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["run_id"] == run_id
+    assert summarized == []

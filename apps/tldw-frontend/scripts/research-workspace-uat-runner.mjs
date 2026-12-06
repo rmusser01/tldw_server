@@ -362,7 +362,7 @@ export const createEvidence = ({
     webUrl: config.webUrl,
   },
   fallback:
-    "If standalone Playwright is environment_blocked in a sandboxed Codex macOS session, use the in-app browser/CDP workflow and attach screenshots, console errors, network failures, and timing notes to the UAT matrix.",
+    "If standalone Playwright is environment_blocked, launch Chrome with an explicit Chrome debugging endpoint and use chromium.connectOverCDP; attach screenshots, console errors, network failures, and timing notes to the UAT matrix.",
   failureScope: classification.failureScope,
   finishedAt,
   playwrightExitCode: exitCode,
@@ -376,6 +376,7 @@ export const createEvidence = ({
     "WebUI autostart command binds to 127.0.0.1 instead of 0.0.0.0",
     "Browser launch permissions for the selected Playwright channel",
     "Backend running at the configured API URL for real-backend specs",
+    "Sandbox-capable backend profile with [API-Routes] stable_only = true and enable = sandbox for strict workspace sandbox diagnostics",
   ],
   specs: config.specs,
   startedAt,

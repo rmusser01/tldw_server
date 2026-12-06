@@ -22,8 +22,40 @@ from tldw_Server_API.app.api.v1.router_groups.core import iter_core_router_specs
 from tldw_Server_API.app.api.v1.router_groups.spec import RouterSpec
 from tldw_Server_API.app.api.v1.router_registry import register_router_specs
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("minimal", [False, True])
+def test_jobs_owned_registration_is_stable_without_stabilizing_administration(monkeypatch, minimal):
+    from configparser import ConfigParser
+
+    from tldw_Server_API.app.api.v1.router_groups.minimal import iter_minimal_optional_router_specs
+    from tldw_Server_API.app.core import config
+
+    monkeypatch.setattr(config, "is_test_mode", lambda: False)
+    # The repository's developer config explicitly enables jobs; test defaults
+    # against an empty operator configuration, not that local opt-in.
+    monkeypatch.setattr(config, "load_comprehensive_config", ConfigParser)
+    monkeypatch.setattr(config, "_route_toggle_policy", config._route_toggle_policy.__wrapped__)
+    monkeypatch.setenv("ROUTES_STABLE_ONLY", "1")
+    monkeypatch.delenv("ROUTES_ENABLE", raising=False)
+    monkeypatch.delenv("ROUTES_DISABLE", raising=False)
+    specs = list(iter_minimal_optional_router_specs() if minimal else iter_admin_router_specs())
+    owned = [s for s in specs if s.route_key == "jobs-owned"]
+    assert len(owned) == 1
+    assert owned[0].default_stable is True
+    admin = next(s for s in iter_admin_router_specs() if s.route_key == "jobs")
+    assert admin.default_stable is False
+    app = FastAPI()
+    assert register_router_specs(app, [*owned, admin]) == 1
+    paths = {r.path for r in iter_served_routes(app.routes)}
+    assert "/api/v1/jobs/owned/{job_uuid}" in paths
+    assert "/api/v1/jobs/{job_id}" not in paths
+    monkeypatch.setenv("ROUTES_DISABLE", "jobs-owned")
+    assert register_router_specs(FastAPI(), owned) == 0
+
 
 SETUP_ENDPOINT_MODULE = "tldw_Server_API.app.api.v1.endpoints.setup"
 SETUP_ENDPOINT_PACKAGE = "tldw_Server_API.app.api.v1.endpoints"
@@ -232,6 +264,7 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "/api/v1",
         ("agent-orchestration",),
         "/agent-orchestration",
+        "",
     ),
     (
         "tldw_Server_API.app.api.v1.endpoints.setup",
@@ -239,6 +272,7 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "/api/v1",
         ("setup",),
         "/setup/status",
+        "setup",
     ),
     (
         "tldw_Server_API.app.api.v1.endpoints.metrics",
@@ -246,6 +280,7 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "/api/v1",
         ("metrics",),
         "/metrics/text",
+        "",
     ),
     (
         "tldw_Server_API.app.api.v1.endpoints.authnz_debug",
@@ -253,6 +288,7 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "/api/v1",
         ("authnz-debug",),
         "/authnz-debug/status",
+        "",
     ),
 )
 
@@ -346,7 +382,7 @@ def _install_fake_router_module(
         or not getattr(fake_module, "_router_test_fake", False)
     ):
         fake_module = ModuleType(module_name)
-        setattr(fake_module, "_router_test_fake", True)
+        fake_module._router_test_fake = True
     setattr(fake_module, attr_name, router)
     monkeypatch.setitem(sys.modules, module_name, fake_module)
     return router
@@ -355,7 +391,7 @@ def _install_fake_router_module(
 def _first_router_path(router: APIRouter | Callable[[], APIRouter]) -> str:
     if not isinstance(router, APIRouter):
         router = router()
-    for route in router.routes:
+    for route in iter_served_routes(router.routes):
         route_path = getattr(route, "path", None)
         if route_path is not None:
             return str(route_path)
@@ -435,6 +471,11 @@ def _install_minimal_required_router_modules(monkeypatch: pytest.MonkeyPatch) ->
         "tldw_Server_API.app.api.v1.endpoints.workspaces",
         path="/workspaces",
     )
+    _install_fake_router_module(
+        monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.service_prompts",
+        path="/service-prompts",
+    )
 
 
 def test_install_fake_router_module_does_not_mutate_existing_real_module(
@@ -453,7 +494,7 @@ def test_install_fake_router_module_does_not_mutate_existing_real_module(
 
     assert not hasattr(real_module, "router")
     assert sys.modules[module_name] is not real_module
-    assert getattr(sys.modules[module_name], "router") is router
+    assert sys.modules[module_name].router is router
 
 
 def test_append_imported_router_spec_preserves_metadata(
@@ -657,7 +698,7 @@ def test_append_imported_router_spec_defers_module_import_until_registration(
     enabled_app = FastAPI()
     assert register_router_specs(enabled_app, specs) == 1
     assert import_count == 1
-    assert "/api/v1/policy-gated" in {route.path for route in enabled_app.routes}
+    assert "/api/v1/policy-gated" in {route.path for route in iter_served_routes(enabled_app.routes)}
 
 
 def test_append_imported_router_spec_skips_optional_import_error_at_registration(
@@ -1317,7 +1358,7 @@ def test_iter_admin_router_specs_defers_selected_router_attr_lookup(
         "tldw_Server_API.app.api.v1.endpoints.jobs_admin": "/jobs/status",
         "tldw_Server_API.app.api.v1.endpoints.org_invites": "/orgs/invites",
     }
-    access_count = {module_name: 0 for module_name in router_definitions}
+    access_count = dict.fromkeys(router_definitions, 0)
     real_import_module = importlib.import_module
 
     def _guarded_import_module(module_name: str, package: str | None = None) -> ModuleType:
@@ -1351,11 +1392,11 @@ def test_iter_admin_router_specs_defers_selected_router_attr_lookup(
         monkeypatch.setitem(sys.modules, module_name, fake_module)
 
     specs = list(iter_admin_router_specs())
-    assert access_count == {module_name: 0 for module_name in router_definitions}
+    assert access_count == dict.fromkeys(router_definitions, 0)
 
     by_first_path = {_first_router_path(spec.router): spec for spec in specs}
     assert set(router_definitions.values()).issubset(by_first_path)
-    assert access_count == {module_name: 1 for module_name in router_definitions}
+    assert access_count == dict.fromkeys(router_definitions, 1)
 
 
 def test_iter_core_router_specs_raises_crashing_chat_import(
@@ -1410,7 +1451,7 @@ def test_iter_core_router_specs_raises_crashing_chat_import(
     with pytest.raises(RuntimeError, match="chat loop crashed during import"):
         register_router_specs(app, chat_specs)
 
-    chat_paths = {route.path for route in app.routes}
+    chat_paths = {route.path for route in iter_served_routes(app.routes)}
 
     assert "/api/v1/chat/chat/completions" in chat_paths
     assert "/api/v1/chats/conversations" not in chat_paths
@@ -1439,7 +1480,7 @@ def test_register_router_specs_respects_route_policy(monkeypatch: pytest.MonkeyP
     )
 
     assert count == 0
-    assert "/api/v1/health" not in {route.path for route in app.routes}
+    assert "/api/v1/health" not in {route.path for route in iter_served_routes(app.routes)}
 
 
 def test_register_router_specs_resolves_lazy_router_after_route_policy(
@@ -1479,7 +1520,7 @@ def test_register_router_specs_resolves_lazy_router_after_route_policy(
     assert disabled_count == 0
     assert enabled_count == 1
     assert calls == 1
-    assert "/api/v1/lazy" in {route.path for route in app.routes}
+    assert "/api/v1/lazy" in {route.path for route in iter_served_routes(app.routes)}
 
 
 def test_register_router_specs_raises_unexpected_resolution_failures(
@@ -1572,7 +1613,7 @@ def test_register_router_specs_fails_closed_when_route_policy_errors(
     )
 
     assert count == 0
-    assert "/api/v1/guarded" not in {route.path for route in app.routes}
+    assert "/api/v1/guarded" not in {route.path for route in iter_served_routes(app.routes)}
 
 
 def test_register_router_specs_deduplicates_factory_routers_by_stable_identity(
@@ -1599,7 +1640,7 @@ def test_register_router_specs_deduplicates_factory_routers_by_stable_identity(
     assert register_router_specs(app, [spec]) == 1
     assert register_router_specs(app, [spec]) == 0
     assert calls == 1
-    assert [route.path for route in app.routes].count("/api/v1/factory") == 1
+    assert [route.path for route in iter_served_routes(app.routes)].count("/api/v1/factory") == 1
 
 
 def test_iter_core_router_specs_populates_expected_specs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1885,6 +1926,28 @@ def test_iter_content_router_specs_uses_canonical_rag_key_and_single_web_scrapin
     assert web_scraping_specs[0].prefix == "/api/v1"
 
 
+def test_iter_content_router_specs_registers_skills_api() -> None:
+    skills_specs = [
+        spec for spec in iter_content_router_specs() if spec.name == "skills"
+    ]
+
+    assert [
+        (spec.prefix, spec.tags, spec.route_key, spec.default_stable)
+        for spec in skills_specs
+    ] == [("/api/v1/skills", ("skills",), "skills", True)]
+
+
+def test_registered_skills_routes_apply_ingress_rate_limit() -> None:
+    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit
+    from tldw_Server_API.app.api.v1.endpoints import skills
+
+    assert skills.router.routes
+    for route in skills.router.routes:
+        assert check_rate_limit in [
+            dependency.call for dependency in route.dependant.dependencies
+        ]
+
+
 def test_iter_content_router_specs_registers_audio_studio_as_stable_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1975,7 +2038,7 @@ def test_iter_content_router_specs_defers_discovery_router_attr_lookup(
         "tldw_Server_API.app.api.v1.endpoints.research_runs": "/research-runs",
         "tldw_Server_API.app.api.v1.endpoints.paper_search": "/paper-search",
     }
-    access_count = {module_name: 0 for module_name in router_definitions}
+    access_count = dict.fromkeys(router_definitions, 0)
 
     for module_name, path in router_definitions.items():
         router = APIRouter()
@@ -2001,11 +2064,11 @@ def test_iter_content_router_specs_defers_discovery_router_attr_lookup(
         monkeypatch.setitem(sys.modules, module_name, fake_module)
 
     specs = list(iter_content_router_specs())
-    assert access_count == {module_name: 0 for module_name in router_definitions}
+    assert access_count == dict.fromkeys(router_definitions, 0)
 
     by_first_path = {_first_router_path(spec.router): spec for spec in specs}
     assert set(router_definitions.values()).issubset(by_first_path)
-    assert access_count == {module_name: 1 for module_name in router_definitions}
+    assert access_count == dict.fromkeys(router_definitions, 1)
 
 
 def test_iter_content_router_specs_defers_media_audio_router_attr_lookup(
@@ -2347,7 +2410,7 @@ def test_iter_content_router_specs_defers_workflow_router_attr_lookup(
         "tldw_Server_API.app.api.v1.endpoints.chat_workflows": "/chat/workflows",
         "tldw_Server_API.app.api.v1.endpoints.scheduler_workflows": "/scheduler/workflows",
     }
-    access_count = {module_name: 0 for module_name in module_paths}
+    access_count = dict.fromkeys(module_paths, 0)
 
     for module_name, path in module_paths.items():
         router = APIRouter()
@@ -2373,7 +2436,7 @@ def test_iter_content_router_specs_defers_workflow_router_attr_lookup(
         monkeypatch.setitem(sys.modules, module_name, fake_module)
 
     specs = list(iter_content_router_specs())
-    assert access_count == {module_name: 0 for module_name in module_paths}
+    assert access_count == dict.fromkeys(module_paths, 0)
 
     by_first_path = {_first_router_path(spec.router): spec for spec in specs}
     assert by_first_path["/workflows"].prefix == ""
@@ -2387,7 +2450,7 @@ def test_iter_content_router_specs_defers_workflow_router_attr_lookup(
     assert by_first_path["/scheduler/workflows"].tags == ("scheduler",)
     assert by_first_path["/scheduler/workflows"].route_key == ""
     assert by_first_path["/scheduler/workflows"].default_stable is False
-    assert access_count == {module_name: 1 for module_name in module_paths}
+    assert access_count == dict.fromkeys(module_paths, 1)
 
 
 def test_iter_content_router_specs_defers_processing_router_attr_lookup(
@@ -2647,7 +2710,7 @@ def test_iter_content_router_specs_defers_output_router_attr_lookup(
         "tldw_Server_API.app.api.v1.endpoints.outputs_templates": "/outputs/templates",
         "tldw_Server_API.app.api.v1.endpoints.outputs": "/outputs",
     }
-    access_count = {module_name: 0 for module_name in module_paths}
+    access_count = dict.fromkeys(module_paths, 0)
 
     for module_name, path in module_paths.items():
         router = APIRouter()
@@ -2673,7 +2736,7 @@ def test_iter_content_router_specs_defers_output_router_attr_lookup(
         monkeypatch.setitem(sys.modules, module_name, fake_module)
 
     specs = list(iter_content_router_specs())
-    assert access_count == {module_name: 0 for module_name in module_paths}
+    assert access_count == dict.fromkeys(module_paths, 0)
 
     by_first_path = {_first_router_path(spec.router): spec for spec in specs}
     assert by_first_path["/outputs/templates"].prefix == "/api/v1"
@@ -2682,7 +2745,7 @@ def test_iter_content_router_specs_defers_output_router_attr_lookup(
     assert by_first_path["/outputs"].prefix == "/api/v1"
     assert by_first_path["/outputs"].tags == ("outputs",)
     assert by_first_path["/outputs"].route_key == "outputs"
-    assert access_count == {module_name: 1 for module_name in module_paths}
+    assert access_count == dict.fromkeys(module_paths, 1)
 
 
 def test_iter_content_router_specs_defers_notes_router_attr_lookup(
@@ -4121,6 +4184,11 @@ def test_qodo_reviewed_router_policy_regressions(monkeypatch: pytest.MonkeyPatch
         "tldw_Server_API.app.api.v1.endpoints.rag_unified",
         path="/api/v1/rag/search",
     )
+    # Resolve content routers before faking llm_providers: real content modules
+    # (prompts, chat, character sessions) import names from it.
+    content_specs = list(iter_content_router_specs())
+    by_content_path = {_first_router_path(spec.router): spec for spec in content_specs}
+
     _install_fake_router_module(
         monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.llm_providers",
@@ -4131,10 +4199,7 @@ def test_qodo_reviewed_router_policy_regressions(monkeypatch: pytest.MonkeyPatch
         "tldw_Server_API.app.api.v1.endpoints.vlm",
         path="/vlm/backends",
     )
-
-    content_specs = list(iter_content_router_specs())
     core_specs = list(iter_core_router_specs())
-    by_content_path = {_first_router_path(spec.router): spec for spec in content_specs}
     by_core_path = {
         _first_router_path(spec.router): spec
         for spec in core_specs
@@ -4251,6 +4316,9 @@ def test_iter_minimal_test_router_specs_populates_expected_specs(monkeypatch: py
     assert by_first_path["/workspaces"].prefix == "/api/v1/workspaces"
     assert by_first_path["/workspaces"].tags == ("workspaces",)
     assert by_first_path["/workspaces"].route_key == "workspaces"
+    assert by_first_path["/service-prompts"].prefix == "/api/v1"
+    assert by_first_path["/service-prompts"].tags == ("service-prompts",)
+    assert by_first_path["/service-prompts"].route_key == ""
 
 
 def test_iter_minimal_test_router_specs_includes_health_and_auth(
@@ -4302,6 +4370,7 @@ def test_iter_minimal_test_router_specs_defers_endpoint_imports(
         "tldw_Server_API.app.api.v1.endpoints.research",
         "tldw_Server_API.app.api.v1.endpoints.research_workspace",
         "tldw_Server_API.app.api.v1.endpoints.research_runs",
+        "tldw_Server_API.app.api.v1.endpoints.service_prompts",
         "tldw_Server_API.app.api.v1.endpoints.vn_play",
         "tldw_Server_API.app.api.v1.endpoints.workspace_migrations",
         "tldw_Server_API.app.api.v1.endpoints.workspaces",
@@ -4356,7 +4425,7 @@ def test_minimal_test_router_specs_participate_in_route_policy(
     actual_counts = Counter(route_policy_calls)
     expected_counts = Counter(expected_policy_calls)
 
-    assert registered_count == 0
+    assert registered_count == sum(not spec.route_key for spec in specs)
     assert expected_counts - actual_counts == Counter()
     assert set(actual_counts) - set(expected_counts) == set()
 
@@ -4920,6 +4989,13 @@ def test_iter_minimal_optional_router_specs_defers_auxiliary_attr_lookup(
             "path": "/claims",
             "prefix": "/api/v1",
             "tags": ("claims",),
+        },
+        {
+            "module_name": "tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_websocket",
+            "expected_name": "prompt_studio_websocket",
+            "path": "/api/v1/prompt-studio/ws",
+            "prefix": "",
+            "tags": ("prompt-studio",),
         },
         {
             "module_name": "tldw_Server_API.app.api.v1.endpoints.text2sql",
@@ -8565,8 +8641,9 @@ def test_iter_minimal_optional_router_specs_defers_tail_attr_lookup(
             "prefix": prefix,
             "tags": tags,
             "path": path,
+            "route_key": route_key,
         }
-        for module_name, expected_name, prefix, tags, path in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
+        for module_name, expected_name, prefix, tags, path, route_key in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
     }
     router_definitions = tuple(definitions_by_module.values())
     access_count = {
@@ -8675,7 +8752,7 @@ def test_iter_minimal_optional_router_specs_defers_tail_attr_lookup(
         spec = selected_specs[str(definition["expected_name"])]
         assert spec.prefix == definition["prefix"]
         assert spec.tags == definition["tags"]
-        assert spec.route_key == ""
+        assert spec.route_key == definition["route_key"]
         assert spec.skip_context == "in minimal test app"
         assert spec.default_stable is True
         assert [exc.__name__ for exc in spec.skip_exceptions] == [
@@ -8706,11 +8783,11 @@ def test_iter_minimal_optional_router_specs_skips_tail_missing_import_failures(
 
     tail_modules = {
         module_name
-        for module_name, _expected_name, _prefix, _tags, _path in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
+        for module_name, _expected_name, _prefix, _tags, _path, _route_key in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
     }
     expected_names = {
         expected_name
-        for _module_name, expected_name, _prefix, _tags, _path in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
+        for _module_name, expected_name, _prefix, _tags, _path, _route_key in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
     }
 
     specs = list(iter_minimal_optional_router_specs())
@@ -8741,7 +8818,7 @@ def test_iter_minimal_optional_router_specs_skips_tail_missing_import_failures(
     assert debug_messages == [
         f"Skipping {expected_name} router in minimal test app: "
         f"{module_name} missing during import"
-        for module_name, expected_name, _prefix, _tags, _path in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
+        for module_name, expected_name, _prefix, _tags, _path, _route_key in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
     ]
 
 
@@ -9954,6 +10031,13 @@ def test_iter_minimal_optional_router_specs_populates_llm_specs(monkeypatch: pyt
         "tldw_Server_API.app.api.v1.endpoints.agent_client_protocol",
         path="/acp/run",
     )
+    # The real prompt_studio_websocket imports _authenticate_ws from the faked
+    # agent_client_protocol.
+    _install_fake_router_module(
+        monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_websocket",
+        path="/prompt-studio/ws",
+    )
     _install_fake_router_module(
         monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.acp_schedules",
@@ -10265,7 +10349,7 @@ def test_iter_minimal_optional_router_specs_populates_llm_specs(monkeypatch: pyt
     assert by_first_path["/agent-orchestration"].route_key == ""
     assert by_first_path["/setup/status"].prefix == "/api/v1"
     assert by_first_path["/setup/status"].tags == ("setup",)
-    assert by_first_path["/setup/status"].route_key == ""
+    assert by_first_path["/setup/status"].route_key == "setup"
     assert by_first_path["/metrics/text"].prefix == "/api/v1"
     assert by_first_path["/metrics/text"].tags == ("metrics",)
     assert by_first_path["/metrics/text"].route_key == ""
@@ -10834,6 +10918,12 @@ def test_iter_minimal_optional_router_specs_skips_audio_during_pytest_without_op
         "tldw_Server_API.app.api.v1.endpoints.media",
         path="/media/list",
     )
+    # endpoints.media is faked as a plain module, so its submodule needs a fake too.
+    _install_fake_router_module(
+        monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.media.ingest_jobs",
+        path="/ingest/jobs",
+    )
     _install_fake_router_module(
         monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.audio.audio",
@@ -10887,6 +10977,11 @@ def test_iter_content_router_specs_populates_expected_specs(monkeypatch: pytest.
     )
     _install_fake_router_module(
         monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.service_prompts",
+        path="/service-prompts",
+    )
+    _install_fake_router_module(
+        monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.outputs",
         path="/list",
     )
@@ -10914,6 +11009,12 @@ def test_iter_content_router_specs_populates_expected_specs(monkeypatch: pytest.
         monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.media",
         path="/media/list",
+    )
+    # endpoints.media is faked as a plain module, so its submodule needs a fake too.
+    _install_fake_router_module(
+        monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.media.ingest_jobs",
+        path="/ingest/jobs",
     )
     _install_fake_router_module(
         monkeypatch,
@@ -11046,8 +11147,18 @@ def test_iter_content_router_specs_populates_expected_specs(monkeypatch: pytest.
     )
     _install_fake_router_module(
         monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.workspace_migrations",
+        path="/workspace-migrations",
+    )
+    _install_fake_router_module(
+        monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.workspace_memberships",
+        path="/workspace-memberships",
+    )
+    _install_fake_router_module(
+        monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.workspace_eligibility",
-        path="/workspace-eligibility/check",
+        path="/workspace-eligibility",
     )
     _install_fake_router_module(
         monkeypatch,
@@ -11116,6 +11227,13 @@ def test_iter_content_router_specs_populates_expected_specs(monkeypatch: pytest.
         "tldw_Server_API.app.api.v1.endpoints.web_scraping",
         path="/web-scraping/status",
     )
+    # The real module imports from notes_graph, which this test fakes, so
+    # fake it too or the test only passes after another test imported it.
+    _install_fake_router_module(
+        monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.notes_graph_suggestions",
+        path="/{note_id}/graph/suggestions/capabilities",
+    )
     _install_fake_router_module(
         monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.notes_graph",
@@ -11171,6 +11289,9 @@ def test_iter_content_router_specs_populates_expected_specs(monkeypatch: pytest.
         "tldw_Server_API.app.api.v1.endpoints.chatbooks",
         path="/chatbooks",
     )
+    fake_chatbooks = sys.modules["tldw_Server_API.app.api.v1.endpoints.chatbooks"]
+    fake_chatbooks._persist_completed_sync_export_job = lambda **_kwargs: None
+    fake_chatbooks.get_chatbook_service = lambda: None
     _install_fake_router_module(
         monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.workflows",
@@ -11210,6 +11331,11 @@ def test_iter_content_router_specs_populates_expected_specs(monkeypatch: pytest.
         monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.archetype_endpoints",
         path="/archetypes",
+    )
+    _install_fake_router_module(
+        monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.storage",
+        path="/storage/usage",
     )
     _install_fake_router_module(
         monkeypatch,
@@ -11303,6 +11429,11 @@ def test_iter_content_router_specs_populates_expected_specs(monkeypatch: pytest.
     assert by_key["rag-health"].tags == ("rag-health",)
     assert by_key["prompts"].prefix == "/api/v1/prompts"
     assert by_key["prompts"].tags == ("prompts",)
+    assert by_first_path["/service-prompts"].prefix == "/api/v1"
+    assert by_first_path["/service-prompts"].tags == ("service-prompts",)
+    assert by_first_path["/service-prompts"].route_key == ""
+    assert by_key["storage"].prefix == "/api/v1"
+    assert by_key["storage"].tags == ("storage",)
     assert by_key["outputs"].prefix == "/api/v1"
     assert by_key["outputs"].tags == ("outputs",)
     assert by_key["claims"].prefix == "/api/v1"
@@ -11385,9 +11516,15 @@ def test_iter_content_router_specs_populates_expected_specs(monkeypatch: pytest.
     assert by_first_path["/workspaces/list"].prefix == "/api/v1/workspaces"
     assert by_first_path["/workspaces/list"].tags == ("workspaces",)
     assert by_first_path["/workspaces/list"].route_key == "workspaces"
-    assert by_first_path["/workspace-eligibility/check"].prefix == "/api/v1/workspace-eligibility"
-    assert by_first_path["/workspace-eligibility/check"].tags == ("workspaces",)
-    assert by_first_path["/workspace-eligibility/check"].route_key == "workspaces"
+    assert by_first_path["/workspace-migrations"].prefix == "/api/v1/workspaces"
+    assert by_first_path["/workspace-migrations"].tags == ("workspaces",)
+    assert by_first_path["/workspace-migrations"].route_key == "workspaces"
+    assert by_first_path["/workspace-memberships"].prefix == "/api/v1/workspace-memberships"
+    assert by_first_path["/workspace-memberships"].tags == ("workspaces",)
+    assert by_first_path["/workspace-memberships"].route_key == "workspace-memberships"
+    assert by_first_path["/workspace-eligibility"].prefix == "/api/v1/workspace-eligibility"
+    assert by_first_path["/workspace-eligibility"].tags == ("workspaces",)
+    assert by_first_path["/workspace-eligibility"].route_key == "workspaces"
     assert by_key["character-chat-sessions"].prefix == "/api/v1/chats"
     assert by_key["character-chat-sessions"].tags == ("character-chat-sessions",)
     assert by_key["character-memory"].prefix == "/api/v1/characters"
@@ -11447,6 +11584,8 @@ def test_iter_content_router_specs_populates_expected_specs(monkeypatch: pytest.
     assert by_key["slides"].tags == ("slides",)
     assert by_key["flashcards"].prefix == "/api/v1"
     assert by_key["flashcards"].tags == ("flashcards",)
+    assert by_key["explainer"].prefix == "/api/v1"
+    assert by_key["explainer"].tags == ("explainer",)
     assert by_key["quizzes"].prefix == "/api/v1"
     assert by_key["quizzes"].tags == ("quizzes",)
     assert by_key["study-suggestions"].prefix == "/api/v1"
@@ -11621,7 +11760,7 @@ def test_iter_admin_router_specs_populates_expected_specs(monkeypatch: pytest.Mo
     assert by_first_path["/sandbox/status"].tags == ("sandbox",)
     assert by_first_path["/sandbox/status"].route_key == "sandbox"
     assert by_first_path["/sandbox/status"].default_stable is False
-    assert by_key["billing"].prefix == "/api/v1"
+    assert by_key["billing"].prefix == "/api/v1/admin"
     assert by_key["billing"].tags == ("billing",)
     assert by_key["mcp-catalogs"].prefix == "/api/v1"
     assert by_key["mcp-catalogs"].tags == ()

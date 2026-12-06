@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import urllib.request
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from Helper_Scripts.cats_fuzz.runner import (
 )
 from Helper_Scripts.cats_fuzz.server import (
     UvicornServer,
+    _poll_url,
     start_server,
     stop_server,
     wait_for_health,
@@ -54,6 +56,43 @@ def test_contract_block_writes_summary_for_validate_and_stats(tmp_path: Path, mo
     assert any(command[:2] == ["cats", "validate"] for command in calls)
     assert any(command[:2] == ["cats", "stats"] for command in calls)
     assert (tmp_path / "out" / "contract" / "summary.json").exists()
+
+
+@pytest.mark.unit
+def test_contract_block_forwards_env_and_uses_manifest_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    openapi = tmp_path / "openapi.json"
+    openapi.write_text("{}", encoding="utf-8")
+    process_env = {"TLDW_ENV_FILE_EXCLUSIVE": "true"}
+    custom_block = replace(get_builtin_block("contract"), timeout_seconds=95)
+    calls: list[tuple[list[str], int, dict[str, str] | None]] = []
+
+    def fake_run(
+        command: list[str],
+        *,
+        timeout_seconds: int,
+        env: dict[str, str] | None = None,
+    ) -> CatsProcessResult:
+        calls.append((command, timeout_seconds, env))
+        return CatsProcessResult(command=command, exit_code=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr("Helper_Scripts.cats_fuzz.runner.get_builtin_block", lambda name: custom_block)
+    monkeypatch.setattr("Helper_Scripts.cats_fuzz.runner.run_command", fake_run)
+
+    summary = run_contract_block(
+        contract_path=openapi,
+        output_dir=tmp_path / "out",
+        cats_version="13.8.0",
+        openapi_sha256="abc",
+        env=process_env,
+    )
+
+    assert summary.exit_code == 0
+    assert summary.failure_class == "ok"
+    assert len(calls) == 2
+    assert all(timeout_seconds == 95 for _, timeout_seconds, _ in calls)
+    assert all(env == process_env for _, _, env in calls)
 
 
 @pytest.mark.unit
@@ -147,8 +186,9 @@ def test_runtime_block_waits_for_readiness_when_required(tmp_path: Path, monkeyp
     openapi.write_text("{}", encoding="utf-8")
     ready_urls: list[str] = []
 
-    def fake_wait_for_readiness(server_url: str) -> None:
+    def fake_wait_for_readiness(server_url: str) -> str:
         ready_urls.append(server_url)
+        return f"{server_url}/ready"
 
     def fake_run(
         command: list[str],
@@ -161,7 +201,7 @@ def test_runtime_block_waits_for_readiness_when_required(tmp_path: Path, monkeyp
     monkeypatch.setattr("Helper_Scripts.cats_fuzz.runner.wait_for_readiness", fake_wait_for_readiness)
     monkeypatch.setattr("Helper_Scripts.cats_fuzz.runner.run_command", fake_run)
 
-    run_runtime_block(
+    summary = run_runtime_block(
         block=get_builtin_block("public-read"),
         contract_path=openapi,
         server_url="http://127.0.0.1:8000",
@@ -169,6 +209,12 @@ def test_runtime_block_waits_for_readiness_when_required(tmp_path: Path, monkeyp
         cats_version="13.8.0",
     )
 
+    summary_json = json.loads((tmp_path / "out" / "public-read" / "summary.json").read_text(encoding="utf-8"))
+    assert summary.block == "public-read"
+    assert summary.exit_code == 0
+    assert summary.failure_class == "ok"
+    assert summary_json["block"] == "public-read"
+    assert summary_json["failure_class"] == "ok"
     assert ready_urls == ["http://127.0.0.1:8000"]
 
 
@@ -251,12 +297,40 @@ class _Response:
         return None
 
 
+class _FakeOpener:
+    def __init__(self, handler: Any) -> None:
+        self._handler = handler
+
+    def open(self, request: Any, timeout: float) -> _Response:
+        return self._handler(request, timeout)
+
+
+@pytest.mark.unit
+def test_poll_url_bypasses_environment_proxies(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    captured_handlers: list[Any] = []
+
+    def fake_build_opener(*handlers: Any) -> _FakeOpener:
+        captured_handlers.extend(handlers)
+        return _FakeOpener(lambda request, timeout: _Response(200))
+
+    monkeypatch.setattr("Helper_Scripts.cats_fuzz.server.urllib.request.build_opener", fake_build_opener)
+
+    status = _poll_url("http://127.0.0.1:8000/health")
+
+    assert status == 200
+    assert len(captured_handlers) == 1
+    assert isinstance(captured_handlers[0], urllib.request.ProxyHandler)
+    assert captured_handlers[0].proxies == {}
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("status", [200, 204])
 def test_wait_for_health_accepts_2xx_status(status: int, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "Helper_Scripts.cats_fuzz.server.urlopen",
-        lambda request, timeout: _Response(status),
+        "Helper_Scripts.cats_fuzz.server.urllib.request.build_opener",
+        lambda *handlers: _FakeOpener(lambda request, timeout: _Response(status)),
     )
 
     wait_for_health("http://127.0.0.1:8000", timeout_seconds=0.01)
@@ -266,8 +340,8 @@ def test_wait_for_health_accepts_2xx_status(status: int, monkeypatch: pytest.Mon
 @pytest.mark.parametrize("status", [404, 503])
 def test_wait_for_health_rejects_non_2xx_status(status: int, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "Helper_Scripts.cats_fuzz.server.urlopen",
-        lambda request, timeout: _Response(status),
+        "Helper_Scripts.cats_fuzz.server.urllib.request.build_opener",
+        lambda *handlers: _FakeOpener(lambda request, timeout: _Response(status)),
     )
     monkeypatch.setattr("Helper_Scripts.cats_fuzz.server.time.sleep", lambda seconds: None)
 
@@ -276,25 +350,24 @@ def test_wait_for_health_rejects_non_2xx_status(status: int, monkeypatch: pytest
 
 
 @pytest.mark.unit
-def test_wait_for_readiness_uses_ready_before_health_ready(
+def test_wait_for_readiness_prefers_ready_endpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requested_urls: list[str] = []
 
-    def fake_urlopen(request: Any, timeout: float) -> _Response:
+    def fake_open(request: Any, timeout: float) -> _Response:
         requested_urls.append(request.full_url)
-        if request.full_url == "http://127.0.0.1:8000/ready":
-            return _Response(503)
-        return _Response(204)
+        return _Response(200)
 
-    monkeypatch.setattr("Helper_Scripts.cats_fuzz.server.urlopen", fake_urlopen)
+    monkeypatch.setattr(
+        "Helper_Scripts.cats_fuzz.server.urllib.request.build_opener",
+        lambda *handlers: _FakeOpener(fake_open),
+    )
 
-    wait_for_readiness("http://127.0.0.1:8000", timeout_seconds=0.01)
+    healthy_url = wait_for_readiness("http://127.0.0.1:8000", timeout_seconds=0.01)
 
-    assert requested_urls == [
-        "http://127.0.0.1:8000/ready",
-        "http://127.0.0.1:8000/health/ready",
-    ]
+    assert healthy_url == "http://127.0.0.1:8000/ready"
+    assert requested_urls == ["http://127.0.0.1:8000/ready"]
 
 
 @pytest.mark.unit
@@ -304,16 +377,20 @@ def test_wait_for_readiness_falls_back_from_ready_to_health_ready(
 ) -> None:
     requested_urls: list[str] = []
 
-    def fake_urlopen(request: Any, timeout: float) -> _Response:
+    def fake_open(request: Any, timeout: float) -> _Response:
         requested_urls.append(request.full_url)
         if request.full_url == "http://127.0.0.1:8000/ready":
             return _Response(ready_status)
         return _Response(204)
 
-    monkeypatch.setattr("Helper_Scripts.cats_fuzz.server.urlopen", fake_urlopen)
+    monkeypatch.setattr(
+        "Helper_Scripts.cats_fuzz.server.urllib.request.build_opener",
+        lambda *handlers: _FakeOpener(fake_open),
+    )
 
-    wait_for_readiness("http://127.0.0.1:8000", timeout_seconds=0.01)
+    healthy_url = wait_for_readiness("http://127.0.0.1:8000", timeout_seconds=0.01)
 
+    assert healthy_url == "http://127.0.0.1:8000/health/ready"
     assert requested_urls == [
         "http://127.0.0.1:8000/ready",
         "http://127.0.0.1:8000/health/ready",
@@ -324,8 +401,8 @@ def test_wait_for_readiness_falls_back_from_ready_to_health_ready(
 @pytest.mark.parametrize("status", [404, 500])
 def test_wait_for_readiness_rejects_all_non_2xx_statuses(status: int, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "Helper_Scripts.cats_fuzz.server.urlopen",
-        lambda request, timeout: _Response(status),
+        "Helper_Scripts.cats_fuzz.server.urllib.request.build_opener",
+        lambda *handlers: _FakeOpener(lambda request, timeout: _Response(status)),
     )
     monkeypatch.setattr("Helper_Scripts.cats_fuzz.server.time.sleep", lambda seconds: None)
 

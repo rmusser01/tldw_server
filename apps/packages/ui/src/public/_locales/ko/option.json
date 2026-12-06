@@ -239,9 +239,6 @@
   "header_omniSearchStartChat": {
     "message": "새 채팅 \"{{query}}\" 시작"
   },
-  "header_connectionCard.connectedCaption": {
-    "message": "이제 옵션과 사이드패널에서 채팅과 도구를 사용할 수 있습니다."
-  },
   "header_quickIngestQueuedAria": {
     "message": "{{label}} — {{count}}개 항목이 대기 중 — 검토 및 처리하려면 클릭하세요"
   },
@@ -1170,7 +1167,7 @@
     "message": "검토 후 저장"
   },
   "quickIngest_reviewBeforeStorage": {
-    "message": "저장 전에 검토"
+    "message": "저장하기 전에 추출된 콘텐츠 검토"
   },
   "quickIngest_reviewBeforeStorageHint": {
     "message": "지금 처리한 뒤 서버에 저장하기 전에 로컬에서 초안을 편집하세요."
@@ -2613,7 +2610,7 @@
     "message": "가족 안전 제어와 서버 가드레일을 한곳에서."
   },
   "header_researchWorkspace": {
-    "message": "Research Workspace"
+    "message": "리서치 워크스페이스"
   },
   "omniSearch_searchError": {
     "message": "검색에 실패했습니다. 다시 시도해 주세요."
@@ -2667,7 +2664,7 @@
     "message": "Document Workspace"
   },
   "header_modelPlayground": {
-    "message": "Model Playground"
+    "message": "모델 플레이그라운드"
   },
   "header_workflowEditor": {
     "message": "Workflow Editor"
@@ -2755,5 +2752,14 @@
   },
   "repo2txt_status_generated": {
     "message": "Generated output for {{count}} files ({{tokenCount}} tokens)."
+  },
+  "header_connectionCard_connectedCaption": {
+    "message": "이제 옵션과 사이드패널에서 채팅과 도구를 사용할 수 있습니다."
+  },
+  "notesSearch_offlineSaveUnavailable": {
+    "message": "계정과 로컬 저장소가 확인될 때까지 오프라인 저장을 사용할 수 없습니다. 변경 사항은 저장되지 않은 상태로 유지됩니다."
+  },
+  "quickIngest_wizard_addPurpose": {
+    "message": "Add URLs or files. Saved items appear in Media. Knowledge readiness requires confirmed indexing; analysis and chunking settings alone do not confirm it."
   }
 }

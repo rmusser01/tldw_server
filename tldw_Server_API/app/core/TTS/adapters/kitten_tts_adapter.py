@@ -13,7 +13,7 @@ from loguru import logger
 from ..streaming_audio_writer import AudioNormalizer, StreamingAudioWriter
 from ..tts_exceptions import TTSGenerationError, TTSProviderInitializationError, TTSProviderNotConfiguredError
 from ..tts_validation import validate_tts_request
-from ..utils import parse_bool
+from ..utils import hold_tts_engine, parse_bool, tts_model_load_lock
 from ..vendors.kittentts_compat import (
     DEFAULT_REPO_ID,
     DEFAULT_VOICE_ALIASES,
@@ -69,7 +69,7 @@ class KittenTTSAdapter(TTSAdapter):
         self._audio_normalizer = AudioNormalizer()
         self._runtime: Optional[KittenRuntime] = None
         self._runtime_assets = None
-        self._runtime_lock = asyncio.Lock()
+        self._runtime_load_failed = False
         self._voice_infos = self._build_voice_infos()
 
     def _build_voice_infos(self) -> list[VoiceInfo]:
@@ -90,23 +90,25 @@ class KittenTTSAdapter(TTSAdapter):
         return normalize_repo_id(request_model or self.model_name or DEFAULT_REPO_ID)
 
     async def _load_runtime_for_model(self, model_name: str) -> KittenRuntime:
-        async with self._runtime_lock:
+        async with hold_tts_engine(tts_model_load_lock(self.provider_key, model_name)) as run:
             active_repo = getattr(self._runtime_assets, "repo_id", None)
             if self._runtime is not None and active_repo == model_name:
+                self._runtime_load_failed = False
                 return self._runtime
 
             try:
                 configured_revision = self.model_revision if model_name == self.model_name else None
                 resolved_revision = resolve_model_revision(model_name, configured_revision)
-                assets = await asyncio.to_thread(
+                assets = await run(
                     download_model_assets,
                     model_name,
                     cache_dir=self.cache_dir,
                     auto_download=self.auto_download,
                     revision=resolved_revision,
                 )
-                runtime = await asyncio.to_thread(KittenRuntime, assets)
+                runtime = await run(KittenRuntime, assets)
             except Exception as exc:
+                self._runtime_load_failed = True
                 raise TTSProviderInitializationError(
                     "Failed to initialize KittenTTS runtime",
                     provider=self.PROVIDER_KEY,
@@ -115,14 +117,24 @@ class KittenTTSAdapter(TTSAdapter):
 
             self._runtime_assets = assets
             self._runtime = runtime
-            self.model_name = assets.repo_id
-            self.model_revision = assets.revision
+            self._runtime_load_failed = False
+            self.sample_rate = int(getattr(runtime, "sample_rate", self.sample_rate))
             return runtime
 
+    def get_runtime_readiness(self) -> dict[str, Any]:
+        """Report loaded-model readiness without loading assets or exposing errors."""
+        reason = (
+            "model_load_failed" if self._runtime_load_failed else "model_not_loaded" if self._runtime is None else None
+        )
+        return {
+            "runtime_ready": reason is None,
+            "runtime_reason": reason,
+            "runtime_model": getattr(self._runtime_assets, "repo_id", None),
+        }
+
     async def initialize(self) -> bool:
-        runtime = await self._load_runtime_for_model(self.model_name)
-        self.sample_rate = int(getattr(runtime, "sample_rate", self.sample_rate))
-        logger.info("KittenTTS adapter initialized for model {}", self.model_name)
+        """Make the lazy adapter routable; runtime readiness requires a model load."""
+        logger.info("KittenTTS adapter initialized; model assets load on demand")
         return True
 
     async def get_capabilities(self) -> TTSCapabilities:
@@ -204,7 +216,6 @@ class KittenTTSAdapter(TTSAdapter):
 
         audio_bytes = await self.convert_audio_format(
             audio_np,
-            source_format=AudioFormat.PCM,
             target_format=request.format,
             sample_rate=self.sample_rate,
         )
@@ -238,3 +249,4 @@ class KittenTTSAdapter(TTSAdapter):
     async def _cleanup_resources(self) -> None:
         self._runtime = None
         self._runtime_assets = None
+        self._runtime_load_failed = False

@@ -239,9 +239,6 @@
   "header_omniSearchStartChat": {
     "message": "Neuen Chat \"{{query}}\" starten"
   },
-  "header_connectionCard.connectedCaption": {
-    "message": "Chat und Tools sind jetzt in den Einstellungen und in der Seitenleiste verfügbar."
-  },
   "header_quickIngestQueuedAria": {
     "message": "{{label}} — {{count}} Elemente in der Warteschlange — klicken, um zu prüfen und zu verarbeiten"
   },
@@ -1170,7 +1167,7 @@
     "message": "Nach Überprüfung speichern"
   },
   "quickIngest_reviewBeforeStorage": {
-    "message": "Vor dem Speichern überprüfen"
+    "message": "Extrahierte Inhalte vor dem Speichern prüfen"
   },
   "quickIngest_reviewBeforeStorageHint": {
     "message": "Jetzt verarbeiten und Entwürfe lokal bearbeiten, bevor du sie auf deinen Server überträgst."
@@ -2755,5 +2752,14 @@
   },
   "repo2txt_status_generated": {
     "message": "Generated output for {{count}} files ({{tokenCount}} tokens)."
+  },
+  "header_connectionCard_connectedCaption": {
+    "message": "Chat und Tools sind jetzt in den Einstellungen und in der Seitenleiste verfügbar."
+  },
+  "notesSearch_offlineSaveUnavailable": {
+    "message": "Offline-Speichern ist erst verfügbar, wenn Ihr Konto und der lokale Speicher bestätigt sind. Ihre Änderungen bleiben ungespeichert."
+  },
+  "quickIngest_wizard_addPurpose": {
+    "message": "Add URLs or files. Saved items appear in Media. Knowledge readiness requires confirmed indexing; analysis and chunking settings alone do not confirm it."
   }
 }

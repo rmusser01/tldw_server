@@ -5,14 +5,919 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to Some kind of Versioning
 
-
 ## [Unreleased]
 
-> Rollup coverage: this entry covers the 921 PR-numbered merge/squash
+### Added
+
+- **Lock your own account (multi-user mode, server side).** `POST /api/v1/auth/account/lock` signs every session out and refuses every token of the account with 423 `account_locked` until the link mailed to the account's address is followed (`POST /api/v1/auth/magic-link/verify`); `GET /api/v1/auth/account/lock-availability` says whether locking is possible (it needs `EMAIL_PROVIDER=smtp`, `PUBLIC_WEB_BASE_URL` and a verified email). API keys of a locked account stop working and keys created in the week before the lock stay suspended after the unlock; `POST /api/v1/users/api-keys/{key_id}/unsuspend` restores one and API-key metadata gains `suspended_at`. For 7 days after an email change, the lock mail also goes to the previous address and that link takes the account back. An administrator unlocks with `POST /api/v1/admin/users/{user_id}/security-unlock`; admin user listings gain `security_locked_at`. Slack, Discord, ACP trigger and Telegram requests of a locked owner are refused. The AuthNZ database gains `users.security_locked_at`, `users.credentials_valid_after` and `api_keys.suspended_at` (SQLite migration 109; PostgreSQL adds them at startup). ADR-104, TASK-15679. **Before upgrading:** on PostgreSQL where the schema owner migrates the schema and the API runs as another role, the API refuses to start with `AUTHNZ_CORE_SCHEMA_NOT_READY` until the two `users` columns exist, and API-key requests fail until `api_keys.suspended_at` exists. Run the owner migration (`python -m tldw_Server_API.app.core.AuthNZ.initialize`, or one start, as the owner role) or add them by hand: `ALTER TABLE public.users ADD COLUMN IF NOT EXISTS security_locked_at TIMESTAMPTZ`, `ALTER TABLE public.users ADD COLUMN IF NOT EXISTS credentials_valid_after TIMESTAMPTZ` and `ALTER TABLE public.api_keys ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ`.
+- **An account take-back undoes what may have been set up to act later (multi-user mode).** The link to the previous address now also pauses the account's workflow schedules, scheduled tasks and agent triggers, cancels its active workflow runs, removes Telegram links bound since its window opened, drops its pending webhook retries, revokes the share links and prototype collaborators made in the window and the workspace shares made or changed in it, and tells the owner in an inbox notification what it did; share links to single chat conversations are not revoked (the notification says so); a plain unlock does none of this. Public share links and prototype collaborator tokens of a locked or deactivated owner are refused. Rolling back: a server from before this change answers 500 on `GET /notifications` for a user who holds a notice of the new kind `account_taken_back` (ADR-104, TASK-15683).
+- **Account lock in the WebUI (multi-user mode).** The Active sessions page locks the account (where the server can mail the unlock link, otherwise it says why), lists API keys the lock suspended with Restore, and right after an unlock says what happened. Sign-in and unlock links open `/auth/magic-link`, which says which address the link is for and signs in when the button is pressed; `/auth/reset-password` sets a new password from the reset mail and the sign-in page has Forgot password. A locked account's browsers are signed out with a notice and Send me a new link. Server Admin shows locked accounts and unlocks them. `/auth/*` pages send `Referrer-Policy: no-referrer`, and browser Sentry events drop `token=` values in the webpack builds that load Sentry (ADR-104, TASK-15698).
+- **Two-factor authentication on emailed links (multi-user mode).** An account with two-factor authentication gives its authenticator code or a backup code at `POST /api/v1/auth/magic-link/verify` (`mfa_token`; 401 `mfa_required` or `mfa_invalid` leaves the link unused), for sign-in and for the unlock link, and the WebUI's link page asks for it. A take-back link asks for no code and turns two-factor authentication off, because the authenticator may not be the owner's. A backup code from the mail sent at enrolment also passes the step, so a mailbox that still holds that mail is enough on its own (a recorded limit, ADR-104). `python -m tldw_Server_API.app.core.AuthNZ.reset_admin_password --disable-mfa` turns it off from the console for a lost authenticator (ADR-104, TASK-15680).
+- **The admin UI shows locked accounts and unlocks them.** The users list of `admin-ui` marks a security-locked account "Locked" and offers "Unlock account", which asks for an audit reason and reauthentication (TASK-15699).
+
+### Changed
+
+- **Embeddings refuse an admin-disabled provider or a denied model on every route, not only `POST /embeddings`.** On the server's credential, a provider the admin override disables, a model on its `denied_models` or a model off its `allowed_models` is refused by `POST /api/v1/embeddings/collections`, model warmup and download, `POST /api/v1/media/{media_id}/embeddings`, the media embeddings batch and search routes and media reprocess, with 403 and the same `{"error_code", "message"}` detail as `POST /embeddings`; they used to run the model. Queued embeddings jobs fail without retry with `<code>: <message>`, also when the refused model is the HuggingFace fallback; media add marks the item's embeddings failed with the code; an embeddings A/B run fails with the code after its job retries. The vector stores, RAG, evaluations and other direct engine callers follow with TASK-13950.222 (TASK-13950.221).
+- **Notes semantic indexing refuses an admin-disabled provider or a denied model on any key**, and a model off `allowed_models` unless the key is the user's own. The generation fails with `notes_semantic_embedding_system_failure`, and the server log names the policy code (TASK-13950.221).
+- **Those embeddings routes answer 503 `credential_store_unavailable` when the provider-override store cannot be read**, as `POST /embeddings` does; a queued job is retried (TASK-13950.221).
+- **The embeddings workers load the provider-override store before they take work**: the embeddings `jobs_worker`, and the Redis worker's `embedding`, `content` and `all` stages. A worker whose store cannot be read, or whose SQLite `users.db` is not at its `DATABASE_URL`, does not start (TASK-13950.221). **Before upgrading:** give these workers the API's `AUTH_MODE` and `DATABASE_URL` (on SQLite they must reach the API's `users.db`, or they enforce another store's denials), and its real `SINGLE_USER_API_KEY` (single-user) or `JWT_SECRET_KEY` (multi-user): AuthNZ settings refuse to load without it, the `change-me` placeholder included, and the worker then stops with a message naming these settings. In `Dockerfiles/docker-compose.embeddings.yml` the four workers now mount the API's named volumes `app-data` and `chroma-data` (run it next to `docker-compose.yml`, in the same compose project; an API run on the host from the repo has its `users.db` in `../Databases` instead, so replace the two volume lines by `../Databases:/app/Databases`), and the embedding and content workers take `AUTH_MODE` and `DATABASE_URL` (default `sqlite:///./Databases/users.db`, the API's file in that volume) and the key from the shell or `.env` that starts compose. Multi-user: set the workers' `DATABASE_URL` to `postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB>`; the two workers also join the `default` network to reach `postgres`.
+- **Background work of a security-locked or deactivated account is paused (multi-user mode).** Its queued jobs are not claimed and keep their retry count; its scheduled workflow, watchlist and ACP fires, scheduled-task automations, companion reflections and claims review metrics are skipped and not caught up; its queued Scheduler tasks complete as skipped with reason `owner_blocked`, and a skipped watchlist enrichment, briefing delivery or audio briefing is recorded as failed with code `owner_blocked`; its workflow and meetings webhook retries wait without spending an attempt. The pause is lifted in each process within 30 seconds plus one read of the unlock or reactivation; queued jobs then start at the worker's next poll (a worker that has been polling empty backs off up to 30 seconds), and workflow and meetings webhook retries at their dead-letter loop's next pass (every 15 seconds by default). A running workflow run of such an account is cancelled with `status_reason` `owner_blocked` at its next start, resume or step attempt, and is not resumed. Jobs of the administrator domains `admin_backups`, `maintenance`, `byok` and `privilege_maps` are not paused. Deactivating a user therefore now also stops their background work. Every cancelled workflow run, also one a user cancelled, now starts no further step, keeps its status and reason instead of ending `failed` with `invariant_violation` when its last step finishes, and leaves no step run `running`; a user's cancel sends the `cancelled` completion webhook the same way whether the run was started or resumed, and no completion webhook is sent for a run cancelled because its owner is blocked or for any run that ends while its owner is blocked, whatever its status; it is not sent after the unlock (ADR-104, TASK-15851).
+- **An inactive user's API key now answers 401 "Invalid API key" instead of 400 "Inactive user"**, and `PUT /api/v1/admin/users/{id}` no longer accepts `is_locked` (it wrote a column that does not exist and returned 500). Changing an administrator's own email through that route needs the step-up check. A self-service email change to an address another account released in the last 7 days is refused with `email_recently_released` (TASK-15679).
+- **Changing your own email address needs your current password (multi-user mode).** `PUT /api/v1/users/me`, `PATCH /api/v1/users/me/profile` and `PATCH /api/v2/users/me/profile` refuse a change of your own email address without the correct `current_password` in the same request, with 403 and `current_password_required`, `current_password_invalid`, or `email_change_requires_admin` (an account without a password, such as an SSO-only one, whose address an administrator changes). The previous address is kept (`users.previous_email` and `users.email_changed_at`; SQLite migration 108, PostgreSQL adds the columns at startup) and gets a notice once the change commits; within 7 days of a change, a further change keeps the original previous address. Single-user mode needs no password. Admin changes of another user's email are unchanged. A chatbook full-account restore no longer changes the account's email address (TASK-15640).
+- **`allowed_models` now governs only the server's key; `denied_models` is the explicit model disallow.** A model off a provider override's `allowed_models` is refused on the server's key, an org or team key, and a user key sent to an operator's endpoint, and it runs on a user's own key at the provider's vendor, as a provider the server has no key for does. A model on the new `denied_models` is refused on every key and path (`model_denied`, 403) and wins when a model is on both lists. This narrows the `allowed_models` part of the bullet below. The admin API (`PUT /api/v1/admin/llm/providers/overrides/{provider}`) and the admin UI's provider override dialog set it, and `GET /api/v1/llm/providers` hides denied models. The AuthNZ database gains `llm_provider_overrides.denied_models` (SQLite migration 107; PostgreSQL adds it at startup) (TASK-15582). **Before upgrading:** an existing `allowed_models` now lets users run off-list models on their own keys. An admin who meant those models to be forbidden must add them to `denied_models`. On PostgreSQL, start the API once before standalone workers and the `tldw-evals` LLM commands: its start-up adds the column, and until then they cannot load the overrides and refuse every LLM call. Four paths still check `allowed_models` on every key, the user's own included, because they check before the call's key is known: shared-workspace chat, the persona voice preflight, embeddings, and text-to-speech (`/audio/speech` and streaming).
+- **An admin-disabled provider or model is refused on every key and path.** A provider the admin provider override turns off, or a model off its `allowed_models` (each OpenRouter fallback model included), is refused for every LLM call: on the user's own key, a team or org key and the server's, in chat and in every server-side feature. This reverses the server-key fallback of #3523 (TASK-15581). **Before upgrading:** an existing disable or allowlist now also stops server-side features (RAG generation, claims, workflows, evaluation judges, summarization) configured with that provider or another model. Standalone workers and the `tldw-evals` LLM commands load the overrides from the AuthNZ database at start, so they need the API process's `DATABASE_URL`.
+- **Turning two-factor authentication on needs your current password (multi-user mode).** `POST /api/v1/auth/mfa/verify` takes `current_password` and answers 403 `current_password_required` or `current_password_invalid` without the right one; API clients that enrol MFA must send it. An account that signs in only by emailed link or SSO sets a password through forgot-password first (TASK-15680).
+- **The background pause reaches more work of a locked or deactivated account.** A WebSub hub's push is answered 503 with `Retry-After` and not stored, WebSub subscriptions are not renewed until the unlock, and claims-alert evaluation and email are skipped. A skipped audio briefing shows as failed with reason `owner_blocked` on its run, and a skipped scheduled-task automation leaves a run of status `skipped`. Reads of the blocked accounts no longer run on the caller's thread (TASK-15852).
+- **Session and API-key times end in `Z`.** `GET /api/v1/auth/sessions`, `/users/sessions`, `/users/api-keys`, the admin routes that share their schemas and the admin key audit log send UTC times with a zone designator; before, they were sent without one and had to be read as UTC (TASK-15700).
+
+### Fixed
+
+- **The administrator's workflow webhook retry list on a PostgreSQL content database.** It called a helper that did not exist and failed on every call. The retry worker's own read has the same defect and is not changed here (TASK-15683; the worker is TASK-15894).
+- **A missing embeddings engine package no longer stops the app from importing**; embeddings report unavailable (503 on `/embeddings/health`) instead (TASK-13950.224).
+- The embeddings request batcher's error logs name the exception type, not its text, which could carry request input or a key (TASK-13950.225).
+- `GET /api/v1/admin/dependencies` no longer answers 500: its embeddings check imported a name that does not exist. It now reports what `/embeddings/health` reports, and a check that cannot import counts as one degraded dependency (TASK-13950.226).
+- Embeddings recipe hints mark providers the embeddings runtime does not serve (jina, azure and others) as `disallowed_provider` instead of `ready` (TASK-13950.227).
+- In multi-user mode with CSRF protection on (the default), `POST /api/v1/auth/magic-link/request`, `magic-link/verify`, `forgot-password` and `reset-password` were refused by the CSRF check (403) when the WebUI called them, so a mailed link could not be redeemed from the WebUI or from the Settings "Magic link token" field. They are now exempt, like login and refresh: they run before any session exists, read no cookie and act only on the token or address in their body (TASK-15698).
+- `POST /api/v1/auth/reset-password` on SQLite ends the user's sessions after its transaction commits; the revoke used to wait on the request's own write lock, so a reset answered 500 or left every session valid. PostgreSQL still revokes inside the request (TASK-15679).
+- `POST /api/v1/auth/forgot-password` keeps its generic 200 answer when the reset token cannot be stored (it answered 500, which told an existing account from an unknown address); the database error is logged (TASK-15679).
+- **Password reset works on fresh installs.** Forgot-password could not store a token because the packaged SQLite schema created `password_reset_tokens` without `token_hash` and `ip_address` and PostgreSQL created no such table; SQLite migration 110 rebuilds it (its old rows could never be redeemed and are dropped) and PostgreSQL creates it at startup (TASK-15678). **Before upgrading:** on PostgreSQL where the schema owner migrates the schema and the API runs as another role, the API refuses to start with `AUTHNZ_CORE_SCHEMA_NOT_READY` until the table exists. Run the owner migration (`python -m tldw_Server_API.app.core.AuthNZ.initialize`, or one start, as the owner role), or create it by hand: `CREATE TABLE IF NOT EXISTS public.password_reset_tokens (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES public.users(id) ON DELETE CASCADE, token_hash TEXT UNIQUE, expires_at TIMESTAMPTZ NOT NULL, used_at TIMESTAMPTZ, ip_address TEXT, created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP)` and `CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON public.password_reset_tokens(user_id)`. Either way, grant the API role `SELECT, INSERT, UPDATE, DELETE` on `public.password_reset_tokens` and `USAGE, SELECT` on `public.password_reset_tokens_id_seq`.
+- A password, MFA or SSO sign-in that read the account before an unlock or take-back committed gets no session; where it used to get one it now answers password 401 `Incorrect username or password`, MFA 400 `MFA session expired or invalid` or SSO 401 `Sign-in expired. Please sign in again.`, and counts as no failed attempt. An unlock's `credentials_valid_after` is now the second after the unlock itself, so each unlock takes up to a second longer; a password, MFA or SSO sign-in made in that second is refused once (signing in again works), and a magic-link sign-in made in that second returns tokens that are then refused, with its link spent. The sign-in rehash no longer writes over a password changed after the sign-in read it. In multi-user mode `POST /api/v1/admin/users/profile/bulk` skips an administrator's own `identity.email` with `current_password_required`, also when the address is unchanged; `PUT /api/v1/admin/users/{id}` with the step-up check, or the self-service profile route, changes it (TASK-15681).
+- **The WebUI's model pickers offer a provider your own key serves, also when the server has no key for it.** `GET /api/v1/llm/providers`, `/llm/providers/{provider_name}`, `/llm/models` and `/llm/models/metadata` read a signed-in user's credentials: each commercial provider the user's own stored key serves at its vendor is listed on that key, usable, with the models that key lists (fetched with the user's key and cached per key). The admin override still hides a disabled provider and a denied model from everyone; a model off `allowed_models` is listed for a user whose own key serves the provider (TASK-15582). The listings stay public, and a request without credentials, or a user without such a key, gets the server's listing unchanged; a user's listing is marked `Cache-Control: private, no-store`. Saving or deleting a key on the LLM Provider Keys settings page refreshes the chat model pickers (TASK-15583).
+- A server-side LLM call to an admin-disabled provider is refused before the gateway asks the provider for its model list, so the provider gets no request and the caller gets `provider_disabled`; an admin refusal that no endpoint maps is answered with its code's own message; and an LLM command group of `tldw-evals` given no subcommand prints its help without reading the AuthNZ database (TASK-15582).
+- Mail send logs mask the recipient address (`o***@example.org`), and a failed SMTP send logs the exception type and SMTP reply code instead of the exception text, which can contain the address (TASK-15640).
+- A `PATCH /api/v2/users/me/profile` error response that lists skipped entries no longer fails with 500 (TASK-15640).
+- **Jobs quotas and the per-user limit on PostgreSQL for jobs whose owner was passed as a number.** Four schedulers pass the owner as an int; the quota checks failed on it and the per-user limit never applied. The owner is now stored and counted as text (TASK-15853).
+- **Account-lock fixes in the WebUI.** A locked account's browser is signed out also when the lock is noticed right after a token refresh. Refusals on the emailed-link page take the keyboard focus. The reset page clears the password fields, lets a password manager save the new password under the account's address, and ties its errors to their fields. Active sessions no longer shows an empty "Suspended API keys" heading (TASK-15700).
+
+### Removed
+
+## [0.1.47] - 2026-11-12
+
+Promotes dev through PR #3443 and includes the changes already on main since
+v0.1.46. See the [full change inventory](Docs/Development/releases/0.1.47-change-inventory.md).
+The release also removes the inactive workflow-run checkout path from backend
+CI and fixes whitespace flagged by pre-commit.
+
+**Before upgrading:** Use Python 3.12 or later. Back up persistent data and stop
+API and worker writers before starting the upgrade. Production installs should
+check authentication secrets, PostgreSQL settings and outbound allowlists.
+Review the WebSocket credential changes and the keyword/tag migration notes
+below. Clients using deprecated query credentials should move to a supported
+header or the bearer subprotocol.
+
+### Added
+
+- **Agent Tasks can execute and track work.** The encrypted message store introduced in 0.1.46 now feeds the executor. Tool calls carry a structured result envelope for inspection (#3042, #3231).
+- **Semantic search for Notes.** Notes can be indexed by meaning for retrieval when embeddings are configured (#2862).
+- **Per-user limits for shared model use.** Administrators can configure concurrency and usage quotas; usage recording now covers more LLM entry points. Personal provider keys are exempt from shared-provider quotas only when the request actually uses the caller's key (#3144, #3222, #3230, #3234, #3271, #3371, #3391, #3427).
+- **audio.cpp TTS private-network opt-in:** `providers.audio_cpp.extra_params.allow_private_network` (default `false`, operator config only) lets a remote `base_url` (`allow_remote_base_url`) on a private or LAN address work without relaxing the global egress settings. It scopes requests to exactly the configured origin, public hosts included (any port; no `EGRESS_ALLOWLIST` entry needed under the strict profile); cloud metadata and link-local addresses stay refused (TASK-13950.11).
+
+### Changed
+
+- **Chat is easier to use on desktop and mobile.** The WebUI and extension improve the composer, message views, conversation header, and history sidebar. Streaming updates and local persistence do less work; mobile composer controls use tighter defaults (#3251, #3255, #3309–#3313, #3316, #3372, #3400).
+- **Shared model credentials are no longer an implicit fallback on own-key paths.** This covers Character Chat, evaluations, document and RAG operations, and Study assistants. Configure a personal provider key where these routes require one (#3423, #3426, #3427, #3439, #3444).
+- **Usage and pricing reporting.** Accounting now captures more streaming completions, includes cache tokens where supported, and improves pricing tier resolution and Gemini pricing coverage (#3286, #3306, #3346, #3350, #3413, #3422).
+- **Runtime dependencies.** Python 3.12+ remains required. This release includes the Uvicorn 0.54.0 and tinycss2 1.5.1 updates already on main (#3327, #2977).
+- **PostgreSQL connection pooling:** PostgreSQL deployments, including the production Docker image, now always use the bounded `psycopg_pool` pool (`pg_pool_size` defaults to 20; a checkout waits 30 s, then raises `PoolTimeout`). The unbounded fallback pool used when psycopg-pool was missing is removed, and psycopg-pool is now a core dependency. A connection whose tenant scope cannot be applied is discarded and the request fails, instead of proceeding with another account's session settings (TASK-13950.3).
+- **Production detection is unified; upgrade warning.** `ENVIRONMENT`, `APP_ENV`, `DEPLOYMENT_ENV`, `FASTAPI_ENV`, `TLDW_ENV` or `ENV` set to `prod`, `production` or `live` (any case) now marks the runtime as production everywhere `tldw_production=true` did, and the reverse. An install that sets, for example, `ENVIRONMENT=production` or `APP_ENV=production` without `tldw_production` will now **refuse to start** on a weak or default secret: a `SINGLE_USER_API_KEY` that is a placeholder, shorter than 24 characters or not in the server-generated `tldw_<kid>.<secret>` format (unless `TLDW_ALLOW_LEGACY_SINGLE_USER_KEY=true`), the template `JWT_SECRET_KEY`, or SQLite under `AUTH_MODE=multi_user`. Set strong secrets before upgrading (`python -m tldw_Server_API.app.core.AuthNZ.initialize`). The same marker also turns on the other production-only guards: required connector-secret encryption, stricter RAG guardrails, no raw-SQL RAG fallback, fatal evaluations-migration failures, and Resource Governor enforcement for embeddings: with `RG_ENABLED=false`, any production marker now makes importing the embeddings module fail (TASK-13950.6).
+- **Test seams are refused in production.** API server startup now fails in a production-like runtime when any test seam is set: `TEST_MODE`, `TESTING`, `TLDW_TEST_MODE`, `TLDW_ALLOW_TEST_FALLBACK_KEYS`, `SINGLE_USER_TEST_API_KEY`, `E2E_TEST_BASE_URL`, `MINIMAL_TEST_APP`, `JWT_SECRET_TEST_KEY`, `ENABLE_ADMIN_E2E_TEST_MODE`, `EVALUATIONS_TEST_DB_PATH`, `JOBS_TEST_NOW_EPOCH` or any `RG_TEST_*`. `PYTEST_CURRENT_TEST` no longer unlocks the public test JWT secret or the test API key in production (TASK-13950.6).
+- **Media and Prompts keywords are case-insensitive and keep their display casing.** "Foo" and "foo" are one keyword, stored with the first-seen casing (Media no longer lowercases keywords on write), and lookups also fold ß/SS, accented capitals and NFC forms. On PostgreSQL, Media DB startup merges existing case-variant keyword rows into the earliest one (links move to it; the others are soft-deleted with `merge_parent_uuid` set) and then enforces a unique `LOWER(keyword)` index. The PostgreSQL Media keyword vocabulary is shared, so the first user's casing becomes every user's display casing. Ingestion keeps processor-extracted keyword casing, and the Prompts keyword endpoints return stored casing instead of lowercase (TASK-13950.5).
+- **Collections (reading items) and Watchlists source tags are case-insensitive per user and keep their display casing.** Tags are no longer lowercased on write: "Foo" and "foo" are one tag, stored with the first-seen casing, and tag lookups, filters, OPML export and content-alert source constraints also fold ß/SS, accented capitals and NFC forms. On first open after upgrade (SQLite and PostgreSQL), each user's case-variant duplicate tags are merged into their earliest row (tagged items and sources move to it, the duplicates are deleted), and a unique case-insensitive index per user is enforced. Tags are never merged across users. Existing tags keep their stored lowercase names (TASK-13950.5).
+- **Admin webhooks, `github_create_issue` and GitHub repository sync follow the general egress policy:** ports other than 80, 443 and 8080 are refused unless `WORKFLOWS_EGRESS_ALLOWED_PORTS` lists them, so an admin-webhook receiver on a port such as :8443 or :5678 needs it set. When `ENVIRONMENT`, `APP_ENV` or `ENV` is `prod` or `production`, the strict profile denies every host not in `EGRESS_ALLOWLIST` or `WORKFLOWS_EGRESS_ALLOWLIST`, so production deployments without an allowlist must add the receiver hosts and `api.github.com` (TASK-13950.11).
+- **audio.cpp TTS `base_url` credentials:** a loopback `base_url` with userinfo (`user:pass@`) has been refused since the audio.cpp client moved to `core.http_client`, as a raw `ValueError`. It, and one with `allow_private_network` on, now fails with a clear `TTSValidationError`. A remote `base_url` without the opt-in still sends its userinfo as Basic auth, as before. A `base_url` with an invalid port is now a `TTSValidationError` too (TASK-13950.11).
+- Deprecated: ACP and Prompt Studio WebSockets (`/api/v1/acp/multiplex`, `/api/v1/acp/sessions/{id}/stream`, `/api/v1/acp/sessions/{id}/ssh`, `/api/v1/prompt-studio/ws`, `/api/v1/prompt-studio/ws/{project_id}`): credentials in the `?token=` / `?api_key=` query and in the `x-api-key, <key>` subprotocol still work but log a deprecation warning; send `Authorization: Bearer`, `X-API-KEY`, or the `bearer, <token or key>` subprotocol instead. These routes now authenticate through the core WebSocket resolver, so revocation, API-key scope and single-user rules match HTTP, which narrows two things ACP did on its own: the `API_KEY` environment variable is no longer accepted as a second single-user key next to a different `SINGLE_USER_API_KEY` (it still applies when `SINGLE_USER_API_KEY` is unset), and a `?token=&api_key=` pair is resolved by `get_auth_principal`, the shared HTTP resolver, as it resolves both headers: the JWT first, and the API key only when the JWT is refused with 401. It also widens one: `SINGLE_USER_TEST_API_KEY` is now accepted wherever HTTP accepts it, under pytest or with `TEST_MODE`, `TLDW_TEST_MODE` or `TESTING` set (ACP required an explicit pytest runtime). Only a Bearer-scheme `Authorization` header counts as a WebSocket credential, so a reverse proxy's `Authorization: Basic` on the upgrade no longer hides the query or bearer-subprotocol credential. An API key without the route's scope now closes with 4403 instead of 4401, and the ACP clients no longer retry 4403 (TASK-13950.7).
+- Deprecated: the Watchlists run stream WebSocket (`/api/v1/watchlists/runs/{run_id}/stream`) still takes `?token=` / `?api_key=`, which the WebUI's watchlists-stream client sends, but logs a deprecation warning. It and the Sandbox run stream (`/api/v1/sandbox/runs/{run_id}/stream`) now authenticate through the core WebSocket resolver, so they accept the `bearer, <token or key>` subprotocol (and echo `bearer`) and match HTTP: a JWT for a missing or inactive user is refused (the old copies checked only its signature and revocation), a JWT is not accepted in single-user mode, `SINGLE_USER_TEST_API_KEY` is accepted under pytest or with `TEST_MODE`, `TLDW_TEST_MODE` or `TESTING` set (they required an explicit pytest runtime), a Watchlists `?token=&api_key=` pair falls back to the key when the JWT is refused with 401, and an API key without the `read` scope closes with 4403 instead of 4401. On Watchlists a header credential (`Authorization: Bearer`, `X-API-KEY` or the bearer subprotocol) now takes precedence over `?token=` / `?api_key=`, and the query is not read; the old code took `?token=` instead of the `Authorization` header and `?api_key=` instead of `X-API-KEY`, then verified that token, from either place, ahead of any API key, so `?api_key=` lost to an `Authorization: Bearer` JWT (TASK-13950.7).
+- Deprecated: the Persona stream WebSocket (`/api/v1/persona/stream`) still takes `?token=` / `?api_key=`, which the WebUI's persona-stream client falls back to for a credential that is not subprotocol-safe, but logs a deprecation warning once per connection; the voice assistant WebSocket (`/api/v1/voice/assistant`) likewise still reads `?token=`, with the warning, when its `auth` frame carries no token (the voice SDKs send the token in both). Both now verify credentials through the core WebSocket resolver, so revocation, API-key scope and single-user rules match HTTP. For the voice assistant that means a JWT for a missing or inactive user is refused (it checked only the signature and revocation), a JWT is not accepted in single-user mode, and `SINGLE_USER_TEST_API_KEY` is accepted wherever HTTP accepts it, under pytest or with `TEST_MODE`, `TLDW_TEST_MODE` or `TESTING` set: the shared gate replaces voice's own pytest-only one. Its `auth` frame token is verified alone, so a handshake `X-API-KEY` cannot stand in for a refused frame token. On Persona a `?token=&api_key=` pair, or a header token beside `X-API-KEY`, falls back to the key only when the JWT is refused with 401 (it fell back on any refusal), and a header credential (`Authorization: Bearer`, `X-API-KEY` or the bearer subprotocol) now takes precedence over the query, which is then not read; the old code read `?token=` ahead of the bearer subprotocol, and fell back from a refused header token to `?api_key=`. An API key without the `read` scope still closes with 4401 on both. The voice assistant's `auth` frame protocol and close codes are unchanged (TASK-13950.7).
+- The audio streaming WebSockets (`/api/v1/audio/stream/transcribe`, `/stream/tts`, `/stream/tts/realtime`, `/chat/stream`) and realtime speech (`/api/v1/audio/realtime`, `/v1/realtime`) now authenticate through the core WebSocket resolver; the `{"type": "auth", "token": ...}` first frame and the single-user cookie, whose clients may send `config` first, work as before; with the cookie, an `auth` frame without a token now keeps the cookie session (it closed 4401). A handshake credential (`Authorization: Bearer`, `X-API-KEY`, or the `bearer, <token or key>` subprotocol, now accepted and echoed) is verified before the socket is accepted, so a refused one now fails the WebSocket handshake before accept (uvicorn answers HTTP 403 with no close code; the Starlette test client reports close 4401) instead of closing 4401 after accept. Without one the socket is accepted only to read the auth frame: a first frame that is not an auth frame now closes 4400 instead of 4401 (no shipped client checks the code), a first frame over 16,384 characters is refused 4400 without being parsed, and nothing is read after it. Verification matches HTTP: an API key is accepted in the auth frame and as a bearer in multi-user mode (only a JWT was), a JWT for an inactive user and a service token are refused, `SINGLE_USER_TEST_API_KEY` follows the shared test gate, a single-user key from outside `SINGLE_USER_ALLOWED_IPS` closes 4401 instead of 1008, an unavailable credential store closes 1011, and the caller's organizations and teams come from HTTP's membership check rather than unchecked JWT claims, so team-scoped BYOK credentials now apply on `/chat/stream` and the TTS streams as they do over HTTP. A scoped JWT's or multi-user key's allowed endpoints and paths (4403) and call quota (4003, or 1008 with `AUDIO_WS_QUOTA_CLOSE_1008`) are unchanged. Deprecated: `?token=`, still read only with `AUDIO_WS_ALLOW_QUERY_TOKEN_AUTH` set, logs a deprecation warning and is verified like `Authorization: Bearer`, so it also takes a JWT in multi-user mode (it took only an API key); `?api_key=` is not read, with or without the setting (TASK-13950.7).
+- The voice assistant WebSocket (`/api/v1/voice/assistant`) reads its `auth` frame through the same core first-frame resolver. Its frames and close codes are unchanged, except that a first message that is not JSON now gets `auth_error` "Expected AUTH message" and 4400 (it closed 1011), and an `auth` frame without a token also accepts a credential on the upgrade request before the deprecated `?token=`; `?api_key=` is not read, as before (TASK-13950.7).
+
+### Fixed
+
+- **Audio Studio and workspace links:** Audio preview and download validate media ticket destinations. Workspace diagnostics links only to the supported runtime configuration page.
+
+- **Recoverable chat history and cancellation.** Stop works before the first token, and permanent history erasure coordinates recoverable copies so deleted data cannot reappear through legacy history (#3368, #3431).
+- **Authentication and administration.** Sign-in links are consumed atomically, verification-email diagnostics omit secrets, and admin alert history reports the correct results (#3428–#3430).
+- **PostgreSQL and background jobs.** ChaChaNotes operations keep their intended transaction and tenant scope across requests, WebSockets and background work; job completion verifies current ownership before persisting results (#3082, #3092, #3293, #3295, #3297, #3312, #3323).
+- **Audio processing.** Audio jobs renew leases and preserve retry state, while model adapters coordinate loading and cancellation to keep in-use engines available (#3257, #3259, #3260, #3262, #3274, #3280, #3281, #3291, #3303).
+- **RAG and evaluations.** A streamed RAG answer is emitted once, and the benchmark judge receives the inputs it needs to score the answer (#3445, #3447).
+- **Workflow and media recovery.** Workflow cancellation stops sibling steps and cleans up detached work; media and knowledge flows improve error handling, state recovery, and source navigation (#3194, #3196, #3204, #3290, #3298, #3308).
+- The TTS realtime, voice chat and TTS streaming WebSockets re-raise the server's own cancellation when it lands in their cleanup; they raised a new `CancelledError` that escaped the host's cancel scope, which the test client reported as `concurrent.futures.CancelledError` at teardown (TASK-13950.7).
+- **Workflows `podcast_rss_publish` SSRF:** the remote seed-feed fetch now goes through `core.http_client`, so the egress policy (including private and link-local addresses) is enforced on the URL and every redirect hop, and the body is capped at 20 MiB. A refused URL returns `remote_seed_blocked_egress`, and a non-XML seed body returns `invalid_feed_xml` instead of raising. The 15 s remote-seed timeout now bounds the whole download, not each socket operation (TASK-13950.11).
+- **ACP MCP streamable-HTTP transport SSRF:** requests now go through `core.http_client`, so the egress policy is checked on the address the connection uses (a DNS answer that changes to loopback after `validate_mcp_http_url` is refused) and env proxies are no longer read. Redirects are still not followed. With `allow_private_network` (or `ACP_ALLOW_PRIVATE_MCP_HTTP`) the configured private origin is admitted on any port, but cloud metadata and link-local addresses are refused. Without it, the default egress policy now applies, including its port list (80, 443, 8080; `WORKFLOWS_EGRESS_ALLOWED_PORTS`) and, in production, the strict profile's host allowlist (`EGRESS_ALLOWLIST`) (TASK-13950.11).
+- **ACP MCP-over-SSE transport SSRF:** the SSE stream and the JSON-RPC POSTs now go through `core.http_client` (`astream_sse` and `afetch`), so the egress policy is checked on the address each connection uses and on every SSE redirect hop, and env proxies are no longer read. The SSE stream follows same-origin redirects only, so configured headers never reach another origin; POSTs still do not follow redirects. The private-network opt-in behaves as for the streamable-HTTP transport and applies only to the configured SSE origin, never to a server-supplied POST URL on another origin. `astream_sse` gains the `configured_endpoint` scope that `afetch` already takes, and an `allow_cross_origin_redirects` switch (TASK-13950.11).
+- **MCP `web.fetch` SSRF:** the default fetch client now streams through `core.http_client.astream_bytes`, so the egress policy is enforced on the address the connection uses (a DNS answer that changes to a private address after the outbound-policy check is refused as `outbound_policy_denied`) and env proxies are no longer read. The outbound policy and robots check on every redirect hop, the byte cap and the timeout are unchanged (TASK-13950.11).
+- **Admin webhook delivery SSRF:** `AdminWebhooksService.deliver` (incident `notify-webhooks`) now sends through `core.http_client.afetch`, so every attempt checks the egress policy (loopback, private and link-local addresses, operator allow/deny lists) and pins the resolved IP, and env proxies are ignored. A refused URL is logged as a failed delivery with no retries. Signing, headers, backoff, timeouts and the no-redirect rule are unchanged (TASK-13950.11).
+- **Workflows `github_create_issue` egress:** the issue POST now goes through `core.http_client.apost`, so the egress policy (including the operator allow/deny lists and a private or link-local DNS answer for `api.github.com`) is checked before the token is sent, the resolved IP is pinned, and env proxies are ignored. A refused request returns `github_api_blocked_egress`. Valid requests and responses are unchanged (TASK-13950.11).
+- **Ingestion Sources GitHub sync SSRF:** remote `git_repository` sources fetch the GitHub API through `core.http_client.stream_response` instead of `urlopen`. Every hop, redirects included, must stay on `https://api.github.com` and pass the egress policy, and its resolved IP is pinned, so a redirect can no longer carry the access token to another host or a private address. Env proxies are ignored, and the blob size cap still stops the read while streaming. A refused or failed request now fails as a `ValueError`, which the sync records as a failed item or a failed job as before. A control character in a stored `repo_url` now fails that one sync job instead of stopping the ingestion worker for every user (TASK-13950.11).
+- **Standalone HTML generation egress:** provider completions now go through `core.http_client` (`astream_bytes`) instead of a bare `httpx.AsyncClient`, so a provider host that resolves to a private address is refused before any request and the loopback llama.cpp/Ollama adapters are allowed only on their own configured origin; `astream_bytes` gained `configured_endpoint=` (TASK-13950.11).
+- **audio.cpp TTS client SSRF:** requests now go through `core.http_client`: one attempt, no redirects, and the egress policy checked on the address the connection uses. A loopback `base_url` (the default and the managed sidecar) is admitted for its exact origin. With `allow_remote_base_url` a remote server now gets the default egress policy, so a private, link-local or metadata address is refused (`TTSConfigurationError`, `EGRESS_DENIED`) unless the operator's egress settings allow it, only ports 80, 443 and 8080 are allowed unless `WORKFLOWS_EGRESS_ALLOWED_PORTS` lists others, and under the strict profile (`ENVIRONMENT=prod`) the host must be in `EGRESS_ALLOWLIST` or `WORKFLOWS_EGRESS_ALLOWLIST` (TASK-13950.11).
+- **Audio Studio ACE-Step egress:** every ACE-Step request now goes through `core.http_client` instead of a raw `httpx.AsyncClient`, scoped to the exact origin `AUDIO_STUDIO_EXTERNAL_ENDPOINT_ALLOWLIST` admitted. A local ACE-Step server on a private address and any port still works, but an allowlisted host whose DNS answer is a cloud-metadata or link-local address is refused before anything is sent (`ace_step_endpoint_refused_by_egress_policy`, not retried), the resolved address is pinned, and env proxies are no longer read unless `HTTP_TRUST_ENV` is set. Redirect handling, request bodies, the bearer header and timeouts are unchanged (TASK-13950.11).
+- **Qwen3-ASR vLLM upload egress:** the unplanned vLLM branch (`[STT-Settings].qwen3_asr_vllm_base_url`) now uploads through `core.http_client` like the planned branch, scoped to the configured server's exact origin. A local vLLM server on a private address and any port still works; a cloud-metadata or link-local DNS answer is refused before the audio is sent, the resolved address is pinned, a URL with userinfo is refused, and env proxies are no longer read unless `HTTP_TRUST_ENV` is set. The request, its 300 s timeout and the no-redirect rule are unchanged (TASK-13950.11).
+- **audio.cpp STT certificate pins:** with the aiohttp transport, the per-transcription session now comes from the new `core.http_client.create_aiohttp_session`, so `HTTP_CERT_PINS` pins for the audio.cpp host are enforced and the default User-Agent and TLS floor match the shared session. Requests were already egress-checked through `afetch` (TASK-13950.11).
+- **Managed OCR readiness probe egress:** `wait_for_managed_http_ready` (llama.cpp and ChatLLM OCR) now probes through `core.http_client` instead of `http.client`, scoped to the exact configured origin (`*_OCR_HOST`/`*_OCR_PORT`, the OCR profile or `CHATLLM_OCR_HEALTHCHECK_URL`). A local server on any private address and port is still probed, redirects are still not followed, and a host whose DNS answer is a cloud-metadata or link-local address is refused at once instead of being polled. The probe paths, interval and per-probe timeout are unchanged (TASK-13950.11).
+- **http_client pinned connections fall back through the vetted addresses:** a connection pinned to an egress-approved address now tries the next approved address from the same DNS answer when the connect is refused or times out, instead of failing. A configured `localhost` endpoint that resolves to `::1` first therefore reaches a server listening only on 127.0.0.1 again, on the httpx and aiohttp paths, streams, downloads and the certificate-pin check. Nothing is re-resolved, Host and SNI are unchanged, an address the policy did not approve is never tried, and at most 4 addresses are tried. Every try but the last caps its connect phase at `HTTP_CONNECT_TIMEOUT` (default 5 s) and the last uses the request's own connect timeout, so a host whose addresses all fail costs at most 3 × `HTTP_CONNECT_TIMEOUT` plus that timeout. The certificate-pin preflight shares one `HTTP_CONNECT_TIMEOUT` budget across addresses, so it blocks no longer than before. `afetch`, `apost` and `fetch` (httpx) with no `timeout` now use the client's configured timeout instead of running with none; pass `timeout` explicitly to override it (TASK-13950.11).
+- The Persona stream WebSocket accepts the single-user API key (`X-API-KEY`, `Authorization: Bearer`, the bearer subprotocol or the deprecated `?api_key=`); it checked the key with the multi-user API-key manager and refused it on every channel (TASK-13950.7).
+- WebSockets that echo the bearer subprotocol (Persona, Workflows, Sandbox, Watchlists, ACP, Prompt Studio) echo the marker as the client offered it, so a client that sends `Bearer` rather than `bearer` completes a browser handshake (TASK-13950.7).
+
+### Removed
+
+- ACP and Prompt Studio WebSockets no longer accept `Authorization: X-API-KEY <key>` or the `api-key, <key>` subprotocol; no client sent either (TASK-13950.7).
+- The Sandbox run stream WebSocket no longer reads a credential from `?auth_token=` or, with signed URLs off, `?token=`; no client sent either. A signed `log_stream_url`'s `token` and `exp` are unchanged (TASK-13950.7).
+- The Persona stream WebSocket no longer accepts MCP-issued JWTs (from `/api/v1/mcp/auth/token`), which it tried when AuthNZ refused a token and which carry no AuthNZ revocation check; no client sent one. Use an AuthNZ access token or an API key (TASK-13950.7).
+## [0.1.46] - 2026-10-01
+
+Promotes development changes since 0.1.45 through PR #3073. See the
+[change inventory](Docs/Development/releases/0.1.46-change-inventory.md).
+
+### Added
+
+- **Ambient Persona Buddy:** idle-only companion modes, global and per-Persona preferences, accessible controls, reduced-motion support, and visual-pack review, activation and fork workflows. The companion does not make runtime model calls (#2817, #3056).
+- **Workspace Persona startup:** preserve strict startup receipts and selected Persona context (#3041).
+- **VN recovery and media feedback:** recover VN commands and show source hints when extraction fails (#3028, #3050).
+- **Authenticated Email uploads:** include the merged upload, tenancy, privacy and search work (#3023).
+- **Agent-task message storage:** keep raw messages in a separate encrypted, owner-scoped store while automation tables remain metadata-only. This release includes the storage/authoring slice; executor integration remains separately tracked (#3039).
+
+### Changed
+
+- **Python 3.12 or newer is required.** FastAPI is updated to 0.142.1; upgrade the runtime before installing (#3053, #3065).
+- **Resource Governance:** use one enable switch and the shared policy resolver. Disabled governance does not construct a governor; authentication fallback and safety-net relief follow that policy (#3066, #3068, #3070).
+- Reuse the shared SSE adapter helpers and move root implementation plans into `Docs/Plans/` (#3040, #2979).
+
+### Fixed
+
+- **Chat account isolation and persistence:** bind drafts, retries, saved images, Character/Knowledge QA settings and conversations to the correct account across navigation and reconnects; repair stale requests, temporary-mode reads and mirror deletion (#2979, #3038, #3046, #3062, #3064).
+- **PostgreSQL reliability:** repair authentication, Notes/search, profile updates, Sync, Jobs startup, saved-view conflicts and connection handling while preserving existing transaction and write-guard behavior (#2979).
+- **Personal Context Sync progress:** finish an authority row once it is staged, so a relay deadline cannot strand a pending envelope and block later pushes or pulls (TASK-13410, #3078).
+- **Authentication and diagnostics:** enforce capability-disclosure and llama.cpp authentication, preserve AuthNZ startup causes and profile-version reasons, and protect Audio status routes (#3003, #3008, #3047, #3063, #3058).
+- **AuthNZ setup privacy:** automatic key generation no longer prints secret values; explicitly requested interactive generation retains manual-copy output.
+- **Workflow reliability:** repair Study, evaluation, World Book, media/audio and command-palette findings from the merged engineering sweep (#2979, #3011).
+- **CI and platform checks:** repair admission/shard reporting, latent frontend tests, Buddy browser acceptance, and macOS guest boot/payload cleanup (#3036, #3044, #3054, #3056, #3022, #3051).
+
+Broader certification and remaining UAT/native follow-ups stay separately tracked;
+this release does not claim a fresh full certification pass.
+
+## [0.1.45] - 2026-09-27
+
+> Patch release. Rolls up the dev changes merged after 0.1.44 (#3029, #3030, #3032).
+> See the [change inventory](Docs/Development/releases/0.1.45-change-inventory.md) and
+> [release plan](Docs/superpowers/plans/2026-09-27-release-0.1.45-plan.md). The protected
+> frontend source is unchanged since 0.1.44.
+
+### Fixed
+
+- **Trusted license gate no longer posts a false policy failure for runs that never produced a verdict.** A run cancelled before or during evaluation, by hand or by the workflow's own cancel-in-progress when a newer run starts, posted `failure` on `frontend-license-policy/trusted/*` and blocked the PR. The publisher now runs only when evaluation reached a verdict, so those runs leave `pending`, which is still fail-closed. The gate runs on `pull_request_target`, which executes the default branch's workflow file, so this release is what puts the fix into effect (#3029, #3032; TASK-13361).
+- **SQLite users bootstrap under sqlglot 30.20.0.** This is dev's equivalent of the fix 0.1.44 shipped, reconciled on merge to keep 0.1.44's backend-scoped check. The canonical SQLite users DDL is now one module constant shared by startup and its tests, and a positive test pins it (#3030).
+
+### Changed
+
+- Backlog ledger: six core-review tasks closed after verification against the code, and TASK-13386 filed (#3029).
+
+## [0.1.44] - 2026-09-27
+
+> Draft release candidate. Includes all 272 commits and 37 merged PRs
+> after `v0.1.43` through `35d6dd90d4c3b703a753efdbd926e30af4f9eac5` (PR #3025),
+> plus the prior closure records. See the [complete change inventory](Docs/Development/releases/0.1.44-change-inventory.md)
+> and [release plan](Docs/superpowers/plans/2026-09-27-release-0.1.44-plan.md).
+
+### Added
+
+- **Chat Macros v1.1** — Guided and YAML authoring, import/export, cloning, validation and named output-profile editors; built-ins remain immutable (#2951).
+- **Workspace Persona provenance** — Persist local startup selection, opt-out and origin together, redact inaccessible origins and prevent forged import provenance (#2963).
+- **Chat history and fork foundations** — Owner-validated history selection and independent local-copy identities/assets in the WebUI and full-page extension (#2968). Native fork contracts, retained-context projection and operation storage are groundwork; no public native-fork flow is exposed yet (#3002).
+- **VN generation recipes** — Snapshot generation settings at acceptance and replay failed-slot recipes on Retry; Regenerate uses current settings (#3015).
+
+### Changed
+
+- **Authentication and tenant isolation** — Enforce cross-user ownership across endpoints, storage, workflow and worker access; PostgreSQL core-chat RLS, owner-isolation tests and auth/scope/RLS ratchets. Audio diagnostics and warm-up require admin access; provider-initializing TTS health/catalog requires authentication (#2985, #2986, #2991, #2993, #2995, #2998, #2999, #3005, #2968).
+- **CI and licensing** — Separate event concurrency so required gates report, run licensing admission before dependent gates, reduce audit clone depth, add Kanban/ACP/MCP coverage and timezone guards, and ship the canonical MCP GPL text (#2981, #2987–#2990, #2997, #3004, #3007, #3010, #3013).
+- **Release records** — Carry completed 0.1.43 post-publication review records and prepare consistent 0.1.44 metadata, source manifest and proposed legal dates. Update architecture/workflow inventories and record reproducible missing-agent macOS VM startup recovery (#3014, #3017).
+
+### Fixed
+
+- **Release review** — Verify named PostgreSQL chat-isolation policies at startup, enforce isolation ratchets in required CI, reject stale/timed-out merge checks, return bounded errors for corrupt selected history metadata, retain invalidated history leases during automatic restore, and localize macro settings controls. See [review follow-up](Docs/Development/releases/0.1.44-review-follow-up.md).
+- **Post-release review repairs** — Clear denied chat selection safely, improve sign-in recovery copy, normalize image detail, restore readiness compatibility, include production configuration in packages, and isolate test fixtures and diagnostics (#2978).
+- **Core reliability** — Correct share-link signing/error handling, PostgreSQL Notes slides candidates, duplicate RAG metric counting, MCP tab/carriage-return preservation, UTC timestamp interpretation, MLX cache ownership and other independently reproduced core defects (#2980).
+- **Cancellation, OCR and Sync** — Propagate cancellation, preserve OCR input until consumed, keep withheld Sync envelopes reachable, and expire abandoned blob uploads so quota is released (#2982, #3006).
+- **MCP and integration** — Remove ineffective SQL denylist filtering while retaining parameterized-query boundaries; fix MCP test failures and media auth import boundaries; remove production branching on pytest environment state (#2996, #2997, #3012, #2983).
+
+- **Audio resampling and MCP tests** — Actually resample buffered audio through the existing fallback when librosa is unavailable; correct MCP assertions and parser requirements (#3024, #3025).
+- **SQLite bootstrap compatibility** — Validate the canonical AUTOINCREMENT constraint structurally so sqlglot 30.20.0 can initialize the users database; retain the guard’s schema and write boundaries.
+
+### Upgrade requirements and limits
+
+- Chat NetworkError status/retry translation remains a separately tracked known defect (#3026, TASK-13381).
+- Back up persistent data and **drain all API, worker and direct database writers** before registered per-user schema migrations. Restart only compatible binaries. Mixed-version rolling upgrades and data-preserving rollback to old binaries are unsupported (#2963, #2968, #3002).
+- PostgreSQL application credentials must use a **NOSUPERUSER, NOBYPASSRLS role that does not own content tables**; migrations still run as the owner. Existing deployments using a privileged application role will fail startup until corrected. Existing pgvector tables require owner-prefixed migration to be listed; previously issued ownerless Chatbook signed URLs stop verifying (#2985).
+- Native fork storage/projection is preparatory; later fork recovery/synchronization remains separate. Broader UAT and certification are separately tracked; targeted regressions do not establish a fresh full-matrix pass. See [#2963](https://github.com/rmusser01/tldw_server/pull/2963), [#2985](https://github.com/rmusser01/tldw_server/pull/2985), and [#3002](https://github.com/rmusser01/tldw_server/pull/3002) for migration/compatibility details.
+
+## [0.1.43] - 2026-09-20
+
+> Published release. Includes all 616 development commits after `v0.1.42`
+> through `d72b1d2850ea947b6d12cac19f6b95867b68a580` (PR #2970), plus release
+> reconciliation. See the [complete change inventory](Docs/Development/releases/0.1.43-change-inventory.md)
+> and [release plan](Docs/superpowers/plans/2026-09-20-release-0.1.43-plan.md).
+
+### Added
+
+- **OSCE and advanced quizzes** — Added scenario-based OSCE practice, advanced
+  profile contract fixtures, and generation observability metrics (#2943–#2946,
+  #2948).
+- **Prompt recipes and writing** — Added structured single-text prompt recipes,
+  the compact composer Improve action, and configurable Writing Predict/Fill
+  service prompts. Generation and persistence retain their selected account,
+  source revision and request ownership (#2947, #2931).
+- **Visual-novel asset recovery** — Added generation preflight and targeted
+  recovery aligned with effective worker/model configuration (#2954).
+
+### Changed
+
+- **Scheduled tasks** — Bound model overrides to usable configured providers
+  during authoring, with explicit feedback for unavailable choices (#2942,
+  #2949).
+- **Navigation** — Exposed Explainer in WebUI and extension navigation (#2953).
+- **macOS sandbox validation** — Added reproducible real-guest failure drills
+  for readiness timeout, capability/protocol/workspace mismatches and launchd
+  restart recovery; preserve guest output and bound cancellation cleanup
+  (#2955, #2960, #2962, #2964, #2965).
+- **Release metadata** — Prepared package, FastAPI, README, documentation and
+  protected frontend source records for 0.1.43. The 0.1.42 record remains immutable.
+
+### Fixed
+
+- **Release review repairs** — Preserve image detail on retry/regeneration; clear
+  missing-chat loading state; retire media requests, bulk mutations and Undo on
+  account changes; scope local collections/favorites; redact anonymous local-model
+  paths while retaining setup resume; enforce finite OSCE request admission and
+  clean up focus lifetimes. Original-release transport, scheduled execution,
+  webhook, clone receipt, Notes and client contract fixes are tracked in the
+  [Qodo ledger](Docs/superpowers/plans/2026-09-20-release-qodo-remediation.md).
+  Unscoped legacy collections/favorites remain stored but are not assigned to an
+  account automatically.
+- **Authentication and account isolation** — Serialized credential mutations,
+  preserved workspace identity during login, prevented private conversation,
+  draft, Character selection/default, notification and study-source state from
+  crossing accounts, and enforced tenant ownership for shared prompt records
+  (#2967, #2969, #2970).
+- **Chat and provider behavior** — Preserved tab-specific drafts and restore
+  targets, selected providers/models, canonical saved turns and regeneration
+  variants; recovered safely from browser-storage and streaming failures.
+  Required saved setup models and discovered external llama.cpp vision
+  capabilities. Retained source evidence and truthful partial-retrieval errors
+  (#2967, #2969, #2970).
+- **PostgreSQL and data lifecycle** — Repaired portable queries, timestamps,
+  migration/sync-trigger compatibility, sequence allocation, ownership checks
+  and transaction lifetimes across Notes/Graph, Characters, World Books,
+  Flashcards/Study Packs, media, prompts, auth and MCP. Removed request-time
+  schema writes that caused repeated initialization and shutdown failures
+  (#2967, #2969, #2970).
+- **Study, ingestion and interface recovery** — Restored Study Pack worker
+  startup and pending/failure feedback, review analytics and billing usage;
+  fixed Notes/Media handoffs, literal searches, source links, Quick Ingest
+  singular wording, password-rule guidance and overlapping controls
+  (#2967, #2969, #2970).
+- **Verification** — Retained fresh SQLite/PostgreSQL single-/multi-user UAT
+  evidence, repaired historical fixtures and frontend coverage/workflow checks,
+  and reconciled the release transport security tests with newer persistence
+  behavior. The prior complete UAT matrix remains a failed historical run;
+  targeted repairs do not constitute a fresh full-matrix pass.
+
+### Upgrade and release qualifications
+
+- **Review follow-ups** — Rejected transport-owned credential headers and malformed
+  JSON-RPC replies; repaired refresh cancellation, browser speech fallback, batch
+  ingest identifiers, presentation recovery translations, readiness compatibility
+  fields and deleted-link pagination. Scheduled runs now retain execution claims
+  across lease replacement and retry terminal-write failures; macro final replies
+  commit atomically and destructive Personal Context requests validate strictly.
+  See the [Qodo disposition ledger](Docs/superpowers/plans/2026-09-20-release-qodo-remediation.md).
+- Back up persistent databases and files before upgrading; review the included
+  migrations and verify the selected SQLite/PostgreSQL deployment after upgrade.
+- UAT261's exact-output criterion remains open by requester direction. A fresh
+  complete four-configuration UAT pass has not been established for this candidate.
+- Broader supply-chain, lifecycle, capacity and global frontend strictness work
+  remains separately tracked (TASK-13013.7/.8/.9 and TASK-12116).
+- Protected frontend source remains under PolyForm Perimeter 1.0.1. The proposed
+  release-specific Countdown grant adds AGPL-3.0-only on September 20, 2028 at
+  12:00 UTC, subject to requester review before publication. No protected
+  frontend binary is included in server PyPI or GHCR publications.
+
+## [0.1.42] - 2026-09-10
+
+> Rollup coverage: frozen `dev` commit
+> `6c4bdcbc48f4fe4bab7019d59ad8cf962ab240da`, through PR #2941, plus
+> the trusted license-gate bootstrap on `main`. This refresh includes the
+> original July candidate and the subsequent merged development train.
+
+### Added
+
+- **Chat And Service Prompts** — Added chat macros, prompt improvement/review
+  workflows, scoped conversation history, resumable character-chat contracts,
+  and service-prompt customization for titles, ingestion, summaries, document
+  insights, study assistance, and writing (#2618, #2771, #2799, #2833, #2811,
+  #2812, #2867, #2868, #2880–#2882, #2887, #2901, #2904, #2907, #2913,
+  #2914, #2923, #2926, #2930).
+- **Notes And Personal Context** — Added notes/link/organization/attachment and
+  task-activity synchronization, personal-context profile and ongoing sync
+  surfaces, and shared-workspace cloning (#2775, #2781, #2782, #2784–#2788,
+  #2793, #2794, #2813, #2818, #2823, #2844, #2845, #2886).
+- **Research And Presentations** — Expanded article extraction, ClinicalTrials
+  and PMC discovery, and Research Workspace workflows. Added default-off
+  standalone HTML presentations with Jobs generation, immutable versions,
+  strong-ETag editing, attachment downloads, and a text-only outline; the WebUI
+  does not execute or preview generated HTML (#2769, #2776, #2792, #2800,
+  #2802, #2808, #2809).
+- **Audio, Persona And MCP** — Added OpenRouter/generic TTS gateways,
+  audio.cpp TTS support, a realtime speech endpoint, Migu/persona voice and
+  buddy workflows, and MCP Unified HTTP/SSE transports (#2751, #2599, #2572,
+  #2861, #2884, #2902, #2906, #2908, #2927, #2928, #2933, #2934).
+- **Administration And Automation** — Added durable webhook delivery and
+  producer activation, admin workflow improvements, automation-definition and
+  agent-task execution surfaces, and a production reference deployment with
+  health, backup, and rollback checks (#2806, #2798, #2801, #2803, #2804,
+  #2840, #2841, #2842, #2846, #2879, #2900, #2905, #2925).
+
+- **Embeddings Workflow Architecture** — Added the inline embeddings workflow
+  facade and hardened its runtime and CI contracts.
+- **Skills Live Certification** — Added strict live-integration certification
+  for Skills discovery and execution.
+- **Capacity Measurements** — Added a reusable HTTP steady/overload/recovery
+  runner with explicit workload thresholds, artifact identity checks and fresh
+  queue, pool and storage observations. A passing profile measures only its
+  configured operating envelope.
+
+### Changed
+
+- **Provider Credentials** — Consolidated server-side provider credential
+  resolution across Chat, RAG, embeddings, and audio, with fail-closed BYOK
+  handling and safer streaming behavior.
+- **Frontend Licensing And CI Admission** — Applied the protected frontend
+  source-available boundary, bootstrapped the trusted license gate, repaired
+  protected-branch prerequisites, and prepared license-first PR sequencing.
+- **Jobs Admission** — Hardened admission transactions, quotas, idempotency,
+  and concurrent capacity enforcement.
+- **Release Metadata** — Bumped package, FastAPI, README, release-note, and
+  MkDocs metadata to `0.1.42`.
+
+### Fixed
+
+- **Buddy Artwork Credits** — Preserve and validate artwork attribution across
+  Buddy copies and native visual-pack exports/imports. Added lifecycle coverage
+  for bounded visual-pack loads across live route updates (#2940, #2941).
+
+- **Release Hardening** — Repaired worker package/configuration inputs and added
+  backend image import checks. Enforced SQLite foreign keys during erasure and
+  removed raw exception details from DSR logs, ACP health, and embedding requeue
+  warnings. Aligned shared frontend dependency majors and added strict checks
+  for URL/API-key guards and request timeout selection. Restored shared UI hook
+  enforcement, corrected moderation/workflow clocks, validated local model
+  directories before loading, and honored manual CI comparison base commits.
+- **Voice And Privacy Follow-up** — Prevented delayed voice-message saves from
+  discarding newer turns, reset empty-conversation token totals, and removed raw
+  exception text from additional DSR preview and erasure diagnostics.
+
+- **Authentication And Data Integrity** — Hardened trusted-proxy identity and
+  login lockout isolation, embeddings authentication/metrics access, SQLite
+  migration atomicity and recovery, media-original cleanup, and session-schema
+  compatibility (#2838, #2857, #2859, #2627, #2612, #2939).
+- **Runtime And CI** — Reduced repeated provider probes and schema setup,
+  restored required CI enforcement on dev, addressed stale security findings,
+  and repaired frontend test and live-UAT regressions (#2834, #2836, #2837,
+  #2847, #2848, #2849, #2854, #2822, #2911, #2924).
+
+- **Release Candidate Repairs** — Excluded unexpected credential fields from
+  persisted speech settings, restored missing extension role-play error copy,
+  restored media artifact dictionaries used by full-account export, and
+  prevented quadratic slash-command parsing on malformed multiline input.
+- **API Container Packaging** — Include the local Personal Context core package
+  required at startup and check local package imports while building the image.
+- **Frontend Type Safety** — Repaired WebUI type errors and added a required
+  nonincremental TypeScript check to the frontend CI gate.
+- **Notification And Storage Follow-Ups** — Unread counts recover after account
+  changes without displaying the previous account's data. Notification adapters
+  preserve shared APIs, and web-clipper extension storage is checked under strict
+  TypeScript while retaining callback and Promise compatibility.
+- **DSR Preview Coverage** — Query only requested data categories and report
+  unavailable embedding counts instead of zero or partial totals. Failed coverage
+  prevents intake records from storing a misleading preview.
+- **RAG Hook Validation** — Keep the search input ref in its owning component,
+  preserving focus behavior while clearing the search-state refs diagnostic cluster.
+
+### Upgrade And Release Readiness
+
+- Repository entries for 0.1.39–0.1.41 describe development rollups, not proof
+  of distribution publication. At candidate preparation, GitHub's latest
+  release and GHCR app `latest` were 0.1.38, while public PyPI listed 0.1.32.
+  Verify the installed artifact's version and digest before selecting a
+  migration or rollback baseline.
+- Back up databases, uploaded content, and configuration before upgrading. The
+  accumulated release train changes authentication, conversation, notes-sync,
+  personal-context, presentation, and webhook schemas. Rollback must restore a
+  compatible data snapshot; do not assume binary-only downgrade is safe. See
+  `Docs/Deployment/Production_Reference_Deployment.md` and
+  `Docs/Admin_Webhooks_Migration_Runbook.md`.
+- Standalone HTML presentation generation remains disabled by default. Follow
+  `Docs/Deployment/Standalone_HTML_Presentations.md` before enabling it;
+  downloaded HTML may execute JavaScript when opened outside tldw.
+- Candidate preparation is not release certification: final-head CI and the
+  open release-readiness dependencies are tracked in TASK-13013.3 and
+  `Docs/superpowers/plans/2026-09-10-pr2761-release-refresh-plan.md`.
+
+### Licensing
+
+- The tagged source release contains protected frontend source under PolyForm
+  Perimeter 1.0.1. Its release-specific Countdown grant adds
+  `AGPL-3.0-only` as an additional option beginning
+  `2028-09-10T12:00:00Z`; see `LICENSES/releases/0.1.42/`.
+- No WebUI, Admin UI, shared UI, or extension binary is published in this
+  release. PyPI and the `app`, `worker`, and `audio-worker` images remain
+  server-only and GPL-3.0-only.
+
+
+## [0.1.41] - 2026-07-16
+
+> Rollup coverage: this entry covers the frozen `dev` release train after
+> `0.1.40` through PR #2744. It includes PRs #2600, #2609, #2611, #2626,
+> #2629, #2633, #2701, #2703, #2704, #2705, #2706, #2707, #2708, #2709,
+> #2710, #2711, #2712, #2713, #2714, #2715, #2716, #2717, #2718, #2719,
+> #2725, #2726, #2728, #2729, #2730, #2731, #2732, #2739, #2740, #2741,
+> #2742, #2743, and #2744.
+
+### Added
+
+- **Research And Source-Grounded Learning** — Added source-grounded spaced
+  repetition and advanced quiz controls, Paperless source review/saved-view
+  workflows, Research Workspace source discovery and PDF handoff foundations,
+  beginner UAT coverage, workspace status rails, and decision/reconciliation
+  records for the current research experience.
+- **Skills And Service Prompt Foundations** — Added Skills MCP catalog
+  rendering, render-tool binding, UX and extension parity, Skills UAT quality
+  gates, and the reviewed groundwork for user-customizable service prompts.
+- **Operations And Briefing Workflows** — Added Jobs admission/operations
+  extraction and hardened the Watchlists briefing contract across backend and
+  shared product surfaces.
+
+### Changed
+
+- **Release Metadata** — Bumped package, FastAPI, README, release-note, and
+  MkDocs metadata to `0.1.41` for the frozen release from `dev` into `main`.
+- **Authentication And Request Recovery** — Improved single-user API-key
+  device persistence, media auth refresh behavior, metadata-only ingestion
+  guards, and stale-session recovery after WebUI relaunch.
+- **Local Provider Egress Policy** — Centralized checked outbound access for
+  configured local providers and public custom OpenAI-compatible adapters.
+- **Published Documentation** — Made the curated public documentation refresh
+  deterministic, repaired the inherited broken-link baseline, and restored
+  zero-warning strict MkDocs validation in pull-request and deployment CI.
+
+### Fixed
+
+- **Quick Ingest Reliability** — Fixed advanced transport without a persisted
+  server URL, default/render-loop behavior, preset provider selection, and E2E
+  analysis-provider guards.
+- **Frontend And Audio Regressions** — Fixed extension launch/cancellation
+  races, Parakeet ONNX feature configuration, Chatbooks post-merge UAT issues,
+  frontend CodeQL alerts, and related review regressions.
+- **Research And Skills Hardening** — Closed review, cancellation, discovery,
+  rendering, extension-parity, and release-readiness gaps found across the
+  Research Workspace and Skills release train.
+
+### Removed
+
+
+## [0.1.40] - 2026-07-10
+
+> Rollup coverage: this entry covers current `dev` work queued for `main`
+> after the `0.1.39` release metadata. It includes PRs #2688, #2694,
+> #2696, #2697, #2698, #2699, and #2700.
+
+### Added
+
+- **Chatbooks Full-Account Backup And Restore** — Added an explicit full
+  user-account backup contract and WebUI/extension Backup all flow, including
+  account inventory scope preview, media records, derived media data, bundled
+  tldw-stored account file artifacts, embeddings, redacted inventory summaries,
+  OpenWebUI import-scope hydration reuse, and post-write verification metadata.
+- **Chat Document Processing** — Added chat document upload processing choices,
+  queue replay support, sidepanel/WebUI handoff plumbing, backend preflight
+  contracts, and client/service tests for document-aware chat sends.
+- **Design Link Docs And Quiz Follow-Through** — Added generated design-link
+  docs for key product areas and carried the advanced quiz generation controls
+  and review hardening into the release train.
+
+### Changed
+
+- **Release Metadata** — Bumped package, FastAPI, README, and MkDocs metadata
+  to `0.1.40` for the next patch release from `dev` into `main`.
+- **Chatbooks Export Compatibility** — Changed omitted `content_selections` and
+  `content_selections: {}` to mean full user-account export. Non-empty
+  `content_selections` objects are explicit allowlists, and zero-item allowlists
+  are rejected instead of producing empty backups.
+- **Chatbook Import Defaults** — Chatbook archive import now restores restorable
+  archive media data, embeddings, prompts, evaluations, generated documents,
+  and stored account artifacts by default. OpenWebUI imports still preserve
+  attachment references first and use the separate hydration workflow for
+  copied files.
+
+### Fixed
+
+- **Release And CI Follow-Ups** — Fixed Guardian notification timestamp
+  handling, visual identity ZIP unsafe-path detection on Windows, legacy audio
+  WebSocket config handling, macOS PyAudio CI setup, and sandbox concurrency
+  test stabilization.
+- **CodeQL And Security Hardening** — Hardened current CodeQL alert paths on
+  `dev`, including parser, storage, sandbox snapshot, auth/email, moderation,
+  and filesystem validation edges.
+- **Chatbooks And Media Ingest UX** — Directed Chatbooks Settings copy and
+  navigation to Chatbooks Backup & Import while keeping Settings as an entry
+  point, and fixed YouTube/media ingest worker startup route defaults and
+  capability reporting.
+
+### Removed
+
+
+## [0.1.39] - 2026-07-09
+
+> Rollup coverage: this entry covers current `dev` work queued for `main`
+> after the `0.1.38` corrective release. It includes PRs #2577, #2658, #2678,
+> #2679, #2680, #2681, #2682, #2683, #2684, #2685, #2686, #2687, #2689,
+> #2691, and the release-review fixes in PR #2692.
+
+### Added
+
+- **Character Expressions And Emotes** — Added character expression image
+  editing, custom state support, emote directive parsing, streamed emote
+  metadata, sidepanel/chat rendering, history recovery, and onboarding nudges.
+- **Cooking Recipe Cards** — Added the cooking recipe MCP module/tool, recipe
+  card parsing, WebUI rendering, timer validation, and review hardening.
+- **TTS Voice Preview And Audio Protocol V1** — Added TTS settings voice
+  preview, strict audio stream protocol parsing, chat/transcription protocol
+  enforcement, server dictation protocol frames, and extension STT migration.
+- **Advanced Quiz Generation** — Added planned quiz generation schemas, exact
+  question-plan generation, mix controls, and plan validation hardening.
+
+### Changed
+
+- **Release Metadata** — Bumped package, FastAPI, README, and MkDocs metadata
+  to `0.1.39` for the next patch release from `dev` into `main`.
+- **Settings And Chat UX** — Split settings information architecture, hardened
+  settings navigation/recovery flows, added chat backdrop transparency controls,
+  and refreshed settings review follow-ups.
+
+### Fixed
+
+- **Release And CI Follow-Ups** — Stabilized chat cockpit smoke/real-server
+  checks, OpenAPI fingerprints, mobile cockpit targets, restore-control
+  actionability, and Docker MCP package inclusion for release gates.
+- **Frontend Review Hardening** — Fixed missing analysis-provider feedback,
+  expression-image validation visibility, recipe serving math, TTS preview
+  review feedback, locale coverage, nullable/primitive guards, and persona
+  settings write races.
+- **Backend Hardening** — Fixed PDF/EPUB ingest error handling, AuthNZ
+  PostgreSQL password history migration, notification payload timestamp
+  mutation, and audio protocol review issues.
+
+### Removed
+
+
+## [0.1.38] - 2026-07-06
+
+> Corrective release: this patch follows the `0.1.37` release after publishing
+> failed in CI. It keeps the release flow as `dev` into `main`, carries the
+> current `dev` release train forward, and includes the release-publishing
+> workflow fixes needed for PyPI and container publishing.
+
+### Changed
+
+- **Release Metadata** — Bumped package, FastAPI, README, and MkDocs metadata
+  to `0.1.38` for the corrective release from `dev` into `main`.
+- **Docker Release Publishing** — Changed the Docker release workflow to publish
+  only to GitHub Container Registry and removed the Docker Hub login path.
+- **WebUI UAT Follow-Ups** — Included the current `dev` branch work queued for
+  release, including PR #2676 and its WebUI UAT response handling, provider
+  labeling, worldbooks stability, timeout, toast, and chat test coverage.
+
+### Fixed
+
+- **PyPI Release Gate** — Installed PortAudio before development dependencies
+  in the PyPI publish gate so PyAudio can build on hosted Linux runners.
+- **API Docs Discovery Gate** — Restored the legacy chatbooks documentation
+  discovery mapping expected by onboarding docs coverage.
+
+
+## [0.1.37] - 2026-07-05
+
+> Rollup coverage: this entry covers the research workspace media-output work
+> and follow-up `dev` work queued for `main` after the `0.1.36` corrective
+> release. It includes PRs #2657, #2659, #2661, #2662, #2663, #2664, #2665,
+> #2666, #2667, #2668, #2669, #2670, #2671, #2673, #2674, and #2675, plus the
+> follow-up `dev` merge in PR #2656 and release-review hardening in PR #2672.
+
+### Added
+
+- **Research Workspace Media Outputs** — Added research workspace media
+  capabilities, output job APIs, background worker startup contracts,
+  persisted output artifacts, infographic generation, video overview
+  generation, frontend client contracts, and rendered media-output surfaces.
+- **Research Workspace Agent Tasks** — Added agent-task entry points from Chat
+  and Studio, persisted ACP run results as workspace artifacts, preserved task
+  context, connected discovery loops, and expanded NotebookLM-style workspace
+  parity coverage.
+- **Web Scraping Runtime Boundary** — Added runtime request/response contracts,
+  policy adapters, central fetch adapter wiring, viewport validation, article
+  fetch egress pinning, and focused runtime contract coverage for the phase 2
+  scraping boundary.
+
+### Changed
+
+- **Release Metadata** — Bumped package, FastAPI, README, and MkDocs metadata
+  to `0.1.37` for the next patch release from `main`.
+- **Release And Backlog Hygiene** — Recorded release-task closeout, cleaned up
+  completed MCP setup bookkeeping, made active Backlog task ids unique, and
+  kept the release branch synchronized with the latest `dev` follow-ups.
+
+### Fixed
+
+- **Research Output Hardening** — Hardened research output owner isolation,
+  status lookup failures, worker error handling, artifact persistence, context
+  excerpts, PNG byte validation, and encoded/embedded/delimited output metadata
+  path rejection.
+- **Research Workspace Readiness** — Fixed media readiness blockers, smoke-test
+  blockers, header sanity coverage, unhydrated Studio artifact access, web
+  clipper handoff id validation, and malformed Deep Research provenance imports.
+- **MCP First-Run Discovery** — Fixed setup wizard router test context,
+  duplicate task ids, discovery response parsing, and the end-to-end MCP
+  discovery validation path.
+- **Provider And UI Follow-Ups** — Fixed provider-prefixed llama model ids,
+  default egress port coverage for `8080`, chat system prompt modal editing,
+  dark-theme visual fidelity, and Chatbooks dark-theme visual coverage.
+- **Web Scraping Runtime Review Hardening** — Replaced generic fetch validation
+  errors with project-specific errors, added the missing fetch adapter
+  docstring, wrapped overlong response fallback formatting, and bounded imported
+  source lineage ids.
+
+### Removed
+
+
+## [0.1.36] - 2026-07-05
+
+> Corrective release: this patch supersedes `0.1.35` after the release merge
+> landed on `main` before the branch topology was synced back. It keeps `main`
+> as the release branch, keeps `dev` as the forward working branch, and includes
+> PR #2653 plus the dev/main sync repair.
+
+### Added
+
+- **MCP External Resource Parity** — Added external MCP resource discovery and
+  read parity through redacted `external://` resource URIs, profile-aware grant
+  checks, stdio/websocket resource list/read support, and gateway bootstrap
+  wiring for external runtime resource access.
+
+### Changed
+
+- **Corrective Release Metadata** — Bumped package, FastAPI, README, and MkDocs
+  metadata to `0.1.36` so PyPI/main-branch publishing can produce a clean patch
+  release after the `0.1.35` branch mistake.
+
+### Fixed
+
+- **Branch Topology Repair** — Synced the `0.1.35` main release merge back into
+  `dev`, preserving the dev-only MCP resource work while making `main` an
+  ancestor of `dev` again.
+
+### Removed
+
+
+## [0.1.35] - 2026-07-03
+
+> Rollup coverage: this entry covers current `dev` work that landed after the
+> `0.1.34` release-prep metadata through PR #2654, plus current release-branch
+> follow-ups and main-only cleanup PR #2624. It includes PRs #2060, #2061,
+> #2062, #2418, #2422, #2527, #2530, #2574, #2582, #2583, #2584, #2586,
+> #2587, #2588, #2589, #2591, #2593, #2594, #2595, #2597, #2598, #2601,
+> #2602, #2603, #2604, #2615, #2616, #2617, #2619, #2620, #2621, #2624,
+> #2631, #2632, #2634, #2635, #2636, #2637, #2638, #2639, #2640, #2641,
+> #2642, #2643, #2644, #2645, #2646, #2647, #2648, #2649, #2650, #2652,
+> and #2654.
+
+### Added
+
+- **Visual Identity Expression Packs** — Added visual identity repository
+  foundations, storage validation, ZIP import jobs, activation service support,
+  API endpoints, frontend client utilities, chat metadata integration, pack
+  management UI, generated-file provenance bridging, and visual identity
+  casting resolver APIs/overrides.
+- **MCP Docs Source Synchronization** — Added MCP docs source sync settings,
+  local/URL docs source registries, approved URL source tracking, URL and local
+  page sync tooling, and host-boundary/query URL regression coverage.
+- **Research Workspace And Release Publishing Hooks** — Added research
+  workspace source ingest failure-code exposure and backend PyPI auto-publish
+  workflow wiring for main-branch version releases.
+- **Workspace, Setup, And MCP Expansion** — Added the Chat Workspace live flow,
+  WebUI setup handoff, first-run MCP tool-pack onboarding, RAG MCP module, MCP
+  docs source discovery, Research Workspace share/UAT/NotebookLM parity, and
+  expanded API/WebUI/extension documentation.
+- **Release Gate And Test Quality Coverage** — Added test-quality triage
+  scanning, singleton/lifecycle isolation guards, env-absent and minimal-startup
+  smoke coverage, OpenAPI drift checks, contract/property test expansions, and
+  sandbox-capable UAT documentation.
+
+### Changed
+
+- **Documentation And Provider Surface Cleanup** — Split published docs into
+  user and developer wiki entry points and fixed llama.cpp provider alias
+  handling for character chat.
+- **CI And Dependency Maintenance** — Updated Docker publishing actions,
+  repaired AuthNZ multi-user load-test fixtures, synced `USER_DB_BASE_DIR`
+  reset behavior into core settings, and unquarantined the
+  TTS_NEW/Embeddings/Character_Chat_NEW suites after green validation.
+- **Visual Identity Review Hardening** — Hardened visual identity storage,
+  idempotency, source-context detection, provenance validation/replay, override
+  version fallback, and frontend TypeScript baseline behavior.
+- **Release Operations And Cleanup** — Recorded VZ prepared-host evidence and
+  cleanup, external docs hosting, Pages artifact path fixes, ACP caveat
+  reconciliation, a Jobs backend parity slice, and main-branch cleanup for
+  tracked `node_modules` symlinks.
+
+### Fixed
+
+- **MCP Docs Source Privacy And Consistency** — Fixed docs source import failure
+  cleanup, source document counts, local tombstone bounds, redirected URL source
+  reconciliation/retargeting, tombstoned docs lookup filtering, acquisition
+  privacy redaction, and URL acquisition privacy review findings.
+- **Post-PR 2571 CI Follow-Ups** — Fixed Guardian generic notification logging
+  so synthetic `ts` metadata is added only to the sanitized recorded copy, and
+  retargeted the stale theme-toggle UX smoke assertion from the specialized
+  chat route to a current shared-shell route.
+- **Research Workspace Source Worker** — Fixed workspace source ingest
+  failure-code exposure for the current research workspace source-worker path.
+- **Input, Auth, And Network Hardening** — Hardened audio transcription input
+  handling, the Parakeet ONNX STT path, WebUI runtime-auth persistence across
+  hard reloads, integrations outbound egress policy, cross-origin redirect
+  credential stripping, and related PR #2604/#2619 review follow-ups.
+- **Workspace, Audio, ACP, VZ, And PostgreSQL Stability** — Fixed audio
+  briefing/artifact validation, Research Workspace generated artifact and share
+  flows, ACP reconnect broadcaster cleanup, mismatched VZ guest-agent handling,
+  prepared-host validation evidence, and PostgreSQL setup self-verify timestamp
+  timezones.
+- **Release Branch Review And CI Follow-Ups** — Rebased release prep onto
+  current `dev`, kept PyPI publishing fail-closed and test-gated, moved visual
+  identity idempotency workflow decisions into the service layer, repaired
+  Visual Identity preview/refresh/accessibility follow-ups, stabilized sandbox
+  stale-claim capacity checks, and carried main's tracked `node_modules` cleanup
+  into the release branch.
+
+### Removed
+
+- Removed the stale test-quarantine mechanism for the previously quarantined
+  TTS_NEW, Embeddings, and Character_Chat_NEW suites.
+- Removed tracked `node_modules` symlinks from frontend package trees so
+  generated dependency links are no longer part of the release diff.
+
+
+## [0.1.34] - 2026-07-02
+
+> Rollup coverage: this entry covers current `dev` work that landed after the
+> `0.1.33` release-prep metadata through PR #2579 plus the PR #2571
+> release-stabilization commits. It includes PRs #2570, #2573, #2575, #2576,
+> #2565, #2578, #2316, and #2579, along with the post-PR #2567/#2568 review
+> follow-ups and current-main/PR #2571 CodeQL alert cleanup.
+
+### Added
+
+- **PR 2568 Follow-Up Coverage** — Added Backlog records and focused
+  regression coverage for Jobs event-filter SQL helpers, public metrics-label
+  hashing, frontend auth persistence, and the `mcp-unified` PEP 561
+  `py.typed` marker/package-data contract.
+- **Standalone MCP Docs Corpus And Acquisition** — Added the `mcp-unified`
+  docs package boundary, SQLite corpus store, local/HTML/Markdown importers,
+  retrieval context helpers, Context7-compatible MCP tool provider/module
+  registration, URL source policy, URL fetching/extraction/acquisition service,
+  and standalone docs server mounting.
+- **Workspace Defaults, Chat Focus, And Testing Audit Coverage** — Added
+  workspace default-assistant state, WebUI settings surfaces, persona-default
+  application for Chat Workspace startup, true fullscreen chat focus mode, a
+  testing implementation audit, visible quarantine policy coverage, frontend
+  coverage summaries, storage/rate-limit/error-path/fuzz regression suites, and
+  a non-gating nightly performance workflow.
+
+### Changed
+
+- **Jobs, WebSearch, And Auth Persistence Cleanup** — Moved Jobs event-filter
+  SQL construction behind DB management helpers, replaced WebSearch diagnostic
+  `print()` calls with structured Loguru logging, clarified Google parser debug
+  formatting, and restored browser persistence for manually entered API keys
+  and bearer tokens while preserving environment-provided auth precedence.
+- **CodeQL Suppression Hygiene** — Updated validated path/auth/download/sync
+  suppressions to current LGTM-compatible CodeQL suppression comments with
+  local rationale on the reviewed paths.
+- **WebUI Chat And Frontend/Extension Hardening** — Reworked character and
+  assistant selection, character greeting picking, Playground chat
+  rail/cockpit layout, character-route state refresh, background-session
+  storage, request history redaction, token refresh, absolute-URL/CSP guards,
+  and browser-storage shims.
+- **Release CI Gate Stabilization** — Aligned release helper/docs contracts,
+  responsive parity guards, pytest shard/quarantine behavior, local CI
+  `pytest-asyncio` loading, playground a11y mocks, stale UX smoke assertions,
+  and CodeQL suppression syntax/rationale with the current release gate
+  behavior.
+
+### Fixed
+
+- **PR 2567/2568 Review Follow-Ups** — Addressed review findings for DB-layer
+  ownership, missing helper/class docstrings, pytest unit markers, metrics tests
+  using public label normalization, WebSearch logging ambiguity, frontend auth
+  reload behavior, and the `mcp-unified` typed-marker package-data mismatch.
+- **WebUI Chat, Character, And Workspace Regressions** — Fixed llama.cpp
+  provider discovery and single-user auth bootstrap, character avatar/greeting
+  behavior, chat rail spacing and mobile overlap, character chat reset on
+  tracked-character changes, route-switch refresh regressions, fullscreen chat
+  focus behavior, Knowledge QA smoke auth, and workspace assistant-default
+  effective-state handling.
+- **Frontend/Extension Security And Reliability Findings** — Fixed credential
+  persistence in request history, source-anchor URL handling, extension upload
+  credential allowlisting, MV3 background session persistence, abort/stream
+  lifecycle cleanup, chat POST retry behavior, audio/TTS playback cleanup,
+  voice backpressure/watchdog handling, and character card import/export size
+  caps.
+- **MCP Docs, Monitoring, And Release Gate Findings** — Fixed docs URL policy
+  fail-closed host handling, ambiguous/numeric host rejection, matched-rule
+  redaction, query-preserving fetch requests without result leakage, TLS 1.2
+  minimums for HTTPS acquisition, Guardian notification timestamp mutation, and
+  stale PR #2571 CodeQL/code-scanning alert state.
+
+### Removed
+
+- Removed stray WebSearch parser diagnostic `print()` calls from the current
+  release line.
+- Removed the stale WebUI auth stack, dead extension routes tree, redundant chat
+  sidebar rail control, and obsolete release-gate assumptions that no longer
+  matched the current UI.
+
+
+## [0.1.33] - 2026-07-01
+
+> Rollup coverage: this entry covers work that landed after the `0.1.32`
+> metadata update (`61d5c8f0da`, 2026-06-28) through PR #2557. It includes the
+> post-`0.1.32` dev/main integration follow-ups, PR #1982 merge stabilization,
+> and PRs #2517, #2528, #2427, #2540, #2541, #2436, #2546, #2547, #2550,
+> #2551, #2549, #2548, #2553, #2326, #2555, and #2552.
+
+### Added
+
+- **Fish Audio S2 And TTS Workflow Support** — Added the commercial Fish Audio
+  S2 backend, registry and adapter wiring, voice metadata resolution, managed
+  reference imports, contract fixes, and setup documentation.
+- **Explainer Workspace And Export Flows** — Added the Explainer Workspace
+  persistence API, expansion jobs, grounding evidence snapshots, chatbook
+  export/import, UI surfaces, verification coverage, and follow-up hardening.
+- **MCP, Skills, And Package Gateway Readiness** — Added Skills runtime
+  metadata, MCP recovery/readiness metadata, explicit opt-in handling for risky
+  MCP modules, package-gateway status expansion, and standalone profile
+  discovery documentation.
+
+### Changed
+
+- **Chunking And Moderation Internals** — Refactored `process_text` through
+  shared preparation, option-resolution, dispatch, finalization, and wrapper
+  helpers, and moved moderation policy assembly behind compiler abstractions
+  while preserving parser and service behavior.
+- **Design-System Release Polish** — Migrated ACP readiness labels, Audio
+  Studio alerts, and TTS alerts onto shared design-system states, and recorded
+  residual MCP UX design/readiness posture for the release train.
+- **Release Documentation And Packaging Posture** — Collapsed additional README
+  sections, removed stale root implementation-plan files, clarified MCP
+  embedded/package paths and Docker path status, and moved VCS extras/manual
+  backend dependencies into explicit manual-install documentation.
+
+### Fixed
+
+- **PR 1982 And PR 2557 CI Stabilization** — Fixed post-merge pre-commit
+  issues, MkDocs deploy verification, full-suite shard coverage mapping,
+  grouped CI failures, package/manual-OCR backend extras alignment,
+  points-transformers backend requirements, and a circuit-breaker lease-expiry
+  flake.
+- **Workflow Review Follow-Ups** — Addressed onboarding docs review feedback,
+  Writing annotations UAT polish, Skills export metadata feedback, MCP residual
+  UX review findings, MCP status/run-command authz coverage, and TTS/Fish S2
+  review follow-ups.
+- **Runtime And Product Hardening** — Hardened watchlist template seeding, chat
+  cockpit real-server layout seeding, explainer grounding/expansion/job answer
+  handling, and chunking/moderation regression paths.
+
+### Removed
+
+- Removed obsolete root implementation-plan files and the stale Flashcards UX
+  fix list from the release branch.
+
+
+## [0.1.32] - 2026-06-28
+
+> Rollup coverage: this entry covers the 1,175 PR-numbered merge/squash
 > commits present on `dev` after the `0.1.31` changelog push
-> (`42d9c31b0b`, 2026-04-19) through PR #2255. That includes older
-> backfilled branch merges (#861, #961, #971, #1072) plus the main
-> post-release branch sequence from PR #1101 onward.
+> (`42d9c31b0b`, 2026-04-19) through PR #2544. That includes older
+> backfilled branch merges (#861, #961, #971, #1072), the main
+> post-release branch sequence from PR #1101 onward, and the 254 merged
+> `dev` PRs from #2256 through #2544 added during this release-prep pass.
 
 ### Added
 
@@ -35,6 +940,23 @@ and this project adheres to Some kind of Versioning
   setup-readiness closeouts, `llama.cpp` admin configuration and model
   inventory diagnostics, provider-key settings, persona/character-card
   documentation, companion-home shortcuts, and ACP/Codex workspace diagnostics.
+- **MCP, Workspace, And Skills Operations Expansion** — Added MCP filesystem
+  edit/diff/glob/grep parity slices, permission-rule parsing and simulation,
+  approval leases, session path grants, web fetch/search/research tools with
+  caching/rate limits/citation metadata, tool-call hooks/reporting, prompt
+  catalog support, notebook-safe tools, workspace container/runtime/membership
+  contracts, server-backed Skills search/filter/dry-render/import review
+  flows, seed overwrite confirmation, and version-aware Skills deletion.
+- **Research, Scheduled Tasks, And Study Workflow Follow-Through** — Added
+  scheduled-task API and frontend shells, results inbox/home surfacing,
+  Research Workspace UAT certification and remediation, Deep Research
+  literature/import/return handoffs, Notes task-backed to-do lists, Mermaid
+  chat and artifact rendering, Chatterbox upstream parity, Audio Studio media
+  ticket transport, and Writing Playground manuscript annotations.
+- **Release, Packaging, And Local CI Tooling** — Added full-suite PR shard
+  fanout, local CI runner targets and pre-push wiring, MCP Unified RC artifact
+  and publish-readiness flows, MCP Unified trusted-publishing setup, backend
+  PyPI artifact guards, and release package-content checks.
 
 ### Changed
 
@@ -63,6 +985,20 @@ and this project adheres to Some kind of Versioning
   drill-through surfaces rather than redacted transcript views; diagnostics and
   audit metadata are sanitized, but automatic transcript/artifact hard-delete
   retention is not yet a release-certified claim.
+- **Design-System, Admin, And Product-State Migration** — Continued moving
+  onboarding, Knowledge QA, Skills Manager, Scheduled Tasks, quiz, prompt
+  studio, monitoring/admin, data-ops, billing, org/team, and study-suggestion
+  surfaces onto shared design-system alert/status patterns with refreshed
+  visual QA and state-label coverage.
+- **Sandbox, ACP, And MCP Policy Evidence** — Expanded VZ Linux host evidence,
+  disposable image-store clone flows, prepared-host/recovery/failure drill
+  packets, operator-status ingestion, ACP support-safe summaries, custom-profile
+  evidence contracts, live-agent caveat documentation, and conservative
+  downstream-agent support guardrails.
+- **Release Process And Documentation Posture** — Backfilled architecture,
+  ADR, README diagram, resource-governance/security/database, MCP/ACP, and
+  product-state tracker documentation so the release train has auditable
+  implementation and operational context.
 
 ### Fixed
 
@@ -82,6 +1018,24 @@ and this project adheres to Some kind of Versioning
   persistent error banners, notes remediation follow-ups, Deep Research bundle
   import hardening, and duplicate workspace route registrations after the
   dev/main integration correction for PR #1982.
+- **Backend Module Review Hardening** — Addressed review findings across ACP,
+  agent orchestration, audit, AuthNZ, audio/audiobook, billing, chat,
+  Chatbooks, Collections, Data Tables, Evaluations, External Sources,
+  Flashcards, Governance, Ingestion, Infrastructure, LLM calls, Local LLM,
+  Logging, Meetings, Metrics, Monitoring, Notes, Persona, PrivilegeMaps, RAG,
+  Research, Reminders, Resource Governance, Sandbox, Scheduler, Security,
+  Setup, Sharing, Slides, Storage, Streaming, StudyPacks, Sync, Telegram, TTS,
+  Usage, Utils, Watchlists, WebClipper, and legacy WebSearch paths.
+- **Frontend And UAT Reliability** — Stabilized chat, media, character modal,
+  Knowledge QA, Mermaid artifact, Notes first-time UX, flashcard setup/review,
+  Quick Ingest file-type handling, Docker WebUI auth bootstrap, WebUI auth
+  persistence/recovery, MCP Hub setup recovery, and Research Workspace UAT
+  follow-up flows.
+- **Packaging, CI, And Runtime Compatibility** — Fixed PR shard coverage and
+  stability issues, MCP standalone/TestPyPI artifact contents, MCP snapshot
+  schema warnings, Search_and_Research package marker casing, Parakeet ONNX
+  graph bundle loading, invalid PGVector metadata order handling, trailing slash
+  media redirects, and package/runtime dependency readiness for release.
 
 ### Removed
 

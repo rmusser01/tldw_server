@@ -8,11 +8,15 @@ import type { DiagnosticsData } from "../utils/fixtures"
 import { stubNotificationsApi, waitForConnection } from "../utils/helpers"
 
 type WatchlistsRouteOptions = {
+  watchlists?: Array<Record<string, unknown>>
   sources?: Array<Record<string, unknown>>
   jobs?: Array<Record<string, unknown>>
   runs?: Array<Record<string, unknown>>
   outputs?: Array<Record<string, unknown>>
+  latestBriefing?: Record<string, unknown> | null
+  briefingByRun?: Record<string, unknown>
   failOutputCreate?: boolean
+  showAllViews?: boolean
 }
 
 const now = () => "2026-05-20T15:00:00Z"
@@ -45,6 +49,31 @@ const source = {
   updated_at: now()
 }
 
+const deterministicSources = [
+  {
+    ...source,
+    id: 101,
+    name: "Morning Wire",
+    url: "https://example.com/morning.xml",
+    tags: ["demo", "news"]
+  },
+  {
+    ...source,
+    id: 102,
+    name: "City Desk",
+    url: "https://example.com/city.xml",
+    source_type: "site",
+    tags: ["demo", "local"]
+  },
+  {
+    ...source,
+    id: 103,
+    name: "League Notebook",
+    url: "https://example.com/league.xml",
+    tags: ["demo", "sports"]
+  }
+]
+
 const job = {
   id: 303,
   name: "Demo Briefing",
@@ -65,6 +94,70 @@ const job = {
   last_run_at: null,
   next_run_at: now()
 }
+
+const readyBriefingProjection = (
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> => ({
+  occurrence_id: 8801,
+  run_id: 404,
+  job_id: 303,
+  artifact_status: "ready",
+  delivery_status: "delivered",
+  stages: {
+    collect: { status: "ready" },
+    select: { status: "ready" },
+    render_text: { status: "ready" },
+    persist_text: { status: "ready" },
+    compose_audio_script: { status: "ready" },
+    persist_audio_script: { status: "ready" },
+    generate_audio: { status: "ready" },
+    persist_audio: { status: "ready" },
+    "deliver:email": { status: "ready", outcome: "successful" },
+    "deliver:chatbook": { status: "ready", outcome: "successful" }
+  },
+  output: {
+    id: 901,
+    title: "Demo Sports Desk",
+    created_at: now(),
+    metadata: {
+      provenance: deterministicSources.map((entry) => ({ source_id: entry.id }))
+    }
+  },
+  audio: {
+    run_id: 404,
+    task_id: "task_audio_ready",
+    status: "completed",
+    download_url: "/api/v1/watchlists/runs/404/audio/download",
+    script_artifact: {
+      artifact_id: "script-404",
+      title: "Demo Sports Desk script",
+      download_url: "/api/v1/watchlists/runs/404/audio/script/download"
+    }
+  },
+  editorial: {
+    program_format: "sportscast",
+    outcome_noun: "episode",
+    show_name: "Demo Sports Desk",
+    show_notes: true,
+    target_minutes: 15,
+    cast: {
+      speaker_count: 2,
+      speakers: [
+        { label: "Alex", role: "host", voice: "alloy", synthetic: true },
+        { label: "Riley", role: "analyst", voice: "nova", synthetic: true }
+      ]
+    }
+  },
+  delivery: {
+    email: { adapter: "email", recipient_count: 1, masked_label: "demo@example.com" },
+    chatbook: { adapter: "chatbook", recipient_count: 1, masked_label: "Demo Chatbook" }
+  },
+  selection: { candidate_count: 9, included_count: 6, omitted_count: 3, source_count: 3 },
+  next_run_at: "2026-07-11T08:00:00-07:00",
+  timezone: "America/Los_Angeles",
+  recovery: { can_open_report: true, can_regenerate_audio: true },
+  ...overrides
+})
 
 const completedRun = {
   id: 404,
@@ -189,47 +282,47 @@ const assertNoUnmatchedWatchlistsRequests = (state: {
 }
 
 const EXPECTED_REGENERATE_FAILURE_CONSOLE = /Failed to regenerate output:.*template_not_found: briefing_markdown/
+const EXPECTED_NO_BRIEFING_404_CONSOLE =
+  /Failed to load resource: the server responded with a status of 404 \(Not Found\)/
 const EXPECTED_OUTPUT_CREATE_400_CONSOLE =
   /Failed to load resource: the server responded with a status of 400 \(Bad Request\)/
 
-const fillGuidedQuickSetup = async (page: Page) => {
-  const quickSetupDialog = page.getByRole("dialog", { name: "Add initial collection" })
-  const openedAutomatically = await quickSetupDialog
-    .waitFor({ state: "visible", timeout: 2000 })
-    .then(() => true)
-    .catch(() => false)
-  if (!openedAutomatically) {
-    await page.getByTestId("watchlists-overview-cta-guided-setup").click()
-  }
-  await expect(quickSetupDialog).toBeVisible()
-  await quickSetupDialog.getByLabel("Feed name").fill("Demo Feed")
-  await quickSetupDialog.getByRole("textbox", { name: "* Feed URL" }).fill("https://example.com/feed.xml")
-  await quickSetupDialog.getByRole("button", { name: "Next" }).click()
-
-  await quickSetupDialog.getByLabel("Monitor name").fill("Demo Briefing")
-  await quickSetupDialog.getByRole("button", { name: "Next" }).click()
-
-  await expect(quickSetupDialog.getByTestId("watchlists-overview-quick-setup-candidate-summary"))
-    .toContainText("1 ingestable")
-  await quickSetupDialog.getByRole("button", { name: /Create collection/i }).click()
+const openBriefingSetup = async (page: Page) => {
+  await page.getByRole("button", { name: "Set up briefing" }).click()
+  const wizard = page.getByRole("dialog", { name: "Set up briefing" })
+  await expect(wizard).toBeVisible()
+  return wizard
 }
+
+const nextSetupStep = (page: Page) => page.getByTestId("watchlists-pipeline-next-step").click()
 
 const setupWatchlistsReadinessRoutes = async (
   page: Page,
   options: WatchlistsRouteOptions = {}
 ) => {
-  await page.addInitScript(() => {
-    localStorage.setItem("watchlists:show-all-views:v1", "true")
-  })
+  const showAllViews = options.showAllViews !== false
+  await page.addInitScript((enabled) => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith("watchlists:")) {
+        localStorage.removeItem(key)
+      }
+    }
+    localStorage.setItem("watchlists:show-all-views:v1", enabled ? "true" : "false")
+  }, showAllViews)
   const state = {
-    watchlists: [watchlist],
+    watchlists: [...(options.watchlists || [watchlist])],
     sources: [...(options.sources || [])],
     jobs: [...(options.jobs || [])],
     runs: [...(options.runs || [])],
     outputs: [...(options.outputs || [])],
+    latestBriefing: options.latestBriefing === undefined ? null : options.latestBriefing,
+    briefingByRun: options.briefingByRun || readyBriefingProjection(),
     sourceTests: [] as Array<Record<string, unknown>>,
     createdSources: [] as Array<Record<string, unknown>>,
     createdJobs: [] as Array<Record<string, unknown>>,
+    updatedJobs: [] as Array<Record<string, unknown>>,
+    runTriggers: [] as Array<number>,
+    briefingRetries: [] as Array<Record<string, unknown>>,
     outputCreates: [] as Array<Record<string, unknown>>,
     unmatchedRequests: [] as Array<{ method: string; path: string }>
   }
@@ -256,6 +349,20 @@ const setupWatchlistsReadinessRoutes = async (
       return
     }
 
+    if (method === "POST" && pathname === "/api/v1/watchlists") {
+      const payload = request.postDataJSON() as Record<string, unknown>
+      const created = {
+        ...watchlist,
+        ...payload,
+        id: 43,
+        created_at: now(),
+        updated_at: now()
+      }
+      state.watchlists = [created, ...state.watchlists]
+      await jsonResponse(route, created)
+      return
+    }
+
     if (method === "GET" && pathname === "/api/v1/watchlists/sources") {
       await jsonResponse(route, {
         items: state.sources,
@@ -272,12 +379,12 @@ const setupWatchlistsReadinessRoutes = async (
       const created = {
         ...source,
         ...payload,
-        id: 501,
+        id: 501 + state.createdSources.length - 1,
         status: "ok",
         created_at: now(),
         updated_at: now()
       }
-      state.sources = [created]
+      state.sources = [...state.sources, created]
       await jsonResponse(route, created)
       return
     }
@@ -288,10 +395,10 @@ const setupWatchlistsReadinessRoutes = async (
       await jsonResponse(route, {
         items: [
           {
-            source_id: 501,
-            source_type: "rss",
-            url: "https://example.com/story",
-            title: "Demo source candidate",
+            source_id: Number(payload.source_id || 501),
+            source_type: payload.source_type || "rss",
+            url: `${payload.url || "https://example.com"}/story`,
+            title: `${payload.name || "Demo"} candidate`,
             summary: "Candidate item",
             decision: "ingest"
           }
@@ -319,7 +426,7 @@ const setupWatchlistsReadinessRoutes = async (
       const created = {
         ...job,
         ...payload,
-        id: 303,
+        id: 303 + state.createdJobs.length - 1,
         created_at: now(),
         updated_at: now()
       }
@@ -328,9 +435,64 @@ const setupWatchlistsReadinessRoutes = async (
       return
     }
 
-    if (method === "POST" && pathname === "/api/v1/watchlists/jobs/303/run") {
+    const jobUpdateMatch = pathname.match(/^\/api\/v1\/watchlists\/jobs\/(\d+)$/)
+    if (method === "GET" && jobUpdateMatch) {
+      const found = state.jobs.find((entry) => Number(entry.id) === Number(jobUpdateMatch[1]))
+      await jsonResponse(route, found ?? { detail: "job_not_found" }, found ? 200 : 404)
+      return
+    }
+
+    if (method === "PATCH" && jobUpdateMatch) {
+      const payload = request.postDataJSON() as Record<string, unknown>
+      state.updatedJobs.push({ id: Number(jobUpdateMatch[1]), ...payload })
+      state.jobs = state.jobs.map((entry) =>
+        Number(entry.id) === Number(jobUpdateMatch[1])
+          ? { ...entry, ...payload, updated_at: now() }
+          : entry
+      )
+      await jsonResponse(route, state.jobs[0] || { ...job, id: Number(jobUpdateMatch[1]), ...payload })
+      return
+    }
+
+    const jobRunMatch = pathname.match(/^\/api\/v1\/watchlists\/jobs\/(\d+)\/run$/)
+    if (method === "POST" && jobRunMatch) {
+      state.runTriggers.push(Number(jobRunMatch[1]))
       state.runs = [completedRun]
+      state.latestBriefing = state.briefingByRun
       await jsonResponse(route, completedRun)
+      return
+    }
+
+    if (method === "POST" && pathname === "/api/v1/watchlists/schedule/preview") {
+      await jsonResponse(route, {
+        next_run_at: "2026-07-12T18:00:00-07:00",
+        following_run_at: "2026-07-19T18:00:00-07:00"
+      })
+      return
+    }
+
+    if (method === "GET" && pathname === "/api/v1/watchlists/briefings/latest") {
+      if (state.latestBriefing) {
+        await jsonResponse(route, state.latestBriefing)
+      } else {
+        await jsonResponse(route, { detail: "not found" }, 404)
+      }
+      return
+    }
+
+    const runBriefingMatch = pathname.match(/^\/api\/v1\/watchlists\/runs\/(\d+)\/briefing$/)
+    if (method === "GET" && runBriefingMatch) {
+      await jsonResponse(route, state.briefingByRun)
+      return
+    }
+
+    const runBriefingRetryMatch = pathname.match(/^\/api\/v1\/watchlists\/runs\/(\d+)\/briefing\/retry$/)
+    if (method === "POST" && runBriefingRetryMatch) {
+      const payload = request.postDataJSON() as Record<string, unknown>
+      state.briefingRetries.push(payload)
+      state.briefingByRun = readyBriefingProjection()
+      state.latestBriefing = state.briefingByRun
+      await jsonResponse(route, state.briefingByRun)
       return
     }
 
@@ -366,6 +528,24 @@ const setupWatchlistsReadinessRoutes = async (
         run_id: 404,
         status: "pending",
         task_id: "task_audio_pending"
+      })
+      return
+    }
+
+    if (method === "GET" && pathname === "/api/v1/watchlists/runs/404/audio/download") {
+      await route.fulfill({
+        status: 200,
+        contentType: "audio/mpeg",
+        body: "fixture-audio"
+      })
+      return
+    }
+
+    if (method === "GET" && pathname === "/api/v1/watchlists/runs/404/audio/script/download") {
+      await route.fulfill({
+        status: 200,
+        contentType: "text/markdown",
+        body: "# Demo Sports Desk\n\nShow notes text"
       })
       return
     }
@@ -510,35 +690,47 @@ test.describe("Watchlists demo readiness gate", () => {
     await expect(page.getByRole("heading", { name: "Watchlists" })).toBeVisible()
     await assertNoRuntimeOverlay(page)
 
-    await fillGuidedQuickSetup(page)
+    const wizard = await openBriefingSetup(page)
+    await wizard.getByRole("radio", { name: "Add a new feed" }).check()
+    await wizard.getByLabel("Feed URL").fill("https://example.com/feed.xml")
+    await wizard.getByLabel("Feed name").fill("Demo Feed")
+    await wizard.getByRole("button", { name: "Test feed" }).click()
+    await expect(wizard.getByText("1 ready, 0 filtered")).toBeVisible()
+    // A preflight tests the address without saving anything.
+    expect(state.sourceTests).toMatchObject([{ url: "https://example.com/feed.xml", source_type: "rss" }])
+    expect(state.createdSources).toEqual([])
+    await nextSetupStep(page)
 
-    await expect.poll(() => state.sourceTests.length).toBe(1)
-    expect(state.sourceTests[0]).toMatchObject({
-      url: "https://example.com/feed.xml",
-      source_type: "rss"
+    await wizard.getByLabel("Monitor name").fill("Demo Briefing")
+    await nextSetupStep(page)
+    await expect(wizard.getByRole("switch", { name: "Audio" })).not.toBeChecked()
+    await nextSetupStep(page)
+    await nextSetupStep(page)
+
+    await wizard.getByRole("button", { name: "Generate test report" }).click()
+    await expect(wizard.getByText(/Test completed\. Your briefing is ready\./)).toBeVisible()
+    expect(state.createdSources).toMatchObject([
+      { name: "Demo Feed", url: "https://example.com/feed.xml", source_type: "rss", active: true }
+    ])
+    expect(state.createdJobs).toMatchObject([
+      { name: "Demo Briefing", active: false, scope: { sources: [501] } }
+    ])
+    expect(state.createdJobs[0].output_prefs).toMatchObject({
+      briefing_pipeline: { text: { enabled: true, template_name: "briefing_markdown" }, audio: { enabled: false } }
     })
-    await expect.poll(() => state.createdSources.length).toBe(1)
-    expect(state.createdSources[0]).toMatchObject({
-      name: "Demo Feed",
-      url: "https://example.com/feed.xml",
-      source_type: "rss",
-      active: true
-    })
-    await expect.poll(() => state.createdJobs.length).toBe(1)
-    expect(state.createdJobs[0]).toMatchObject({
-      name: "Demo Briefing",
-      scope: { sources: [501] },
-      output_prefs: {
-        template_name: "briefing_markdown",
-        template: { default_name: "briefing_markdown" },
-        generate_audio: true
-      }
-    })
-    await expect.poll(() => state.runs.length).toBe(1)
+    expect(state.runTriggers).toEqual([303])
+
+    await wizard.getByRole("button", { name: "Activate schedule" }).click()
+    await expect(wizard).toBeHidden()
+    expect(state.updatedJobs.some((entry) => entry.active === true)).toBe(true)
+    expect(state.createdSources).toHaveLength(1)
+    expect(state.createdJobs).toHaveLength(1)
 
     assertNoUnmatchedWatchlistsRequests(state)
     await assertNoRuntimeOverlay(page)
-    await assertNoUnexpectedCriticalErrors(diagnostics)
+    await assertNoUnexpectedCriticalErrors(diagnostics, {
+      allowedConsoleErrorPatterns: [EXPECTED_NO_BRIEFING_404_CONSOLE]
+    })
   })
 
   test("loads /watchlists and creates the demo briefing monitor with backend template names", async ({
@@ -555,48 +747,39 @@ test.describe("Watchlists demo readiness gate", () => {
     await expect(page.getByRole("heading", { name: "Watchlists" })).toBeVisible()
     await assertNoRuntimeOverlay(page)
 
-    await page.getByTestId("watchlists-overview-cta-pipeline-builder").click()
-    const pipelineDialog = page.getByRole("dialog", { name: "Briefing pipeline builder" })
-    await expect(pipelineDialog).toBeVisible()
-    const demoFeedCheckbox = pipelineDialog.getByRole("checkbox", { name: "Demo Feed" })
-    await expect(demoFeedCheckbox).toBeVisible()
+    const wizard = await openBriefingSetup(page)
+    const demoFeedCheckbox = wizard.getByRole("checkbox", { name: "Demo Feed" })
     await demoFeedCheckbox.check()
-    await expect(demoFeedCheckbox).toBeChecked()
-    await pipelineDialog.getByRole("button", { name: "Next" }).click()
+    await nextSetupStep(page)
 
-    await pipelineDialog.getByLabel("Monitor name").fill("Demo Briefing")
-    await expect(pipelineDialog.getByLabel("Monitor name")).toHaveValue("Demo Briefing")
-    await pipelineDialog.getByRole("button", { name: "Next" }).click()
+    await wizard.getByLabel("Monitor name").fill("Demo Briefing")
+    await nextSetupStep(page)
+    await nextSetupStep(page)
+    await nextSetupStep(page)
 
-    await expect(pipelineDialog.getByLabel("Template")).toHaveValue("briefing_md")
-    await pipelineDialog.getByRole("button", { name: "Next" }).click()
+    await expect(wizard.getByTestId("watchlists-pipeline-receipt")).toContainText("1 feed")
+    await wizard.getByRole("button", { name: "Activate schedule" }).click()
+    await expect(wizard).toBeHidden()
 
-    await expect(pipelineDialog.getByLabel("Audio briefing")).toBeVisible()
-    await pipelineDialog.getByRole("button", { name: "Next" }).click()
-
-    await expect(pipelineDialog.getByTestId("watchlists-pipeline-review-summary")).toBeVisible()
-    await pipelineDialog.getByRole("button", { name: "Create pipeline" }).click()
-
-    await expect.poll(() => state.createdJobs.length).toBe(1)
-    expect(state.createdJobs[0]).toMatchObject({
-      name: "Demo Briefing",
-      scope: { sources: [101] },
-      output_prefs: {
-        template_name: "briefing_markdown",
-        template: { default_name: "briefing_markdown" },
-        generate_audio: true
+    // The monitor is saved inactive, then activated.
+    expect(state.createdJobs).toMatchObject([
+      { name: "Demo Briefing", active: false, scope: { sources: [101] } }
+    ])
+    expect(state.updatedJobs.at(-1)).toMatchObject({ id: 303, active: true })
+    expect(state.createdJobs[0].output_prefs).toMatchObject({
+      briefing_pipeline: {
+        text: { enabled: true, template_name: "briefing_markdown" },
+        audio: { enabled: false },
+        delivery: { reports: { enabled: true } }
       }
     })
-    await expect.poll(() => state.outputCreates.length).toBe(1)
-    expect(state.outputCreates[0]).toMatchObject({
-      run_id: 404,
-      template_name: "briefing_markdown",
-      generate_audio: true
-    })
+    expect(state.createdSources).toEqual([])
 
     assertNoUnmatchedWatchlistsRequests(state)
     await assertNoRuntimeOverlay(page)
-    await assertNoUnexpectedCriticalErrors(diagnostics)
+    await assertNoUnexpectedCriticalErrors(diagnostics, {
+      allowedConsoleErrorPatterns: [EXPECTED_NO_BRIEFING_404_CONSOLE]
+    })
   })
 
   test("renders output creation failure in-app and keeps audio status truthful", async ({
@@ -650,7 +833,190 @@ test.describe("Watchlists demo readiness gate", () => {
     await assertNoUnexpectedCriticalErrors(diagnostics, {
       allowedConsoleErrorPatterns: [
         EXPECTED_REGENERATE_FAILURE_CONSOLE,
-        EXPECTED_OUTPUT_CREATE_400_CONSOLE
+        EXPECTED_OUTPUT_CREATE_400_CONSOLE,
+        EXPECTED_NO_BRIEFING_404_CONSOLE
+      ]
+    })
+  })
+
+  test("proves canonical briefing flow, latest episode, recovery, and sportscast preset", async ({
+    authedPage: page,
+    diagnostics
+  }) => {
+    const failedAudioProjection = readyBriefingProjection({
+      artifact_status: "failed",
+      delivery_status: "waiting_for_artifacts",
+      audio: { run_id: 404, status: "failed", error: "TTS provider timeout" },
+      stages: {
+        ...(readyBriefingProjection().stages as Record<string, unknown>),
+        generate_audio: { status: "failed", retryable: true, code: "provider_timeout" },
+        persist_audio: { status: "not_started" }
+      },
+      recovery: { can_open_report: true, can_retry_audio: true }
+    })
+    const state = await setupWatchlistsReadinessRoutes(page, {
+      sources: deterministicSources,
+      latestBriefing: null,
+      briefingByRun: failedAudioProjection,
+      showAllViews: false
+    })
+
+    // The fixtures are dated July 2026; the schedule preview counts from now.
+    await page.clock.setFixedTime(new Date("2026-07-10T12:00:00-07:00"))
+    await page.goto("/watchlists?tab=overview", { waitUntil: "domcontentloaded" })
+    await waitForConnection(page)
+
+    const wizard = await openBriefingSetup(page)
+    await expect(wizard.getByRole("navigation", { name: "Briefing setup steps" })).toContainText("Feeds")
+    for (const fixtureSource of deterministicSources) {
+      await wizard.getByText(fixtureSource.name, { exact: true }).click()
+    }
+    await wizard.getByRole("button", { name: "Test feed" }).click()
+    await expect(wizard.getByText(/Ready/).first()).toBeVisible()
+    await page.getByTestId("watchlists-pipeline-next-step").click()
+
+    await wizard.getByLabel("Monitor name").fill("Demo Sportscast")
+    await expect(wizard.getByText(/Saturday, July 11 at 8:00 AM/)).toBeVisible()
+    await expect(wizard.getByText("America/Los_Angeles")).toBeVisible()
+    await page.getByTestId("watchlists-pipeline-next-step").click()
+
+    await wizard.getByRole("radio", { name: "Sportscast" }).check()
+    await wizard.getByLabel("Show name").fill("Demo Sports Desk")
+    await wizard.getByRole("switch", { name: "Audio" }).click()
+    await wizard.getByLabel("Target duration in minutes").fill("15")
+    await wizard.getByLabel("Target duration in minutes").blur()
+    await wizard.getByLabel("Cast size").click()
+    await page
+      .locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content")
+      .getByText("2", { exact: true })
+      .click()
+    await expect(wizard.getByLabel("Speaker 2 label")).toBeVisible()
+    await wizard.getByLabel("Speaker 1 label").fill("Alex")
+    await wizard.getByLabel("Speaker 2 label").fill("Riley")
+    await page.getByTestId("watchlists-pipeline-next-step").click()
+
+    const emailSwitch = wizard.getByRole("switch", { name: "Email" })
+    await emailSwitch.click()
+    await expect(emailSwitch).toBeChecked()
+    await wizard.getByLabel("Email recipients").fill("demo@example.com")
+    await wizard.getByLabel("Email recipients").blur()
+    const chatbookSwitch = wizard.getByRole("switch", { name: "Chatbook" })
+    await chatbookSwitch.click()
+    await expect(chatbookSwitch).toBeChecked()
+    await wizard.getByLabel("Chatbook title").fill("Demo Chatbook")
+    await wizard.getByLabel("Chatbook title").blur()
+    await page.getByTestId("watchlists-pipeline-next-step").click()
+
+    const receipt = wizard.getByTestId("watchlists-pipeline-receipt")
+    await expect(receipt).toContainText(/Saturday, July 11 at 8:00 AM/)
+    await expect(receipt).toContainText("America/Los_Angeles")
+    await expect(receipt).toContainText("3 feeds")
+    await expect(receipt).toContainText("text")
+    await expect(receipt).toContainText("targeting 15 minutes")
+    await expect(receipt).toContainText("Reports")
+    await expect(receipt).toContainText("Email")
+    await expect(receipt).toContainText("Chatbook")
+
+    await wizard.getByRole("button", { name: "Generate 60-second sample" }).click()
+    await expect(wizard.getByText(/Create audio failed/)).toBeVisible()
+    await expect.poll(() => state.createdJobs.length).toBe(1)
+    expect(state.createdJobs[0]).toMatchObject({
+      name: "Demo Sportscast",
+      active: false,
+      scope: { sources: [101, 102, 103] }
+    })
+    expect(state.createdJobs[0].output_prefs).toMatchObject({
+      briefing_pipeline: {
+        version: 1,
+        editorial: {
+          program_format: "sportscast",
+          outcome_noun: "episode",
+          show_name: "Demo Sports Desk"
+        },
+        text: { enabled: true, template_name: "briefing_markdown" },
+        audio: {
+          enabled: true,
+          target_minutes: 1,
+          cast: {
+            speaker_count: 2
+          }
+        },
+        delivery: {
+          reports: { enabled: true },
+          email: { enabled: false, recipients: [] },
+          chatbook: { enabled: false, title: "Demo Chatbook" }
+        },
+        test: { external_delivery: false, audio_sample_seconds: 60 }
+      }
+    })
+    expect(state.createdJobs[0].output_prefs).not.toHaveProperty("generate_audio")
+    expect(state.createdJobs[0].output_prefs).not.toHaveProperty("target_audio_minutes")
+    expect(state.runTriggers).toEqual([303])
+
+    // A failed sample blocks activation; a good one allows it and reuses the same monitor.
+    const activate = wizard.getByRole("button", { name: "Activate schedule" })
+    await expect(activate).toBeDisabled()
+    await expect(wizard.getByRole("button", { name: "Turn off audio" })).toBeVisible()
+    state.briefingByRun = readyBriefingProjection()
+    await wizard.getByRole("button", { name: "Generate 60-second sample" }).click()
+    await expect(activate).toBeEnabled()
+    expect(state.createdJobs).toHaveLength(1)
+    expect(state.runTriggers).toEqual([303, 303])
+
+    // The first scheduled episode then fails on audio.
+    state.briefingByRun = failedAudioProjection
+    state.latestBriefing = failedAudioProjection
+    await activate.click()
+    await expect.poll(() => state.updatedJobs.some((entry) => entry.active === true)).toBe(true)
+    const scheduledJobUpdate = state.updatedJobs.findLast((entry) => entry.output_prefs)
+    expect(scheduledJobUpdate?.output_prefs).toMatchObject({
+      briefing_pipeline: {
+        audio: { enabled: true, target_minutes: 15, cast: { speaker_count: 2 } },
+        delivery: {
+          reports: { enabled: true },
+          email: { enabled: true, recipients: ["demo@example.com"] },
+          chatbook: { enabled: true, title: "Demo Chatbook" }
+        }
+      }
+    })
+    await expect(wizard).toBeHidden()
+
+    const latestBriefing = page.getByRole("region", { name: "Latest briefing" })
+    await expect(latestBriefing.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
+    await expect(latestBriefing.getByText("Demo Sports Desk")).toBeVisible()
+    await expect(latestBriefing.getByText("Audio failed")).toBeVisible()
+    await page.getByRole("button", { name: "Retry generating audio for Demo Sports Desk" }).click()
+    await expect.poll(() => state.briefingRetries).toHaveLength(1)
+    expect(state.briefingRetries[0]).toMatchObject({ stage: "generate_audio" })
+    expect(state.createdSources).toHaveLength(0)
+
+    await expect(latestBriefing.getByRole("button", { name: "Play Demo Sports Desk" })).toBeVisible()
+    await expect(latestBriefing.getByRole("button", { name: "View all reports" })).toBeVisible()
+    await expect(latestBriefing.getByText("Email delivered")).toBeVisible()
+    await expect(latestBriefing.getByText("Chatbook delivered")).toBeVisible()
+    await expect(latestBriefing.getByText("3 tracked sources")).toBeVisible()
+    await expect(latestBriefing.getByText("Included 6")).toBeVisible()
+    await expect(latestBriefing.getByText(/Next run: Saturday, July 11 at 8:00 AM/)).toBeVisible()
+    await page.getByRole("button", { name: "Review script for Demo Sports Desk" }).click()
+    const scriptDialog = page.getByRole("dialog", { name: "Demo Sports Desk script" })
+    await expect(scriptDialog).toContainText("Show notes text")
+    await scriptDialog.getByRole("button", { name: "Close" }).click()
+    await expect(page.getByRole("button", { name: "Open show notes for Demo Sports Desk" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Inspect run 404 for Demo Sports Desk" })).toBeVisible()
+    await page.getByRole("button", { name: "Run now: Demo Sports Desk" }).click()
+    // This monitor sends outside the app, so a run is confirmed first.
+    const confirmRun = page.getByRole("dialog", { name: "Run and deliver this briefing?" })
+    await expect(confirmRun).toContainText("demo@example.com")
+    await expect(confirmRun.getByText("Chatbook", { exact: true })).toBeVisible()
+    expect(state.runTriggers).toHaveLength(2)
+    await confirmRun.getByRole("button", { name: "Run and deliver" }).click()
+    await expect.poll(() => state.runTriggers.length).toBe(3)
+
+    assertNoUnmatchedWatchlistsRequests(state)
+    await assertNoRuntimeOverlay(page)
+    await assertNoUnexpectedCriticalErrors(diagnostics, {
+      allowedConsoleErrorPatterns: [
+        /Failed to load resource: the server responded with a status of 404 \(Not Found\)/
       ]
     })
   })

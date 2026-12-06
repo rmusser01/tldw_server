@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { JobFormModal } from "../JobFormModal"
 
 const servicesMock = vi.hoisted(() => ({
@@ -10,6 +11,7 @@ const servicesMock = vi.hoisted(() => ({
   fetchWatchlistSources: vi.fn(),
   fetchWatchlistGroups: vi.fn(),
   fetchJobOutputTemplates: vi.fn(),
+  fetchWatchlistOutputPresets: vi.fn(),
   fetchWatchlistTemplates: vi.fn(),
   previewWatchlistJob: vi.fn()
 }))
@@ -41,6 +43,8 @@ const interpolate = (template: string, values?: Record<string, unknown>) => {
   })
 }
 
+vi.mock("../../shared/AudioProviderNotice", () => ({ AudioProviderNotice: () => null }))
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: translationMock.t
@@ -53,6 +57,7 @@ vi.mock("@/services/watchlists", () => ({
   fetchWatchlistSources: (...args: unknown[]) => servicesMock.fetchWatchlistSources(...args),
   fetchWatchlistGroups: (...args: unknown[]) => servicesMock.fetchWatchlistGroups(...args),
   fetchJobOutputTemplates: (...args: unknown[]) => servicesMock.fetchJobOutputTemplates(...args),
+  fetchWatchlistOutputPresets: (...args: unknown[]) => servicesMock.fetchWatchlistOutputPresets(...args),
   fetchWatchlistTemplates: (...args: unknown[]) => servicesMock.fetchWatchlistTemplates(...args),
   previewWatchlistJob: (...args: unknown[]) => servicesMock.previewWatchlistJob(...args)
 }))
@@ -98,6 +103,13 @@ describe("JobFormModal template source options", () => {
         }
       ],
       total: 1
+    })
+    servicesMock.fetchWatchlistOutputPresets.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      size: 100,
+      has_more: false
     })
     servicesMock.fetchWatchlistSources.mockResolvedValue({
       items: [
@@ -145,6 +157,21 @@ describe("JobFormModal template source options", () => {
       total: 0,
       ingestable: 0,
       filtered: 0
+    })
+  })
+
+  it("loads the scope summary catalog within API page limits", async () => {
+    render(<JobFormModal open watchlistId={17} onClose={vi.fn()} onSuccess={vi.fn()} />)
+
+    await waitFor(() => {
+      expect(servicesMock.fetchWatchlistSources).toHaveBeenCalledWith(
+        { watchlist_id: 17, page: 1, size: 200 },
+        expect.any(AbortSignal)
+      )
+      expect(servicesMock.fetchWatchlistGroups).toHaveBeenCalledWith(
+        { page: 1, size: 200 },
+        expect.any(AbortSignal)
+      )
     })
   })
 

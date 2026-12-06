@@ -1,5 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { createInstance, type TOptions } from "i18next"
+import { MemoryRouter } from "react-router-dom"
+import ICU from "@/i18n/icu-format"
+import englishOptions from "@/assets/locale/en/option.json"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ImportExportTab } from "../ImportExportTab"
 import { FLASHCARDS_HELP_LINKS, FLASHCARDS_LAYOUT_GUARDRAILS } from "../../constants"
@@ -39,7 +43,8 @@ const messageSpies = {
 }
 const showUndoNotificationMock = vi.fn()
 const invalidateQueriesMock = vi.fn()
-const { translationOverrides, useQueryMock } = vi.hoisted(() => ({
+const { translationOverrides, translationRuntime, useQueryMock } = vi.hoisted(() => ({
+  translationRuntime: { translate: null as ((key: string, options: TOptions) => string) | null },
   translationOverrides: new Map<string, string>(),
   useQueryMock: vi.fn()
 }))
@@ -79,11 +84,7 @@ vi.mock("react-i18next", () => ({
       if (override !== undefined) return override
       if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
       if (defaultValueOrOptions?.defaultValue) {
-        return defaultValueOrOptions.defaultValue.replace(
-          /\{\{(\w+)\}\}/g,
-          (_match, token: string) =>
-            String((defaultValueOrOptions as Record<string, unknown>)[token] ?? `{{${token}}}`)
-        )
+        return translationRuntime.translate?.(key, defaultValueOrOptions) ?? defaultValueOrOptions.defaultValue
       }
       return key
     }
@@ -170,8 +171,15 @@ const openImportTask = () => openTransferTask("Import file", "flashcards-import-
 const openExportTask = () =>
   openTransferTask("Export backup", "flashcards-export-task-panel")
 
+const configureTestTranslations = async (option = {}) => {
+  const i18n = createInstance().use(ICU)
+  await i18n.init({ lng: "en", resources: { en: { option } }, interpolation: { escapeValue: false } })
+  translationRuntime.translate = (key, options) => String(i18n.t(key, options))
+}
+
 describe("ImportExportTab import result details", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await configureTestTranslations()
     vi.clearAllMocks()
     translationOverrides.clear()
     invalidateQueriesMock.mockReset()
@@ -1367,6 +1375,94 @@ describe("ImportExportTab import result details", () => {
     })
   })
 
+
+  describe("localized generated-card feedback", () => {
+    const prepareGeneration = async (count: number) => {
+      await configureTestTranslations(englishOptions)
+      const drafts = Array.from({ length: count }, (_, index) => ({
+        front: "Generated front " + index,
+        back: "Generated back " + index,
+        model_type: "basic"
+      }))
+      vi.mocked(useGenerateFlashcardsMutation).mockReturnValue({
+        mutateAsync: vi.fn().mockResolvedValue({
+          flashcards: [...drafts, { front: "", back: "Invalid draft" }],
+          count: 99
+        }),
+        isPending: false
+      } as unknown as ReturnType<typeof useGenerateFlashcardsMutation>)
+    }
+
+    const generate = async (count: number) => {
+      render(<MemoryRouter><ImportExportTab /></MemoryRouter>)
+      fireEvent.change(screen.getByTestId("flashcards-generate-text"), {
+        target: { value: "Rowan source facts" }
+      })
+      fireEvent.click(screen.getByTestId("flashcards-generate-button"))
+      if (count > 0) await screen.findByDisplayValue("Generated front 0")
+    }
+
+    it.each([
+      { count: 1, text: "Generated 1 card." },
+      { count: 2, text: "Generated 2 cards." }
+    ])("reports normalized draft count: $text", async ({ count, text }) => {
+      await prepareGeneration(count)
+      await generate(count)
+      expect(messageSpies.success).toHaveBeenCalledWith(text)
+      expect(screen.getByTestId("flashcards-transfer-summary-last-action"))
+        .toHaveTextContent("Generate Flashcards · " + text)
+    })
+
+    it("keeps zero valid drafts as a warning rather than successful generation", async () => {
+      await prepareGeneration(0)
+      await generate(0)
+      await waitFor(() => expect(screen.getByTestId("flashcards-transfer-summary-last-action"))
+        .toHaveTextContent("No cards were generated. Try reducing card count, simplifying text, or adjusting provider/model."))
+      expect(messageSpies.success).not.toHaveBeenCalled()
+      expect(screen.queryByTestId("flashcards-generate-save-button")).not.toBeInTheDocument()
+    })
+
+    it.each([
+      { count: 1, text: "Saved 1 generated card." },
+      { count: 2, text: "Saved 2 generated cards." }
+    ])("reports successful saved count: $text", async ({ count, text }) => {
+      await prepareGeneration(count)
+      const save = vi.fn().mockResolvedValue({})
+      vi.mocked(useCreateFlashcardMutation).mockReturnValue({
+        mutateAsync: save, isPending: false
+      } as unknown as ReturnType<typeof useCreateFlashcardMutation>)
+      await generate(count)
+      fireEvent.click(screen.getByTestId("flashcards-generate-save-button"))
+      await waitFor(() => expect(messageSpies.success).toHaveBeenCalledWith(text))
+      expect(screen.getByTestId("flashcards-transfer-summary-last-action"))
+        .toHaveTextContent("Generate Flashcards · " + text)
+      expect(save).toHaveBeenCalledTimes(count)
+      expect(screen.queryByDisplayValue("Generated front 0")).not.toBeInTheDocument()
+    })
+
+    it.each([
+      { created: 1, text: "Saved 1 card; 1 failed." },
+      { created: 2, text: "Saved 2 cards; 1 failed." }
+    ])("reports the actual partial saved count: $text", async ({ created, text }) => {
+      await prepareGeneration(created + 1)
+      const save = vi.fn().mockImplementation(async ({ front }: { front: string }) => {
+        if (front === "Generated front " + created) throw new Error("save failed")
+        return {}
+      })
+      vi.mocked(useCreateFlashcardMutation).mockReturnValue({
+        mutateAsync: save, isPending: false
+      } as unknown as ReturnType<typeof useCreateFlashcardMutation>)
+      await generate(created + 1)
+      fireEvent.click(screen.getByTestId("flashcards-generate-save-button"))
+      await waitFor(() => expect(messageSpies.warning).toHaveBeenCalledWith(text))
+      expect(screen.getByTestId("flashcards-transfer-summary-last-action"))
+        .toHaveTextContent("Generate Flashcards · " + text)
+      expect(screen.getByDisplayValue("Generated front " + created)).toBeInTheDocument()
+      expect(screen.queryByDisplayValue("Generated front 0")).not.toBeInTheDocument()
+      expect(save).toHaveBeenCalledTimes(created + 1)
+    })
+  })
+
   it("supports generate preview, edit, and save flow", async () => {
     const generateMutateAsync = vi.fn().mockResolvedValue({
       flashcards: [
@@ -1374,7 +1470,8 @@ describe("ImportExportTab import result details", () => {
           front: "Generated front",
           back: "Generated back",
           tags: ["tag-1"],
-          model_type: "basic"
+          model_type: "basic",
+          generation_type: "basic"
         }
       ],
       count: 1
@@ -1420,9 +1517,120 @@ describe("ImportExportTab import result details", () => {
         reverse: false
       })
     )
+    expect(createCardMutateAsync.mock.calls[0][0]).not.toHaveProperty("generation_type")
     await waitFor(() => {
       expect(screen.queryByDisplayValue("Edited front")).not.toBeInTheDocument()
     })
+  })
+
+  it("sends an advanced generation mix and labels true false previews", async () => {
+    const generateMutateAsync = vi.fn().mockResolvedValue({
+      flashcards: [
+        { front: "Basic 1", back: "Back 1", model_type: "basic", generation_type: "basic" },
+        { front: "Basic 2", back: "Back 2", model_type: "basic", generation_type: "basic" },
+        {
+          front: "Reverse",
+          back: "Reverse back",
+          model_type: "basic_reverse",
+          generation_type: "basic_reverse"
+        },
+        { front: "{{c1::Cloze}}", back: "Cloze back", model_type: "cloze", generation_type: "cloze" },
+        {
+          front: "True or false: Water boils at 100C.",
+          back: "True.",
+          model_type: "basic",
+          generation_type: "true_false"
+        }
+      ],
+      count: 5
+    })
+    vi.mocked(useGenerateFlashcardsMutation).mockReturnValue({
+      mutateAsync: generateMutateAsync,
+      isPending: false
+    } as any)
+
+    render(<ImportExportTab />)
+
+    fireEvent.change(screen.getByTestId("flashcards-generate-text"), {
+      target: { value: "Thermodynamics notes..." }
+    })
+    fireEvent.click(screen.getByTestId("flashcards-generate-advanced-toggle"))
+    fireEvent.change(screen.getByTestId("flashcards-generate-plan-basic-count"), {
+      target: { value: "2" }
+    })
+    fireEvent.change(screen.getByTestId("flashcards-generate-plan-basic-reverse-count"), {
+      target: { value: "1" }
+    })
+    fireEvent.change(screen.getByTestId("flashcards-generate-plan-cloze-count"), {
+      target: { value: "1" }
+    })
+
+    fireEvent.click(screen.getByTestId("flashcards-generate-button"))
+
+    await waitFor(() => {
+      expect(generateMutateAsync).toHaveBeenCalledTimes(1)
+    })
+    expect(generateMutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        numCards: 5,
+        cardPlan: [
+          { card_type: "basic", count: 2 },
+          { card_type: "basic_reverse", count: 1 },
+          { card_type: "cloze", count: 1 },
+          { card_type: "true_false", count: 1 }
+        ]
+      })
+    )
+    expect(generateMutateAsync.mock.calls[0][0]).not.toHaveProperty("cardType")
+    await screen.findByDisplayValue("True or false: Water boils at 100C.")
+    expect(screen.getAllByText("True/False").length).toBeGreaterThan(1)
+  })
+
+  it("updates advanced generation totals and disables invalid totals", async () => {
+    const generateMutateAsync = vi.fn().mockResolvedValue({
+      flashcards: [],
+      count: 0
+    })
+    vi.mocked(useGenerateFlashcardsMutation).mockReturnValue({
+      mutateAsync: generateMutateAsync,
+      isPending: false
+    } as any)
+
+    render(<ImportExportTab />)
+
+    fireEvent.change(screen.getByTestId("flashcards-generate-text"), {
+      target: { value: "A source paragraph for advanced totals." }
+    })
+    fireEvent.click(screen.getByRole("switch", { name: /advanced mix/i }))
+
+    expect(screen.getByTestId("flashcards-generate-plan-total")).toHaveTextContent("10")
+    expect(screen.getByTestId("flashcards-generate-button")).not.toBeDisabled()
+    expect(screen.queryByText("Total must be 1-100 cards.")).not.toBeInTheDocument()
+
+    for (const testId of [
+      "flashcards-generate-plan-basic-count",
+      "flashcards-generate-plan-basic-reverse-count",
+      "flashcards-generate-plan-cloze-count",
+      "flashcards-generate-plan-true-false-count"
+    ]) {
+      fireEvent.change(screen.getByTestId(testId), {
+        target: { value: "0" }
+      })
+    }
+    expect(screen.getByTestId("flashcards-generate-plan-total")).toHaveTextContent("0")
+    expect(screen.getByText("Total must be 1-100 cards.")).toBeInTheDocument()
+    expect(screen.getByRole("group", { name: /advanced mix/i })).toHaveAttribute("aria-invalid", "true")
+    expect(screen.getByTestId("flashcards-generate-button")).toBeDisabled()
+
+    fireEvent.change(screen.getByTestId("flashcards-generate-plan-basic-count"), {
+      target: { value: "100" }
+    })
+    fireEvent.change(screen.getByTestId("flashcards-generate-plan-basic-reverse-count"), {
+      target: { value: "1" }
+    })
+    expect(screen.getByTestId("flashcards-generate-plan-total")).toHaveTextContent("101")
+    expect(screen.getByText("Total must be 1-100 cards.")).toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-generate-button")).toBeDisabled()
   })
 
   it("retains only failed generated drafts after partial save", async () => {
@@ -1716,7 +1924,7 @@ describe("ImportExportTab import result details", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("flashcards-generate-save-status")).toHaveTextContent(
-        "Saved 1 cards; 1 failed."
+        "Saved 1 card; 1 failed."
       )
     })
     expect(screen.getByDisplayValue("Remaining draft")).toBeInTheDocument()

@@ -14,6 +14,8 @@ from tldw_Server_API.app.core.Sandbox.runtime_capabilities import RuntimePreflig
 from tldw_Server_API.app.core.Sandbox.service import SandboxService
 from tldw_Server_API.app.core.Sandbox.store import get_store
 
+THREAD_START_TIMEOUT_SEC = 5.0
+
 
 def _configure_sqlite_store(monkeypatch, tmp_path: Path) -> None:
     db_path = str(tmp_path / "sandbox_store.db")
@@ -87,6 +89,25 @@ def test_session_metadata_rehydrates_across_orchestrator_instances(monkeypatch, 
     assert restored.runtime == RuntimeType.docker
     assert ws_b == ws_a
     assert (Path(str(ws_b)) / "marker.txt").read_text(encoding="utf-8") == "hello"
+
+
+def test_workspace_lookup_preserves_existing_legacy_raw_layout(monkeypatch, tmp_path: Path) -> None:
+    root_dir = tmp_path / "sandbox_root"
+    monkeypatch.setattr(SandboxOrchestrator, "_workspace_root", lambda _self: root_dir)
+
+    class _Store:
+        def get_session(self, session_id: str) -> dict[str, str | None]:
+            return {"id": session_id, "user_id": "user-legacy", "workspace_path": None}
+
+    legacy_ws = root_dir / "user-legacy" / "sessions" / "sess-legacy" / "workspace"
+    legacy_ws.mkdir(parents=True, exist_ok=True)
+    (legacy_ws / "marker.txt").write_text("legacy", encoding="utf-8")
+
+    orch = SandboxOrchestrator()
+    orch._store = _Store()  # type: ignore[assignment]
+
+    assert orch.get_session_workspace_path("sess-legacy") == str(legacy_ws.resolve(strict=False))
+    assert (legacy_ws / "marker.txt").read_text(encoding="utf-8") == "legacy"
 
 
 def test_clone_session_works_after_service_restart(monkeypatch, tmp_path: Path) -> None:
@@ -283,7 +304,7 @@ def test_destroy_session_cleans_snapshots_artifacts_and_usage(monkeypatch, tmp_p
         body={"command": ["python", "-c", "print('queued')"], "session_id": session.id},
     )
     svc._orch.store_artifacts(run.id, {"out.txt": b"hello"})
-    snapshot_dir = Path(tmp_path) / "snapshots" / session.id
+    snapshot_dir = svc._snapshots._snapshot_dir(session.id)  # type: ignore[attr-defined]
     artifact_dir = svc._orch._artifact_dir("user-77", run.id)  # type: ignore[attr-defined]
     assert snapshot_dir.exists()
     assert artifact_dir.exists()
@@ -814,7 +835,7 @@ def test_delete_snapshot_waits_for_cross_service_snapshot_create(monkeypatch, tm
 
     def _blocked_create(session_id: str, workspace_path: str) -> dict:
         snapshot_entered.set()
-        release_snapshot.wait(timeout=2.0)
+        release_snapshot.wait()
         return base_create(session_id, workspace_path)
 
     monkeypatch.setattr(svc_create._snapshots, "create_snapshot", _blocked_create)
@@ -841,25 +862,26 @@ def test_delete_snapshot_waits_for_cross_service_snapshot_create(monkeypatch, tm
         except BaseException as exc:  # pragma: no cover - asserted via errors list
             delete_errors.append(exc)
 
-    create_thread = threading.Thread(target=_run_create, daemon=True)
-    create_thread.start()
-    assert snapshot_entered.wait(timeout=1.0)
-
     delete_attempted = threading.Event()
 
     def _run_delete_with_signal() -> None:
         delete_attempted.set()
         _run_delete()
 
+    create_thread = threading.Thread(target=_run_create, daemon=True)
     delete_thread = threading.Thread(target=_run_delete_with_signal, daemon=True)
-    delete_thread.start()
-    assert delete_attempted.wait(timeout=1.0)
-    assert not delete_called.is_set(), "snapshot delete should not reach the underlying store while create holds the lock"
-    assert "deleted" not in delete_result, "cross-service snapshot delete should wait for in-progress create"
-
-    release_snapshot.set()
-    create_thread.join(timeout=5.0)
-    delete_thread.join(timeout=5.0)
+    create_thread.start()
+    try:
+        assert snapshot_entered.wait(timeout=THREAD_START_TIMEOUT_SEC)
+        delete_thread.start()
+        assert delete_attempted.wait(timeout=THREAD_START_TIMEOUT_SEC)
+        assert not delete_called.is_set(), "snapshot delete should not reach the underlying store while create holds the lock"
+        assert "deleted" not in delete_result, "cross-service snapshot delete should wait for in-progress create"
+    finally:
+        release_snapshot.set()
+        create_thread.join(timeout=5.0)
+        if delete_thread.ident is not None:
+            delete_thread.join(timeout=5.0)
 
     assert not create_thread.is_alive(), "snapshot create did not finish after release"
     assert not delete_thread.is_alive(), "snapshot delete did not finish after release"

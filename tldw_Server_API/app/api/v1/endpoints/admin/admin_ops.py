@@ -4,14 +4,14 @@ import asyncio
 import os
 import time
 from collections.abc import Awaitable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import (
+from tldw_Server_API.app.api.v1.utils.pagination import (
     build_offset_pagination_meta,
 )
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
@@ -42,14 +42,11 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     WebhookUpdateRequest,
 )
 from tldw_Server_API.app.api.v1.schemas.auth_schemas import MessageResponse
+from tldw_Server_API.app.core.AuthNZ import compliance_stats
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.rbac_repo import AuthnzRbacRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
-from tldw_Server_API.app.core.Chat.chat_service import (
-    invalidate_model_alias_caches,
-)
-from tldw_Server_API.app.core.Usage.pricing_catalog import reset_pricing_catalog
 from tldw_Server_API.app.services.admin_maintenance_rotation_service import (
     AdminMaintenanceRotationService,
 )
@@ -61,9 +58,6 @@ from tldw_Server_API.app.services.admin_system_ops_service import (
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
     create_report_schedule as svc_create_report_schedule,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    create_webhook as svc_create_webhook,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
     delete_feature_flag as svc_delete_feature_flag,
@@ -78,31 +72,7 @@ from tldw_Server_API.app.services.admin_system_ops_service import (
     delete_webhook as svc_delete_webhook,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
-    get_digest_preference as svc_get_digest_preference,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
     get_incident as svc_get_incident,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    get_maintenance_state as svc_get_maintenance_state,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    get_uptime_stats as svc_get_uptime_stats,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    list_email_deliveries as svc_list_email_deliveries,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    list_feature_flags as svc_list_feature_flags,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    list_incidents as svc_list_incidents,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    list_report_schedules as svc_list_report_schedules,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    list_webhook_deliveries as svc_list_webhook_deliveries,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
     list_webhooks as svc_list_webhooks,
@@ -120,9 +90,6 @@ from tldw_Server_API.app.services.admin_system_ops_service import (
     send_test_webhook as svc_send_test_webhook,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
-    set_digest_preference as svc_set_digest_preference,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
     update_incident as svc_update_incident,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
@@ -132,11 +99,13 @@ from tldw_Server_API.app.services.admin_system_ops_service import (
     update_report_schedule as svc_update_report_schedule,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
-    update_webhook as svc_update_webhook,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
     upsert_feature_flag as svc_upsert_feature_flag,
 )
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_ROLES
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
+import tldw_Server_API.app.services.admin_system_ops_service as _admin_system_ops_service
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.repos.maintenance_rotation_runs_repo import (
@@ -144,11 +113,14 @@ if TYPE_CHECKING:
     )
 
 router = APIRouter()
+legacy_webhooks_router = APIRouter()
 
-_INCIDENT_ASSIGNABLE_ROLES = frozenset({"admin", "owner", "super_admin"})
+# Same set as the platform admin roles, kept under a local name because that is how
+# this module reads. Imported so adding a platform admin role reaches incident
+# assignment automatically; see AuthNZ/platform_admin.py.
+_INCIDENT_ASSIGNABLE_ROLES = PLATFORM_ADMIN_ROLES
 
 _OPS_NONCRITICAL_EXCEPTIONS = (
-    asyncio.CancelledError,
     asyncio.TimeoutError,
     AssertionError,
     AttributeError,
@@ -264,7 +236,7 @@ async def get_maintenance_mode(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> MaintenanceState:
     del principal
-    state = svc_get_maintenance_state()
+    state = await asyncio.to_thread(_admin_system_ops_service.get_maintenance_state)
     return MaintenanceState(**state)
 
 
@@ -450,7 +422,8 @@ async def list_feature_flags(
     if org_ids is not None and len(org_ids) == 0:
         return FeatureFlagsResponse(items=[], total=0)
     try:
-        items = svc_list_feature_flags(
+        items = await asyncio.to_thread(
+            _admin_system_ops_service.list_feature_flags,
             scope=scope,
             org_id=org_id if org_ids is None else None,
             user_id=user_id,
@@ -561,7 +534,8 @@ async def list_incidents(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> IncidentListResponse:
     del principal
-    items, total = svc_list_incidents(
+    items, total = await asyncio.to_thread(
+        _admin_system_ops_service.list_incidents,
         status=status,
         severity=severity,
         tag=tag,
@@ -623,7 +597,8 @@ async def get_incident_sla_metrics(
 ) -> dict:
     """Compute SLA metrics across all incidents."""
     _require_platform_admin(principal)
-    incidents, _ = svc_list_incidents(
+    incidents, _ = await asyncio.to_thread(
+        _admin_system_ops_service.list_incidents,
         status=None,
         severity=None,
         tag=None,
@@ -839,7 +814,10 @@ async def notify_incident_stakeholders(
     return IncidentNotifyResponse(**result)
 
 
-@router.post("/incidents/{incident_id}/notify-webhooks", response_model=IncidentNotifyResponse)
+@legacy_webhooks_router.post(
+    "/incidents/{incident_id}/notify-webhooks",
+    response_model=IncidentNotifyResponse,
+)
 async def notify_incident_webhooks(
     incident_id: str,
     request: Request,
@@ -894,7 +872,7 @@ async def notify_incident_webhooks(
 # ---------------------------------------------------------------------------------------------------------------------
 
 
-@router.get("/webhooks", response_model=WebhookListResponse)
+@legacy_webhooks_router.get("/webhooks", response_model=WebhookListResponse)
 async def list_webhooks(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> WebhookListResponse:
@@ -914,7 +892,7 @@ async def list_webhooks(
     )
 
 
-@router.post("/webhooks", response_model=WebhookCreateResponse)
+@legacy_webhooks_router.post("/webhooks", response_model=WebhookCreateResponse)
 async def create_webhook(
     payload: WebhookCreateRequest,
     request: Request,
@@ -923,7 +901,7 @@ async def create_webhook(
     """Create a new webhook. The secret is returned once in this response."""
     _require_platform_admin(principal)
     try:
-        webhook = svc_create_webhook(
+        webhook = _admin_system_ops_service.create_webhook(
             url=payload.url,
             events=payload.events,
             enabled=payload.enabled,
@@ -941,12 +919,15 @@ async def create_webhook(
         resource_type="webhook",
         resource_id=webhook.get("id"),
         action="webhook.create",
-        metadata={"url": webhook.get("url"), "events": webhook.get("events")},
+        metadata={
+            "event_count": len(webhook.get("events") or []),
+            "enabled": bool(webhook.get("enabled")),
+        },
     )
     return WebhookCreateResponse(**webhook)
 
 
-@router.patch("/webhooks/{webhook_id}", response_model=WebhookItem)
+@legacy_webhooks_router.patch("/webhooks/{webhook_id}", response_model=WebhookItem)
 async def update_webhook(
     webhook_id: str,
     payload: WebhookUpdateRequest,
@@ -956,7 +937,7 @@ async def update_webhook(
     """Update a webhook. Secret is never returned after creation."""
     _require_platform_admin(principal)
     try:
-        webhook = svc_update_webhook(
+        webhook = _admin_system_ops_service.update_webhook(
             webhook_id=webhook_id,
             url=payload.url,
             events=payload.events,
@@ -977,12 +958,15 @@ async def update_webhook(
         resource_type="webhook",
         resource_id=webhook_id,
         action="webhook.update",
-        metadata={"url": webhook.get("url"), "events": webhook.get("events")},
+        metadata={
+            "event_count": len(webhook.get("events") or []),
+            "enabled": bool(webhook.get("enabled")),
+        },
     )
     return WebhookItem(**webhook)
 
 
-@router.delete("/webhooks/{webhook_id}", response_model=MessageResponse)
+@legacy_webhooks_router.delete("/webhooks/{webhook_id}", response_model=MessageResponse)
 async def delete_webhook(
     webhook_id: str,
     request: Request,
@@ -1010,7 +994,10 @@ async def delete_webhook(
     return MessageResponse(message="webhook_deleted")
 
 
-@router.get("/webhooks/{webhook_id}/deliveries", response_model=WebhookDeliveryListResponse)
+@legacy_webhooks_router.get(
+    "/webhooks/{webhook_id}/deliveries",
+    response_model=WebhookDeliveryListResponse,
+)
 async def list_webhook_deliveries(
     webhook_id: str,
     limit: int = Query(default=50, ge=1, le=1000),
@@ -1019,7 +1006,7 @@ async def list_webhook_deliveries(
 ) -> WebhookDeliveryListResponse:
     """List delivery history for a webhook, newest first."""
     _require_platform_admin(principal)
-    items, total = svc_list_webhook_deliveries(
+    items, total = _admin_system_ops_service.list_webhook_deliveries(
         webhook_id=webhook_id,
         limit=limit,
         offset=offset,
@@ -1038,7 +1025,10 @@ async def list_webhook_deliveries(
     )
 
 
-@router.post("/webhooks/{webhook_id}/test", response_model=WebhookDeliveryItem)
+@legacy_webhooks_router.post(
+    "/webhooks/{webhook_id}/test",
+    response_model=WebhookDeliveryItem,
+)
 async def test_webhook(
     webhook_id: str,
     request: Request,
@@ -1103,7 +1093,7 @@ async def get_billing_analytics(
     try:
         from tldw_Server_API.app.core.AuthNZ.repos.billing_repo import AuthnzBillingRepo
 
-        pool = await get_db_pool()
+        pool = await _database.get_db_pool()
         repo = AuthnzBillingRepo(db_pool=pool)
 
         subscriptions = await repo.list_all_subscriptions()
@@ -1246,7 +1236,7 @@ async def reload_llm_pricing_catalog() -> dict:
     without restarting the server.
     """
     try:
-        reset_pricing_catalog()
+        _pricing_catalog.reset_pricing_catalog()
         return {"status": "ok"}
     except _OPS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to reload pricing catalog")
@@ -1267,7 +1257,7 @@ async def reload_chat_model_alias_caches() -> dict:
     without restarting the server.
     """
     try:
-        invalidate_model_alias_caches()
+        _chat_service.invalidate_model_alias_caches()
         return {"status": "ok"}
     except _OPS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to reload chat model alias caches")
@@ -1291,29 +1281,13 @@ async def get_compliance_posture(
     """
     _require_platform_admin(principal)
 
-    pool = await get_db_pool()
-    is_pg = bool(getattr(pool, "pool", None))
+    pool = await _database.get_db_pool()
 
     # --- MFA adoption ----------------------------------------------------------
     mfa_enabled = 0
     total_users = 0
     try:
-        if is_pg:
-            row = await pool.fetchone(
-                "SELECT COUNT(*) AS total,"
-                " COUNT(*) FILTER (WHERE COALESCE(two_factor_enabled, FALSE) = TRUE) AS mfa_on"
-                " FROM users WHERE is_active = TRUE"
-            )
-        else:
-            row = await pool.fetchone(
-                "SELECT COUNT(*) AS total,"
-                " SUM(CASE WHEN COALESCE(two_factor_enabled, 0) = 1 THEN 1 ELSE 0 END) AS mfa_on"
-                " FROM users WHERE is_active = 1"
-            )
-        if row:
-            r = dict(row) if hasattr(row, "keys") or isinstance(row, dict) else {"total": row[0], "mfa_on": row[1]}
-            total_users = int(r.get("total") or 0)
-            mfa_enabled = int(r.get("mfa_on") or 0)
+        total_users, mfa_enabled = await compliance_stats.mfa_adoption(pool)
     except Exception:
         logger.warning("compliance/posture: MFA query failed")
 
@@ -1323,27 +1297,8 @@ async def get_compliance_posture(
     keys_needing_rotation = 0
     rotation_threshold_days = 180
     try:
-        now = datetime.now(timezone.utc)
-        if is_pg:
-            row = await pool.fetchone(
-                "SELECT COUNT(*) AS total,"
-                " COUNT(*) FILTER (WHERE created_at >= $1) AS compliant"
-                " FROM api_keys WHERE status = 'active'",
-                now - timedelta(days=rotation_threshold_days),
-            )
-        else:
-            threshold_iso = (now - timedelta(days=rotation_threshold_days)).isoformat()
-            row = await pool.fetchone(
-                "SELECT COUNT(*) AS total,"
-                " SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS compliant"
-                " FROM api_keys WHERE status = 'active'",
-                threshold_iso,
-            )
-        if row:
-            r = dict(row) if hasattr(row, "keys") or isinstance(row, dict) else {"total": row[0], "compliant": row[1]}
-            keys_total = int(r.get("total") or 0)
-            keys_compliant = int(r.get("compliant") or 0)
-            keys_needing_rotation = keys_total - keys_compliant
+        keys_total, keys_compliant = await compliance_stats.api_key_rotation(pool, rotation_threshold_days)
+        keys_needing_rotation = keys_total - keys_compliant
     except Exception:
         logger.warning("compliance/posture: API key rotation query failed")
 
@@ -1392,7 +1347,7 @@ async def _check_dep(
         }
     except asyncio.TimeoutError:
         return {"name": name, "status": "down", "latency_ms": 5000.0, "error": "Timeout", "metadata": {}}
-    except _OPS_NONCRITICAL_EXCEPTIONS:
+    except (ImportError, *_OPS_NONCRITICAL_EXCEPTIONS):
         latency = round((time.monotonic() - start) * 1000, 1)
         return {
             "name": name,
@@ -1405,7 +1360,7 @@ async def _check_dep(
 
 async def _check_authnz_database() -> dict[str, Any]:
     """Check AuthNZ database pool connectivity."""
-    pool = await get_db_pool()
+    pool = await _database.get_db_pool()
     health = await pool.health_check()
     return {
         "status": health.get("status", "unhealthy"),
@@ -1444,16 +1399,12 @@ async def _check_workflows_engine() -> dict[str, Any]:
 
 async def _check_embeddings_service() -> dict[str, Any]:
     """Check embedding service availability."""
+    # The same signal as GET /embeddings/health: the in-process engine imported.
     try:
-        from tldw_Server_API.app.core.Embeddings.async_embeddings import get_embedding_service
+        from tldw_Server_API.app.core.Embeddings import engine_execution
 
-        svc = await get_embedding_service()
-        provider_status = await svc.get_provider_status()
-        healthy = sum(1 for v in provider_status.values() if v.get("status") == "healthy")
-        total = len(provider_status)
-        overall = "healthy" if healthy == total else ("degraded" if healthy > 0 else "unhealthy")
-        return {"status": overall, "providers_healthy": healthy, "providers_total": total}
-    except _OPS_NONCRITICAL_EXCEPTIONS:
+        return {"status": "healthy" if engine_execution.EMBEDDINGS_AVAILABLE else "degraded"}
+    except (ImportError, *_OPS_NONCRITICAL_EXCEPTIONS):
         return {"status": "degraded", "error": "Embeddings service health check failed"}
 
 
@@ -1514,7 +1465,7 @@ async def get_dependency_uptime(
     """
     _require_platform_admin(principal)
     try:
-        stats = await asyncio.to_thread(svc_get_uptime_stats, name, days)
+        stats = await asyncio.to_thread(_admin_system_ops_service.get_uptime_stats, name, days)
     except _OPS_NONCRITICAL_EXCEPTIONS as exc:
         _raise_internal_admin_error("Failed to get dependency uptime", exc)
     return stats
@@ -1535,7 +1486,7 @@ async def list_email_deliveries(
     """List email delivery log entries with optional status filter and pagination."""
     _require_platform_admin(principal)
     try:
-        items, total = await asyncio.to_thread(svc_list_email_deliveries, limit=limit, offset=offset, status=status)
+        items, total = await asyncio.to_thread(_admin_system_ops_service.list_email_deliveries, limit=limit, offset=offset, status=status)
     except _OPS_NONCRITICAL_EXCEPTIONS as exc:
         _raise_internal_admin_error("Failed to list email deliveries", exc)
     pagination = build_offset_pagination_meta(
@@ -1565,7 +1516,7 @@ async def get_report_schedules(
     """List all compliance report schedules."""
     _require_platform_admin(principal)
     try:
-        items = await asyncio.to_thread(svc_list_report_schedules)
+        items = await asyncio.to_thread(_admin_system_ops_service.list_report_schedules)
     except _OPS_NONCRITICAL_EXCEPTIONS as exc:
         _raise_internal_admin_error("Failed to list report schedules", exc)
     return {"items": items, "total": len(items)}
@@ -1661,7 +1612,7 @@ async def send_report_now(
 
     # Fetch the schedule
     try:
-        schedules = await asyncio.to_thread(svc_list_report_schedules)
+        schedules = await asyncio.to_thread(_admin_system_ops_service.list_report_schedules)
     except _OPS_NONCRITICAL_EXCEPTIONS as exc:
         _raise_internal_admin_error("Failed to load report schedules.", exc)
 
@@ -1792,7 +1743,7 @@ async def get_digest_preference(
     if not user_id:
         raise HTTPException(status_code=401, detail="User identity required.")
     try:
-        pref = await asyncio.to_thread(svc_get_digest_preference, user_id=user_id)
+        pref = await asyncio.to_thread(_admin_system_ops_service.get_digest_preference, user_id=user_id)
     except _OPS_NONCRITICAL_EXCEPTIONS as exc:
         _raise_internal_admin_error("Failed to get digest preference", exc)
     if pref is None:
@@ -1814,7 +1765,7 @@ async def set_digest_preference(
     frequency = body.get("frequency", "off")
     try:
         pref = await asyncio.to_thread(
-            svc_set_digest_preference,
+            _admin_system_ops_service.set_digest_preference,
             user_id=user_id,
             email=email,
             frequency=frequency,

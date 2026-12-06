@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import os
 import re
+import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -11,7 +13,7 @@ from typing import Any, Mapping
 
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.schemas.research_workspace_capabilities import (
+from tldw_Server_API.app.core.Research_Workspace.research_workspace_capabilities import (
     ResearchWorkspaceCapabilitiesResponse,
     ResearchWorkspaceCapability,
     ResearchWorkspaceCapabilityMode,
@@ -25,6 +27,9 @@ RESEARCH_WORKSPACE_CAPABILITY_IDS = (
     "artifact_text_generation",
     "slides_generation",
     "audio_summary",
+    "video_overview_generation",
+    "image_generation",
+    "infographic_generation",
     "export_download",
     "sync_share",
 )
@@ -46,9 +51,7 @@ _REASON_CODE_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,95}$")
 
 
 HealthCollector = Callable[[], Mapping[str, Any] | Awaitable[Mapping[str, Any]]]
-SlidesHealthCollector = Callable[
-    ..., Mapping[str, Any] | Awaitable[Mapping[str, Any]]
-]
+SlidesHealthCollector = Callable[..., Mapping[str, Any] | Awaitable[Mapping[str, Any]]]
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,8 @@ class ResearchWorkspaceHealthCollectors:
     llm_health: HealthCollector
     slides_health: SlidesHealthCollector
     tts_health: HealthCollector
+    render_health: HealthCollector
+    image_health: HealthCollector
 
 
 def build_research_workspace_capabilities(
@@ -69,6 +74,8 @@ def build_research_workspace_capabilities(
     llm_health: Mapping[str, Any] | None = None,
     slides_health: Mapping[str, Any] | None = None,
     tts_health: Mapping[str, Any] | None = None,
+    render_health: Mapping[str, Any] | None = None,
+    image_health: Mapping[str, Any] | None = None,
     timestamp: datetime | None = None,
     ttl_seconds: int = 30,
 ) -> ResearchWorkspaceCapabilitiesResponse:
@@ -83,6 +90,8 @@ def build_research_workspace_capabilities(
         degraded_reason="slides_degraded",
     )
     tts = _tts_capability(tts_health)
+    render = _presentation_render_capability(render_health)
+    image = _image_capability(image_health)
 
     capabilities = {
         "source_browse": source,
@@ -102,6 +111,15 @@ def build_research_workspace_capabilities(
         "audio_summary": _compose_capability(
             dependencies=["source_browse", "llm", "tts"],
             required=[source, llm, tts],
+        ),
+        "video_overview_generation": _compose_capability(
+            dependencies=["source_browse", "llm", "slides", "tts", "presentation_render"],
+            required=[source, llm, slides, tts, render],
+        ),
+        "image_generation": image,
+        "infographic_generation": _compose_capability(
+            dependencies=["source_browse", "llm", "image_generation"],
+            required=[source, llm, image],
         ),
         "export_download": _cap("ready", "allow", ["local_artifact_state"]),
         "sync_share": _cap("unknown", "warn", ["sync"], "sync_health_unknown"),
@@ -123,7 +141,7 @@ async def collect_research_workspace_capabilities(
 ) -> ResearchWorkspaceCapabilitiesResponse:
     """Collect lightweight local health snapshots for the Research Workspace contract."""
     active_collectors = collectors or _default_health_collectors()
-    aggregate, rag, llm, slides, tts = await asyncio.gather(
+    aggregate, rag, llm, slides, tts, render, image = await asyncio.gather(
         _run_health_probe(
             "aggregate",
             active_collectors.aggregate_health,
@@ -151,6 +169,16 @@ async def collect_research_workspace_capabilities(
             active_collectors.tts_health,
             timeout_seconds=probe_timeout_seconds,
         ),
+        _run_health_probe(
+            "render",
+            active_collectors.render_health,
+            timeout_seconds=probe_timeout_seconds,
+        ),
+        _run_health_probe(
+            "image",
+            active_collectors.image_health,
+            timeout_seconds=probe_timeout_seconds,
+        ),
     )
 
     return build_research_workspace_capabilities(
@@ -159,6 +187,8 @@ async def collect_research_workspace_capabilities(
         llm_health=llm,
         slides_health=slides,
         tts_health=tts,
+        render_health=render,
+        image_health=image,
     )
 
 
@@ -198,14 +228,47 @@ def _tts_capability(tts_health: Mapping[str, Any] | None) -> ResearchWorkspaceCa
     providers = _mapping_value(tts_health, "providers")
     available = providers.get("available") if isinstance(providers, Mapping) else None
     status = _status(tts_health)
+    reason = _reason_code(tts_health)
 
     if available == 0 or status == "unavailable":
-        return _cap("unavailable", "block", ["tts"], "tts_unavailable")
+        return _cap("unavailable", "block", ["tts"], reason or "tts_unavailable")
     if status == "degraded":
-        return _cap("degraded", "warn", ["tts"], "tts_degraded")
+        return _cap("degraded", "warn", ["tts"], reason or "tts_degraded")
     if status == "ready":
         return _cap("ready", "allow", ["tts"])
-    return _cap("unknown", "warn", ["tts"], "tts_unknown")
+    return _cap("unknown", "warn", ["tts"], reason or "tts_unknown")
+
+
+def _presentation_render_capability(render_health: Mapping[str, Any] | None) -> ResearchWorkspaceCapability:
+    status = _status(render_health)
+    reason = _reason_code(render_health)
+    if status == "ready":
+        return _cap("ready", "allow", ["presentation_render"])
+    if status == "degraded":
+        return _cap("degraded", "warn", ["presentation_render"], reason or "presentation_render_degraded")
+    if status == "unavailable":
+        return _cap(
+            "unavailable",
+            "block",
+            ["presentation_render"],
+            reason or "presentation_render_unavailable",
+        )
+    return _cap("unknown", "warn", ["presentation_render"], reason or "presentation_render_unknown")
+
+
+def _image_capability(image_health: Mapping[str, Any] | None) -> ResearchWorkspaceCapability:
+    providers = _mapping_value(image_health, "providers")
+    available = providers.get("available") if isinstance(providers, Mapping) else None
+    status = _status(image_health)
+    reason = _reason_code(image_health)
+
+    if available == 0 or status == "unavailable":
+        return _cap("unavailable", "block", ["image_generation"], reason or "image_backend_unavailable")
+    if status == "degraded":
+        return _cap("degraded", "warn", ["image_generation"], reason or "image_backend_degraded")
+    if status == "ready":
+        return _cap("ready", "allow", ["image_generation"])
+    return _cap("unknown", "warn", ["image_generation"], reason or "image_backend_unknown")
 
 
 def _dependency_capability(
@@ -321,6 +384,8 @@ def _default_health_collectors() -> ResearchWorkspaceHealthCollectors:
         llm_health=_collect_llm_health,
         slides_health=_collect_slides_health,
         tts_health=_collect_tts_health,
+        render_health=_collect_presentation_render_health,
+        image_health=_collect_image_health,
     )
 
 
@@ -362,9 +427,7 @@ async def _invoke_health_collector(
 
 def _is_async_callable(collector: Callable[..., Any]) -> bool:
     """Return whether a callable or callable instance should run on the event loop."""
-    return inspect.iscoroutinefunction(collector) or inspect.iscoroutinefunction(
-        getattr(collector, "__call__", None)
-    )
+    return inspect.iscoroutinefunction(collector) or inspect.iscoroutinefunction(getattr(collector, "__call__", None))
 
 
 async def _collect_aggregate_health() -> Mapping[str, Any]:
@@ -385,7 +448,7 @@ async def _collect_aggregate_health() -> Mapping[str, Any]:
         overall = "unhealthy"
 
     try:
-        from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_health_snapshot
+        from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chacha_health_snapshot
 
         chacha_health = await asyncio.to_thread(get_chacha_health_snapshot)
         checks["chacha_notes"] = chacha_health if isinstance(chacha_health, Mapping) else {"status": "unknown"}
@@ -426,6 +489,7 @@ async def _collect_llm_health() -> Mapping[str, Any]:
         from tldw_Server_API.app.core.Chat.provider_manager import get_provider_manager
         from tldw_Server_API.app.core.Chat.rate_limiter import get_rate_limiter
         from tldw_Server_API.app.core.Chat.request_queue import get_request_queue
+        from tldw_Server_API.app.core.config import chat_queued_execution_enabled
 
         health: dict[str, Any] = {"status": "healthy", "components": {}}
         provider_manager = get_provider_manager()
@@ -450,7 +514,8 @@ async def _collect_llm_health() -> Mapping[str, Any]:
         request_queue = get_request_queue()
         if request_queue is None:
             health["components"]["queue"] = {"initialized": False}
-            health["status"] = "degraded"
+            if chat_queued_execution_enabled():
+                health["status"] = "degraded"
         else:
             queue_status = request_queue.get_queue_status()
             health["components"]["queue"] = {"initialized": True, **queue_status}
@@ -473,13 +538,7 @@ def _collect_slides_health(*, user_id: int | str | None = None) -> Mapping[str, 
         db = try_get_slides_db_for_user(current_user=SimpleNamespace(id=user_id))
         if db is None:
             return {"status": "unavailable", "reason_code": "slides_unavailable"}
-        db.list_presentations(
-            limit=1,
-            offset=0,
-            include_deleted=True,
-            sort_column="created_at",
-            sort_direction="DESC",
-        )
+        db.probe_health()
         return {"status": "ok"}
     except Exception:
         logger.exception("Failed to collect Research Workspace Slides health")
@@ -487,7 +546,7 @@ def _collect_slides_health(*, user_id: int | str | None = None) -> Mapping[str, 
 
 
 async def _collect_tts_health() -> Mapping[str, Any]:
-    """Collect config-level TTS availability without initializing providers."""
+    """Collect config/runtime TTS availability without synthesizing audio."""
     try:
         from tldw_Server_API.app.core.TTS.tts_config import get_tts_config_manager
 
@@ -497,14 +556,81 @@ async def _collect_tts_health() -> Mapping[str, Any]:
         total = len(providers) if isinstance(providers, Mapping) else 0
         enabled = manager.get_enabled_providers()
         available = len(enabled)
+        status = "healthy" if available > 0 else "unhealthy"
+        reason_code: str | None = None
+        if available == 0:
+            return {
+                "status": status,
+                "providers": {
+                    "total": total,
+                    "available": available,
+                },
+            }
 
-        return {
-            "status": "healthy" if available > 0 else "unhealthy",
+        try:
+            from tldw_Server_API.app.core.TTS.adapter_registry import get_existing_tts_factory
+
+            factory = get_existing_tts_factory()
+            if factory is not None:
+                status_summary = factory.get_status()
+                provider_statuses = _mapping_value(status_summary, "providers")
+                failed_enabled = []
+                for provider in enabled:
+                    provider_status = _mapping_value(provider_statuses, provider)
+                    if isinstance(provider_status, Mapping) and provider_status.get("failed") is True:
+                        failed_enabled.append(provider)
+                if failed_enabled:
+                    available = max(0, available - len(failed_enabled))
+                    reason_code = "tts_provider_failed" if available == 0 else "tts_provider_degraded"
+                    status = "unhealthy" if available == 0 else "degraded"
+        except Exception as exc:
+            logger.bind(error_type=type(exc).__name__).opt(exception=exc).debug(
+                "Unable to collect Research Workspace TTS runtime status"
+            )
+
+        payload: dict[str, Any] = {
+            "status": status,
             "providers": {
                 "total": total,
                 "available": available,
             },
         }
+        if reason_code:
+            payload["reason_code"] = reason_code
+        return payload
     except Exception:
         logger.exception("Failed to collect Research Workspace TTS health")
         return {"status": "unknown", "reason_code": "tts_health_unknown"}
+
+
+def _collect_presentation_render_health() -> Mapping[str, Any]:
+    ffmpeg_path = (os.getenv("FFMPEG_PATH") or "").strip() or shutil.which("ffmpeg")
+    if not ffmpeg_path:
+        return {"status": "unavailable", "reason_code": "presentation_render_ffmpeg_unavailable"}
+    return {"status": "healthy", "components": {"ffmpeg": {"status": "healthy"}}}
+
+
+def _collect_image_health() -> Mapping[str, Any]:
+    try:
+        from tldw_Server_API.app.core.Image_Generation.adapter_registry import get_registry
+        from tldw_Server_API.app.core.Image_Generation.listing import list_image_models_for_catalog
+
+        registry = get_registry()
+        total = len(registry.list_backend_names(include_disabled=False))
+        available = sum(1 for model in list_image_models_for_catalog() if model.get("is_configured"))
+        if available > 0:
+            return {"status": "healthy", "providers": {"available": available, "total": total}}
+        if total == 0:
+            return {
+                "status": "unavailable",
+                "providers": {"available": 0, "total": 0},
+                "reason_code": "image_backend_unavailable",
+            }
+        return {
+            "status": "unknown",
+            "providers": {"available": 0, "total": total},
+            "reason_code": "image_backend_not_configured",
+        }
+    except Exception:
+        logger.exception("Failed to collect Research Workspace image health")
+        return {"status": "unknown", "reason_code": "image_health_unknown"}

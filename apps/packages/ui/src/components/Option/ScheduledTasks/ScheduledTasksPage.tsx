@@ -7,20 +7,28 @@ import { EmptyState, LoadingState as DesignSystemLoadingState } from "@/componen
 import { Alert as DesignSystemAlert } from "@/components/ui/primitives"
 import { RecoveryCallout, buildCapabilityState } from "@/components/ui/state"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
+import { getServerPathMethods, type ServerPathMethods } from "@/services/tldw/capability-probe"
 import {
   archiveScheduledTaskDefinition,
   createScheduledTaskDefinition,
   createScheduledTaskReminder,
   createScheduledTaskPreview,
+  createScheduledTaskRun,
   deleteScheduledTaskReminder,
   duplicateScheduledTaskDefinition,
   getScheduledTaskCapabilities,
   getScheduledTaskDefinition,
+  getScheduledTaskResult,
   listScheduledTaskDefinitionAudit,
   listScheduledTaskPreviews,
+  listScheduledTaskResults,
+  listScheduledTaskRuns,
   listScheduledTasks,
+  markScheduledTaskDefinitionSolved,
   pauseScheduledTaskDefinition,
+  reopenScheduledTaskDefinition,
   resumeScheduledTaskDefinition,
+  updateScheduledTaskResultReview,
   updateScheduledTaskDefinition,
   updateScheduledTaskReminder,
   type ScheduledTask,
@@ -50,7 +58,9 @@ import {
 } from "./scheduled-task-route-state"
 import {
   findScheduledTaskResultByRouteState,
+  mapScheduledTaskApiResults,
   projectScheduledTaskResults,
+  resolveScheduledTaskResultsCapabilityMode,
   type ScheduledTaskResultItem
 } from "./scheduled-task-results"
 import {
@@ -113,6 +123,11 @@ const stringifyEditorText = (value: unknown): string => {
   }
 }
 
+const readRecurringScopeMode = (
+  scope: Record<string, unknown>
+): ScheduledTaskAutomationDefinitionEditorValues["scopeMode"] =>
+  scope.mode === "sources" ? "sources" : "all_searchable_library"
+
 const normalizeAutomationScheduleKind = (
   value: unknown
 ): ScheduledTaskAutomationEditorScheduleKind =>
@@ -127,6 +142,21 @@ const getAutomationDefinitionIdForTask = (task: ScheduledTask): string => {
   }
   return task.id
 }
+
+export const findLatestScheduledTaskResultForTask = (
+  results: ScheduledTaskResultItem[],
+  taskId: string
+): ScheduledTaskResultItem | null =>
+  results.reduce<ScheduledTaskResultItem | null>((latest, result) => {
+    if (result.taskId !== taskId) return latest
+    if (!latest) return result
+
+    const latestTimestamp = Date.parse(latest.occurredAt ?? "")
+    const resultTimestamp = Date.parse(result.occurredAt ?? "")
+    if (!Number.isFinite(resultTimestamp)) return latest
+    if (!Number.isFinite(latestTimestamp)) return result
+    return resultTimestamp > latestTimestamp ? result : latest
+  }, null)
 
 const buildAutomationEditorInitialValues = (
   definition: ScheduledTaskDefinitionResponse
@@ -153,7 +183,18 @@ const buildAutomationEditorInitialValues = (
     visibility,
     question: readStringField(input, "question"),
     successCriteria: readStringField(input, "success_criteria"),
-    scopeJson: stringifyEditorJson(input.scope),
+    scopeMode: readRecurringScopeMode(isRecord(config.scope) ? config.scope : {}),
+    scopeSources: readStringListField(isRecord(config.scope) ? config.scope : {}, "sources"),
+    scopeJson: stringifyEditorJson(config.scope),
+    findingPolicyPreset:
+      isRecord(config.finding_policy) &&
+      config.finding_policy.preset === "high_confidence_only"
+        ? "high_confidence_only"
+        : "balanced_findings",
+    generationMode:
+      config.generation_mode === "disabled" || config.generation_mode === "required"
+        ? config.generation_mode
+        : "optional",
     agentRef: stringifyEditorText(input.agent_ref),
     message: readStringField(input, "message"),
     allowedToolClasses: readStringListField(config, "allowed_tool_classes"),
@@ -180,6 +221,8 @@ export const ScheduledTasksPage: React.FC = () => {
   const [scheduledTasksSupported, setScheduledTasksSupported] = useState<
     boolean | null
   >(null)
+  const [scheduledTasksOpenApiPaths, setScheduledTasksOpenApiPaths] =
+    useState<ServerPathMethods | null>(null)
   const routeState = React.useMemo(
     () =>
       parseScheduledTaskRouteState(searchParams, {
@@ -226,57 +269,30 @@ export const ScheduledTasksPage: React.FC = () => {
     const serverUrl = connectionConfig?.serverUrl?.trim()
     if (!serverUrl) {
       setScheduledTasksSupported(true)
+      setScheduledTasksOpenApiPaths(null)
       return
     }
 
-    let cancelled = false
-    const controller = new AbortController()
-    const timeoutId = window.setTimeout(() => {
-      controller.abort()
-    }, SCHEDULED_TASKS_SUPPORT_PROBE_TIMEOUT_MS)
-
-    const probeScheduledTasksSupport = async () => {
-      try {
-        const response = await fetch(`${serverUrl}/openapi.json`, {
-          signal: controller.signal
-        })
-        if (!response.ok) {
-          if (!cancelled) {
-            setScheduledTasksSupported(true)
-          }
-          return
-        }
-
-        const spec = await response.json()
-        const paths =
-          spec && typeof spec === "object" && spec.paths && typeof spec.paths === "object"
-            ? (spec.paths as Record<string, unknown>)
-            : null
-
-        if (!cancelled) {
-          setScheduledTasksSupported(Boolean(paths && SCHEDULED_TASKS_PATH in paths))
-        }
-      } catch {
-        if (!cancelled) {
-          setScheduledTasksSupported(true)
-        }
-      } finally {
-        window.clearTimeout(timeoutId)
-      }
+    let active = true
+    const finish = (paths: ServerPathMethods | null) => {
+      if (!active) return
+      active = false
+      window.clearTimeout(timeoutId)
+      setScheduledTasksSupported(paths === null || Object.hasOwn(paths, SCHEDULED_TASKS_PATH))
+      setScheduledTasksOpenApiPaths(paths)
     }
-
-    void probeScheduledTasksSupport()
+    const timeoutId = window.setTimeout(() => finish(null), SCHEDULED_TASKS_SUPPORT_PROBE_TIMEOUT_MS)
+    void getServerPathMethods(serverUrl).then(finish)
 
     return () => {
-      cancelled = true
+      active = false
       window.clearTimeout(timeoutId)
-      controller.abort()
     }
   }, [connectionConfig?.serverUrl, connectionConfigLoading])
 
   const tasksQuery = useQuery({
     queryKey: ["scheduled-tasks"],
-    queryFn: listScheduledTasks,
+    queryFn: () => listScheduledTasks(),
     enabled: scheduledTasksSupported === true
   })
   const automationCapabilitiesQuery = useQuery({
@@ -284,18 +300,67 @@ export const ScheduledTasksPage: React.FC = () => {
     queryFn: getScheduledTaskCapabilities,
     enabled: scheduledTasksSupported === true
   })
+  const resultsCapabilityMode = React.useMemo(
+    () => resolveScheduledTaskResultsCapabilityMode(scheduledTasksOpenApiPaths),
+    [scheduledTasksOpenApiPaths]
+  )
+  const canReadResults = scheduledTasksSupported === true && resultsCapabilityMode !== "projected_signals"
+  const destination = routeState.tab === "tasks" ? undefined : "results"
+  const normalizedResultsQuery = useQuery({
+    queryKey: ["scheduled-task-results", resultsCapabilityMode, destination],
+    queryFn: () => listScheduledTaskResults({ limit: 100, destination }),
+    enabled: canReadResults
+  })
 
   const tasks = tasksQuery.data?.items ?? []
   const projectedResults = React.useMemo(
     () => projectScheduledTaskResults(tasks, { includeCompletedNoResults: true }),
     [tasks]
   )
-  const selectedResult = React.useMemo(
+  const normalizedResults = React.useMemo(
+    () =>
+      normalizedResultsQuery.data
+        ? mapScheduledTaskApiResults(normalizedResultsQuery.data.items, {
+            capabilityMode: resultsCapabilityMode
+          })
+        : [],
+    [normalizedResultsQuery.data, resultsCapabilityMode]
+  )
+  const displayedResults = React.useMemo(() => {
+    if (normalizedResultsQuery.isSuccess) {
+      return [
+        ...normalizedResults,
+        ...projectedResults.filter((result) => result.owner !== "scheduled_tasks")
+      ]
+    }
+
+    return projectedResults
+  }, [normalizedResults, normalizedResultsQuery.isSuccess, projectedResults])
+  const resultsList = React.useMemo(
+    () => displayedResults.filter((result) => result.resultsVisible !== false),
+    [displayedResults]
+  )
+  const linkedResultId = routeState.tab === "results" ? routeState.resultId : null
+  const selectedListedResult = React.useMemo(
     () =>
       routeState.tab === "results"
-        ? findScheduledTaskResultByRouteState(projectedResults, routeState)
+        ? findScheduledTaskResultByRouteState(linkedResultId ? displayedResults : resultsList, routeState)
         : null,
-    [projectedResults, routeState]
+    [displayedResults, linkedResultId, resultsList, routeState]
+  )
+  const linkedResultQuery = useQuery({
+    queryKey: ["scheduled-task-results", "detail", linkedResultId],
+    queryFn: () => getScheduledTaskResult(linkedResultId ?? ""),
+    enabled: canReadResults && Boolean(linkedResultId) && normalizedResultsQuery.isFetched && !selectedListedResult
+  })
+  const selectedResult = React.useMemo(
+    () => {
+      if (selectedListedResult || !linkedResultQuery.data) return selectedListedResult
+      return mapScheduledTaskApiResults([linkedResultQuery.data], {
+        capabilityMode: resultsCapabilityMode
+      })[0] ?? null
+    },
+    [linkedResultQuery.data, resultsCapabilityMode, selectedListedResult]
   )
   const selectedTask = React.useMemo(
     () => {
@@ -308,9 +373,9 @@ export const ScheduledTasksPage: React.FC = () => {
   const selectedTaskLatestResult = React.useMemo(
     () =>
       selectedTask
-        ? projectedResults.find((result) => result.taskId === selectedTask.id) ?? null
+        ? findLatestScheduledTaskResultForTask(displayedResults, selectedTask.id)
         : null,
-    [projectedResults, selectedTask]
+    [displayedResults, selectedTask]
   )
   const selectedAutomationDefinitionId = React.useMemo(() => {
     if (selectedTask?.primitive !== "automation_definition") return null
@@ -341,6 +406,24 @@ export const ScheduledTasksPage: React.FC = () => {
       }),
     enabled: Boolean(selectedAutomationDefinitionId)
   })
+  const selectedAutomationRunsQuery = useQuery({
+    queryKey: ["scheduled-task-definition-runs", selectedAutomationDefinitionId],
+    queryFn: () =>
+      listScheduledTaskRuns(selectedAutomationDefinitionId as string, {
+        limit: 10
+      }),
+    enabled: Boolean(selectedAutomationDefinitionId)
+  })
+  const selectedAutomationResults = React.useMemo(
+    () =>
+      selectedAutomationDefinitionId
+        ? displayedResults.filter(
+            (result) =>
+              result.taskId === `automation_definition:${selectedAutomationDefinitionId}`
+          )
+        : [],
+    [displayedResults, selectedAutomationDefinitionId]
+  )
   const editingAutomationDefinitionId = React.useMemo(
     () =>
       editingAutomationTask
@@ -484,6 +567,18 @@ export const ScheduledTasksPage: React.FC = () => {
 
   const refreshTasks = async () => {
     await tasksQuery.refetch()
+  }
+
+  const refreshExecutionState = async () => {
+    await refreshTasks()
+    if (resultsCapabilityMode !== "projected_signals") {
+      await normalizedResultsQuery.refetch()
+    }
+    if (selectedAutomationDefinitionId) {
+      await selectedAutomationRunsQuery.refetch()
+      await selectedAutomationAuditQuery.refetch()
+      await selectedAutomationDefinitionQuery.refetch()
+    }
   }
 
   const readScheduledTaskControlPlaneError = (
@@ -647,6 +742,77 @@ export const ScheduledTasksPage: React.FC = () => {
     }
   }
 
+  const handleRunAutomationDefinition = async (task: ScheduledTask) => {
+    setAutomationErrorMessage(null)
+    try {
+      const definitionId = getAutomationDefinitionIdForTask(task)
+      await createScheduledTaskRun(definitionId)
+      message.success("Run queued")
+      await refreshExecutionState()
+    } catch (error) {
+      const messageText = readScheduledTaskControlPlaneError(
+        error,
+        "Unable to queue run"
+      )
+      setAutomationErrorMessage(messageText)
+      message.error(messageText)
+    }
+  }
+
+  const handleAutomationResolutionAction = async (
+    task: ScheduledTask,
+    action: "mark_solved" | "reopen"
+  ) => {
+    setAutomationErrorMessage(null)
+    try {
+      const definitionId = getAutomationDefinitionIdForTask(task)
+      if (action === "mark_solved") {
+        await markScheduledTaskDefinitionSolved(definitionId, {
+          resolved_result_id: selectedTaskLatestResult?.resultId ?? undefined
+        })
+        message.success("Definition marked solved")
+      } else {
+        await reopenScheduledTaskDefinition(definitionId, {
+          target_lifecycle: "paused"
+        })
+        message.success("Definition reopened")
+      }
+      await refreshExecutionState()
+    } catch (error) {
+      const messageText = readScheduledTaskControlPlaneError(
+        error,
+        "Unable to update automation resolution"
+      )
+      setAutomationErrorMessage(messageText)
+      message.error(messageText)
+    }
+  }
+
+  const handleReviewResult = async (result: ScheduledTaskResultItem) => {
+    if (!result.resultId) return
+
+    setAutomationErrorMessage(null)
+    try {
+      await updateScheduledTaskResultReview(result.resultId, {
+        review_state: "read"
+      })
+      message.success("Result marked reviewed")
+      if (resultsCapabilityMode !== "projected_signals") {
+        await normalizedResultsQuery.refetch()
+      }
+      if (linkedResultQuery.data?.id === result.resultId) {
+        await linkedResultQuery.refetch()
+      }
+    } catch (error) {
+      const messageText = readScheduledTaskControlPlaneError(
+        error,
+        "Unable to update result review"
+      )
+      setAutomationErrorMessage(messageText)
+      message.error(messageText)
+    }
+  }
+
   const handleTabChange = (tab: string) => {
     updateRoute({ tab: tab as ScheduledTaskTabId })
   }
@@ -709,9 +875,15 @@ export const ScheduledTasksPage: React.FC = () => {
   const hasResultRouteTarget =
     routeState.tab === "results" &&
     Boolean(routeState.resultId || routeState.runId || routeState.taskId)
+  const hasLoadedResultData =
+    resultsCapabilityMode === "projected_signals" ||
+    normalizedResultsQuery.isFetched ||
+    normalizedResultsQuery.isError
   const missingRouteResult =
     hasLoadedTasks &&
+    hasLoadedResultData &&
     hasResultRouteTarget &&
+    !linkedResultQuery.isFetching &&
     selectedResult === null
 
   const renderOverviewTab = () => (
@@ -720,7 +892,7 @@ export const ScheduledTasksPage: React.FC = () => {
         <ScheduledTaskOverview
           tasks={tasks}
           partial={Boolean(tasksQuery.data?.partial)}
-          results={projectedResults}
+          results={resultsList}
           onOpenResult={openResultSignal}
         />
       ) : null}
@@ -753,9 +925,13 @@ export const ScheduledTasksPage: React.FC = () => {
         <DesignSystemAlert variant="warning" title="Result signal not found." />
       ) : null}
       <ScheduledTaskResultsPanel
-        results={projectedResults}
+        results={resultsList}
         taskCount={tasks.length}
-        capabilityMode="projected_signals"
+        capabilityMode={
+          normalizedResultsQuery.isSuccess
+            ? resultsCapabilityMode
+            : "projected_signals"
+        }
         onCreateTask={openCreateReminder}
         onOpenResult={openResultSignal}
       />
@@ -783,7 +959,7 @@ export const ScheduledTasksPage: React.FC = () => {
       {hasLoadedTasks && tasks.length > 0 ? (
         <ScheduledTaskTable
           tasks={tasks}
-          results={projectedResults}
+          results={resultsList}
           onCreateReminder={openCreateReminder}
           onInspectTask={openTaskDetail}
           onOpenTaskResults={openTaskResults}
@@ -942,6 +1118,8 @@ export const ScheduledTasksPage: React.FC = () => {
               task={selectedTask}
               latestResult={selectedTaskLatestResult}
               automationDefinition={selectedAutomationDefinitionQuery.data ?? null}
+              automationRuns={selectedAutomationRunsQuery.data?.items ?? []}
+              automationResults={selectedAutomationResults}
               automationPreviewHistory={selectedAutomationPreviewsQuery.data?.items ?? []}
               automationAuditEvents={selectedAutomationAuditQuery.data?.items ?? []}
               onClose={closeTaskDetail}
@@ -959,6 +1137,15 @@ export const ScheduledTasksPage: React.FC = () => {
               }}
               onDuplicateAutomationDefinition={(task) => {
                 void handleAutomationLifecycleAction(task, "duplicate")
+              }}
+              onRunAutomationDefinition={(task) => {
+                void handleRunAutomationDefinition(task)
+              }}
+              onMarkAutomationDefinitionSolved={(task) => {
+                void handleAutomationResolutionAction(task, "mark_solved")
+              }}
+              onReopenAutomationDefinition={(task) => {
+                void handleAutomationResolutionAction(task, "reopen")
               }}
             />
           ) : null}
@@ -1012,7 +1199,9 @@ export const ScheduledTasksPage: React.FC = () => {
               open
               result={selectedResult}
               onClose={closeResultDetail}
-              onReviewResult={() => undefined}
+              onReviewResult={(result) => {
+                void handleReviewResult(result)
+              }}
               onRetryRun={() => undefined}
             />
           ) : null}

@@ -6,6 +6,10 @@ from typing import Any, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import (
+    canonical_provider_name,
+)
+
 from .prompt_studio_base import EvaluationStatus, TimestampMixin, UUIDMixin
 
 ########################################################################################################################
@@ -83,6 +87,7 @@ class RunTestCasesSimpleRequest(BaseModel):
 
     prompt_id: int
     test_case_ids: list[Union[int, str]] = Field(default_factory=list)
+    provider: str = "openai"
     model: Optional[str] = None
     # Back-compat: allow ignored project_id
     project_id: Optional[int] = None
@@ -101,6 +106,14 @@ class RunTestCasesSimpleRequest(BaseModel):
                     raise ValueError(f"test_case_ids must contain only integers, got: {t}") from None
             return out
         return v
+
+    @field_validator("provider")
+    @classmethod
+    def _normalize_provider(cls, value: str) -> str:
+        provider = canonical_provider_name(value)
+        if not provider:
+            raise ValueError("provider must be a non-empty string")
+        return provider
 
 ########################################################################################################################
 # Test Run Schemas
@@ -135,6 +148,31 @@ class TestRunResponse(TestRunBase, UUIDMixin):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+class TestRunHistoryResponse(TestRunResponse):
+    """Read existing snapshots honestly and expose only recorded public parameters."""
+    inputs: Optional[dict[str, Any]] = None
+    outputs: Optional[dict[str, Any]] = None
+    scores: Optional[dict[str, Any]] = None
+    created_at: Optional[datetime] = None
+    prompt_name: Optional[str] = None
+    prompt_version_number: Optional[int] = None
+    prompt_system_prompt: Optional[str] = None
+    prompt_user_prompt: Optional[str] = None
+    prompt_format: Optional[str] = None
+    prompt_schema_version: Optional[int] = None
+    prompt_definition: Optional[dict[str, Any]] = None
+    prompt_deleted: Optional[bool] = None
+
+    @field_validator("model_params", mode="before")
+    @classmethod
+    def _public_model_params(cls, value: Any) -> Optional[dict[str, Any]]:
+        if not isinstance(value, dict):
+            return None
+        return {key: item for key, item in value.items()
+                if (key == "provider" and isinstance(item, str))
+                or (key == "temperature" and type(item) in (int, float))
+                or (key == "max_tokens" and type(item) is int)}
 
 class BatchTestRequest(BaseModel):
     """Batch test execution request"""

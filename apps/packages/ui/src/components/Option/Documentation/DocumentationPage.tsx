@@ -9,6 +9,7 @@ import { PageShell } from "@/components/Common/PageShell"
 import { classNames } from "@/libs/class-name"
 import { withTemplateFallback } from "@/utils/template-guards"
 import { textContainsQuery } from "@/utils/text-highlight"
+import { DOCUMENTATION_SOURCE_PATHS } from "./source-paths"
 
 const Markdown = React.lazy(() => import("@/components/Common/Markdown"))
 
@@ -48,7 +49,7 @@ type DocLoadState = {
 const EXTENSION_DOC_IMPORTS: DocImportMap =
   typeof import.meta?.glob === "function"
     ? import.meta.glob<string>(
-        "/Docs/User_Documentation/**/*.{md,mdx}",
+        "../../../../../../extension/docs/User_Documentation/**/*.{md,mdx}",
         { query: "?raw", import: "default" }
       )
     : {}
@@ -98,10 +99,11 @@ const buildDocs = (
 ): DocumentationDocEntry[] =>
   Object.keys(imports)
     .map((path) => {
-      const fullPath = normalizePath(path)
-      const relativePath = fullPath.startsWith(`${baseDir}/`)
-        ? fullPath.slice(baseDir.length + 1)
-        : fullPath
+      const importPath = normalizePath(path)
+      const relativePath = importPath.startsWith(`${baseDir}/`)
+        ? importPath.slice(baseDir.length + 1)
+        : importPath
+      const fullPath = `${DOCUMENTATION_SOURCE_PATHS[source]}/${relativePath}`
       return {
         id: `${source}:${fullPath}`,
         title: fileTitleFromPath(relativePath),
@@ -128,12 +130,12 @@ const resolveSelectedDocSelection = (
 const EXTENSION_DOCS = buildDocs(
   EXTENSION_DOC_IMPORTS,
   "extension",
-  "Docs/User_Documentation"
+  "../../../../../../extension/docs/User_Documentation"
 )
 const SERVER_DOCS = buildDocs(
   SERVER_DOC_IMPORTS,
   "server",
-  "Docs/Published"
+  DOCUMENTATION_SOURCE_PATHS.server
 )
 
 const buildFallbackDoc = (
@@ -159,34 +161,26 @@ Add markdown files under ${baseDir} to populate this section.
 })
 
 const EXTENSION_FALLBACK_DOCS: DocumentationDocEntry[] = [
-  buildFallbackDoc("extension", "Extension Documentation", "Docs/User_Documentation")
+  buildFallbackDoc("extension", "Extension Documentation", DOCUMENTATION_SOURCE_PATHS.extension)
 ]
 
 const SERVER_FALLBACK_DOCS: DocumentationDocEntry[] = [
-  buildFallbackDoc("server", "Server Documentation", "Docs/Published")
+  buildFallbackDoc("server", "Server Documentation", DOCUMENTATION_SOURCE_PATHS.server)
 ]
-
-const EXTENSION_DOCS_WITH_FALLBACK =
-  EXTENSION_DOCS.length > 0 ? EXTENSION_DOCS : EXTENSION_FALLBACK_DOCS
-
-const SERVER_DOCS_WITH_FALLBACK =
-  SERVER_DOCS.length > 0 ? SERVER_DOCS : SERVER_FALLBACK_DOCS
 
 const hasRealDocs = (docs: DocumentationDocEntry[]) =>
   docs.some((doc) => !doc.isFallback)
 
 const resolveDocsBySource = (
   docsBySource?: Partial<DocumentationDocsBySource>
-): DocumentationDocsBySource => ({
-  extension:
-    docsBySource?.extension && docsBySource.extension.length > 0
-      ? docsBySource.extension
-      : EXTENSION_DOCS_WITH_FALLBACK,
-  server:
-    docsBySource?.server && docsBySource.server.length > 0
-      ? docsBySource.server
-      : SERVER_DOCS_WITH_FALLBACK
-})
+): DocumentationDocsBySource => {
+  const extension = docsBySource ? docsBySource.extension : EXTENSION_DOCS
+  const server = docsBySource ? docsBySource.server : SERVER_DOCS
+  return {
+    extension: extension?.length ? extension : EXTENSION_FALLBACK_DOCS,
+    server: server?.length ? server : SERVER_FALLBACK_DOCS
+  }
+}
 
 const pickDefaultActiveSource = (
   docsBySource: DocumentationDocsBySource
@@ -232,11 +226,11 @@ export const DocumentationPage: React.FC<DocumentationPageProps> = ({
           "option:documentation.sourceExtension",
           "tldw browser extension"
         ),
-        path: "Docs/User_Documentation"
+        path: DOCUMENTATION_SOURCE_PATHS.extension
       },
       server: {
         label: t("option:documentation.sourceServer", "tldw_server"),
-        path: "Docs/Published"
+        path: DOCUMENTATION_SOURCE_PATHS.server
       }
     }),
     [t]
@@ -614,11 +608,11 @@ export const DocumentationPage: React.FC<DocumentationPageProps> = ({
                 "option:documentation.sourceHint",
                 "Sources: {{extensionPath}} and {{serverPath}}",
                 {
-                  extensionPath: "Docs/User_Documentation",
-                  serverPath: "Docs/Published"
+                  extensionPath: DOCUMENTATION_SOURCE_PATHS.extension,
+                  serverPath: DOCUMENTATION_SOURCE_PATHS.server
                 }
               ),
-              "Sources: Docs/User_Documentation and Docs/Published"
+              `Sources: ${DOCUMENTATION_SOURCE_PATHS.extension} and ${DOCUMENTATION_SOURCE_PATHS.server}`
             )}
           </p>
         </div>

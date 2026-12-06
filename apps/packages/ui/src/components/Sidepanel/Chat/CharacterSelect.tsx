@@ -8,8 +8,8 @@ import { useTranslation } from "react-i18next"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useStorage } from "@plasmohq/storage/hook"
-import { browser } from "wxt/browser"
 import { collectGreetings, pickGreeting } from "@/utils/character-greetings"
+import { createImageDataUrl, safeImageUrl } from "@/utils/image-utils"
 import {
   CHARACTER_MOOD_OPTIONS,
   getCharacterMoodImagesFromExtensions,
@@ -31,12 +31,11 @@ import { useConfirmModal } from "@/hooks/useConfirmModal"
 import { useSelectedCharacter } from "@/hooks/useSelectedCharacter"
 import { useSelectedAssistant } from "@/hooks/useSelectedAssistant"
 import { useClearChat } from "@/hooks/chat/useClearChat"
+import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import { captureChatDraftSource, hasTemporaryChatContent } from "@/hooks/chat/chat-draft-transition"
 import { useStoreMessageOption } from "@/store/option"
-import { getBrowserRuntime, isExtensionRuntime } from "@/utils/browser-runtime"
 import {
-  buildCharactersHash as buildCharactersHashUrl,
-  buildCharactersRoute as buildCharactersRouteUrl,
-  resolveCharactersDestinationMode
+  openCharactersWorkspace as openCharactersWorkspaceRoute
 } from "@/utils/characters-route"
 import type { PersonaInfo } from "@/routes/personaTypes"
 import type {
@@ -90,6 +89,13 @@ const GREETING_RETRY_DELAY_MS = 800
 const MAX_PERSONA_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_MOOD_IMAGE_BYTES = 5 * 1024 * 1024
 
+const resolveAssistantAvatar = (
+  avatarUrl: unknown,
+  imageBase64?: unknown
+): string | null =>
+  safeImageUrl(avatarUrl) ??
+  (typeof imageBase64 === "string" ? createImageDataUrl(imageBase64) : null)
+
 const delayWithAbort = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
     if (!signal) {
@@ -142,8 +148,17 @@ export const CharacterSelect: React.FC<Props> = ({
     useSelectedCharacter<StoredCharacter | null>(null)
   const [selectedAssistant, setSelectedAssistant] = useSelectedAssistant(null)
   const clearChat = useClearChat()
-  const messages = useStoreMessageOption((state) => state.messages)
-  const serverChatId = useStoreMessageOption((state) => state.serverChatId)
+  const captureSelectionFence = useHistorySelectionContext()?.fence
+  // Derived boolean subscription (WP-06): the component only consumes the
+  // transcript through hasActiveChat, so subscribing to the boolean keeps
+  // message-text updates (streaming flushes) from re-rendering this tree.
+  const hasActiveChat = useStoreMessageOption(
+    (state) =>
+      Boolean(state.serverChatId) ||
+      state.messages.some(
+        (message) => message.messageType !== "character:greeting"
+      )
+  )
   const [userDisplayName, setUserDisplayName] = useStorage(
     "chatUserDisplayName",
     ""
@@ -265,7 +280,7 @@ export const CharacterSelect: React.FC<Props> = ({
     openAssistantSelect(openRequest.tab)
   }, [openAssistantSelect, openRequest])
 
-  const { data: characters = [], isLoading, refetch } = useQuery<
+  const { data: characters = [], isLoading, isFetching: charactersFetching, isError: charactersError, refetch } = useQuery<
     CharacterApiResponse[]
   >({
     queryKey: ["characters-list"],
@@ -277,7 +292,7 @@ export const CharacterSelect: React.FC<Props> = ({
     enabled: !!hasCharacters,
     staleTime: 5 * 60 * 1000 // 5 minutes
   })
-  const { data: personas = [] } = useQuery<PersonaInfo[]>({
+  const { data: personas = [], isLoading: personasLoading, isFetching: personasFetching, isError: personasError, refetch: refetchPersonas } = useQuery<PersonaInfo[]>({
     queryKey: ["persona-profiles", "sidepanel-character-select"],
     queryFn: async () => {
       await tldwClient.initialize().catch(() => null)
@@ -288,26 +303,44 @@ export const CharacterSelect: React.FC<Props> = ({
     staleTime: 5 * 60 * 1000
   })
 
+  const normalizedCharacters = useMemo<CharacterApiResponse[]>(
+    () =>
+      (characters || []).map((character) => ({
+        ...character,
+        avatar_url: resolveAssistantAvatar(
+          character.avatar_url,
+          character.image_base64
+        )
+      })),
+    [characters]
+  )
+  const normalizedPersonas = useMemo<PersonaInfo[]>(
+    () =>
+      (personas || []).map((persona) => ({
+        ...persona,
+        avatar_url: resolveAssistantAvatar(persona.avatar_url)
+      })),
+    [personas]
+  )
+
   // Filter characters based on search
   const filteredCharacters = useMemo<CharacterApiResponse[]>(() => {
-    if (!characters) return []
-    if (!searchText.trim()) return characters
+    if (!searchText.trim()) return normalizedCharacters
     const q = searchText.toLowerCase()
-    return characters.filter(
+    return normalizedCharacters.filter(
       (char) =>
         char.name?.toLowerCase().includes(q) ||
         char.description?.toLowerCase().includes(q) ||
         char.tags?.some((tag) => tag.toLowerCase().includes(q))
     )
-  }, [characters, searchText])
+  }, [normalizedCharacters, searchText])
   const filteredPersonas = useMemo<PersonaInfo[]>(() => {
-    if (!personas) return []
-    if (!searchText.trim()) return personas
+    if (!searchText.trim()) return normalizedPersonas
     const q = searchText.toLowerCase()
-    return personas.filter((persona) =>
+    return normalizedPersonas.filter((persona) =>
       String(persona.name || "").toLowerCase().includes(q)
     )
-  }, [personas, searchText])
+  }, [normalizedPersonas, searchText])
 
   const favoriteIndex = useMemo(() => {
     const ids = new Set<string>()
@@ -380,28 +413,28 @@ export const CharacterSelect: React.FC<Props> = ({
   }, [filteredCharacters, getCharacterDisplayName, isFavoriteCharacter, sortMode])
 
   const selectedCharacter = useMemo(() => {
-    if (!selectedCharacterId || !characters) return null
-    return characters.find(
+    if (!selectedCharacterId) return null
+    return normalizedCharacters.find(
       (char) => String(char.id) === String(selectedCharacterId)
     )
-  }, [characters, selectedCharacterId])
+  }, [normalizedCharacters, selectedCharacterId])
   const selectedPersona = useMemo(() => {
     if (selectedAssistant?.kind !== "persona") return null
     return (
-      personas.find(
+      normalizedPersonas.find(
         (persona) => String(persona.id ?? "") === String(selectedAssistant.id)
       ) ??
       selectedAssistant
     )
-  }, [personas, selectedAssistant])
+  }, [normalizedPersonas, selectedAssistant])
   const selectedPersonaSource = useMemo(() => {
     if (selectedAssistant?.kind !== "persona") return null
-    return personas.some(
+    return normalizedPersonas.some(
       (persona) => String(persona.id ?? "") === String(selectedAssistant.id)
     )
       ? "catalog"
       : "selected-assistant-fallback"
-  }, [personas, selectedAssistant])
+  }, [normalizedPersonas, selectedAssistant])
   const selectedCharacterMoodImages = useMemo(
     () =>
       getCharacterMoodImagesFromExtensions(
@@ -409,12 +442,6 @@ export const CharacterSelect: React.FC<Props> = ({
       ),
     [selectedCharacter?.extensions, selectedCharacterStored?.extensions]
   )
-  const hasActiveChat = useMemo(() => {
-    if (serverChatId) return true
-    return messages.some(
-      (message) => message.messageType !== "character:greeting"
-    )
-  }, [messages, serverChatId])
   const hasUserPersonaImage = useMemo(() => {
     return (
       typeof userPersonaImage === "string" &&
@@ -492,13 +519,10 @@ export const CharacterSelect: React.FC<Props> = ({
       const id = character?.id
       const name = character?.name
       if (!id || !name) return null
-      const avatar =
-        character.avatar_url ||
-        (character.image_base64
-          ? `data:${character.image_mime || "image/png"};base64,${
-              character.image_base64
-            }`
-          : undefined)
+      const avatar = resolveAssistantAvatar(
+        character.avatar_url,
+        character.image_base64
+      )
       return {
         id: String(id),
         name,
@@ -1018,9 +1042,9 @@ export const CharacterSelect: React.FC<Props> = ({
       }
 
       if (hasActiveChat) {
-        const confirmed = await confirmCharacterSwitch(stored?.name)
-        if (!confirmed) return
-        clearChat()
+        const source = captureChatDraftSource(captureSelectionFence?.())
+        if (!hasTemporaryChatContent(useStoreMessageOption.getState()) && !await confirmCharacterSwitch(stored?.name)) return
+        if (!source.isCurrent() || clearChat() === false) return
       }
 
       greetingRetryAbortRef.current?.abort()
@@ -1105,6 +1129,7 @@ export const CharacterSelect: React.FC<Props> = ({
     [
       buildStoredCharacter,
       clearChat,
+      captureSelectionFence,
       confirmCharacterSwitch,
       hasActiveChat,
       notification,
@@ -1119,12 +1144,12 @@ export const CharacterSelect: React.FC<Props> = ({
   const handleSelect = React.useCallback(
     (id: string | null) => {
       const selected = id
-        ? characters?.find((char) => String(char.id) === String(id))
+        ? normalizedCharacters.find((char) => String(char.id) === String(id))
         : null
       const stored = selected ? buildStoredCharacter(selected) : null
       void applySelection(id, stored)
     },
-    [applySelection, buildStoredCharacter, characters]
+    [applySelection, buildStoredCharacter, normalizedCharacters]
   )
 
   const handlePersonaSelect = React.useCallback(
@@ -1143,9 +1168,9 @@ export const CharacterSelect: React.FC<Props> = ({
         return
       }
       if (hasActiveChat) {
-        const confirmed = await confirmCharacterSwitch(selection.name)
-        if (!confirmed) return
-        clearChat()
+        const source = captureChatDraftSource(captureSelectionFence?.())
+        if (!hasTemporaryChatContent(useStoreMessageOption.getState()) && !await confirmCharacterSwitch(selection.name)) return
+        if (!source.isCurrent() || clearChat() === false) return
       }
       greetingRetryAbortRef.current?.abort()
       greetingRetryAbortRef.current = null
@@ -1156,6 +1181,7 @@ export const CharacterSelect: React.FC<Props> = ({
     },
     [
       clearChat,
+      captureSelectionFence,
       confirmCharacterSwitch,
       hasActiveChat,
       selectedAssistant?.id,
@@ -1317,61 +1343,14 @@ export const CharacterSelect: React.FC<Props> = ({
     t
   ])
 
-  const buildCharactersRoute = React.useCallback((create?: boolean) => {
-    return buildCharactersRouteUrl({ from: "sidepanel-character-select", create })
-  }, [])
-
-  const buildCharactersHash = React.useCallback((create?: boolean) => {
-    return buildCharactersHashUrl({ from: "sidepanel-character-select", create })
-  }, [])
-
   const openCharactersWorkspace = React.useCallback(
     async (options?: { create?: boolean }) => {
-      if (typeof window === "undefined") return
-      const route = buildCharactersRoute(options?.create)
-      const hash = buildCharactersHash(options?.create)
-      const pathname = window.location.pathname || ""
-      const optionsPath = `/options.html${hash}`
-      const runtime = getBrowserRuntime()
-      const mode = resolveCharactersDestinationMode({
-        pathname,
-        extensionRuntime: isExtensionRuntime(runtime)
+      await openCharactersWorkspaceRoute({
+        from: "sidepanel-character-select",
+        create: options?.create
       })
-
-      if (mode === "options-in-place") {
-        const base = window.location.href.replace(/#.*$/, "")
-        window.location.href = `${base}${hash}`
-        return
-      }
-
-      if (mode === "options-tab") {
-        const url = runtime?.getURL ? runtime.getURL(optionsPath) : optionsPath
-        try {
-          if (browser.tabs?.create) {
-            await browser.tabs.create({ url })
-            return
-          }
-        } catch (error) {
-          console.debug(
-            "[CharacterSelect] Failed to open characters workspace tab:",
-            error
-          )
-        }
-
-        window.open(url, "_blank")
-        return
-      }
-
-      try {
-        window.open(route, "_blank")
-      } catch (error) {
-        console.debug(
-          "[CharacterSelect] Failed to open characters workspace route:",
-          error
-        )
-      }
     },
-    [buildCharactersHash, buildCharactersRoute]
+    []
   )
 
   const createCharacterItem = React.useCallback(
@@ -1635,6 +1614,17 @@ export const CharacterSelect: React.FC<Props> = ({
       )
     }
 
+    if (personasLoading) {
+      return <p role="status" className="px-3 py-4 text-sm text-text-muted">{t("common:loading.title", "Loading...")}</p>
+    }
+    if (personasError) {
+      return <div role="alert" className="space-y-2 px-3 py-4 text-sm text-text-muted">
+        <p>{t("sidepanel:characterSelect.personasLoadFailed", "Personas could not be loaded. Check your connection, then retry.")}</p>
+        <button type="button" disabled={personasFetching} onClick={() => void refetchPersonas()}
+          className="min-h-9 rounded border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus">{t("common:retry", "Retry")}</button>
+      </div>
+    }
+
     if (filteredPersonas.length === 0) {
       return (
         <div className="px-3 py-4 text-center text-sm text-text-subtle">
@@ -1686,6 +1676,10 @@ export const CharacterSelect: React.FC<Props> = ({
     )
   }, [
     filteredPersonas,
+    personasLoading,
+    personasError,
+    personasFetching,
+    refetchPersonas,
     handlePersonaSelect,
     hasPersona,
     searchText,
@@ -1846,7 +1840,13 @@ export const CharacterSelect: React.FC<Props> = ({
                 })}
               </div>
             ) : null}
-            {activeTab === "persona" ? personaPanel : menu}
+            {activeTab === "persona" ? personaPanel : charactersError ? (
+              <div role="alert" className="space-y-2 px-3 py-4 text-sm text-text-muted">
+                <p>{t("sidepanel:characterSelect.charactersLoadFailed", "Characters could not be loaded. Check your connection, then retry.")}</p>
+                <button type="button" disabled={charactersFetching} onClick={() => void refetch()}
+                  className="min-h-9 rounded border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus">{t("common:retry", "Retry")}</button>
+              </div>
+            ) : menu}
           </div>
         )}
         placement="topLeft"

@@ -66,7 +66,7 @@ const flashcardMocks = vi.hoisted(() => ({
 
 const browserMocks = vi.hoisted(() => ({
   runtimeGetURL: vi.fn((path: string) => `chrome-extension://flashcards${path}`),
-  tabsCreate: vi.fn(async () => undefined),
+  tabsCreate: vi.fn(async (): Promise<{ id: number } | undefined> => ({ id: 5 })),
   tabsQuery: vi.fn(async () => [
     {
       id: 42,
@@ -142,7 +142,21 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
-describe("sidepanel flashcards route", () => {
+const capturedOwnerOptions = {
+  requestScope: expect.objectContaining({
+    userId: 1,
+    config: expect.objectContaining({ serverUrl: "https://selection.test", authMode: "multi-user" })
+  }),
+  signal: expect.objectContaining({ aborted: false })
+}
+
+// This suite renders a full antd tree (Modal, Form, Select, autoSize
+// TextAreas) under jsdom, where every userEvent interaction costs multiple
+// hundred milliseconds of act() flushing and the cost compounds over the run.
+// The multi-interaction tests legitimately need more than the 5s default, so
+// give the whole suite generous headroom, matching other antd-heavy suites
+// (e.g. RecipesTab.launch, Dictionaries Manager).
+describe("sidepanel flashcards route", { timeout: 60_000 }, () => {
   let currentTemplates: TemplateFixture[]
   let currentReviewCard: ReviewCardFixture | null
   let reviewQueryError: boolean
@@ -150,6 +164,11 @@ describe("sidepanel flashcards route", () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    window.localStorage.clear()
+    window.localStorage.setItem("tldwConfig", JSON.stringify({ serverUrl: "https://selection.test", authMode: "multi-user", accessToken: `test.${btoa(JSON.stringify({ sub: "1" }))}.signature` }))
+    let tail = Promise.resolve()
+    const locks = { request: (_name: string, work: () => unknown) => { const next = tail.then(work); tail = next.then(() => undefined, () => undefined); return next } }
+    vi.stubGlobal("navigator", new Proxy(window.navigator, { get: (target, key) => key === "locks" ? locks : Reflect.get(target, key, target) }))
     translationMocks.t.mockClear()
     browserMocks.runtimeGetURL.mockReset()
     browserMocks.tabsCreate.mockReset()
@@ -231,7 +250,7 @@ describe("sidepanel flashcards route", () => {
     browserMocks.runtimeGetURL.mockImplementation(
       (path: string) => `chrome-extension://flashcards${path}`
     )
-    browserMocks.tabsCreate.mockResolvedValue(undefined)
+    browserMocks.tabsCreate.mockResolvedValue({ id: 5 })
     browserMocks.tabsQuery.mockResolvedValue([
       {
         id: 42,
@@ -407,6 +426,7 @@ describe("sidepanel flashcards route", () => {
       expect(flashcardMocks.reviewFlashcardMutateAsync).toHaveBeenCalledTimes(1)
     })
     expect(flashcardMocks.reviewFlashcardMutateAsync).toHaveBeenCalledWith({
+      options: capturedOwnerOptions,
       cardUuid: "review-card-1",
       rating: 3,
       answerTimeMs: expect.any(Number)
@@ -434,6 +454,7 @@ describe("sidepanel flashcards route", () => {
       expect(flashcardMocks.reviewFlashcardMutateAsync).toHaveBeenCalledTimes(1)
     })
     expect(flashcardMocks.reviewFlashcardMutateAsync).toHaveBeenCalledWith({
+      options: capturedOwnerOptions,
       cardUuid: "review-card-1",
       rating,
       answerTimeMs: expect.any(Number)
@@ -533,6 +554,7 @@ describe("sidepanel flashcards route", () => {
       () => new Promise(() => undefined)
     )
     render(<SidepanelFlashcards />)
+    await waitFor(() => expect(screen.getByRole("button", { name: "Review due card" })).toBeEnabled())
 
     fireEvent.click(screen.getByRole("button", { name: "Review due card" }))
     fireEvent.click(screen.getByRole("button", { name: "Reveal answer" }))
@@ -677,6 +699,7 @@ describe("sidepanel flashcards route", () => {
       expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledTimes(1)
     })
     expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledWith({
+      requestOptions: capturedOwnerOptions,
       deck_id: 7,
       front: "What does ATP mean?",
       back: "The cell's energy currency",
@@ -735,6 +758,7 @@ describe("sidepanel flashcards route", () => {
       expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledTimes(1)
     })
     expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledWith({
+      requestOptions: capturedOwnerOptions,
       deck_id: 7,
       front: "What does ATP mean?",
       back: "The cell's energy currency",
@@ -779,6 +803,7 @@ describe("sidepanel flashcards route", () => {
       expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledTimes(1)
     })
     expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledWith({
+      requestOptions: capturedOwnerOptions,
       deck_id: 7,
       front: "What does ATP mean?",
       back: "The cell's energy currency",
@@ -824,17 +849,17 @@ describe("sidepanel flashcards route", () => {
 
     const generatePath = browserMocks.runtimeGetURL.mock.calls
       .map(([path]) => path)
-      .find((path) => path.includes("generate=1"))
+      .find((path) => path.includes("generate_handoff="))
     expect(generatePath).toBeTruthy()
-    expect(generatePath).toContain("/options.html#/flashcards?")
+    expect(generatePath).toContain("options.html#/flashcards?")
 
     const query = generatePath?.slice(generatePath.indexOf("?") + 1) ?? ""
     const params = new URLSearchParams(query)
     expect(params.get("tab")).toBe("importExport")
-    expect(params.get("generate")).toBe("1")
-    expect(params.get("generate_text")).toBe("Key concept from the active page")
-    expect(params.get("generate_source_id")).toBe("https://example.test/source")
-    expect(params.get("generate_source_title")).toBe("Selection Source")
+    expect(params.get("generate_handoff")).toBeTruthy()
+    expect(params.has("generate_text")).toBe(false)
+    expect(generatePath).not.toContain("Selection Source")
+    expect(generatePath).not.toContain("Key concept")
     expect(browserMocks.tabsCreate).toHaveBeenCalledWith({
       url: `chrome-extension://flashcards${generatePath}`
     })
@@ -855,6 +880,7 @@ describe("sidepanel flashcards route", () => {
       expect(flashcardMocks.generateFlashcardsMutateAsync).toHaveBeenCalledTimes(1)
     })
     expect(flashcardMocks.generateFlashcardsMutateAsync).toHaveBeenCalledWith({
+      requestOptions: capturedOwnerOptions,
       text: "Key concept from the active page",
       numCards: 3,
       cardType: "basic",
@@ -879,6 +905,7 @@ describe("sidepanel flashcards route", () => {
       expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledTimes(1)
     })
     expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledWith({
+      requestOptions: capturedOwnerOptions,
       deck_id: 7,
       front: "What does ATP do?",
       back: "ATP stores and transfers cellular energy.",
@@ -898,6 +925,7 @@ describe("sidepanel flashcards route", () => {
       expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledTimes(2)
     })
     expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenLastCalledWith({
+      requestOptions: capturedOwnerOptions,
       deck_id: 7,
       front: "What is {{c1::mitochondrial respiration}}?",
       back: "A process that produces ATP from nutrients.",
@@ -918,6 +946,8 @@ describe("sidepanel flashcards route", () => {
     const generateDraftCardsButton = screen.getByRole("button", {
       name: "Generate draft cards"
     })
+
+    await waitFor(() => expect(generateDraftCardsButton).toBeEnabled())
 
     await act(async () => {
       fireEvent.click(generateDraftCardsButton)
@@ -940,6 +970,8 @@ describe("sidepanel flashcards route", () => {
     const generateFromSelectionButton = screen.getByRole("button", {
       name: "Generate from selection"
     })
+
+    await waitFor(() => expect(generateDraftCardsButton).toBeEnabled())
 
     await act(async () => {
       fireEvent.click(generateDraftCardsButton)
@@ -1073,6 +1105,7 @@ describe("sidepanel flashcards route", () => {
       expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledTimes(1)
     })
     expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledWith({
+      requestOptions: capturedOwnerOptions,
       deck_id: 7,
       front: "Edited question",
       back: "Edited answer",
@@ -1110,6 +1143,7 @@ describe("sidepanel flashcards route", () => {
       expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledTimes(1)
     })
     expect(flashcardMocks.createFlashcardMutateAsync).toHaveBeenCalledWith({
+      requestOptions: capturedOwnerOptions,
       deck_id: 7,
       front: "Selection Source",
       back: "First queued answer",
@@ -1415,6 +1449,31 @@ describe("sidepanel flashcards route", () => {
     )
   })
 
+  it.each([
+    "Capture page selection",
+    "Generate draft cards",
+    "Generate from selection"
+  ])("explains a restricted page before %s while preserving queued work", async (action) => {
+    const user = userEvent.setup()
+    render(<SidepanelFlashcards />)
+    await user.click(screen.getByRole("button", { name: "Capture page selection" }))
+    browserMocks.executeScript.mockClear()
+    browserMocks.tabsQuery.mockResolvedValueOnce([
+      { id: 42, title: "Version", url: "chrome://version" }
+    ])
+
+    await user.click(screen.getByRole("button", { name: action }))
+
+    expect(await screen.findByText(
+      "This browser page blocks selection capture. Open a regular web page and select text, or paste text into Create & Import."
+    )).toBeInTheDocument()
+    expect(screen.getByLabelText("Back")).toHaveValue("Key concept from the active page")
+    expect(browserMocks.executeScript).not.toHaveBeenCalled()
+    expect(flashcardMocks.generateFlashcardsMutateAsync).not.toHaveBeenCalled()
+    expect(flashcardMocks.createFlashcardMutateAsync).not.toHaveBeenCalled()
+    expect(browserMocks.tabsCreate).not.toHaveBeenCalled()
+  })
+
   it("uses capture wording when no active page tab is available", async () => {
     browserMocks.tabsQuery.mockResolvedValueOnce([])
     const user = userEvent.setup()
@@ -1444,3 +1503,11 @@ describe("sidepanel flashcards route", () => {
     expect(browserMocks.tabsCreate).not.toHaveBeenCalled()
   })
 })
+
+vi.mock("@plasmohq/storage", async () => import("../../../../../tldw-frontend/extension/shims/plasmo-storage"));
+vi.mock("@/services/tldw/deployment-mode", () => ({ isHostedTldwDeployment: () => false }));
+vi.mock("@/utils/browser-runtime", () => ({ isExtensionRuntime: () => true }));
+vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: { initialize: async () => {}, ensureConfigForRequest: async () => JSON.parse(window.localStorage.getItem("tldwConfig") || "null") } }));
+vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: { getCurrentUser: async () => ({ id: 1, is_active: true }) } }));
+
+afterEach(() => vi.unstubAllGlobals());

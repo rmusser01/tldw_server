@@ -18,7 +18,8 @@ from typing import Any
 from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Kanban_DB import (
     ConflictError,
@@ -27,7 +28,9 @@ from tldw_Server_API.app.core.DB_Management.Kanban_DB import (
     KanbanDBError,
     NotFoundError,
 )
+from tldw_Server_API.app.core.Kanban.vector_search import create_kanban_vector_search
 from tldw_Server_API.app.core.exceptions import AdapterError
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
 from tldw_Server_API.app.core.Workflows.adapters._common import resolve_context_user_id
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
@@ -222,7 +225,7 @@ async def run_kanban_adapter(config: dict[str, Any], context: dict[str, Any]) ->
         user_id_int = user_id
 
     db_path = DatabasePaths.get_kanban_db_path(user_id_int)
-    db = KanbanDB(db_path=str(db_path), user_id=user_id)
+    db = KanbanDB(db_path=str(db_path), user_id=user_id, vector_search_factory=create_kanban_vector_search)
 
     try:
         if action == "board.list":
@@ -603,6 +606,9 @@ async def run_kanban_adapter(config: dict[str, Any], context: dict[str, Any]) ->
     tags=["integration", "chatbooks"],
     config_model=ChatbooksConfig,
 )
+# Independent: a request's detached task (engine.continue_run) can run this after the
+# request has closed its operation.
+@owns_chacha_checkouts(independent=True)
 async def run_chatbooks_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     """Export and import chatbooks within a workflow step.
 
@@ -818,6 +824,7 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
             post_message_to_conversation,
             start_new_chat_session,
         )
+        from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
         from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
             CharactersRAGDB,
             CharactersRAGDBError as CharacterDBError,
@@ -832,7 +839,12 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
         except (OverflowError, TypeError, ValueError):
             db_path = Path("Databases") / "user_databases" / user_id / "ChaChaNotes.db"
 
-        db = await asyncio.to_thread(CharactersRAGDB, db_path=db_path, client_id="workflow_engine")
+        # Each ChaCha call owns its checkout in an independent operation. A step can run in a
+        # detached engine task that inherited a caller's closed operation, and the "message"
+        # action makes an LLM call between its reads and writes.
+        db = await asyncio.to_thread(
+            chacha_operation(independent=True)(CharactersRAGDB), db_path=db_path, client_id="workflow_engine"
+        )
 
         if action == "start":
             character_id = config.get("character_id")
@@ -842,7 +854,7 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
             custom_title = _render(config.get("title")) if config.get("title") else None
 
             conversation_id, char_data, initial_history, _ = await asyncio.to_thread(
-                start_new_chat_session,
+                chacha_operation(independent=True)(start_new_chat_session),
                 db=db,
                 character_id=int(character_id),
                 user_name=user_name,
@@ -871,7 +883,7 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
                 return {"error": "missing_conversation_id"}
 
             char_data, history, _ = await asyncio.to_thread(
-                load_chat_and_character,
+                chacha_operation(independent=True)(load_chat_and_character),
                 db=db,
                 conversation_id_str=str(conversation_id),
                 user_name=user_name,
@@ -917,7 +929,7 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
             system_prompt = _render(config.get("system_prompt")) if config.get("system_prompt") else None
 
             char_data, history, _ = await asyncio.to_thread(
-                load_chat_and_character,
+                chacha_operation(independent=True)(load_chat_and_character),
                 db=db,
                 conversation_id_str=str(conversation_id),
                 user_name=user_name,
@@ -936,7 +948,7 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
 
             try:
                 current_message_count = await asyncio.to_thread(
-                    db.count_messages_for_conversation,
+                    chacha_operation(independent=True)(db.count_messages_for_conversation),
                     str(conversation_id),
                 )
                 check_message_limit(str(conversation_id), current_message_count + 1)
@@ -956,6 +968,7 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
 
             effective_system_prompt = system_prompt or (char_data.get("system_prompt") if char_data else None)
             llm_response = await perform_chat_api_call_async(
+                llm_surface="workflows.step",
                 api_endpoint=api_name,
                 messages_payload=messages_payload,
                 system_message=effective_system_prompt,
@@ -963,11 +976,12 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
                 temp=temperature,
                 max_tokens=max_tokens,
             )
+            raise_if_content_filtered(llm_response)  # a refusal fails the step: never saved as the character's reply
             response_text = _extract_character_chat_response_text(llm_response).strip()
 
             try:
                 user_message_id = await asyncio.to_thread(
-                    post_message_to_conversation,
+                    chacha_operation(independent=True)(post_message_to_conversation),
                     db=db,
                     conversation_id=str(conversation_id),
                     character_name=char_name,
@@ -999,7 +1013,7 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
 
             try:
                 assistant_message_id = await asyncio.to_thread(
-                    post_message_to_conversation,
+                    chacha_operation(independent=True)(post_message_to_conversation),
                     db=db,
                     conversation_id=str(conversation_id),
                     character_name=char_name,

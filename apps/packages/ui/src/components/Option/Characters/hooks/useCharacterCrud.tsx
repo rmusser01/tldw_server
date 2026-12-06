@@ -2,8 +2,6 @@ import React from "react"
 import { useMutation, type QueryClient } from "@tanstack/react-query"
 import { tldwClient, type ServerChatSummary } from "@/services/tldw/TldwApiClient"
 import { useNavigate } from "react-router-dom"
-import { useSelectedCharacter } from "@/hooks/useSelectedCharacter"
-import { focusComposer } from "@/hooks/useComposerFocus"
 import { useStoreMessageOption } from "@/store/option"
 import { shallow } from "zustand/shallow"
 import { exportCharacterToJSON, exportCharacterToPNG } from "@/utils/character-export"
@@ -41,6 +39,7 @@ import {
   type CharacterChatReadiness
 } from "@/utils/chat-model-availability"
 import { buildCharacterChatPath } from "@/routes/route-paths"
+import { expressionRowsFromExtensions } from "../character-expression-images"
 
 export type CharacterChatIntentBlocker = {
   record: any
@@ -64,6 +63,7 @@ export interface UseCharacterCrudDeps {
   editId: string | null
   setEditId: (id: string | null) => void
   editVersion: number | null
+  setEditVersion: (version: number | null) => void
   editCharacterNumericId: number | null
   setOpen: (open: boolean) => void
   setOpenEdit: (open: boolean) => void
@@ -87,7 +87,8 @@ export interface UseCharacterCrudDeps {
   data: any[]
   effectiveDefaultCharacterId: string | undefined
   defaultCharacterSelection: any
-  setDefaultCharacterSelection: (value: any) => Promise<void> | void
+  setDefaultCharacterSelection: (value: any, options?: { localOnly?: boolean }) => Promise<void> | void
+  writeDefaultCharacterPreference: (id: string | null) => Promise<unknown>
   activeChatModel: string | null
   availableChatModels: Array<{ model?: unknown; name?: unknown }> | null | undefined
   setChatIntentBlocker: (value: CharacterChatIntentBlocker | null) => void
@@ -103,6 +104,7 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
     editId,
     setEditId,
     editVersion,
+    setEditVersion,
     editCharacterNumericId,
     setOpen,
     setOpenEdit,
@@ -125,13 +127,13 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
     data,
     effectiveDefaultCharacterId,
     setDefaultCharacterSelection,
+    writeDefaultCharacterPreference,
     activeChatModel,
     availableChatModels,
     setChatIntentBlocker
   } = deps
 
   const navigate = useNavigate()
-  const [, setSelectedCharacter] = useSelectedCharacter<any>(null)
 
   // Conversation state
   const [characterChats, setCharacterChats] = React.useState<ServerChatSummary[]>([])
@@ -227,15 +229,17 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
       if (!editId) {
         throw new Error("No character selected for editing")
       }
+      const selectedWorldBookIds =
+        editWorldBooksInitializedRef.current &&
+        typeof values?.world_book_ids !== "undefined"
+          ? normalizeWorldBookIds(values.world_book_ids)
+          : null
       const updatedCharacter = await tldwClient.updateCharacter(
         editId,
         buildCharacterPayload(values),
         editVersion ?? undefined
       )
-      if (typeof values?.world_book_ids !== "undefined") {
-        const selectedWorldBookIds = normalizeWorldBookIds(
-          values?.world_book_ids
-        )
+      if (selectedWorldBookIds !== null) {
         const editCharacterId = Number(editId)
         if (Number.isFinite(editCharacterId) && editCharacterId > 0) {
           await syncWorldBookSelection(
@@ -473,10 +477,23 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
       const data = await tldwClient.exportCharacter(id, { format: 'v3' })
 
       if (format === 'png') {
+        // Only allow the PNG exporter to fetch a remote avatar from the
+        // configured tldw server origin (same-origin is always allowed). An
+        // arbitrary card `avatar_url` is otherwise skipped, not fetched.
+        let allowedAvatarOrigins: string[] | undefined
+        try {
+          const cfg = await tldwClient.getConfig()
+          if (cfg?.serverUrl) {
+            allowedAvatarOrigins = [cfg.serverUrl]
+          }
+        } catch {
+          // Fall back to same-origin-only when the server URL can't be resolved.
+        }
         await exportCharacterToPNG(data, {
           avatarUrl: record.avatar_url,
           avatarBase64: record.image_base64,
-          filename: `${name.replace(/[^a-z0-9]/gi, '_')}_character.png`
+          filename: `${name.replace(/[^a-z0-9]/gi, '_')}_character.png`,
+          allowedAvatarOrigins
         })
       } else {
         exportCharacterToJSON(data, `${name.replace(/[^a-z0-9]/gi, '_')}_character.json`)
@@ -501,9 +518,10 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
 
   // --- Chat handler ---
   const handleChat = React.useCallback(async (record: any) => {
-    const characterSelection = buildCharacterSelectionPayload(record)
-    await setSelectedCharacter(characterSelection)
-
+    const characterSelection = {
+      ...buildCharacterSelectionPayload(record),
+      metadata: { selectionMode: "tracked" }
+    }
     const readiness = buildCharacterChatReadiness({
       selectedCharacter: characterSelection,
       selectedModel: activeChatModel,
@@ -520,26 +538,16 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
       return
     }
 
+    // The destination owns preparation and acceptance of this fresh-chat intent.
     setChatIntentBlocker(null)
     navigate(buildCharacterChatPath({ characterId: characterSelection.id }))
-    setTimeout(() => {
-      focusComposer()
-    }, 0)
-  }, [
-    activeChatModel,
-    availableChatModels,
-    navigate,
-    setChatIntentBlocker,
-    setSelectedCharacter
-  ])
+  }, [activeChatModel, availableChatModels, navigate, setChatIntentBlocker])
 
   // --- Chat in new tab ---
   const handleChatInNewTab = React.useCallback(
     async (record: any) => {
-      const characterSelection = buildCharacterSelectionPayload(record)
-      await setSelectedCharacter(characterSelection)
       const opened = window.open(
-        resolveChatWorkspaceUrl({ characterId: characterSelection.id }),
+        resolveChatWorkspaceUrl({ characterId: resolveCharacterSelectionId(record) }),
         "_blank",
         "noopener,noreferrer"
       )
@@ -558,7 +566,7 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
         })
       }
     },
-    [notification, setSelectedCharacter, t]
+    [notification, t]
   )
 
   // --- Edit handler ---
@@ -567,6 +575,14 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
       lastEditTriggerRef.current = triggerRef
     }
     setEditId(record.id || record.slug || record.name)
+    const recordVersion = record?.version
+    setEditVersion(
+      typeof recordVersion === "number" &&
+        Number.isInteger(recordVersion) &&
+        recordVersion >= 0
+        ? recordVersion
+        : null
+    )
     const ex = record.extensions
     const extensionsValue =
       ex && typeof ex === "object" && !Array.isArray(ex)
@@ -609,11 +625,12 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
       generation_repetition_penalty: generationSettings.repetition_penalty,
       generation_stop_strings: generationSettings.stop?.join("\n") || "",
       extensions: extensionsValue,
+      expression_images: expressionRowsFromExtensions(record.extensions),
       world_book_ids: []
     })
     setShowEditAdvanced(hasAdvancedData(record, extensionsValue))
     setOpenEdit(true)
-  }, [editForm, editWorldBooksInitializedRef, lastEditTriggerRef, setEditId, setOpenEdit, setShowEditAdvanced])
+  }, [editForm, editWorldBooksInitializedRef, lastEditTriggerRef, setEditId, setEditVersion, setOpenEdit, setShowEditAdvanced])
 
   // --- Duplicate handler ---
   const handleDuplicate = React.useCallback((record: any) => {
@@ -658,6 +675,7 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
       generation_repetition_penalty: generationSettings.repetition_penalty,
       generation_stop_strings: generationSettings.stop?.join("\n") || "",
       extensions: extensionsValue,
+      expression_images: expressionRowsFromExtensions(record.extensions),
       world_book_ids: []
     })
     setShowCreateAdvanced(hasAdvancedData(record, extensionsValue))
@@ -702,7 +720,7 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
 
         notification.info({
           message: t("settings:manageCharacters.notification.deletedWithUndo", {
-            defaultValue: "Character '{{name}}' deleted",
+            defaultValue: "Character {{name}} moved to Trash",
             name
           }),
           description: (
@@ -786,12 +804,12 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
 
         let serverWriteError: any = null
         try {
-          await tldwClient.setDefaultCharacterPreference(nextDefaultId)
+          await writeDefaultCharacterPreference(nextDefaultId)
         } catch (serverError) {
           serverWriteError = serverError
         }
 
-        await setDefaultCharacterSelection(nextSelection)
+        await setDefaultCharacterSelection(nextSelection, { localOnly: Boolean(serverWriteError) })
 
         if (serverWriteError) {
           notification.warning({
@@ -836,19 +854,19 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
         })
       }
     },
-    [notification, setDefaultCharacterSelection, t]
+    [notification, setDefaultCharacterSelection, writeDefaultCharacterPreference, t]
   )
 
   const handleClearDefaultCharacter = React.useCallback(async () => {
     try {
       let serverWriteError: any = null
       try {
-        await tldwClient.setDefaultCharacterPreference(null)
+        await writeDefaultCharacterPreference(null)
       } catch (serverError) {
         serverWriteError = serverError
       }
 
-      await setDefaultCharacterSelection(null)
+      await setDefaultCharacterSelection(null, { localOnly: Boolean(serverWriteError) })
 
       if (serverWriteError) {
         notification.warning({
@@ -888,7 +906,7 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
             })
       })
     }
-  }, [notification, setDefaultCharacterSelection, t])
+  }, [notification, setDefaultCharacterSelection, writeDefaultCharacterPreference, t])
 
   // --- Favorites ---
   const isCharacterFavoriteRecord = React.useCallback(
@@ -922,18 +940,34 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
         return
       }
 
-      let previousData: unknown = undefined
+      // Optimistically update EVERY cached character list. The Manager table
+      // caches under a 3-element key (["tldw:listCharacters", params, scope])
+      // with a paginated `{ items }` shape, while the header uses the bare
+      // ["tldw:listCharacters"] array key — so match by prefix and handle both
+      // shapes instead of writing a single (wrong) key.
+      let previousEntries: [readonly unknown[], unknown][] = []
       let previousPreview: any = undefined
+      const applyFavoriteToCached = (c: any) => {
+        const cId = String(c?.id || c?.slug || c?.name || "")
+        if (cId !== id) return c
+        return { ...c, extensions: nextExtensions ?? {} }
+      }
+      const updateCachedList = (old: any): any => {
+        if (Array.isArray(old)) return old.map(applyFavoriteToCached)
+        if (old && Array.isArray(old.items)) {
+          return { ...old, items: old.items.map(applyFavoriteToCached) }
+        }
+        return old
+      }
       try {
-        previousData = qc.getQueryData?.(["tldw:listCharacters"])
-        qc.setQueryData?.(["tldw:listCharacters"], (old: any) => {
-          if (!Array.isArray(old)) return old
-          return old.map((c: any) => {
-            const cId = String(c?.id || c?.slug || c?.name || "")
-            if (cId !== id) return c
-            return { ...c, extensions: nextExtensions ?? {} }
-          })
-        })
+        previousEntries =
+          (qc.getQueriesData?.({ queryKey: ["tldw:listCharacters"] }) as
+            | [readonly unknown[], unknown][]
+            | undefined) ?? []
+        qc.setQueriesData?.(
+          { queryKey: ["tldw:listCharacters"] },
+          updateCachedList
+        )
       } catch {
         // Optimistic update not available
       }
@@ -958,8 +992,8 @@ export function useCharacterCrud(deps: UseCharacterCrudDeps) {
         )
         qc.invalidateQueries({ queryKey: ["tldw:listCharacters"] })
       } catch (error: any) {
-        if (previousData !== undefined) {
-          try { qc.setQueryData?.(["tldw:listCharacters"], previousData) } catch { /* noop */ }
+        for (const [key, prev] of previousEntries) {
+          try { qc.setQueryData?.(key, prev) } catch { /* noop */ }
         }
         if (previousPreview !== undefined) {
           setPreviewCharacter(previousPreview)

@@ -1,5 +1,8 @@
 import { apiClient } from './api';
+import { dispatchAuthCredentialsChanged } from './auth-events';
 import { getRuntimeApiBearer, getRuntimeApiKey } from './authStorage';
+import { clearRequestHistory } from './history';
+import { clearStandaloneHtmlSessionRecords } from '@tldw/ui/services/tldw/standalone-html-session-records';
 
 export interface LoginCredentials {
   username: string;
@@ -21,7 +24,7 @@ export interface User {
   is_verified?: boolean;
   created_at?: string;
   last_login?: string;
-  storage_quota_mb?: number;
+  storage_quota_mb?: number | null;
   storage_used_mb?: number;
   media_count?: number;
   notes_count?: number;
@@ -209,6 +212,14 @@ class AuthService {
     if (typeof window !== 'undefined') {
       localStorage.removeItem('access_token');
       localStorage.removeItem('user');
+      clearStandaloneHtmlSessionRecords();
+      window.dispatchEvent(new CustomEvent('tldw:auth-principal-changed', {
+        detail: { kind: 'logout' },
+      }));
+      dispatchAuthCredentialsChanged(false);
+      // Purge any credentials/tokens that may have been captured in the
+      // request-history ring so they cannot survive logout.
+      clearRequestHistory();
     }
   }
 
@@ -222,6 +233,7 @@ class AuthService {
   setToken(token: string): void {
     if (typeof window !== 'undefined') {
       localStorage.setItem('access_token', token);
+      dispatchAuthCredentialsChanged(true);
     }
   }
 

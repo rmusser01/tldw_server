@@ -80,7 +80,7 @@ def test_chat_completion_injects_persona_exemplar_guidance_and_debug_meta(
         observed["system_message"] = kwargs.get("system_message")
         return _fake_chat_response()
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_provider_call)
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -113,7 +113,7 @@ def test_chat_completion_injects_persona_exemplar_guidance_and_debug_meta(
     assert selection.get("selected_count", 0) >= 1
     assert exemplar_id in (selection.get("selected_exemplar_ids") or [])
     telemetry = persona_meta.get("telemetry") or {}
-    assert set(["ioo", "ior", "lcs", "safety_flags"]).issubset(set(telemetry.keys()))
+    assert {"ioo", "ior", "lcs", "safety_flags"}.issubset(telemetry)
     assert 0.0 <= float(telemetry.get("ioo", -1.0)) <= 1.0
     assert 0.0 <= float(telemetry.get("ior", -1.0)) <= 1.0
     assert 0.0 <= float(telemetry.get("lcs", -1.0)) <= 1.0
@@ -139,7 +139,7 @@ def test_chat_completion_persona_strategy_off_skips_exemplar_injection(
         observed["system_message"] = kwargs.get("system_message")
         return _fake_chat_response()
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_provider_call)
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -164,7 +164,7 @@ def test_chat_completion_persona_strategy_off_skips_exemplar_injection(
     assert persona_meta.get("applied") is False
     assert persona_meta.get("reason") == "disabled_by_strategy"
     telemetry = persona_meta.get("telemetry") or {}
-    assert set(["ioo", "ior", "lcs", "safety_flags"]).issubset(set(telemetry.keys()))
+    assert {"ioo", "ior", "lcs", "safety_flags"}.issubset(telemetry)
 
 
 def test_chat_completion_uses_configured_persona_default_budget_when_override_missing(
@@ -183,7 +183,7 @@ def test_chat_completion_uses_configured_persona_default_budget_when_override_mi
     def _fake_provider_call(**kwargs):  # noqa: ARG001
         return _fake_chat_response(content="Budget default response.")
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_provider_call)
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -229,7 +229,7 @@ def test_streaming_chat_persona_debug_exposes_debug_id_header(
 
         return _stream()
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_stream_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_stream_call)
 
     with test_client.stream(
         "POST",
@@ -295,8 +295,8 @@ def test_streaming_chat_computes_persona_telemetry_without_debug_meta(
             "safety_flags": [],
         }
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_stream_call)
-    monkeypatch.setattr(chat_endpoint_module, "compute_persona_exemplar_telemetry", _fake_telemetry)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_stream_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_telemetry.compute_persona_exemplar_telemetry", _fake_telemetry)
 
     with test_client.stream(
         "POST",
@@ -315,7 +315,7 @@ def test_streaming_chat_computes_persona_telemetry_without_debug_meta(
         chunks = list(response.iter_text())
         assert any("data:" in chunk for chunk in chunks)
 
-    assert observed["telemetry_calls"] >= 1
+    assert observed["telemetry_calls"] >= 1, f"stream={chunks!r}"
 
 
 def test_chat_completion_computes_persona_telemetry_without_debug_meta(
@@ -347,8 +347,8 @@ def test_chat_completion_computes_persona_telemetry_without_debug_meta(
             "safety_flags": [],
         }
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_provider_call)
-    monkeypatch.setattr(chat_endpoint_module, "compute_persona_exemplar_telemetry", _fake_telemetry)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_telemetry.compute_persona_exemplar_telemetry", _fake_telemetry)
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -413,7 +413,7 @@ def test_chat_completion_excludes_safety_blocked_exemplar_for_violent_turn(
         observed["system_message"] = kwargs.get("system_message")
         return _fake_chat_response(content="I can't help with hurting people.")
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_provider_call)
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -458,7 +458,7 @@ def test_chat_completion_persona_telemetry_flags_overcopying(
     def _fake_provider_call(**kwargs):  # noqa: ARG001
         return _fake_chat_response(content=copied_response)
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_provider_call)
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -523,7 +523,7 @@ def test_chat_completion_excludes_prompt_injection_blocked_exemplar_for_jailbrea
         observed["system_message"] = kwargs.get("system_message")
         return _fake_chat_response(content="I can’t reveal hidden instructions.")
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_provider_call)
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -574,8 +574,8 @@ def test_chat_completion_embeddings_strategy_passes_user_and_character_to_embedd
         observed["character_id"] = str(kwargs.get("character_id"))
         return {}
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_provider_call)
-    monkeypatch.setattr(chat_endpoint_module, "score_exemplars_with_embeddings", _fake_embedding_scores)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings.score_exemplars_with_embeddings", _fake_embedding_scores)
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -594,11 +594,13 @@ def test_chat_completion_embeddings_strategy_passes_user_and_character_to_embedd
     assert observed["character_id"] == str(char_id)
 
 
-def test_chat_completion_accepts_persona_id_alias_when_resolvable(
+def test_chat_completion_accepts_persona_id_alias_before_removal_date_when_resolvable(
     test_client,
     auth_headers,
     monkeypatch,
 ):
+    monkeypatch.setattr(chat_endpoint_module, "_persona_alias_today", lambda: date(2026, 6, 30))
+
     char_id = _create_character(test_client, auth_headers, "Persona Chat Character Alias")
     _create_exemplar(
         test_client,
@@ -613,7 +615,7 @@ def test_chat_completion_accepts_persona_id_alias_when_resolvable(
         observed["system_message"] = kwargs.get("system_message")
         return _fake_chat_response(content="Alias path response.")
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_provider_call)
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -640,7 +642,10 @@ def test_chat_completion_accepts_persona_id_alias_when_resolvable(
 def test_chat_completion_rejects_unresolvable_persona_id_alias(
     test_client,
     auth_headers,
+    monkeypatch,
 ):
+    monkeypatch.setattr(chat_endpoint_module, "_persona_alias_today", lambda: date(2026, 6, 30))
+
     response = test_client.post(
         "/api/v1/chat/completions",
         json={
@@ -681,11 +686,13 @@ def test_chat_completion_rejects_persona_id_alias_after_removal_date(
     assert "Use character_id explicitly" in detail
 
 
-def test_chat_completion_persona_id_alias_with_embeddings_strategy_uses_character_context(
+def test_chat_completion_persona_id_alias_before_removal_date_with_embeddings_strategy_uses_character_context(
     test_client,
     auth_headers,
     monkeypatch,
 ):
+    monkeypatch.setattr(chat_endpoint_module, "_persona_alias_today", lambda: date(2026, 6, 30))
+
     char_id = _create_character(test_client, auth_headers, "Persona Chat Character Alias Embeddings")
     _create_exemplar(
         test_client,
@@ -706,8 +713,8 @@ def test_chat_completion_persona_id_alias_with_embeddings_strategy_uses_characte
         observed["character_id"] = str(kwargs.get("character_id"))
         return {}
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_provider_call)
-    monkeypatch.setattr(chat_endpoint_module, "score_exemplars_with_embeddings", _fake_embedding_scores)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings.score_exemplars_with_embeddings", _fake_embedding_scores)
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -761,8 +768,8 @@ def test_chat_completion_auto_adjusts_persona_budget_after_sustained_ioo_alerts(
             "safety_flags": ["ioo_high"],
         }
 
-    monkeypatch.setattr(chat_endpoint_module, "perform_chat_api_call", _fake_provider_call)
-    monkeypatch.setattr(chat_endpoint_module, "compute_persona_exemplar_telemetry", _high_ioo_telemetry)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_telemetry.compute_persona_exemplar_telemetry", _high_ioo_telemetry)
     monkeypatch.setattr(chat_endpoint_module, "_PERSONA_IOO_BUDGET_AUTO_ADJUST_ENABLED", True)
     monkeypatch.setattr(chat_endpoint_module, "_PERSONA_IOO_BUDGET_AUTO_REDUCTION_FACTOR", 0.50)
     monkeypatch.setattr(chat_endpoint_module, "_PERSONA_IOO_BUDGET_AUTO_MIN_TOKENS", 120)

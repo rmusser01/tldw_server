@@ -1,6 +1,6 @@
 import React from "react"
 import userEvent from "@testing-library/user-event"
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { buildClipDraft } from "@/services/web-clipper/draft-builder"
 import {
@@ -8,6 +8,7 @@ import {
   readPendingClipDraft,
   writePendingClipDraft
 } from "@/services/web-clipper/pending-draft"
+import { WEB_CLIPPER_PENDING_AGENT_TASK_STORAGE_KEY } from "@/services/web-clipper/agent-task-handoff"
 import WebClipperPanel from "../WebClipperPanel"
 
 const apiMocks = vi.hoisted(() => ({
@@ -19,8 +20,50 @@ const apiMocks = vi.hoisted(() => ({
   createChatCompletion: vi.fn()
 }))
 
+const clipOwner = vi.hoisted(() => ({
+  controller: new AbortController(),
+  release: vi.fn()
+}))
+vi.mock("@/services/service-prompts", () => ({
+  loadServicePromptSnapshot: async () => ({
+    scopeSignal: clipOwner.controller.signal,
+    scopeInvalidatedSignal: clipOwner.controller.signal,
+    release: clipOwner.release,
+    requestScope: {
+      config: { serverUrl: "https://owner.test", authMode: "multi-user" },
+      userId: "owner"
+    }
+  })
+}))
+
 const openTabMock = vi.hoisted(() => vi.fn())
 const navigateMock = vi.hoisted(() => vi.fn())
+const chromeStorageState = vi.hoisted(() => new Map<string, unknown>())
+const chromeStorageSessionGetMock = vi.hoisted(() =>
+  vi.fn((key: string, callback?: (items: Record<string, unknown>) => void) => {
+    const result = chromeStorageState.has(key)
+      ? { [key]: chromeStorageState.get(key) }
+      : {}
+    callback?.(result)
+    return Promise.resolve(result)
+  })
+)
+const chromeStorageSessionSetMock = vi.hoisted(() =>
+  vi.fn((items: Record<string, unknown>, callback?: () => void) => {
+    for (const [key, value] of Object.entries(items)) {
+      chromeStorageState.set(key, value)
+    }
+    callback?.()
+    return Promise.resolve()
+  })
+)
+const chromeStorageSessionRemoveMock = vi.hoisted(() =>
+  vi.fn((key: string, callback?: () => void) => {
+    chromeStorageState.delete(key)
+    callback?.()
+    return Promise.resolve()
+  })
+)
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
@@ -114,9 +157,77 @@ const chooseWorkspaceDestination = async (
 }
 
 describe("WebClipperPanel save flow", () => {
+  it("opens the saved canonical note in full-page Knowledge and fences a changed owner", async () => {
+    const id = "12345678-1234-4234-8234-123456789abc"
+    apiMocks.saveWebClip.mockResolvedValue({
+      status: "saved",
+      note: { id, title: "Recognizable saved source", version: 1 },
+      warnings: [],
+      attachments: []
+    })
+    render(<WebClipperPanel draft={createDraft()} onCancel={vi.fn()} />)
+    await userEvent.click(screen.getByRole("button", { name: "Save clip" }))
+    const ask = await screen.findByRole("button", {
+      name: "Ask captured source"
+    })
+    expect(apiMocks.saveWebClip.mock.calls[0][1]).toMatchObject({
+      requestScope: { userId: "owner" },
+      signal: clipOwner.controller.signal
+    })
+    expect(screen.getByText("Recognizable saved source")).toBeVisible()
+    await userEvent.click(ask)
+    expect(openTabMock).toHaveBeenCalledWith({
+      url: `chrome-extension://unit-test/options.html#/knowledge?note_ids=${id}`
+    })
+    expect(navigateMock).not.toHaveBeenCalled()
+    act(() => clipOwner.controller.abort())
+    expect(
+      screen.queryByRole("button", { name: "Ask captured source" })
+    ).toBeNull()
+  })
+  it("does not publish a captured-note handoff from a save completed after owner change", async () => {
+    const pending =
+      createDeferred<
+        Awaited<
+          ReturnType<
+            typeof import("@/services/tldw/TldwApiClient").tldwClient.saveWebClip
+          >
+        >
+      >();
+    apiMocks.saveWebClip.mockReturnValue(pending.promise)
+    render(<WebClipperPanel draft={createDraft()} onCancel={vi.fn()} />)
+    await userEvent.click(screen.getByRole("button", { name: "Save clip" }))
+    await waitFor(() => expect(apiMocks.saveWebClip).toHaveBeenCalledOnce())
+    act(() => clipOwner.controller.abort())
+    await act(async () =>
+      pending.resolve({
+        clip_id: "clip-owner-change",
+        note_id: "12345678-1234-4234-8234-123456789abc",
+        workspace_placement: null,
+        workspace_placement_saved: false,
+        workspace_placement_count: 0,
+        attachments: [],
+        status: "saved",
+        note: {
+          id: "12345678-1234-4234-8234-123456789abc",
+          title: "Other owner",
+          version: 1,
+        },
+        warnings: [],
+      }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Ask captured source" })
+    ).toBeNull()
+    expect(screen.queryByText("Other owner")).toBeNull()
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
+    clipOwner.controller = new AbortController()
+    chromeStorageState.clear()
     window.sessionStorage.clear()
+    window.localStorage.removeItem(WEB_CLIPPER_PENDING_AGENT_TASK_STORAGE_KEY)
     clearPendingClipDraft()
     apiMocks.initialize.mockResolvedValue(undefined)
     apiMocks.listNoteFolders.mockResolvedValue({
@@ -199,6 +310,13 @@ describe("WebClipperPanel save flow", () => {
       },
       runtime: {
         getURL: (path: string) => `chrome-extension://unit-test/${path}`
+      },
+      storage: {
+        session: {
+          get: chromeStorageSessionGetMock,
+          set: chromeStorageSessionSetMock,
+          remove: chromeStorageSessionRemoveMock
+        }
       }
     })
     ;(window as Window & { __tldwNavigate?: (path: string) => void }).__tldwNavigate =
@@ -239,13 +357,40 @@ describe("WebClipperPanel save flow", () => {
       expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
     })
     expect(apiMocks.listWorkspaces).toHaveBeenCalledTimes(1)
-    expect(apiMocks.saveWebClip).toHaveBeenCalledWith(
+    expect(apiMocks.saveWebClip.mock.calls[0][0]).toEqual(
       expect.objectContaining({
         destination_mode: "workspace",
         workspace: { workspace_id: "workspace-beta" }
       })
     )
     expect(screen.getByText("Advanced: enter workspace ID manually")).toBeInTheDocument()
+  })
+
+  it("opts workspace captures into needs review only when selected", async () => {
+    const user = userEvent.setup()
+
+    render(<WebClipperPanel draft={createDraft()} onCancel={vi.fn()} />)
+
+    await chooseWorkspaceDestination(user)
+    const reviewDefault = screen.getByRole("checkbox", {
+      name: "Add to Needs Review"
+    })
+    expect(reviewDefault).not.toBeChecked()
+    await user.click(reviewDefault)
+    await user.click(screen.getByRole("button", { name: "Save clip" }))
+
+    await waitFor(() => {
+      expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
+    })
+    expect(apiMocks.saveWebClip.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        destination_mode: "workspace",
+        workspace: {
+          workspace_id: "workspace-alpha",
+          default_review_state: "needs_review"
+        }
+      })
+    )
   })
 
   it("loads note folder choices and submits the selected folder", async () => {
@@ -260,7 +405,7 @@ describe("WebClipperPanel save flow", () => {
     await waitFor(() => {
       expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
     })
-    expect(apiMocks.saveWebClip).toHaveBeenCalledWith(
+    expect(apiMocks.saveWebClip.mock.calls[0][0]).toEqual(
       expect.objectContaining({
         note: expect.objectContaining({
           folder_id: 17
@@ -285,7 +430,7 @@ describe("WebClipperPanel save flow", () => {
     await waitFor(() => {
       expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
     })
-    expect(apiMocks.saveWebClip).toHaveBeenCalledWith(
+    expect(apiMocks.saveWebClip.mock.calls[0][0]).toEqual(
       expect.objectContaining({
         note: expect.objectContaining({
           folder_id: 17
@@ -378,7 +523,7 @@ describe("WebClipperPanel save flow", () => {
     await waitFor(() => {
       expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
     })
-    expect(apiMocks.saveWebClip).toHaveBeenCalledWith(
+    expect(apiMocks.saveWebClip.mock.calls[0][0]).toEqual(
       expect.objectContaining({
         workspace: { workspace_id: "workspace-fallback" }
       })
@@ -519,7 +664,7 @@ describe("WebClipperPanel save flow", () => {
       expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
     })
 
-    expect(apiMocks.saveWebClip).toHaveBeenCalledWith(
+    expect(apiMocks.saveWebClip.mock.calls[0][0]).toEqual(
       expect.objectContaining({
         destination_mode: "workspace",
         workspace: { workspace_id: "workspace-alpha" }
@@ -561,17 +706,18 @@ describe("WebClipperPanel save flow", () => {
 
   it.each([
     ["Note", "#/notes"],
-    ["Both", "#/notes"],
+    ["Both", "#/research-workspace"],
     ["Workspace", "#/research-workspace"]
   ])(
     "save and open routes %s clips to %s",
     async (destinationLabel, expectedPath) => {
       const user = userEvent.setup()
+      const hasWorkspacePlacement = destinationLabel !== "Note"
       apiMocks.saveWebClip.mockResolvedValueOnce({
         clip_id: "clip-123",
         note_id: "note-123",
         note: { id: "note-123", title: "Example Story", version: 1 },
-        workspace_placement: destinationLabel === "Workspace"
+        workspace_placement: hasWorkspacePlacement
           ? {
               workspace_id: "workspace-alpha",
               workspace_note_id: 42,
@@ -581,8 +727,8 @@ describe("WebClipperPanel save flow", () => {
         attachments: [],
         status: "saved",
         warnings: [],
-        workspace_placement_saved: destinationLabel === "Workspace",
-        workspace_placement_count: destinationLabel === "Workspace" ? 1 : 0
+        workspace_placement_saved: hasWorkspacePlacement,
+        workspace_placement_count: hasWorkspacePlacement ? 1 : 0
       })
 
       render(<WebClipperPanel draft={createDraft()} onCancel={vi.fn()} />)
@@ -718,7 +864,7 @@ describe("WebClipperPanel save flow", () => {
       expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
     })
 
-    expect(apiMocks.saveWebClip).toHaveBeenCalledWith(
+    expect(apiMocks.saveWebClip.mock.calls[0][0]).toEqual(
       expect.objectContaining({
         note: expect.objectContaining({
           keywords: expect.arrayContaining(["research", "source", "captured"])
@@ -738,7 +884,7 @@ describe("WebClipperPanel save flow", () => {
       expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
     })
 
-    expect(apiMocks.saveWebClip).toHaveBeenCalledWith(
+    expect(apiMocks.saveWebClip.mock.calls[0][0]).toEqual(
       expect.objectContaining({
         clip_id: "clip-shot-123",
         attachments: [
@@ -780,7 +926,7 @@ describe("WebClipperPanel save flow", () => {
       expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
     })
 
-    expect(apiMocks.saveWebClip).toHaveBeenCalledWith(
+    expect(apiMocks.saveWebClip.mock.calls[0][0]).toEqual(
       expect.objectContaining({
         clip_id: "clip-rich-123",
         content: expect.objectContaining({
@@ -803,7 +949,7 @@ describe("WebClipperPanel save flow", () => {
       expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
     })
 
-    expect(apiMocks.saveWebClip).toHaveBeenCalledWith(
+    expect(apiMocks.saveWebClip.mock.calls[0][0]).toEqual(
       expect.objectContaining({
         source_url: "https://example.com/story",
         capture_metadata: expect.objectContaining({
@@ -903,7 +1049,7 @@ describe("WebClipperPanel save flow", () => {
 
     render(<WebClipperPanel draft={createScreenshotDraft()} onCancel={vi.fn()} />)
 
-    await user.click(screen.getByRole("button", { name: "Analyze now" }))
+    await user.click(screen.getByRole("button", { name: "Ask chat" }))
 
     await waitFor(() => {
       expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
@@ -912,6 +1058,7 @@ describe("WebClipperPanel save flow", () => {
     const stored = window.sessionStorage.getItem("tldw:web-clipper:pendingAnalyze")
     expect(stored).not.toBeNull()
     expect(JSON.parse(String(stored))).toMatchObject({
+      ownerKey: '["https://owner.test","multi-user","manual",null,"owner",null]',
       clipId: "clip-123",
       pageUrl: "https://example.com/screenshot",
       pageTitle: "Screenshot Story",
@@ -921,6 +1068,106 @@ describe("WebClipperPanel save flow", () => {
       }
     })
     expect(navigateMock).toHaveBeenCalledWith("/chat")
+  })
+
+  it("opens Research Workspace with captured context for an agent task", async () => {
+    const user = userEvent.setup()
+    apiMocks.saveWebClip.mockResolvedValueOnce({
+      clip_id: "clip-123",
+      note_id: "note-123",
+      note: { id: "note-123", title: "Example Story", version: 1 },
+      workspace_placement: {
+        workspace_id: "workspace-alpha",
+        workspace_note_id: 42,
+        source_note_id: "note-123"
+      },
+      attachments: [],
+      status: "saved",
+      warnings: [],
+      workspace_placement_saved: true,
+      workspace_placement_count: 1
+    })
+
+    render(<WebClipperPanel draft={createDraft()} onCancel={vi.fn()} />)
+
+    await chooseWorkspaceDestination(user)
+    await user.click(screen.getByRole("button", { name: "Start agent task" }))
+
+    await waitFor(() => {
+      expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
+    })
+
+    const stored = chromeStorageState.get(
+      WEB_CLIPPER_PENDING_AGENT_TASK_STORAGE_KEY
+    )
+    expect(stored).toMatchObject({
+      clipId: "clip-123",
+      noteId: "note-123",
+      workspaceId: "workspace-alpha",
+      workspaceNoteId: 42,
+      pageUrl: "https://example.com/story",
+      pageTitle: "Example Story",
+      extractPreview: "Alpha body copy"
+    })
+    expect(openTabMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: expect.stringContaining(
+          "#/research-workspace?workspace=workspace-alpha&agent_task_handoff=web_clip"
+        )
+      })
+    )
+  })
+
+  it("does not start an agent task when workspace placement was not saved", async () => {
+    const user = userEvent.setup()
+    apiMocks.saveWebClip.mockResolvedValueOnce({
+      clip_id: "clip-123",
+      note_id: "note-123",
+      note: { id: "note-123", title: "Example Story", version: 1 },
+      workspace_placement: {
+        workspace_id: "workspace-alpha",
+        workspace_note_id: 42,
+        source_note_id: "note-123"
+      },
+      attachments: [],
+      status: "partially_saved",
+      warnings: [],
+      workspace_placement_saved: false,
+      workspace_placement_count: 0
+    })
+
+    render(<WebClipperPanel draft={createDraft()} onCancel={vi.fn()} />)
+
+    await chooseWorkspaceDestination(user)
+    await user.click(screen.getByRole("button", { name: "Start agent task" }))
+
+    await waitFor(() => {
+      expect(apiMocks.saveWebClip).toHaveBeenCalledTimes(1)
+    })
+    expect(
+      screen.getByText("Save the clip to a workspace before starting an agent task.")
+    ).toBeInTheDocument()
+    expect(
+      chromeStorageState.get(WEB_CLIPPER_PENDING_AGENT_TASK_STORAGE_KEY)
+    ).toBeUndefined()
+    expect(openTabMock).not.toHaveBeenCalled()
+  })
+
+  it("requires a workspace destination before starting an agent task", async () => {
+    const user = userEvent.setup()
+
+    render(<WebClipperPanel draft={createDraft()} onCancel={vi.fn()} />)
+
+    await user.click(screen.getByRole("button", { name: "Start agent task" }))
+
+    expect(
+      screen.getByText("Choose Workspace or Both before starting an agent task.")
+    ).toBeInTheDocument()
+    expect(apiMocks.saveWebClip).not.toHaveBeenCalled()
+    expect(
+      chromeStorageState.get(WEB_CLIPPER_PENDING_AGENT_TASK_STORAGE_KEY)
+    ).toBeUndefined()
+    expect(openTabMock).not.toHaveBeenCalled()
   })
 
   it("ignores late enrichment results after the panel switches to a different clip", async () => {
@@ -987,7 +1234,7 @@ describe("WebClipperPanel save flow", () => {
       <WebClipperPanel draft={createScreenshotDraft()} onCancel={vi.fn()} />
     )
 
-    await user.click(screen.getByRole("button", { name: "Analyze now" }))
+    await user.click(screen.getByRole("button", { name: "Ask chat" }))
 
     rerender(<WebClipperPanel draft={createDraft()} onCancel={vi.fn()} />)
 

@@ -6,6 +6,8 @@ from typing import Any
 
 import pytest
 
+from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import _guard_sql
+from tldw_Server_API.app.services import registration_service as registration_module
 from tldw_Server_API.app.services.registration_service import RegistrationService
 
 
@@ -25,14 +27,26 @@ class _PoolStub:
         self._conn = conn
         self.pool = object() if postgres else None
 
-    def transaction(self) -> _Tx:
+    def transaction(
+        self,
+        *,
+        acquire_timeout_seconds: float | None = None,
+    ) -> _Tx:
+        del acquire_timeout_seconds
         return _Tx(self._conn)
 
 
 class _CursorStub:
-    def __init__(self, *, row: Any = None, lastrowid: int | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        row: Any = None,
+        lastrowid: int | None = None,
+        rowcount: int = 1,
+    ) -> None:
         self._row = row
         self.lastrowid = lastrowid
+        self.rowcount = rowcount
 
     async def fetchone(self) -> Any:
         return self._row
@@ -63,14 +77,26 @@ class _SQLiteRegisterConn:
     def __init__(self) -> None:
         self.execute_calls: list[tuple[str, Any]] = []
         self.committed = False
+        self.membership_inserted = False
 
-    async def execute(self, query: str, params: Any) -> _CursorStub:
-        lowered = str(query).lower()
+    async def execute(self, query: object, params: Any) -> _CursorStub:
+        concrete = _guard_sql(
+            query,
+            backend="sqlite",
+            connection_identity=self,
+            operation="execute",
+        )
+        lowered = concrete.lower()
         self.execute_calls.append((lowered, params))
         if "select username, email" in lowered:
             return _CursorStub(row=None)
-        if "insert into users" in lowered:
+        if "insert into main.users" in lowered:
             return _CursorStub(lastrowid=29)
+        if "select id from roles where name" in lowered:
+            return _CursorStub(row=(11,))
+        if "insert into user_roles" in lowered:
+            self.membership_inserted = params == (29, 11)
+            return _CursorStub(lastrowid=1)
         if "insert into password_history" in lowered:
             return _CursorStub(lastrowid=1)
         if "insert into audit_log" in lowered:
@@ -114,6 +140,42 @@ class _PostgresConnWithExecuteTrap:
 
     async def execute(self, query: str, *params: Any):  # noqa: ARG002
         raise AssertionError(f"Postgres backend path should not call conn.execute: {query!r}")
+
+
+class _PostgresRegisterConn:
+    def __init__(self) -> None:
+        self.fetchval_calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.execute_calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.membership_inserted = False
+
+    async def fetchrow(self, query: str, *params: Any) -> None:  # noqa: ARG002
+        assert "select username, email" in query.lower()
+        return None
+
+    async def fetchval(self, query: object, *params: Any) -> int | None:
+        concrete = _guard_sql(
+            query,
+            backend="postgres",
+            connection_identity=self,
+            operation="fetchval",
+        )
+        lowered = concrete.lower()
+        self.fetchval_calls.append((lowered, tuple(params)))
+        if "insert into public.users" in lowered:
+            return 31
+        if "select id from roles where name" in lowered:
+            return 13
+        raise AssertionError(f"Unexpected PostgreSQL fetchval query: {query!r}")
+
+    async def execute(self, query: str, *params: Any) -> None:
+        lowered = query.lower()
+        self.execute_calls.append((lowered, tuple(params)))
+        if "insert into user_roles" in lowered:
+            self.membership_inserted = params == (31, 13)
+            return
+        if "insert into password_history" in lowered or "insert into audit_log" in lowered:
+            return
+        raise AssertionError(f"Unexpected PostgreSQL execute query: {query!r}")
 
 
 class _SQLiteConnWithFetchrowTrap:
@@ -228,7 +290,26 @@ async def test_register_user_system_provisioning_bypasses_disabled_registration_
     assert payload["is_verified"] is True
     assert payload["registration_code_id"] is None
     assert conn.committed is False
+    assert conn.membership_inserted is True
     assert not any("from registration_codes" in query for query, _ in conn.execute_calls)
+
+
+@pytest.mark.asyncio
+async def test_register_user_postgres_persists_role_membership_before_returning() -> None:
+    conn = _PostgresRegisterConn()
+    service = _make_service(_PoolStub(conn, postgres=True))
+    service._create_user_directories = lambda user_id: True  # noqa: ARG005
+
+    payload = await service.register_user(
+        username="postgres-user",
+        email="postgres-user@example.com",
+        password="Strong!Pass9",
+    )
+
+    assert payload["user_id"] == 31
+    assert payload["role"] == "user"
+    assert conn.membership_inserted is True
+    assert any("select id from roles where name = $1" in query for query, _ in conn.fetchval_calls)
 
 
 @pytest.mark.asyncio
@@ -245,3 +326,49 @@ async def test_register_user_rejects_negative_storage_quota_override() -> None:
             storage_quota_override=-1,
             system_provisioning=True,
         )
+
+
+@pytest.mark.asyncio
+async def test_registration_rollback_failure_does_not_render_backend_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "secret SQL at /private/registration.db"
+
+    class _FailingTransaction:
+        async def __aenter__(self):
+            raise RuntimeError(secret)
+
+        async def __aexit__(self, exc_type, exc, tb) -> bool:  # noqa: ANN001, ARG002
+            return False
+
+    class _FailingPool:
+        pool = None
+
+        def transaction(self) -> _FailingTransaction:
+            return _FailingTransaction()
+
+    class _Logger:
+        def __init__(self) -> None:
+            self.events: list[str] = []
+
+        def bind(self, **values):
+            self.events.append(repr(values))
+            return self
+
+        def opt(self, *, exception):
+            self.events.append(repr(exception))
+            return self
+
+        def error(self, message: str, *args) -> None:
+            self.events.append(message.format(*args))
+
+    logger_stub = _Logger()
+    service = _make_service(_FailingPool())
+    monkeypatch.setattr(registration_module, "logger", logger_stub)
+
+    rolled_back = await service.rollback_user_registration(17)
+
+    rendered = "\n".join(logger_stub.events)
+    assert rolled_back is False
+    assert secret not in rendered
+    assert "RuntimeError" in rendered

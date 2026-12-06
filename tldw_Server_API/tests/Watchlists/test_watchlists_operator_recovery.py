@@ -99,7 +99,7 @@ async def test_retry_run_audio_reuses_job_audio_config_without_rerunning_ingesti
         )
     )
     rerun_job = AsyncMock()
-    monkeypatch.setattr(watchlists, "run_watchlist_job", rerun_job)
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.pipeline.run_watchlist_job", rerun_job)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Watchlists.audio_briefing_workflow.trigger_audio_briefing",
         trigger,
@@ -112,6 +112,10 @@ async def test_retry_run_audio_reuses_job_audio_config_without_rerunning_ingesti
         "tldw_Server_API.app.api.v1.endpoints.watchlists._resolve_target_watchlists_context",
         AsyncMock(return_value=(945, db)),
     )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.endpoints.watchlists._resolve_watchlist_workflow_tenant_id",
+        AsyncMock(return_value="target-tenant"),
+    )
 
     user = SimpleNamespace(id=945, role="admin")
     result = await retry_run_audio(run_id=10, target_user_id=None, current_user=user, db=db)
@@ -121,6 +125,7 @@ async def test_retry_run_audio_reuses_job_audio_config_without_rerunning_ingesti
     assert result.retried is True
     assert result.task_id == "task-retry-10"
     trigger.assert_awaited_once()
+    assert trigger.await_args.kwargs["tenant_id"] == "target-tenant"
     rerun_job.assert_not_called()
     db.update_run.assert_called_once()
     persisted_stats = json.loads(db.update_run.call_args.kwargs["stats_json"])
@@ -410,6 +415,54 @@ async def test_retry_run_delivery_redelivers_latest_output_and_updates_metadata(
 
 
 @pytest.mark.asyncio
+async def test_retry_run_delivery_ignores_reports_only_plan(monkeypatch):
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import watchlists
+
+    run = SimpleNamespace(id=10, job_id=7, stats_json="{}", error_msg=None)
+    db = MagicMock()
+    db.get_run.return_value = run
+    output_row = SimpleNamespace(
+        id=55,
+        run_id=10,
+        job_id=7,
+        title="Reports-only Digest",
+        format="md",
+        metadata_json=json.dumps(
+            {
+                "origin": "watchlists",
+                "delivery_plan": {"reports": {"enabled": True}},
+            }
+        ),
+        chatbook_path=None,
+    )
+    collections_db = MagicMock()
+    collections_db.list_output_artifacts.return_value = ([output_row], 1)
+    monkeypatch.setattr(
+        watchlists,
+        "_resolve_target_watchlists_context",
+        AsyncMock(return_value=(945, db)),
+    )
+    row_to_output = AsyncMock()
+    monkeypatch.setattr(watchlists, "_row_to_output", row_to_output)
+
+    user = SimpleNamespace(id=945, email="wl@example.com", role="admin")
+    with pytest.raises(HTTPException) as exc_info:
+        await watchlists.retry_run_delivery(
+            run_id=10,
+            target_user_id=None,
+            current_user=user,
+            db=db,
+            collections_db=collections_db,
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "delivery_plan_not_found"
+    row_to_output.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_retry_run_delivery_uses_target_collections_db_and_does_not_fallback_to_actor_email(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import watchlists
 
@@ -593,6 +646,55 @@ async def test_run_diagnostics_bundle_includes_run_and_latest_output_metadata(mo
 
 
 @pytest.mark.asyncio
+async def test_run_diagnostics_does_not_advertise_reports_only_delivery_plan(monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import watchlists
+
+    run = SimpleNamespace(
+        id=10,
+        job_id=7,
+        status="succeeded",
+        started_at="2026-05-19T04:00:00Z",
+        finished_at="2026-05-19T04:03:00Z",
+        stats_json="{}",
+        error_msg=None,
+    )
+    db = MagicMock()
+    db.get_run.return_value = run
+    db.get_job.return_value = SimpleNamespace(id=7, name="Daily Digest", schedule_expr="0 */5 * * *")
+    output_row = SimpleNamespace(
+        id=55,
+        run_id=10,
+        job_id=7,
+        title="Daily Digest",
+        format="md",
+        metadata_json=json.dumps(
+            {
+                "origin": "watchlists",
+                "delivery_plan": {"reports": {"enabled": True}},
+            }
+        ),
+    )
+    collections_db = MagicMock()
+    collections_db.list_output_artifacts.return_value = ([output_row], 1)
+    monkeypatch.setattr(
+        watchlists,
+        "_resolve_target_watchlists_context",
+        AsyncMock(return_value=(945, db)),
+    )
+
+    result = await watchlists.get_run_diagnostics(
+        run_id=10,
+        target_user_id=None,
+        current_user=SimpleNamespace(id=945, role="admin"),
+        db=db,
+        collections_db=collections_db,
+    )
+
+    assert result.outputs[0]["delivery_plan_present"] is False
+    assert result.recovery["can_retry_delivery"] is False
+
+
+@pytest.mark.asyncio
 async def test_run_diagnostics_uses_target_collections_db_for_delegated_user(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import watchlists
 
@@ -684,7 +786,7 @@ async def test_run_stats_record_safe_source_error_when_active_source_fetch_fails
 
     assert result["items_ingested"] == 0
     run = db.get_run(result["run_id"])
-    assert run.status in {"completed", "succeeded", "partial", "warning"}
+    assert result["status"] == run.status == "failed"
     stats = json.loads(run.stats_json or "{}")
     assert stats["source_errors"] >= 1
     assert stats["source_statuses"][0]["source_id"] == source.id

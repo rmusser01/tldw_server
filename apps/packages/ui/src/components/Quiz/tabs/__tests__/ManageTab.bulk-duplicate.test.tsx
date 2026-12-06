@@ -52,7 +52,23 @@ vi.mock("../../hooks", () => ({
   useUpdateQuizMutation: vi.fn(),
   useCreateQuestionMutation: vi.fn(),
   useUpdateQuestionMutation: vi.fn(),
-  useDeleteQuestionMutation: vi.fn()
+  useDeleteQuestionMutation: vi.fn(),
+  useAllOsceStationsQuery: vi.fn(() => ({
+    data: [],
+    error: null,
+    isLoading: false,
+    refetch: vi.fn()
+  })),
+  useDeleteOsceStationMutation: vi.fn(() => ({
+    isPending: false,
+    mutateAsync: vi.fn()
+  })),
+  useOsceStationQuery: vi.fn(() => ({
+    data: undefined,
+    error: null,
+    isLoading: false,
+    refetch: vi.fn()
+  }))
 }))
 
 vi.mock("@/services/quizzes", () => ({
@@ -88,12 +104,17 @@ describe("ManageTab bulk and duplicate actions", () => {
     failed_quizzes: 0,
     imported_questions: 2,
     failed_questions: 0,
+    imported_stations: 0,
+    failed_stations: 0,
     items: [
       {
         source_index: 0,
         quiz_id: 901,
         imported_questions: 2,
-        failed_questions: 0
+        failed_questions: 0,
+        imported_stations: 0,
+        failed_stations: 0,
+        station_ids: []
       }
     ],
     errors: []
@@ -648,13 +669,48 @@ describe("ManageTab bulk and duplicate actions", () => {
   }, 20000)
 
   it("opens a printable quiz view from list actions", async () => {
+    vi.mocked(listQuestions).mockResolvedValueOnce({
+      items: [
+        {
+          id: 301,
+          quiz_id: 1,
+          question_type: "true_false",
+          question_text: "Question one",
+          options: null,
+          correct_answer: "true",
+          explanation: "",
+          points: '</p><img data-quiz-marker="unsafe-image" src="https://attacker.example/track" onerror="globalThis.__quizXss=1"><style data-quiz-marker="unsafe-style">body{background-image:url(https://attacker.example/background)}</style><form data-quiz-marker="unsafe-form" action="https://attacker.example/submit"><input name="secret"></form><p>' as any,
+          order_index: 0,
+          deleted: false,
+          client_id: "test",
+          version: 1
+        },
+        {
+          id: 302,
+          quiz_id: 1,
+          question_type: "true_false",
+          question_text: "Question two",
+          options: null,
+          correct_answer: "false",
+          explanation: "",
+          points: 2,
+          order_index: 1,
+          deleted: false,
+          client_id: "test",
+          version: 1
+        }
+      ],
+      count: 2
+    } as any)
+
     const printSpy = vi.fn()
     const focusSpy = vi.fn()
+    const documentWriteSpy = vi.fn()
     const openSpy = vi.spyOn(window, "open").mockImplementation(
       () => ({
         document: {
           open: vi.fn(),
-          write: vi.fn(),
+          write: documentWriteSpy,
           close: vi.fn()
         },
         focus: focusSpy,
@@ -673,9 +729,25 @@ describe("ManageTab bulk and duplicate actions", () => {
     fireEvent.click(screen.getByTestId("quiz-print-1"))
 
     await waitFor(() => {
-      expect(openSpy).toHaveBeenCalledTimes(1)
+      expect(documentWriteSpy).toHaveBeenCalledTimes(1)
     })
     expect(printSpy).toHaveBeenCalledTimes(1)
+
+    const writtenHtml = String(documentWriteSpy.mock.calls[0]?.[0] ?? "")
+    expect(writtenHtml.match(/<!doctype html>/gi) ?? []).toHaveLength(1)
+    expect(writtenHtml).toContain("<html")
+    expect(writtenHtml).toContain("<head>")
+    expect(writtenHtml).toContain("<title>Quiz A - Printable Quiz</title>")
+    expect(writtenHtml).toContain("<style>")
+    expect(writtenHtml).toContain("<body>")
+    expect(writtenHtml).toContain("Points: 0")
+    expect(writtenHtml).toContain("Points: 2")
+    expect(writtenHtml).not.toContain("onerror")
+    expect(writtenHtml).not.toContain("__quizXss")
+    expect(writtenHtml).not.toContain("data-quiz-marker")
+    expect(writtenHtml).not.toContain("attacker.example")
+    expect(writtenHtml).not.toContain("<img")
+    expect(writtenHtml).not.toContain("<form")
 
     openSpy.mockRestore()
   }, 20000)

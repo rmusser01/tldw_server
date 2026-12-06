@@ -136,6 +136,46 @@ def test_build_child_env_blanks_route_policy_overrides_for_deterministic_export(
 
 
 @pytest.mark.unit
+def test_build_child_and_server_env_enforce_exclusive_env_file_app_mode_and_blank_route_policy(
+    tmp_path: Path,
+) -> None:
+    child_env = build_child_env(
+        tmp_path,
+        parent_env={
+            "ULTRA_MINIMAL_APP": "1",
+            "TLDW_PRODUCTION": "true",
+            "ENVIRONMENT": "production",
+            "APP_ENV": "production",
+        },
+    )
+
+    assert child_env["TLDW_ENV_FILE_EXCLUSIVE"] == "true"
+    assert "PYTHON_DOTENV_DISABLED" not in child_env
+    assert child_env["ULTRA_MINIMAL_APP"] == ""
+    assert child_env["TLDW_PRODUCTION"] == "false"
+    assert child_env["ENVIRONMENT"] == "test"
+    assert child_env["APP_ENV"] == "test"
+    for name in cats_env.ROUTE_POLICY_ENV_NAMES:
+        assert child_env[name] == ""
+
+    child_env_text = Path(child_env["TLDW_ENV_FILE"]).read_text(encoding="utf-8")
+    assert "TLDW_ENV_FILE_EXCLUSIVE=true" in child_env_text
+    assert "PYTHON_DOTENV_DISABLED" not in child_env_text
+
+    server_env = cats_env.build_server_env(tmp_path, child_env)
+    assert server_env["TLDW_ENV_FILE_EXCLUSIVE"] == "true"
+    assert "PYTHON_DOTENV_DISABLED" not in server_env
+    assert server_env["ULTRA_MINIMAL_APP"] == ""
+    assert server_env["TLDW_PRODUCTION"] == "false"
+    assert server_env["ENVIRONMENT"] == "test"
+    assert server_env["APP_ENV"] == "test"
+
+    server_env_text = Path(server_env["TLDW_ENV_FILE"]).read_text(encoding="utf-8")
+    assert "TLDW_ENV_FILE_EXCLUSIVE=true" in server_env_text
+    assert "PYTHON_DOTENV_DISABLED" not in server_env_text
+
+
+@pytest.mark.unit
 def test_build_server_env_removes_guarded_test_flags_and_writes_safe_env_file(tmp_path: Path) -> None:
     child_env = build_child_env(
         tmp_path,

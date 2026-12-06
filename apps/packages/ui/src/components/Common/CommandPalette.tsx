@@ -7,6 +7,7 @@ import React, {
   useMemo
 } from "react"
 import { createPortal } from "react-dom"
+import { useBuddyManagementStore } from "@/store/buddy-management"
 import { useLocation, useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import {
@@ -34,10 +35,28 @@ import {
 } from "@/hooks/useKeyboardShortcuts"
 import { useShortcutConfig } from "@/hooks/keyboard/useShortcutConfig"
 import type { KeyboardShortcut as ConfiguredKeyboardShortcut } from "@/hooks/keyboard/useKeyboardShortcuts"
-import { getCommandPaletteTarget } from "@/routes/route-metadata"
-import { RESEARCH_WORKSPACE_PATH } from "@/routes/route-paths"
+import {
+  getCommandPaletteTarget,
+  getRouteCommandPaletteLabel
+} from "@/routes/route-metadata"
+import { ADMIN_MODULES } from "@/components/Option/Admin/admin-modules"
+import { CLAIMS_REVIEW_PATH, RESEARCH_WORKSPACE_PATH } from "@/routes/route-paths"
 import { searchSettings } from "@/data/settings-index"
+import { NEW_NOTE_PATH, buildNewNotePath } from "@/routes/hooks/useNotesRouteAddress"
 import { cn } from "@/libs/utils"
+import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import {
+  capturePaletteFocusRequest,
+  type PaletteFocusRequest
+} from "./command-palette-focus"
+import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
+import { requestSettingsNavigation } from "@/utils/settings-return"
+import {
+  type CommandPaletteContentProvider,
+  useCommandPaletteContentResults
+} from "./command-palette-content"
+
+export type { CommandPaletteContentProvider } from "./command-palette-content"
 
 type CommandShortcut = { key: string; modifiers: ShortcutModifier[] }
 
@@ -74,9 +93,12 @@ export interface CommandItem {
   shortcut?: CommandShortcut
   action: () => void
   targetPath?: string
-  category: "navigation" | "action" | "setting" | "recent" | "prompt"
+  category: "navigation" | "action" | "setting" | "recent" | "prompt" | "chat" | "note"
   keywords?: string[]
 }
+
+/** The order groups appear in, which is also the order the arrow keys walk. */
+const CATEGORY_ORDER = ["recent", "action", "chat", "note", "prompt", "navigation", "setting"] as const
 
 export interface CommandPaletteProps {
   /** Custom commands to add to the palette */
@@ -94,8 +116,11 @@ export interface CommandPaletteProps {
   onQueryChange?: (query: string) => void
   scope?: "global" | "sidepanel"
   openSignal?: number
+  openRequest?: PaletteFocusRequest
   registerGlobalOpenShortcut?: boolean
   listenForOpenEvents?: boolean
+  /** Async result groups (saved chats, notes) searched as the user types (XP-06). */
+  contentProviders?: CommandPaletteContentProvider[]
 }
 
 export function CommandPalette({
@@ -112,8 +137,10 @@ export function CommandPalette({
   onQueryChange,
   scope = "global",
   openSignal,
+  openRequest,
   registerGlobalOpenShortcut = true,
   listenForOpenEvents = true,
+  contentProviders,
 }: CommandPaletteProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
@@ -121,7 +148,9 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const lastOpenSignalRef = useRef(0)
-  const focusReturnRef = useRef<HTMLElement | null>(null)
+  const focusReturnRef = useRef<PaletteFocusRequest | null>(null)
+  const paletteRootRef = useRef<HTMLDivElement>(null)
+  const selection = useHistorySelectionContext()
   const wasOpenRef = useRef(false)
   const location = useLocation()
   const navigate = useNavigate()
@@ -130,25 +159,25 @@ export function CommandPalette({
   const shortcutEnabled = location.pathname !== RESEARCH_WORKSPACE_PATH
   const { shortcuts: configuredShortcuts } = useShortcutConfig()
 
-  const rememberFocusBeforeOpen = useCallback(() => {
-    if (typeof document === "undefined") {
-      focusReturnRef.current = null
-      return
-    }
-    const activeElement = document.activeElement
-    focusReturnRef.current =
-      activeElement instanceof HTMLElement && activeElement !== document.body
-        ? activeElement
-        : null
-  }, [])
-
-  const openPalette = useCallback(() => {
-    setOpen((currentOpen) => {
-      if (!currentOpen) {
-        rememberFocusBeforeOpen()
+  const rememberFocusBeforeOpen = useCallback(
+    (incoming?: PaletteFocusRequest) => {
+      if (typeof document === "undefined") return false
+      const request = incoming ?? capturePaletteFocusRequest(selection)
+      if (request !== focusReturnRef.current) focusReturnRef.current?.dispose()
+      focusReturnRef.current = request
+      if (!request.isCurrent()) {
+        request.dispose()
+        return false
       }
       return true
-    })
+    },
+    [selection]
+  )
+
+  const openPalette = useCallback(() => {
+    if (focusReturnRef.current?.isOpen() && focusReturnRef.current.isCurrent())
+      return
+    if (rememberFocusBeforeOpen()) setOpen(true)
   }, [rememberFocusBeforeOpen])
 
   const closePalette = useCallback(() => {
@@ -162,7 +191,7 @@ export function CommandPalette({
     action: openPalette,
     description: "Open command palette",
     enabled: registerGlobalOpenShortcut && shortcutEnabled,
-    allowInInput: true,
+    allowInInput: true
   })
 
   useShortcut({
@@ -171,7 +200,7 @@ export function CommandPalette({
     action: openPalette,
     description: "Open command palette",
     enabled: registerGlobalOpenShortcut && shortcutEnabled,
-    allowInInput: true,
+    allowInInput: true
   })
 
   // Also allow Escape to close — but only while the palette is open. useShortcut
@@ -179,14 +208,17 @@ export function CommandPalette({
   // an always-on Escape shortcut would swallow Escape app-wide and prevent antd
   // Drawer/Modal/Select from closing on Escape. Gating on `open` keeps Escape
   // working for every other overlay when the palette is closed.
-  useShortcut({
-    key: "Escape",
-    modifiers: [],
-    action: closePalette,
-    description: "Close command palette",
-    allowInInput: true,
-    enabled: open,
-  }, [closePalette, open])
+  useShortcut(
+    {
+      key: "Escape",
+      modifiers: [],
+      action: closePalette,
+      description: "Close command palette",
+      allowInInput: true,
+      enabled: open
+    },
+    [closePalette, open]
+  )
 
   useIsomorphicLayoutEffect(() => {
     if (!listenForOpenEvents) {
@@ -202,25 +234,52 @@ export function CommandPalette({
   useEffect(() => {
     const currentOpenSignal = openSignal ?? 0
     if (currentOpenSignal > lastOpenSignalRef.current) {
-      if (!open) {
-        rememberFocusBeforeOpen()
-      }
-      setOpen(true)
+      if (openRequest) setOpen(rememberFocusBeforeOpen(openRequest))
+      else if (!open && rememberFocusBeforeOpen()) setOpen(true)
     }
     lastOpenSignalRef.current = currentOpenSignal
-  }, [open, openSignal, rememberFocusBeforeOpen])
+  }, [open, openSignal, openRequest, rememberFocusBeforeOpen])
+
+  const route = JSON.stringify([
+    location.key,
+    location.pathname,
+    location.search,
+    location.hash
+  ])
+  useIsomorphicLayoutEffect(() => {
+    setOpen(false)
+    return () => {
+      focusReturnRef.current?.dispose()
+    }
+  }, [route])
+  useIsomorphicLayoutEffect(() => {
+    if (open) focusReturnRef.current?.setRoot(paletteRootRef.current)
+  }, [open, openRequest])
 
   useEffect(() => {
+    let timer: number | undefined
     if (wasOpenRef.current && !open) {
-      const focusTarget = focusReturnRef.current
-      focusReturnRef.current = null
-      window.setTimeout(() => {
-        if (focusTarget?.isConnected) {
-          focusTarget.focus()
-        }
+      const request = focusReturnRef.current
+      timer = window.setTimeout(() => {
+        const target = request?.target
+        const current =
+          request === focusReturnRef.current &&
+          request?.isCurrent() &&
+          target?.isConnected &&
+          !isHiddenBySelfOrAncestor(target) &&
+          !target.closest("[inert]") &&
+          !target.hasAttribute("disabled") &&
+          target.getAttribute("aria-disabled") !== "true" &&
+          document.activeElement === document.body
+        if (focusReturnRef.current === request) focusReturnRef.current = null
+        request?.dispose()
+        if (current) target.focus()
       }, 0)
     }
     wasOpenRef.current = open
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
   }, [open])
 
   // Build default commands
@@ -231,7 +290,6 @@ export function CommandPalette({
         targetPath,
         action: () => {
           navigate(targetPath)
-          setOpen(false)
         }
       }
     }
@@ -263,6 +321,14 @@ export function CommandPalette({
           ...knowledgeRouteCommand,
           category: "navigation" as const,
           keywords: ["knowledge", "qa", "rag", "search"],
+        },
+        {
+          id: "nav-claims-review",
+          label: getRouteCommandPaletteLabel(CLAIMS_REVIEW_PATH),
+          icon: <BookText className="size-4" />,
+          ...buildRouteCommand(CLAIMS_REVIEW_PATH),
+          category: "navigation" as const,
+          keywords: ["claims", "review", "decisions", "audit"],
         },
         {
           id: "nav-media",
@@ -324,6 +390,34 @@ export function CommandPalette({
         category: "navigation",
         keywords: ["mcp", "hub", "acp", "policy", "server"],
       },
+      // Admin modules, derived from the admin registry so the palette and the
+      // admin surface can't drift apart (2026-09 UX audit finding S1). Labels
+      // come from route metadata to satisfy palette label governance.
+      ...(!isSidepanel
+        ? ([
+            {
+              id: "nav-admin",
+              label: getRouteCommandPaletteLabel("/admin"),
+              description: t(
+                "common:commandPalette.adminOverviewDescription",
+                "Admin Operations overview"
+              ),
+              icon: <Settings className="size-4" />,
+              ...buildRouteCommand("/admin"),
+              category: "navigation" as const,
+              keywords: ["admin", "operations", "server management"],
+            },
+            ...ADMIN_MODULES.map((module) => ({
+              id: `nav${module.route.replaceAll("/", "-")}`,
+              label: getRouteCommandPaletteLabel(module.route),
+              description: module.description,
+              icon: <Settings className="size-4" />,
+              ...buildRouteCommand(module.route),
+              category: "navigation" as const,
+              keywords: ["admin", module.label.toLowerCase()],
+            })),
+          ] as CommandItem[])
+        : []),
       ...(!isSidepanel ? ([
         {
           id: "nav-health",
@@ -332,7 +426,7 @@ export function CommandPalette({
             "Go to Health & Diagnostics"
           ),
           icon: <Activity className="size-4" />,
-          action: () => { navigate("/settings/health"); setOpen(false) },
+          action: () => navigate("/settings/health"),
           targetPath: "/settings/health",
           category: "navigation" as const,
           keywords: ["status", "connection", "diagnostic"],
@@ -355,26 +449,59 @@ export function CommandPalette({
             }
           ] as CommandItem[])
         : []),
+      // Opens Notes on a new, empty note from anywhere (XP-06).
+      ...(!isSidepanel
+        ? ([
+            {
+              id: "action-new-note",
+              label: t("common:commandPalette.newNote", "New note"),
+              icon: <StickyNote className="size-4" />,
+              targetPath: NEW_NOTE_PATH,
+              // A fresh address per request: the web router keys locations by address.
+              action: () => navigate(buildNewNotePath()),
+              category: "action",
+              keywords: ["create", "write", "capture", "note"],
+            }
+          ] as CommandItem[])
+        : []),
       ...(onToggleRag
         ? ([
             {
               id: "action-toggle-rag",
-              label: t(
-                "common:commandPalette.toggleKnowledgeSearch",
-                "Toggle Search & Context"
+              // In the side panel this mode chats with the current page; use the
+              // help sheet's and Send menu's term there (XS-08).
+              label: isSidepanel
+                ? t(
+                    "common:commandPalette.toggleChatWithPage",
+                    "Toggle chat with current page"
+                  )
+                : t(
+                    "common:commandPalette.toggleKnowledgeSearch",
+                    "Toggle Search & Context"
+                  ),
+              description: isSidepanel
+                ? t(
+                    "common:commandPalette.toggleChatWithPageDesc",
+                    "Answer using the page open in this browser tab"
+                  )
+                : t(
+                    "common:commandPalette.toggleKnowledgeSearchDesc",
+                    "Search your knowledge base and context"
+                  ),
+              icon: isSidepanel ? (
+                <Globe className="size-4" />
+              ) : (
+                <Search className="size-4" />
               ),
-              description: t(
-                "common:commandPalette.toggleKnowledgeSearchDesc",
-                "Search your knowledge base and context"
-              ),
-              icon: <Search className="size-4" />,
               shortcut: toCommandShortcut(configuredShortcuts.toggleChatMode),
               action: () => {
                 onToggleRag()
                 setOpen(false)
               },
               category: "action",
-              keywords: ["search", "knowledge", "retrieve", "rag"],
+              keywords: isSidepanel
+                ? ["page", "website", "tab", "context", "rag"]
+                : ["search", "knowledge", "retrieve", "rag"],
             }
           ] as CommandItem[])
         : []),
@@ -384,7 +511,7 @@ export function CommandPalette({
               id: "action-toggle-web",
               label: t(
                 "common:commandPalette.toggleWebSearch",
-                "Toggle Web Search"
+                "Toggle web search"
               ),
               description: t(
                 "common:commandPalette.toggleWebDesc",
@@ -442,7 +569,7 @@ export function CommandPalette({
               label: t("common:commandPalette.toggleSidebar", "Toggle Sidebar"),
               description: t(
                 "common:commandPalette.toggleSidebarDesc",
-                "Show or hide the chat sidebar"
+                "Show or hide the sidebar"
               ),
               icon: <Eye className="size-4" />,
               shortcut: toCommandShortcut(configuredShortcuts.toggleSidebar),
@@ -461,11 +588,11 @@ export function CommandPalette({
               id: "action-search-history",
               label: t(
                 "common:commandPalette.searchHistory",
-                "Search chat history"
+                "Find conversations"
               ),
               description: t(
                 "common:commandPalette.searchHistoryDesc",
-                "Focus the chat search input"
+                "Focus conversation history search"
               ),
               icon: <Search className="size-4" />,
               action: () => {
@@ -524,7 +651,7 @@ export function CommandPalette({
         ? t(setting.descriptionKey, setting.defaultDescription)
         : setting.defaultDescription,
       icon: <Settings className="size-4" />,
-      action: () => { navigate(setting.route); setOpen(false) },
+      action: () => navigate(setting.route),
       targetPath: setting.route,
       category: "setting" as const,
       keywords: setting.keywords,
@@ -533,8 +660,24 @@ export function CommandPalette({
 
   // Combine all commands
   const allCommands = useMemo(() => {
-    return [...defaultCommands, ...additionalCommands, ...settingCommands]
-  }, [defaultCommands, additionalCommands, settingCommands])
+    const buddyCommand: CommandItem = {
+      id: "buddy-persona-management",
+      label: t("sidepanel:buddyManagement.title", "Avatar settings"),
+      icon: <MessageSquare size={18} />,
+      category: "action",
+      keywords: ["buddy", "persona", "companion", "workspace"],
+      action: () => {
+        setOpen(false)
+        useBuddyManagementStore.getState().show()
+      }
+    }
+    return [
+      buddyCommand,
+      ...defaultCommands,
+      ...additionalCommands,
+      ...settingCommands
+    ]
+  }, [defaultCommands, additionalCommands, settingCommands, t])
 
   const getCanonicalCommandTargetPath = useCallback((targetPath: string) => {
     if (targetPath === "/settings/mcp-hub") return "/mcp-hub"
@@ -573,6 +716,12 @@ export function CommandPalette({
     return dedupedCommands
   }, [getCanonicalCommandTargetPath])
 
+  const contentResults = useCommandPaletteContentResults(
+    query,
+    contentProviders,
+    open && !isSidepanel
+  )
+
   // Filter commands based on query
   const filteredCommands = useMemo(() => {
     let commands: CommandItem[]
@@ -590,36 +739,51 @@ export function CommandPalette({
       const keywordMatch = cmd.keywords?.some((kw) => kw.toLowerCase().includes(q))
       return labelMatch || descMatch || keywordMatch
     })
-    return dedupeByTargetPath(commands)
-  }, [allCommands, dedupeByTargetPath, query])
-
-  // Clamp selection when filtered commands change
-  useEffect(() => {
-    const clampedIndex =
-      filteredCommands.length === 0
-        ? 0
-        : Math.max(0, Math.min(selectedIndex, filteredCommands.length - 1))
-    if (clampedIndex !== selectedIndex) {
-      setSelectedIndex(clampedIndex)
-    }
-  }, [filteredCommands, selectedIndex])
+    // Chats and notes were matched by the server, often in their body text.
+    return [...dedupeByTargetPath(commands), ...contentResults.items]
+  }, [allCommands, contentResults.items, dedupeByTargetPath, query])
 
   // Group commands by category
   const groupedCommands = useMemo(() => {
     // "recent" is reserved for future MRU/history commands and may be populated
     // by additionalCommands when that feature is implemented.
-    const groups: Record<string, CommandItem[]> = {
-      action: [],
-      prompt: [],
-      navigation: [],
-      setting: [],
-      recent: [],
-    }
+    const groups: Record<string, CommandItem[]> = Object.fromEntries(
+      CATEGORY_ORDER.map((category) => [category, [] as CommandItem[]])
+    )
     for (const cmd of filteredCommands) {
       groups[cmd.category]?.push(cmd)
     }
     return groups
   }, [filteredCommands])
+
+  // Commands in the order shown, so the highlighted row is the one Enter runs.
+  const orderedCommands = useMemo(
+    () => CATEGORY_ORDER.flatMap((category) => groupedCommands[category] ?? []),
+    [groupedCommands]
+  )
+
+  // The highlight follows a command, not a row: when chats and notes arrive
+  // above it, the command the user saw highlighted is still the one Enter
+  // runs. If it is gone, the row index is clamped instead.
+  const highlightedIdRef = useRef<string | null>(null)
+  const shownIds = useMemo(() => orderedCommands.map((command) => command.id).join("\n"), [orderedCommands])
+  const shownIdsRef = useRef(shownIds)
+  useEffect(() => {
+    let nextIndex = selectedIndex
+    if (shownIdsRef.current !== shownIds && highlightedIdRef.current != null) {
+      const keptIndex = orderedCommands.findIndex((command) => command.id === highlightedIdRef.current)
+      if (keptIndex >= 0) nextIndex = keptIndex
+    }
+    shownIdsRef.current = shownIds
+    nextIndex =
+      orderedCommands.length === 0
+        ? 0
+        : Math.max(0, Math.min(nextIndex, orderedCommands.length - 1))
+    highlightedIdRef.current = orderedCommands[nextIndex]?.id ?? null
+    if (nextIndex !== selectedIndex) {
+      setSelectedIndex(nextIndex)
+    }
+  }, [orderedCommands, selectedIndex, shownIds])
 
   // Reset selection when filtered results change
   useEffect(() => {
@@ -630,14 +794,18 @@ export function CommandPalette({
     onQueryChange?.(query)
   }, [onQueryChange, query])
 
-  // Focus input when opened
+  // A late opening timer must still own the explicit open request.
   useEffect(() => {
-    if (open) {
-      setQuery("")
-      setSelectedIndex(0)
-      setTimeout(() => inputRef.current?.focus(), 0)
-    }
-  }, [open])
+    if (!open) return
+    setQuery("")
+    setSelectedIndex(0)
+    const request = focusReturnRef.current
+    const timer = window.setTimeout(() => {
+      if (request === focusReturnRef.current && request?.isCurrent() && inputRef.current?.isConnected &&
+        !isHiddenBySelfOrAncestor(inputRef.current) && !inputRef.current.closest("[inert]")) inputRef.current.focus()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [open, openRequest])
 
   // Scroll selected item into view
   useEffect(() => {
@@ -645,6 +813,15 @@ export function CommandPalette({
     const selected = listRef.current.querySelector('[data-selected="true"]')
     selected?.scrollIntoView({ block: "nearest" })
   }, [selectedIndex])
+
+  const executeCommand = useCallback((command: CommandItem) => {
+    if (command.targetPath) {
+      const allowed = requestSettingsNavigation(command.targetPath)
+      closePalette()
+      if (!allowed) return
+    }
+    command.action()
+  }, [closePalette])
 
   // Handle keyboard navigation
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
@@ -692,34 +869,31 @@ export function CommandPalette({
       case "ArrowDown":
         e.preventDefault()
         setSelectedIndex((i) =>
-          filteredCommands.length === 0
+          orderedCommands.length === 0
             ? 0
-            : Math.min(i + 1, filteredCommands.length - 1)
+            : Math.min(i + 1, orderedCommands.length - 1)
         )
         break
       case "ArrowUp":
         e.preventDefault()
         setSelectedIndex((i) =>
-          filteredCommands.length === 0 ? 0 : Math.max(i - 1, 0)
+          orderedCommands.length === 0 ? 0 : Math.max(i - 1, 0)
         )
         break
       case "Enter":
         e.preventDefault()
-        filteredCommands[selectedIndex]?.action()
+        if (orderedCommands[selectedIndex]) {
+          executeCommand(orderedCommands[selectedIndex])
+        }
         break
       // Escape is handled by useShortcut hook to avoid duplicate handlers
     }
-  }, [filteredCommands, selectedIndex])
-
-  // Execute command
-  const executeCommand = useCallback((cmd: CommandItem) => {
-    cmd.action()
-  }, [])
+  }, [executeCommand, orderedCommands, selectedIndex])
 
   if (!open) return null
   if (typeof document === "undefined") return null
 
-  const categories = ["recent", "action", "prompt", "navigation", "setting"] as const
+  const categories = CATEGORY_ORDER
   const focusRingClasses =
     "focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
 
@@ -729,10 +903,19 @@ export function CommandPalette({
     prompt: t("common:commandPalette.categoryPrompts", "Prompts"),
     setting: t("common:commandPalette.categorySettings", "Settings"),
     recent: t("common:commandPalette.categoryRecent", "Recent"),
+    chat: t("common:commandPalette.categoryChats", "Chats"),
+    note: t("common:commandPalette.categoryNotes", "Notes"),
   }
 
+  // Chats and notes are still being searched, or could not be.
+  const contentStatus = contentResults.pending
+    ? t("common:commandPalette.searchingContent", "Searching chats and notes…")
+    : contentResults.failed
+      ? t("common:commandPalette.contentSearchFailed", "Chats and notes could not be searched.")
+      : null
+
   const modalContent = (
-    <>
+    <div ref={paletteRootRef}>
       {/* Backdrop */}
       <div
         className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm"
@@ -744,7 +927,7 @@ export function CommandPalette({
         className="fixed left-1/2 top-[15%] sm:top-[20%] z-50 w-[calc(100%-2rem)] sm:w-full max-w-lg -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-surface shadow-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={t("common:commandPalette.title", "Command Palette")}
+        aria-label={t("common:commandPalette.title", "Search commands")}
         onKeyDown={handleKeyDown}
       >
         {/* Search input */}
@@ -756,7 +939,7 @@ export function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             aria-label={t("common:commandPalette.searchCommands", "Search commands")}
-            placeholder={t("common:commandPalette.placeholder", "Type a command or search...")}
+            placeholder={t("common:commandPalette.placeholder", "Search commands, settings, and prompts…")}
             className={cn(
               "flex-1 rounded-md bg-transparent text-base text-text placeholder:text-text-subtle",
               focusRingClasses
@@ -776,9 +959,9 @@ export function CommandPalette({
           className="max-h-[60vh] overflow-y-auto p-2"
           role="listbox"
         >
-          {filteredCommands.length === 0 ? (
-            <div className="px-4 py-8 text-center text-sm text-text-subtle">
-              {t("common:commandPalette.noResults", "No results found")}
+          {orderedCommands.length === 0 ? (
+            <div className="px-4 py-8 text-center text-sm text-text-subtle" role="status">
+              {contentStatus ?? t("common:commandPalette.noResults", "No results found")}
             </div>
           ) : (
             <>
@@ -792,7 +975,10 @@ export function CommandPalette({
 
                 return (
                   <div key={category} className="mb-2">
-                    <div className="px-2 py-1.5 text-xs font-medium text-text-subtle">
+                    <div
+                      className="px-2 py-1.5 text-xs font-medium text-text-subtle"
+                      data-command-group-label
+                    >
                       {categoryLabels[category]}
                     </div>
                     {items.map((cmd, idx) => {
@@ -846,6 +1032,15 @@ export function CommandPalette({
           )}
         </div>
 
+        {orderedCommands.length > 0 && contentStatus ? (
+          <div
+            className="border-t border-border px-4 py-1.5 text-xs text-text-subtle"
+            role="status"
+          >
+            {contentStatus}
+          </div>
+        ) : null}
+
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-border px-4 py-2 text-xs text-text-subtle">
           <div className="flex items-center gap-4">
@@ -872,7 +1067,7 @@ export function CommandPalette({
           </span>
         </div>
       </div>
-    </>
+    </div>
   )
 
   return createPortal(modalContent, document.body)

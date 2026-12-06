@@ -1,3 +1,4 @@
+import { readWorkspaceArtifactClientPayload } from "./workspace-artifact-codec"
 /**
  * API-first workspace state helpers.
  * These functions enable server hydration and optimistic mutation
@@ -22,6 +23,7 @@ import type {
   TraceableArtifactReviewMetadata,
   TraceableArtifactVersionMetadata,
   WorkspaceSource,
+  WorkspaceSourceReviewUpdate,
   WorkspaceSourceType
 } from "../types/workspace"
 
@@ -390,6 +392,17 @@ const normalizeExportTargets = (
   return targets.size > 0 ? Array.from(targets) : undefined
 }
 
+export const mapServerSourceReviewFields = (
+  source: WorkspaceSourceApiResponse
+): Omit<WorkspaceSourceReviewUpdate, "id"> => ({
+  reviewState: source.review_state ?? "unset",
+  reviewStateUpdatedAt: source.review_state_updated_at
+    ? new Date(source.review_state_updated_at)
+    : undefined,
+  reviewedAt: source.reviewed_at ? new Date(source.reviewed_at) : undefined,
+  reviewedByUserId: source.reviewed_by_user_id || undefined
+})
+
 const mapServerSourceToLocal = (
   source: WorkspaceSourceApiResponse
 ): WorkspaceSource => ({
@@ -399,13 +412,15 @@ const mapServerSourceToLocal = (
   type: normalizeWorkspaceSourceType(source.source_type),
   status: "ready",
   url: source.url || undefined,
-  addedAt: new Date(source.added_at)
+  addedAt: new Date(source.added_at),
+  ...mapServerSourceReviewFields(source)
 })
 
-const mapServerArtifactToLocal = (
+export const mapServerArtifactToLocal = (
   artifact: WorkspaceArtifactApiResponse
 ): GeneratedArtifact => {
   const exportRefs = normalizeExportRefs(artifact.export_refs)
+  const client = readWorkspaceArtifactClientPayload(artifact.version_metadata)
 
   return {
     id: artifact.id,
@@ -418,8 +433,6 @@ const mapServerArtifactToLocal = (
     contentType: artifact.content_type || undefined,
     previewText: artifact.preview_text || undefined,
     summary: artifact.summary || undefined,
-    totalTokens: artifact.total_tokens ?? undefined,
-    totalCostUsd: artifact.total_cost_usd ?? undefined,
     ownerScope: artifact.owner_scope || undefined,
     ownerId: artifact.owner_id || undefined,
     projectId: artifact.project_id || undefined,
@@ -440,7 +453,12 @@ const mapServerArtifactToLocal = (
     createdAt: new Date(artifact.created_at),
     completedAt: artifact.completed_at
       ? new Date(artifact.completed_at)
-      : undefined
+      : undefined,
+    ...client,
+    totalTokens: artifact.total_tokens ?? client.totalTokens,
+    totalCostUsd: artifact.total_cost_usd ?? client.totalCostUsd,
+    workspaceArtifactId: artifact.id,
+    workspaceArtifactVersion: artifact.version
   }
 }
 
@@ -461,7 +479,8 @@ export async function hydrateWorkspaceFromServer(
     selectedSourceIds: serverSources
       .filter((source) => source.selected === true)
       .map((source) => source.id),
-    artifacts: (server.artifacts ?? []).map(mapServerArtifactToLocal),
+    artifacts: (server.artifacts ?? []).map(mapServerArtifactToLocal)
+      .filter(artifact => !(artifact.reviewStatus === "archived" && artifact.removedFromStudio)),
     notes: server.notes ?? [],
     version: server.version,
   }

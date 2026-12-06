@@ -1,13 +1,20 @@
-import { Storage } from "@plasmohq/storage"
+import { getChatModelsCacheGeneration, invalidateChatModels } from "@/services/chat-models-invalidation"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { tldwClient, tldwModels } from "./tldw"
+import { isActiveCookieSessionConfig } from "./tldw/TldwApiClient"
 import { setNoOfRetrievedDocs, setTotalFilePerKB } from "./app"
 import { createSafeStorage } from "@/utils/safe-storage"
 import {
   resolveWebUiQuickstartServerUrl,
   type BrowserSurface
 } from "@/services/tldw/browser-networking"
+import { readTldwSetting } from "@/services/tldw-settings-storage"
+import { getStoredTldwServerURL } from "@/services/tldw-server-url"
 
-const storage = createSafeStorage()
+// Re-exported so existing importers of this module keep working.
+export { getStoredTldwServerURL }
+
+const storage = createSafeStorage({ area: "local" })
 
 // Default local tldw_server endpoint
 const DEFAULT_TLDW_URL = "http://127.0.0.1:8000"
@@ -50,27 +57,6 @@ const getQuickstartWebUiServerUrl = (
 // Read API key from environment variables
 export const DEFAULT_TLDW_API_KEY = import.meta?.env?.VITE_TLDW_API_KEY || ""
 
-/**
- * Read any previously stored tldw server URL from extension storage,
- * without falling back to the hard-coded default.
- *
- * This is used by connection bootstrap code to distinguish a true
- * first-run (no URL configured anywhere) from a misconfigured server.
- */
-export const getStoredTldwServerURL = async (): Promise<string | null> => {
-  try {
-    const url = await storage.get("tldwServerUrl")
-    if (typeof url === "string") {
-      const trimmed = url.trim()
-      if (trimmed.length > 0) {
-        return trimmed
-      }
-    }
-  } catch {
-    // Ignore storage read failures; caller will treat as "no URL".
-  }
-  return null
-}
 
 export const getTldwServerURL = async () => {
   const config = await tldwClient.getConfig()
@@ -93,7 +79,7 @@ export const getTldwServerURL = async () => {
 export const setTldwServerURL = async (url: string) => {
   await storage.set("tldwServerUrl", url)
   await tldwClient.updateConfig({ serverUrl: url })
-  clearChatModelsCache()
+  await tldwModels.clearCache()
 }
 
 export const isTldwServerRunning = async () => {
@@ -111,6 +97,7 @@ export const isTldwServerRunning = async () => {
 
 const mapTldwModelToUi = (model: any) => ({
   id: model.id,
+  is_server_default: model.isServerDefault,
   name: `tldw:${model.id}`,
   model: `tldw:${model.id}`,
   provider: String(model.provider || "unknown").toLowerCase(),
@@ -142,6 +129,9 @@ const mapTldwModelToUi = (model: any) => ({
       : undefined,
   chat_provider:
     typeof model.chatProvider === "string" ? model.chatProvider : undefined,
+  provider_health:
+    typeof model.providerHealth === "string" ? model.providerHealth : undefined,
+  sampling_fields: Array.isArray(model.samplingFields) ? model.samplingFields : undefined,
   details: {
     provider: model.provider,
     capabilities: model.capabilities,
@@ -175,11 +165,14 @@ const mapTldwModelToUi = (model: any) => ({
 })
 
 const CHAT_MODELS_CACHE_TTL_MS = 60_000
+const CHAT_MODELS_INVALIDATION_HISTORY_LIMIT = 64
 let chatModelsCache: { value: any[]; expiresAt: number } | null = null
 let chatModelsInFlight: Promise<any[]> | null = null
+let chatModelsInFlightCookieSession: boolean | null = null
+let chatModelsInFlightFresh: boolean | null = null
 
 type ChatModelsCacheListenerState = {
-  clear: () => void
+  requestInvalidation: () => void
   listenersAdded: boolean
 }
 
@@ -257,7 +250,33 @@ const dedupeChatModelsByModel = (models: any[]) => {
 export const clearChatModelsCache = () => {
   chatModelsCache = null
   chatModelsInFlight = null
+  chatModelsInFlightCookieSession = null
+  chatModelsInFlightFresh = null
+  invalidateChatModels()
 }
+
+let chatModelsLastInvalidationToken: string | null = null
+const chatModelsSeenInvalidationTokens = new Set<string>()
+tldwModels.subscribeInvalidation?.((token) => {
+  const normalizedToken = token.trim()
+  if (
+    !normalizedToken ||
+    normalizedToken === chatModelsLastInvalidationToken ||
+    chatModelsSeenInvalidationTokens.has(normalizedToken)
+  ) {
+    return
+  }
+  chatModelsSeenInvalidationTokens.add(normalizedToken)
+  if (
+    chatModelsSeenInvalidationTokens.size >
+    CHAT_MODELS_INVALIDATION_HISTORY_LIMIT
+  ) {
+    const oldestToken = chatModelsSeenInvalidationTokens.values().next().value
+    if (oldestToken) chatModelsSeenInvalidationTokens.delete(oldestToken)
+  }
+  chatModelsLastInvalidationToken = normalizedToken
+  clearChatModelsCache()
+})
 
 const getChatModelsCacheListenerState = (): ChatModelsCacheListenerState => {
   const globalWindow = window as typeof window & {
@@ -268,7 +287,9 @@ const getChatModelsCacheListenerState = (): ChatModelsCacheListenerState => {
     return existing
   }
   const created: ChatModelsCacheListenerState = {
-    clear: clearChatModelsCache,
+    requestInvalidation: () => {
+      void tldwModels.clearCache()
+    },
     listenersAdded: false
   }
   globalWindow[CHAT_MODELS_CACHE_LISTENER_KEY] = created
@@ -277,16 +298,11 @@ const getChatModelsCacheListenerState = (): ChatModelsCacheListenerState => {
 
 if (typeof window !== "undefined") {
   const listenerState = getChatModelsCacheListenerState()
-  listenerState.clear = clearChatModelsCache
+  listenerState.requestInvalidation = () => {
+    void tldwModels.clearCache()
+  }
   if (!listenerState.listenersAdded) {
-    window.addEventListener("tldw:config-updated", () => {
-      listenerState.clear()
-    })
-    window.addEventListener("storage", (event) => {
-      if (!event.key || event.key === "tldwConfig") {
-        listenerState.clear()
-      }
-    })
+    watchChatAccountChanges(() => listenerState.requestInvalidation())
     listenerState.listenersAdded = true
   }
 }
@@ -312,45 +328,81 @@ export const getAllModels = async ({ returnEmpty = false }: { returnEmpty?: bool
   }
 }
 
+/**
+ * Every chat model the server's catalog lists, including models whose provider
+ * is not set up (they keep their catalog-only flags). Backs the model picker's
+ * "All models" scope (CC-06); sending still uses fetchChatModels. The read is
+ * strict: a failure throws, so the picker can say so, rather than coming back
+ * as an empty catalog (#3343). throwOnError implies requireFresh in
+ * TldwModels.getModels, so this skips the 5-minute model cache and fetches
+ * each time the scope loads (it joins a fresh read already in flight, such as
+ * the ready list's).
+ */
+export const fetchChatModelCatalog = async () => {
+  const models = await tldwModels.getModels(false, { throwOnError: true })
+  return dedupeChatModelsByModel(
+    models.filter((model) => model.type === "chat").map(mapTldwModelToUi)
+  )
+}
+
 export const fetchChatModels = async ({
   returnEmpty = false,
   forceRefresh = false,
   refreshOpenRouter = false,
-  allowNetwork = true
+  allowNetwork = true,
+  requireFresh = false
 }: {
   returnEmpty?: boolean
   forceRefresh?: boolean
   refreshOpenRouter?: boolean
   allowNetwork?: boolean
+  requireFresh?: boolean
 } = {}) => {
+  const fetchGeneration = getChatModelsCacheGeneration()
+  const cookieSession = isActiveCookieSessionConfig(
+    await tldwClient.getConfig().catch(() => null)
+  )
+  // Config resolution can retire this caller before shared request admission.
+  if (fetchGeneration !== getChatModelsCacheGeneration()) {
+    return await fetchChatModels({
+      returnEmpty,
+      forceRefresh,
+      refreshOpenRouter,
+      allowNetwork,
+      requireFresh
+    })
+  }
   const now = Date.now()
-  if (!forceRefresh && chatModelsCache && chatModelsCache.expiresAt > now) {
+  if (!requireFresh && !cookieSession && !forceRefresh && chatModelsCache && chatModelsCache.expiresAt > now) {
     return chatModelsCache.value
   }
-  if (!forceRefresh && !allowNetwork) {
-    if (chatModelsCache?.value) {
-      return chatModelsCache.value
-    }
+  if (!requireFresh && !forceRefresh && !allowNetwork) {
+    if (cookieSession) return []
 
     const cachedChatModels = await tldwModels.getCachedChatModels()
     const resolved = dedupeChatModelsByModel(cachedChatModels.map(mapTldwModelToUi))
-    if (resolved.length > 0) {
-      chatModelsCache = {
+    if (fetchGeneration !== getChatModelsCacheGeneration()) {
+      return []
+    }
+    if (fetchGeneration === getChatModelsCacheGeneration()) {
+      chatModelsCache = resolved.length > 0 ? {
         value: resolved,
         expiresAt: Date.now() + CHAT_MODELS_CACHE_TTL_MS
-      }
+      } : null
     }
     return resolved
   }
-  if (!forceRefresh && chatModelsInFlight) {
+  if (!forceRefresh && chatModelsInFlight && chatModelsInFlightCookieSession === cookieSession && chatModelsInFlightFresh === requireFresh) {
     return await chatModelsInFlight
   }
 
+  let fetchPromise: Promise<any[]> | null = null
   try {
-    const fetchPromise = (async () => {
+    fetchPromise = (async () => {
       // Primary: tldw_server aggregated models
       const chatModels = await tldwModels.getChatModels(forceRefresh, {
-        refreshOpenRouter: refreshOpenRouter || forceRefresh
+        refreshOpenRouter: refreshOpenRouter || forceRefresh,
+        ...(requireFresh ? { requireFresh: true, throwOnError: true } : {})
       })
       const tldw = chatModels.map(mapTldwModelToUi)
 
@@ -365,26 +417,55 @@ export const fetchChatModels = async ({
       }
 
       const resolved = dedupeChatModelsByModel(combined)
-      if (resolved.length > 0) {
-        chatModelsCache = {
+      if (fetchGeneration !== getChatModelsCacheGeneration()) {
+        const currentFetch = chatModelsInFlight
+        if (currentFetch && currentFetch !== fetchPromise && chatModelsInFlightCookieSession === cookieSession && chatModelsInFlightFresh === requireFresh) {
+          return await currentFetch
+        }
+        // Join only an actual newer refresh; never recurse into another discovery during an outage.
+        if (!requireFresh && !cookieSession && chatModelsCache && chatModelsCache.expiresAt > Date.now()) {
+          return chatModelsCache.value
+        }
+        return []
+      }
+      if (
+        !cookieSession &&
+        fetchGeneration === getChatModelsCacheGeneration()
+      ) {
+        chatModelsCache = resolved.length > 0 ? {
           value: resolved,
           expiresAt: Date.now() + CHAT_MODELS_CACHE_TTL_MS
-        }
+        } : null
       }
       return resolved
     })()
 
     chatModelsInFlight = fetchPromise
+    chatModelsInFlightCookieSession = cookieSession
+    chatModelsInFlightFresh = requireFresh
     return await fetchPromise
   } catch (e) {
-    console.error("Failed to fetch chat models:", e)
-    if (chatModelsCache?.value?.length) {
-      return chatModelsCache.value
+    if (fetchGeneration !== getChatModelsCacheGeneration()) {
+      const currentFetch = chatModelsInFlight
+      if (currentFetch && currentFetch !== fetchPromise && chatModelsInFlightCookieSession === cookieSession && chatModelsInFlightFresh === requireFresh) {
+        return await currentFetch
+      }
+      if (requireFresh) throw e
+      if (!cookieSession && chatModelsCache && chatModelsCache.expiresAt > Date.now()) {
+        return chatModelsCache.value
+      }
+      return []
     }
+    chatModelsCache = null
+    if (requireFresh) throw e
+    console.error("Failed to fetch chat models:", e)
     if (returnEmpty) return []
     throw e
   } finally {
-    chatModelsInFlight = null
+    if (fetchPromise && chatModelsInFlight === fetchPromise) {
+      chatModelsInFlight = null
+      chatModelsInFlightCookieSession = null
+    }
   }
 }
 
@@ -429,6 +510,64 @@ Generate a response that is informative and relevant to the user's query based o
 </search-results>
 `
 
+export const LEGACY_SERVICE_PROMPT_DEFAULTS = Object.freeze({
+  "writing.feedback.mood": Object.freeze({
+    "system_semantics": "You are a mood classifier.",
+    "classification_semantics": "Classify the emotional mood of this text."
+  }),
+  "writing.feedback.echo": Object.freeze({
+    "alex_system": "You are Alex, a sharp literary analyst. In 1-2 sentences, comment on the structure, foreshadowing, or plot mechanics. Be concise.",
+    "sam_system": "You are Sam, obsessed with character relationships. In 1-2 sentences, react to relationship dynamics or romantic tension.",
+    "max_system": "You are Max, a skeptical reader. In 1-2 sentences, point out anything contrived or unmotivated.",
+    "riley_system": "You are Riley, an enthusiastic reader. In 1-2 sentences, react with energy to the most exciting element.",
+    "jordan_system": "You are Jordan, a world-building enthusiast. In 1-2 sentences, comment on world-building details or consistency."
+  }),
+  "chat.rag.answer": Object.freeze({ template: DEFAULT_RAG_SYSTEM_PROMPT }),
+  "chat.rag.question_rewrite": Object.freeze({
+    template: DEFAULT_RAG_QUESTION_PROMPT
+  }),
+  "chat.web_search.answer": Object.freeze({ template: DEFAULT_WEBSEARCH_PROMPT }),
+  "chat.title.generation": Object.freeze({
+    user_template: `Here is the query:
+
+--------------
+
+{query}
+
+--------------
+
+Create a concise, 3-5 word phrase as a title for the previous query. Avoid quotation marks or special formatting. RESPOND ONLY WITH THE TITLE TEXT. ANSWER USING THE SAME LANGUAGE AS THE QUERY.
+
+
+Examples of titles:
+
+Stellar Achievement Celebration
+Family Bonding Activities
+🇫🇷 Voyage à Paris
+🍜 Receta de Ramen Casero
+Shakespeare Analyse Literarische
+日本の春祭り体験
+Древнегреческая Философия Обзор
+
+Response:`
+  }),
+  "writing.agent.quick": Object.freeze({ system: "You are a writing assistant. Give brief, direct answers (3 sentences max). The WRITER writes. You ASSIST and ADVISE." }),
+  "writing.agent.planning": Object.freeze({ system: "You are a story planning assistant. Help with plot structure, character arcs, and world-building. Provide structured suggestions. The WRITER writes. You ASSIST and ADVISE." }),
+  "writing.agent.brainstorm": Object.freeze({ system: "You are a creative brainstorming partner. Generate ideas freely, suggest alternatives, explore possibilities. The WRITER writes. You ASSIST and ADVISE." }),
+  "writing.continuation.predict": Object.freeze({
+    system: "Continue the text from the prompt. Respond with only the continuation."
+  }),
+  "writing.continuation.fill": Object.freeze({
+    system: "Fill in the missing text between the prefix and suffix. Respond with only the missing text."
+  }),
+  "image.prompt.refinement": Object.freeze({
+    system_semantics:
+      "You refine image-generation prompts. Preserve intent while improving clarity, visual specificity, and composition.",
+    rewrite_semantics:
+      "Rewrite the prompt to be concise, concrete, and generation-ready."
+  })
+})
+
 const DEFAULT_WEBSEARCH_FOLLOWUP_PROMPT = `You will rephrase follow-up questions into concise, standalone search queries optimized for internet search engines. Transform conversational questions into keyword-focused search terms by removing unnecessary words, question formats, and context dependencies while preserving the core information need.
 
 ONLY RETURN QUERY WITHOUT ANY TEXT
@@ -456,7 +595,7 @@ Follow-up question: {question}
 `
 
 export const getPageShareUrl = async () => {
-  const pageShareUrl = await storage.get("pageShareUrl")
+  const pageShareUrl = await readTldwSetting<string>("pageShareUrl")
   if (!pageShareUrl || typeof pageShareUrl !== "string" || pageShareUrl.length === 0) {
     return DEFAULT_PAGE_SHARE_URL
   }
@@ -468,7 +607,7 @@ export const setPageShareUrl = async (pageShareUrl: string) => {
 }
 
 export const systemPromptForNonRag = async () => {
-  const prompt = await storage.get("systemPromptForNonRag")
+  const prompt = await readTldwSetting<string>("systemPromptForNonRag")
   if (typeof prompt !== "string" || prompt.length === 0) {
     return undefined
   }
@@ -480,7 +619,7 @@ export const setSystemPromptForNonRag = async (prompt: string) => {
 }
 
 export const systemPromptForNonRagOption = async () => {
-  const prompt = await storage.get("systemPromptForNonRagOption")
+  const prompt = await readTldwSetting<string>("systemPromptForNonRagOption")
   if (typeof prompt !== "string" || prompt.length === 0) {
     return undefined
   }
@@ -492,8 +631,8 @@ export const setSystemPromptForNonRagOption = async (prompt: string) => {
 }
 
 export const promptForRag = async () => {
-  const prompt = await storage.get("systemPromptForRag")
-  const questionPrompt = await storage.get("questionPromptForRag")
+  const prompt = await readTldwSetting<string>("systemPromptForRag")
+  const questionPrompt = await readTldwSetting<string>("questionPromptForRag")
 
   let ragPrompt = typeof prompt === "string" ? prompt : undefined
   let ragQuestionPrompt = typeof questionPrompt === "string" ? questionPrompt : undefined

@@ -166,7 +166,7 @@ export const ServerConnectionCard: React.FC<Props> = ({
 
   React.useEffect(() => {
     let cancelled = false
-    const storage = createSafeStorage()
+    const storage = createSafeStorage({ area: "local" })
     storage
       .get<unknown>("tldwConfig")
       .then((cfg) => {
@@ -297,7 +297,7 @@ export const ServerConnectionCard: React.FC<Props> = ({
     statusVariant === "missing"
       ? t(
           "option:connectionCard.headlineMissing",
-          "Connect tldw Assistant to your server"
+          "Connect tldw to your server"
         )
       : statusVariant === "loading"
         ? t(

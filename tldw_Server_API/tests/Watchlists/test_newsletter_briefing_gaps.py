@@ -15,7 +15,7 @@ from __future__ import annotations
 import io
 import json
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -349,47 +349,6 @@ class TestLLMSummarization:
         assert result[0]["llm_summary"] == ""
         mock_summarize.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_summarize_items_uses_cache(self):
-        """If cached_summary matches content hash, LLM is not called."""
-        from tldw_Server_API.app.services.outputs_service import (
-            _content_cache_key,
-            summarize_items_for_output,
-        )
-
-        content = "Article about AI safety."
-        content_hash = _content_cache_key(content)
-        meta = json.dumps({
-            "cached_summary": {"content_hash": content_hash, "text": "Cached summary."}
-        })
-
-        items = [{"id": 1, "summary": content, "metadata_json": meta}]
-
-        with patch(
-            "tldw_Server_API.app.services.outputs_service._summarize_single_article",
-        ) as mock_summarize:
-            result = await summarize_items_for_output(items, api_name="openai")
-
-        assert result[0]["llm_summary"] == "Cached summary."
-        mock_summarize.assert_not_called()
-
-    def test_content_cache_key_deterministic(self):
-        """Same content always produces the same cache key."""
-        from tldw_Server_API.app.services.outputs_service import _content_cache_key
-
-        key1 = _content_cache_key("hello world")
-        key2 = _content_cache_key("hello world")
-        assert key1 == key2
-        assert len(key1) == 16
-
-    def test_content_cache_key_varies(self):
-        """Different content produces different cache keys."""
-        from tldw_Server_API.app.services.outputs_service import _content_cache_key
-
-        key1 = _content_cache_key("hello world")
-        key2 = _content_cache_key("goodbye world")
-        assert key1 != key2
-
 
 # ---------------------------------------------------------------------------
 # OPML Round-trip (import → export → reimport skips duplicates)
@@ -480,24 +439,9 @@ class TestOutputRetentionTTL:
         """Outputs past their retention_until should appear in purge candidates."""
         from tldw_Server_API.app.services.outputs_service import find_outputs_to_purge
 
-        # Create a mock cdb with a backend that returns expired outputs
         mock_cdb = MagicMock()
-        mock_cdb.user_id = 1
-
-        past_time = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-        future_time = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         now_iso = datetime.now(timezone.utc).isoformat()
-
-        # Mock retention query - returns one expired output
-        mock_retention_result = MagicMock()
-        mock_retention_result.rows = [
-            {"id": 100, "storage_path": "expired_output.md"},
-        ]
-        # Mock soft-deleted query - returns empty
-        mock_deleted_result = MagicMock()
-        mock_deleted_result.rows = []
-
-        mock_cdb.backend.execute.side_effect = [mock_retention_result, mock_deleted_result]
+        mock_cdb.list_due_output_paths.side_effect = [{100: "expired_output.md"}, {}]
 
         paths = find_outputs_to_purge(
             mock_cdb,
@@ -514,17 +458,8 @@ class TestOutputRetentionTTL:
         from tldw_Server_API.app.services.outputs_service import find_outputs_to_purge
 
         mock_cdb = MagicMock()
-        mock_cdb.user_id = 1
-
         now_iso = datetime.now(timezone.utc).isoformat()
-
-        # Retention query returns nothing (no expired outputs)
-        mock_retention_result = MagicMock()
-        mock_retention_result.rows = []
-        mock_deleted_result = MagicMock()
-        mock_deleted_result.rows = []
-
-        mock_cdb.backend.execute.side_effect = [mock_retention_result, mock_deleted_result]
+        mock_cdb.list_due_output_paths.return_value = {}
 
         paths = find_outputs_to_purge(
             mock_cdb,

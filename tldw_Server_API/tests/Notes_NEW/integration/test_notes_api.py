@@ -42,7 +42,13 @@ class _FolderConflictStubDB:
         self._lookup_count += 1
         if self._lookup_count == 1:
             return None
-        return {"id": 42, "name": "Inbox", "path": "Inbox", "parent_id": None}
+        return {
+            "id": 42,
+            "sync_id": "5a42a674-4eeb-407a-938c-8f689b63a53b",
+            "name": "Inbox",
+            "path": "Inbox",
+            "parent_id": None,
+        }
 
     def create_note_folder_path(self, folder_path: str) -> dict[str, object]:
         raise ConflictError("Folder already exists")
@@ -520,7 +526,8 @@ def test_create_note_invalid_links_404(client_with_notes_db: TestClient):
     assert bad_msg.status_code == 404
 
 
-def test_keywords_only_update_keeps_version(client_with_notes_db: TestClient):
+def test_keywords_only_update_bumps_version(client_with_notes_db: TestClient):
+    """A tag change is an edit: optimistic locking only sees it if the version moves (#3157)."""
     client = client_with_notes_db
 
     created = client.post("/api/v1/notes/", json={"title": "K", "content": "V"}).json()
@@ -530,12 +537,12 @@ def test_keywords_only_update_keeps_version(client_with_notes_db: TestClient):
     resp = client.patch(f"/api/v1/notes/{note_id}", json={"keywords": ["alpha", "beta"]})
     assert resp.status_code == 200
     payload = resp.json()
-    assert payload.get("version") == original_version
+    assert payload.get("version") == original_version + 1
     kw_texts = {k.get("keyword") for k in payload.get("keywords", [])}
     assert {"alpha", "beta"}.issubset(kw_texts)
 
     reread = client.get(f"/api/v1/notes/{note_id}").json()
-    assert reread.get("version") == original_version
+    assert reread.get("version") == original_version + 1
 
 
 def test_bulk_create_reports_missing_note_fetch(client_with_bulk_stub: TestClient):

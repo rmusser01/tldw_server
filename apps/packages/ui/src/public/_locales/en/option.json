@@ -1,4 +1,70 @@
 {
+  "dictionaries_stats_initialActivityFailed": {
+    "message": "Could not load activity."
+  },
+  "quickIngest_metadata_source": {
+    "message": "Source {{number}}"
+  },
+  "quickIngest_metadata_include": {
+    "message": "Include"
+  },
+  "quickIngest_metadata_use": {
+    "message": "Use"
+  },
+  "quickIngest_metadata_title": {
+    "message": "Title"
+  },
+  "quickIngest_metadata_speaker": {
+    "message": "Speaker"
+  },
+  "quickIngest_metadata_track": {
+    "message": "Track"
+  },
+  "quickIngest_metadata_tags": {
+    "message": "Tags"
+  },
+  "quickIngest_metadata_tagExample": {
+    "message": "tag, tag"
+  },
+  "quickIngest_metadata_includeItem": {
+    "message": "Include item {{number}}"
+  },
+  "quickIngest_metadata_titleItem": {
+    "message": "Title override for item {{number}}"
+  },
+  "quickIngest_metadata_speakerItem": {
+    "message": "Speaker for item {{number}}"
+  },
+  "quickIngest_metadata_trackItem": {
+    "message": "Track for item {{number}}"
+  },
+  "quickIngest_metadata_tagsItem": {
+    "message": "Tags for item {{number}}"
+  },
+  "quickIngest_invalidUrl": {
+    "message": "Invalid URL format. Enter one HTTP(S) URL per line. Separate pasted URLs with a comma and a space."
+  },
+  "quickIngest_configureEligibleCount": {
+    "message": "{{count}} eligible items in this run"
+  },
+  "quickIngest_queueInvalidExcluded": {
+    "message": "Invalid — excluded"
+  },
+  "quickIngest_queueUnselected": {
+    "message": "Not selected — excluded"
+  },
+  "quickIngest_queueDuplicateExcluded": {
+    "message": "Already queued — excluded"
+  },
+  "quickIngest_processAgain": {
+    "message": "Process again"
+  },
+  "quickIngest_captureRestricted": {
+    "message": "This tab cannot be captured. Open an HTTP or HTTPS page, or paste its URL here."
+  },
+  "quickIngest_captureCurrentTab": {
+    "message": "Capture current tab"
+  },
   "newChat": {
     "message": "New Chat"
   },
@@ -42,7 +108,7 @@
     "message": "Reading first-run readiness from the server"
   },
   "connectionCard_headlineMissing": {
-    "message": "Connect tldw Assistant to your server"
+    "message": "Connect to your server to start chatting"
   },
   "connectionCard_headlineSearching": {
     "message": "Searching for your tldw server…"
@@ -163,6 +229,9 @@
   },
   "header_notes": {
     "message": "Notes"
+  },
+  "header_explainer": {
+    "message": "Explainer"
   },
   "header_companion": {
     "message": "Companion"
@@ -295,9 +364,6 @@
   },
   "header_omniSearchStartChat": {
     "message": "Start new chat \"{{query}}\""
-  },
-  "header_connectionCard.connectedCaption": {
-    "message": "Chat and tools are now available in Options and the sidepanel."
   },
   "header_quickIngestQueuedAria": {
     "message": "{{label}} — {{count}} items queued — click to review and process"
@@ -432,7 +498,7 @@
     "message": "Enter a new title"
   },
   "temporaryChat": {
-    "message": "Temporary chat (not saved)"
+    "message": "Temporary chat (on this device)"
   },
   "more_copy_group": {
     "message": "Copy"
@@ -591,7 +657,7 @@
     "message": "Store after review"
   },
   "quickIngest_reviewBeforeStorage": {
-    "message": "Review before saving"
+    "message": "Review extracted content before saving"
   },
   "quickIngest_reviewBeforeStorageHint": {
     "message": "Process now, then edit drafts locally before committing to your server."
@@ -619,12 +685,6 @@
   },
   "quickIngest_reviewRunLabel": {
     "message": "Review"
-  },
-  "quickIngest_review.warnLongTime": {
-    "message": "Processing may take a while ({{time}})"
-  },
-  "quickIngest_review.summary": {
-    "message": "{{count}} items | {{preset}} preset | {{time}} estimated"
   },
   "quickIngest_reviewDraftsCreated": {
     "message": "Drafts ready for review."
@@ -684,7 +744,7 @@
     "message": "Language (e.g., en)"
   },
   "quickIngest_audioDiarizationHelp": {
-    "message": "Turn on to separate speakers in transcripts; applies to new audio items."
+    "message": "Separate speakers in audio transcripts for this run."
   },
   "quickIngest_documentOptions": {
     "message": "Document options"
@@ -693,7 +753,7 @@
     "message": "Video options"
   },
   "quickIngest_captionsHelp": {
-    "message": "Include timestamps/captions for new video items; helpful for search and summaries."
+    "message": "Include available timestamps/captions for video items in this run."
   },
   "quickIngest_cancel": {
     "message": "Cancel"
@@ -855,7 +915,7 @@
     "message": "Use the Inspector to see status, type, and quick checks before ingesting."
   },
   "quickIngest_supportedFormats": {
-    "message": "Supported: docs, PDFs, audio, video, and web URLs."
+    "message": "Supported: docs, PDFs, HTML/XML/JSON, audio, video, and web URLs."
   },
   "quickIngest_itemsReady": {
     "message": "{{count}} item(s) ready"
@@ -867,7 +927,7 @@
     "message": "Drag and drop files"
   },
   "quickIngest_dragAndDropHint": {
-    "message": "Docs, PDFs, audio, and video are all welcome."
+    "message": "Docs, PDFs, HTML/XML/JSON, audio, and video are all welcome."
   },
   "quickIngest_pasteFromClipboard": {
     "message": "Paste URLs from clipboard"
@@ -882,7 +942,7 @@
     "message": "URLs to ingest"
   },
   "quickIngest_urlsPlaceholder": {
-    "message": "https://example.com, https://..."
+    "message": "https://example.com/article\nhttps://youtube.com/watch?v=..."
   },
   "quickIngest_urlsInputAria": {
     "message": "Paste URLs input"
@@ -1163,6 +1223,12 @@
   "notes": {
     "message": "Notes"
   },
+  "notesSearch_editingManual": {
+    "message": "Editing: Manual"
+  },
+  "notesSearch_latestAssistPrefix": {
+    "message": "Latest AI assist"
+  },
   "notesSearch_placeholder": {
     "message": "Search titles and contents"
   },
@@ -1220,6 +1286,111 @@
   "notesSearch_linkedConversation": {
     "message": "Linked to conversation"
   },
+  "notesSearch_linkedChatUnresolved": {
+    "message": "Linked chat"
+  },
+  "notesSearch_fromChatLink": {
+    "message": "From chat"
+  },
+  "notesSearch_fromChatTooltip": {
+    "message": "Open the chat this note was saved from"
+  },
+  "notesSearch_bulkProgressDelete": {
+    "message": "Deleting {{done}}/{{total}}…"
+  },
+  "notesSearch_bulkProgressAddTags": {
+    "message": "Adding tags {{done}}/{{total}}…"
+  },
+  "notesSearch_bulkProgressRestore": {
+    "message": "Restoring {{done}}/{{total}}…"
+  },
+  "notesSearch_bulkFailedDelete": {
+    "message": "Delete failed for {{count}}:"
+  },
+  "notesSearch_bulkFailedAddTags": {
+    "message": "Adding tags failed for {{count}}:"
+  },
+  "notesSearch_bulkFailedRestore": {
+    "message": "Restore failed for {{count}}:"
+  },
+  "notesSearch_bulkFailedMore": {
+    "message": "+{{count}} more"
+  },
+  "notesSearch_bulkRetry": {
+    "message": "Retry"
+  },
+  "notesSearch_bulkDismissFailures": {
+    "message": "Dismiss"
+  },
+  "notesSearch_selectAllOnPageAria": {
+    "message": "Select all notes on this page"
+  },
+  "notesSearch_bulkSelectAllMatching": {
+    "message": "Select all {{count}} matching"
+  },
+  "notesSearch_bulkSelectFirstMatching": {
+    "message": "Select the first {{count}} matching"
+  },
+  "notesSearch_bulkAllMatchingSelected": {
+    "message": "All {{count}} matching notes are selected."
+  },
+  "notesSearch_bulkFirstMatchingSelected": {
+    "message": "The first {{count}} of {{total}} matching notes are selected."
+  },
+  "notesSearch_bulkSelectAllMatchingError": {
+    "message": "Could not select all matching notes. Try again."
+  },
+  "notesSearch_bulkRestore": {
+    "message": "Restore selected"
+  },
+  "notesSearch_bulkSelectTrashAria": {
+    "message": "Select note {{title}} to restore"
+  },
+  "notesSearch_noteRestored": {
+    "message": "Note restored"
+  },
+  "notesSearch_restoredOpenNote": {
+    "message": "Open note"
+  },
+  "notesSearch_trashSearchPlaceholder": {
+    "message": "Search Trash"
+  },
+  "notesSearch_trashSearchAria": {
+    "message": "Search Trash"
+  },
+  "notesSearch_bulkRunBusy": {
+    "message": "Wait for the bulk action to finish."
+  },
+  "notesSearch_fromChatTitleSeparator": {
+    "message": ": "
+  },
+  "notesSearch_bulkRestoreSuccess_one": {
+    "message": "Restored {{count}} note"
+  },
+  "notesSearch_bulkDelete": {
+    "message": "Move selected to Trash"
+  },
+  "notesSearch_bulkRestorePartial": {
+    "message": "Restored {{restored}} of {{total}} notes."
+  },
+  "notesSearch_bulkRestoreSuccess_other": {
+    "message": "Restored {{count}} notes"
+  },
+  "notesSearch_bulkRestoreFailed_one": {
+    "message": "{{count}} selected note could not be restored"
+  },
+  "notesSearch_bulkRestoreFailed_other": {
+    "message": "{{count}} selected notes could not be restored"
+  },
+  "notesSearch_shortcutListOpenChatDescription": {
+    "message": "Open the chat the focused note came from."
+  },
+  "notesSearch_linkedConversationIdLabel": {
+    "message": "Conversation ID"
+  },
+  "notesSearch_linkedMessageIdLabel": {
+    "message": "Message ID"
+  },
   "notesSearch_openConversation": {
     "message": "Open conversation"
   },
@@ -1242,10 +1413,10 @@
     "message": "Showing {{start}}-{{end}} of {{total}}"
   },
   "notesSearch_expandSidebar": {
-    "message": "Expand sidebar"
+    "message": "Expand notes sidebar"
   },
   "notesSearch_collapseSidebar": {
-    "message": "Collapse sidebar"
+    "message": "Collapse notes sidebar"
   },
   "notesSearch_titlePlaceholder": {
     "message": "Title"
@@ -2651,11 +2822,11 @@
   "dictionariesList_stepPreviewBody": {
     "message": "— paste sample text to see the rules in action before going live."
   },
-  "dictionariesList_stepAssignTitle": {
-    "message": "Assign to chats"
+  "dictionariesList_savedChatLinksTitle": {
+    "message": "Inspect saved chat links"
   },
-  "dictionariesList_stepAssignBody": {
-    "message": "— link the dictionary to chat sessions so rules apply automatically."
+  "dictionariesList_savedChatLinksBody": {
+    "message": "— existing links are references. Saved chat assignment is unavailable in this server version."
   },
   "dictionariesList_searchPlaceholder": {
     "message": "Search dictionaries by name, description, category, or tags"
@@ -2687,8 +2858,8 @@
   "dictionariesList_emptyTitle": {
     "message": "No dictionaries yet"
   },
-  "dictionariesList_emptyDescription": {
-    "message": "Create your first dictionary to transform text consistently across chats."
+  "dictionariesList_previewEmptyDescription": {
+    "message": "Create a dictionary and preview its text transformations. Saved chat assignment is unavailable in this server version."
   },
   "dictionariesList_emptyExampleMedical": {
     "message": "Medical abbreviations (e.g., BP -> blood pressure)"
@@ -2808,10 +2979,10 @@
     "message": "Characters"
   },
   "quickIngest_defaultsForNewItems": {
-    "message": "Defaults apply only to items added after you change them."
+    "message": "Settings apply to all eligible items in this run. Saved preset defaults are managed in Quick Ingest settings for future runs."
   },
   "quickIngest_ocrHelp": {
-    "message": "OCR helps extract text from scanned PDFs or images; applies to new document/PDF items."
+    "message": "Extract text from scanned PDFs or images for this run."
   },
   "quickIngest_localFilesWarning": {
     "message": "Local files are kept only while this dialog is open. Complete your ingest run before closing, or reattach files when you return."
@@ -2997,7 +3168,7 @@
     "message": "Some files not supported"
   },
   "quickIngest_dropzoneRejectHint": {
-    "message": "Check file type and size (max 500 MB)"
+    "message": "Check file type and size (max {{maxSize}})"
   },
   "quickIngest_dropzoneRelease": {
     "message": "Release to add files"
@@ -3016,42 +3187,6 @@
   },
   "quickIngest_filesRejected": {
     "message": "{{count}} files rejected"
-  },
-  "quickIngest_preset.label": {
-    "message": "Preset"
-  },
-  "quickIngest_preset.quick": {
-    "message": "Quick"
-  },
-  "quickIngest_preset.quick.description": {
-    "message": "Process fast, skip analysis"
-  },
-  "quickIngest_preset.standard": {
-    "message": "Standard"
-  },
-  "quickIngest_preset.standard.description": {
-    "message": "Analyze + chunk for RAG search"
-  },
-  "quickIngest_preset.deep": {
-    "message": "Deep"
-  },
-  "quickIngest_preset.deep.description": {
-    "message": "All options, review before save"
-  },
-  "quickIngest_preset.custom": {
-    "message": "Custom"
-  },
-  "quickIngest_preset.custom.description": {
-    "message": "Your manual configuration"
-  },
-  "quickIngest_preset.reset": {
-    "message": "Reset to defaults"
-  },
-  "quickIngest_preset.recommended": {
-    "message": "(Recommended)"
-  },
-  "quickIngest_preset.ariaLabel": {
-    "message": "Select processing preset"
   },
   "quickIngest_transcriptionModelLabel": {
     "message": "Transcription model"
@@ -3081,7 +3216,7 @@
     "message": "Workspace Integrations"
   },
   "header_modeKanban": {
-    "message": "Kanban Playground"
+    "message": "Kanban"
   },
   "flashcards_cards": {
     "message": "Cards"
@@ -3270,7 +3405,7 @@
     "message": "You have unsaved changes. Are you sure you want to close?"
   },
   "flashcards_cardsRemaining": {
-    "message": "cards remaining"
+    "message": "{count, plural, one {card remaining} other {cards remaining}}"
   },
   "flashcards_availableNowCount": {
     "message": "Available now: {{count}}"
@@ -3285,7 +3420,7 @@
     "message": "min left"
   },
   "flashcards_progressStatus": {
-    "message": "{{remaining}} cards remaining, {{reviewed}} reviewed"
+    "message": "{count, plural, one {# card remaining} other {# cards remaining}}, {reviewed} reviewed"
   },
   "flashcards_deleteUndoHint": {
     "message": "Undo within {{seconds}}s to cancel deletion."
@@ -3408,7 +3543,10 @@
     "message": "Evaluations"
   },
   "header_chatbooksPlayground": {
-    "message": "Chatbooks Playground"
+    "message": "Chatbooks Backup & Import"
+  },
+  "header_chatbooksPlaygroundDesc": {
+    "message": "Back up and restore account data with selective export options"
   },
   "header_audiobookStudio": {
     "message": "Audiobook Studio"
@@ -4167,7 +4305,7 @@
     "message": "This media type isn’t supported in the document workspace."
   },
   "documentWorkspace_missingFile": {
-    "message": "The original file is not available (it may have failed to store). Open in Media or re-upload with \"Keep original file\" enabled."
+    "message": "This document's original file was not preserved during ingest. To view it in the workspace, re-upload it using the Upload tab above, or re-ingest it — newer ingests automatically preserve document files."
   },
   "documentWorkspace_fileUnauthorized": {
     "message": "You don't have permission to access this document."
@@ -4195,6 +4333,1005 @@
   },
   "header_skills": {
     "message": "Skills"
+  },
+  "skills_activeModeFilter": {
+    "message": "Mode: {{value}}"
+  },
+  "skills_activeModelFilter": {
+    "message": "Model: {{value}}"
+  },
+  "skills_activeToolsFilter": {
+    "message": "Tools: {{value}}"
+  },
+  "skills_activeVisibilityFilter": {
+    "message": "Visibility: {{value}}"
+  },
+  "skills_addSupportingFile": {
+    "message": "Add Supporting File"
+  },
+  "skills_allowedToolsHelp": {
+    "message": "Separate tool names with commas or new lines."
+  },
+  "skills_allowedToolsLabel": {
+    "message": "Declared tools"
+  },
+  "skills_argumentHint": {
+    "message": "Argument hint"
+  },
+  "skills_argumentHintHelp": {
+    "message": "Shown to users as a short example of the expected input."
+  },
+  "skills_argumentHintLabel": {
+    "message": "Argument hint"
+  },
+  "skills_bulkDeleteAction": {
+    "message": "Delete selected"
+  },
+  "skills_bulkDeleteConfirmContent": {
+    "message": "{count, plural, one {Move # selected skill to Trash? You can restore it later.} other {Move # selected skills to Trash? You can restore them later.}}"
+  },
+  "skills_bulkDeleteConfirmContent_one": {
+    "message": "Move {{count}} selected skill to Trash? You can restore it later."
+  },
+  "skills_bulkDeleteConfirmContent_other": {
+    "message": "Move {{count}} selected skills to Trash? You can restore them later."
+  },
+  "skills_bulkDeleteConfirmOk": {
+    "message": "Move selected to Trash"
+  },
+  "skills_bulkDeleteConfirmTitle": {
+    "message": "Delete selected skills?"
+  },
+  "skills_bulkDeleteConflict": {
+    "message": "Selected skills changed elsewhere"
+  },
+  "skills_bulkDeleteConflictDesc": {
+    "message": "The stale selection was cleared. Select current versions and try again."
+  },
+  "skills_bulkDeleteError": {
+    "message": "Failed to delete selected skills"
+  },
+  "skills_bulkDeleteSuccess": {
+    "message": "Skills moved to Trash"
+  },
+  "skills_bulkDeleteSuccessDesc": {
+    "message": "{count, plural, one {# skill can be restored from Trash.} other {# skills can be restored from Trash.}}"
+  },
+  "skills_bulkDeleteSuccessDesc_one": {
+    "message": "{{count}} skill can be restored from Trash."
+  },
+  "skills_bulkDeleteSuccessDesc_other": {
+    "message": "{{count}} skills can be restored from Trash."
+  },
+  "skills_bulkExportAction": {
+    "message": "Export selected"
+  },
+  "skills_bulkExportError": {
+    "message": "Failed to export selected skills"
+  },
+  "skills_bulkExportPartial": {
+    "message": "Some skills could not be exported"
+  },
+  "skills_bulkExportSuccess": {
+    "message": "Skills exported"
+  },
+  "skills_bulkExportSuccessDescription": {
+    "message": "{count, plural, one {# skill was added to {filename}.} other {# skills were added to {filename}.}}"
+  },
+  "skills_bulkExportSuccessDescription_one": {
+    "message": "{{count}} skill was added to {{filename}}."
+  },
+  "skills_bulkExportSuccessDescription_other": {
+    "message": "{{count}} skills were added to {{filename}}."
+  },
+  "skills_clearFilters": {
+    "message": "Clear filters"
+  },
+  "skills_clearSelection": {
+    "message": "Clear selection"
+  },
+  "skills_colActions": {
+    "message": "Actions"
+  },
+  "skills_colArgumentHint": {
+    "message": "Argument hint"
+  },
+  "skills_colContext": {
+    "message": "Mode"
+  },
+  "skills_colDescription": {
+    "message": "Description"
+  },
+  "skills_colModelUse": {
+    "message": "Model use"
+  },
+  "skills_colName": {
+    "message": "Name"
+  },
+  "skills_colRuntime": {
+    "message": "Runtime"
+  },
+  "skills_columnVisibility": {
+    "message": "Column visibility"
+  },
+  "skills_colVisibility": {
+    "message": "Visibility"
+  },
+  "skills_contentHelp": {
+    "message": "Edit YAML frontmatter and instructions directly. Use $ARGUMENTS for input substitution."
+  },
+  "skills_contentLabel": {
+    "message": "SKILL.md Content"
+  },
+  "skills_contentRequired": {
+    "message": "Content is required"
+  },
+  "skills_contextFilter": {
+    "message": "Skill mode filter"
+  },
+  "skills_copyInvocation": {
+    "message": "Copy {{invocation}}"
+  },
+  "skills_copyInvocationAction": {
+    "message": "Copy invocation"
+  },
+  "skills_copyInvocationError": {
+    "message": "Failed to copy skill invocation"
+  },
+  "skills_copyInvocationSuccess": {
+    "message": "Skill invocation copied"
+  },
+  "skills_copyInvocationUnavailable": {
+    "message": "Clipboard is not available in this browser context."
+  },
+  "skills_copyNamedInvocation": {
+    "message": "Copy invocation for {{name}}"
+  },
+  "skills_countSummary": {
+    "message": "{count, plural, one {# skill} other {# skills}}"
+  },
+  "skills_countSummary_one": {
+    "message": "{{count}} skill"
+  },
+  "skills_countSummary_other": {
+    "message": "{{count}} skills"
+  },
+  "skills_countUnavailable": {
+    "message": "Count unavailable"
+  },
+  "skills_createError": {
+    "message": "Failed to create skill"
+  },
+  "skills_createSuccess": {
+    "message": "Skill created"
+  },
+  "skills_createSuccessActionDesc": {
+    "message": "Next, test it here or copy the chat invocation for a conversation."
+  },
+  "skills_declaredTools": {
+    "message": "Declared tools"
+  },
+  "skills_declaredToolsDisclosure": {
+    "message": "Declared tools are declarations, not availability guarantees."
+  },
+  "skills_defaultModel": {
+    "message": "Default"
+  },
+  "skills_deleteConfirmContent": {
+    "message": "Move \"{{name}}\" to Trash? You can restore it later."
+  },
+  "skills_deleteConfirmTitle": {
+    "message": "Delete {{name}}?"
+  },
+  "skills_deleteConflict": {
+    "message": "Skill changed elsewhere"
+  },
+  "skills_deleteConflictDesc": {
+    "message": "Reload skills before deleting this version."
+  },
+  "skills_deletedAt": {
+    "message": "Deleted"
+  },
+  "skills_deletedAtValue": {
+    "message": "Deleted {{deletedAt}}"
+  },
+  "skills_deleteError": {
+    "message": "Failed to delete skill"
+  },
+  "skills_deleteSuccess": {
+    "message": "Skill moved to Trash"
+  },
+  "skills_deleteSuccessDescription": {
+    "message": "You can restore it now or later from Trash."
+  },
+  "skills_densityComfortable": {
+    "message": "Comfortable"
+  },
+  "skills_densityCompact": {
+    "message": "Compact"
+  },
+  "skills_description": {
+    "message": "Discover, test, create, import, and manage reusable instructions."
+  },
+  "skills_descriptionLabel": {
+    "message": "Description"
+  },
+  "skills_detailsLoadError": {
+    "message": "Failed to load skill details"
+  },
+  "skills_detailsTitle": {
+    "message": "Skill details: {{name}}"
+  },
+  "skills_discardDraftCancel": {
+    "message": "Keep editing"
+  },
+  "skills_discardDraftConfirm": {
+    "message": "Discard draft"
+  },
+  "skills_discardDraftDescription": {
+    "message": "Your unsaved changes will be removed from this browser session."
+  },
+  "skills_discardDraftTitle": {
+    "message": "Discard unsaved skill draft?"
+  },
+  "skills_discardFileImportDescription": {
+    "message": "You will need to select and review the file again."
+  },
+  "skills_discardFileImportTitle": {
+    "message": "Discard reviewed file import?"
+  },
+  "skills_discardImportCancel": {
+    "message": "Keep editing"
+  },
+  "skills_discardImportConfirm": {
+    "message": "Discard import"
+  },
+  "skills_discardImportDescription": {
+    "message": "The imported text and review state will be removed."
+  },
+  "skills_discardImportTitle": {
+    "message": "Discard unfinished import?"
+  },
+  "skills_discardRecovered": {
+    "message": "Discard recovered draft"
+  },
+  "skills_discardRecoveredImport": {
+    "message": "Discard recovered import"
+  },
+  "skills_draftRecovered": {
+    "message": "Recovered your unsaved draft from this session."
+  },
+  "skills_dryRenderResult": {
+    "message": "Dry render"
+  },
+  "skills_duplicate": {
+    "message": "Duplicate"
+  },
+  "skills_duplicateError": {
+    "message": "A skill with this name already exists."
+  },
+  "skills_editTitleNamed": {
+    "message": "Edit Skill: {{name}}"
+  },
+  "skills_emptyCreateFromTemplate": {
+    "message": "Create from template"
+  },
+  "skills_emptyCurrentPage": {
+    "message": "No skills on this page."
+  },
+  "skills_emptyDescription": {
+    "message": "Skills are reusable instructions that can be tested here and used from chat."
+  },
+  "skills_emptyImportText": {
+    "message": "Import from text"
+  },
+  "skills_emptySeedBuiltins": {
+    "message": "Seed built-ins"
+  },
+  "skills_emptyTable": {
+    "message": "No skills yet."
+  },
+  "skills_emptyTableError": {
+    "message": "Unable to load skills."
+  },
+  "skills_emptyTitle": {
+    "message": "Start with a reusable skill"
+  },
+  "skills_executedResult": {
+    "message": "Executed test"
+  },
+  "skills_executionFork": {
+    "message": "Forked model run"
+  },
+  "skills_executionInline": {
+    "message": "Inline"
+  },
+  "skills_executionModeLabel": {
+    "message": "Execution mode"
+  },
+  "skills_export": {
+    "message": "Export"
+  },
+  "skills_exportError": {
+    "message": "Failed to export skill"
+  },
+  "skills_exportStarted": {
+    "message": "Export started"
+  },
+  "skills_exportStartedDescription": {
+    "message": "{{filename}} download has started."
+  },
+  "skills_filterAllModes": {
+    "message": "All modes"
+  },
+  "skills_filterAllVisibility": {
+    "message": "All visibility"
+  },
+  "skills_filterAnyTools": {
+    "message": "Any tools"
+  },
+  "skills_filterFork": {
+    "message": "Fork"
+  },
+  "skills_filterHasTools": {
+    "message": "Has tools"
+  },
+  "skills_filterHidden": {
+    "message": "Hidden"
+  },
+  "skills_filterInline": {
+    "message": "Inline"
+  },
+  "skills_filterNoTools": {
+    "message": "No tools"
+  },
+  "skills_filters": {
+    "message": "Filters"
+  },
+  "skills_filtersCount": {
+    "message": "Filters ({{count}})"
+  },
+  "skills_filterVisible": {
+    "message": "Visible"
+  },
+  "skills_guidedMode": {
+    "message": "Guided"
+  },
+  "skills_guidedRewriteNotice": {
+    "message": "Guided changes rewrite supported metadata. Use Advanced source to preserve custom frontmatter."
+  },
+  "skills_hiddenFromChatState": {
+    "message": "Hidden from chat"
+  },
+  "skills_hiddenState": {
+    "message": "Hidden"
+  },
+  "skills_import": {
+    "message": "Import"
+  },
+  "skills_importConflictDescription": {
+    "message": "Importing will replace the existing skill or Trash item only if overwrite is enabled."
+  },
+  "skills_importConflictTitle": {
+    "message": "Existing skill detected"
+  },
+  "skills_importConflictVersion": {
+    "message": "Version {{version}}"
+  },
+  "skills_importDraftRecovered": {
+    "message": "Recovered your unfinished import from this session."
+  },
+  "skills_importError": {
+    "message": "Failed to import skill"
+  },
+  "skills_importFile": {
+    "message": "Import File (.md/.zip)"
+  },
+  "skills_importFileInputLabel": {
+    "message": "Import skill file"
+  },
+  "skills_importFileReviewSource": {
+    "message": "Selected file:"
+  },
+  "skills_importFileReviewTitle": {
+    "message": "Review Skill Import"
+  },
+  "skills_importNameOptional": {
+    "message": "Optional. If omitted, name from frontmatter will be used."
+  },
+  "skills_importOverwrite": {
+    "message": "Overwrite existing skill"
+  },
+  "skills_importOverwriteRequired": {
+    "message": "Required because this import matches an existing skill name."
+  },
+  "skills_importPreviewError": {
+    "message": "Failed to review skill import"
+  },
+  "skills_importReviewConflict": {
+    "message": "Conflict"
+  },
+  "skills_importReviewErrors": {
+    "message": "Fix these issues before importing."
+  },
+  "skills_importReviewMissingName": {
+    "message": "Not resolved"
+  },
+  "skills_importReviewNeedsFixes": {
+    "message": "Needs fixes"
+  },
+  "skills_importReviewReady": {
+    "message": "Ready"
+  },
+  "skills_importReviewTitle": {
+    "message": "Import review"
+  },
+  "skills_importReviewUnknownError": {
+    "message": "The skill could not be validated."
+  },
+  "skills_importSkill": {
+    "message": "Import skill"
+  },
+  "skills_importSuccess": {
+    "message": "Skill imported"
+  },
+  "skills_importSuccessActionDesc": {
+    "message": "Next, test it here or open the skill to confirm the imported details."
+  },
+  "skills_importText": {
+    "message": "Import Text"
+  },
+  "skills_importTextTitle": {
+    "message": "Import Skill from Text"
+  },
+  "skills_instructionsHelp": {
+    "message": "Use $ARGUMENTS where supplied input should be inserted."
+  },
+  "skills_instructionsLabel": {
+    "message": "Instructions"
+  },
+  "skills_libraryView": {
+    "message": "Library"
+  },
+  "skills_libraryViewSelector": {
+    "message": "Skills view"
+  },
+  "skills_loadDuplicateError": {
+    "message": "Failed to prepare skill duplicate"
+  },
+  "skills_loadError": {
+    "message": "Failed to load skill"
+  },
+  "skills_loadingDetails": {
+    "message": "Loading skill details"
+  },
+  "skills_loadingStatus": {
+    "message": "Loading skills"
+  },
+  "skills_loadListError": {
+    "message": "Failed to load skills"
+  },
+  "skills_loadListErrorRecoveryDescription": {
+    "message": "The Skills list could not be loaded. Try again or open diagnostics."
+  },
+  "skills_mode": {
+    "message": "Mode"
+  },
+  "skills_model": {
+    "message": "Model"
+  },
+  "skills_modelAllowed": {
+    "message": "Model allowed"
+  },
+  "skills_modelDisabled": {
+    "message": "Model disabled"
+  },
+  "skills_modelFilter": {
+    "message": "Filter by model"
+  },
+  "skills_modelFilterPlaceholder": {
+    "message": "Model"
+  },
+  "skills_modelInvocationLabel": {
+    "message": "Allow model invocation"
+  },
+  "skills_modelOverrideLabel": {
+    "message": "Model override"
+  },
+  "skills_moreActionsForSkill": {
+    "message": "More actions for {{name}}"
+  },
+  "skills_moveToTrash": {
+    "message": "Move to Trash"
+  },
+  "skills_nameInvalid": {
+    "message": "Must start with a letter, use only lowercase letters, numbers, and hyphens (max 64 chars)"
+  },
+  "skills_nameLabel": {
+    "message": "Name"
+  },
+  "skills_nameRequired": {
+    "message": "Name is required"
+  },
+  "skills_newSkill": {
+    "message": "New Skill"
+  },
+  "skills_newTitleNamed": {
+    "message": "New Skill: {{name}}"
+  },
+  "skills_noDescription": {
+    "message": "No description"
+  },
+  "skills_noDescriptionProvided": {
+    "message": "No description provided."
+  },
+  "skills_noFilterMatches": {
+    "message": "No skills match these filters."
+  },
+  "skills_noMatches": {
+    "message": "No skills match this search."
+  },
+  "skills_noSupportingFiles": {
+    "message": "No supporting files."
+  },
+  "skills_optionalField": {
+    "message": "Optional"
+  },
+  "skills_previewArgs": {
+    "message": "Test Arguments"
+  },
+  "skills_previewArgsPlaceholder": {
+    "message": "Enter test arguments..."
+  },
+  "skills_previewForkOutput": {
+    "message": "Fork Output"
+  },
+  "skills_previewRendered": {
+    "message": "Rendered Prompt"
+  },
+  "skills_purge": {
+    "message": "Delete permanently"
+  },
+  "skills_purgeConfirmContent": {
+    "message": "Permanently delete \"{{name}}\" and its archived files? This cannot be undone."
+  },
+  "skills_purgeConfirmOk": {
+    "message": "Delete permanently"
+  },
+  "skills_purgeConfirmTitle": {
+    "message": "Permanently delete {{name}}?"
+  },
+  "skills_purgeConflictDescription": {
+    "message": "Reload Trash before permanently deleting this version."
+  },
+  "skills_purgeError": {
+    "message": "Failed to permanently delete skill"
+  },
+  "skills_purgeNamedSkill": {
+    "message": "Permanently delete {{name}}"
+  },
+  "skills_purgeSuccess": {
+    "message": "Skill permanently deleted"
+  },
+  "skills_readyToRestore": {
+    "message": "Ready to restore"
+  },
+  "skills_reloadLatest": {
+    "message": "Reload latest"
+  },
+  "skills_reviewLatest": {
+    "message": "Review latest"
+  },
+  "skills_reloadSkills": {
+    "message": "Reload skills"
+  },
+  "skills_reloadTrash": {
+    "message": "Reload Trash"
+  },
+  "skills_removeSupportingFile": {
+    "message": "Remove supporting file"
+  },
+  "skills_renderedPromptReadyStatus": {
+    "message": "Rendered prompt ready for {{name}}"
+  },
+  "skills_renderingPromptStatus": {
+    "message": "Rendering prompt for {{name}}"
+  },
+  "skills_renderOnlyAction": {
+    "message": "Render prompt only"
+  },
+  "skills_renderOnlyDisclosure": {
+    "message": "Render prompt only does not invoke fork, model, or tool execution."
+  },
+  "skills_replaceAdvancedCancel": {
+    "message": "Keep advanced source"
+  },
+  "skills_replaceAdvancedConfirm": {
+    "message": "Use guided fields"
+  },
+  "skills_replaceAdvancedDescription": {
+    "message": "Guided fields cannot preserve custom frontmatter. Continue only if you want to replace the advanced source."
+  },
+  "skills_replaceAdvancedTitle": {
+    "message": "Replace advanced source?"
+  },
+  "skills_replaceTemplateCancel": {
+    "message": "Keep current draft"
+  },
+  "skills_replaceTemplateConfirm": {
+    "message": "Replace draft"
+  },
+  "skills_replaceTemplateDescription": {
+    "message": "This replaces the current guided fields with the selected template."
+  },
+  "skills_replaceTemplateTitle": {
+    "message": "Replace guided draft with template?"
+  },
+  "skills_restore": {
+    "message": "Restore"
+  },
+  "skills_restoreConflictDescription": {
+    "message": "Reload Trash before restoring this version."
+  },
+  "skills_restoreError": {
+    "message": "Failed to restore skill"
+  },
+  "skills_restoreNamedSkill": {
+    "message": "Restore {{name}}"
+  },
+  "skills_restoreStatus": {
+    "message": "Restore status"
+  },
+  "skills_restoreSuccess": {
+    "message": "Skill restored"
+  },
+  "skills_restoreUnavailable": {
+    "message": "Restore unavailable"
+  },
+  "skills_removeActiveFilter": {
+    "message": "Remove {{label}} filter"
+  },
+  "skills_restoreUnavailableReason": {
+    "message": "Archived skill files are unavailable."
+  },
+  "skills_reviewImport": {
+    "message": "Review import"
+  },
+  "skills_runningTestStatus": {
+    "message": "Running test for {{name}}"
+  },
+  "skills_runtimeAutoOff": {
+    "message": "Auto invocation off"
+  },
+  "skills_runtimeDeclaredTools": {
+    "message": "{count, plural, one {# tool declared} other {# tools declared}}"
+  },
+  "skills_runtimeDeclaredTools_one": {
+    "message": "{{count}} tool declared"
+  },
+  "skills_runtimeDeclaredTools_other": {
+    "message": "{{count}} tools declared"
+  },
+  "skills_runtimeFork": {
+    "message": "Fork"
+  },
+  "skills_runtimeImpactTitle": {
+    "message": "Runtime impact"
+  },
+  "skills_runtimeInline": {
+    "message": "Inline"
+  },
+  "skills_runtimeMayCallModel": {
+    "message": "Test may call model"
+  },
+  "skills_runtimeModelOverride": {
+    "message": "Model override"
+  },
+  "skills_runtimePromptOnly": {
+    "message": "Prompt only by default"
+  },
+  "skills_searchLabel": {
+    "message": "Search skills"
+  },
+  "skills_searchPlaceholder": {
+    "message": "Search skills..."
+  },
+  "skills_seedBuiltins": {
+    "message": "Seed Built-ins"
+  },
+  "skills_seedBuiltinsMissingOnly": {
+    "message": "Seed Missing Only"
+  },
+  "skills_seedBuiltinsOverwrite": {
+    "message": "Seed and Overwrite Existing"
+  },
+  "skills_seedError": {
+    "message": "Failed to seed built-in skills"
+  },
+  "skills_seedOverwriteConfirmContent": {
+    "message": "This replaces existing skill copies that match built-in skill names. Custom skills with other names are not changed."
+  },
+  "skills_seedOverwriteConfirmOk": {
+    "message": "Overwrite built-ins"
+  },
+  "skills_seedOverwriteConfirmTitle": {
+    "message": "Overwrite existing built-in skills?"
+  },
+  "skills_seedSuccess": {
+    "message": "Built-in skills seeded"
+  },
+  "skills_seedSuccessActionDesc": {
+    "message": "Try a built-in skill now, or copy the chat invocation for later."
+  },
+  "skills_seedSuccessDesc": {
+    "message": "{count, plural, one {# built-in skill seeded.} other {# built-in skills seeded.}}"
+  },
+  "skills_seedSuccessDesc_one": {
+    "message": "{{count}} built-in skill seeded."
+  },
+  "skills_seedSuccessDesc_other": {
+    "message": "{{count}} built-in skills seeded."
+  },
+  "skills_selectedCount": {
+    "message": "{{count}} selected"
+  },
+  "skills_selectionLimitDescription": {
+    "message": "Bulk actions accept at most {{limit}} skills at a time."
+  },
+  "skills_selectionLimitReached": {
+    "message": "Selection limit reached ({{limit}} maximum)."
+  },
+  "skills_selectionLimitTitle": {
+    "message": "Selection limited to 100 skills"
+  },
+  "skills_selectSkillRow": {
+    "message": "Select {{name}}"
+  },
+  "skills_sourceMode": {
+    "message": "Advanced source"
+  },
+  "skills_supportingFileContent": {
+    "message": "Content"
+  },
+  "skills_supportingFileName": {
+    "message": "Filename"
+  },
+  "skills_supportingFileNameInvalid": {
+    "message": "Use letters, numbers, dot, underscore, or hyphen (max 100 chars)"
+  },
+  "skills_supportingFileNameRequired": {
+    "message": "Filename is required"
+  },
+  "skills_supportingFileNameReserved": {
+    "message": "SKILL.md is reserved"
+  },
+  "skills_supportingFiles": {
+    "message": "Supporting files"
+  },
+  "skills_supportingFilesInvalid": {
+    "message": "Invalid supporting files"
+  },
+  "skills_supportingFilesLabel": {
+    "message": "Supporting Files"
+  },
+  "skills_tableDensity": {
+    "message": "Table density"
+  },
+  "skills_templateHelpGuided": {
+    "message": "Choose a starting point, then edit the fields below."
+  },
+  "skills_templateLabel": {
+    "message": "Start from template"
+  },
+  "skills_templates_summarizer_label": {
+    "message": "Summarizer"
+  },
+  "skills_templates_explainer_label": {
+    "message": "Explainer"
+  },
+  "skills_templates_extractor_label": {
+    "message": "Extractor"
+  },
+  "skills_templates_blank_label": {
+    "message": "Blank"
+  },
+  "skills_testResultReadyStatus": {
+    "message": "Test result ready for {{name}}"
+  },
+  "skills_testRun": {
+    "message": "Test run"
+  },
+  "skills_testRunAction": {
+    "message": "Run test"
+  },
+  "skills_testRunDisclosure": {
+    "message": "This renders the skill with your arguments. Fork-mode skills may call the configured model and allowed tools."
+  },
+  "skills_testRunError": {
+    "message": "Execution failed"
+  },
+  "skills_testRunForkMayCallModelDisclosure": {
+    "message": "Run test uses fork execution and may call the configured model for this skill."
+  },
+  "skills_testRunForkPromptOnlyDisclosure": {
+    "message": "Run test uses fork execution for this skill; model calls are disabled."
+  },
+  "skills_testRunInlineDisclosure": {
+    "message": "Run test uses inline prompt execution for this skill."
+  },
+  "skills_testRunInlineMayCallModelDisclosure": {
+    "message": "Run test uses inline prompt execution and may call the configured model for this skill."
+  },
+  "skills_testRunSkill": {
+    "message": "Test run {{name}}"
+  },
+  "skills_testRunTitle": {
+    "message": "Test run: {{name}}"
+  },
+  "skills_testSpecificSkill": {
+    "message": "Test {{skillName}}"
+  },
+  "skills_title": {
+    "message": "Skills"
+  },
+  "skills_toolsFilter": {
+    "message": "Skill tools filter"
+  },
+  "skills_trashConflict": {
+    "message": "Trash item changed elsewhere"
+  },
+  "skills_trashCountSummary": {
+    "message": "{{count}} in Trash"
+  },
+  "skills_trashEmptyDescription": {
+    "message": "Skills you move to Trash will appear here until permanently deleted."
+  },
+  "skills_trashEmptyError": {
+    "message": "Unable to load Trash."
+  },
+  "skills_trashEmptyTitle": {
+    "message": "Trash is empty"
+  },
+  "skills_trashLoadError": {
+    "message": "Failed to load Trash"
+  },
+  "skills_trashLoadErrorDescription": {
+    "message": "Deleted skills could not be loaded. Try again or open diagnostics."
+  },
+  "skills_trashLoadingStatus": {
+    "message": "Loading deleted skills"
+  },
+  "skills_trashView": {
+    "message": "Trash"
+  },
+  "skills_undoDeleteNamedSkill": {
+    "message": "Undo delete {{name}}"
+  },
+  "skills_unsavedChanges": {
+    "message": "Unsaved changes"
+  },
+  "skills_untitled": {
+    "message": "untitled"
+  },
+  "skills_updateError": {
+    "message": "Failed to update skill"
+  },
+  "skills_updateSuccess": {
+    "message": "Skill updated"
+  },
+  "skills_useInChat": {
+    "message": "Use in chat"
+  },
+  "skills_useNamedSkillInChat": {
+    "message": "Use {{name}} in chat"
+  },
+  "skills_userInvocableLabel": {
+    "message": "Visible in chat"
+  },
+  "skills_versionConflict": {
+    "message": "This skill changed elsewhere. Review the latest version before choosing whether to overwrite it."
+  },
+  "skills_conflictOverwriteReady": {
+    "message": "Draft ready to overwrite latest"
+  },
+  "skills_conflictOverwriteReadyDescription": {
+    "message": "Your local draft is unchanged. Save when you are ready to overwrite version {{version}}."
+  },
+  "skills_conflictReviewDescription": {
+    "message": "Review the latest source below. Continuing keeps your local draft and uses the latest version token when you save."
+  },
+  "skills_conflictReviewTitle": {
+    "message": "Overwrite the latest server version?"
+  },
+  "skills_keepDraftAndOverwrite": {
+    "message": "Keep draft and overwrite"
+  },
+  "skills_keepReviewing": {
+    "message": "Keep reviewing"
+  },
+  "skills_latestServerSource": {
+    "message": "Latest server source"
+  },
+  "skills_versionReloaded": {
+    "message": "Latest version loaded"
+  },
+  "skills_versionReloadedDescription": {
+    "message": "Your local draft was preserved. Save again to apply it."
+  },
+  "skills_versionReloadError": {
+    "message": "Failed to reload latest version"
+  },
+  "skills_viewNamedSkill": {
+    "message": "View {{name}}"
+  },
+  "skills_viewOptions": {
+    "message": "View options"
+  },
+  "skills_viewSkill": {
+    "message": "View skill"
+  },
+  "skills_visibility": {
+    "message": "Visibility"
+  },
+  "skills_visibilityFilter": {
+    "message": "Skill visibility filter"
+  },
+  "skills_visibleInChatState": {
+    "message": "Visible in chat"
+  },
+  "skills_visibleState": {
+    "message": "Visible"
+  },
+  "skills_templates_summarizer_description": {
+    "message": "Condense source material into a short, useful answer."
+  },
+  "skills_templates_explainer_description": {
+    "message": "Teach a concept step by step for a specific audience."
+  },
+  "skills_templates_extractor_description": {
+    "message": "Pull structured facts or fields from messy input."
+  },
+  "skills_templates_blank_description": {
+    "message": "Start from valid frontmatter and write custom instructions."
+  },
+  "skills_sortBy": {
+    "message": "Sort by"
+  },
+  "skills_sortDefault": {
+    "message": "Default order"
+  },
+  "skills_sortCreatedAsc": {
+    "message": "Created (oldest)"
+  },
+  "skills_sortCreatedDesc": {
+    "message": "Created (newest)"
+  },
+  "skills_sortModifiedAsc": {
+    "message": "Modified (oldest)"
+  },
+  "skills_sortModifiedDesc": {
+    "message": "Modified (newest)"
+  },
+  "skills_sortModeAsc": {
+    "message": "Mode (A-Z)"
+  },
+  "skills_sortModeDesc": {
+    "message": "Mode (Z-A)"
+  },
+  "skills_sortNameAsc": {
+    "message": "Name (A-Z)"
+  },
+  "skills_sortNameDesc": {
+    "message": "Name (Z-A)"
+  },
+  "skills_createdAt": {
+    "message": "Created"
+  },
+  "skills_lastUpdated": {
+    "message": "Last updated"
+  },
+  "skills_versionLabel": {
+    "message": "Version"
   },
   "header_modeRepo2txt": {
     "message": "Repo2Txt"
@@ -4279,5 +5416,2339 @@
   },
   "repo2txt_status_generated": {
     "message": "Generated output for {{count}} files ({{tokenCount}} tokens)."
+  },
+  "setupReadiness_title": {
+    "message": "Setup readiness"
+  },
+  "setupReadiness_description": {
+    "message": "Choose the defaults that make chat, search, ingestion, and speech ready before the first large import."
+  },
+  "setupReadiness_valueNotSet": {
+    "message": "Not set"
+  },
+  "setupReadiness_actions_openBackendSetup": {
+    "message": "Open backend setup"
+  },
+  "setupReadiness_actions_refresh": {
+    "message": "Refresh"
+  },
+  "setupReadiness_actions_preview": {
+    "message": "Preview selection"
+  },
+  "setupReadiness_actions_provision": {
+    "message": "Provision now"
+  },
+  "setupReadiness_actions_verify": {
+    "message": "Verify readiness"
+  },
+  "setupReadiness_actions_continue": {
+    "message": "Continue"
+  },
+  "setupReadiness_errors_adminRequiredTitle": {
+    "message": "Admin access required"
+  },
+  "setupReadiness_errors_requestFailedTitle": {
+    "message": "Readiness request failed"
+  },
+  "setupReadiness_errors_localSetupRequiredTitle": {
+    "message": "Local setup required"
+  },
+  "setupReadiness_errors_localSetupRequiredDescription": {
+    "message": "First-run setup is restricted to local requests."
+  },
+  "setupReadiness_errors_load": {
+    "message": "Unable to load setup readiness."
+  },
+  "setupReadiness_errors_preview": {
+    "message": "Unable to preview setup readiness."
+  },
+  "setupReadiness_errors_provision": {
+    "message": "Unable to provision setup readiness."
+  },
+  "setupReadiness_errors_verify": {
+    "message": "Unable to verify setup readiness."
+  },
+  "setupReadiness_profile_title": {
+    "message": "Readiness profile"
+  },
+  "setupReadiness_profile_description": {
+    "message": "Profiles set defaults only. Provisioning is a separate action."
+  },
+  "setupReadiness_profile_empty": {
+    "message": "No setup readiness profiles are available."
+  },
+  "setupReadiness_profile_advancedControls": {
+    "message": "Advanced controls"
+  },
+  "setupReadiness_machine_appleSilicon": {
+    "message": "Apple Silicon"
+  },
+  "setupReadiness_machine_freeDiskGb": {
+    "message": "{{value}} GB free"
+  },
+  "setupReadiness_lanes_noSelection": {
+    "message": "No selection yet."
+  },
+  "setupReadiness_lanes_ttsSelection": {
+    "message": "TTS: {{value}}"
+  },
+  "setupReadiness_preview_title": {
+    "message": "Preview and provision"
+  },
+  "setupReadiness_preview_configUpdates": {
+    "message": "Config updates"
+  },
+  "setupReadiness_preview_configUpdateCount": {
+    "message": "{{count}} section(s)"
+  },
+  "setupReadiness_preview_installPlan": {
+    "message": "Install plan"
+  },
+  "setupReadiness_preview_installPlanWork": {
+    "message": "Provisioning work planned"
+  },
+  "setupReadiness_preview_noDownloads": {
+    "message": "No downloads needed"
+  },
+  "setupReadiness_preview_overlays": {
+    "message": "Overlays"
+  },
+  "setupReadiness_preview_none": {
+    "message": "None"
+  },
+  "setupReadiness_preview_reviewTitle": {
+    "message": "Review before provisioning"
+  },
+  "setupReadiness_preview_reviewDescription": {
+    "message": "Select a profile or preview the current selection before running Provision now."
+  },
+  "setupReadiness_consequences_title": {
+    "message": "Skipped-lane consequences"
+  },
+  "setupReadiness_provision_statusTitle": {
+    "message": "Provision status: {{status}}"
+  },
+  "setupReadiness_provision_description": {
+    "message": "Readiness provisioning has started. Refresh or watch the status cards for progress."
+  },
+  "setupReadiness_verification_statusTitle": {
+    "message": "Verification: {{status}}"
+  },
+  "setupReadiness_verification_description": {
+    "message": "Verification completed."
+  },
+  "setupReadiness_statuses_not_configured": {
+    "message": "not configured"
+  },
+  "setupReadiness_statuses_ready": {
+    "message": "ready"
+  },
+  "setupReadiness_statuses_ready_with_warnings": {
+    "message": "ready with warnings"
+  },
+  "setupReadiness_statuses_previewed": {
+    "message": "previewed"
+  },
+  "setupReadiness_statuses_failed": {
+    "message": "failed"
+  },
+  "setupReadiness_statuses_blocked": {
+    "message": "blocked"
+  },
+  "setupReadiness_statuses_provisioning": {
+    "message": "provisioning"
+  },
+  "setupReadiness_statuses_queued": {
+    "message": "queued"
+  },
+  "setupReadiness_statuses_running": {
+    "message": "running"
+  },
+  "setupReadiness_statuses_in_progress": {
+    "message": "in progress"
+  },
+  "setupReadiness_statuses_completed": {
+    "message": "completed"
+  },
+  "setupReadiness_statuses_skipped": {
+    "message": "skipped"
+  },
+  "setupReadiness_statuses_restart_required": {
+    "message": "restart required"
+  },
+  "header_modeSttHostedDesc": {
+    "message": "Requires a self-hosted tldw server for speech transcription."
+  },
+  "header_modeTtsHostedDesc": {
+    "message": "Requires a self-hosted tldw server for speech generation."
+  },
+  "header_sources": {
+    "message": "Sources"
+  },
+  "header_connectionCard_connectedCaption": {
+    "message": "Chat and tools are now available in Options and the sidepanel."
+  },
+  "agentRegistry_health_title": {
+    "message": "ACP System Health"
+  },
+  "agentRegistry_health_runnerBinary": {
+    "message": "Runner Binary"
+  },
+  "agentRegistry_health_agentStatus": {
+    "message": "Agent Status"
+  },
+  "agentRegistry_health_apiKeys": {
+    "message": "API Keys"
+  },
+  "agentRegistry_health_unavailableTitle": {
+    "message": "Health check unavailable"
+  },
+  "agentRegistry_health_unavailableBody": {
+    "message": "Could not reach the ACP health endpoint. Ensure the server is running."
+  },
+  "agentRegistry_executionHealth_title": {
+    "message": "ACP Execution Health"
+  },
+  "agentRegistry_executionHealth_unavailableTitle": {
+    "message": "Execution health summary unavailable"
+  },
+  "agentRegistry_executionHealth_unavailableBody": {
+    "message": "The admin summary endpoint may require newer backend support or elevated permissions."
+  },
+  "agentRegistry_executionHealth_sessions": {
+    "message": "Sessions"
+  },
+  "agentRegistry_executionHealth_sessionWindowSingular": {
+    "message": "{{total}} session in {{days}}d"
+  },
+  "agentRegistry_executionHealth_sessionWindowPlural": {
+    "message": "{{total}} sessions in {{days}}d"
+  },
+  "agentRegistry_executionHealth_statusCount": {
+    "message": "{{count}} {{status}}"
+  },
+  "agentRegistry_executionHealth_noSessions": {
+    "message": "No sessions recorded"
+  },
+  "agentRegistry_executionHealth_compatibility": {
+    "message": "Compatibility"
+  },
+  "agentRegistry_executionHealth_liveCertificationRequired": {
+    "message": "Live certification required"
+  },
+  "agentRegistry_executionHealth_noLiveCertificationBlocker": {
+    "message": "No live-certification blocker"
+  },
+  "agentRegistry_executionHealth_supportStateCount": {
+    "message": "{{count}} {{state}}"
+  },
+  "agentRegistry_executionHealth_unverifiedAgents": {
+    "message": "Unverified agents: {{agents}}"
+  },
+  "agentRegistry_executionHealth_noDocumentedUnverifiedAgents": {
+    "message": "No documented-unverified agents"
+  },
+  "agentRegistry_executionHealth_executionEvidenceDocs": {
+    "message": "Execution evidence docs"
+  },
+  "agentRegistry_executionHealth_retentionAndRedaction": {
+    "message": "Retention and redaction"
+  },
+  "agentRegistry_executionHealth_retentionSummary": {
+    "message": "Retention {{sessionDays}}d sessions / {{auditDays}}d audit"
+  },
+  "agentRegistry_executionHealth_redactedDrillThroughEnabled": {
+    "message": "Redacted drill-through enabled"
+  },
+  "agentRegistry_executionHealth_reviewRedactionSettings": {
+    "message": "Review redaction settings"
+  },
+  "agentRegistry_executionHealth_failureBucketsTitle": {
+    "message": "Failure buckets"
+  },
+  "agentRegistry_executionHealth_noRecentFailureBuckets": {
+    "message": "No recent failure buckets"
+  },
+  "agentRegistry_executionHealth_setupHealthTitle": {
+    "message": "Setup health"
+  },
+  "agentRegistry_executionHealth_setupStatus": {
+    "message": "{{label}} {{status}}"
+  },
+  "agentRegistry_executionHealth_evidenceCount": {
+    "message": "{{count}} evidence"
+  },
+  "agentRegistry_executionHealth_setupBlockers": {
+    "message": "{{label}} {{status}}: {{blockers}}"
+  },
+  "agentRegistry_executionHealth_noSetupBlockers": {
+    "message": "No setup blockers in this window"
+  },
+  "agentRegistry_executionHealth_failureBuckets_setupBlockers": {
+    "message": "Setup blockers"
+  },
+  "agentRegistry_executionHealth_failureBuckets_runnerSessionFailures": {
+    "message": "Runner/session failures"
+  },
+  "agentRegistry_executionHealth_failureBuckets_reviewerRejections": {
+    "message": "Reviewer rejections"
+  },
+  "agentRegistry_executionHealth_failureBuckets_reviewerFailures": {
+    "message": "Reviewer failures"
+  },
+  "agentRegistry_executionHealth_failureBuckets_governanceDenials": {
+    "message": "Governance denials"
+  },
+  "agentRegistry_executionHealth_failureBuckets_structuredCompletionFailures": {
+    "message": "Structured completion failures"
+  },
+  "agentRegistry_executionHealth_failureBuckets_sandboxRuntimeErrors": {
+    "message": "Sandbox runtime errors"
+  },
+  "agentRegistry_executionHealth_failureBuckets_retentionRedactionActions": {
+    "message": "Retention/redaction actions"
+  },
+  "agentRegistry_executionHealth_setupDimensions_agent": {
+    "message": "Agent"
+  },
+  "agentRegistry_executionHealth_setupDimensions_workspace": {
+    "message": "Workspace"
+  },
+  "agentRegistry_executionHealth_setupDimensions_sandboxRuntime": {
+    "message": "Sandbox runtime"
+  },
+  "agentRegistry_executionHealth_setupDimensions_mcpInjection": {
+    "message": "MCP injection"
+  },
+  "agentRegistry_executionHealth_setupDimensions_schedulerTriggerPath": {
+    "message": "Scheduler trigger path"
+  },
+  "agentRegistry_loadFailedTitle": {
+    "message": "Agent registry could not load"
+  },
+  "agentRegistry_registeredAgents": {
+    "message": "Registered Agents"
+  },
+  "agentRegistry_empty": {
+    "message": "No agents registered"
+  },
+  "quickIngest_preset_label": {
+    "message": "Preset"
+  },
+  "quickIngest_preset_quick": {
+    "message": "Quick"
+  },
+  "quickIngest_preset_quick_description": {
+    "message": "Process fast, skip analysis"
+  },
+  "quickIngest_preset_standard": {
+    "message": "Standard"
+  },
+  "quickIngest_preset_standard_description": {
+    "message": "Analyze + chunk for RAG search"
+  },
+  "quickIngest_preset_deep": {
+    "message": "Deep"
+  },
+  "quickIngest_preset_deep_description": {
+    "message": "All options, review before save"
+  },
+  "quickIngest_preset_custom": {
+    "message": "Custom"
+  },
+  "quickIngest_preset_custom_description": {
+    "message": "Your manual configuration"
+  },
+  "quickIngest_preset_reset": {
+    "message": "Reset to defaults"
+  },
+  "quickIngest_preset_recommended": {
+    "message": "(Recommended)"
+  },
+  "quickIngest_preset_ariaLabel": {
+    "message": "Select processing preset"
+  },
+  "quickIngest_review_warnLongTime": {
+    "message": "Processing may take a while ({{time}})"
+  },
+  "quickIngest_review_summary": {
+    "message": "{{count}} items | {{preset}} preset | {{time}} estimated"
+  },
+  "hostedAudio_badge": {
+    "message": "Hosted mode"
+  },
+  "hostedAudio_title": {
+    "message": "Audio features require a self-hosted tldw server"
+  },
+  "hostedAudio_description": {
+    "message": "{{featureName}} depends on server-side audio runtimes, local model dependencies, host audio tooling, or provider keys that are only exposed in self-hosted deployments. The hosted product keeps these routes visible so you can find the feature boundary without exposing controls that cannot run here."
+  },
+  "hostedAudio_quickstart": {
+    "message": "Open self-hosting quickstart"
+  },
+  "hostedAudio_opensInNewTab": {
+    "message": "(opens in new tab)"
+  },
+  "hostedAudio_loadingTts": {
+    "message": "Loading TTS playground."
+  },
+  "hostedAudio_loadingStt": {
+    "message": "Loading STT playground."
+  },
+  "flashcards_largeImportUndoHint": {
+    "message": "Large imports may take a moment to process. You'll have {{seconds}} seconds to undo after import completes."
+  },
+  "flashcards_demoCard1Front": {
+    "message": "What is spaced repetition?"
+  },
+  "flashcards_demoCard1Back": {
+    "message": "A learning technique that reviews material at increasing intervals based on how well you remember it. Cards you know well are shown less often; cards you struggle with are shown more frequently."
+  },
+  "flashcards_demoCard1Deck": {
+    "message": "Study Techniques"
+  },
+  "flashcards_demoCard2Front": {
+    "message": "What does RAG stand for in AI?"
+  },
+  "flashcards_demoCard2Back": {
+    "message": "Retrieval-Augmented Generation — a technique that enhances LLM responses by retrieving relevant documents from a knowledge base before generating an answer."
+  },
+  "flashcards_demoCard2Deck": {
+    "message": "AI Concepts"
+  },
+  "flashcards_demoCard3Front": {
+    "message": "What is the difference between a podcast and an audiobook?"
+  },
+  "flashcards_demoCard3Back": {
+    "message": "Podcasts are episodic audio series, often conversational, released on a schedule. Audiobooks are narrated versions of written books, typically consumed as a complete work."
+  },
+  "flashcards_demoCard3Deck": {
+    "message": "Media Literacy"
+  },
+  "flashcards_demoCard4Front": {
+    "message": "What is an API key?"
+  },
+  "flashcards_demoCard4Back": {
+    "message": "A unique identifier used to authenticate requests to an API. Like a password for software — it proves your application is authorized to access the service."
+  },
+  "flashcards_demoCard4Deck": {
+    "message": "Developer Basics"
+  },
+  "flashcards_demoCard5Front": {
+    "message": "What is the Feynman Technique?"
+  },
+  "flashcards_demoCard5Back": {
+    "message": "A learning method: (1) Choose a concept, (2) Explain it simply as if teaching a child, (3) Identify gaps in your explanation, (4) Review and simplify further."
+  },
+  "flashcards_demoCard5Deck": {
+    "message": "Study Techniques"
+  },
+  "flashcards_demoQuestionLabel": {
+    "message": "Question"
+  },
+  "flashcards_demoAnswerLabel": {
+    "message": "Answer"
+  },
+  "flashcards_demoShowQuestion": {
+    "message": "Show question"
+  },
+  "flashcards_demoShowAnswer": {
+    "message": "Show answer"
+  },
+  "flashcards_demoClickToSeeQuestion": {
+    "message": "Click to see question"
+  },
+  "flashcards_demoClickToRevealAnswer": {
+    "message": "Click to reveal answer"
+  },
+  "flashcards_demoPreviousCard": {
+    "message": "Previous card"
+  },
+  "flashcards_demoNextCard": {
+    "message": "Next card"
+  },
+  "flashcards_demoFlip": {
+    "message": "Flip"
+  },
+  "flashcards_demoPreviewDescription": {
+    "message": "This is a preview. Connect a server to create your own decks with spaced repetition."
+  },
+  "flashcards_createNewDeck": {
+    "message": "Create new deck"
+  },
+  "flashcards_orCreateNewDeck": {
+    "message": "or create a new deck"
+  },
+  "flashcards_writingTipsHeader": {
+    "message": "Tips for effective flashcards"
+  },
+  "flashcards_writingTip1": {
+    "message": "Keep each card focused on one concept"
+  },
+  "flashcards_writingTip2": {
+    "message": "Use simple, clear language on the front"
+  },
+  "flashcards_writingTip3": {
+    "message": "Include context clues but avoid giving away the answer"
+  },
+  "flashcards_writingTip4": {
+    "message": "Use images or diagrams when they help understanding"
+  },
+  "flashcards_writingTip5": {
+    "message": "For cloze deletions, use {{syntax}} syntax"
+  },
+  "moderationPlayground_desc": {
+    "message": "Configure moderation policies, blocklists, and testing"
+  },
+  "moderationPlayground_onboarding_title": {
+    "message": "Welcome to Content Rules"
+  },
+  "moderationPlayground_onboarding_description": {
+    "message": "Set up content safety rules, blocklists, overrides, and test cases."
+  },
+  "moderationPlayground_onboarding_guardrailsCta": {
+    "message": "Set up Family Guardrails"
+  },
+  "moderationPlayground_onboarding_dismiss": {
+    "message": "Skip — I’ll explore on my own"
+  },
+  "moderationPlayground_onboarding_tabHint": {
+    "message": "Start here: Policy & Settings tab sets your base rules. Then test them in the Test Sandbox."
+  },
+  "moderationPlayground_onboarding_startHereBadge": {
+    "message": "Start here"
+  },
+  "mcpHub_toolCatalogs_serverInventoryErrorTitle": {
+    "message": "Could not load server inventory"
+  },
+  "mcpHub_toolCatalogs_serverInventoryGuidance": {
+    "message": "Tool Catalog guidance may be incomplete until the server list loads."
+  },
+  "flashcards_sourceReviewHeading": {
+    "message": "Source reviews"
+  },
+  "flashcards_sourceReviewUnavailable": {
+    "message": "Source reviews unavailable"
+  },
+  "flashcards_sourceReviewDueNow": {
+    "message": "{{count}} due now"
+  },
+  "flashcards_sourceReviewNoneDue": {
+    "message": "No source reviews due"
+  },
+  "flashcards_sourceReviewSchedule": {
+    "message": "Schedule"
+  },
+  "flashcards_sourceReviewLoadFailed": {
+    "message": "Could not load due source reviews."
+  },
+  "flashcards_sourceReviewRetry": {
+    "message": "Retry"
+  },
+  "flashcards_sourceReviewPlanFallback": {
+    "message": "Review plan {{id}}"
+  },
+  "flashcards_sourceReviewDueAt": {
+    "message": "Due {{dueAt}}"
+  },
+  "flashcards_sourceReviewSourceCountOne": {
+    "message": "{{count}} source"
+  },
+  "flashcards_sourceReviewSourceCountOther": {
+    "message": "{{count}} sources"
+  },
+  "flashcards_sourceReviewSourceSummary": {
+    "message": "{{countLabel}} · {{labels}}{{remainder}}"
+  },
+  "flashcards_sourceReviewStart": {
+    "message": "Start"
+  },
+  "flashcards_sourceReviewResume": {
+    "message": "Resume"
+  },
+  "flashcards_sourceReviewComplete": {
+    "message": "Complete"
+  },
+  "flashcards_sourceReviewSkip": {
+    "message": "Skip"
+  },
+  "flashcards_sourceReviewSnapshotLabel": {
+    "message": "Source snapshot"
+  },
+  "flashcards_sourceReviewSourceIdentity": {
+    "message": "{{sourceType}} · {{sourceId}}"
+  },
+  "flashcards_sourceReviewLocator": {
+    "message": "Locator: {{locator}}"
+  },
+  "flashcards_sourceReviewOpenSource": {
+    "message": "Open source"
+  },
+  "flashcards_sourceReviewShowFewer": {
+    "message": "Show fewer"
+  },
+  "flashcards_sourceReviewShowAll": {
+    "message": "Show all {{count}}"
+  },
+  "flashcards_sourceReviewActivityReread": {
+    "message": "Reread"
+  },
+  "flashcards_sourceReviewActivityQuiz": {
+    "message": "Quiz"
+  },
+  "flashcards_sourceReviewActivityFlashcards": {
+    "message": "Flashcards"
+  },
+  "flashcards_sourceReviewActivityCloze": {
+    "message": "Fill in the blank"
+  },
+  "flashcards_sourceReviewLaunchMissing": {
+    "message": "This review could not load its saved source snapshot."
+  },
+  "flashcards_sourceReviewStartFailed": {
+    "message": "Could not start this source review."
+  },
+  "flashcards_sourceReviewCompleteFailed": {
+    "message": "Could not complete this source review."
+  },
+  "flashcards_sourceReviewSkipFailed": {
+    "message": "Could not skip this source review."
+  },
+  "flashcards_sourceReviewSourceTypeNote": {
+    "message": "Note"
+  },
+  "flashcards_sourceReviewSourceTypeMedia": {
+    "message": "Media"
+  },
+  "flashcards_sourceReviewSourceTypeMessage": {
+    "message": "Message"
+  },
+  "flashcards_sourceReviewPlanCreated": {
+    "message": "Review plan created."
+  },
+  "flashcards_sourceReviewPlanCreateFailed": {
+    "message": "Could not create the review plan."
+  },
+  "flashcards_sourceReviewPlanTitle": {
+    "message": "Schedule source review"
+  },
+  "flashcards_sourceReviewCreatePlan": {
+    "message": "Create plan"
+  },
+  "flashcards_sourceReviewPlanDetailsHeading": {
+    "message": "Plan details"
+  },
+  "flashcards_sourceReviewPlanTitleLabel": {
+    "message": "Plan title"
+  },
+  "flashcards_sourceReviewPlanTitlePlaceholder": {
+    "message": "Cardiac physiology review"
+  },
+  "flashcards_sourceReviewStartDateLabel": {
+    "message": "Start date"
+  },
+  "flashcards_sourceReviewTimezoneLabel": {
+    "message": "Timezone"
+  },
+  "flashcards_sourceReviewSourcesHeading": {
+    "message": "Sources"
+  },
+  "flashcards_sourceReviewSourcesHelp": {
+    "message": "The saved snapshot grounds every future review."
+  },
+  "flashcards_sourceReviewSourceTypeLabel": {
+    "message": "Source type"
+  },
+  "flashcards_sourceReviewSourceIdLabel": {
+    "message": "Source ID"
+  },
+  "flashcards_sourceReviewSourceLabelLabel": {
+    "message": "Source label"
+  },
+  "flashcards_sourceReviewSourceLabelPlaceholder": {
+    "message": "Optional label"
+  },
+  "flashcards_sourceReviewSourceExcerptLabel": {
+    "message": "Source excerpt"
+  },
+  "flashcards_sourceReviewSourceExcerptPlaceholder": {
+    "message": "Optional excerpt to preserve with the plan"
+  },
+  "flashcards_sourceReviewSourceLocatorLabel": {
+    "message": "Source locator JSON"
+  },
+  "flashcards_sourceReviewSourceLocatorPlaceholder": {
+    "message": "Optional, for example {\"page\": 12}"
+  },
+  "flashcards_sourceReviewAddSource": {
+    "message": "Add source"
+  },
+  "flashcards_sourceReviewRemoveSource": {
+    "message": "Remove source {{number}}"
+  },
+  "flashcards_sourceReviewScheduleHeading": {
+    "message": "Review schedule"
+  },
+  "flashcards_sourceReviewScheduleHelp": {
+    "message": "Choose what happens at each interval."
+  },
+  "flashcards_sourceReviewAddInterval": {
+    "message": "Add interval"
+  },
+  "flashcards_sourceReviewOffsetLabel": {
+    "message": "Offset"
+  },
+  "flashcards_sourceReviewOffsetNumber": {
+    "message": "Offset {{number}}"
+  },
+  "flashcards_sourceReviewUnitLabel": {
+    "message": "Unit"
+  },
+  "flashcards_sourceReviewUnitNumber": {
+    "message": "Unit {{number}}"
+  },
+  "flashcards_sourceReviewUnitDays": {
+    "message": "Days"
+  },
+  "flashcards_sourceReviewUnitMonths": {
+    "message": "Months"
+  },
+  "flashcards_sourceReviewActivityLabel": {
+    "message": "Activity"
+  },
+  "flashcards_sourceReviewActivityNumber": {
+    "message": "Activity {{number}}"
+  },
+  "flashcards_sourceReviewRemoveInterval": {
+    "message": "Remove interval {{number}}"
+  },
+  "flashcards_sourceReviewScheduleDay": {
+    "message": "Day {{value}}"
+  },
+  "flashcards_sourceReviewScheduleMonthOne": {
+    "message": "{{value}} month"
+  },
+  "flashcards_sourceReviewScheduleMonthOther": {
+    "message": "{{value}} months"
+  },
+  "flashcards_sourceReviewOffsetError": {
+    "message": "Enter a whole number between 1 and {{maximum}}."
+  },
+  "flashcards_sourceReviewActivityError": {
+    "message": "Choose a review activity."
+  },
+  "flashcards_sourceReviewDuplicateError": {
+    "message": "Duplicate interval and activity."
+  },
+  "flashcards_sourceReviewLocatorObjectError": {
+    "message": "Locator must be a JSON object."
+  },
+  "flashcards_sourceReviewLocatorSizeError": {
+    "message": "Use 8 KiB or less for locator JSON."
+  },
+  "flashcards_sourceReviewLocatorJsonError": {
+    "message": "Enter valid locator JSON."
+  },
+  "flashcards_sourceReviewTitleError": {
+    "message": "Use 200 characters or fewer."
+  },
+  "flashcards_sourceReviewTimezoneError": {
+    "message": "Enter a valid IANA timezone."
+  },
+  "flashcards_sourceReviewSourceIdError": {
+    "message": "Use 256 characters or fewer."
+  },
+  "flashcards_sourceReviewSourceLabelError": {
+    "message": "Use 200 characters or fewer."
+  },
+  "flashcards_sourceReviewExcerptError": {
+    "message": "Use 20,000 characters or fewer."
+  },
+  "notesSearch_graphViewMode": {
+    "message": "Graph view"
+  },
+  "notesSearch_graphCanvas": {
+    "message": "Canvas"
+  },
+  "notesSearch_graphRelationships": {
+    "message": "Relationships"
+  },
+  "notesSearch_graphSearchLoaded": {
+    "message": "Search loaded nodes"
+  },
+  "notesSearch_graphRadiusLabel": {
+    "message": "Distance from focus"
+  },
+  "notesSearch_graphRadiusAria": {
+    "message": "Distance from focus note"
+  },
+  "notesSearch_graphRadiusOption_one": {
+    "message": "1 link away"
+  },
+  "notesSearch_graphRadiusOption_two": {
+    "message": "2 links away"
+  },
+  "notesSearch_graphSettings": {
+    "message": "Graph settings"
+  },
+  "notesSearch_graphMaxNodesLabel": {
+    "message": "Most items shown"
+  },
+  "notesSearch_graphMaxNodesAria": {
+    "message": "Most items shown in the graph"
+  },
+  "notesSearch_graphLayoutLabel": {
+    "message": "Layout"
+  },
+  "notesSearch_graphLayoutAria": {
+    "message": "Graph layout"
+  },
+  "notesSearch_graphLayoutOption_dagre": {
+    "message": "Tree"
+  },
+  "notesSearch_graphLayoutOption_circle": {
+    "message": "Circle"
+  },
+  "notesSearch_graphLayoutOption_grid": {
+    "message": "Grid"
+  },
+  "notesSearch_graphLayoutOption_concentric": {
+    "message": "Rings"
+  },
+  "notesSearch_graphScope": {
+    "message": "Graph scope"
+  },
+  "notesSearch_graphScopeFocused": {
+    "message": "Focused"
+  },
+  "notesSearch_graphScopeAll": {
+    "message": "All notes"
+  },
+  "notesSearch_graphPickOutsideView": {
+    "message": "The note you picked isn't in this view."
+  },
+  "notesSearch_graphPickShowIt": {
+    "message": "Show it in the graph"
+  },
+  "notesSearch_graphSettingsLibraryHint": {
+    "message": "All notes and tag filters show every matching note, so distance and item limit apply only to a focused graph."
+  },
+  "notesSearch_graphFilters": {
+    "message": "Graph filters"
+  },
+  "notesSearch_graphFilterTag": {
+    "message": "Tag"
+  },
+  "notesSearch_graphFilterAnyTag": {
+    "message": "All tags"
+  },
+  "notesSearch_graphFilterLinkedOnly": {
+    "message": "Linked notes only"
+  },
+  "notesSearch_graphAllNotesFilterHint": {
+    "message": "Pick a tag to see part of it."
+  },
+  "notesSearch_graphLayoutFallback": {
+    "message": "Tree is slow for a graph this large, so it uses the Rings layout. Tree works up to {{nodes}} items and {{links}} links."
+  },
+  "notesSearch_graphPreviewHeading": {
+    "message": "Note preview"
+  },
+  "notesSearch_graphPreviewUntitled": {
+    "message": "Untitled note"
+  },
+  "notesSearch_graphPreviewEmpty": {
+    "message": "This note has no text yet."
+  },
+  "notesSearch_graphOpenInEditor": {
+    "message": "Open in editor"
+  },
+  "notesSearch_graphFocusCurrent": {
+    "message": "Focus current note"
+  },
+  "notesSearch_graphExpand": {
+    "message": "Expand graph"
+  },
+  "notesSearch_graphRefresh": {
+    "message": "Refresh graph"
+  },
+  "notesSearch_graphZoomIn": {
+    "message": "Zoom in"
+  },
+  "notesSearch_graphZoomOut": {
+    "message": "Zoom out"
+  },
+  "notesSearch_graphFit": {
+    "message": "Fit graph to view"
+  },
+  "notesSearch_graphEdgeVisibility": {
+    "message": "Edge visibility"
+  },
+  "notesSearch_graphEdgeVisibilityFilters": {
+    "message": "Edge visibility filters"
+  },
+  "notesSearch_graphEdgeType_manual": {
+    "message": "Manual links"
+  },
+  "notesSearch_graphEdgeType_wikilink": {
+    "message": "Note links"
+  },
+  "notesSearch_graphEdgeType_backlink": {
+    "message": "Backlinks"
+  },
+  "notesSearch_graphEdgeType_tag_membership": {
+    "message": "Tag membership"
+  },
+  "notesSearch_graphEdgeType_source_membership": {
+    "message": "Source membership"
+  },
+  "notesSearch_graphSuggestions": {
+    "message": "Suggestions"
+  },
+  "notesSearch_graphDetails": {
+    "message": "Details"
+  },
+  "notesSearch_graphInspector": {
+    "message": "Graph inspector"
+  },
+  "notesSearch_graphInspectorTabs": {
+    "message": "Graph inspector views"
+  },
+  "notesSearch_graphGroundedSuggestions": {
+    "message": "Grounded suggestions"
+  },
+  "notesSearch_graphSuggestedNote": {
+    "message": "Suggested note"
+  },
+  "notesSearch_graphSuggestedTag": {
+    "message": "Suggested tag"
+  },
+  "notesSearch_graphStrongMatch": {
+    "message": "Strong match"
+  },
+  "notesSearch_graphPossibleMatch": {
+    "message": "Possible match"
+  },
+  "notesSearch_graphSourceEvidence": {
+    "message": "Source evidence"
+  },
+  "notesSearch_graphTargetEvidence": {
+    "message": "Target evidence"
+  },
+  "notesSearch_graphExistingTag": {
+    "message": "Use existing tag"
+  },
+  "notesSearch_graphNewTag": {
+    "message": "Create new tag"
+  },
+  "notesSearch_graphTags": {
+    "message": "Tags"
+  },
+  "notesSearch_graphSource": {
+    "message": "Source"
+  },
+  "notesSearch_graphSelectNode": {
+    "message": "Select a node to inspect its details."
+  },
+  "notesSearch_graphNoRelationships": {
+    "message": "No relationships are visible in this loaded graph."
+  },
+  "notesSearch_graphRelationshipPages": {
+    "message": "Relationship pages"
+  },
+  "notesSearch_graphPreviousPage": {
+    "message": "Previous page"
+  },
+  "notesSearch_graphNextPage": {
+    "message": "Next page"
+  },
+  "notesSearch_graphProvider": {
+    "message": "Provider"
+  },
+  "notesSearch_graphModel": {
+    "message": "Model"
+  },
+  "notesSearch_graphDataBoundary": {
+    "message": "Data boundary"
+  },
+  "notesSearch_graphOutboundData": {
+    "message": "Data sent for generation"
+  },
+  "notesSearch_graphGenerate": {
+    "message": "Generate"
+  },
+  "notesSearch_graphRegenerate": {
+    "message": "Regenerate"
+  },
+  "notesSearch_graphCancelRun": {
+    "message": "Cancel generation"
+  },
+  "notesSearch_graphSuggestionMenu": {
+    "message": "Suggestion actions"
+  },
+  "notesSearch_graphResetDismissed": {
+    "message": "Reset dismissed suggestions"
+  },
+  "notesSearch_graphResetDismissedTitle": {
+    "message": "Reset dismissed suggestions?"
+  },
+  "notesSearch_graphResetDismissedBody": {
+    "message": "Previously dismissed suggestions may be generated again."
+  },
+  "notesSearch_graphResetDismissedConfirm": {
+    "message": "Reset dismissed"
+  },
+  "notesSearch_graphCancel": {
+    "message": "Cancel"
+  },
+  "notesSearch_graphDismissedReset": {
+    "message": "Dismissed suggestions were reset."
+  },
+  "notesSearch_graphDismissedResetFailed": {
+    "message": "Dismissed suggestions could not be reset."
+  },
+  "notesSearch_graphSuggestionAccepted": {
+    "message": "Suggestion accepted."
+  },
+  "notesSearch_graphSuggestionRejected": {
+    "message": "Suggestion rejected."
+  },
+  "notesSearch_graphSuggestionDecisionFailed": {
+    "message": "The suggestion decision failed. Try again."
+  },
+  "notesSearch_graphGenerationStarted": {
+    "message": "Suggestion generation started."
+  },
+  "notesSearch_graphGenerationFailed": {
+    "message": "Suggestion generation could not start."
+  },
+  "notesSearch_graphCancellationRequested": {
+    "message": "Cancellation requested."
+  },
+  "notesSearch_graphCancellationFailed": {
+    "message": "Generation could not be cancelled."
+  },
+  "notesSearch_graphLoadingCapabilities": {
+    "message": "Loading generation details."
+  },
+  "notesSearch_graphCapabilitiesFailed": {
+    "message": "Generation details are unavailable."
+  },
+  "notesSearch_graphSuggestionOffline": {
+    "message": "Suggestion actions are unavailable while offline."
+  },
+  "notesSearch_graphLoadingSuggestions": {
+    "message": "Loading suggestions."
+  },
+  "notesSearch_graphSuggestionsFailed": {
+    "message": "Suggestions could not be loaded."
+  },
+  "notesSearch_graphNoSuggestions": {
+    "message": "No suggestions are ready for review."
+  },
+  "notesSearch_graphAcceptSuggestion": {
+    "message": "Accept {{title}}"
+  },
+  "notesSearch_graphRejectSuggestion": {
+    "message": "Reject {{title}}"
+  },
+  "notesSearch_graphNodeType_note": {
+    "message": "Note"
+  },
+  "notesSearch_graphNodeType_tag": {
+    "message": "Tag"
+  },
+  "notesSearch_graphNodeType_source": {
+    "message": "Source"
+  },
+  "notesSearch_graphRelationshipGroup_outgoing": {
+    "message": "Outgoing"
+  },
+  "notesSearch_graphRelationshipGroup_incoming": {
+    "message": "Incoming"
+  },
+  "notesSearch_graphRelationshipGroup_connected": {
+    "message": "Connected"
+  },
+  "notesSearch_graphRelationshipGroup_suggested": {
+    "message": "Suggested"
+  },
+  "notesSearch_graphBoundary_local": {
+    "message": "Local"
+  },
+  "notesSearch_graphBoundary_external": {
+    "message": "External"
+  },
+  "notesSearch_graphOutbound_selected_note_title": {
+    "message": "Selected note title"
+  },
+  "notesSearch_graphOutbound_selected_note_excerpts": {
+    "message": "Selected note excerpts"
+  },
+  "notesSearch_graphOutbound_candidate_note_titles": {
+    "message": "Candidate note titles"
+  },
+  "notesSearch_graphOutbound_candidate_note_excerpts": {
+    "message": "Candidate note excerpts"
+  },
+  "notesSearch_graphOutbound_existing_tag_labels": {
+    "message": "Existing tag labels"
+  },
+  "notesSearch_graphRunState_admitting": {
+    "message": "Admitting"
+  },
+  "notesSearch_graphRunState_queued": {
+    "message": "Queued"
+  },
+  "notesSearch_graphRunState_running": {
+    "message": "Running"
+  },
+  "notesSearch_graphRunState_cancelling": {
+    "message": "Cancelling"
+  },
+  "notesSearch_graphRunState_publishing": {
+    "message": "Publishing"
+  },
+  "notesSearch_graphRunState_succeeded": {
+    "message": "Succeeded"
+  },
+  "notesSearch_graphRunState_failed": {
+    "message": "Failed"
+  },
+  "notesSearch_graphRunState_cancelled": {
+    "message": "Cancelled"
+  },
+  "notesSearch_graphRunState_stale": {
+    "message": "Stale"
+  },
+  "notesSearch_graphUnavailable_notes_graph_fts_not_ready": {
+    "message": "Notes search is not ready."
+  },
+  "notesSearch_graphUnavailable_notes_graph_provider_call_policy_unsupported": {
+    "message": "This provider cannot safely generate suggestions."
+  },
+  "notesSearch_graphUnavailable_notes_graph_provider_disallowed": {
+    "message": "The provider or model is not allowed."
+  },
+  "notesSearch_graphUnavailable_notes_graph_provider_model_disallowed": {
+    "message": "The provider or model is unavailable."
+  },
+  "notesSearch_graphUnavailable_notes_graph_provider_not_configured": {
+    "message": "The provider is not configured."
+  },
+  "notesSearch_graphUnavailable_notes_graph_provider_retry_policy_unsupported": {
+    "message": "The provider retry policy is unsupported."
+  },
+  "notesSearch_graphUnavailable_notes_graph_provider_unavailable": {
+    "message": "The provider is unavailable."
+  },
+  "notesSearch_graphUnavailable_notes_graph_suggestions_disabled": {
+    "message": "Graph suggestions are disabled."
+  },
+  "notesSearch_graphUnavailable_notes_graph_suggestions_worker_unavailable": {
+    "message": "The suggestion worker is unavailable."
+  },
+  "notesSearch_graphUnavailable_notes_graph_sync_not_ready": {
+    "message": "Suggestion decisions are unavailable for this Notes dataset."
+  },
+  "notesSearch_offlineSaveUnavailable": {
+    "message": "Offline saving is unavailable until your account and local storage are confirmed. Your changes remain unsaved."
+  },
+  "quickIngest_wizard_results_batchAccounting": {
+    "message": "{{added}} added · {{excluded}} excluded/skipped · {{succeeded}} succeeded ({{saved}} saved) · {{failed}} failed · {{cancelled}} cancelled"
+  },
+  "quickIngest_wizard_results_reviewSaved": {
+    "message": "Review these {{count}} saved items"
+  },
+  "quickIngest_wizard_results_savedState": {
+    "message": "Saved"
+  },
+  "quickIngest_wizard_results_extractedState": {
+    "message": "Extracted content; not saved"
+  },
+  "quickIngest_wizard_results_knowledgeUnconfirmed": {
+    "message": "Knowledge readiness unconfirmed"
+  },
+  "quickIngest_wizard_results_reattach": {
+    "message": "Reattach {{name}}"
+  },
+  "quickIngest_wizard_results_reattachMismatch": {
+    "message": "Choose the original file with the same name and size."
+  },
+  "quickIngest_wizard_results_correct": {
+    "message": "Correct settings"
+  },
+  "quickIngest_wizard_results_correctItem": {
+    "message": "Correct settings for {{name}}"
+  },
+  "quickIngest_wizard_results_excludedSection": {
+    "message": "Excluded inputs"
+  },
+  "quickIngest_wizard_results_invalidExcluded": {
+    "message": "Invalid input. Correct it before processing."
+  },
+  "quickIngest_wizard_results_unselectedExcluded": {
+    "message": "Not selected for this run."
+  },
+  "quickIngest_wizard_results_savedReviewFailed": {
+    "message": "Unable to open saved items. Try again."
+  },
+  "quickIngest_wizard_addPurpose": {
+    "message": "Add URLs or files. Saved items appear in Media. Knowledge readiness requires confirmed indexing; analysis and chunking settings alone do not confirm it."
+  },
+  "quickIngest_review_replacementAllowed": {
+    "message": "Replacement allowed: matching saved sources may be replaced. Affected saved items have not been confirmed."
+  },
+  "quickIngest_review_replacementDisabled": {
+    "message": "Replacement disabled: existing saved sources are preserved."
+  },
+  "promptInsert_reviewDescription": {
+    "message": "Your draft remains here. Review this prompt, then overwrite your message, append it, or cancel."
+  },
+  "promptInsert_preview": {
+    "message": "Prompt preview"
+  },
+  "header_showPages": {
+    "message": "Show pages"
+  },
+  "header_hidePages": {
+    "message": "Hide pages"
+  },
+  "header_pageNavigator": {
+    "message": "Pages"
+  },
+  "assistant_trackedPersonaUnavailable": {
+    "message": "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat."
+  },
+  "assistant_usePersonaOverlay": {
+    "message": "Use a persona prompt overlay"
+  },
+  "assistant_trackedModelsLoading": {
+    "message": "Loading models before tracked chat selection. Wait for discovery to finish, or retry in the model picker."
+  },
+  "notesSearch_controlsMoreBelow": {
+    "message": "More filters below"
+  },
+  "notesSearch_editorDraftHint": {
+    "message": "Start typing to create a note. Ctrl/Cmd+S saves it to your server. Type [[ to link another note."
+  },
+  "notesSearch_moodboardCreateAction": {
+    "message": "New collection"
+  },
+  "notesSearch_moodboardChoosePrompt": {
+    "message": "Choose a collection above to see its notes."
+  },
+  "notesSearch_moodboardFirstPrompt": {
+    "message": "A collection is a group of notes you pick by hand. Create one, then add notes to it."
+  },
+  "notesSearch_moodboardEmptyHowToAdd": {
+    "message": "Open a note from the List view, then come back here and choose Add open note."
+  },
+  "notesSearch_moodboardAddOpenNote": {
+    "message": "Add open note"
+  },
+  "notesSearch_moodboardAddOpenNoteNeedsNote": {
+    "message": "Open a note first"
+  },
+  "notesSearch_moodboardAddOpenNoteAlreadyIn": {
+    "message": "The open note is already in this collection"
+  },
+  "notesSearch_moodboardAddOpenNoteSuccess": {
+    "message": "Added to \"{{name}}\""
+  },
+  "notesSearch_moodboardAddOpenNoteError": {
+    "message": "Could not add the note to this collection"
+  },
+  "notesSearch_taskChipLabel": {
+    "message": "Tasks {{done}}/{{total}}"
+  },
+  "notesSearch_taskChipTooltip": {
+    "message": "Open the list to check off tasks. Changes update the note text and your task list."
+  },
+  "notesSearch_closeMobileSidebar": {
+    "message": "Close notes list"
+  },
+  "notesSearch_listRowKeyboardHint": {
+    "message": "Press Enter to open. Use the arrow keys to move between notes, X to select, P to pin, and C to open the chat a note came from."
+  },
+  "notesSearch_tagFilterNoMatch": {
+    "message": "No tag named \"{{query}}\""
+  },
+  "notesSearch_tagFilterNoTags": {
+    "message": "No tags yet"
+  },
+  "notesSearch_headerLoading": {
+    "message": "Loading…"
+  },
+  "notesSearch_loadErrorUnreachable": {
+    "message": "Could not reach the notes server."
+  },
+  "notesSearch_loadErrorDetails": {
+    "message": "Details"
+  },
+  "notesSearch_serverUnavailableTitle": {
+    "message": "Notes server unavailable"
+  },
+  "notesSearch_serverUnavailableDescription": {
+    "message": "You can keep writing. Your edits are kept on this device and saved when the server is back."
+  },
+  "notesSearch_movedToTrashNamed": {
+    "message": "Moved \"{{title}}\" to Trash."
+  },
+  "notesSearch_movedToTrashUnnamed": {
+    "message": "Moved this note to Trash."
+  },
+  "notesSearch_bulkMovedToTrash_one": {
+    "message": "Moved {{count}} note to Trash."
+  },
+  "notesSearch_bulkMovedToTrash_other": {
+    "message": "Moved {{count}} notes to Trash."
+  },
+  "notesSearch_moveToTrashLinkedOne": {
+    "message": "This note is linked from 1 other note. That link will not work while the note is in Trash."
+  },
+  "notesSearch_moveToTrashLinkedMany": {
+    "message": "This note is linked from {{count}} other notes. Those links will not work while the note is in Trash."
+  },
+  "notesSearch_trashHeaderLabel": {
+    "message": "Trash"
+  },
+  "notesSearch_trashGuidanceTitle": {
+    "message": "Trash"
+  },
+  "notesSearch_trashGuidanceDescription": {
+    "message": "Deleted notes wait here. Choose Restore next to a note to put it back with your notes."
+  },
+  "notesSearch_trashGuidanceShowList": {
+    "message": "Show Trash"
+  },
+  "notesSearch_trashGuidanceBack": {
+    "message": "Back to notes"
+  },
+  "notesSearch_assistKeywordsSource": {
+    "message": "Based on word frequency in this note. Tags you already use are ticked; tick any others you want to add."
+  },
+  "notesSearch_shortcutFocusSearchDescription": {
+    "message": "Focus the search input."
+  },
+  "notesSearch_shortcutCommandPaletteDescription": {
+    "message": "Open the command palette."
+  },
+  "repo2txt_cancel": {
+    "message": "Cancel"
+  },
+  "repo2txt_status_cancelled": {
+    "message": "Cancelled. No output was generated."
+  },
+  "repo2txt_status_generatedBounded": {
+    "message": "Generated {{count}} files; {{bytes}} UTF-8 output bytes ({{tokenCount}} tokens)."
+  },
+  "repo2txt_selectionPolicy": {
+    "message": "Only checked files are exported. Search filters this list only; .gitignore is not applied. UTF-8 text only: 1 MiB per file, 10 MiB selected text/ZIP, 5,000 entries. Binary files and symbolic links are rejected."
+  },
+  "dictionariesList_stepAssignTitle": {
+    "message": "Assign to chats"
+  },
+  "dictionariesList_stepAssignBody": {
+    "message": "— link the dictionary to chat sessions so rules apply automatically."
+  },
+  "dictionariesList_emptyDescription": {
+    "message": "Create your first dictionary to transform text consistently across chats."
+  },
+  "header_notifications": {
+    "message": "Notifications"
+  },
+  "header_notificationsActiveName": {
+    "message": "Notifications, {count} unread"
+  },
+  "header_notificationsUnreadDescription": {
+    "message": "{count, plural, one {# unread notification.} other {# unread notifications.}}"
+  },
+  "header_notificationsCaughtUp": {
+    "message": "You are caught up."
+  },
+  "header_notificationsActiveAnnouncement": {
+    "message": "Notifications are active"
+  },
+  "header_notificationsConnectingName": {
+    "message": "Notifications, connecting"
+  },
+  "header_notificationsConnectingTitle": {
+    "message": "Notifications are connecting"
+  },
+  "header_notificationsConnectingDescription": {
+    "message": "Checking for new notifications."
+  },
+  "header_notificationsConnectingAnnouncement": {
+    "message": "Notifications are connecting"
+  },
+  "header_notificationsReconnectingName": {
+    "message": "Notifications, reconnecting"
+  },
+  "header_notificationsReconnectingTitle": {
+    "message": "Notifications are reconnecting"
+  },
+  "header_notificationsReconnectingDescription": {
+    "message": "Recent notifications may be delayed while the connection recovers."
+  },
+  "header_notificationsReconnectingAnnouncement": {
+    "message": "Notifications are reconnecting"
+  },
+  "header_notificationsSignInName": {
+    "message": "Notifications, sign-in required"
+  },
+  "header_notificationsSignInTitle": {
+    "message": "Sign in required"
+  },
+  "header_notificationsSignInDescription": {
+    "message": "Sign in again to resume personal notifications."
+  },
+  "header_notificationsSignInAnnouncement": {
+    "message": "Notifications require sign in"
+  },
+  "header_notificationsUnavailableName": {
+    "message": "Notifications unavailable for this account"
+  },
+  "header_notificationsUnavailableTitle": {
+    "message": "Notifications unavailable for this account"
+  },
+  "header_notificationsUnavailableDescription": {
+    "message": "Notifications are not available for this account."
+  },
+  "header_notificationsUnavailableAnnouncement": {
+    "message": "Notifications are unavailable"
+  },
+  "header_notificationsTryAgain": {
+    "message": "Try again"
+  },
+  "header_notificationsOpen": {
+    "message": "Open notifications"
+  },
+  "quickIngest_analysisProvider_label": {
+    "message": "Analysis provider"
+  },
+  "quickIngest_analysisProvider_help": {
+    "message": "Configured providers are suggestions. This choice is only for this ingest."
+  },
+  "quickIngest_analysisProvider_placeholder": {
+    "message": "Choose or enter a provider"
+  },
+  "quickIngest_analysisProvider_loading": {
+    "message": "Loading configured providers…"
+  },
+  "quickIngest_analysisProvider_empty": {
+    "message": "No configured providers found. Enter a provider name."
+  },
+  "quickIngest_analysisProvider_required": {
+    "message": "Choose an analysis provider before running ingest analysis."
+  },
+  "notesSearch_graphSimilarContent": {
+    "message": "Similar content"
+  },
+  "notesSearch_semanticIndex": {
+    "message": "Semantic index"
+  },
+  "notesSearch_semanticState_off": {
+    "message": "Off"
+  },
+  "notesSearch_semanticState_preparing": {
+    "message": "Preparing"
+  },
+  "notesSearch_semanticState_ready": {
+    "message": "Ready"
+  },
+  "notesSearch_semanticState_updating": {
+    "message": "Updating"
+  },
+  "notesSearch_semanticState_needs_attention": {
+    "message": "Needs attention"
+  },
+  "notesSearch_semanticStatusAnnouncement": {
+    "message": "Semantic index {{state}}. {{detail}}"
+  },
+  "notesSearch_semanticProvider": {
+    "message": "Provider"
+  },
+  "notesSearch_semanticModel": {
+    "message": "Model"
+  },
+  "notesSearch_semanticExecutionBoundary": {
+    "message": "Embedding execution"
+  },
+  "notesSearch_semanticStorageBoundary": {
+    "message": "Vector storage"
+  },
+  "notesSearch_semanticBoundary_external": {
+    "message": "External"
+  },
+  "notesSearch_semanticBoundary_local": {
+    "message": "Local"
+  },
+  "notesSearch_semanticBoundary_unavailable": {
+    "message": "Unavailable"
+  },
+  "notesSearch_semanticOutboundData": {
+    "message": "Data sent for indexing"
+  },
+  "notesSearch_semanticOutbound_note_content_chunks": {
+    "message": "Note body chunks"
+  },
+  "notesSearch_semanticOutbound_note_title": {
+    "message": "Note titles"
+  },
+  "notesSearch_semanticActiveNotes": {
+    "message": "{{count}} active Notes"
+  },
+  "notesSearch_semanticEstimate": {
+    "message": "About {{chunks}} chunks across {{runs}} runs"
+  },
+  "notesSearch_semanticProgress": {
+    "message": "{{indexed}} of {{total}} Notes indexed"
+  },
+  "notesSearch_semanticLoading": {
+    "message": "Loading semantic index details."
+  },
+  "notesSearch_semanticLoadFailed": {
+    "message": "Semantic index details are unavailable."
+  },
+  "notesSearch_semanticUnavailable": {
+    "message": "Semantic indexing is unavailable with the current server configuration."
+  },
+  "notesSearch_semanticPermissionReadOnly": {
+    "message": "You can view similar content, but you do not have permission to manage the semantic index."
+  },
+  "notesSearch_semanticOffline": {
+    "message": "Semantic index management is unavailable while offline."
+  },
+  "notesSearch_semanticShowEdges": {
+    "message": "Show similar-content relationships"
+  },
+  "notesSearch_semanticEnable": {
+    "message": "Enable semantic index"
+  },
+  "notesSearch_semanticRebuild": {
+    "message": "Rebuild index"
+  },
+  "notesSearch_semanticRetry": {
+    "message": "Retry failed Notes"
+  },
+  "notesSearch_semanticCancel": {
+    "message": "Cancel indexing"
+  },
+  "notesSearch_semanticDelete": {
+    "message": "Disable and delete index"
+  },
+  "notesSearch_semanticDetail_building": {
+    "message": "The first semantic index is being built."
+  },
+  "notesSearch_semanticDetail_degraded": {
+    "message": "Some Notes could not be indexed. Retry failed Notes or rebuild the index."
+  },
+  "notesSearch_semanticDetail_stale_configuration": {
+    "message": "The embedding configuration changed. Review the current disclosure and renew consent before rebuilding."
+  },
+  "notesSearch_semanticDetail_consent_required": {
+    "message": "Indexing requires renewed consent before work can continue."
+  },
+  "notesSearch_semanticDetail_cleanup_pending": {
+    "message": "Indexed data is being removed."
+  },
+  "notesSearch_semanticDetail_cleanup_stalled": {
+    "message": "Indexed data cleanup needs attention."
+  },
+  "notesSearch_semanticDetail_unavailable": {
+    "message": "The configured embedding service is unavailable."
+  },
+  "notesSearch_semanticConfirm_enable_title": {
+    "message": "Enable semantic indexing?"
+  },
+  "notesSearch_semanticConfirm_enable_body": {
+    "message": "Notes will be indexed using the provider and data boundaries shown above."
+  },
+  "notesSearch_semanticConfirm_enable_confirm": {
+    "message": "Enable"
+  },
+  "notesSearch_semanticConfirm_rebuild_title": {
+    "message": "Rebuild the semantic index?"
+  },
+  "notesSearch_semanticConfirm_rebuild_body": {
+    "message": "A new generation will replace the currently published index when it is ready."
+  },
+  "notesSearch_semanticConfirm_rebuild_confirm": {
+    "message": "Rebuild"
+  },
+  "notesSearch_semanticConfirm_retry_title": {
+    "message": "Retry failed Notes?"
+  },
+  "notesSearch_semanticConfirm_retry_body": {
+    "message": "Only Notes that failed during the current generation will be retried."
+  },
+  "notesSearch_semanticConfirm_retry_confirm": {
+    "message": "Retry"
+  },
+  "notesSearch_semanticConfirm_cancel_title": {
+    "message": "Cancel semantic indexing?"
+  },
+  "notesSearch_semanticConfirm_cancel_body": {
+    "message": "The active run will stop. The last published graph remains available."
+  },
+  "notesSearch_semanticConfirm_cancel_confirm": {
+    "message": "Cancel indexing"
+  },
+  "notesSearch_semanticConfirm_deleteIndex_title": {
+    "message": "Disable and delete the semantic index?"
+  },
+  "notesSearch_semanticConfirm_deleteIndex_body": {
+    "message": "Published vectors and semantic relationships will be removed. Ordinary graph relationships are not affected. Offline backups may retain derived vectors until normal backup retention expires."
+  },
+  "notesSearch_semanticConfirm_deleteIndex_confirm": {
+    "message": "Delete index"
+  },
+  "notesSearch_semanticEnableStarted": {
+    "message": "Semantic indexing started."
+  },
+  "notesSearch_semanticRebuildStarted": {
+    "message": "Semantic index rebuild started."
+  },
+  "notesSearch_semanticRetryStarted": {
+    "message": "Failed Notes are being retried."
+  },
+  "notesSearch_semanticCancelRequested": {
+    "message": "Semantic indexing cancellation requested."
+  },
+  "notesSearch_semanticDeleteStarted": {
+    "message": "Semantic index deletion started."
+  },
+  "notesSearch_semanticActionFailed": {
+    "message": "The semantic index action failed. Try again."
+  },
+  "notesSearch_semanticDimensionProbeDisclosure": {
+    "message": "A fixed non-user probe will resolve dimensions after you consent and before any Note text is read or transferred."
+  },
+  "notesSearch_semanticTechnicalDetails": {
+    "message": "Technical details"
+  },
+  "notesSearch_semanticVectorBackend": {
+    "message": "Vector backend"
+  },
+  "notesSearch_semanticDimensions": {
+    "message": "Dimensions"
+  },
+  "notesSearch_semanticDimensionsPending": {
+    "message": "Pending probe"
+  },
+  "notesSearch_semanticMetric": {
+    "message": "Similarity metric"
+  },
+  "notesSearch_semanticMetricValue_cosine": {
+    "message": "Cosine"
+  },
+  "notesSearch_semanticConfigurationRevision": {
+    "message": "Configuration revision"
+  },
+  "notesSearch_semanticIndexRevision": {
+    "message": "Semantic index revision"
+  },
+  "notesSearch_semanticPublishedChunks": {
+    "message": "Published chunks"
+  },
+  "notesSearch_semanticError_permission": {
+    "message": "Your semantic-index management permission changed. Refresh; contact an administrator if access is still needed."
+  },
+  "notesSearch_semanticError_refresh": {
+    "message": "Semantic index details changed. Refresh and try again."
+  },
+  "notesSearch_semanticError_writerConflict": {
+    "message": "Another semantic-index operation is active. Wait for it to finish, then try again."
+  },
+  "notesSearch_semanticError_quota": {
+    "message": "The semantic-index quota is reached. Wait for capacity or ask an administrator to review limits."
+  },
+  "notesSearch_semanticError_unavailable": {
+    "message": "Semantic indexing is temporarily unavailable. Check the configured provider and worker, then try again."
+  },
+  "notesSearch_semanticRenewConsent": {
+    "message": "Review consent and rebuild"
+  },
+  "notesSearch_semanticDetail_generic": {
+    "message": "Semantic index details changed. Review the current status."
+  },
+  "notesSearch_semanticConfirm_renew_title": {
+    "message": "Review consent and rebuild?"
+  },
+  "notesSearch_semanticConfirm_renew_body": {
+    "message": "Review the current provider, model, data boundaries, and outbound data above before renewing consent."
+  },
+  "notesSearch_semanticConfirm_renew_confirm": {
+    "message": "Renew consent and rebuild"
+  },
+  "notesSearch_semanticRenewStarted": {
+    "message": "Consent renewed and semantic index rebuild started."
+  },
+  "notesSearch_semanticEndpoint": {
+    "message": "Endpoint destination"
+  },
+  "notesSearch_semanticDetail_rebuild_required": {
+    "message": "The current semantic index does not match this configuration. Rebuild it before using similar-content relationships."
+  },
+  "notesSearch_semanticBackendChangeRequiresDelete": {
+    "message": "Vector storage changed. Delete the existing index before setting it up again."
+  },
+  "notesSearch_semanticError_backendChangeRequiresDelete": {
+    "message": "Vector storage changed. Delete the existing index before setting it up again."
+  },
+  "notesSearch_graphEdgeType_semantic": {
+    "message": "Similar content"
+  },
+  "notesSearch_graphCanvasAria": {
+    "message": "Notes relationship graph"
+  },
+  "notesSearch_graphEdgeLegend": {
+    "message": "Relationship line styles"
+  },
+  "notesSearch_graphLegendAuthoritative": {
+    "message": "Saved links"
+  },
+  "notesSearch_graphNodeLegend": {
+    "message": "Node shapes"
+  },
+  "notesSearch_graphFocusFallbackHint": {
+    "message": "No note is open, so the graph is centered on “{{title}}”. Pick a note to focus the graph."
+  },
+  "notesSearch_graphPassageSimilarityShort": {
+    "message": "passage similarity"
+  },
+  "notesSearch_graphSemanticNeighbors": {
+    "message": "Neighbors"
+  },
+  "notesSearch_graphSemanticThreshold": {
+    "message": "Minimum passage similarity"
+  },
+  "notesSearch_graphSemanticReset": {
+    "message": "Reset Similar content controls"
+  },
+  "notesSearch_graphSemanticFocusRequired": {
+    "message": "Focus a Note to load similar content."
+  },
+  "notesSearch_graphPassageSimilarity": {
+    "message": "Passage similarity: {{value}}"
+  },
+  "notesSearch_graphSimilarityBand_low": {
+    "message": "Low similarity"
+  },
+  "notesSearch_graphSimilarityBand_moderate": {
+    "message": "Moderate similarity"
+  },
+  "notesSearch_graphSimilarityBand_high": {
+    "message": "High similarity"
+  },
+  "notesSearch_graphSimilarityBand_very_high": {
+    "message": "Very high similarity"
+  },
+  "notesSearch_graphSemanticProvider": {
+    "message": "Provider and model"
+  },
+  "notesSearch_graphSemanticProviderModel": {
+    "message": "{{provider}} / {{model}}"
+  },
+  "notesSearch_graphSemanticFreshness": {
+    "message": "Content freshness"
+  },
+  "notesSearch_graphSemanticVersions": {
+    "message": "Source v{{source}}, target v{{target}}"
+  },
+  "notesSearch_graphSemanticGenerationLabel": {
+    "message": "Generation"
+  },
+  "notesSearch_graphSemanticGeneration": {
+    "message": "Generation {{generation}}"
+  },
+  "notesSearch_graphSemanticIndexVersion": {
+    "message": "Index versions"
+  },
+  "notesSearch_graphSemanticIndexVersionValue": {
+    "message": "Index {{index}}, configuration {{configuration}}"
+  },
+  "notesSearch_graphEvidenceOmitted": {
+    "message": "Matched excerpts were omitted because the graph response reached its evidence limit."
+  },
+  "notesSearch_graphSemanticTruncated": {
+    "message": "Some similar relationships or matched excerpts were omitted because the graph reached a server limit."
+  },
+  "notesSearch_graphCreateManualLink": {
+    "message": "Create manual link"
+  },
+  "notesSearch_graphManualLinkCreated": {
+    "message": "Manual link created."
+  },
+  "notesSearch_graphManualLinkFailed": {
+    "message": "The manual link could not be created. Try again."
+  },
+  "notesSearch_graphSemanticModelRevision": {
+    "message": "Model revision"
+  },
+  "notesSearch_graphSemanticNormalizationVersion": {
+    "message": "Normalization version"
+  },
+  "notesSearch_graphSemanticChunkerVersion": {
+    "message": "Chunker version"
+  },
+  "notesSearch_graphSemanticVersionUnavailable": {
+    "message": "Unavailable"
+  },
+  "notesSearch_tagMatchLabel": {
+    "message": "Show notes with"
+  },
+  "notesSearch_tagMatchAll": {
+    "message": "All these tags"
+  },
+  "notesSearch_tagMatchAny": {
+    "message": "Any of these tags"
+  },
+  "notesSearch_notebookHelperSelectedNoTags": {
+    "message": "This saved filter has no tags, so it does not narrow the list."
+  },
+  "notesSearch_notebookSaveAllTagsNotice": {
+    "message": "This filter will show notes that have all of these tags: {{tags}}."
+  },
+  "notesSearch_notebookHelperSelectedAllTags": {
+    "message": "Shows notes that have all of its tags: {{tags}}."
+  },
+  "notesSearch_notebookHelperDefaultAllTags": {
+    "message": "Save the picked tags as a saved filter. A saved filter shows notes that have all of its tags."
+  },
+  "notesSearch_viewModeInboxDescription": {
+    "message": "Notes saved from browser capture."
+  },
+  "notesSearch_sortRelevance": {
+    "message": "Best match"
+  },
+  "notesSearch_resultsRegionLabel": {
+    "message": "Notes results"
+  },
+  "notesSearch_shortcutGroupList": {
+    "message": "Notes list"
+  },
+  "notesSearch_shortcutListMoveDescription": {
+    "message": "Move between notes in the list."
+  },
+  "notesSearch_shortcutListOpenDescription": {
+    "message": "Open the focused note."
+  },
+  "notesSearch_shortcutListSelectDescription": {
+    "message": "Select or clear the focused note."
+  },
+  "notesSearch_shortcutListPinDescription": {
+    "message": "Pin or unpin the focused note."
+  },
+  "notesSearch_shortcutListAdjacentDescription": {
+    "message": "Open the previous or next note."
+  },
+  "notesSearch_shortcutListReturnDescription": {
+    "message": "Return to the notes list."
+  },
+  "notesSearch_wikilinkSuggestionCount": {
+    "message": "{{count}} notes"
+  },
+  "notesSearch_wikilinkSuggestionCount_one": {
+    "message": "{{count}} note"
+  },
+  "notesSearch_wikilinkSuggestionCount_other": {
+    "message": "{{count}} notes"
+  },
+  "header_browsePages": {
+    "message": "Browse pages"
+  },
+  "header_closePageLauncher": {
+    "message": "Close page launcher"
+  },
+  "quickIngest_web_draftDestination": {
+    "message": "Review drafts in this browser"
+  },
+  "quickIngest_web_saveDestination": {
+    "message": "Save to Media"
+  },
+  "quickIngest_web_extractDestination": {
+    "message": "Extract without saving"
+  },
+  "quickIngest_web_createDraft": {
+    "message": "Create 1 review draft"
+  },
+  "quickIngest_web_createDrafts": {
+    "message": "Create {{count}} review drafts"
+  },
+  "quickIngest_web_saveSource": {
+    "message": "Save 1 source"
+  },
+  "quickIngest_web_saveSources": {
+    "message": "Save {{count}} sources"
+  },
+  "quickIngest_web_extractSource": {
+    "message": "Extract 1 source"
+  },
+  "quickIngest_web_extractSources": {
+    "message": "Extract {{count}} sources"
+  },
+  "quickIngest_web_analysisOff": {
+    "message": "AI analysis off"
+  },
+  "quickIngest_web_analysisWithProvider": {
+    "message": "AI analysis with {{provider}}"
+  },
+  "quickIngest_web_providerNeeded": {
+    "message": "AI analysis needs a provider"
+  },
+  "quickIngest_web_chooseProvider": {
+    "message": "Choose provider"
+  },
+  "quickIngest_web_importActions": {
+    "message": "Import actions"
+  },
+  "quickIngest_web_checkingServer": {
+    "message": "Checking server connection…"
+  },
+  "quickIngest_web_replaceTitle": {
+    "message": "Review replacements"
+  },
+  "quickIngest_web_replaceHelp": {
+    "message": "Existing Media items that match these sources may be replaced."
+  },
+  "quickIngest_web_editSources": {
+    "message": "Back to sources"
+  },
+  "quickIngest_web_oneSourceWillRun": {
+    "message": "1 source will run"
+  },
+  "quickIngest_web_sourcesWillRun": {
+    "message": "{{count}} sources will run"
+  },
+  "quickIngest_web_onePossibleReplacement": {
+    "message": "1 existing Media item may be replaced."
+  },
+  "quickIngest_web_possibleReplacements": {
+    "message": "Up to {{count}} existing Media items may be replaced."
+  },
+  "quickIngest_web_existingMatch": {
+    "message": "Match found in Media"
+  },
+  "quickIngest_web_replaceIfMatched": {
+    "message": "Replaces an item only if a match is found"
+  },
+  "quickIngest_web_oneOtherSource": {
+    "message": "The other source will run without replacing an item."
+  },
+  "quickIngest_web_otherSources": {
+    "message": "The other {{count}} sources will run without replacing an item."
+  },
+  "quickIngest_web_confirmSave": {
+    "message": "Confirm and save 1 source"
+  },
+  "quickIngest_web_confirmSaves": {
+    "message": "Confirm and save {{count}} sources"
+  },
+  "quickIngest_web_hideSettings": {
+    "message": "Hide settings"
+  },
+  "quickIngest_web_changeSettings": {
+    "message": "Change settings"
+  },
+  "quickIngest_web_addSourceHint": {
+    "message": "Add a source to continue."
+  },
+  "quickIngest_web_includeSourceHint": {
+    "message": "Include a source to continue."
+  },
+  "quickIngest_web_readyOnly": {
+    "message": "Only ready sources will run."
+  },
+  "quickIngest_web_reviewHint": {
+    "message": "Review before saving to Media."
+  },
+  "quickIngest_web_extractedForReview": {
+    "message": "Extracted for review"
+  },
+  "quickIngest_web_draftWritePending": {
+    "message": "Creating review drafts…"
+  },
+  "quickIngest_web_draftWriteFailed": {
+    "message": "Review drafts couldn’t be saved"
+  },
+  "quickIngest_web_draftWriteEmpty": {
+    "message": "No review drafts created"
+  },
+  "quickIngest_web_draftWriteFailedHelp": {
+    "message": "Retry to save drafts in this browser using the results of this import."
+  },
+  "quickIngest_web_draftWriteEmptyHelp": {
+    "message": "You can still read the extracted text below."
+  },
+  "quickIngest_web_retryDraftWrite": {
+    "message": "Retry saving drafts"
+  },
+  "quickIngest_web_resultDraft": {
+    "message": "1 draft ready for review"
+  },
+  "quickIngest_web_resultDrafts": {
+    "message": "{{count}} drafts ready for review"
+  },
+  "quickIngest_web_resultSaved": {
+    "message": "{{count}} saved to Media"
+  },
+  "quickIngest_web_resultExtractedForReview": {
+    "message": "{{count}} extracted for review"
+  },
+  "quickIngest_web_resultExtracted": {
+    "message": "{{count}} extracted"
+  },
+  "quickIngest_web_resultRepeated": {
+    "message": "Repeated in this import"
+  },
+  "quickIngest_web_resultInMedia": {
+    "message": "Already in Media"
+  },
+  "quickIngest_web_skippedSources": {
+    "message": "Skipped sources ({{count}})"
+  },
+  "quickIngest_web_resultFailed": {
+    "message": "{{count}} failed"
+  },
+  "quickIngest_web_resultSkipped": {
+    "message": "{{count}} skipped"
+  },
+  "quickIngest_web_resultCancelled": {
+    "message": "{{count}} cancelled"
+  },
+  "quickIngest_web_retrySource": {
+    "message": "Retry failed source"
+  },
+  "quickIngest_web_retrySources": {
+    "message": "Retry {{count}} failed sources"
+  },
+  "quickIngest_web_startAttempt": {
+    "message": "Start a new attempt"
+  },
+  "quickIngest_web_startAttemptFor": {
+    "message": "Start a new attempt for {{name}}"
+  },
+  "quickIngest_web_onlyRestartSource": {
+    "message": "Only this source will run again."
+  },
+  "quickIngest_web_openDrafts": {
+    "message": "Open drafts"
+  },
+  "quickIngest_web_reviewSources": {
+    "message": "Review {{count}} saved sources"
+  },
+  "quickIngest_web_moreActions": {
+    "message": "More actions"
+  },
+  "quickIngest_web_ingestMore": {
+    "message": "Add more sources"
+  },
+  "quickIngest_web_searchReadiness": {
+    "message": "Availability in Knowledge search depends on source readiness."
+  },
+  "quickIngest_web_resultsTitle": {
+    "message": "Import results"
+  },
+  "quickIngest_web_resultActions": {
+    "message": "Result actions"
+  },
+  "quickIngest_source_title": {
+    "message": "Add sources"
+  },
+  "quickIngest_source_method": {
+    "message": "Source type"
+  },
+  "quickIngest_source_files": {
+    "message": "Files"
+  },
+  "quickIngest_source_links": {
+    "message": "Links"
+  },
+  "quickIngest_source_text": {
+    "message": "Text"
+  },
+  "quickIngest_source_fileLimits": {
+    "message": "Documents up to {{documentLimit}} · Audio and video up to {{avLimit}}"
+  },
+  "quickIngest_source_pasteLinks": {
+    "message": "Paste links, one per line"
+  },
+  "quickIngest_source_addLinks": {
+    "message": "Add links"
+  },
+  "quickIngest_source_undo": {
+    "message": "Undo"
+  },
+  "quickIngest_source_cleared": {
+    "message": "{count, plural, one {# source cleared.} other {# sources cleared.}}"
+  },
+  "quickIngest_source_readyCount": {
+    "message": "{{count}} ready"
+  },
+  "quickIngest_source_duplicateCount": {
+    "message": "{count, plural, one {# duplicate} other {# duplicates}}"
+  },
+  "quickIngest_source_invalidCount": {
+    "message": "{{count}} invalid"
+  },
+  "quickIngest_source_unselectedCount": {
+    "message": "{{count}} unselected"
+  },
+  "quickIngest_source_outsideCount": {
+    "message": "{{count}} outside this run"
+  },
+  "quickIngest_source_ready": {
+    "message": "Ready"
+  },
+  "quickIngest_source_duplicate": {
+    "message": "Duplicate · skipped"
+  },
+  "quickIngest_source_invalid": {
+    "message": "Invalid · skipped"
+  },
+  "quickIngest_source_unselected": {
+    "message": "Unselected · skipped"
+  },
+  "quickIngest_source_outside": {
+    "message": "Outside this run"
+  },
+  "quickIngest_source_queue": {
+    "message": "Queued sources"
+  },
+  "quickIngest_source_count": {
+    "message": "{count, plural, one {# source} other {# sources}}"
+  },
+  "quickIngest_source_counts": {
+    "message": "Source counts"
+  },
+  "quickIngest_source_edit": {
+    "message": "Edit link"
+  },
+  "quickIngest_source_includeAgain": {
+    "message": "Include again"
+  },
+  "quickIngest_source_remove": {
+    "message": "Remove {{name}}"
+  },
+  "quickIngest_source_correctLink": {
+    "message": "Correct link"
+  },
+  "quickIngest_source_linkHelp": {
+    "message": "Enter a full link starting with http:// or https://."
+  },
+  "quickIngest_source_apply": {
+    "message": "Apply link"
+  },
+  "quickIngest_source_cancelEdit": {
+    "message": "Cancel edit"
+  },
+  "quickIngest_oneScreen_skipAnalysis": {
+    "message": "Skip analysis for this import"
+  },
+  "quickIngest_oneScreen_destination": {
+    "message": "Destination"
+  },
+  "quickIngest_oneScreen_saveToMedia": {
+    "message": "Save to Media"
+  },
+  "quickIngest_oneScreen_createDrafts": {
+    "message": "Create review drafts"
+  },
+  "quickIngest_oneScreen_extractOnly": {
+    "message": "Extract without saving"
+  },
+  "quickIngest_oneScreen_reviewDraftHelp": {
+    "message": "Review extracted content in this browser before saving it to Media."
+  },
+  "quickIngest_oneScreen_preset": {
+    "message": "Processing preset"
+  },
+  "quickIngest_oneScreen_presetChangedDestination": {
+    "message": "This preset changed the destination to {{destination}}."
+  },
+  "quickIngest_source_pasteAgain": {
+    "message": "Paste again"
+  },
+  "quickIngest_source_chooseFileFor": {
+    "message": "Choose file for {{name}}"
+  },
+  "quickIngest_source_applyText": {
+    "message": "Apply text"
+  },
+  "quickIngest_widget_activeWithFailures": {
+    "message": "{{active}} active · {{failed}} failed"
+  },
+  "quickIngest_widget_unknownCount": {
+    "message": "{{count}} awaiting status"
+  },
+  "quickIngest_playlistPreview_items": {
+    "message": "{count, plural, one {# item} other {# items}}"
+  },
+  "quickIngest_playlistPreview_add": {
+    "message": "Add {{count}} selected"
+  },
+  "quickIngest_playlistPreview_addWithLinks": {
+    "message": "Add {selected} selected and {count, plural, one {# other link} other {# other links}}"
+  },
+  "quickIngest_playlistPreview_addLinks": {
+    "message": "Add {count, plural, one {# other link} other {# other links}}"
+  },
+  "quickIngest_playlistPreview_skipHelp": {
+    "message": "Duplicates are left out of the import."
+  },
+  "quickIngest_playlistPreview_overwriteHelp": {
+    "message": "Selected duplicates can replace matching Media when saved."
+  },
+  "quickIngest_playlistPreview_metadataHelp": {
+    "message": "Selected duplicates update collection metadata where supported."
+  },
+  "quickIngest_playlistPreview_includeHelp": {
+    "message": "Include existing items in the collection without processing them again."
+  },
+  "quickIngest_playlistPreview_inMedia": {
+    "message": "Already in Media"
+  },
+  "quickIngest_playlistPreview_repeated": {
+    "message": "Repeated in playlist"
+  },
+  "quickIngest_processing_sourcesFinished": {
+    "message": "{{done}} of {{total}} finished"
+  },
+  "quickIngest_processing_waitingForStatus": {
+    "message": "Waiting for source status"
+  },
+  "quickIngest_processing_activeCount": {
+    "message": "{{count}} active"
+  },
+  "quickIngest_processing_queuedCount": {
+    "message": "{{count}} queued"
+  },
+  "quickIngest_processing_trackingDetails": {
+    "message": "Tracking details"
+  },
+  "quickIngest_processing_stopRequested": {
+    "message": "Stop requested. Waiting for the server to confirm each outcome."
+  },
+  "quickIngest_processing_stopUnconfirmed": {
+    "message": "Could not confirm the stop for all sources. You can try again while Quick Ingest checks their status."
+  },
+  "quickIngest_processing_status_unknown": {
+    "message": "Status unavailable"
+  },
+  "quickIngest_web_extractionUnavailable": {
+    "message": "Extracted text is unavailable in this receipt."
+  },
+  "quickIngest_web_emptyExtraction": {
+    "message": "No readable text was returned for this source."
+  },
+  "quickIngest_web_viewTextFor": {
+    "message": "View text for {{name}}"
+  },
+  "quickIngest_web_viewText": {
+    "message": "View text"
+  },
+  "quickIngest_source_chooseFile": {
+    "message": "Choose file"
+  },
+  "quickIngest_source_rejectedLink": {
+    "message": "The server could not process this link. Check the address and try again."
+  },
+  "quickIngest_source_editSettingsFor": {
+    "message": "Edit settings for {{name}}"
+  },
+  "quickIngest_source_editSettings": {
+    "message": "Edit settings"
+  },
+  "quickIngest_web_viewExtractedText": {
+    "message": "View extracted text"
+  },
+  "quickIngest_web_statusUnavailable": {
+    "message": "Status unavailable"
+  },
+  "quickIngest_web_unconfirmedHelp": {
+    "message": "The server could not confirm the outcome. Check before importing these sources again."
+  },
+  "quickIngest_web_trackedJobs": {
+    "message": "Job IDs: {{ids}}"
+  },
+  "quickIngest_web_checkStatus": {
+    "message": "Check status"
+  },
+  "quickIngest_web_planCheckFailed": {
+    "message": "Could not refresh the collection source status."
+  },
+  "quickIngest_web_resumeSetup": {
+    "message": "Resume original collection setup"
+  },
+  "quickIngest_web_reattachToResumeSetup": {
+    "message": "Reattach the original file to retry collection setup."
+  },
+  "quickIngest_web_planReadyBadge": {
+    "message": "Ready to submit"
+  },
+  "quickIngest_web_planReadyMessage": {
+    "message": "This source can resume setup."
+  },
+  "quickIngest_web_planReadySuggestion": {
+    "message": "Retry to submit it to the original collection."
+  },
+  "quickIngest_web_checkMedia": {
+    "message": "Check Media"
+  },
+  "quickIngest_web_stopTitle": {
+    "message": "Stop the remaining import?"
+  },
+  "quickIngest_web_leaveTitle": {
+    "message": "Leave this import?"
+  },
+  "quickIngest_web_oneActive": {
+    "message": "1 source is still active."
+  },
+  "quickIngest_web_sourcesActive": {
+    "message": "{{count}} sources are still active."
+  },
+  "quickIngest_web_waitingForStatus": {
+    "message": "Waiting for the latest source status."
+  },
+  "quickIngest_web_stopHelp": {
+    "message": "Saved items stay in Media. Quick Ingest will check which jobs stopped."
+  },
+  "quickIngest_web_leaveHelp": {
+    "message": "You can keep working here while your import continues in the background."
+  },
+  "quickIngest_web_keepImporting": {
+    "message": "Keep importing"
+  },
+  "quickIngest_web_stayHere": {
+    "message": "Stay here"
+  },
+  "quickIngest_web_stopRemaining": {
+    "message": "Stop remaining sources"
+  },
+  "quickIngest_web_continueBackground": {
+    "message": "Continue in background"
+  },
+  "quickIngest_web_extractedText": {
+    "message": "Extracted text"
+  },
+  "quickIngest_web_textCopied": {
+    "message": "Text copied."
+  },
+  "quickIngest_web_textCopyFailed": {
+    "message": "Select the text and copy it manually."
+  },
+  "quickIngest_web_backToResults": {
+    "message": "Back to results"
+  },
+  "quickIngest_web_copyText": {
+    "message": "Copy text"
+  },
+  "quickIngest_web_repairSourceHint": {
+    "message": "Repair a queued source to continue."
+  },
+  "quickIngest_web_lastReported": {
+    "message": "Last reported: {{stage}}"
   }
 }

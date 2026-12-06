@@ -1,8 +1,11 @@
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import React, { Suspense, useState, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 import {
   Headphones,
+  Video,
+  Image,
   FileText,
   GitBranch,
   FileSpreadsheet,
@@ -22,6 +25,7 @@ import {
   MessageCircle,
   Microscope,
   StickyNote,
+  Briefcase,
   Pencil,
   Trash2,
   ChevronDown,
@@ -42,7 +46,10 @@ import {
   Switch
 } from "antd"
 import { useMobile } from "@/hooks/useMediaQuery"
-import { useWorkspaceStore } from "@/store/workspace"
+import { persistWorkspaceArtifact, hasCanonicalArtifactWorkspace } from "@/services/workspace-artifact-persistence"
+import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
+import { hasWorkspaceArtifactOrigin, sameWorkspaceArtifactPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
+import { hasResearchWorkspaceMigrationTombstone, useWorkspaceStore } from "@/store/workspace"
 import type { AudioTtsProvider } from "@/types/workspace"
 import { OUTPUT_TYPES } from "@/types/workspace"
 import type {
@@ -59,6 +66,10 @@ import {
 } from "@/workspace-templates/work-product-templates"
 import { useStoreMessageOption } from "@/store/option"
 import { useStoreChatModelSettings } from "@/store/model"
+import {
+  normalizeApiProviderKey,
+  parseProviderQualifiedModelSelection
+} from "@/utils/resolve-api-provider"
 import { getWorkspaceStudioNoSourcesHint } from "../source-location-copy"
 import { WorkProductTemplateChooser } from "./WorkProductTemplateChooser"
 import {
@@ -106,6 +117,8 @@ import {
 } from "../research-workspace-capabilities"
 import { buildLiteratureDeepResearchLaunchPath } from "./literature-deep-research-launch"
 import { findProposalDeepResearchVerificationArtifact } from "./proposal-deep-research-verification"
+import type { WorkspaceAgentTaskPrefill } from "../WorkspaceAgentTaskHandoffModal"
+import { WORKSPACE_TASK_SOURCE_CONTEXT_LIMIT } from "../workspace-task-prefill"
 
 // Re-export for external consumers
 export { estimateGenerationSeconds, estimateGenerationTokens, estimateGenerationCostUsd } from "./hooks/useArtifactGeneration"
@@ -115,8 +128,12 @@ export { estimateGenerationSeconds, estimateGenerationTokens, estimateGeneration
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Icon mapping for artifact types
+const StoredAudioArtifactViewer = React.lazy(() => import("./StoredAudioArtifactViewer"))
+
 const ARTIFACT_TYPE_ICONS: Record<ArtifactType, React.ElementType> = {
   audio_overview: Headphones,
+  video_overview: Video,
+  infographic: Image,
   summary: FileText,
   mindmap: GitBranch,
   report: FileSpreadsheet,
@@ -142,6 +159,22 @@ const OUTPUT_BUTTONS: {
       OUTPUT_TYPES.find((config) => config.type === "audio_overview")
         ?.description || "Generate a spoken summary of your sources",
     icon: Headphones
+  },
+  {
+    type: "video_overview",
+    label: "Video Overview",
+    description:
+      OUTPUT_TYPES.find((config) => config.type === "video_overview")
+        ?.description || "Generate a narrated slideshow video from your sources",
+    icon: Video
+  },
+  {
+    type: "infographic",
+    label: "Infographic",
+    description:
+      OUTPUT_TYPES.find((config) => config.type === "infographic")
+        ?.description || "Generate an infographic image from your sources",
+    icon: Image
   },
   {
     type: "summary",
@@ -224,30 +257,43 @@ const OUTPUT_GROUPS: Array<{
   types: ArtifactType[]
 }> = [
   {
-    id: "study-aids",
-    label: "Study Aids",
-    types: ["quiz", "flashcards"]
+    id: "notebook-basics",
+    label: "Notebook basics",
+    types: [
+      "summary",
+      "audio_overview",
+      "video_overview",
+      "infographic",
+      "mindmap",
+      "flashcards",
+      "quiz"
+    ]
   },
   {
-    id: "analysis",
-    label: "Analysis",
-    types: ["summary", "report", "compare_sources", "timeline", "data_table"]
+    id: "reports-and-tables",
+    label: "Reports and tables",
+    types: ["report", "slides", "data_table"]
   },
   {
-    id: "creative",
-    label: "Creative",
-    types: ["mindmap", "slides", "audio_overview"]
+    id: "evidence-analysis",
+    label: "Evidence analysis",
+    types: ["compare_sources", "timeline"]
   }
 ]
+const WORKSPACE_TASK_ARTIFACT_CONTEXT_LIMIT = 5
 
 // Primary output types shown by default; remaining are collapsed behind an expander
 const PRIMARY_OUTPUT_TYPES = new Set<ArtifactType>([
   "summary",
+  "audio_overview",
+  "video_overview",
+  "infographic",
+  "mindmap",
   "flashcards",
-  "quiz",
-  "report",
-  "compare_sources"
+  "quiz"
 ])
+
+const DEFAULT_CLAIMS_VERIFICATION_PROVIDER_VALUE = "__default__"
 
 const getStudioWorkspaceSourceStatus = (source: WorkspaceSource) =>
   source.status || "ready"
@@ -270,10 +316,10 @@ const isStudioWorkspaceSourceUsable = (source: WorkspaceSource) => {
 const normalizeStudioChatModelId = (value: unknown): string => {
   if (typeof value !== "string") return ""
   const trimmed = value.trim()
-  if (trimmed.toLowerCase().startsWith("tldw:")) {
-    return trimmed.slice(5).trim()
-  }
-  return trimmed
+  const modelId = trimmed.toLowerCase().startsWith("tldw:")
+    ? trimmed.slice(5).trim()
+    : trimmed
+  return parseProviderQualifiedModelSelection(modelId).modelId
 }
 
 const buildSelectedModelUnavailableMessage = (
@@ -529,6 +575,18 @@ const DataTableArtifactViewer = React.lazy(() =>
   }))
 )
 
+const VideoOverviewArtifactViewer = React.lazy(() =>
+  import("./ArtifactModalContent").then((module) => ({
+    default: module.VideoOverviewArtifactViewer
+  }))
+)
+
+const InfographicArtifactViewer = React.lazy(() =>
+  import("./ArtifactModalContent").then((module) => ({
+    default: module.InfographicArtifactViewer
+  }))
+)
+
 const FlashcardArtifactEditor = React.lazy(() =>
   import("./ArtifactModalContent").then((module) => ({
     default: module.FlashcardArtifactEditor
@@ -724,6 +782,8 @@ interface StudioPaneProps {
   researchWorkspaceCapabilities?: ResearchWorkspaceCapabilitiesResponse
   /** Refresh capability health before expensive generation actions */
   onRefreshResearchWorkspaceCapabilities?: () => Promise<ResearchWorkspaceCapabilitiesResponse>
+  /** Open the shared governed workspace agent-task handoff. */
+  onStartWorkspaceTask?: (prefill: WorkspaceAgentTaskPrefill) => void
 }
 
 /**
@@ -733,11 +793,13 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   onHide,
   onRequestSources,
   researchWorkspaceCapabilities,
-  onRefreshResearchWorkspaceCapabilities
+  onRefreshResearchWorkspaceCapabilities,
+  onStartWorkspaceTask
 }) => {
   const { t } = useTranslation(["playground", "common"])
   const isMobile = useMobile()
   const [messageApi, contextHolder] = message.useMessage()
+  const [artifactModal, artifactModalContextHolder] = Modal.useModal()
 
   // Store state
   const selectedSourceIds = useWorkspaceStore((s) => s.selectedSourceIds)
@@ -749,10 +811,20 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   const sourceFolderMemberships = useWorkspaceStore(
     (s) => s.sourceFolderMemberships
   ) || []
-  const generatedArtifacts = useWorkspaceStore((s) => s.generatedArtifacts)
+  const generatedArtifacts = useWorkspaceStore((s) => s.generatedArtifacts) || []
   const isGeneratingOutput = useWorkspaceStore((s) => s.isGeneratingOutput)
   const generatingOutputType = useWorkspaceStore((s) => s.generatingOutputType)
   const workspaceId = useWorkspaceStore((s) => s.workspaceId)
+  const entryLifetime = useRef({ mounted: false, epoch: 0 })
+  useEffect(() => {
+    const lifetime = entryLifetime.current
+    lifetime.mounted = true
+    lifetime.epoch += 1
+    return () => {
+      lifetime.mounted = false
+      lifetime.epoch += 1
+    }
+  }, [workspaceId])
   const workspaceName = useWorkspaceStore((s) => s.workspaceName)
   const workspaceTag = useWorkspaceStore((s) => s.workspaceTag)
   const studyMaterialsPolicy = useWorkspaceStore((s) => s.studyMaterialsPolicy)
@@ -775,8 +847,6 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   const setRagSearchMode = useStoreMessageOption((s) => s.setRagSearchMode)
   const ragTopK = useStoreMessageOption((s) => s.ragTopK)
   const setRagTopK = useStoreMessageOption((s) => s.setRagTopK)
-  const ragEnableGeneration = useStoreMessageOption((s) => s.ragEnableGeneration)
-  const setRagEnableGeneration = useStoreMessageOption((s) => s.setRagEnableGeneration)
   const ragEnableCitations = useStoreMessageOption((s) => s.ragEnableCitations)
   const setRagEnableCitations = useStoreMessageOption((s) => s.setRagEnableCitations)
   const ragAdvancedOptions = useStoreMessageOption((s) => s.ragAdvancedOptions)
@@ -797,6 +867,12 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   const [selectedWorkProductTemplateId, setSelectedWorkProductTemplateId] =
     useState<WorkProductTemplateId>(DEFAULT_WORK_PRODUCT_TEMPLATE_ID)
   const [selectedFlashcardDeck, setSelectedFlashcardDeck] = useState<"auto" | number>("auto")
+  const [claimsVerificationProvider, setClaimsVerificationProvider] = useState(
+    DEFAULT_CLAIMS_VERIFICATION_PROVIDER_VALUE
+  )
+  const [claimsVerificationModel, setClaimsVerificationModel] = useState<
+    string | undefined
+  >(undefined)
   const [activeOutputType, setActiveOutputType] = useState<ArtifactType | null>(null)
   const [moreOutputsExpanded, setMoreOutputsExpanded] = useState(false)
   const [generationElapsedSeconds, setGenerationElapsedSeconds] = useState(0)
@@ -866,10 +942,73 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     blockingProcessingCount: selectedBlockingProcessingSourceCount,
     errorCount: selectedErrorSourceCount
   })
+  const buildStudioWorkspaceTaskPrefill = React.useCallback((): WorkspaceAgentTaskPrefill => {
+    const sourceContextSources = (effectiveSelectedSources || []).slice(
+      0,
+      WORKSPACE_TASK_SOURCE_CONTEXT_LIMIT
+    )
+    const selectedSourceTitles = sourceContextSources.map(
+      (source) => source.title || source.id
+    )
+    const contextArtifacts = (generatedArtifacts || []).slice(
+      0,
+      WORKSPACE_TASK_ARTIFACT_CONTEXT_LIMIT
+    )
+    const artifactTitles = contextArtifacts.map(
+      (artifact) => artifact.title || artifact.id
+    )
+    const descriptionLines = [
+      t(
+        "playground:studio.workspaceTaskDescriptionIntro",
+        "Workspace task from Studio."
+      ),
+      "",
+      selectedSourceTitles.length > 0
+        ? t("playground:studio.workspaceTaskSelectedSources", "Selected sources:")
+        : t("playground:studio.workspaceTaskNoSources", "No selected sources."),
+      ...selectedSourceTitles.map((title) => `- ${title}`),
+      ...(contextArtifacts.length > 0
+        ? [
+            "",
+            t(
+              "playground:studio.workspaceTaskGeneratedArtifacts",
+              "Generated outputs:"
+            ),
+            ...contextArtifacts.map(
+              (artifact) => `- ${artifact.title || artifact.id} (${artifact.status})`
+            )
+          ]
+        : []),
+      "",
+      t(
+        "playground:studio.workspaceTaskSaveBackNote",
+        "Save completed results back through Studio outputs or notes when appropriate."
+      )
+    ]
+
+    return {
+      title: t("playground:studio.workspaceTaskTitle", "Continue Studio work"),
+      description: descriptionLines.join("\n"),
+      metadata: {
+        entrypoint: "studio",
+        workspaceId: workspaceId || null,
+        workspaceTag: workspaceTag || null,
+        selectedSourceIds: sourceContextSources.map((source) => source.id),
+        selectedSourceTitles,
+        selectedSourceCount: effectiveSelectedSources.length,
+        artifactIds: contextArtifacts.map((artifact) => artifact.id),
+        artifactTitles
+      }
+    }
+  }, [effectiveSelectedSources, generatedArtifacts, t, workspaceId, workspaceTag])
+  const handleStartWorkspaceTask = React.useCallback(() => {
+    onStartWorkspaceTask?.(buildStudioWorkspaceTaskPrefill())
+  }, [buildStudioWorkspaceTaskPrefill, onStartWorkspaceTask])
   const selectedModelValue =
     typeof selectedModel === "string" ? selectedModel.trim() : ""
   const hasSelectedModelValue = selectedModelValue.length > 0
   const selectedModelCatalogKey = normalizeStudioChatModelId(selectedModelValue)
+  const selectedModelSelection = parseProviderQualifiedModelSelection(selectedModelValue)
   const baseModelPrerequisiteMessage = hasSelectedModelValue
     ? null
     : t(
@@ -921,13 +1060,24 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
 
   const contextualAudioSettingsVisible =
     activeOutputType === "audio_overview" ||
-    generatingOutputType === "audio_overview"
+    activeOutputType === "video_overview" ||
+    generatingOutputType === "audio_overview" ||
+    generatingOutputType === "video_overview"
   const studioControlSize = isMobile ? "large" : "small"
   const summaryUsesDirectSourceGeneration =
     activeOutputType === "summary" || generatingOutputType === "summary"
   const mobileSliderClassName = isMobile
     ? "[&_.ant-slider-rail]:!h-2 [&_.ant-slider-track]:!h-2 [&_.ant-slider-handle]:!h-5 [&_.ant-slider-handle]:!w-5"
     : undefined
+  const claimsVerificationProviderForRequest =
+    claimsVerificationProvider === DEFAULT_CLAIMS_VERIFICATION_PROVIDER_VALUE
+      ? undefined
+      : claimsVerificationProvider
+  const claimsVerificationModelForRequest =
+    typeof claimsVerificationModel === "string" &&
+    claimsVerificationModel.trim().length > 0
+      ? claimsVerificationModel.trim()
+      : undefined
 
   // ── Hooks ──
 
@@ -948,6 +1098,8 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     setIsGeneratingOutput,
     selectedModel,
     normalizedApiProvider,
+    claimsVerificationProvider: claimsVerificationProviderForRequest,
+    claimsVerificationModel: claimsVerificationModelForRequest,
     resolvedTemperature,
     resolvedTopP,
     resolvedNumPredict,
@@ -981,22 +1133,79 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     cumulativeUsage,
     handleGenerateOutput,
     handleCancelGeneration,
+    unsavedArtifact,
+    isSavingArtifact,
+    handleRetryArtifactSave,
     loadFlashcardDecks,
   } = artifactGeneration
 
+  const claimsVerificationModelOptions = React.useMemo(() => {
+    if (!claimsVerificationProviderForRequest) {
+      return []
+    }
+    const options = _chatModels
+      .filter((model) => {
+        const provider = String(
+          model.chatProvider || model.provider || ""
+        ).trim().toLowerCase()
+        return provider === claimsVerificationProviderForRequest
+      })
+      .map((model) => ({
+        value: model.id,
+        label: model.name || model.id
+      }))
+    if (
+      claimsVerificationModelForRequest &&
+      !options.some((option) => option.value === claimsVerificationModelForRequest)
+    ) {
+      options.push({
+        value: claimsVerificationModelForRequest,
+        label: claimsVerificationModelForRequest
+      })
+    }
+    return options
+  }, [
+    _chatModels,
+    claimsVerificationModelForRequest,
+    claimsVerificationProviderForRequest
+  ])
+  const claimsVerificationNotice = claimsVerificationProviderForRequest
+    ? t("playground:studio.claimsVerificationOverrideNotice", {
+        provider: claimsVerificationProviderForRequest,
+        model: claimsVerificationModelForRequest || "provider default",
+        defaultValue:
+          "Claims verification override active: {{provider}} / {{model}} will verify grounded outputs instead of the generation model."
+      })
+    : t(
+        "playground:studio.claimsVerificationDefaultNotice",
+        "Claims verification uses the Studio generation model unless you choose a verifier or the server config sets one."
+      )
+
   const selectedModelMatchesChatCatalog =
     selectedModelCatalogKey.length > 0 &&
-    _chatModels.some(
-      (model) =>
-        typeof model.id === "string" &&
-        normalizeStudioChatModelId(model.id) === selectedModelCatalogKey
-    )
+    _chatModels.some((model) => {
+      if (
+        typeof model.id !== "string" ||
+        normalizeStudioChatModelId(model.id) !== selectedModelCatalogKey
+      )
+        return false
+      if (!selectedModelSelection.provider) return true
+      const catalogProvider =
+        model.chatProvider ||
+        parseProviderQualifiedModelSelection(model.id).provider ||
+        model.provider
+      return (
+        normalizeApiProviderKey(catalogProvider) ===
+        selectedModelSelection.provider
+      )
+    })
   const selectedModelIsStaleTldw =
     selectedModelValue.toLowerCase().startsWith("tldw:") &&
     !selectedModelMatchesChatCatalog
   const selectedModelLooksCatalogBacked =
     selectedModelValue.includes("/") ||
-    selectedModelValue.toLowerCase().startsWith("tldw:")
+    selectedModelValue.toLowerCase().startsWith("tldw:") ||
+    selectedModelSelection.isProviderQualified
   const unavailableSelectedModelMessage =
     hasSelectedModelValue && !selectedModelMatchesChatCatalog
       ? buildSelectedModelUnavailableMessage(
@@ -1075,8 +1284,11 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     setShowTtsSettings,
     loadingVoices,
     previewingVoice,
+    explicitBackendSupported,
+    backendOptions,
     getVoiceOptions,
     getModelOptions: getTtsModelOptions,
+    handleBackendChange,
     handlePreviewVoice,
   } = audioTts
 
@@ -1115,33 +1327,46 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         messageApi.warning(generationPrerequisiteMessage)
         return
       }
-      let capabilityPayload = researchWorkspaceCapabilities
+      let retired = false
+      const clickEpoch = entryLifetime.current.epoch
+      const clickWorkspace = useWorkspaceStore.getState().workspaceId
+      const stopWatching = watchChatAccountChanges((invalidated) => {
+        if (invalidated) retired = true
+      })
+      const isCurrentClick = () => !retired && entryLifetime.current.mounted &&
+        entryLifetime.current.epoch === clickEpoch &&
+        useWorkspaceStore.getState().workspaceId === clickWorkspace
+      try {
+        let capabilityPayload = researchWorkspaceCapabilities
 
-      if (onRefreshResearchWorkspaceCapabilities) {
-        try {
-          capabilityPayload = await onRefreshResearchWorkspaceCapabilities()
-        } catch {
-          capabilityPayload = researchWorkspaceCapabilities
+        if (onRefreshResearchWorkspaceCapabilities) {
+          try {
+            capabilityPayload = await onRefreshResearchWorkspaceCapabilities()
+          } catch {
+            capabilityPayload = researchWorkspaceCapabilities
+          }
         }
-      }
 
-      const refreshedCapability = getOutputCapability(type, capabilityPayload)
-      if (refreshedCapability?.mode === "block") {
-        messageApi.warning(
-          getCapabilityCopy(refreshedCapability, label) ||
-            t(
-              "playground:studio.outputUnavailable",
-              "{{label}} is unavailable while required services are offline.",
-              { label }
-            )
-        )
-        return
-      }
+        if (!isCurrentClick()) return
+        const refreshedCapability = getOutputCapability(type, capabilityPayload)
+        if (refreshedCapability?.mode === "block") {
+          messageApi.warning(
+            getCapabilityCopy(refreshedCapability, label) ||
+              t(
+                "playground:studio.outputUnavailable",
+                "{{label}} is unavailable while required services are offline.",
+                { label }
+              )
+          )
+          return
+        }
 
-      if (type === "audio_overview") {
-        setShowTtsSettings(true)
-      }
-      await handleGenerateOutput(type, options)
+        if (type === "audio_overview" || type === "video_overview") {
+          setShowTtsSettings(true)
+        }
+        if (!isCurrentClick()) return
+        await handleGenerateOutput(type, options)
+      } finally { stopWatching() }
     },
     [
       generationPrerequisiteMessage,
@@ -1165,6 +1390,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   } = quizParsing
 
   const artifactExport = useArtifactExport({
+    workspaceId,
     messageApi,
     isMobile,
     generatedArtifacts,
@@ -1236,14 +1462,113 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     }
   }, [generatedArtifacts.length, outputListViewportHeight, useVirtualizedOutputs])
 
+  const openEditors = useRef(new Set<() => void>())
+  useEffect(() => () => {
+    for (const close of [...openEditors.current]) close()
+  }, [workspaceId])
+
+  const createEditorGuard = () => {
+    let open = true
+    let destroy = () => {}
+    const retire = () => {
+      open = false
+      stopWatching()
+      openEditors.current.delete(close)
+    }
+    const close = () => { retire(); destroy() }
+    const stopWatching = watchChatAccountChanges(invalidated => {
+      if (invalidated) close()
+    })
+    return {
+      isCurrent: () => open && useWorkspaceStore.getState().workspaceId === workspaceId,
+      afterClose: retire,
+      attach: (modal: { destroy: () => void }) => {
+        destroy = () => modal.destroy()
+        if (open) openEditors.current.add(close)
+        else destroy()
+      },
+    }
+  }
+
+  const saveEditedArtifact = async (
+    artifact: GeneratedArtifact, patch: Partial<GeneratedArtifact>, editorIsCurrent: () => boolean
+  ) => {
+    const controller = new AbortController()
+    const deadline = performance.now() + 15000
+    const timeout = setTimeout(() => controller.abort(), 15000)
+    const stopWatching = watchChatAccountChanges(invalidated => {
+      if (invalidated) controller.abort()
+    })
+    let scope: ServicePromptSnapshot | undefined
+    const isCurrent = () => {
+      if (!editorIsCurrent() || controller.signal.aborted || scope?.scopeInvalidatedSignal.aborted)
+        return false
+      const current = useWorkspaceStore.getState().generatedArtifacts.find(entry => entry.id === artifact.id)
+      return Boolean(current &&
+        (!scope || hasWorkspaceArtifactOrigin(current, scope.scopeKey, workspaceId!)) &&
+        sameWorkspaceArtifactPayload(workspaceArtifactDraftPayload(current), workspaceArtifactDraftPayload(artifact)))
+    }
+    try {
+      let saved = { ...artifact, ...patch }
+      if (workspaceId && (artifact.workspaceArtifactId ||
+          hasResearchWorkspaceMigrationTombstone(workspaceId) || hasCanonicalArtifactWorkspace(workspaceId))) {
+        scope = await loadServicePromptSnapshot([], { signal: controller.signal })
+        if (!isCurrent() || !hasWorkspaceArtifactOrigin(artifact, scope.scopeKey, workspaceId))
+          throw new Error("Reopen this output in the current account before saving.")
+        saved = await persistWorkspaceArtifact(saved, {
+          workspaceId, scope, isCurrent, deadline,
+          updateOnly: artifact.workspaceArtifactId ? "content" : undefined,
+        })
+      }
+      if (!isCurrent()) throw new DOMException("The editor or workspace changed.", "AbortError")
+      updateArtifactStatus(saved.id, saved.status, saved)
+    } finally {
+      clearTimeout(timeout)
+      stopWatching()
+      scope?.release()
+    }
+  }
+
   // ── View artifact handler ──
+
+  const openArtifactViewer = (config: Parameters<typeof artifactModal.info>[0]) => {
+    const viewer = createEditorGuard()
+    try {
+      const modal = artifactModal.info({ ...config, afterClose: viewer.afterClose })
+      viewer.attach(modal)
+    } catch (error) {
+      viewer.afterClose()
+      throw error
+    }
+  }
 
   const handleViewArtifact = (artifact: GeneratedArtifact) => {
     const responsiveModalProps = (desktopWidth: number) =>
       getResponsiveArtifactModalProps(isMobile, desktopWidth)
 
+    if (artifact.type === "audio_overview" && artifact.audioFormat !== "browser" &&
+        (!artifact.audioUrl || artifact.exportRefs?.some(ref => ref.sourceType === "storage_file"))) {
+      const viewer = createEditorGuard()
+      try {
+        const modal = artifactModal.info({
+          title: artifact.title,
+          content: renderArtifactModalContent(
+            <StoredAudioArtifactViewer artifact={artifact} workspaceId={workspaceId ?? ""} isCurrent={viewer.isCurrent} />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          ),
+          ...responsiveModalProps(560),
+          afterClose: viewer.afterClose,
+        })
+        viewer.attach(modal)
+      } catch (error) {
+        viewer.afterClose()
+        throw error
+      }
+      return
+    }
+
     if (artifact.type === "audio_overview" && artifact.audioUrl) {
-      Modal.info({
+      openArtifactViewer({
         title: artifact.title,
         content: (
           <div className="flex flex-col gap-4">
@@ -1276,7 +1601,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
       artifact.audioFormat === "browser" &&
       artifact.content
     ) {
-      Modal.info({
+      openArtifactViewer({
         title: artifact.title,
         content: (
           <BrowserSpeechArtifactViewer
@@ -1290,7 +1615,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     }
 
     if (artifact.type === "mindmap" && artifact.content) {
-      Modal.info({
+      openArtifactViewer({
         title: artifact.title,
         content: renderArtifactModalContent(
           <MindMapArtifactViewer content={artifact.content} />,
@@ -1304,7 +1629,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     }
 
     if (artifact.type === "data_table" && artifact.content) {
-      Modal.info({
+      openArtifactViewer({
         title: artifact.title,
         content: renderArtifactModalContent(
           <DataTableArtifactViewer title={artifact.title} content={artifact.content} />,
@@ -1317,22 +1642,52 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
       return
     }
 
+    if (artifact.type === "video_overview") {
+      openArtifactViewer({
+        title: artifact.title,
+        content: renderArtifactModalContent(
+          <VideoOverviewArtifactViewer artifact={artifact} />,
+          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+        ),
+        ...responsiveModalProps(960),
+        footer: null,
+        icon: null
+      })
+      return
+    }
+
+    if (artifact.type === "infographic") {
+      openArtifactViewer({
+        title: artifact.title,
+        content: renderArtifactModalContent(
+          <InfographicArtifactViewer artifact={artifact} />,
+          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+        ),
+        ...responsiveModalProps(960),
+        footer: null,
+        icon: null
+      })
+      return
+    }
+
     if (artifact.type === "flashcards") {
       const initialCards = getArtifactFlashcards(artifact)
-      const modal = Modal.info({
+      const editor = createEditorGuard()
+      const modal = artifactModal.info({
+        afterClose: editor.afterClose,
         title: artifact.title,
         content: renderArtifactModalContent(
           <FlashcardArtifactEditor
             cards={initialCards}
-            onSave={(cards) => {
+            onSave={async (cards) => {
               const nextContent = formatFlashcardsContent(cards)
-              updateArtifactStatus(artifact.id, artifact.status, {
+              await saveEditedArtifact(artifact, {
                 content: nextContent,
                 data: {
                   ...(artifact.data || {}),
                   flashcards: cards
                 }
-              })
+              }, editor.isCurrent)
               messageApi.success(
                 t(
                   "playground:studio.flashcardsSaved",
@@ -1348,28 +1703,31 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         footer: null,
         icon: null
       })
+      editor.attach(modal)
       return
     }
 
     if (artifact.type === "quiz") {
       const initialQuestions = getArtifactQuizQuestions(artifact)
-      const modal = Modal.info({
+      const editor = createEditorGuard()
+      const modal = artifactModal.info({
+        afterClose: editor.afterClose,
         title: artifact.title,
         content: renderArtifactModalContent(
           <QuizArtifactEditor
             questions={initialQuestions}
-            onSave={(questions) => {
+            onSave={async (questions) => {
               const nextContent = formatQuizContent(
                 questions,
                 artifact.title
               )
-              updateArtifactStatus(artifact.id, artifact.status, {
+              await saveEditedArtifact(artifact, {
                 content: nextContent,
                 data: {
                   ...(artifact.data || {}),
                   questions
                 }
-              })
+              }, editor.isCurrent)
               messageApi.success(
                 t("playground:studio.quizSaved", "Quiz updated")
               )
@@ -1382,13 +1740,14 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         footer: null,
         icon: null
       })
+      editor.attach(modal)
       return
     }
 
     const proposalVerificationArtifact =
       findProposalDeepResearchVerificationArtifact(artifact, generatedArtifacts)
     if (artifact.content && proposalVerificationArtifact) {
-      Modal.info({
+      openArtifactViewer({
         title: artifact.title,
         content: renderArtifactModalContent(
           <ProposalDeepResearchVerificationViewer
@@ -1407,7 +1766,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     }
 
     if (artifact.content || hasTraceableArtifactMetadata(artifact)) {
-      Modal.info({
+      openArtifactViewer({
         title: artifact.title,
         content: (
           <div className="max-h-[70vh] space-y-4 overflow-y-auto">
@@ -1431,6 +1790,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto">
       {contextHolder}
+      {artifactModalContextHolder}
 
       {/* Header */}
       <div className="flex items-start justify-between border-b border-border px-4 py-3">
@@ -1442,18 +1802,39 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
             {t("playground:studio.subtitle", "Generate outputs from your sources")}
           </p>
         </div>
-        {onHide && (
-          <Tooltip title={t("playground:workspace.hideStudio", "Hide studio")}>
+        <div className="flex items-center gap-1">
+          <Tooltip
+            title={t(
+              "playground:studio.startWorkspaceTask",
+              "Start workspace task"
+            )}
+          >
             <button
               type="button"
-              onClick={onHide}
-              className="hidden h-9 w-9 items-center justify-center rounded text-text-muted transition hover:bg-surface2 hover:text-text lg:flex"
-              aria-label={t("playground:workspace.hideStudio", "Hide studio")}
+              onClick={handleStartWorkspaceTask}
+              disabled={!onStartWorkspaceTask}
+              className="flex h-9 w-9 items-center justify-center rounded text-text-muted transition hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+              aria-label={t(
+                "playground:studio.startWorkspaceTask",
+                "Start workspace task"
+              )}
             >
-              <PanelRightClose className="h-4 w-4" />
+              <Briefcase className="h-4 w-4" />
             </button>
           </Tooltip>
-        )}
+          {onHide && (
+            <Tooltip title={t("playground:workspace.hideStudio", "Hide studio")}>
+              <button
+                type="button"
+                onClick={onHide}
+                className="hidden h-9 w-9 items-center justify-center rounded text-text-muted transition hover:bg-surface2 hover:text-text lg:flex"
+                aria-label={t("playground:workspace.hideStudio", "Hide studio")}
+              >
+                <PanelRightClose className="h-4 w-4" />
+              </button>
+            </Tooltip>
+          )}
+        </div>
       </div>
 
       {/* Studio Options Section - Collapsible */}
@@ -1534,6 +1915,67 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                     )}
                   />
                 </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-text-muted">
+                      {t(
+                        "playground:studio.claimsVerifierProvider",
+                        "Claims verifier provider"
+                      )}
+                    </label>
+                    <Select
+                      aria-label={t(
+                        "playground:studio.claimsVerifierProvider",
+                        "Claims verifier provider"
+                      )}
+                      size={studioControlSize}
+                      className="w-full"
+                      value={claimsVerificationProvider}
+                      onChange={(value) => {
+                        setClaimsVerificationProvider(String(value))
+                        setClaimsVerificationModel(undefined)
+                      }}
+                      options={[
+                        {
+                          value: DEFAULT_CLAIMS_VERIFICATION_PROVIDER_VALUE,
+                          label: t(
+                            "playground:studio.claimsVerifierDefaultProvider",
+                            "Default"
+                          )
+                        },
+                        ...providerOptions
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-text-muted">
+                      {t(
+                        "playground:studio.claimsVerifierModel",
+                        "Claims verifier model"
+                      )}
+                    </label>
+                    <Select
+                      aria-label={t(
+                        "playground:studio.claimsVerifierModel",
+                        "Claims verifier model"
+                      )}
+                      size={studioControlSize}
+                      className="w-full"
+                      value={claimsVerificationModelForRequest}
+                      disabled={!claimsVerificationProviderForRequest}
+                      onChange={(value) => setClaimsVerificationModel(String(value))}
+                      options={claimsVerificationModelOptions}
+                      loading={loadingChatModels}
+                      placeholder={t(
+                        "playground:studio.claimsVerifierModelPlaceholder",
+                        "Provider default"
+                      )}
+                    />
+                  </div>
+                </div>
+                <p className="rounded border border-border bg-surface px-2 py-1 text-[11px] text-text-muted">
+                  {claimsVerificationNotice}
+                </p>
                 <div>
                   <div className="mb-1 flex items-center justify-between text-xs text-text-muted">
                     <label className="font-medium">
@@ -1672,17 +2114,12 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                     onChange={handleStudioSimilarityThresholdChange}
                   />
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-text-muted">
-                    {t("playground:studio.ragEnableGeneration", "Enable generation")}
-                  </span>
-                  <Switch
-                    size="small"
-                    checked={ragEnableGeneration}
-                    disabled={summaryUsesDirectSourceGeneration}
-                    onChange={(checked) => setRagEnableGeneration(checked)}
-                  />
-                </div>
+                <p className="text-xs text-text-muted">
+                  {t(
+                    "playground:studio.generationSettingsHelp",
+                    "Studio outputs generate an answer using the selected model and generation settings."
+                  )}
+                </p>
                 <div className="flex items-center justify-between">
                   <span className="text-xs text-text-muted">
                     {t("playground:studio.ragEnableCitations", "Enable citations")}
@@ -1812,10 +2249,20 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
               danger
               icon={<Square className="h-3.5 w-3.5 fill-current" />}
               onClick={handleCancelGeneration}
+              disabled={generationPhase === "finalizing"}
             >
               {t("common:cancel", "Cancel")}
             </Button>
             </div>
+          </div>
+        )}
+        {unsavedArtifact && (
+          <div role="alert" className="rounded border border-warning/40 bg-warning/10 p-3 text-sm">
+            <p>{t("playground:studio.outputSaveFailed",
+              "Output is generated but could not be saved. Retry saving without generating again.")}</p>
+            <Button size="small" loading={isSavingArtifact} onClick={() => void handleRetryArtifactSave()}>
+              {t("playground:studio.retrySaving", "Retry saving output")}
+            </Button>
           </div>
         )}
         {(() => {
@@ -2239,6 +2686,46 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                 />
               </div>
 
+              {audioSettings.provider === "tldw" && explicitBackendSupported && (
+                <div className="space-y-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-text-muted">
+                      {t("playground:studio.ttsBackend", "TTS Backend")}
+                    </label>
+                    <Select
+                      aria-label={t(
+                        "playground:studio.ttsBackend",
+                        "TTS Backend"
+                      )}
+                      size={studioControlSize}
+                      className="w-full"
+                      value={audioSettings.backend || ""}
+                      onChange={handleBackendChange}
+                      options={backendOptions}
+                    />
+                  </div>
+                  <label className="flex items-center justify-between gap-3 text-xs text-text-muted">
+                    <span>
+                      {t(
+                        "playground:studio.allowConfiguredFallback",
+                        "Allow configured fallback"
+                      )}
+                    </span>
+                    <Switch
+                      size="small"
+                      aria-label={t(
+                        "playground:studio.allowConfiguredFallback",
+                        "Allow configured fallback"
+                      )}
+                      checked={audioSettings.allowFallback !== false}
+                      onChange={(checked) =>
+                        setAudioSettings({ allowFallback: checked })
+                      }
+                    />
+                  </label>
+                </div>
+              )}
+
               {/* Model (for tldw and openai) */}
               {audioSettings.provider !== "browser" && (
                 <div>
@@ -2538,7 +3025,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                             )}
                           </p>
                         )}
-                        {artifact.status === "failed" && artifact.errorMessage && (
+                        {artifact.errorMessage && (
                           <p className="mt-1 text-xs text-error">
                             {artifact.errorMessage}
                           </p>
@@ -2620,13 +3107,13 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                             trigger={["click"]}
                             menu={{
                               items: [
-                                {
+                                ...(["video_overview", "infographic"].includes(artifact.type) ? [] : [{
                                   key: "replace",
                                   label: t(
                                     "playground:studio.regenerateReplace",
                                     "Replace existing"
                                   )
-                                },
+                                }]),
                                 {
                                   key: "new_version",
                                   label: t(

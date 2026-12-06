@@ -3,6 +3,7 @@ name: Deploy MkDocs to GitHub Pages
 on:
   push:
     branches:
+      - dev
       - main
       - PG-Backend
   workflow_dispatch:
@@ -11,10 +12,6 @@ permissions:
   contents: read
   pages: write
   id-token: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: true
 
 jobs:
   build:
@@ -32,7 +29,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install mkdocs mkdocs-material mkdocs-git-revision-date-localized-plugin
+          pip install "mkdocs>=1.6.1,<2" "mkdocs-material>=9.7.3,<10" "mkdocs-git-revision-date-localized-plugin>=1.5.1,<2"
       - name: Refresh curated docs
         run: |
           chmod +x Helper_Scripts/refresh_docs_published.sh || true
@@ -51,9 +48,10 @@ jobs:
         run: |
           set -e
           test -f Docs/Published/index.md
-          for d in API-related Code_Documentation Deployment Evaluations Monitoring User_Guides; do
+          for d in API-related ADR Code_Documentation Deployment Evaluations Monitoring User_Guides Wiki; do
             test -d "Docs/Published/$d" || { echo "Missing Docs/Published/$d"; exit 1; }
           done
+          test -f Docs/Published/Architecture.md || { echo "Missing Docs/Published/Architecture.md"; exit 1; }
           # Ensure there are Markdown files to build
           count=$(find Docs/Published -type f -name "*.md" | wc -l)
           echo "Markdown files found: $count"
@@ -61,18 +59,22 @@ jobs:
       - name: Check public/private docs boundary
         run: |
           python Helper_Scripts/docs/check_public_private_boundary.py
-      - name: Build site (strict)
+      - name: Build site
         run: |
-          mkdocs build --strict
+          mkdocs build --strict -f Docs/mkdocs.yml
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v4
         with:
-          path: site
+          path: Docs/_site
 
   deploy:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/PG-Backend'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: "pages"
+      cancel-in-progress: true
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

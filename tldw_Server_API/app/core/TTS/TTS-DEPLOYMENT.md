@@ -135,9 +135,9 @@ api_token = your-secure-token-here
 
 [STT-Settings]
 # For transcription services
-default_batch_transcription_model = parakeet-tdt-0.6b-v3-onnx
-default_streaming_transcription_model = parakeet-tdt-0.6b-v3-onnx
-nemo_model_variant = onnx  # For Parakeet ONNX
+default_batch_transcription_model = auto
+default_streaming_transcription_model = auto
+nemo_model_variant = onnx  # Used when selecting generic Parakeet/Nemo variants
 enable_mlx = true  # For Apple Silicon acceleration
 ```
 
@@ -162,7 +162,6 @@ providers:
     api_key: ${OPENAI_API_KEY}
     model: tts-1-hd
     timeout: 30
-    max_retries: 3
     base_url: https://api.openai.com/v1
 
   elevenlabs:

@@ -92,7 +92,7 @@ from tldw_Server_API.app.core.Sync import Sync_Client as sync_client_module
 from tldw_Server_API.app.services import ingestion_sources_worker
 from tldw_Server_API.app.core.MCP_unified.modules.implementations import quizzes_module
 from tldw_Server_API.app.core.MCP_unified.modules.implementations import slides_module
-from tldw_Server_API.app.core.Utils import metadata_utils
+from tldw_Server_API.app.core.DB_Management.media_db.runtime import safe_metadata_write_ops
 from tldw_Server_API.app.core.Web_Scraping import Article_Extractor_Lib
 from tldw_Server_API.app.core.Watchlists import pipeline as watchlists_pipeline
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
@@ -133,7 +133,6 @@ from tldw_Server_API.app.services import media_ingest_jobs_worker
 from tldw_Server_API.app.services import outputs_purge_scheduler
 from tldw_Server_API.app.services import storage_cleanup_service
 from tldw_Server_API.app.services import tts_history_cleanup_service
-from tldw_Server_API.app.services import web_scraping_service
 
 
 class _LazyLegacyMediaDBProxy(ModuleType):
@@ -170,6 +169,40 @@ class _LazyLegacyMediaDBProxy(ModuleType):
 
 
 legacy_media_db = _LazyLegacyMediaDBProxy()
+
+
+@pytest.fixture(autouse=True)
+def _undo_module_reloads(monkeypatch):
+    """Put back every module this file reloads or unloads.
+
+    ``importlib.reload`` re-runs a module inside the same module object, so the
+    module then hands out new functions while every route, ``Depends`` and
+    ``from x import y`` built before keeps the old ones. After
+    ``reload(DB_Deps)``, a later test's ``dependency_overrides`` keyed on
+    ``get_media_db_for_user`` no longer matches the dependency the app's routes
+    resolve, and its requests write to the real per-user Media DB.
+    """
+    real_reload = importlib.reload
+    namespaces: dict[ModuleType, dict] = {}
+
+    def reload_and_remember(module):
+        namespaces.setdefault(module, dict(vars(module)))
+        return real_reload(module)
+
+    monkeypatch.setattr(importlib, "reload", reload_and_remember)
+    loaded = dict(sys.modules)
+    yield
+    for module, namespace in namespaces.items():
+        current = vars(module)
+        for name in set(current) - set(namespace):
+            del current[name]
+        current.update(namespace)
+    for name, module in loaded.items():
+        if sys.modules.get(name) is not module:
+            sys.modules[name] = module
+            parent, _, child = name.rpartition(".")
+            if parent in sys.modules:
+                setattr(sys.modules[parent], child, module)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -266,6 +299,7 @@ def test_media_db_api_exposes_read_contract_functions() -> None:
     assert callable(getattr(media_db_api, "lookup_section_for_offset", None))
     assert callable(getattr(media_db_api, "lookup_section_by_heading", None))
     assert callable(getattr(media_db_api, "get_media_by_id", None))
+    assert callable(getattr(media_db_api, "get_media_source_projection", None))
     assert callable(getattr(media_db_api, "get_media_status_by_id", None))
     assert callable(getattr(media_db_api, "has_unvectorized_chunks", None))
     assert callable(getattr(media_db_api, "get_media_by_uuid", None))
@@ -388,7 +422,7 @@ def test_media_db_api_soft_delete_keyword_accepts_partial_legacy_like_db() -> No
         client_id = "tenant-42"
 
         def __init__(self) -> None:
-            self._fetchone_calls = 0
+            self._lookup_calls = 0
             self.logged_events: list[tuple[str, str]] = []
             self.deleted_fts: list[int] = []
 
@@ -402,11 +436,11 @@ def test_media_db_api_soft_delete_keyword_accepts_partial_legacy_like_db() -> No
 
             return _Tx()
 
-        def _fetchone_with_connection(self, connection, query: str, params=None):
-            self._fetchone_calls += 1
-            if self._fetchone_calls == 1:
-                return {"id": 7, "uuid": "kw-uuid", "version": 2}
-            raise AssertionError("unexpected extra fetchone call")
+        def _fetchall_with_connection(self, connection, query: str, params=None):
+            self._lookup_calls += 1
+            if self._lookup_calls == 1:
+                return [{"id": 7, "uuid": "kw-uuid", "keyword": "Science", "deleted": False, "version": 2}]
+            raise AssertionError("unexpected extra keyword lookup")
 
         def _execute_with_connection(self, connection, query: str, params=None):
             if query.startswith("UPDATE Keywords"):
@@ -552,6 +586,28 @@ def test_media_db_api_get_media_status_by_id_accepts_lightweight_status_double()
     }
 
 
+def test_media_db_api_get_media_source_projection_accepts_lightweight_read_double() -> None:
+    class StubReader:
+        def get_media_source_projection(self, media_id: int, *, max_chars: int):
+            assert media_id == 9
+            assert max_chars == 20
+            return {
+                "id": 9,
+                "source_text": "document",
+                "source_invalid": False,
+            }
+
+    assert media_db_api.get_media_source_projection(
+        StubReader(),
+        9,
+        max_chars=20,
+    ) == {
+        "id": 9,
+        "source_text": "document",
+        "source_invalid": False,
+    }
+
+
 def test_media_db_api_search_media_accepts_lightweight_search_double() -> None:
     class StubSearcher:
         def search_media_db(self, search_query: str | None, **kwargs):
@@ -600,6 +656,20 @@ def test_media_db_api_get_paginated_trash_files_prefers_direct_db_method() -> No
     assert total_pages == 5
     assert current_page == 4
     assert total_items == 9
+
+
+@pytest.mark.parametrize("method", ["get_paginated_trash_files", "get_paginated_trash_list"])
+def test_media_db_api_forwards_search_only_when_provided(method) -> None:
+    def paginated(self, **kwargs):
+        return ([kwargs], 0, kwargs["page"], 0)
+
+    db = type("SearchAdapter", (), {method: paginated})()
+    received = [
+        media_db_api.get_paginated_trash_files(db, page=2, results_per_page=5, search=term)[0][0]
+        for term in (None, "  ", "  Écho  ")
+    ]
+    paging = {"page": 2, "results_per_page": 5}
+    assert received == [paging, paging, {**paging, "search": "Écho"}]
 
 
 def test_media_db_api_fetch_keywords_for_media_delegates_to_helper(monkeypatch) -> None:
@@ -1585,17 +1655,23 @@ def test_data_tables_imports_input_error_from_media_db_errors_and_not_media_db_v
 
 
 def test_sync_imports_db_errors_from_media_db_errors_and_not_media_db_v2(monkeypatch):
+    from tldw_Server_API.app.core.Sync import server_sync_processor
+
     monkeypatch.setattr(legacy_media_db, "ConflictError", object(), raising=False)
     monkeypatch.setattr(legacy_media_db, "DatabaseError", object(), raising=False)
     monkeypatch.setattr(legacy_media_db, "InputError", object(), raising=False)
     monkeypatch.setattr(legacy_media_db, "MediaDatabase", object(), raising=False)
 
+    processor = importlib.reload(server_sync_processor)
     module = importlib.reload(sync)
 
-    assert module.ConflictError is media_db_errors.ConflictError
-    assert module.DatabaseError is media_db_errors.DatabaseError
-    assert module.InputError is media_db_errors.InputError
+    assert module.ServerSyncProcessor is processor.ServerSyncProcessor
+    assert processor.ConflictError is media_db_errors.ConflictError
+    assert processor.DatabaseError is media_db_errors.DatabaseError
+    assert processor.InputError is media_db_errors.InputError
     assert "MediaDatabase" not in module.__dict__
+    assert "MediaDatabase" not in processor.__dict__
+    assert "Media_DB_v2" not in inspect.getsource(processor)
 
 
 def test_db_manager_does_not_bind_detail_helpers_from_media_db_v2(monkeypatch):
@@ -2000,11 +2076,6 @@ def test_book_processing_lib_no_longer_imports_add_media_with_keywords_from_db_m
     )
 
 
-def test_web_scraping_service_imports_managed_media_database_from_media_db_api():
-    module = importlib.reload(web_scraping_service)
-    assert module.managed_media_database is media_db_api.managed_media_database
-
-
 def test_media_files_cleanup_service_imports_managed_media_database_from_media_db_api():
     module = importlib.reload(media_files_cleanup_service)
     assert module.managed_media_database is media_db_api.managed_media_database
@@ -2134,8 +2205,8 @@ def test_database_retrievers_import_media_db_factory_and_errors_outside_shim(mon
     assert module.MediaDatabaseError is media_db_errors.DatabaseError
 
 
-def test_metadata_utils_imports_database_error_from_media_db_errors():
-    source = inspect.getsource(metadata_utils)
+def test_safe_metadata_write_ops_imports_database_error_from_media_db_errors():
+    source = inspect.getsource(safe_metadata_write_ops)
 
     assert "core.DB_Management.Media_DB_v2" not in source
     assert "core.DB_Management.media_db.errors" in source
@@ -2204,6 +2275,8 @@ def test_claims_service_does_not_bind_media_database_from_shim(monkeypatch):
     module = importlib.reload(claims_service)
     assert module.managed_media_database is media_db_api.managed_media_database
     assert "MediaDatabase" not in module.__dict__
+    assert "from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase" in inspect.getsource(module)
+    assert "Media_DB_v2" not in inspect.getsource(module)
 
 
 def test_media_module_imports_create_media_database_from_media_db_api(monkeypatch):

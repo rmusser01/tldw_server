@@ -1,3 +1,5 @@
+import { safeExternalUrl } from "./safe-external-url"
+
 export const ALLOWED_IMAGE_MIME_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -102,6 +104,11 @@ function isValidBase64ImagePayload(value: string): boolean {
   const length = value.length
   if (!length || length % 4 !== 0) return false
 
+  const unpaddedValue = value.replace(/=+$/, "")
+  const hasStandardAlphabet = /[+/]/.test(unpaddedValue)
+  const hasUrlSafeAlphabet = /[-_]/.test(unpaddedValue)
+  if (hasStandardAlphabet && hasUrlSafeAlphabet) return false
+
   let paddingStart = length
   for (let i = 0; i < length; i += 1) {
     const code = value.charCodeAt(i)
@@ -201,16 +208,59 @@ export function createImageDataUrl(base64: string): string | null {
 
   const trimmed = base64.trim()
   if (!trimmed) return null
-  if (trimmed.toLowerCase().startsWith("data:image/")) return trimmed
-  if (!isValidBase64ImagePayload(trimmed)) return null
+  const dataUrlMatch = /^data:([^;,]+);base64,([A-Za-z0-9+/_=-]+)$/i.exec(trimmed)
+  const payload = dataUrlMatch ? dataUrlMatch[2] : trimmed
+  const declaredMime = dataUrlMatch?.[1]?.trim().toLowerCase()
 
-  const headerBytes = decodeBase64Header(trimmed)
+  if (trimmed.toLowerCase().startsWith("data:image/")) {
+    if (!dataUrlMatch || !declaredMime || !ALLOWED_IMAGE_MIME_TYPES.has(declaredMime)) {
+      return null
+    }
+  } else if (trimmed.toLowerCase().startsWith("data:")) {
+    return null
+  }
+
+  if (!isValidBase64ImagePayload(payload)) return null
+
+  const headerBytes = decodeBase64Header(payload)
   if (!headerBytes) return null
 
   const mime = detectImageMime(headerBytes)
   if (!mime || !ALLOWED_IMAGE_MIME_TYPES.has(mime)) return null
+  if (declaredMime && declaredMime !== mime) return null
 
-  return `data:${mime};base64,${trimmed}`
+  return `data:${mime};base64,${payload}`
+}
+
+/**
+ * Returns a validated raster data URL or a URL with an explicit safe image
+ * source prefix. Bare relative paths are made explicit for downstream sinks.
+ */
+export function safeImageUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null
+
+  const dataUrl = createImageDataUrl(value)
+  if (dataUrl) return dataUrl
+
+  const safeUrl = safeExternalUrl(value)
+  if (!safeUrl) return null
+  if (safeUrl.includes("\\")) return null
+
+  const lowerSafeUrl = safeUrl.toLowerCase()
+  if (lowerSafeUrl.startsWith("https:")) return `https:${safeUrl.slice(6)}`
+  if (lowerSafeUrl.startsWith("http:")) return `http:${safeUrl.slice(5)}`
+  if (safeUrl.startsWith("//")) return `https:${safeUrl}`
+  if (
+    safeUrl.startsWith("/") ||
+    safeUrl.startsWith("./") ||
+    safeUrl.startsWith("../") ||
+    safeUrl.startsWith("#")
+  ) {
+    return safeUrl
+  }
+  if (safeUrl.includes(":")) return null
+
+  return `./${safeUrl}`
 }
 
 /**

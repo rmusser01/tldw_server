@@ -5,6 +5,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.core import config_llm_providers
+from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
+from tldw_Server_API.tests.helpers.provider_keys import api_keys_source
+
 
 def _chat_stub_response():
     return {
@@ -21,23 +25,11 @@ def _chat_stub_response():
 
 def _override_chat_deps(app, monkeypatch, chacha_db_path: Path):
     import tldw_Server_API.app.api.v1.endpoints.chat as chat_endpoint
-    import tldw_Server_API.app.api.v1.schemas.chat_request_schemas as schema_chat
     from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps as chacha_deps
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
-    monkeypatch.setattr(chat_endpoint, "perform_chat_api_call", lambda **kwargs: _chat_stub_response())
-    monkeypatch.setattr(
-        chat_endpoint,
-        "API_KEYS",
-        {**(chat_endpoint.API_KEYS or {}), "openai": "test"},
-        raising=False,
-    )
-    monkeypatch.setattr(
-        schema_chat,
-        "API_KEYS",
-        {**(schema_chat.API_KEYS or {}), "openai": "test"},
-        raising=False,
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", lambda **kwargs: _chat_stub_response())
+    monkeypatch.setattr(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test"}))
 
     async def _override_chacha_db_for_user(current_user=None):
         return CharactersRAGDB(db_path=chacha_db_path, client_id="test-llm-budget")
@@ -46,7 +38,7 @@ def _override_chat_deps(app, monkeypatch, chacha_db_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_llm_budget_middleware_returns_402_on_overage(tmp_path):
+async def test_llm_budget_middleware_returns_402_on_overage(tmp_path, fresh_services):
     # Configure SQLite for AuthNZ
     os.environ['AUTH_MODE'] = 'multi_user'
     os.environ['JWT_SECRET_KEY'] = 'test-secret-key-for-budget-402-12345678901234567890'
@@ -55,21 +47,17 @@ async def test_llm_budget_middleware_returns_402_on_overage(tmp_path):
 
     # Reset singletons and ensure schema
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(pool.db_path))
 
-    # Create a user
-    async with pool.transaction() as conn:
-        await conn.execute(
-            "INSERT INTO users (username, email, password_hash, is_active) VALUES (?, ?, ?, 1)",
-            ("budgetuser", "budgetuser@example.com", "x"),
-        )
-    user_id = await pool.fetchval("SELECT id FROM users WHERE username = ?", "budgetuser")
+    # Create a user through the guarded write path.
+    user_id = await create_authnz_test_user(
+        pool, username="budgetuser", email="budgetuser@example.com"
+    )
 
     # Create a virtual key with small daily token budget and allow chat.completions
     from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager
@@ -121,7 +109,7 @@ async def test_llm_budget_middleware_returns_402_on_overage(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_llm_budget_allows_under_budget_chat_sqlite(tmp_path, monkeypatch):
+async def test_llm_budget_allows_under_budget_chat_sqlite(tmp_path, monkeypatch, fresh_services):
     os.environ["AUTH_MODE"] = "multi_user"
     os.environ["JWT_SECRET_KEY"] = "test-secret-key-for-budget-200-12345678901234567890"
     os.environ["DATABASE_URL"] = f"sqlite:///{tmp_path / 'users_under_budget.db'}"
@@ -130,20 +118,16 @@ async def test_llm_budget_allows_under_budget_chat_sqlite(tmp_path, monkeypatch)
     os.environ["OPENAI_API_KEY"] = "test"
 
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(pool.db_path))
 
-    async with pool.transaction() as conn:
-        await conn.execute(
-            "INSERT INTO users (username, email, password_hash, is_active) VALUES (?, ?, ?, 1)",
-            ("budget_ok_user", "budget_ok@example.com", "x"),
-        )
-    user_id = await pool.fetchval("SELECT id FROM users WHERE username = ?", "budget_ok_user")
+    user_id = await create_authnz_test_user(
+        pool, username="budget_ok_user", email="budget_ok@example.com"
+    )
 
     from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager
     mgr = APIKeyManager()
@@ -177,27 +161,23 @@ async def test_llm_budget_allows_under_budget_chat_sqlite(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_llm_budget_middleware_blocks_disallowed_endpoint_sqlite(tmp_path):
+async def test_llm_budget_middleware_blocks_disallowed_endpoint_sqlite(tmp_path, fresh_services):
     os.environ['AUTH_MODE'] = 'multi_user'
     os.environ['JWT_SECRET_KEY'] = 'test-secret-key-for-endpoint-403-12345678901234567890'
     db_path = tmp_path / 'users_endpoint.db'
     os.environ['DATABASE_URL'] = f'sqlite:///{db_path}'
 
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(pool.db_path))
 
-    async with pool.transaction() as conn:
-        await conn.execute(
-            "INSERT INTO users (username, email, password_hash, is_active) VALUES (?, ?, ?, 1)",
-            ("endpointuser", "endpointuser@example.com", "x"),
-        )
-    user_id = await pool.fetchval("SELECT id FROM users WHERE username = ?", "endpointuser")
+    user_id = await create_authnz_test_user(
+        pool, username="endpointuser", email="endpointuser@example.com"
+    )
 
     from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager
     mgr = APIKeyManager()
@@ -225,28 +205,24 @@ async def test_llm_budget_middleware_blocks_disallowed_endpoint_sqlite(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_llm_budget_middleware_enforces_usd_budgets_sqlite(tmp_path):
+async def test_llm_budget_middleware_enforces_usd_budgets_sqlite(tmp_path, fresh_services):
     os.environ['AUTH_MODE'] = 'multi_user'
     os.environ['JWT_SECRET_KEY'] = 'test-secret-key-for-usd-402-12345678901234567890'
     db_path = tmp_path / 'users_usd.db'
     os.environ['DATABASE_URL'] = f'sqlite:///{db_path}'
 
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(pool.db_path))
 
-    # Create a user
-    async with pool.transaction() as conn:
-        await conn.execute(
-            "INSERT INTO users (username, email, password_hash, is_active) VALUES (?, ?, ?, 1)",
-            ("usduser", "usduser@example.com", "x"),
-        )
-    user_id = await pool.fetchval("SELECT id FROM users WHERE username = ?", "usduser")
+    # Create a user through the guarded write path.
+    user_id = await create_authnz_test_user(
+        pool, username="usduser", email="usduser@example.com"
+    )
 
     from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager
     mgr = APIKeyManager()
@@ -329,27 +305,23 @@ async def test_llm_budget_middleware_enforces_usd_budgets_sqlite(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_llm_budget_middleware_enforces_month_tokens_sqlite(tmp_path):
+async def test_llm_budget_middleware_enforces_month_tokens_sqlite(tmp_path, fresh_services):
     os.environ["AUTH_MODE"] = "multi_user"
     os.environ["JWT_SECRET_KEY"] = "test-secret-key-for-month-tokens-12345678901234567890"
     db_path = tmp_path / "users_month_tokens.db"
     os.environ["DATABASE_URL"] = f"sqlite:///{db_path}"
 
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(pool.db_path))
 
-    async with pool.transaction() as conn:
-        await conn.execute(
-            "INSERT INTO users (username, email, password_hash, is_active) VALUES (?, ?, ?, 1)",
-            ("monthtok_user", "monthtok@example.com", "x"),
-        )
-    user_id = await pool.fetchval("SELECT id FROM users WHERE username = ?", "monthtok_user")
+    user_id = await create_authnz_test_user(
+        pool, username="monthtok_user", email="monthtok@example.com"
+    )
 
     from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager
     mgr = APIKeyManager()
@@ -395,27 +367,23 @@ async def test_llm_budget_middleware_enforces_month_tokens_sqlite(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_llm_budget_middleware_returns_402_on_embeddings_overage(tmp_path):
+async def test_llm_budget_middleware_returns_402_on_embeddings_overage(tmp_path, fresh_services):
     os.environ['AUTH_MODE'] = 'multi_user'
     os.environ['JWT_SECRET_KEY'] = 'test-secret-key-for-embeddings-402-12345678901234567890'
     db_path = tmp_path / 'users_embeddings.db'
     os.environ['DATABASE_URL'] = f'sqlite:///{db_path}'
 
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(pool.db_path))
 
-    async with pool.transaction() as conn:
-        await conn.execute(
-            "INSERT INTO users (username, email, password_hash, is_active) VALUES (?, ?, ?, 1)",
-            ("embeduser", "embeduser@example.com", "x"),
-        )
-    user_id = await pool.fetchval("SELECT id FROM users WHERE username = ?", "embeduser")
+    user_id = await create_authnz_test_user(
+        pool, username="embeduser", email="embeduser@example.com"
+    )
 
     from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager
     mgr = APIKeyManager()

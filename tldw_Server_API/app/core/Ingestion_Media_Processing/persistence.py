@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import hashlib
 import inspect
@@ -10,10 +11,15 @@ import logging
 import os
 import sqlite3
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path as FilePath
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from fastapi import BackgroundTasks, HTTPException, Request, UploadFile, status
 from loguru import logger
@@ -24,14 +30,18 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_utils import (
     persist_claims_if_applicable,
 )
 from tldw_Server_API.app.core.config import loaded_config_data, settings
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_processed
-from tldw_Server_API.app.core.DB_Management.media_db.dedupe_urls import (
-    media_dedupe_url_candidates,
-    normalize_media_dedupe_url,
-)
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,
+    get_media_by_url,
     get_media_repository,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.dedupe_urls import (
+    media_dedupe_url_candidates,
+    media_owner_identity,
+    normalize_media_dedupe_url,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
@@ -41,17 +51,37 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.legacy_transcripts import (
     upsert_transcript,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_files_repository import MediaFilesRepository
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_repository import MediaLookupRepository
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_persisted_content import (
+    read_persisted_email_content,
+)
+from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, scoped_context
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
     async_resolve_chunking_options_and_plan,
     prepare_chunking_options_dict,
     prepare_common_options,
     resolve_chunking_options_and_plan,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import redact_url_for_log
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Email.email_ingestion_metrics import (
+    record_email_native_persist,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import first_saved_filename
+from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
+    exception_frames_for_log,
+    exception_type_for_log,
+    redact_url_for_log,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.media_request_models import media_analysis_requested
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
     open_safe_local_path_async,
     resolve_safe_local_path,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import (
+    PDF_SAVE_PROGRESS_PERCENT,
+    pdf_job_step_allowed,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
     DEFAULT_MEDIA_TYPE_CONFIG,
@@ -63,11 +93,11 @@ from tldw_Server_API.app.core.testing import (
     is_explicit_pytest_runtime,
     is_test_mode,
 )
+from tldw_Server_API.app.core.Usage import concurrency_quota, quota_checks
+from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 
-try:
-    from tldw_Server_API.app.core.Resource_Governance import RGRequest
-except (ImportError, ModuleNotFoundError):  # pragma: no cover - optional in minimal profiles
-    RGRequest = None  # type: ignore[assignment]
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 try:  # Align HTTP 413 compatibility across FastAPI/Starlette versions
     HTTP_413_TOO_LARGE = status.HTTP_413_CONTENT_TOO_LARGE
@@ -75,7 +105,6 @@ except AttributeError:  # Starlette < 0.27
     HTTP_413_TOO_LARGE = status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
 
 _PERSISTENCE_NONCRITICAL_EXCEPTIONS = (
-    asyncio.CancelledError,
     AssertionError,
     AttributeError,
     ConnectionError,
@@ -98,7 +127,6 @@ _PERSISTENCE_NONCRITICAL_EXCEPTIONS = (
     InputError,
 )
 
-_MEDIA_INGESTION_POLICY_ID = "media.default"
 _MEDIA_INGESTION_BYTES_CATEGORY = "ingestion_bytes"
 
 _media_ingestion_daily_ledger = None
@@ -114,13 +142,6 @@ _SHARED_TRANSCRIPT_REUSABLE_HOSTS = frozenset(
 )
 
 
-def _safe_int(value: Any, default: int = 0) -> int:
-    try:
-        return int(value)
-    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-        return int(default)
-
-
 def _resolve_media_writer(db_instance: Any) -> Any:
     return get_media_repository(db_instance)
 
@@ -130,65 +151,75 @@ def _with_media_db_session(
     db_path: str,
     client_id: str,
     operation: Callable[[MediaDatabase], Any],
+    scope: ScopeContext | None = None,
 ) -> Any:
     worker_db = create_media_database(
         client_id,
         db_path=db_path,
     )
     try:
-        return operation(worker_db)
+        if scope is None:
+            return operation(worker_db)
+        with scoped_context(
+            user_id=scope.user_id,
+            org_ids=scope.org_ids,
+            team_ids=scope.team_ids,
+            active_org_id=scope.active_org_id,
+            active_team_id=scope.active_team_id,
+            is_admin=scope.is_admin,
+            session_role=scope.session_role,
+        ):
+            return operation(worker_db)
     finally:
         worker_db.close_connection()
 
 
-def _build_ingestion_budget_headers(
+@contextlib.asynccontextmanager
+async def _archive_media_db_worker(
     *,
-    category_details: dict[str, Any] | None,
-    retry_after: int | None,
-) -> dict[str, str]:
-    headers: dict[str, str] = {}
-    if retry_after is not None and int(retry_after) > 0:
-        headers["Retry-After"] = str(int(retry_after))
-    cat = category_details or {}
-    limit_raw = cat.get("daily_cap")
-    if limit_raw is None:
-        limit_raw = cat.get("limit")
-    remaining_raw = cat.get("daily_remaining")
-    if remaining_raw is None:
-        remaining_raw = cat.get("remaining")
-    if limit_raw is not None:
-        headers["X-RateLimit-Limit"] = str(max(0, _safe_int(limit_raw, 0)))
-    if remaining_raw is not None:
-        headers["X-RateLimit-Remaining"] = str(max(0, _safe_int(remaining_raw, 0)))
-    return headers
+    db_path: str,
+    client_id: str,
+) -> AsyncIterator[Callable[[Callable[[MediaDatabase], Any]], Awaitable[Any]]]:
+    """Own one lazy database handle on one thread for an archive's lifetime.
 
+    Copy the request context for each operation so worker-local scope changes
+    cannot leak into the next child. Operations retain their own transactions.
+    """
+    loop = asyncio.get_running_loop()
+    context = copy_context()
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="email-archive-db")
+    worker_db: MediaDatabase | None = None
 
-def _resolve_media_budget_context(
-    *,
-    request: Request | None,
-    current_user: Any,
-) -> tuple[Any | None, str, dict[str, Any], str]:
-    """Return (governor, policy_id, policy, entity) for media budget checks."""
-    if request is None:
-        return None, _MEDIA_INGESTION_POLICY_ID, {}, ""
+    def invoke(operation: Callable[[MediaDatabase], Any]) -> Any:
+        nonlocal worker_db
+        if worker_db is None:
+            worker_db = create_media_database(client_id, db_path=db_path)
+        return operation(worker_db)
+
+    async def run_operation(operation: Callable[[MediaDatabase], Any]) -> Any:
+        return await loop.run_in_executor(executor, context.copy().run, invoke, operation)
+
+    def close() -> None:
+        if worker_db is not None:
+            worker_db.close_connection()
+
     try:
-        app_state = getattr(request.app, "state", None)
-        gov = getattr(app_state, "rg_governor", None)
-        loader = getattr(app_state, "rg_policy_loader", None)
-        policy_id = str(getattr(request.state, "rg_policy_id", None) or _MEDIA_INGESTION_POLICY_ID)
-        policy: dict[str, Any] = {}
-        if loader is not None:
-            try:
-                policy = dict(loader.get_policy(policy_id) or {})
-            except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                policy = {}
-        if hasattr(current_user, "id") and getattr(current_user, "id") is not None:
-            entity = f"user:{int(current_user.id)}"
-        else:
-            entity = ""
-        return gov, policy_id, policy, entity
-    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-        return None, _MEDIA_INGESTION_POLICY_ID, {}, ""
+        yield run_operation
+    finally:
+        # The close is queued behind any cancelled/in-flight operation.
+        close_future = loop.run_in_executor(executor, context.copy().run, close)
+        cancelled_during_close = False
+        try:
+            while not close_future.done():
+                try:
+                    await asyncio.shield(close_future)
+                except asyncio.CancelledError:
+                    cancelled_during_close = True
+            close_future.result()
+        finally:
+            executor.shutdown(wait=False)
+        if cancelled_during_close:
+            raise asyncio.CancelledError
 
 
 async def _get_media_ingestion_daily_ledger():
@@ -256,6 +287,75 @@ async def _record_media_ingestion_bytes_ledger_entry(
             exc,
         )
         return False
+
+
+MEDIA_CONCURRENT_KEY = "limits.media_concurrent_jobs"
+
+
+async def _enforce_and_record_media_bytes(
+    user_id: Any, total_uploaded_bytes: int, *, op_id: str | None = None,
+) -> None:
+    """Refuse an upload past the user's daily MB (429); otherwise count it (spec 2 §4).
+
+    A non-numeric ``user_id`` skips the check and records nothing per-user
+    (matching the other quota_checks sites, e.g. rag_queries_decision).
+
+    When the user has a limit, the admission check and the ledger write are
+    one atomic operation (``ResourceDailyLedger.add_if_within_daily_cap``), so
+    two concurrent uploads cannot both pass against the same remaining daily
+    allowance. A supplied durable job operation ID makes worker retries idempotent.
+    """
+    if total_uploaded_bytes <= 0:
+        return
+    quota_uid = quota_checks.as_quota_user_id(user_id)
+    if quota_uid is None:
+        return
+    uid = str(quota_uid)
+    op_id = op_id or f"media-ingestion-bytes:user:{uid}:{uuid4().hex}"
+
+    limit_mb = await quota_checks.user_quota(quota_uid, "limits.media_ingest_mb_per_day")
+    if limit_mb is None:
+        # Gate the check, never the record: still count unlimited uploads.
+        await _record_media_ingestion_bytes_ledger_entry(
+            entity_scope="user",
+            entity_value=uid,
+            units=int(total_uploaded_bytes),
+            op_id=op_id,
+        )
+        return
+
+    daily_cap_bytes = max(0, int(round(float(limit_mb) * 1024 * 1024)))
+    ledger = await _get_media_ingestion_daily_ledger()
+    if ledger is None:
+        # Ledger unavailable: fail open on the check, matching check_usage's
+        # own fail-open on counter errors; there is nothing to write.
+        return
+
+    from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import LedgerEntry
+
+    entry = LedgerEntry(
+        entity_scope="user",
+        entity_value=uid,
+        category=_MEDIA_INGESTION_BYTES_CATEGORY,
+        units=int(total_uploaded_bytes),
+        op_id=op_id,
+        occurred_at=datetime.now(timezone.utc),
+    )
+    try:
+        allowed, remaining_bytes = await ledger.add_if_within_daily_cap(entry, daily_cap_bytes)
+    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug("Media ingestion budget: atomic ledger check failed; failing open: {}", exc)
+        return
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Daily ingestion size budget exceeded.",
+            headers=quota_checks.rate_limit_headers(
+                limit=int(round(float(limit_mb))),
+                remaining=int(max(0, remaining_bytes or 0) // (1024 * 1024)),
+                reset_seconds=quota_checks.seconds_until_utc_midnight(),
+            ),
+        )
 
 
 def _ensure_warnings_list(result: dict[str, Any]) -> list[str]:
@@ -677,15 +777,13 @@ def _is_email_native_persist_enabled() -> bool:
         return True
 
 
-def _emit_email_native_persist_metric(*, path_kind: str, outcome: str) -> None:
-    _emit_ingestion_metric_increment(
-        "email_native_persist_total",
-        1,
-        labels={
-            "path_kind": _coerce_ingestion_label(path_kind),
-            "outcome": _coerce_ingestion_label(outcome),
-        },
-    )
+def _emit_email_native_persist_metric(*, path_kind: str, outcome: str, duration_seconds: float = 0.0) -> None:
+    try:
+        record_email_native_persist(
+            path_kind=path_kind, outcome=outcome, duration_seconds=duration_seconds, registry=get_metrics_registry(),
+        )
+    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+        logger.debug("Email native persistence metric observation failed")
 
 
 def _ingestion_request_outcome_from_status(status_code: int) -> str:
@@ -965,14 +1063,17 @@ def _enforce_metadata_contract_on_result(
 
     issue_text = "; ".join(issues)
     input_ref = result.get("input_ref") or result.get("processing_source") or "unknown"
-    logger.warning(
-        "Metadata contract violations (policy={}) for {} item {} via {}: {}",
-        policy,
-        _coerce_ingestion_label(media_type),
-        input_ref,
-        processor,
-        issue_text,
-    )
+    if _coerce_ingestion_label(media_type) == "email":
+        logger.warning("Email metadata contract violation (policy={}, issue_count={})", policy, len(issues))
+    else:
+        logger.warning(
+            "Metadata contract violations (policy={}) for {} item {} via {}: {}",
+            policy,
+            _coerce_ingestion_label(media_type),
+            input_ref,
+            processor,
+            issue_text,
+        )
     _emit_ingestion_validation_failure_metric(
         reason="metadata_contract",
         path_kind=path_kind,
@@ -1042,7 +1143,7 @@ async def _fetch_unvectorized_chunk_count(
             return None
 
     try:
-        return await loop.run_in_executor(None, _count_worker)
+        return await loop.run_in_executor(None, contextvars.copy_context().run, _count_worker)
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
         return None
 
@@ -1169,15 +1270,16 @@ def _compute_source_hash_safe(
         return None, None
 
 
-def _media_has_source_hash_column(db: MediaDatabase) -> bool:
+def _media_has_source_hash_column(db: MediaDatabase) -> bool | None:
+    """Return None when schema inspection cannot confirm which columns exist."""
     for table_name in ("Media", "media"):
         try:
             columns = {col.get("name", "").lower() for col in db.backend.get_table_info(table_name)}
             if columns:
                 return "source_hash" in columns
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+        except (BackendDatabaseError, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS):
             continue
-    return False
+    return None
 
 
 def _allowed_url_extensions(media_type: str, form_data: Any) -> set[str] | None:
@@ -1215,6 +1317,54 @@ def _normalize_dedupe_url_for_db(value: str) -> str:
     return str(normalized).strip() if normalized else raw
 
 
+DUPLICATE_ANALYSIS_WARNING = "Analysis skipped because this item is already in your library."
+
+
+async def find_duplicate_document_before_analysis(
+    *,
+    input_ref: str,
+    processing_source: str,
+    is_url: bool,
+    form_data: Any,
+    temp_dir: FilePath,
+    db: MediaDatabase,
+) -> dict[str, Any] | None:
+    """Reuse an active document under the same source identity as the writer."""
+    if (
+        str(form_data.media_type) in {"audio", "video", "email"}
+        or getattr(form_data, "overwrite_existing", False)
+        or not media_analysis_requested(form_data)
+    ):
+        return None
+
+    if not is_url:
+        local_path = resolve_safe_local_path(FilePath(processing_source), temp_dir)
+        if local_path is None or not local_path.is_file():
+            return None
+
+    source_key = input_ref.strip()
+    if not source_key:
+        return None
+    try:
+        existing = await asyncio.to_thread(get_media_by_url, db, source_key)
+    except (DatabaseError, sqlite3.Error) as exc:
+        logger.warning("Document duplicate lookup failed: {}", type(exc).__name__)
+        return None
+    if existing is None:
+        return None
+
+    return {
+        "status": "Skipped",
+        "input_ref": input_ref,
+        "processing_source": processing_source,
+        "media_type": str(form_data.media_type),
+        "db_id": existing["id"],
+        "media_uuid": existing["uuid"],
+        "db_message": "Media already exists. Overwrite not enabled.",
+        "warnings": [DUPLICATE_ANALYSIS_WARNING],
+    }
+
+
 def _merge_video_lite_summary_safe_metadata(
     safe_meta: dict[str, Any],
     *,
@@ -1243,6 +1393,8 @@ def _merge_video_lite_summary_safe_metadata(
 
     if summary_status == "failed":
         video_lite_meta["summary_status"] = "failed"
+        if process_result.get("video_lite_summary_error"):
+            video_lite_meta["summary_error"] = process_result["video_lite_summary_error"]
         merged["video_lite"] = video_lite_meta
         return merged
 
@@ -1277,6 +1429,12 @@ _SAFE_METADATA_ALLOWED_KEYS = frozenset(
         "rights",
         "source_hash",
         "chunking_plan",
+        "provider_ids",
+        "email",
+        "filename",
+        "source_key",
+        "email_source_provider",
+        "labels",
     }
 )
 
@@ -1478,6 +1636,67 @@ def _build_reused_process_result(
     }
 
 
+def _source_media_matches_reuse_hit(
+    *,
+    source_media: dict[str, Any],
+    media_type: str,
+    original_input_ref: str,
+    source_hash: str | None,
+    hit: dict[str, Any],
+) -> bool:
+    actual_media_type = str(source_media.get("media_type") or "").strip().lower()
+    expected_media_type = str(media_type or "").strip().lower()
+    if actual_media_type and expected_media_type and actual_media_type != expected_media_type:
+        logger.warning(
+            "Ignoring reusable transcript hit for media_id={} because media_type {} != {}",
+            hit.get("source_media_id"),
+            actual_media_type,
+            expected_media_type,
+        )
+        return False
+
+    key_type = str(hit.get("key_type") or "").strip().lower()
+    if key_type == "url":
+        expected_urls: set[str] = set()
+        for raw in (hit.get("source_url"), original_input_ref):
+            expected_urls.update(media_dedupe_url_candidates(str(raw)) if raw else ())
+
+        actual_urls: set[str] = set()
+        for raw in (source_media.get("url"), source_media.get("source_url")):
+            actual_urls.update(media_dedupe_url_candidates(str(raw)) if raw else ())
+
+        if expected_urls and actual_urls and expected_urls.isdisjoint(actual_urls):
+            logger.warning(
+                "Ignoring reusable transcript hit for media_id={} because source URL does not match.",
+                hit.get("source_media_id"),
+            )
+            return False
+        if expected_urls and not actual_urls:
+            logger.warning(
+                "Ignoring reusable transcript hit for media_id={} because the source media has no URL.",
+                hit.get("source_media_id"),
+            )
+            return False
+
+    if key_type == "source_hash":
+        expected_hash = str(hit.get("source_hash") or source_hash or "").strip()
+        actual_hash = str(source_media.get("source_hash") or "").strip()
+        if expected_hash and actual_hash and expected_hash != actual_hash:
+            logger.warning(
+                "Ignoring reusable transcript hit for media_id={} because source hash does not match.",
+                hit.get("source_media_id"),
+            )
+            return False
+        if expected_hash and not actual_hash:
+            logger.warning(
+                "Ignoring reusable transcript hit for media_id={} because the source media has no source hash.",
+                hit.get("source_media_id"),
+            )
+            return False
+
+    return True
+
+
 def _synthesize_reused_transcript_analysis_sync(
     *,
     process_result: dict[str, Any],
@@ -1557,6 +1776,8 @@ def _synthesize_reused_transcript_analysis_sync(
                 None,
                 system_message=system_prompt,
             )
+        except (LLMQuotaExceededError, LLMPolicyRefusal):
+            raise  # stop at the first refusal; the caller records it and keeps the transcript
         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
             warnings.append(f"Chunk summarization failed during dedupe reuse for chunk {index}: {exc}")
             continue
@@ -1588,14 +1809,28 @@ def _synthesize_reused_transcript_analysis_sync(
     return "\n\n---\n\n".join(chunk_summaries), warnings, chunked_texts_list
 
 
+def _record_reused_summary_refusal(
+    process_result: dict[str, Any], refusal: LLMQuotaExceededError | LLMPolicyRefusal
+) -> None:
+    """Keep the reused transcript; record why there is no summary (TASK-13638 Decision 3)."""
+    _ensure_warnings_list(process_result).append(f"Summary generation failed during dedupe reuse: {refusal}")
+    process_result["video_lite_summary_status"] = "failed"
+    process_result["video_lite_summary_error"] = refusal.failure_code
+
+
 async def _populate_reused_transcript_summary(
     *,
     process_result: dict[str, Any],
     form_data: Any,
     chunk_options: dict[str, Any] | None,
     loop: asyncio.AbstractEventLoop,
+    analysis_refusal: LLMQuotaExceededError | None = None,
 ) -> None:
     if process_result.get("analysis") or process_result.get("summary"):
+        return
+    if analysis_refusal is not None:
+        # The job was refused when it started (TASK-13864): record it without an LLM call.
+        _record_reused_summary_refusal(process_result, analysis_refusal)
         return
     if not getattr(form_data, "perform_analysis", False):
         return
@@ -1630,6 +1865,8 @@ async def _populate_reused_transcript_summary(
             process_result["video_lite_summary_status"] = "ready"
         else:
             process_result["video_lite_summary_status"] = "failed"
+    except (LLMQuotaExceededError, LLMPolicyRefusal) as refusal:
+        _record_reused_summary_refusal(process_result, refusal)
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
         _ensure_warnings_list(process_result).append(f"Summary generation failed during dedupe reuse: {exc}")
         process_result["video_lite_summary_status"] = "failed"
@@ -1644,6 +1881,7 @@ async def _maybe_build_reused_transcript_process_result(
     form_data: Any,
     chunk_options: dict[str, Any] | None,
     loop: asyncio.AbstractEventLoop,
+    analysis_refusal: LLMQuotaExceededError | None = None,
 ) -> dict[str, Any] | None:
     if str(media_type) != "video":
         return None
@@ -1676,10 +1914,33 @@ async def _maybe_build_reused_transcript_process_result(
     from tldw_Server_API.app.core.DB_Management.media_db.api import (
         get_media_transcripts,
     )
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime.defaults import (
+        build_media_runtime_config,
+    )
+
+    stored_source_db_path = str(hit.get("source_db_path") or "").strip()
+    default_source_db_path = str(DatabasePaths.get_media_db_path(str(source_user_id_int)))
+    source_db_path = stored_source_db_path or default_source_db_path
+    runtime_config = build_media_runtime_config()
+    if not runtime_config.postgres_content_mode and not FilePath(source_db_path).exists():
+        if stored_source_db_path and stored_source_db_path != default_source_db_path:
+            logger.warning(
+                "Reusable transcript hit for media_id={} has stale source DB path {}; trying current default {}.",
+                source_media_id_int,
+                stored_source_db_path,
+                default_source_db_path,
+            )
+            source_db_path = default_source_db_path
+        if not FilePath(source_db_path).exists():
+            logger.warning(
+                "Ignoring reusable transcript hit for media_id={} because source DB does not exist.",
+                source_media_id_int,
+            )
+            return None
 
     source_db = create_media_database(
         client_id=f"media_ingest_dedupe_source:{source_user_id_int}",
-        db_path=str(DatabasePaths.get_media_db_path(str(source_user_id_int))),
+        db_path=source_db_path,
     )
     try:
         source_media = source_db.get_media_by_id(
@@ -1688,6 +1949,14 @@ async def _maybe_build_reused_transcript_process_result(
             include_trash=False,
         )
         if not source_media:
+            return None
+        if not _source_media_matches_reuse_hit(
+            source_media=source_media,
+            media_type=media_type,
+            original_input_ref=original_input_ref,
+            source_hash=source_hash,
+            hit=hit,
+        ):
             return None
         transcript_rows = get_media_transcripts(source_db, source_media_id_int)
         content_text, normalized_stt = _extract_reusable_transcript_payload(
@@ -1711,6 +1980,7 @@ async def _maybe_build_reused_transcript_process_result(
         form_data=form_data,
         chunk_options=chunk_options,
         loop=loop,
+        analysis_refusal=analysis_refusal,
     )
     return reused_result
 
@@ -1723,6 +1993,7 @@ async def _register_reusable_transcript_source(
     process_result: dict[str, Any],
     user_id: int | None,
     form_data: Any,
+    source_db_path: str | None,
 ) -> None:
     if str(media_type) != "video" or user_id is None:
         return
@@ -1753,6 +2024,7 @@ async def _register_reusable_transcript_source(
             source_media_id=media_id_int,
             source_url=original_input_ref if key_type == "url" else None,
             source_hash=source_hash if key_type == "source_hash" else None,
+            source_db_path=source_db_path,
         )
 
 
@@ -1770,44 +2042,13 @@ def _build_url_match_clause(
     return f"{column} IN ({placeholders})", url_candidates
 
 
-def _resolve_ingestion_file_validator(media_mod: Any | None) -> Any:
-    """
-    Resolve the shared file validator instance used by media ingestion flows.
-
-    Prefer the endpoint-exported validator patchpoint (for tests that
-    monkeypatch `endpoints.media.file_validator_instance`) and fall back to
-    the core dependency singleton.
-    """
-    try:
-        from tldw_Server_API.app.api.v1.API_Deps.validations_deps import (  # type: ignore  # noqa: E501
-            file_validator_instance as core_file_validator_instance,
-        )
-    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-        from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (  # type: ignore  # noqa: E501
-            FileValidator,
-        )
-
-        core_file_validator_instance = FileValidator()
-
-    if media_mod is not None:
-        try:
-            return getattr(
-                media_mod,
-                "file_validator_instance",
-                core_file_validator_instance,
-            )
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-            return core_file_validator_instance
-    return core_file_validator_instance
-
-
 def _validate_downloaded_url_file(
     *,
     downloaded_path: FilePath,
     processing_filename: str | None,
     media_type: Any,
     form_data: Any,
-    media_mod: Any | None,
+    file_validator: Any | None,
     allowed_extensions: set[str] | None,
 ) -> None:
     """
@@ -1819,10 +2060,11 @@ def _validate_downloaded_url_file(
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (  # type: ignore  # noqa: E501
         FileValidationError,
         _resolve_media_type_key,
+        get_default_file_validator,
         process_and_validate_file,
     )
 
-    validator = _resolve_ingestion_file_validator(media_mod)
+    validator = file_validator or get_default_file_validator()
     normalized_allowed_extensions = (
         {str(ext).lower() for ext in allowed_extensions if ext} if allowed_extensions is not None else None
     )
@@ -1907,6 +2149,40 @@ def _validate_downloaded_url_file(
         raise ValueError(f"Downloaded file failed validation: {issue_msg}")
 
 
+def _resolve_media_add_planned_item(
+    collections_db: Any, result: dict[str, Any], form_data: Any, media_id: int, *, batch: bool,
+) -> None:
+    result_planned_item_id_raw = result.get("media_collection_item_id") or result.get("planned_item_id")
+    planned_item_id_raw = (
+        result_planned_item_id_raw
+        or getattr(form_data, "media_collection_item_id", None)
+        or getattr(form_data, "planned_item_id", None)
+    )
+    try:
+        planned_item_id = int(planned_item_id_raw) if planned_item_id_raw is not None else None
+    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+        planned_item_id = None
+    if planned_item_id is not None and planned_item_id > 0:
+        if batch and result_planned_item_id_raw is None:
+            _ensure_warnings_list(result).append(
+                "Skipped collection item resolution: missing per-result planned item id for batch ingest."
+            )
+            return
+        latest_job_id = getattr(form_data, "media_ingest_job_id", None)
+        resolved_status = "completed"
+        status_text = str(result.get("status") or "").strip().lower()
+        message_text = str(result.get("db_message") or result.get("message") or "").lower()
+        if status_text in {"skipped", "duplicate", "skipped_existing"} or "already exists" in message_text:
+            resolved_status = "skipped_existing"
+        collections_db.resolve_media_collection_item(
+            planned_item_id,
+            media_id=media_id,
+            status=resolved_status,
+            latest_job_id=str(latest_job_id).strip() if latest_job_id is not None else None,
+        )
+        result["media_collection_item_id"] = planned_item_id
+
+
 def sync_media_add_results_to_collections(
     *,
     results: list[dict[str, Any]],
@@ -1920,6 +2196,7 @@ def sync_media_add_results_to_collections(
     This is intentionally non-fatal: failures are recorded as warnings on each
     result item and do not fail the ingestion request.
     """
+    email_request = getattr(form_data, "media_type", None) == "email"
     user_id = getattr(current_user, "id", None)
     if user_id is None or not isinstance(results, list):
         return
@@ -1944,14 +2221,17 @@ def sync_media_add_results_to_collections(
         else:
             collections_db = CollectionsDatabase.for_user(user_id=user_id)
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("Collections dual-write initialization failed: {}", exc)
+        if email_request:
+            logger.warning("Email collections initialization failed (error_type={})", exception_type_for_log(exc))
+        else:
+            logger.warning("Collections dual-write initialization failed: {}", exc)
         return
 
     try:
         for result in results:
             if not isinstance(result, dict):
                 continue
-            if result.get("status") not in {"Success", "Warning"}:
+            if result.get("status") not in {"Success", "Warning", "Skipped"}:
                 continue
             db_id = result.get("db_id")
             if db_id is None:
@@ -1959,6 +2239,12 @@ def sync_media_add_results_to_collections(
             try:
                 media_id = int(db_id)
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+                continue
+
+            if result.get("status") == "Skipped":
+                _resolve_media_add_planned_item(
+                    collections_db, result, form_data, media_id, batch=len(results) > 1,
+                )
                 continue
 
             input_ref = str(result.get("input_ref") or "")
@@ -2018,20 +2304,15 @@ def sync_media_add_results_to_collections(
             word_count = len(content_text.split()) if content_text else None
             published_at = metadata_map.get("published_at") or metadata_map.get("publish_date")
 
-            tags: list[str] = []
-            seen: set[str] = set()
-            for keyword in getattr(form_data, "keywords", []) or []:
-                if isinstance(keyword, str):
-                    normalized = keyword.strip().lower()
-                    if normalized and normalized not in seen:
-                        seen.add(normalized)
-                        tags.append(normalized)
-            for keyword in metadata_map.get("keywords", []) if isinstance(metadata_map.get("keywords"), list) else []:
-                if isinstance(keyword, str):
-                    normalized = keyword.strip().lower()
-                    if normalized and normalized not in seen:
-                        seen.add(normalized)
-                        tags.append(normalized)
+            metadata_keywords = metadata_map.get("keywords")
+            tags = dedupe_keywords(
+                keyword
+                for keyword in [
+                    *(getattr(form_data, "keywords", []) or []),
+                    *(metadata_keywords if isinstance(metadata_keywords, list) else []),
+                ]
+                if isinstance(keyword, str)
+            )
 
             provenance_payload = {
                 "entrypoint": "/api/v1/media/add",
@@ -2084,42 +2365,19 @@ def sync_media_add_results_to_collections(
             result["collections_item_id"] = item_row.id
             result["collections_origin"] = collections_origin
 
-            result_planned_item_id_raw = result.get("media_collection_item_id") or result.get("planned_item_id")
-            planned_item_id_raw = (
-                result_planned_item_id_raw
-                or getattr(form_data, "media_collection_item_id", None)
-                or getattr(form_data, "planned_item_id", None)
+            _resolve_media_add_planned_item(
+                collections_db, result, form_data, media_id, batch=len(results) > 1,
             )
-            try:
-                planned_item_id = int(planned_item_id_raw) if planned_item_id_raw is not None else None
-            except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                planned_item_id = None
-            if planned_item_id is not None and planned_item_id > 0:
-                if len(results) > 1 and result_planned_item_id_raw is None:
-                    _ensure_warnings_list(result).append(
-                        "Skipped collection item resolution: missing per-result planned item id for batch ingest."
-                    )
-                    continue
-                latest_job_id = getattr(form_data, "media_ingest_job_id", None)
-                resolved_status = "completed"
-                status_text = str(result.get("status") or "").strip().lower()
-                message_text = str(result.get("db_message") or result.get("message") or "").lower()
-                if status_text in {"skipped", "duplicate", "skipped_existing"} or "already exists" in message_text:
-                    resolved_status = "skipped_existing"
-                collections_db.resolve_media_collection_item(
-                    planned_item_id,
-                    media_id=media_id,
-                    status=resolved_status,
-                    latest_job_id=str(latest_job_id).strip() if latest_job_id is not None else None,
-                )
-                result["media_collection_item_id"] = planned_item_id
 
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("Collections dual-write failed: {}", exc)
+        if email_request:
+            logger.warning("Email collections write failed (error_type={})", exception_type_for_log(exc))
+        else:
+            logger.warning("Collections dual-write failed: {}", exc)
         for result in results:
             if not isinstance(result, dict):
                 continue
-            if result.get("status") not in {"Success", "Warning"}:
+            if result.get("status") not in {"Success", "Warning", "Skipped"}:
                 continue
             if result.get("db_id") is None:
                 continue
@@ -2184,9 +2442,9 @@ def _mark_media_embeddings_complete(db: Any, media_id: int) -> bool:
         mark_media_as_processed(db_instance=db, media_id=media_id)
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(
-            "Failed to mark embeddings complete for media {}: {}",
+            "Failed to mark embeddings complete for media {} (error_type={})",
             media_id,
-            exc,
+            exception_type_for_log(exc),
         )
         return False
     return True
@@ -2202,16 +2460,16 @@ def _mark_media_embeddings_error(db: Any, media_id: int, error_detail: Any) -> b
         mark_error(media_id, detail)
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(
-            "Failed to mark embeddings error for media {}: {}",
+            "Failed to mark embeddings error for media {} (error_type={})",
             media_id,
-            exc,
+            exception_type_for_log(exc),
         )
         return False
     except AttributeError as exc:
         logger.warning(
-            "Failed to mark embeddings error for media {}: {}",
+            "Failed to mark embeddings error for media {} (error_type={})",
             media_id,
-            exc,
+            exception_type_for_log(exc),
         )
         return False
     return True
@@ -2307,6 +2565,7 @@ async def schedule_media_add_embeddings(
     3) `media_processing.media_add_embeddings_mode` config
     4) default `auto` (jobs first, fallback to background)
     """
+    email_request = getattr(form_data, "media_type", None) == "email"
     generate_embeddings = bool(getattr(form_data, "generate_embeddings", False))
     logger.info("generate_embeddings flag: {}", generate_embeddings)
     if not generate_embeddings:
@@ -2374,11 +2633,14 @@ async def schedule_media_add_embeddings(
                 )
                 dispatched = True
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as jobs_err:
-                logger.warning(
-                    "Failed to enqueue embeddings job for media {}: {}",
-                    media_id,
-                    jobs_err,
-                )
+                if email_request:
+                    logger.warning("Email embeddings enqueue failed (media_id={}, error_type={})", media_id, exception_type_for_log(jobs_err))
+                else:
+                    logger.warning(
+                        "Failed to enqueue embeddings job for media {}: {}",
+                        media_id,
+                        jobs_err,
+                    )
                 _emit_ingestion_embeddings_enqueue_metric(
                     path_kind="jobs",
                     outcome="failure",
@@ -2400,7 +2662,7 @@ async def schedule_media_add_embeddings(
                 provenance_payload: dict[str, Any],
             ) -> None:
                 try:
-                    from tldw_Server_API.app.api.v1.endpoints.media_embeddings import (  # type: ignore
+                    from tldw_Server_API.app.core.Embeddings.media_embeddings import (  # type: ignore
                         generate_embeddings_for_media,
                         get_media_content,
                     )
@@ -2435,18 +2697,25 @@ async def schedule_media_add_embeddings(
                             media_id,
                             result_emb.get("error") or result_emb.get("message") or "Embedding generation failed",
                         )
-                    logger.info(
-                        "Embedding generation result for media {}: {}",
-                        media_id,
-                        result_emb,
-                    )
+                    if email_request:
+                        logger.info("Email embedding generation finished (media_id={}, outcome={})", media_id,
+                            "success" if result_emb.get("status") == "success" else "failure")
+                    else:
+                        logger.info(
+                            "Embedding generation result for media {}: {}",
+                            media_id,
+                            result_emb,
+                        )
                 except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as embed_err:
                     _mark_media_embeddings_error(db, media_id, embed_err)
-                    logger.error(
-                        "Failed to generate embeddings for media {}: {}",
-                        media_id,
-                        embed_err,
-                    )
+                    if email_request:
+                        logger.error("Email embedding generation failed (media_id={}, error_type={})", media_id, exception_type_for_log(embed_err))
+                    else:
+                        logger.error(
+                            "Failed to generate embeddings for media {}: {}",
+                            media_id,
+                            embed_err,
+                        )
 
             background_tasks.add_task(
                 generate_embeddings_task,
@@ -2509,6 +2778,114 @@ def determine_add_media_final_status(results: list[dict[str, Any]]) -> int:
     return status.HTTP_207_MULTI_STATUS
 
 
+async def cleanup_superseded_original_files(
+    db: Any, storage: Any, media_id: int, *, user_id: str | None = None,
+) -> list[str]:
+    """Retire older originals after a replacement commits, preserving plaintext history.
+
+    Shared paths remain available to retained registrations, including recoverable
+    originals. Return warnings and retain failed cleanup rows for retry on the next
+    replacement. Cancellation propagates. Storage backends must honor the delete
+    contract that an absent file returns False.
+    """
+    files = await asyncio.to_thread(db.get_media_files, media_id, include_deleted=True)
+    active_originals = [row for row in files if row["file_type"] == "original" and not row["deleted"]]
+    if not active_originals:
+        return []
+
+    # Use the newest committed registration, even if this upload committed out of order.
+    current_id = max(row["id"] for row in active_originals)
+    obsolete: dict[str, list[dict[str, Any]]] = {}
+    retained_paths = set()
+    for row in files:
+        if row["file_type"] == "original" and row["id"] < current_id:
+            obsolete.setdefault(row["storage_path"], []).append(row)
+        else:
+            retained_paths.add(row["storage_path"])
+
+    warnings = []
+    repository = MediaFilesRepository.from_legacy_db(db)
+    for path, rows in obsolete.items():
+        try:
+            shared_path = path in retained_paths or await asyncio.to_thread(
+                repository.has_retained_references, path, {row["id"] for row in rows},
+            )
+            if path and not shared_path:
+                delete_storage = storage
+                if path.startswith("imported_media/"):
+                    # Chatbook originals are relative to this user's data directory.
+                    parts = FilePath(path).parts
+                    if user_id is None or len(parts) != 3 or parts[:2] != ("imported_media", f"media_{media_id}"):
+                        raise ValueError("Imported original path is outside this media's directory")
+                    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+                    from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorage
+
+                    delete_storage = FileSystemStorage(DatabasePaths.resolve_user_base_directory(user_id))
+                # False means already absent, including overlapping cleanup attempts.
+                await delete_storage.delete(path)
+            for row in rows:
+                await asyncio.to_thread(db.soft_delete_media_file, row["id"], hard_delete=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - retirement must not invalidate a committed replacement
+            logger.opt(exception=True).warning(
+                "Failed to clean up superseded original {} for media_id={}: {}", path, media_id, exc,
+            )
+            warnings.append("Original stored, but cleanup of an older original failed.")
+    return warnings
+
+
+def _optional_template_classifier() -> Any | None:
+    """Chunking's TemplateClassifier, or None when chunking templates are unavailable."""
+    try:
+        from tldw_Server_API.app.core.Chunking.templates import TemplateClassifier
+    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - minimal profiles
+        return None
+    return TemplateClassifier
+
+
+@dataclass(frozen=True)
+class DocumentDownloadOptions:
+    max_bytes: int | None = None
+    allowed_content_types: set[str] | None = None
+    trusted_metadata_by_url: Mapping[str, dict[str, Any]] | None = None
+
+
+def _document_worker_error(
+    error: Exception, source: str, ref_info: Any, media_type: str,
+) -> dict[str, Any]:
+    detail = str(getattr(error, "detail", None) or error)
+    status_code = getattr(error, "status_code", None)
+    if status_code:
+        message = f"Processing failed (HTTP {status_code}): {detail}"
+    else:
+        message = f"Processing failed: {type(error).__name__}: {detail}"
+    if media_type == "email":
+        logger.error("Email worker failed (error_type={})", exception_type_for_log(error))
+    else:
+        logger.error("Document-like processing failed for {}: {}", source, message, exc_info=True)
+    return {
+        "status": "Error",
+        "input_ref": ref_info[0] if isinstance(ref_info, tuple) else ref_info,
+        "processing_source": source,
+        "media_type": media_type,
+        "metadata": {},
+        "content": None,
+        "transcript": None,
+        "segments": None,
+        "chunks": None,
+        "analysis": None,
+        "summary": None,
+        "analysis_details": None,
+        "error": message,
+        "warnings": None,
+        "db_id": None,
+        "db_message": "DB operation skipped (processing failed).",
+        "message": None,
+        "media_uuid": None,
+    }
+
+
 async def add_media_orchestrate(
     background_tasks: BackgroundTasks,
     form_data: Any,
@@ -2518,72 +2895,40 @@ async def add_media_orchestrate(
     usage_log: Any,
     response: Any = None,
     request: Request | None = None,
+    download_options: DocumentDownloadOptions = DocumentDownloadOptions(),
+    *,
+    file_validator: Any | None = None,
+    temp_dir_manager_cls: Any | None = None,
+    template_classifier: Any | None = None,
+    process_document_content: Callable[..., Any] | None = None,
+    admit_after_duplicate_check: Callable[[], Awaitable[None]] | None = None,
 ) -> Any:
     """
     Orchestration helper for the `/media/add` endpoint.
 
-    This function now owns the full ingestion and processing pipeline
-    that previously lived in endpoint-local helpers, while resolving
-    selected helpers from modular `media` exports so tests can
-    monkeypatch `endpoints.media.*` patch points.
+    This function owns the full ingestion and processing pipeline. The
+    collaborators below default to the core implementations; callers (and
+    tests) inject replacements explicitly rather than patching an API module.
     """
-    # Resolve helpers via the modular `media` exports when available so
-    # tests that patch `endpoints.media.*` continue to work. Fall back
-    # to core implementations when those exports are unavailable.
-    try:
-        from tldw_Server_API.app.api.v1.endpoints import (  # type: ignore
-            media as media_mod,
-        )
-    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - ultra-minimal profiles
-        media_mod = None  # type: ignore[assignment]
-
     _validate_inputs = validate_add_media_inputs
     _prepare_common_options = prepare_common_options
     _determine_final_status = determine_add_media_final_status
 
-    from tldw_Server_API.app.api.v1.API_Deps.validations_deps import (  # type: ignore  # noqa: E501
-        file_validator_instance as core_file_validator_instance,
-    )
     from tldw_Server_API.app.core.Ingestion_Media_Processing import (  # type: ignore  # noqa: E501
         input_sourcing as input_sourcing_mod,
     )
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
+        get_default_file_validator,
+    )
 
-    CoreTempDirManager = input_sourcing_mod.TempDirManager
+    file_validator_instance = file_validator or get_default_file_validator()
+    TempDirManagerCls = temp_dir_manager_cls or input_sourcing_mod.TempDirManager
+    TemplateClassifier = template_classifier or _optional_template_classifier()
 
-    if media_mod is not None:
-        file_validator_instance = getattr(  # type: ignore[assignment]
-            media_mod,
-            "file_validator_instance",
-            core_file_validator_instance,
-        )
-        TemplateClassifier = getattr(  # type: ignore[assignment]
-            media_mod,
-            "TemplateClassifier",
-            None,
-        )
-        TempDirManagerCls = getattr(  # type: ignore[assignment]
-            media_mod,
-            "TempDirManager",
-            CoreTempDirManager,
-        )
-    else:  # pragma: no cover - fallback for minimal profiles
-        file_validator_instance = core_file_validator_instance  # type: ignore[assignment]
-        TemplateClassifier = None  # type: ignore[assignment]
-        TempDirManagerCls = CoreTempDirManager  # type: ignore[assignment]
-
+    email_request = getattr(form_data, "media_type", None) == "email"
     request_started_at = time.monotonic()
     request_outcome = "error"
     total_uploaded_bytes = 0
-    rg_media_handle_id: str | None = None
-    rg_governor, rg_policy_id, rg_policy, rg_entity = _resolve_media_budget_context(
-        request=request,
-        current_user=current_user,
-    )
-    rg_jobs_limit = _safe_int((rg_policy.get("jobs") or {}).get("max_concurrent"), 0)
-    rg_daily_bytes_cap = _safe_int(
-        (rg_policy.get(_MEDIA_INGESTION_BYTES_CATEGORY) or {}).get("daily_cap"),
-        0,
-    )
 
     # --- 1. Validation (form parsing handled by get_add_media_form) ---
     _validate_inputs(form_data.media_type, form_data.urls, files)
@@ -2592,11 +2937,14 @@ async def add_media_orchestrate(
     try:
         if is_test_mode():
             _dbp = getattr(db, "db_path_str", getattr(db, "db_path", "?"))
-            logger.info(
-                "TEST_MODE: add_media db_path={} user_id={}",
-                _dbp,
-                getattr(current_user, "id", "?"),
-            )
+            if email_request:
+                logger.info("TEST_MODE: email database context resolved")
+            else:
+                logger.info(
+                    "TEST_MODE: add_media db_path={} user_id={}",
+                    _dbp,
+                    getattr(current_user, "id", "?"),
+                )
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
         pass
 
@@ -2615,66 +2963,44 @@ async def add_media_orchestrate(
         # Usage logging must never break the endpoint path.
         pass
 
-    # --- 1b. Resource Governor per-user concurrency budget ---
-    if rg_governor is not None and RGRequest is not None and rg_entity and rg_jobs_limit > 0:
-        try:
-            rg_decision, rg_handle = await rg_governor.reserve(
-                RGRequest(
-                    entity=rg_entity,
-                    categories={"jobs": {"units": 1}},
-                    tags={
-                        "policy_id": rg_policy_id,
-                        "endpoint": request.url.path if request is not None else "/api/v1/media/add",
-                    },
-                ),
-                op_id=f"media-add-jobs:{rg_entity}:{time.time_ns()}",
-            )
-            if not bool(getattr(rg_decision, "allowed", False)) or not rg_handle:
-                cat_details = ((getattr(rg_decision, "details", {}) or {}).get("categories", {}) or {}).get(
-                    "jobs"
-                ) or {}
-                retry_after = _safe_int(
-                    getattr(rg_decision, "retry_after", None) or cat_details.get("retry_after"),
-                    1,
-                )
-                headers = _build_ingestion_budget_headers(
-                    category_details=cat_details,
-                    retry_after=retry_after,
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Media ingestion concurrency limit reached.",
-                    headers=headers or None,
-                )
-            rg_media_handle_id = str(rg_handle)
-        except HTTPException:
-            raise
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as rg_exc:
-            logger.debug(
-                "Media ingestion RG concurrency reserve skipped for entity={} policy_id={}: {}",
-                rg_entity,
-                rg_policy_id,
-                rg_exc,
-            )
-
     # --- 2. Database dependency / client_id guard ---
     if not hasattr(db, "client_id") or not db.client_id:
         logger.error("CRITICAL: Database instance dependency missing client_id.")
         db.client_id = settings.get("SERVER_CLIENT_ID", "SERVER_API_V1_FALLBACK")
-        logger.warning("Manually set missing client_id on DB instance to: {}", db.client_id)
+        if email_request:
+            logger.warning("Email database client_id fallback applied")
+        else:
+            logger.warning("Manually set missing client_id on DB instance to: {}", db.client_id)
 
     results: list[dict[str, Any]] = []
     temp_dir_manager = TempDirManagerCls(  # type: ignore[call-arg]
-        cleanup=not form_data.keep_original_file,
+        # Document originals are stored permanently; their staging copies are disposable.
+        cleanup=not form_data.keep_original_file or form_data.media_type in {"pdf", "document", "ebook"},
     )
     temp_dir_path: FilePath | None = None
     loop = asyncio.get_running_loop()
+
+    # One of the user's media-ingest slots, held until the finally below (TASK-13435).
+    try:
+        ingest_slot = await concurrency_quota.acquire_slot(
+            getattr(current_user, "id", None), MEDIA_CONCURRENT_KEY, "jobs"
+        )
+    except concurrency_quota.ConcurrencyQuotaExceeded as exc:
+        _emit_ingestion_request_metric(media_type=getattr(form_data, "media_type", None), outcome="error")
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Media ingestion concurrency limit reached.",
+            headers=quota_checks.rate_limit_headers(exc.limit, 0, exc.retry_after) if exc.retry_after else None,
+        ) from exc
 
     try:
         # --- 3. Setup Temporary Directory ---
         with temp_dir_manager as temp_dir:
             temp_dir_path = FilePath(str(temp_dir))
-            logger.info("Using temporary directory: {}", temp_dir_path)
+            if email_request:
+                logger.info("Email temporary directory ready")
+            else:
+                logger.info("Using temporary directory: {}", temp_dir_path)
 
             # --- 4. Save Uploaded Files ---
             # Restrict allowed extensions based on declared media_type to avoid mismatches
@@ -2682,6 +3008,7 @@ async def add_media_orchestrate(
                 "video": [
                     ".mp4",
                     ".mkv",
+                    ".ogm",
                     ".avi",
                     ".mov",
                     ".flv",
@@ -2809,89 +3136,37 @@ async def add_media_orchestrate(
             except HTTPException:
                 raise
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as quota_err:
-                logger.warning("Quota check failed (non-fatal): {}", quota_err)
+                if email_request:
+                    logger.warning("Email quota check failed (error_type={})", exception_type_for_log(quota_err))
+                else:
+                    logger.warning("Quota check failed (non-fatal): {}", quota_err)
 
-            # --- Resource Governor per-user upload-bytes budget ---
-            if (
-                rg_governor is not None
-                and RGRequest is not None
-                and rg_entity
-                and rg_daily_bytes_cap > 0
-                and total_uploaded_bytes > 0
-            ):
-                try:
-                    rg_decision = await rg_governor.check(
-                        RGRequest(
-                            entity=rg_entity,
-                            categories={
-                                _MEDIA_INGESTION_BYTES_CATEGORY: {
-                                    "units": int(total_uploaded_bytes),
-                                }
-                            },
-                            tags={
-                                "policy_id": rg_policy_id,
-                                "endpoint": request.url.path if request is not None else "/api/v1/media/add",
-                            },
-                        )
-                    )
-                    if not bool(getattr(rg_decision, "allowed", False)):
-                        cat_details = (
-                            (getattr(rg_decision, "details", {}) or {}).get(
-                                "categories",
-                                {},
-                            )
-                            or {}
-                        ).get(_MEDIA_INGESTION_BYTES_CATEGORY) or {}
-                        retry_after = _safe_int(
-                            getattr(rg_decision, "retry_after", None) or cat_details.get("retry_after"),
-                            1,
-                        )
-                        headers = _build_ingestion_budget_headers(
-                            category_details=cat_details,
-                            retry_after=retry_after,
-                        )
-                        raise HTTPException(
-                            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                            detail="Daily ingestion size budget exceeded.",
-                            headers=headers or None,
-                        )
+            upload_bytes_recorded = False
 
-                    if ":" in rg_entity:
-                        entity_scope, entity_value = rg_entity.split(":", 1)
-                    else:
-                        entity_scope, entity_value = "entity", rg_entity
-                    request_id_part = request.headers.get("X-Request-ID", "") if request is not None else ""
-                    if not request_id_part:
-                        request_id_part = str(time.time_ns())
-                    await _record_media_ingestion_bytes_ledger_entry(
-                        entity_scope=entity_scope,
-                        entity_value=entity_value,
-                        units=int(total_uploaded_bytes),
-                        op_id=(
-                            f"media-ingestion-bytes:{entity_scope}:{entity_value}:"
-                            f"{request_id_part}:{int(total_uploaded_bytes)}"
-                        ),
-                    )
-                except HTTPException:
-                    raise
-                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as rg_exc:
-                    logger.debug(
-                        "Media ingestion RG bytes check skipped for entity={} policy_id={} bytes={}: {}",
-                        rg_entity,
-                        rg_policy_id,
-                        total_uploaded_bytes,
-                        rg_exc,
-                    )
+            async def record_upload_bytes() -> None:
+                nonlocal upload_bytes_recorded
+                if not upload_bytes_recorded:
+                    await _enforce_and_record_media_bytes(getattr(current_user, "id", None), total_uploaded_bytes)
+                    upload_bytes_recorded = True
+
+            if admit_after_duplicate_check is None:
+                await record_upload_bytes()
 
             # --- 5. Prepare Inputs and Options ---
             uploaded_file_paths = [str(pf["path"]) for pf in saved_files_info]
             url_list = form_data.urls or []
             if url_list and form_data.media_type in ["video", "audio"]:
-                try:
-                    from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import (
-                        parse_and_expand_urls,
-                    )
+                from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import (
+                    parse_and_expand_urls,
+                    youtube_playlist_id,
+                )
 
+                # A playlist must be fetched before its individual items can be matched.
+                if admit_after_duplicate_check is not None and any(youtube_playlist_id(url) for url in url_list):
+                    await admit_after_duplicate_check()
+                    await record_upload_bytes()
+                    admit_after_duplicate_check = None
+                try:
                     expanded_urls = parse_and_expand_urls(url_list)
                     if expanded_urls != url_list:
                         logger.info(
@@ -2938,10 +3213,8 @@ async def add_media_orchestrate(
                     )
 
             first_url = (form_data.urls or [None])[0]
-            first_filename = None
             try:
-                if saved_files_info:
-                    first_filename = saved_files_info[0]["original_filename"]
+                first_filename = first_saved_filename(saved_files_info)
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                 first_filename = None
             first_source = all_valid_input_sources[0] if all_valid_input_sources else first_url or first_filename
@@ -2965,12 +3238,16 @@ async def add_media_orchestrate(
                         form_data=form_data,
                         db=db,
                         chunking_options_dict=chunking_options_dict,
+                        owner_user_id=getattr(current_user, "id", None),
                         TemplateClassifier=TemplateClassifier,
                         first_url=first_url,
                         first_filename=first_filename,
                     )
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as auto_err:
-                logger.warning("Auto-apply chunking template failed: {}", auto_err)
+                if email_request:
+                    logger.warning("Email template selection failed (error_type={})", exception_type_for_log(auto_err))
+                else:
+                    logger.warning("Auto-apply chunking template failed: {}", auto_err)
 
             # Even if not used directly here, preserve the existing call
             # to common options preparation to keep side effects/logging.
@@ -2991,37 +3268,51 @@ async def add_media_orchestrate(
                         temp_dir_path,
                     )
                     if resolved_path is None:
-                        logger.warning(
-                            "Skipping source path {} outside temp dir {}",
-                            path,
-                            temp_dir_path,
-                        )
+                        if email_request:
+                            logger.warning("Email source skipped (outcome=outside_temp_directory)")
+                        else:
+                            logger.warning(
+                                "Skipping source path {} outside temp dir {}",
+                                path,
+                                temp_dir_path,
+                            )
                         continue
                 except OSError as exc:
-                    logger.warning(
-                        "Skipping source path {} due to resolve error: {}",
-                        path,
-                        exc,
-                    )
+                    if email_request:
+                        logger.warning("Email source resolution failed (error_type={})", exception_type_for_log(exc))
+                    else:
+                        logger.warning(
+                            "Skipping source path {} due to resolve error: {}",
+                            path,
+                            exc,
+                        )
                     continue
                 except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.warning(
-                        "Skipping source path {} due to unexpected resolve error: {}",
-                        path,
-                        exc,
-                    )
+                    if email_request:
+                        logger.warning("Email source resolution failed (error_type={})", exception_type_for_log(exc))
+                    else:
+                        logger.warning(
+                            "Skipping source path {} due to unexpected resolve error: {}",
+                            path,
+                            exc,
+                        )
                     continue
                 source_to_ref_map[str(resolved_path)] = pf["original_filename"]
 
             # --- 6. Process Media based on Type ---
             db_path_for_workers = db.db_path_str
             client_id_for_workers = db.client_id
-
-            logger.info(
-                "Processing {} items of type '{}'",
-                len(all_valid_input_sources),
-                form_data.media_type,
+            email_tenant_id_for_workers = (
+                db._resolve_email_tenant_id() if form_data.media_type == "email" else None
             )
+
+            admission = admit_after_duplicate_check
+
+            async def prepare_new_items() -> PreparedMediaBatch:
+                if admission is not None:
+                    await admission()
+                await record_upload_bytes()
+                return form_data, chunking_options_dict, None
 
             if form_data.media_type in ["video", "audio"]:
                 batch_results = await process_batch_media(
@@ -3036,14 +3327,35 @@ async def add_media_orchestrate(
                     client_id=client_id_for_workers,
                     temp_dir=temp_dir_path,
                     user_id=int(current_user.id) if str(getattr(current_user, "id", "")).isdigit() else None,
+                    prepare_new_items=prepare_new_items if admit_after_duplicate_check is not None else None,
                 )
+                await record_upload_bytes()
                 results.extend(batch_results)
             else:
                 # PDF / Document / Ebook / Email
+                duplicates: dict[str, dict[str, Any]] = {}
+                if admit_after_duplicate_check is not None:
+                    for source in all_valid_input_sources:
+                        duplicate = await find_duplicate_document_before_analysis(
+                            input_ref=source_to_ref_map.get(source, source),
+                            processing_source=source,
+                            is_url=(source in url_list),
+                            form_data=form_data,
+                            temp_dir=temp_dir_path,
+                            db=db,
+                        )
+                        if duplicate is not None:
+                            duplicates[source] = duplicate
+                    if len(duplicates) != len(set(all_valid_input_sources)):
+                        await admit_after_duplicate_check()
+                    await record_upload_bytes()
+
                 doc_like_concurrency = _document_like_concurrency_limit()
                 semaphore = asyncio.Semaphore(doc_like_concurrency)
 
                 async def _run_doc_item(source: str) -> dict[str, Any]:
+                    if source in duplicates:
+                        return duplicates[source]
                     async with semaphore:
                         return await process_document_like_item(
                             item_input_ref=source_to_ref_map.get(source, source),
@@ -3056,7 +3368,13 @@ async def add_media_orchestrate(
                             loop=loop,
                             db_path=db_path_for_workers,
                             client_id=client_id_for_workers,
+                            email_tenant_id=email_tenant_id_for_workers,
                             user_id=(current_user.id if hasattr(current_user, "id") else None),
+                            max_download_bytes=download_options.max_bytes,
+                            allowed_download_content_types=download_options.allowed_content_types,
+                            trusted_source_metadata_by_url=download_options.trusted_metadata_by_url,
+                            file_validator=file_validator_instance,
+                            process_document_content=process_document_content,
                         )
 
                 tasks = [_run_doc_item(source) for source in all_valid_input_sources]
@@ -3066,43 +3384,9 @@ async def add_media_orchestrate(
                 )
                 for source, result in zip(all_valid_input_sources, individual_results):
                     if isinstance(result, Exception):
-                        ref_info = source_to_ref_map.get(source, source)
-                        input_ref = ref_info[0] if isinstance(ref_info, tuple) else ref_info
-                        detail = getattr(result, "detail", None)
-                        status_code = getattr(result, "status_code", None)
-                        detail_text = str(detail) if detail else str(result)
-                        if status_code:
-                            error_msg = f"Processing failed (HTTP {status_code}): {detail_text}"
-                        else:
-                            error_msg = f"Processing failed: {type(result).__name__}: {detail_text}"
-                        logger.error(
-                            "Document-like processing failed for {}: {}",
-                            source,
-                            error_msg,
-                            exc_info=True,
-                        )
-                        results.append(
-                            {
-                                "status": "Error",
-                                "input_ref": input_ref,
-                                "processing_source": source,
-                                "media_type": form_data.media_type,
-                                "metadata": {},
-                                "content": None,
-                                "transcript": None,
-                                "segments": None,
-                                "chunks": None,
-                                "analysis": None,
-                                "summary": None,
-                                "analysis_details": None,
-                                "error": error_msg,
-                                "warnings": None,
-                                "db_id": None,
-                                "db_message": "DB operation skipped (processing failed).",
-                                "message": None,
-                                "media_uuid": None,
-                            }
-                        )
+                        results.append(_document_worker_error(
+                            result, source, source_to_ref_map.get(source, source), form_data.media_type,
+                        ))
                     else:
                         results.append(result)
 
@@ -3208,7 +3492,8 @@ async def add_media_orchestrate(
                                 storage_path = await storage.store(
                                     user_id=user_id_str,
                                     media_id=media_id,
-                                    filename="original" + source_file.suffix,
+                                    # Each registration owns its blob, including concurrent reuploads.
+                                    filename=f"original-{uuid4().hex}{source_file.suffix}",
                                     data=handle,
                                     mime_type=mime_type,
                                 )
@@ -3219,25 +3504,64 @@ async def add_media_orchestrate(
                                     logger.debug("Failed to close original file handle for {}", source_file)
 
                             # Insert database record
-                            db.insert_media_file(
-                                media_id=media_id,
-                                file_type="original",
-                                storage_path=storage_path,
-                                original_filename=original_filename,
-                                file_size=file_size,
-                                mime_type=mime_type,
-                                checksum=checksum,
-                            )
+                            try:
+                                db.insert_media_file(
+                                    media_id=media_id,
+                                    file_type="original",
+                                    storage_path=storage_path,
+                                    original_filename=original_filename,
+                                    file_size=file_size,
+                                    mime_type=mime_type,
+                                    checksum=checksum,
+                                )
+                            except Exception:  # noqa: BLE001 - cleanup must run for any registration failure
+                                try:
+                                    deleted = await storage.delete(storage_path)
+                                    if not deleted:
+                                        logger.warning(
+                                            "Stored original file {} was not deleted after registration failure "
+                                            "for media_id={}",
+                                            storage_path,
+                                            media_id,
+                                        )
+                                except Exception as cleanup_err:  # noqa: BLE001 - cleanup failure must not mask registration error
+                                    logger.warning(
+                                        "Failed to delete stored original file {} after registration failure "
+                                        "for media_id={}: {}",
+                                        storage_path,
+                                        media_id,
+                                        cleanup_err,
+                                    )
+                                raise
 
                             logger.info(f"Stored original file for media_id={media_id}: {storage_path}")
                             result["original_file_stored"] = True
+                            try:
+                                cleanup_warnings = await cleanup_superseded_original_files(
+                                    db, storage, media_id, user_id=user_id_str,
+                                )
+                                if cleanup_warnings:
+                                    _ensure_warnings_list(result).extend(cleanup_warnings)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as cleanup_err:  # noqa: BLE001 - preserve committed replacement on cleanup errors
+                                logger.opt(exception=True).warning(
+                                    "Failed to clean up superseded originals for media_id={}: {}", media_id, cleanup_err,
+                                )
+                                _ensure_warnings_list(result).append(
+                                    "Original stored, but cleanup of older originals failed."
+                                )
 
+                        except asyncio.CancelledError:
+                            raise
                         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as store_err:
                             logger.error(f"Failed to store original file for media_id={media_id}: {store_err}")
                             # Non-fatal - don't fail the entire ingestion
                             result["original_file_stored"] = False
                             _ensure_warnings_list(result).append(f"Failed to store original file: {store_err}")
 
+                except asyncio.CancelledError:
+                    raise
                 except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as storage_init_err:
                     logger.error(f"Failed to initialize storage backend: {storage_init_err}")
 
@@ -3250,7 +3574,10 @@ async def add_media_orchestrate(
                 db=db,
             )
         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as collections_err:
-            logger.warning("Collections dual-write step failed: {}", collections_err)
+            if email_request:
+                logger.warning("Email collections synchronization failed (error_type={})", exception_type_for_log(collections_err))
+            else:
+                logger.warning("Collections dual-write step failed: {}", collections_err)
 
         # --- 7. Generate Embeddings if Requested ---
         try:
@@ -3262,10 +3589,13 @@ async def add_media_orchestrate(
                 current_user=current_user,
             )
         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as embeddings_err:
-            logger.warning(
-                "Embeddings scheduling step failed: {}",
-                embeddings_err,
-            )
+            if email_request:
+                logger.warning("Email embeddings scheduling failed (error_type={})", exception_type_for_log(embeddings_err))
+            else:
+                logger.warning(
+                    "Embeddings scheduling step failed: {}",
+                    embeddings_err,
+                )
 
         # --- 8. Determine Final Status Code and Return Response ---
         final_status_code = _determine_final_status(results)
@@ -3318,43 +3648,45 @@ async def add_media_orchestrate(
             content={"results": results},
         )
 
+    except asyncio.CancelledError:
+        raise
     except HTTPException as exc:
         request_outcome = "error"
-        logger.warning(
-            "HTTP Exception encountered in /media/add: Status={}, Detail={}",
-            exc.status_code,
-            exc.detail,
-        )
+        if email_request:
+            logger.warning("Email request failed (status={}, error_type={})", exc.status_code, exception_type_for_log(exc))
+        else:
+            logger.warning(
+                "HTTP Exception encountered in /media/add: Status={}, Detail={}",
+                exc.status_code,
+                exc.detail,
+            )
         raise
     except OSError as os_err:
         request_outcome = "error"
-        logger.error("OSError during /media/add setup: {}", os_err, exc_info=True)
+        if email_request:
+            logger.error("Email request setup failed (error_type={})", exception_type_for_log(os_err))
+        else:
+            logger.error("OSError during /media/add setup: {}", os_err, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"OS error during setup: {os_err}",
         ) from os_err
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as unexpected:
         request_outcome = "error"
-        logger.error(
-            "Unhandled exception in /media/add endpoint: {} - {}",
-            type(unexpected).__name__,
-            unexpected,
-            exc_info=True,
-        )
+        if email_request:
+            logger.error("Email request failed (error_type={})", exception_type_for_log(unexpected))
+        else:
+            logger.error(
+                "Unhandled exception in /media/add endpoint: {} - {}",
+                type(unexpected).__name__,
+                unexpected,
+                exc_info=True,
+            )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Unexpected internal error: {type(unexpected).__name__}",
         ) from unexpected
     finally:
-        if rg_media_handle_id and rg_governor is not None:
-            try:
-                await rg_governor.release(rg_media_handle_id)
-            except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as rg_release_err:
-                logger.debug(
-                    "Media ingestion RG release failed for handle_id={}: {}",
-                    rg_media_handle_id,
-                    rg_release_err,
-                )
         _emit_ingestion_request_metric(
             media_type=getattr(form_data, "media_type", None),
             outcome=request_outcome,
@@ -3364,6 +3696,8 @@ async def add_media_orchestrate(
             processor="media_add_orchestrate",
             duration_seconds=time.monotonic() - request_started_at,
         )
+        # Last, so the metrics above are recorded whatever the release does (TASK-13435).
+        await ingest_slot.release()
 
 
 async def add_media_persist(
@@ -3375,6 +3709,11 @@ async def add_media_persist(
     usage_log: Any,
     response: Any = None,
     request: Request | None = None,
+    max_download_bytes: int | None = None,
+    allowed_download_content_types: set[str] | None = None,
+    trusted_source_metadata_by_url: Mapping[str, dict[str, Any]] | None = None,
+    *,
+    admit_after_duplicate_check: Callable[[], Awaitable[None]] | None = None,
 ) -> Any:
     """
     Persistence entry point used by the modular `media/add` endpoint.
@@ -3392,6 +3731,12 @@ async def add_media_persist(
         usage_log=usage_log,
         response=response,
         request=request,
+        download_options=DocumentDownloadOptions(
+            max_bytes=max_download_bytes,
+            allowed_content_types=allowed_download_content_types,
+            trusted_metadata_by_url=trusted_source_metadata_by_url,
+        ),
+        admit_after_duplicate_check=admit_after_duplicate_check,
     )
 
 
@@ -3467,12 +3812,12 @@ async def persist_primary_av_item(
     )
     extracted_keywords = metadata_for_db.get("keywords", [])
 
-    combined_keywords = set(getattr(form_data, "keywords", []) or [])
+    combined_keywords = list(getattr(form_data, "keywords", []) or [])
     if isinstance(extracted_keywords, list):
-        combined_keywords.update(
-            k.strip().lower() for k in extracted_keywords if k and isinstance(k, str) and k.strip()
+        combined_keywords.extend(
+            k.strip() for k in extracted_keywords if k and isinstance(k, str) and k.strip()
         )
-    final_keywords_list = sorted(combined_keywords)
+    final_keywords_list = sorted(dedupe_keywords(combined_keywords), key=normalize_keyword_identity)
 
     # Use original input ref for default title to match previous endpoint behavior.
     default_title = FilePath(str(original_input_ref)).stem if original_input_ref else "Untitled"
@@ -3553,7 +3898,9 @@ async def persist_primary_av_item(
                 )
 
         # Build plaintext chunks for chunk-level FTS if chunking is requested.
-        chunks_for_sql: list[dict[str, Any]] | None = None
+        chunks_for_sql: list[dict[str, Any]] | None = (
+            [] if getattr(form_data, "perform_chunking", True) is False else None
+        )
         try:
             _opts = effective_chunk_options or {}
             if _opts:
@@ -3626,16 +3973,11 @@ async def persist_primary_av_item(
                     seen_extra_keys.add(dedupe_key)
                     raw_chunk_type = ec.get("chunk_type") or "vlm"
                     try:
-                        normalized_chunk_type = _ck.normalize_chunk_type(raw_chunk_type)  # type: ignore[name-defined]
-                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                        try:
-                            from tldw_Server_API.app.core.Chunking.chunker import (  # type: ignore
-                                Chunker as _Chunker,
-                            )
+                        from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
 
-                            normalized_chunk_type = _Chunker.normalize_chunk_type(raw_chunk_type)
-                        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                            normalized_chunk_type = raw_chunk_type
+                        normalized_chunk_type = _Chunker.normalize_chunk_type(raw_chunk_type)
+                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+                        normalized_chunk_type = raw_chunk_type
                     chunks_for_sql.append(
                         {
                             "text": ec.get("text", ""),
@@ -3674,6 +4016,7 @@ async def persist_primary_av_item(
 
         media_id_result, media_uuid_result, db_message_result = await loop.run_in_executor(
             None,
+            contextvars.copy_context().run,
             _db_worker,
         )
 
@@ -3748,7 +4091,7 @@ async def persist_primary_av_item(
                         ),
                     )
 
-                write_payload = await loop.run_in_executor(None, _upsert_worker)
+                write_payload = await loop.run_in_executor(None, contextvars.copy_context().run, _upsert_worker)
                 with contextlib.suppress(_PERSISTENCE_NONCRITICAL_EXCEPTIONS):
                     emit_stt_run_write_total(
                         provider=provider_name,
@@ -3784,7 +4127,7 @@ async def persist_primary_av_item(
                         analysis_details=process_result.get("analysis_details") or {},
                     )
 
-                created_visual_docs = await loop.run_in_executor(None, _visual_docs_worker)
+                created_visual_docs = await loop.run_in_executor(None, contextvars.copy_context().run, _visual_docs_worker)
                 if created_visual_docs:
                     logger.info(
                         "Persisted {} VisualDocuments for media_id={} (input_ref={})",
@@ -3866,6 +4209,9 @@ async def persist_primary_av_item(
         )
 
 
+PreparedMediaBatch = tuple[Any, dict[str, Any] | None, LLMQuotaExceededError | None]
+
+
 async def process_batch_media(
     media_type: Any,
     urls: list[str],
@@ -3879,13 +4225,10 @@ async def process_batch_media(
     temp_dir: FilePath,
     user_id: int | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    prepare_new_items: Callable[[], Awaitable[PreparedMediaBatch]] | None = None,
 ) -> list[dict[str, Any]]:
-    """
-    Core implementation of the audio/video batch processing helper used by `/media/add`.
-
-    This function mirrors the previous endpoint-local `_process_batch_media`
-    behavior while living in the core ingestion module for shared reuse.
-    """
+    """Process audio/video, preparing analysis only after the first new item is found."""
+    analysis_refusal = None
     combined_results: list[dict[str, Any]] = []
     all_processing_sources = urls + uploaded_file_paths
     items_to_process: list[str] = []
@@ -3901,12 +4244,6 @@ async def process_batch_media(
             return bool(cancel_check())
         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
             return False
-
-    logger.debug(
-        "Starting pre-check for {} {} items...",
-        len(all_processing_sources),
-        media_type,
-    )
 
     # --- 1. Pre-check ---
     for source_path_or_url in all_processing_sources:
@@ -4009,89 +4346,30 @@ async def process_batch_media(
 
         if not getattr(form_data, "overwrite_existing", False) and str(media_type) in ["video", "audio"]:
             try:
-                model_for_check = getattr(form_data, "transcription_model", None)
-                url_clause, url_params = _build_url_match_clause(
-                    url_dedupe_candidates,
-                    column="url",
-                )
-                url_clause_alias, url_params_alias = _build_url_match_clause(
-                    url_dedupe_candidates,
-                    column="m.url",
-                )
                 if source_hash and not is_url:
 
-                    def _source_hash_precheck(db: MediaDatabase) -> Any:
+                    def _source_hash_precheck(
+                        db: MediaDatabase,
+                        *,
+                        source_hash: str = source_hash,
+                        url: str = identifier_for_check,
+                    ) -> int | None:
                         nonlocal source_hash_column_available
                         if source_hash_column_available is None:
                             source_hash_column_available = _media_has_source_hash_column(db)
-                        if source_hash_column_available:
-                            pre_check_query_template = """
-                                SELECT id
-                                FROM Media
-                                WHERE {url_clause}
-                                  AND source_hash = ?
-                                  AND is_trash = 0
-                                  AND deleted = 0
-                                LIMIT 1
-                            """
-                            pre_check_query = pre_check_query_template.format(url_clause=url_clause)  # nosec B608
-                            cursor = db.execute_query(
-                                pre_check_query,
-                                (*url_params, source_hash),
-                            )
-                            existing_record = cursor.fetchone()
-                            if not existing_record:
-                                pre_check_query_template = """
-                                    SELECT m.id
-                                    FROM Media m
-                                    JOIN DocumentVersions dv ON dv.media_id = m.id
-                                    WHERE {url_clause_alias}
-                                      AND m.is_trash = 0
-                                      AND m.deleted = 0
-                                      AND dv.deleted = 0
-                                      AND dv.safe_metadata LIKE ?
-                                    LIMIT 1
-                                """
-                                pre_check_query = pre_check_query_template.format(
-                                    url_clause_alias=url_clause_alias
-                                )  # nosec B608
-                                hash_fragment = f'%"source_hash":"{source_hash}"%'
-                                cursor = db.execute_query(
-                                    pre_check_query,
-                                    (*url_params_alias, hash_fragment),
-                                )
-                                existing_record = cursor.fetchone()
-                        else:
-                            pre_check_query_template = """
-                                SELECT m.id
-                                FROM Media m
-                                JOIN DocumentVersions dv ON dv.media_id = m.id
-                                WHERE {url_clause_alias}
-                                  AND m.is_trash = 0
-                                  AND m.deleted = 0
-                                  AND dv.deleted = 0
-                                  AND dv.safe_metadata LIKE ?
-                                LIMIT 1
-                            """
-                            pre_check_query = pre_check_query_template.format(
-                                url_clause_alias=url_clause_alias
-                            )  # nosec B608
-                            hash_fragment = f'%"source_hash":"{source_hash}"%'
-                            cursor = db.execute_query(
-                                pre_check_query,
-                                (*url_params_alias, hash_fragment),
-                            )
-                            existing_record = cursor.fetchone()
-                        return existing_record
+                        return MediaLookupRepository(db).local_upload_id_by_source_hash(
+                            url,
+                            source_hash,
+                            source_hash_column_available=source_hash_column_available is not False,
+                        )
 
-                    existing_record = _with_media_db_session(
+                    existing_id = _with_media_db_session(
                         db_path=db_path,
                         client_id=client_id,
                         operation=_source_hash_precheck,
                     )
 
-                    if existing_record:
-                        existing_id = existing_record["id"]
+                    if existing_id is not None:
                         should_process = False
                         reason = (
                             f"Media exists (ID: {existing_id}) with the same filename "
@@ -4105,20 +4383,28 @@ async def process_batch_media(
                     should_process = True
                     reason = "Local file pre-check skipped (no source hash available)."
                 else:
+                    url_clause, url_params = _build_url_match_clause(url_dedupe_candidates)
 
-                    def _url_precheck(db: MediaDatabase) -> Any:
+                    def _url_precheck(db: MediaDatabase, *, url_clause=url_clause, url_params=url_params) -> Any:
+                        owner_clause = (
+                            "AND COALESCE(CAST(m.owner_user_id AS TEXT),m.client_id) = ? AND m.system_operation_id IS NULL"
+                            if getattr(db, "backend_type", None) == BackendType.POSTGRESQL
+                            else ""
+                        )
+                        owner_params = (media_owner_identity(db.client_id),) if owner_clause else ()
                         pre_check_query_template = """
-                                          SELECT id
-                                          FROM Media
+                                          SELECT m.id
+                                          FROM Media m
                                           WHERE {url_clause}
                                             AND is_trash = 0
                                             AND deleted = 0
+                                          {owner_clause}
                                           LIMIT 1
                                           """
-                        pre_check_query = pre_check_query_template.format(url_clause=url_clause)  # nosec B608
+                        pre_check_query = pre_check_query_template.format(url_clause=url_clause, owner_clause=owner_clause)  # nosec B608
                         cursor = db.execute_query(
                             pre_check_query,
-                            url_params,
+                            (*url_params, *owner_params),
                         )
                         return cursor.fetchone()
 
@@ -4169,6 +4455,9 @@ async def process_batch_media(
             reason = "Overwrite requested or not applicable, proceeding regardless " "of existence."
 
         if should_process:
+            if prepare_new_items is not None:
+                form_data, chunk_options, analysis_refusal = await prepare_new_items()
+                prepare_new_items = None
             reused_process_result = await _maybe_build_reused_transcript_process_result(
                 media_type=str(media_type),
                 original_input_ref=str(input_ref),
@@ -4177,6 +4466,7 @@ async def process_batch_media(
                 form_data=form_data,
                 chunk_options=chunk_options,
                 loop=loop,
+                analysis_refusal=analysis_refusal,
             )
             if reused_process_result is not None:
                 if pre_check_warning:
@@ -4190,7 +4480,9 @@ async def process_batch_media(
 
         if not should_process:
             logger.info("Skipping processing for {}: {}", input_ref, reason)
-            skipped_warnings = [pre_check_warning] if pre_check_warning else None
+            skipped_warnings = [pre_check_warning] if pre_check_warning else []
+            if media_analysis_requested(form_data) or analysis_refusal is not None:
+                skipped_warnings.append(DUPLICATE_ANALYSIS_WARNING)
             skipped_result = {
                 "status": "Skipped",
                 "input_ref": input_ref,
@@ -4207,7 +4499,7 @@ async def process_batch_media(
                 "summary": None,
                 "analysis_details": None,
                 "error": None,
-                "warnings": skipped_warnings,
+                "warnings": skipped_warnings or None,
                 "db_message": "Skipped processing, no DB action.",
             }
             combined_results.append(skipped_result)
@@ -4581,6 +4873,7 @@ async def process_batch_media(
             process_result=process_result,
             user_id=user_id,
             form_data=form_data,
+            source_db_path=db_path,
         )
 
         final_batch_results.append(process_result)
@@ -4629,6 +4922,31 @@ async def process_batch_media(
     return final_standardized_results
 
 
+_PDF_SAVE_CANCELLED = object()
+
+
+def _document_processing_cancelled(
+    result: dict[str, Any], cancel_check: Callable[[], bool] | None
+) -> bool:
+    if result.get("status") == "Cancelled":
+        return True
+    if cancel_check is not None:
+        with contextlib.suppress(_PERSISTENCE_NONCRITICAL_EXCEPTIONS):
+            return bool(cancel_check())
+    return False
+
+
+def _mark_document_processing_cancelled(result: dict[str, Any]) -> None:
+    result.update(
+        status="Cancelled",
+        error="Cancelled by user",
+        db_message="DB operation skipped (cancelled).",
+        db_id=None,
+        media_uuid=None,
+        warnings=result.get("warnings") or None,
+    )
+
+
 async def process_document_like_item(
     item_input_ref: str,
     processing_source: str,
@@ -4640,8 +4958,15 @@ async def process_document_like_item(
     loop: asyncio.AbstractEventLoop,
     db_path: str,
     client_id: str,
+    email_tenant_id: str | None = None,
     user_id: int | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    max_download_bytes: int | None = None,
+    allowed_download_content_types: set[str] | None = None,
+    trusted_source_metadata_by_url: Mapping[str, dict[str, Any]] | None = None,
+    *,
+    file_validator: Any | None = None,
+    process_document_content: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     """
     Core helper that handles download/prep, processing, and DB persistence for
@@ -4651,14 +4976,12 @@ async def process_document_like_item(
     This mirrors the behavior of the previous endpoint-local
     `_process_document_like_item` implementation while living in core.
     """
-    # Resolve media-module exports when available so validator monkeypatching
-    # (`endpoints.media.file_validator_instance`) continues to apply.
-    try:  # type: ignore[assignment]
-        from tldw_Server_API.app.api.v1.endpoints import (  # type: ignore
-            media as _media_mod,
+    if file_validator is None:
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
+            get_default_file_validator,
         )
-    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - ultra-minimal profiles
-        _media_mod = None  # type: ignore[assignment]
+
+        file_validator = get_default_file_validator()
 
     final_result: dict[str, Any] = {
         "status": "Pending",
@@ -4688,7 +5011,10 @@ async def process_document_like_item(
 
     try:
         if is_url:
-            logger.info("Downloading URL: {}", redact_url_for_log(processing_source))
+            if media_type == "email":
+                logger.bind(stage="process_document_like_item").info("Email ingestion event")
+            else:
+                logger.info("Downloading URL: {}", redact_url_for_log(processing_source))
             # SSRF guard for individual item
             try:
                 from tldw_Server_API.app.core.Security.url_validation import (  # type: ignore
@@ -4702,11 +5028,14 @@ async def process_document_like_item(
                 # still execute the ingestion path.
                 detail = getattr(exc, "detail", "")
                 if is_test_mode() and isinstance(detail, str) and "Host could not be resolved" in detail:
-                    logger.warning(
-                        "TEST_MODE: ignoring host resolution error for {}: {}",
-                        processing_source,
-                        detail,
-                    )
+                    if media_type == "email":
+                        logger.bind(stage="process_document_like_item").warning("Email ingestion event")
+                    else:
+                        logger.warning(
+                            "TEST_MODE: ignoring host resolution error for {}: {}",
+                            processing_source,
+                            detail,
+                        )
                 else:
                     get_metrics_registry().increment(
                         "security_ssrf_block_total",
@@ -4732,7 +5061,9 @@ async def process_document_like_item(
                 target_dir=temp_dir,
                 allowed_extensions=allowed_extensions,
                 check_extension=check_extension,
-                media_type_key=None,
+                allowed_content_types=allowed_download_content_types,
+                max_bytes=max_download_bytes,
+                media_type_key=str(media_type),
             )
             if downloaded_path and isinstance(downloaded_path, FilePath) and downloaded_path.exists():
                 safe_downloaded_path = resolve_safe_local_path(
@@ -4748,7 +5079,7 @@ async def process_document_like_item(
                     processing_filename=processing_filename,
                     media_type=media_type,
                     form_data=form_data,
-                    media_mod=_media_mod,
+                    file_validator=file_validator,
                     allowed_extensions=allowed_extensions,
                 )
 
@@ -4800,10 +5131,13 @@ async def process_document_like_item(
                     except HTTPException:
                         raise
                     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as quota_err:
-                        logger.warning(
-                            "Per-item quota check failed (non-fatal): {}",
-                            quota_err,
-                        )
+                        if media_type == "email":
+                            logger.bind(stage="process_document_like_item", error_type=type(quota_err).__name__[:80]).warning("Email ingestion event")
+                        else:
+                            logger.warning(
+                                "Per-item quota check failed (non-fatal): {}",
+                                quota_err,
+                            )
 
                 # Read bytes for types that operate on raw content.
                 if str(media_type) in {"pdf", "email"}:
@@ -4852,6 +5186,9 @@ async def process_document_like_item(
             final_result["processing_source"] = processing_source
 
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as prep_err:
+        # Includes HTTPException on purpose: an SSRF block or per-URL quota rejection
+        # fails this item only. Callers (the /media/add gather, the ingest-jobs
+        # worker, the reading service) expect an Error result, not a raise.
         error_detail = str(getattr(prep_err, "detail", prep_err))
         prep_error_type = type(prep_err).__name__
         temp_dir_exists: bool | None = None
@@ -4871,25 +5208,46 @@ async def process_document_like_item(
             with contextlib.suppress(_PERSISTENCE_NONCRITICAL_EXCEPTIONS):
                 downloaded_path_exists = downloaded_path.exists()
 
-        logger.exception(
-            "File preparation/download error for {}: {} ({}) | context: "
-            "is_url={} temp_dir={} temp_dir_exists={} processing_source={} "
-            "processing_source_exists={} downloaded_path={} downloaded_path_exists={} "
-            "processing_filepath={} processing_filepath_exists={} processing_filename={}",
-            item_input_ref,
-            error_detail,
-            prep_error_type,
-            is_url,
-            temp_dir,
-            temp_dir_exists,
-            processing_source,
-            processing_source_exists,
-            downloaded_path,
-            downloaded_path_exists,
-            processing_filepath,
-            processing_filepath_exists,
-            processing_filename,
-        )
+        correlation_id = str(uuid4()) if media_type == "email" else None
+        if media_type == "email":
+            safe_error_type = exception_type_for_log(prep_err)
+            stack_frames = exception_frames_for_log(prep_err)
+            logger.bind(
+                stage="email_file_preparation",
+                correlation_id=correlation_id,
+                error_type=safe_error_type,
+                stack_frames=stack_frames,
+                is_url=is_url,
+                temp_dir_exists=temp_dir_exists,
+                processing_source_exists=processing_source_exists,
+                processing_filepath_exists=processing_filepath_exists,
+                downloaded_path_exists=downloaded_path_exists,
+            ).error(
+                "Email file preparation/download failed (error_id={}, error_type={}, stack_frames={})",
+                correlation_id,
+                safe_error_type,
+                stack_frames,
+            )
+        else:
+            logger.exception(
+                "File preparation/download error for {}: {} ({}) | context: "
+                "is_url={} temp_dir={} temp_dir_exists={} processing_source={} "
+                "processing_source_exists={} downloaded_path={} downloaded_path_exists={} "
+                "processing_filepath={} processing_filepath_exists={} processing_filename={}",
+                item_input_ref,
+                error_detail,
+                prep_error_type,
+                is_url,
+                temp_dir,
+                temp_dir_exists,
+                processing_source,
+                processing_source_exists,
+                downloaded_path,
+                downloaded_path_exists,
+                processing_filepath,
+                processing_filepath_exists,
+                processing_filename,
+            )
         validation_reason = _classify_ingestion_validation_failure_reason(error_detail)
         if validation_reason != "other":
             _emit_ingestion_validation_failure_metric(
@@ -4899,9 +5257,15 @@ async def process_document_like_item(
         final_result.update(
             {
                 "status": "Error",
-                "error": f"File preparation/download failed: {error_detail}",
+                "error": (
+                    "File preparation/download failed."
+                    if media_type == "email"
+                    else f"File preparation/download failed: {error_detail}"
+                ),
             },
         )
+        if correlation_id:
+            final_result["error"] += f" [error_id={correlation_id}]"
         if not final_result.get("warnings"):
             final_result["warnings"] = None
         return final_result
@@ -4969,19 +5333,7 @@ async def process_document_like_item(
                 raise ValueError("Document processing requires a file path.")
             import tldw_Server_API.app.core.Ingestion_Media_Processing.Plaintext.Plaintext_Files as docs  # type: ignore  # noqa: E501
 
-            # Prefer endpoint-exported `media.process_document_content` so
-            # tests can patch it; fall back to the core implementation.
-            if _media_mod is not None:
-                try:
-                    processing_func = getattr(  # type: ignore[assignment]
-                        _media_mod,
-                        "process_document_content",
-                        docs.process_document_content,
-                    )
-                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - defensive
-                    processing_func = docs.process_document_content
-            else:  # pragma: no cover - minimal profiles
-                processing_func = docs.process_document_content
+            processing_func = process_document_content or docs.process_document_content
 
             specific_args = {
                 "doc_path": processing_filepath,
@@ -4993,17 +5345,7 @@ async def process_document_like_item(
                 raise ValueError("JSON processing requires a file path.")
             import tldw_Server_API.app.core.Ingestion_Media_Processing.Plaintext.Plaintext_Files as docs  # type: ignore  # noqa: E501
 
-            if _media_mod is not None:
-                try:
-                    processing_func = getattr(  # type: ignore[assignment]
-                        _media_mod,
-                        "process_document_content",
-                        docs.process_document_content,
-                    )
-                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - defensive
-                    processing_func = docs.process_document_content
-            else:  # pragma: no cover
-                processing_func = docs.process_document_content
+            processing_func = process_document_content or docs.process_document_content
 
             specific_args = {
                 "doc_path": processing_filepath,
@@ -5119,6 +5461,13 @@ async def process_document_like_item(
                 f"Processor not implemented for media type: '{media_type}'",
             )
 
+        if media_type == "email":
+            specific_args.update({
+                "extract_attachments": getattr(form_data, "extract_attachments", None),
+                "attachment_mime_allowlist": getattr(form_data, "attachment_mime_allowlist", None),
+                "attachment_mime_denylist": getattr(form_data, "attachment_mime_denylist", None),
+            })
+
         all_args = {**common_args, **specific_args}
         final_args = all_args
 
@@ -5128,12 +5477,15 @@ async def process_document_like_item(
                 "__name__",
                 str(processing_func),
             )
-            logger.info(
-                "Calling document-like processor '{}' for '{}' {}",
-                func_name,
-                item_input_ref,
-                "in executor" if run_in_executor else "directly",
-            )
+            if media_type == "email":
+                logger.bind(stage="process_document_like_item").info("Email ingestion event")
+            else:
+                logger.info(
+                    "Calling document-like processor '{}' for '{}' {}",
+                    func_name,
+                    item_input_ref,
+                    "in executor" if run_in_executor else "directly",
+                )
             if run_in_executor:
                 target_func = functools.partial(processing_func, **final_args)
                 process_result_dict = await loop.run_in_executor(
@@ -5191,14 +5543,13 @@ async def process_document_like_item(
                             )
                             if isinstance(keywords_from_form, list):
                                 base_keywords = [
-                                    str(keyword).strip().lower() for keyword in keywords_from_form if keyword
+                                    str(keyword).strip() for keyword in keywords_from_form if keyword
                                 ]
                         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                             base_keywords = []
                         merged = sorted(
-                            set(
-                                (final_result.get("keywords") or []) + base_keywords + [archive_keyword],
-                            ),
+                            dedupe_keywords((final_result.get("keywords") or []) + base_keywords + [archive_keyword]),
+                            key=normalize_keyword_identity,
                         )
                         final_result["keywords"] = merged
                 except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
@@ -5243,9 +5594,12 @@ async def process_document_like_item(
                     proc_warnings = None
 
             if isinstance(proc_warnings, list):
-                if not isinstance(final_result.get("warnings"), list):
-                    final_result["warnings"] = []
-                final_result["warnings"].extend(proc_warnings)
+                if final_result.get("warnings") is proc_warnings:
+                    # update(process_result_dict) already copied this reference.
+                    # Own the list rather than extending (and mutating) it with itself.
+                    final_result["warnings"] = list(proc_warnings)
+                else:
+                    _ensure_warnings_list(final_result).extend(proc_warnings)
             elif proc_warnings:
                 if not isinstance(final_result.get("warnings"), list):
                     final_result["warnings"] = []
@@ -5259,12 +5613,15 @@ async def process_document_like_item(
             )
 
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as proc_err:
-        logger.error(
-            "Error during processing call for {}: {}",
-            item_input_ref,
-            proc_err,
-            exc_info=True,
-        )
+        if media_type == "email":
+            logger.bind(stage="process_document_like_item", error_type=type(proc_err).__name__[:80]).error("Email ingestion event")
+        else:
+            logger.error(
+                "Error during processing call for {}: {}",
+                item_input_ref,
+                proc_err,
+                exc_info=True,
+            )
         final_result.update(
             {
                 "status": "Error",
@@ -5277,23 +5634,9 @@ async def process_document_like_item(
     final_result["input_ref"] = item_input_ref
     final_result["media_type"] = media_type
 
-    if cancel_check is not None:
-        try:
-            if cancel_check():
-                final_result.update(
-                    {
-                        "status": "Cancelled",
-                        "error": "Cancelled by user",
-                        "db_message": "DB operation skipped (cancelled).",
-                        "db_id": None,
-                        "media_uuid": None,
-                    },
-                )
-                if not final_result.get("warnings"):
-                    final_result["warnings"] = None
-                return final_result
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-            pass
+    if _document_processing_cancelled(final_result, cancel_check):
+        _mark_document_processing_cancelled(final_result)
+        return final_result
 
     _enforce_metadata_contract_on_result(
         result=final_result,
@@ -5302,6 +5645,14 @@ async def process_document_like_item(
         path_kind="url" if is_url else "upload",
         processor=f"{_coerce_ingestion_label(media_type)}_document_like_processor",
     )
+
+    if is_url and trusted_source_metadata_by_url:
+        trusted_metadata = trusted_source_metadata_by_url.get(processing_source)
+        if isinstance(trusted_metadata, dict):
+            extracted_metadata = final_result.get("metadata")
+            merged_metadata = dict(extracted_metadata) if isinstance(extracted_metadata, dict) else {}
+            merged_metadata.update(trusted_metadata)
+            final_result["metadata"] = merged_metadata
 
     if final_result.get("status") in ["Success", "Warning"]:
         try:
@@ -5320,6 +5671,9 @@ async def process_document_like_item(
                 f"Claim extraction failed: {claims_err}",
             )
             claims_context = None
+        if _document_processing_cancelled(final_result, cancel_check):
+            _mark_document_processing_cancelled(final_result)
+            return final_result
         await persist_doc_item_and_children(
             final_result=final_result,
             form_data=form_data,
@@ -5330,6 +5684,7 @@ async def process_document_like_item(
             path_kind="url" if is_url else "upload",
             db_path=db_path,
             client_id=client_id,
+            email_tenant_id=email_tenant_id,
             loop=loop,
             claims_context=claims_context,
         )
@@ -5352,6 +5707,21 @@ async def process_document_like_item(
     return final_result
 
 
+def is_bodyless_parsed_email(result: dict[str, Any]) -> bool:
+    """Recognize successful parsed mail; synthetic envelopes lack email fields."""
+    metadata = result.get("metadata")
+    if not isinstance(metadata, dict) or metadata.get("parser_used") != "builtin-email":
+        return False
+    email_metadata = metadata.get("email")
+    return (
+        result.get("status") in ("Success", "Warning")
+        and isinstance(email_metadata, dict)
+        and isinstance(email_metadata.get("format"), str)
+        and bool(email_metadata["format"])
+        and isinstance(email_metadata.get("headers_map"), dict)
+    )
+
+
 async def persist_doc_item_and_children(
     *,
     final_result: dict[str, Any],
@@ -5365,11 +5735,15 @@ async def persist_doc_item_and_children(
     client_id: str,
     loop: Any,
     claims_context: dict[str, Any] | None,
+    email_tenant_id: str | None = None,
 ) -> None:
     """
     Persist a single document/email item (and any children) produced by the /add
     orchestration, mirroring the previous post-processing DB logic.
     """
+
+    resolved_email_tenant_id = email_tenant_id or str(client_id)
+    email_scope = get_scope() if media_type == "email" else None
     content_for_db = final_result.get("content", "")
     analysis_for_db = final_result.get("summary") or final_result.get("analysis")
     metadata_for_db = final_result.get("metadata", {}) or {}
@@ -5391,9 +5765,9 @@ async def persist_doc_item_and_children(
             final_result["metadata"] = metadata_for_db
 
     extracted_keywords = final_result.get("keywords", [])
-    combined_keywords = set(getattr(form_data, "keywords", None) or [])
+    combined_keywords = list(getattr(form_data, "keywords", None) or [])
     if isinstance(extracted_keywords, list):
-        combined_keywords.update(k.strip().lower() for k in extracted_keywords if isinstance(k, str) and k.strip())
+        combined_keywords.extend(k.strip() for k in extracted_keywords if isinstance(k, str) and k.strip())
 
     try:
         if media_type == "email":
@@ -5404,19 +5778,23 @@ async def persist_doc_item_and_children(
                         child_keywords = child.get("keywords") or []
                         for kw in child_keywords:
                             if isinstance(kw, str) and kw.strip():
-                                combined_keywords.add(kw.strip())
+                                combined_keywords.append(kw.strip())
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
         pass
 
     try:
-        if media_type == "email" and getattr(form_data, "ingest_attachments", False):
+        if media_type == "email" and (
+            getattr(form_data, "ingest_attachments", False)
+            if getattr(form_data, "extract_attachments", None) is None
+            else getattr(form_data, "extract_attachments", False)
+        ):
             parent_msg_id = None
             try:
                 parent_msg_id = ((metadata_for_db or {}).get("email") or {}).get("message_id")
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                 parent_msg_id = None
             if parent_msg_id:
-                combined_keywords.add(f"email_group:{str(parent_msg_id)}")
+                combined_keywords.append(f"email_group:{str(parent_msg_id)}")
         if media_type == "email" and (
             getattr(form_data, "accept_archives", False)
             or getattr(form_data, "accept_mbox", False)
@@ -5428,28 +5806,34 @@ async def persist_doc_item_and_children(
                     lower = str(arch_name).lower()
                     if lower.endswith(".zip"):
                         arch_tag = f"email_archive:{FilePath(arch_name).stem}"
-                        combined_keywords.add(arch_tag)
+                        combined_keywords.append(arch_tag)
                     elif lower.endswith(".mbox"):
                         arch_tag = f"email_mbox:{FilePath(arch_name).stem}"
-                        combined_keywords.add(arch_tag)
+                        combined_keywords.append(arch_tag)
                     elif lower.endswith(".pst") or lower.endswith(".ost"):
                         pst_tag = f"email_pst:{FilePath(arch_name).stem}"
-                        combined_keywords.add(pst_tag)
+                        combined_keywords.append(pst_tag)
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                 pass
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
         pass
 
-    final_keywords_list = sorted(combined_keywords)
+    final_keywords_list = sorted(dedupe_keywords(combined_keywords), key=normalize_keyword_identity)
     try:
         final_result["keywords"] = final_keywords_list
-        logger.info(
-            "Archive parent keywords set for {}: {}",
-            item_input_ref,
-            final_keywords_list,
-        )
+        if media_type == "email":
+            logger.bind(stage="persist_doc_item_and_children").info("Email ingestion event")
+        else:
+            logger.info(
+                "Archive parent keywords set for {}: {}",
+                item_input_ref,
+                final_keywords_list,
+            )
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as kw_err:
-        logger.warning("Failed to set parent keywords for {}: {}", item_input_ref, kw_err)
+        if media_type == "email":
+            logger.bind(stage="persist_doc_item_and_children", error_type=type(kw_err).__name__[:80]).warning("Email ingestion event")
+        else:
+            logger.warning("Failed to set parent keywords for {}: {}", item_input_ref, kw_err)
 
     model_used = metadata_for_db.get("parser_used", "Imported")
     if not model_used and media_type == "pdf":
@@ -5463,12 +5847,18 @@ async def persist_doc_item_and_children(
         getattr(form_data, "author", None) or "Unknown",
     )
 
-    if content_for_db:
+    if content_for_db or (media_type == "email" and is_bodyless_parsed_email(final_result)):
+        # Empty text is valid for genuine email nodes, including attachment-only parents.
+        if content_for_db is None:
+            content_for_db = ""
         try:
-            logger.info(
-                "Attempting DB persistence for item: {} using user DB",
-                item_input_ref,
-            )
+            if media_type == "email":
+                logger.bind(stage="persist_doc_item_and_children").info("Email ingestion event")
+            else:
+                logger.info(
+                    "Attempting DB persistence for item: {} using user DB",
+                    item_input_ref,
+                )
             safe_meta: dict[str, Any] = {}
             try:
                 safe_meta = build_safe_metadata_subset(metadata_for_db)
@@ -5499,7 +5889,9 @@ async def persist_doc_item_and_children(
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                 source_hash_for_db = None
 
-            chunks_for_sql: list[dict[str, Any]] | None = None
+            chunks_for_sql: list[dict[str, Any]] | None = (
+                [] if getattr(form_data, "perform_chunking", True) is False else None
+            )
             try:
                 opts = resolved_chunk_options or {}
                 if opts:
@@ -5557,28 +5949,30 @@ async def persist_doc_item_and_children(
             def _db_worker() -> Any:
                 def _persist_document(worker_db: MediaDatabase) -> Any:
                     media_writer = _resolve_media_writer(worker_db)
+                    if not pdf_job_step_allowed(PDF_SAVE_PROGRESS_PERCENT, "Saving media"):
+                        return _PDF_SAVE_CANCELLED
                     media_id_local, media_uuid_local, db_message_local = media_writer.add_media_with_keywords(
                         **db_add_kwargs
                     )
                     email_graph_local: dict[str, Any] | None = None
                     if media_type == "email" and media_id_local:
+                        native_persist_started = time.perf_counter()
                         if _is_email_native_persist_enabled():
                             try:
+                                saved_metadata, saved_body = read_persisted_email_content(
+                                    worker_db, int(media_id_local), tenant_id=resolved_email_tenant_id,
+                                )
                                 email_graph_local = worker_db.upsert_email_message_graph(
                                     media_id=int(media_id_local),
-                                    metadata=metadata_for_db if isinstance(metadata_for_db, dict) else {},
-                                    body_text=str(content_for_db or ""),
-                                    tenant_id=str(client_id),
+                                    metadata=saved_metadata,
+                                    body_text=saved_body,
+                                    tenant_id=resolved_email_tenant_id,
                                     provider="upload",
                                     source_key=str(processing_filename or item_input_ref or "upload"),
-                                    labels=(
-                                        (metadata_for_db or {}).get("labels")
-                                        if isinstance(metadata_for_db, dict)
-                                        else None
-                                    ),
                                 )
                                 _emit_email_native_persist_metric(
                                     path_kind="primary",
+                                    duration_seconds=time.perf_counter() - native_persist_started,
                                     outcome=(
                                         "success"
                                         if isinstance(email_graph_local, dict)
@@ -5587,17 +5981,16 @@ async def persist_doc_item_and_children(
                                     ),
                                 )
                             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-                                logger.debug(
-                                    "Email native upsert skipped due to non-fatal error (primary): {}",
-                                    exc,
-                                )
+                                logger.bind(path_kind="primary", error_type=type(exc).__name__[:80]).warning("Email native persistence failed (error_type={})", type(exc).__name__[:80])
                                 _emit_email_native_persist_metric(
                                     path_kind="primary",
+                                    duration_seconds=time.perf_counter() - native_persist_started,
                                     outcome="error",
                                 )
                         else:
                             _emit_email_native_persist_metric(
                                 path_kind="primary",
+                                duration_seconds=time.perf_counter() - native_persist_started,
                                 outcome="skipped_flag",
                             )
                     return (
@@ -5611,12 +6004,17 @@ async def persist_doc_item_and_children(
                     db_path=db_path,
                     client_id=client_id,
                     operation=_persist_document,
+                    scope=email_scope,
                 )
 
             db_worker_result = await loop.run_in_executor(  # type: ignore[arg-type]
                 None,
+                contextvars.copy_context().run,
                 _db_worker,
             )
+            if db_worker_result is _PDF_SAVE_CANCELLED:
+                _mark_document_processing_cancelled(final_result)
+                return
             if isinstance(db_worker_result, tuple) and len(db_worker_result) == 4:
                 (
                     media_id_result,
@@ -5651,58 +6049,45 @@ async def persist_doc_item_and_children(
                 chunk_method=(resolved_chunk_options or {}).get("method"),
                 chunk_count=len(chunks_for_sql) if isinstance(chunks_for_sql, list) else 0,
             )
-            logger.info(
-                "DB persistence result for {}: ID={}, UUID={}, Msg='{}'",
-                item_input_ref,
-                media_id_result,
-                media_uuid_result,
-                db_message_result,
-            )
+            if media_type == "email":
+                logger.bind(stage="persist_doc_item_and_children").info("Email ingestion event")
+            else:
+                logger.info(
+                    "DB persistence result for {}: ID={}, UUID={}, Msg='{}'",
+                    item_input_ref,
+                    media_id_result,
+                    media_uuid_result,
+                    db_message_result,
+                )
 
             try:
-                if media_type == "email" and getattr(form_data, "ingest_attachments", False):
+                if media_type == "email" and (
+                    getattr(form_data, "ingest_attachments", False)
+                    if getattr(form_data, "extract_attachments", None) is None
+                    else getattr(form_data, "extract_attachments", False)
+                ):
                     children = final_result.get("children") or []
                     if isinstance(children, list) and children:
                         if any(isinstance(child, dict) and child.get("status") != "Success" for child in children):
                             final_result["child_db_results"] = None
                         else:
                             child_db_results: list[dict[str, Any]] = []
-                            for child in children:
+                            pending_children = [
+                                (child, media_uuid_result, item_input_ref) for child in reversed(children)
+                            ]
+                            while pending_children:
+                                child, parent_media_uuid, parent_source = pending_children.pop()
+                                if not isinstance(child, dict) or child.get("status") != "Success":
+                                    continue
                                 try:
                                     child_content = child.get("content")
                                     child_meta = child.get("metadata") or {}
                                     if not child_content:
-                                        continue
-                                    allowed_keys_child = {
-                                        "title",
-                                        "author",
-                                        "doi",
-                                        "pmid",
-                                        "pmcid",
-                                        "arxiv_id",
-                                        "s2_paper_id",
-                                        "url",
-                                        "pdf_url",
-                                        "pmc_url",
-                                        "date",
-                                        "year",
-                                        "venue",
-                                        "journal",
-                                        "license",
-                                        "license_url",
-                                        "publisher",
-                                        "source",
-                                        "creators",
-                                        "rights",
-                                        "parent_media_uuid",
-                                    }
-                                    safe_child_meta = {
-                                        key: value
-                                        for key, value in child_meta.items()
-                                        if key in allowed_keys_child
-                                        and isinstance(value, (str, int, float, bool, list))
-                                    }
-                                    safe_child_meta["parent_media_uuid"] = media_uuid_result
+                                        if not is_bodyless_parsed_email(child):
+                                            continue
+                                        child_content = ""
+                                    safe_child_meta = build_safe_metadata_subset(child_meta)
+                                    safe_child_meta["parent_media_uuid"] = parent_media_uuid
                                     try:
                                         from tldw_Server_API.app.core.Utils.metadata_utils import (  # type: ignore
                                             normalize_safe_metadata,
@@ -5713,7 +6098,9 @@ async def persist_doc_item_and_children(
                                     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                                         safe_child_meta_json = None
 
-                                    child_chunks_for_sql: list[dict[str, Any]] | None = None
+                                    child_chunks_for_sql: list[dict[str, Any]] | None = (
+                                        [] if getattr(form_data, "perform_chunking", True) is False else None
+                                    )
                                     try:
                                         opts_child = resolved_chunk_options or {}
                                         if opts_child:
@@ -5764,7 +6151,7 @@ async def persist_doc_item_and_children(
                                         getattr(form_data, "author", None) or "Unknown",
                                     )
                                     child_url = (
-                                        f"{item_input_ref}::child::" f"{child_meta.get('filename') or child_title}"
+                                        f"{parent_source}::child::" f"{child_meta.get('filename') or child_title}"
                                     )
 
                                     def _db_child_worker(
@@ -5805,18 +6192,23 @@ async def persist_doc_item_and_children(
                                                 )
                                             )
                                             if media_type_local == "email" and child_id_local:
+                                                native_persist_started = time.perf_counter()
                                                 if _is_email_native_persist_enabled():
                                                     try:
+                                                        saved_metadata, saved_body = read_persisted_email_content(
+                                                            worker_db, int(child_id_local), tenant_id=resolved_email_tenant_id,
+                                                        )
                                                         child_email_graph_local = worker_db.upsert_email_message_graph(
                                                             media_id=int(child_id_local),
-                                                            metadata=child_metadata_local,
-                                                            body_text=str(child_content or ""),
-                                                            tenant_id=str(client_id_local),
+                                                            metadata=saved_metadata,
+                                                            body_text=saved_body,
+                                                            tenant_id=resolved_email_tenant_id,
                                                             provider="upload",
                                                             source_key=str(child_url),
                                                         )
                                                         _emit_email_native_persist_metric(
                                                             path_kind="attachment_child",
+                                                            duration_seconds=time.perf_counter() - native_persist_started,
                                                             outcome=(
                                                                 "success"
                                                                 if isinstance(child_email_graph_local, dict)
@@ -5825,17 +6217,16 @@ async def persist_doc_item_and_children(
                                                             ),
                                                         )
                                                     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-                                                        logger.debug(
-                                                            "Email native upsert skipped due to non-fatal error (attachment_child): {}",
-                                                            exc,
-                                                        )
+                                                        logger.bind(path_kind="attachment_child", error_type=type(exc).__name__[:80]).warning("Email native persistence failed (error_type={})", type(exc).__name__[:80])
                                                         _emit_email_native_persist_metric(
                                                             path_kind="attachment_child",
+                                                            duration_seconds=time.perf_counter() - native_persist_started,
                                                             outcome="error",
                                                         )
                                                 else:
                                                     _emit_email_native_persist_metric(
                                                         path_kind="attachment_child",
+                                                        duration_seconds=time.perf_counter() - native_persist_started,
                                                         outcome="skipped_flag",
                                                     )
                                             return child_id_local, child_uuid_local, child_msg_local
@@ -5844,6 +6235,7 @@ async def persist_doc_item_and_children(
                                             db_path=db_path_local,
                                             client_id=client_id_local,
                                             operation=_persist_child,
+                                            scope=email_scope,
                                         )
 
                                     (
@@ -5852,6 +6244,7 @@ async def persist_doc_item_and_children(
                                         child_msg,
                                     ) = await loop.run_in_executor(  # type: ignore[arg-type]
                                         None,
+                                        contextvars.copy_context().run,
                                         _db_child_worker,
                                     )
                                     await _enforce_chunk_consistency_after_persist(
@@ -5886,23 +6279,36 @@ async def persist_doc_item_and_children(
                                             "title": child_title,
                                         }
                                     )
+                                    if child_id and child_uuid:
+                                        descendants = child.get("children") or []
+                                        if isinstance(descendants, list):
+                                            pending_children.extend(
+                                                (descendant, child_uuid, child_url)
+                                                for descendant in reversed(descendants)
+                                            )
                                 except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as child_db_err:
-                                    logger.warning(
-                                        "Child email persistence failed: {}",
-                                        child_db_err,
-                                    )
+                                    if media_type == "email":
+                                        logger.bind(stage="persist_doc_item_and_children", error_type=type(child_db_err).__name__[:80]).warning("Email ingestion event")
+                                    else:
+                                        logger.warning(
+                                            "Child email persistence failed: {}",
+                                            child_db_err,
+                                        )
                             if child_db_results:
                                 final_result["child_db_results"] = child_db_results
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                 pass
 
         except (DatabaseError, InputError, ConflictError) as db_err:
-            logger.error(
-                "Database operation failed for {}: {}",
-                item_input_ref,
-                db_err,
-                exc_info=True,
-            )
+            if media_type == "email":
+                logger.bind(stage="persist_doc_item_and_children", error_type=type(db_err).__name__[:80]).error("Email ingestion event")
+            else:
+                logger.error(
+                    "Database operation failed for {}: {}",
+                    item_input_ref,
+                    db_err,
+                    exc_info=True,
+                )
             final_result["status"] = "Warning"
             final_result["error"] = (final_result.get("error") or "") + f" | DB Error: {db_err}"
             if not isinstance(final_result.get("warnings"), list):
@@ -5912,12 +6318,15 @@ async def persist_doc_item_and_children(
             final_result["db_id"] = None
             final_result["media_uuid"] = None
         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(
-                "Unexpected error during DB persistence for {}: {}",
-                item_input_ref,
-                exc,
-                exc_info=True,
-            )
+            if media_type == "email":
+                logger.bind(stage="persist_doc_item_and_children", error_type=type(exc).__name__[:80]).error("Email ingestion event")
+            else:
+                logger.error(
+                    "Unexpected error during DB persistence for {}: {}",
+                    item_input_ref,
+                    exc,
+                    exc_info=True,
+                )
             final_result["status"] = "Warning"
             final_result["error"] = final_result.get("error") or ""
             if not isinstance(final_result.get("warnings"), list):
@@ -5941,227 +6350,226 @@ async def persist_doc_item_and_children(
                         persisted_any_children = False
                     else:
                         child_db_results = []
-                        for child in children:
-                            try:
-                                child_content = child.get("content")
-                                child_meta = child.get("metadata") or {}
-                                if not child_content:
+                        async with _archive_media_db_worker(
+                            db_path=db_path, client_id=client_id,
+                        ) as run_archive_operation:
+                            pending_children = [
+                                (child, None, item_input_ref) for child in reversed(children)
+                            ]
+                            while pending_children:
+                                child, parent_media_uuid, parent_source = pending_children.pop()
+                                if not isinstance(child, dict) or child.get("status") != "Success":
                                     continue
-                                allowed_keys_child = {
-                                    "title",
-                                    "author",
-                                    "doi",
-                                    "pmid",
-                                    "pmcid",
-                                    "arxiv_id",
-                                    "s2_paper_id",
-                                    "url",
-                                    "pdf_url",
-                                    "pmc_url",
-                                    "date",
-                                    "year",
-                                    "venue",
-                                    "journal",
-                                    "license",
-                                    "license_url",
-                                    "publisher",
-                                    "source",
-                                    "creators",
-                                    "rights",
-                                }
-                                safe_child_meta = {
-                                    key: value
-                                    for key, value in child_meta.items()
-                                    if key in allowed_keys_child and isinstance(value, (str, int, float, bool, list))
-                                }
-                                safe_child_meta_json: str | None = None
                                 try:
-                                    from tldw_Server_API.app.core.Utils.metadata_utils import (  # type: ignore
-                                        normalize_safe_metadata,
+                                    child_content = child.get("content")
+                                    child_meta = child.get("metadata") or {}
+                                    if not child_content:
+                                        if not is_bodyless_parsed_email(child):
+                                            continue
+                                        child_content = ""
+                                    safe_child_meta = build_safe_metadata_subset(child_meta)
+                                    if parent_media_uuid is not None:
+                                        safe_child_meta["parent_media_uuid"] = parent_media_uuid
+                                    safe_child_meta_json: str | None = None
+                                    try:
+                                        from tldw_Server_API.app.core.Utils.metadata_utils import (  # type: ignore
+                                            normalize_safe_metadata,
+                                        )
+
+                                        safe_child_meta = normalize_safe_metadata(safe_child_meta)
+                                        safe_child_meta_json = json.dumps(safe_child_meta, ensure_ascii=False)
+                                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+                                        pass
+
+                                    child_chunks_for_sql: list[dict[str, Any]] | None = (
+                                        [] if getattr(form_data, "perform_chunking", True) is False else None
                                     )
+                                    try:
+                                        opts_child = resolved_chunk_options or {}
+                                        if opts_child:
+                                            from tldw_Server_API.app.core.Chunking.chunker import (  # type: ignore
+                                                Chunker as _Chunker,
+                                            )
 
-                                    safe_child_meta = normalize_safe_metadata(safe_child_meta)
-                                    safe_child_meta_json = json.dumps(safe_child_meta, ensure_ascii=False)
-                                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                                    pass
-
-                                child_chunks_for_sql: list[dict[str, Any]] | None = None
-                                try:
-                                    opts_child = resolved_chunk_options or {}
-                                    if opts_child:
-                                        from tldw_Server_API.app.core.Chunking.chunker import (  # type: ignore
-                                            Chunker as _Chunker,
-                                        )
-
-                                        chunker_child = _Chunker()
-                                        flat_child = chunker_child.chunk_text_hierarchical_flat(
-                                            child_content,
-                                            method=opts_child.get("method") or "sentences",
-                                            max_size=opts_child.get("max_size") or 500,
-                                            overlap=opts_child.get("overlap") or 50,
-                                        )
-                                        child_chunks_for_sql = []
-                                        for item in flat_child:
-                                            meta = item.get("metadata") or {}
-                                            chunk_type = (
-                                                chunker_child.normalize_chunk_type(
-                                                    meta.get("chunk_type") or meta.get("paragraph_kind")
+                                            chunker_child = _Chunker()
+                                            flat_child = chunker_child.chunk_text_hierarchical_flat(
+                                                child_content,
+                                                method=opts_child.get("method") or "sentences",
+                                                max_size=opts_child.get("max_size") or 500,
+                                                overlap=opts_child.get("overlap") or 50,
+                                            )
+                                            child_chunks_for_sql = []
+                                            for item in flat_child:
+                                                meta = item.get("metadata") or {}
+                                                chunk_type = (
+                                                    chunker_child.normalize_chunk_type(
+                                                        meta.get("chunk_type") or meta.get("paragraph_kind")
+                                                    )
+                                                    or "text"
                                                 )
-                                                or "text"
-                                            )
-                                            small_meta: dict[str, Any] = {}
-                                            if meta.get("ancestry_titles"):
-                                                small_meta["ancestry_titles"] = meta.get("ancestry_titles")
-                                            if meta.get("section_path"):
-                                                small_meta["section_path"] = meta.get("section_path")
-                                            child_chunks_for_sql.append(
-                                                {
-                                                    "text": item.get("text", ""),
-                                                    "start_char": meta.get("start_offset"),
-                                                    "end_char": meta.get("end_offset"),
-                                                    "chunk_type": chunk_type,
-                                                    "metadata": small_meta,
-                                                }
-                                            )
-                                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                                    child_chunks_for_sql = None
-
-                                child_title = (
-                                    getattr(form_data, "title", None)
-                                    or child_meta.get("title")
-                                    or f"{FilePath(item_input_ref).stem} (archive child)"
-                                )
-                                child_author = child_meta.get(
-                                    "author",
-                                    getattr(form_data, "author", None) or "Unknown",
-                                )
-                                child_url = (
-                                    f"{item_input_ref}::archive::" f"{child_meta.get('filename') or child_title}"
-                                )
-
-                                def _db_child_arch_worker(
-                                    child_url_local: str = child_url,
-                                    child_title_local: str = child_title,
-                                    child_content_local: str = child_content,
-                                    child_metadata_local: dict[str, Any] = (
-                                        child_meta if isinstance(child_meta, dict) else {}
-                                    ),
-                                    final_keywords_local: list[str] = final_keywords_list,
-                                    safe_child_meta_json_local: str | None = safe_child_meta_json,
-                                    model_used_local: str | None = model_used,
-                                    child_author_local: str = child_author,
-                                    child_chunks_for_sql_local: list[dict[str, Any]] | None = child_chunks_for_sql,
-                                    media_type_local: str = media_type,
-                                    form_data_local: Any = form_data,
-                                    chunk_options_local: dict[str, Any] | None = resolved_chunk_options,
-                                    db_path_local: str = db_path,
-                                    client_id_local: str = client_id,
-                                ) -> Any:
-                                    def _persist_archive_child(worker_db: MediaDatabase) -> Any:
-                                        media_writer = _resolve_media_writer(worker_db)
-                                        child_id_local, child_uuid_local, child_msg_local = (
-                                            media_writer.add_media_with_keywords(
-                                                url=_normalize_dedupe_url_for_db(child_url_local),
-                                                title=child_title_local,
-                                                media_type=media_type_local,
-                                                content=child_content_local,
-                                                keywords=final_keywords_local,
-                                                prompt=getattr(form_data_local, "custom_prompt", None),
-                                                analysis_content=None,
-                                                safe_metadata=safe_child_meta_json_local,
-                                                transcription_model=model_used_local,
-                                                author=child_author_local,
-                                                overwrite=getattr(form_data_local, "overwrite_existing", False),
-                                                chunk_options=chunk_options_local,
-                                                chunks=child_chunks_for_sql_local,
-                                            )
-                                        )
-                                        if media_type_local == "email" and child_id_local:
-                                            if _is_email_native_persist_enabled():
-                                                try:
-                                                    child_email_graph_local = worker_db.upsert_email_message_graph(
-                                                        media_id=int(child_id_local),
-                                                        metadata=child_metadata_local,
-                                                        body_text=str(child_content_local or ""),
-                                                        tenant_id=str(client_id_local),
-                                                        provider="upload",
-                                                        source_key=str(child_url_local),
-                                                    )
-                                                    _emit_email_native_persist_metric(
-                                                        path_kind="archive_child",
-                                                        outcome=(
-                                                            "success"
-                                                            if isinstance(child_email_graph_local, dict)
-                                                            and child_email_graph_local.get("email_message_id")
-                                                            else "noop"
-                                                        ),
-                                                    )
-                                                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-                                                    logger.debug(
-                                                        "Email native upsert skipped due to non-fatal error (archive_child): {}",
-                                                        exc,
-                                                    )
-                                                    _emit_email_native_persist_metric(
-                                                        path_kind="archive_child",
-                                                        outcome="error",
-                                                    )
-                                            else:
-                                                _emit_email_native_persist_metric(
-                                                    path_kind="archive_child",
-                                                    outcome="skipped_flag",
+                                                small_meta: dict[str, Any] = {}
+                                                if meta.get("ancestry_titles"):
+                                                    small_meta["ancestry_titles"] = meta.get("ancestry_titles")
+                                                if meta.get("section_path"):
+                                                    small_meta["section_path"] = meta.get("section_path")
+                                                child_chunks_for_sql.append(
+                                                    {
+                                                        "text": item.get("text", ""),
+                                                        "start_char": meta.get("start_offset"),
+                                                        "end_char": meta.get("end_offset"),
+                                                        "chunk_type": chunk_type,
+                                                        "metadata": small_meta,
+                                                    }
                                                 )
-                                        return child_id_local, child_uuid_local, child_msg_local
+                                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+                                        child_chunks_for_sql = None
 
-                                    return _with_media_db_session(
-                                        db_path=db_path_local,
-                                        client_id=client_id_local,
-                                        operation=_persist_archive_child,
+                                    child_title = (
+                                        getattr(form_data, "title", None)
+                                        or child_meta.get("title")
+                                        or f"{FilePath(item_input_ref).stem} (archive child)"
                                     )
+                                    child_author = child_meta.get(
+                                        "author",
+                                        getattr(form_data, "author", None) or "Unknown",
+                                    )
+                                    child_url = (
+                                        f"{parent_source}::{'child' if parent_media_uuid else 'archive'}::"
+                                        f"{child_meta.get('filename') or child_title}"
+                                    )
+                                    native_path_kind = "attachment_child" if parent_media_uuid else "archive_child"
 
-                                (
-                                    child_id,
-                                    child_uuid,
-                                    child_msg,
-                                ) = await loop.run_in_executor(  # type: ignore[arg-type]
-                                    None,
-                                    _db_child_arch_worker,
-                                )
-                                await _enforce_chunk_consistency_after_persist(
-                                    result=final_result,
-                                    form_data=form_data,
-                                    media_type=media_type,
-                                    path_kind=path_kind,
-                                    processor="email_child_archive_persist",
-                                    expected_chunk_count=(
-                                        len(child_chunks_for_sql) if isinstance(child_chunks_for_sql, list) else None
-                                    ),
-                                    db_message=child_msg,
-                                    media_id=child_id,
-                                    db_path=db_path,
-                                    client_id=client_id,
-                                    loop=loop,
-                                )
-                                _emit_ingestion_chunks_metric(
-                                    media_type=media_type,
-                                    chunk_method=(resolved_chunk_options or {}).get("method"),
-                                    chunk_count=(
-                                        len(child_chunks_for_sql) if isinstance(child_chunks_for_sql, list) else 0
-                                    ),
-                                )
-                                child_db_results.append(
-                                    {
-                                        "db_id": child_id,
-                                        "media_uuid": child_uuid,
-                                        "message": child_msg,
-                                        "title": child_title,
-                                    }
-                                )
-                                persisted_any_children = True
-                            except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as child_db_err:
-                                logger.warning(
-                                    "Archive child email persistence failed: {}",
-                                    child_db_err,
-                                )
+                                    def _db_child_arch_worker(
+                                        worker_db: MediaDatabase,
+                                        child_url_local: str = child_url,
+                                        child_title_local: str = child_title,
+                                        child_content_local: str = child_content,
+                                        child_metadata_local: dict[str, Any] = (
+                                            child_meta if isinstance(child_meta, dict) else {}
+                                        ),
+                                        final_keywords_local: list[str] = final_keywords_list,
+                                        safe_child_meta_json_local: str | None = safe_child_meta_json,
+                                        model_used_local: str | None = model_used,
+                                        child_author_local: str = child_author,
+                                        child_chunks_for_sql_local: list[dict[str, Any]] | None = child_chunks_for_sql,
+                                        media_type_local: str = media_type,
+                                        form_data_local: Any = form_data,
+                                        chunk_options_local: dict[str, Any] | None = resolved_chunk_options,
+                                        native_path_kind_local: str = native_path_kind,
+                                    ) -> Any:
+                                        def _persist_archive_child(worker_db: MediaDatabase) -> Any:
+                                            media_writer = _resolve_media_writer(worker_db)
+                                            child_id_local, child_uuid_local, child_msg_local = (
+                                                media_writer.add_media_with_keywords(
+                                                    url=_normalize_dedupe_url_for_db(child_url_local),
+                                                    title=child_title_local,
+                                                    media_type=media_type_local,
+                                                    content=child_content_local,
+                                                    keywords=final_keywords_local,
+                                                    prompt=getattr(form_data_local, "custom_prompt", None),
+                                                    analysis_content=None,
+                                                    safe_metadata=safe_child_meta_json_local,
+                                                    transcription_model=model_used_local,
+                                                    author=child_author_local,
+                                                    overwrite=getattr(form_data_local, "overwrite_existing", False),
+                                                    chunk_options=chunk_options_local,
+                                                    chunks=child_chunks_for_sql_local,
+                                                )
+                                            )
+                                            if media_type_local == "email" and child_id_local:
+                                                native_persist_started = time.perf_counter()
+                                                if _is_email_native_persist_enabled():
+                                                    try:
+                                                        with worker_db.transaction():
+                                                            saved_metadata, saved_body = read_persisted_email_content(
+                                                                worker_db, int(child_id_local), tenant_id=resolved_email_tenant_id,
+                                                            )
+                                                            child_email_graph_local = worker_db.upsert_email_message_graph(
+                                                                media_id=int(child_id_local),
+                                                                metadata=saved_metadata,
+                                                                body_text=saved_body,
+                                                                tenant_id=resolved_email_tenant_id,
+                                                                provider="upload",
+                                                                source_key=str(child_url_local),
+                                                            )
+                                                        _emit_email_native_persist_metric(
+                                                            path_kind=native_path_kind_local,
+                                                            duration_seconds=time.perf_counter() - native_persist_started,
+                                                            outcome=(
+                                                                "success"
+                                                                if isinstance(child_email_graph_local, dict)
+                                                                and child_email_graph_local.get("email_message_id")
+                                                                else "noop"
+                                                            ),
+                                                        )
+                                                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
+                                                        logger.bind(path_kind=native_path_kind_local, error_type=type(exc).__name__[:80]).warning("Email native persistence failed (error_type={})", type(exc).__name__[:80])
+                                                        _emit_email_native_persist_metric(
+                                                            path_kind=native_path_kind_local,
+                                                            duration_seconds=time.perf_counter() - native_persist_started,
+                                                            outcome="error",
+                                                        )
+                                                else:
+                                                    _emit_email_native_persist_metric(
+                                                        path_kind=native_path_kind_local,
+                                                        duration_seconds=time.perf_counter() - native_persist_started,
+                                                        outcome="skipped_flag",
+                                                    )
+                                            return child_id_local, child_uuid_local, child_msg_local
+
+                                        return _persist_archive_child(worker_db)
+
+                                    (
+                                        child_id,
+                                        child_uuid,
+                                        child_msg,
+                                    ) = await run_archive_operation(_db_child_arch_worker)
+                                    await _enforce_chunk_consistency_after_persist(
+                                        result=final_result,
+                                        form_data=form_data,
+                                        media_type=media_type,
+                                        path_kind=path_kind,
+                                        processor="email_child_archive_persist",
+                                        expected_chunk_count=(
+                                            len(child_chunks_for_sql) if isinstance(child_chunks_for_sql, list) else None
+                                        ),
+                                        db_message=child_msg,
+                                        media_id=child_id,
+                                        db_path=db_path,
+                                        client_id=client_id,
+                                        loop=loop,
+                                    )
+                                    _emit_ingestion_chunks_metric(
+                                        media_type=media_type,
+                                        chunk_method=(resolved_chunk_options or {}).get("method"),
+                                        chunk_count=(
+                                            len(child_chunks_for_sql) if isinstance(child_chunks_for_sql, list) else 0
+                                        ),
+                                    )
+                                    child_db_results.append(
+                                        {
+                                            "db_id": child_id,
+                                            "media_uuid": child_uuid,
+                                            "message": child_msg,
+                                            "title": child_title,
+                                        }
+                                    )
+                                    persisted_any_children = True
+                                    if child_id and child_uuid:
+                                        descendants = child.get("children") or []
+                                        if isinstance(descendants, list):
+                                            pending_children.extend(
+                                                (descendant, child_uuid, child_url)
+                                                for descendant in reversed(descendants)
+                                            )
+                                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as child_db_err:
+                                    if media_type == "email":
+                                        logger.bind(stage="persist_doc_item_and_children", error_type=type(child_db_err).__name__[:80]).warning("Email ingestion event")
+                                    else:
+                                        logger.warning(
+                                            "Archive child email persistence failed: {}",
+                                            child_db_err,
+                                        )
                         try:
                             if child_db_results:
                                 final_result["child_db_results"] = child_db_results
@@ -6171,10 +6579,13 @@ async def persist_doc_item_and_children(
                 pass
 
         if not persisted_any_children:
-            logger.warning(
-                "Skipping DB persistence for {} due to missing content.",
-                item_input_ref,
-            )
+            if media_type == "email":
+                logger.bind(stage="persist_doc_item_and_children").warning("Email ingestion event")
+            else:
+                logger.warning(
+                    "Skipping DB persistence for {} due to missing content.",
+                    item_input_ref,
+                )
             final_result["db_message"] = "DB persistence skipped (no content)."
             final_result["db_id"] = None
             final_result["media_uuid"] = None

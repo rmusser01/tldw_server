@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { TldwTtsProvidersInfo } from "@/services/tldw/audio-providers"
+import { expectInsideDesignSystemAlert } from "@/test-utils/designSystemAlert"
 import { VoiceCloningManager } from "../VoiceCloningManager"
 
 const mocks = vi.hoisted(() => ({
@@ -14,9 +15,20 @@ const mocks = vi.hoisted(() => ({
   uploadCustomVoice: vi.fn(),
   encodeCustomVoice: vi.fn(),
   deleteCustomVoice: vi.fn(),
-  synthesizeSpeech: vi.fn(),
+  synthesizeSpeechDetailed: vi.fn(),
   notificationError: vi.fn(),
   notificationSuccess: vi.fn()
+}))
+
+const translationState = vi.hoisted(() => ({
+  overrides: {} as Record<string, string>
+}))
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (key: string, fallback?: string) =>
+      translationState.overrides[key] ?? fallback ?? key
+  })
 }))
 
 vi.mock("antd", async () => {
@@ -46,7 +58,8 @@ vi.mock("@/services/tldw/voice-cloning", async () => {
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
-    synthesizeSpeech: (...args: unknown[]) => mocks.synthesizeSpeech(...args)
+    synthesizeSpeechDetailed: (...args: unknown[]) =>
+      mocks.synthesizeSpeechDetailed(...args)
   }
 }))
 
@@ -74,7 +87,9 @@ const rawServerError = (method: string, path: string, action: string) =>
     `Request failed: 500 (${method} ${path}) token=sk_secret_${action} /Users/alice/private/${action}.json`
   )
 
-const renderVoiceCloningManager = () => {
+const renderVoiceCloningManager = (
+  nextProvidersInfo: TldwTtsProvidersInfo | null = providersInfo
+) => {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
@@ -88,7 +103,7 @@ const renderVoiceCloningManager = () => {
 
   return render(
     <QueryClientProvider client={queryClient}>
-      <VoiceCloningManager providersInfo={providersInfo} />
+      <VoiceCloningManager providersInfo={nextProvidersInfo} />
     </QueryClientProvider>
   )
 }
@@ -108,6 +123,7 @@ const expectSanitizedDescription = () => {
 describe("VoiceCloningManager", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    translationState.overrides = {}
     mocks.listCustomVoices.mockResolvedValue([customVoice])
     mocks.uploadCustomVoice.mockResolvedValue({
       voice_id: "new-voice",
@@ -118,7 +134,10 @@ describe("VoiceCloningManager", () => {
       provider: customVoice.provider
     })
     mocks.deleteCustomVoice.mockResolvedValue(undefined)
-    mocks.synthesizeSpeech.mockResolvedValue(new ArrayBuffer(8))
+    mocks.synthesizeSpeechDetailed.mockResolvedValue({
+      buffer: new ArrayBuffer(8),
+      fallbackUsed: false
+    })
   })
 
   it("sanitizes upload failure notifications", async () => {
@@ -169,7 +188,7 @@ describe("VoiceCloningManager", () => {
     expectSanitizedDescription()
 
     mocks.notificationError.mockClear()
-    mocks.synthesizeSpeech.mockRejectedValueOnce(
+    mocks.synthesizeSpeechDetailed.mockRejectedValueOnce(
       rawServerError("POST", "/api/v1/audio/speech", "preview")
     )
     await user.click(screen.getByRole("button", { name: /preview/i }))
@@ -198,5 +217,59 @@ describe("VoiceCloningManager", () => {
       )
     })
     expectSanitizedDescription()
+  })
+
+  it("keeps cloned-voice previews on legacy routing without a gateway override", async () => {
+    const user = userEvent.setup()
+    renderVoiceCloningManager()
+
+    await screen.findByText("Lab voice")
+    await user.click(screen.getByRole("button", { name: /preview/i }))
+
+    await waitFor(() => {
+      expect(mocks.synthesizeSpeechDetailed).toHaveBeenCalledWith(
+        "Hello, this is a preview of your custom voice.",
+        {
+          model: "chatterbox",
+          voice: "custom:voice-1",
+          responseFormat: "mp3"
+        }
+      )
+    })
+    expect(mocks.synthesizeSpeechDetailed.mock.calls[0]?.[1]).not.toHaveProperty(
+      "backend"
+    )
+    expect(mocks.synthesizeSpeechDetailed.mock.calls[0]?.[1]).not.toHaveProperty(
+      "allowFallback"
+    )
+  })
+
+  it("renders disabled provider guidance with the design-system Alert primitive", async () => {
+    translationState.overrides = {
+      "playground:tts.cloning.providerDisabledTitle": "Translated provider disabled",
+      "playground:tts.cloning.providerDisabledBody": "Translated provider body"
+    }
+    renderVoiceCloningManager({ providers: {}, voices: {} })
+
+    await screen.findByText("Translated provider disabled")
+
+    expectInsideDesignSystemAlert("Translated provider disabled")
+    expectInsideDesignSystemAlert("Translated provider body")
+  })
+
+  it("renders voice role validation with the design-system Alert primitive", async () => {
+    const user = userEvent.setup()
+    translationState.overrides = {
+      "playground:tts.cloning.voiceRolesAttentionTitle": "Translated role warning",
+      "playground:tts.cloning.voiceRoleNeedsVoice": "Translated missing voice"
+    }
+    mocks.listCustomVoices.mockResolvedValueOnce([])
+    renderVoiceCloningManager()
+
+    await user.click(screen.getByRole("switch"))
+
+    await screen.findByText("Translated role warning")
+    expectInsideDesignSystemAlert("Translated role warning")
+    expectInsideDesignSystemAlert("Translated missing voice")
   })
 })

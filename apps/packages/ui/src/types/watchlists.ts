@@ -12,6 +12,16 @@ export type WatchlistDomain = "cti_osint" | "news" | "general"
 export type WatchlistStatus = "active" | "paused" | "archived"
 export type WatchlistPriority = "low" | "medium" | "high" | "critical"
 
+/** Counts for one Watchlist; present when the list was requested with include_summary. */
+export interface WatchlistSummary {
+  unread: number
+  feeds: number
+  feed_problems: number
+  monitors: number
+  failing_monitors: number
+  next_run_at: string | null
+}
+
 export interface WatchlistContainer {
   id: number
   name: string
@@ -26,6 +36,7 @@ export interface WatchlistContainer {
   restore_expires_at?: string | null
   created_at: string
   updated_at?: string | null
+  summary?: WatchlistSummary | null
 }
 
 export interface WatchlistCreate {
@@ -59,6 +70,10 @@ export interface WatchlistSource {
   watchlist_ids?: number[]
   settings?: Record<string, unknown> | null
   last_scraped_at?: string | null
+  last_success_at?: string | null
+  consec_errors?: number
+  consec_not_modified?: number
+  defer_until?: string | null
   status?: string | null
   created_at: string
   updated_at?: string | null
@@ -140,8 +155,60 @@ export interface JobScope {
   tags?: string[]
 }
 
+export type WatchlistProgramFormat =
+  | "concise_briefing"
+  | "solo_update"
+  | "host_discussion"
+  | "sportscast"
+  | "culture_roundtable"
+  | "custom"
+
+export interface BriefingPipelineContractV1 {
+  version: 1
+  selection: {
+    mode: "automatic" | "manual_override"
+    max_items: number
+  }
+  editorial: {
+    program_format: WatchlistProgramFormat
+    outcome_noun: "briefing" | "episode"
+    show_name?: string
+    premise?: string
+    audience?: string
+    tone?: string
+    episode_title_pattern?: string
+    custom_instructions?: string
+  }
+  text: {
+    enabled: true
+    type: "briefing_markdown"
+    format: "md" | "html"
+    template_name: string
+    template_version?: number
+    show_notes: boolean
+  }
+  audio: {
+    enabled: boolean
+    target_minutes?: number
+    language: string
+    voice?: string
+    cast?: WatchlistAudioCast
+    voice_map?: Record<string, string>
+  }
+  delivery: {
+    reports: { enabled: true }
+    email: { enabled: boolean; recipients: string[] }
+    chatbook: { enabled: boolean; title?: string }
+  }
+  test: {
+    external_delivery: false
+    audio_sample_seconds: 60
+  }
+}
+
 export interface JobOutputPrefs {
   [key: string]: unknown
+  briefing_pipeline?: BriefingPipelineContractV1
   auto_output?: {
     [key: string]: unknown
     enabled?: boolean
@@ -375,17 +442,28 @@ export interface WatchlistRunAudioStatus {
   artifact_id?: string | number | null
   size_bytes?: number | null
   mime_type?: string | null
-  script_artifact?: Record<string, unknown> | null
-  speaker_artifacts?: Array<Record<string, unknown>>
-  final_artifact?: Record<string, unknown> | null
+  script_artifact?: WatchlistAudioArtifactSummary | null
+  speaker_artifacts?: WatchlistAudioArtifactSummary[]
+  final_artifact?: WatchlistAudioArtifactSummary | null
   fallback_reason?: string | null
   audio_request_id?: string | null
   workflow_run_id?: string | number | null
   schema_version?: number | null
   synced_at?: string | null
   stale?: boolean | null
-  superseded_by?: string | null
+  superseded_by?: string | number | null
   error?: string | null
+}
+
+export interface WatchlistAudioArtifactSummary {
+  artifact_id?: string | number | null
+  type?: string | null
+  download_url?: string | null
+  size_bytes?: number | null
+  mime_type?: string | null
+  title?: string | null
+  speaker_id?: string | null
+  voice?: string | null
 }
 
 export interface WatchlistRunStageRetryResponse {
@@ -397,6 +475,113 @@ export interface WatchlistRunStageRetryResponse {
   delivery_results?: Array<Record<string, unknown>>
   message?: string | null
 }
+
+export type WatchlistBriefingStageStatus =
+  | "not_started"
+  | "queued"
+  | "running"
+  | "ready"
+  | "failed"
+  | "skipped"
+  | "cancelled"
+
+export interface WatchlistBriefingStage {
+  status: WatchlistBriefingStageStatus
+  code?: string | null
+  retryable?: boolean
+  started_at?: string | null
+  finished_at?: string | null
+  outcome?: "sending" | "successful" | "partial" | "failed" | "unknown" | null
+  artifact_id?: string | number | null
+  artifact_version?: number | null
+  attempt_count?: number | null
+  audio_request_id?: string | null
+  scheduler_task_id?: string | null
+  task_id?: string | null
+  workflow_run_id?: string | null
+}
+
+export type WatchlistBriefingArtifactStatus = "running" | "ready" | "failed" | "cancelled"
+
+export type WatchlistBriefingDeliveryStatus =
+  | "not_configured"
+  | "waiting_for_artifacts"
+  | "delivering"
+  | "delivered"
+  | "partially_delivered"
+  | "failed"
+  | "unknown"
+
+export interface WatchlistBriefingCastSpeaker {
+  label: string
+  role?: string | null
+  voice?: string | null
+  synthetic: boolean
+}
+
+export interface WatchlistBriefingEditorial {
+  program_format?: WatchlistProgramFormat
+  outcome_noun?: "briefing" | "episode"
+  show_name?: string | null
+  show_identity?: { name?: string | null; premise?: string | null }
+  show_notes?: boolean
+  target_minutes?: number | null
+  cast?: {
+    speaker_count: number
+    speakers: WatchlistBriefingCastSpeaker[]
+  } | null
+}
+
+export interface WatchlistBriefingDeliverySummary {
+  adapter: "email" | "chatbook"
+  recipient_count: number
+  masked_label: string
+}
+
+export interface WatchlistBriefingProjection {
+  occurrence_id: number
+  run_id: number
+  job_id: number
+  artifact_status: WatchlistBriefingArtifactStatus
+  delivery_status: WatchlistBriefingDeliveryStatus
+  stages: Record<string, WatchlistBriefingStage>
+  output: Record<string, unknown> | null
+  audio: WatchlistRunAudioStatus | null
+  editorial: WatchlistBriefingEditorial
+  delivery?: Partial<Record<"email" | "chatbook", WatchlistBriefingDeliverySummary>>
+  selection: Record<string, number>
+  next_run_at: string | null
+  timezone: string
+  recovery: Record<string, boolean>
+}
+
+export interface WatchlistSchedulePreviewRequest {
+  schedule_expr: string
+  timezone: string
+}
+
+export interface WatchlistSchedulePreviewResponse {
+  next_run_at: string | null
+  following_run_at: string | null
+}
+
+export type WatchlistBriefingRetryStage =
+  | "render_text"
+  | "persist_text"
+  | "compose_audio_script"
+  | "persist_audio_script"
+  | "generate_audio"
+  | "persist_audio"
+  | "deliver:email"
+  | "deliver:chatbook"
+
+export interface WatchlistBriefingRetryRequest {
+  stage: WatchlistBriefingRetryStage
+  regenerate?: boolean
+  confirm_unknown_delivery_retry?: boolean
+}
+
+export type WatchlistBriefingRetryResponse = WatchlistBriefingProjection
 
 export interface WatchlistRunDiagnostics {
   run_id: number
@@ -1081,6 +1266,8 @@ export interface SourcePreviewDiagnostics {
   non_unique_warnings?: string[]
   fragile_selector_warnings?: string[]
   dedupe_preview_key?: string | null
+  /** Feeds the tested page advertises, when the URL is a page rather than a feed. */
+  suggested_feed_urls?: string[]
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1109,6 +1296,7 @@ export interface SourceSeenResetResponse {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type WatchlistTab =
+  | "all"
   | "overview"
   | "sources"
   | "jobs"

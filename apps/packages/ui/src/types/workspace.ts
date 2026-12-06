@@ -1,3 +1,8 @@
+import type {
+  KnowledgeNoteHead,
+  KnowledgeNoteEvidence,
+  KnowledgeNoteProvenance
+} from "@/utils/knowledge-note-provenance"
 /**
  * Workspace Types
  * Types for the NotebookLM-style three-pane research interface
@@ -18,6 +23,7 @@ export type WorkspaceSourceType =
   | "text"
 
 export type WorkspaceSourceStatus = "processing" | "ready" | "error"
+export type WorkspaceSourceReviewState = "unset" | "needs_review" | "reviewed"
 
 export type WorkspaceSourceLifecycleState =
   | "queued"
@@ -66,9 +72,23 @@ export interface WorkspaceSourceStatusDetails {
   job?: WorkspaceSourceJobStatus | null
 }
 
+export interface WebArticleCapturePin {
+  clipId: string
+  requestedUrl: string
+  capturedAt: string
+  contentSha256: string
+  refreshOf: string | null
+  mediaId: number
+  versionNumber: number
+  versionUuid: string
+}
+
 export interface WorkspaceSource {
+  webCapture?: WebArticleCapturePin
+  captureOwnerScope?: string
   id: string
   mediaId: number // Server-side media ID
+  knowledgeQaEvidence?: KnowledgeNoteEvidence
   title: string
   type: WorkspaceSourceType
   status?: WorkspaceSourceStatus
@@ -83,6 +103,18 @@ export interface WorkspaceSource {
   fileSize?: number
   duration?: number // For audio/video in seconds
   pageCount?: number // For PDFs
+  reviewState?: WorkspaceSourceReviewState
+  reviewStateUpdatedAt?: Date
+  reviewedAt?: Date
+  reviewedByUserId?: string
+}
+
+export interface WorkspaceSourceReviewUpdate {
+  id: string
+  reviewState: WorkspaceSourceReviewState
+  reviewStateUpdatedAt?: Date
+  reviewedAt?: Date
+  reviewedByUserId?: string
 }
 
 export interface WorkspaceSourceFolder {
@@ -156,6 +188,8 @@ export interface WorkspaceCollection {
 export type ArtifactType =
   | "summary"
   | "audio_overview"
+  | "video_overview"
+  | "infographic"
   | "mindmap"
   | "report"
   | "compare_sources"
@@ -299,6 +333,40 @@ export interface TraceableArtifactRedaction {
 
 export type StudyMaterialsPolicy = "general" | "workspace"
 
+export type WorkspaceAssistantKind = "persona"
+export type WorkspacePersonaMemoryMode = "read_only" | "read_write"
+export type EffectiveWorkspaceAssistantDefaultStatus =
+  | "available"
+  | "unavailable"
+  | "none"
+export type EffectiveWorkspaceAssistantDefaultSource = "workspace" | "none"
+export type WorkspaceAssistantDefaultDegradedReason =
+  | "persona_deleted"
+  | "persona_unavailable"
+  | "persona_feature_disabled"
+  | "permission_denied"
+  | "invalid_default"
+  | "unsupported_assistant_kind"
+
+export interface WorkspaceAssistantDefaults {
+  assistantKind: WorkspaceAssistantKind
+  assistantId: string
+  personaMemoryMode: WorkspacePersonaMemoryMode
+  voice: null
+  style: null
+  toolPolicyProfileId: null
+}
+
+export interface EffectiveWorkspaceAssistantDefault {
+  status: EffectiveWorkspaceAssistantDefaultStatus
+  source: EffectiveWorkspaceAssistantDefaultSource
+  assistantKind: WorkspaceAssistantKind | null
+  assistantId: string | null
+  label: string | null
+  personaMemoryMode: WorkspacePersonaMemoryMode | null
+  degradedReason: WorkspaceAssistantDefaultDegradedReason | null
+}
+
 export type WorkspaceStudyArtifactSource = {
   source_type: string
   source_id: string
@@ -310,6 +378,7 @@ export interface WorkspaceStudyArtifactData {
   workspaceId?: string | null
   sourceMediaIds?: number[]
   sourceBundle?: WorkspaceStudyArtifactSource[]
+  claimVerification?: Record<string, unknown> | null
   questions?: Array<{
     question?: string
     question_text?: string
@@ -326,6 +395,9 @@ export interface WorkspaceStudyArtifactData {
 }
 
 export interface GeneratedArtifact {
+  workspaceArtifactId?: string
+  workspaceArtifactVersion?: number
+  removedFromStudio?: boolean
   id: string
   type: ArtifactType
   title: string
@@ -390,6 +462,20 @@ export const OUTPUT_TYPES: OutputTypeConfig[] = [
     label: "Audio Summary",
     icon: "Headphones",
     description: "Generate a spoken summary of your sources",
+    requiresSelectedSources: true
+  },
+  {
+    type: "video_overview",
+    label: "Video Overview",
+    icon: "Video",
+    description: "Generate a narrated slideshow video from your sources",
+    requiresSelectedSources: true
+  },
+  {
+    type: "infographic",
+    label: "Infographic",
+    icon: "Image",
+    description: "Generate an infographic image from your sources",
     requiresSelectedSources: true
   },
   {
@@ -535,6 +621,8 @@ export interface AudioGenerationSettings {
   voice: string // e.g., "af_heart", "alloy"
   speed: number // 0.5 - 2.0
   format: "mp3" | "wav" | "opus" | "aac" | "flac"
+  backend?: string
+  allowFallback?: boolean
 }
 
 export const DEFAULT_AUDIO_SETTINGS: AudioGenerationSettings = {
@@ -542,20 +630,24 @@ export const DEFAULT_AUDIO_SETTINGS: AudioGenerationSettings = {
   model: "kokoro",
   voice: "af_heart",
   speed: 1.0,
-  format: "mp3"
+  format: "mp3",
+  backend: "",
+  allowFallback: true
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Workspace Note Types (for Quick Notes feature)
 // ─────────────────────────────────────────────────────────────────────────────
 
-export interface WorkspaceNote {
-  id?: number // undefined = new note, number = existing note
-  title: string
-  content: string
-  keywords: string[]
-  version?: number // For optimistic locking on updates
-  isDirty: boolean // Has unsaved changes
+export interface WorkspaceNote extends KnowledgeNoteHead {
+  pendingNoteWriteKey?: string;
+  pendingKnowledgeProvenance?: KnowledgeNoteProvenance;
+  id?: string | number; // Canonical Notes UUID or legacy workspace note ID
+  title: string;
+  content: string;
+  keywords: string[];
+  version?: number; // For optimistic locking on updates
+  isDirty: boolean; // Has unsaved changes
 }
 
 export const DEFAULT_WORKSPACE_NOTE: WorkspaceNote = {

@@ -24,6 +24,26 @@ def _make_request(headers: Dict[str, str] | None = None) -> Request:
     return Request(scope)
 
 
+def test_build_principal_ignores_legacy_user_role_without_canonical_claims() -> None:
+    user = User(
+        id=44,
+        username="legacy-admin",
+        role="admin",
+        roles=[],
+        permissions=[],
+        is_admin=False,
+    )
+
+    principal = resolver._build_principal_from_user(
+        user,
+        kind="user",
+        request=_make_request(),
+    )
+
+    assert principal.roles == []
+    assert principal.is_admin is False
+
+
 @pytest.mark.asyncio
 async def test_get_auth_principal_reuses_existing_context():
     req = _make_request()
@@ -103,7 +123,7 @@ async def test_get_auth_principal_jwt_path(monkeypatch):
         _fake_verify_jwt_and_fetch_user,
     )
 
-    req = _make_request(headers={"Authorization": "Bearer token-abc"})
+    req = _make_request(headers={"Authorization": "Bearer header.payload.sig"})
 
     try:
         principal = await get_auth_principal(req)
@@ -142,7 +162,7 @@ async def test_get_auth_principal_jwt_path_ignores_boolean_is_admin_without_clai
         _fake_verify_jwt_and_fetch_user,
     )
 
-    req = _make_request(headers={"Authorization": "Bearer token-abc"})
+    req = _make_request(headers={"Authorization": "Bearer header.payload.sig"})
 
     try:
         principal = await get_auth_principal(req)

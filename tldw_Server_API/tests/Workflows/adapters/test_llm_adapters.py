@@ -10,9 +10,18 @@ This module tests all 7 LLM adapters:
 7. run_translate_adapter - Translation via LLM
 """
 
+import re
+import threading
+
 import pytest
 
 import tldw_Server_API.app.core.Workflows.adapters as wf_adapters
+from tldw_Server_API.app.core.Moderation.moderation_service import (
+    ModerationPolicy,
+    ModerationService,
+    PatternRule,
+)
+from tldw_Server_API.app.core.Moderation.policy_evaluator import PolicyEvaluator
 from tldw_Server_API.app.core.Workflows.adapters import (
     run_llm_adapter,
     run_llm_with_tools_adapter,
@@ -23,7 +32,20 @@ from tldw_Server_API.app.core.Workflows.adapters import (
     run_translate_adapter,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("healthy_no_override_tts_credential_snapshot")]
+
+
+def _real_moderation_service(policy: ModerationPolicy) -> ModerationService:
+    service = ModerationService.__new__(ModerationService)
+    service._lock = threading.RLock()
+    service._policy_evaluator = PolicyEvaluator()
+    service._max_scan_chars = 200_000
+    service._match_window_chars = 4_096
+    service._max_fallback_scan_chars = 800_000
+    service._max_replacements_per_pattern = 1_000
+    service._global_policy = policy
+    service._user_overrides = {}
+    return service
 
 
 # =============================================================================
@@ -85,7 +107,7 @@ async def test_llm_adapter_template_fallback_log_sanitizes_backend_error(monkeyp
     monkeypatch.delenv("TEST_MODE", raising=False)
 
     import tldw_Server_API.app.core.Chat.chat_service as chat_service
-    import tldw_Server_API.app.core.Chat.prompt_template_manager as prompt_template_manager
+    import tldw_Server_API.app.core.Utils.template_render as template_render
     from tldw_Server_API.app.core.Workflows.adapters.llm import llm
 
     async def fake_call(**kwargs):
@@ -95,7 +117,7 @@ async def test_llm_adapter_template_fallback_log_sanitizes_backend_error(monkeyp
         raise RuntimeError("template backend exploded at /private/templates.db")
 
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fake_call)
-    monkeypatch.setattr(prompt_template_manager, "apply_template_to_string", broken_template)
+    monkeypatch.setattr(template_render, "apply_template_to_string", broken_template)
 
     messages = []
     sink_id = llm.logger.add(lambda message: messages.append(str(message)), level="DEBUG")
@@ -278,6 +300,29 @@ async def test_llm_adapter_streaming(monkeypatch):
     result = await run_llm_adapter(config, context)
     assert result["streamed"] is True
     assert result["text"] == "Hello World"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("done_line", [b"data: [done]", b"data:[DONE]"])
+async def test_llm_adapter_streaming_stops_at_any_done_spelling(monkeypatch, done_line):
+    """Anything after the provider DONE (any spelling) is not part of the text."""
+    monkeypatch.delenv("TEST_MODE", raising=False)
+
+    import tldw_Server_API.app.core.Chat.chat_service as chat_service
+
+    async def make_stream():
+        yield b'data: {"choices": [{"delta": {"content": "Hello"}}]}'
+        yield done_line
+        yield b'data: {"choices": [{"delta": {"content": " trailing"}}]}'
+
+    async def fake_stream_caller(**kwargs):
+        return make_stream()
+
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fake_stream_caller)
+
+    config = {"provider": "openai", "model": "gpt-4", "prompt": "Test", "stream": True}
+    result = await run_llm_adapter(config, {"user_id": "1"})
+    assert result["text"] == "Hello"
 
 
 @pytest.mark.asyncio
@@ -831,6 +876,79 @@ async def test_moderation_adapter_redact(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_moderation_adapter_check_with_real_service(monkeypatch):
+    monkeypatch.delenv("TEST_MODE", raising=False)
+    monkeypatch.delenv("TLDW_TEST_MODE", raising=False)
+    policy = ModerationPolicy(
+        enabled=True,
+        input_action="block",
+        output_action="redact",
+        per_user_overrides=False,
+        block_patterns=[
+            PatternRule(
+                regex=re.compile("secret"),
+                action="block",
+                categories={"confidential"},
+                phase="input",
+            )
+        ],
+    )
+    service = _real_moderation_service(policy)
+    import tldw_Server_API.app.core.Moderation.moderation_service as service_module
+    monkeypatch.setattr(
+        service_module,
+        "get_moderation_service",
+        lambda: service,
+    )
+
+    result = await run_moderation_adapter(
+        {"action": "check", "text": "secret"},
+        {"user_id": "1"},
+    )
+
+    assert result["allowed"] is False
+    assert result["reason"] == "matched:confidential"
+    assert result["matched_rules"] == ["secret"]
+    assert result["action_recommended"] == "block"
+
+
+@pytest.mark.asyncio
+async def test_moderation_adapter_redact_with_real_service_counts_replacements(
+    monkeypatch,
+):
+    monkeypatch.delenv("TEST_MODE", raising=False)
+    monkeypatch.delenv("TLDW_TEST_MODE", raising=False)
+    policy = ModerationPolicy(
+        enabled=False,
+        redact_replacement="[REDACTED]",
+        per_user_overrides=False,
+        block_patterns=[
+            PatternRule(
+                regex=re.compile("secret"),
+                action="warn",
+                replacement="[RULE]",
+            )
+        ],
+    )
+    service = _real_moderation_service(policy)
+    import tldw_Server_API.app.core.Moderation.moderation_service as service_module
+    monkeypatch.setattr(
+        service_module,
+        "get_moderation_service",
+        lambda: service,
+    )
+
+    result = await run_moderation_adapter(
+        {"action": "redact", "text": "secret and secret"},
+        {"user_id": "1"},
+    )
+
+    assert result["redacted_text"] == "[RULE] and [RULE]"
+    assert result["text"] == "[RULE] and [RULE]"
+    assert result["redaction_count"] == 2
+
+
+@pytest.mark.asyncio
 async def test_moderation_adapter_redact_custom_patterns(monkeypatch):
     """Test moderation adapter redact with custom patterns."""
     monkeypatch.setenv("TEST_MODE", "1")
@@ -858,7 +976,7 @@ async def test_moderation_adapter_sanitizes_invalid_custom_pattern_logs(monkeypa
         redact_replacement = "[REDACTED]"
 
     class _Service:
-        def get_effective_policy(self, _user_id):
+        def get_effective_policy(self, _user_id, surface=None):
             return _Policy()
 
         def redact_text_with_count(self, text, _policy):
@@ -1061,19 +1179,12 @@ async def test_translate_adapter_with_provider(monkeypatch):
     """Test translate adapter with OpenAI provider."""
     monkeypatch.delenv("TEST_MODE", raising=False)
 
-    # Import the translate module directly to patch get_registry at its usage site
-    import tldw_Server_API.app.core.Workflows.adapters.llm.translate as translate_module
+    async def fake_chat(**kwargs):
+        assert kwargs["llm_surface"] == "workflows.step"
+        return {"choices": [{"message": {"content": "Hola mundo"}}]}
 
-    class FakeAdapter:
-        async def achat(self, config):
-            return {"choices": [{"message": {"content": "Hola mundo"}}]}
-
-    class FakeRegistry:
-        def get_adapter(self, name):
-            return FakeAdapter()
-
-    # Patch get_registry where it's used in the translate module
-    monkeypatch.setattr(translate_module, "get_registry", lambda: FakeRegistry())
+    # Translate calls the gateway through chat_service (imported at call time)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", fake_chat)
 
     config = {"input": "Hello world", "target_lang": "es"}
     context = {"user_id": "1"}
@@ -1112,13 +1223,10 @@ async def test_translate_adapter_fallback_on_error(monkeypatch):
     """Test translate adapter fallback when provider fails."""
     monkeypatch.delenv("TEST_MODE", raising=False)
 
-    import tldw_Server_API.app.core.LLM_Calls.adapter_registry as adapter_registry
+    async def failing_chat(**_kwargs):
+        raise Exception("Provider unavailable")
 
-    class FakeRegistry:
-        def get_adapter(self, name):
-            raise Exception("Provider unavailable")
-
-    monkeypatch.setattr(adapter_registry, "get_registry", lambda: FakeRegistry())
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", failing_chat)
 
     config = {"input": "Hello", "target_lang": "de"}
     context = {"user_id": "1"}

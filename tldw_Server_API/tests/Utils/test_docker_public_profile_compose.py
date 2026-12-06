@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess  # nosec B404
@@ -26,6 +27,10 @@ def _require_equal(actual: object, expected: object, message: str) -> None:
 
 def _literal(*parts: str) -> str:
     return "".join(parts)
+
+
+def _write_text_lf(path: Path, text: str) -> None:
+    path.write_bytes(text.encode("utf-8"))
 
 
 def _entrypoint_command(*args: str) -> list[str]:
@@ -126,14 +131,14 @@ def test_single_user_compose_app_contract() -> None:
                 "CMD",
                 "python",
                 "-c",
-                "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/ready', timeout=3).status == 200 else 1)",
+                "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/internal/ready', timeout=3).status == 200 else 1)",
             ],
             "interval": "10s",
             "timeout": "5s",
             "retries": 12,
             "start_period": "30s",
         },
-        "app healthcheck should probe /ready with onboarding-friendly retries",
+        "app healthcheck should probe internal readiness with onboarding-friendly retries",
     )
 
 
@@ -375,6 +380,8 @@ def test_multi_user_entrypoint_derives_postgres_urls_with_runtime_quoting() -> N
         "load_env_file()",
         "TLDW_DATABASE_URL_OVERRIDE",
         "TLDW_JOBS_DB_URL_OVERRIDE",
+        "unset AUTH_MODE SINGLE_USER_API_KEY DATABASE_URL JOBS_DB_URL",
+        "unset TLDW_DATABASE_URL_OVERRIDE TLDW_JOBS_DB_URL_OVERRIDE",
         "from urllib.parse import quote",
         "POSTGRES_PASSWORD",
         "POSTGRES_HOST",
@@ -396,7 +403,8 @@ def test_entrypoint_loads_env_file_with_literal_dollar_signs(tmp_path: Path) -> 
     env_file = tmp_path / ".env"
     marker_dir = tmp_path / "markers"
     marker_dir.mkdir()
-    env_file.write_text(
+    _write_text_lf(
+        env_file,
         "\n".join(
             (
                 "AUTH_MODE=multi_user",
@@ -411,8 +419,6 @@ def test_entrypoint_loads_env_file_with_literal_dollar_signs(tmp_path: Path) -> 
             )
         )
         + "\n",
-        encoding="utf-8",
-        newline="\n",
     )
 
     result = subprocess.run(  # nosec B603
@@ -433,7 +439,8 @@ def test_entrypoint_loads_raw_env_file_values_without_dotenv_rewriting(tmp_path:
     marker_dir.mkdir()
     postgres_secret = _literal("abc ", "#def", "$ghi")
     admin_secret = _literal("Admin ", "#", "$Dollar", "1!")
-    env_file.write_text(
+    _write_text_lf(
+        env_file,
         "\n".join(
             (
                 "AUTH_MODE=multi_user",
@@ -448,8 +455,6 @@ def test_entrypoint_loads_raw_env_file_values_without_dotenv_rewriting(tmp_path:
             )
         )
         + "\n",
-        encoding="utf-8",
-        newline="\n",
     )
 
     result = subprocess.run(  # nosec B603
@@ -464,6 +469,48 @@ def test_entrypoint_loads_raw_env_file_values_without_dotenv_rewriting(tmp_path:
     assert f"POSTGRES_PASSWORD={postgres_secret}\n" in result.stdout
     assert f"ADMIN_PASSWORD={admin_secret}\n" in result.stdout
     assert "unbound variable" not in result.stderr
+
+
+def test_entrypoint_loads_exported_quoted_env_values_with_equals(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    marker_dir = tmp_path / "markers"
+    marker_dir.mkdir()
+    database_url = "postgresql://override_user:pa==ss@postgres:5432/override_db?sslmode=require"
+    jobs_url = "postgresql://jobs_user:pa==ss@postgres:5432/jobs_db?application_name=tldw=jobs"
+    _write_text_lf(
+        env_file,
+        "\n".join(
+            (
+                ' export AUTH_MODE = "multi_user" ',
+                "POSTGRES_USER=tldw_user",
+                "POSTGRES_DB=tldw_users",
+                "POSTGRES_PASSWORD=abc$def:ghi/with#chars%",
+                "ADMIN_USERNAME=tldw-admin",
+                "ADMIN_PASSWORD=Admin$Dollar1!",
+                "MCP_JWT_SECRET=mcp_jwt_secret_for_entrypoint_test_32_chars",
+                "MCP_API_KEY_SALT=mcp_api_salt_for_entrypoint_test_32_chars",
+                "BYOK_ENCRYPTION_KEY=byok_secret_for_entrypoint_test_32_chars",
+                f'export TLDW_DATABASE_URL_OVERRIDE="{database_url}"',
+                f"TLDW_JOBS_DB_URL_OVERRIDE='{jobs_url}'",
+            )
+        )
+        + "\n",
+    )
+
+    result = subprocess.run(  # nosec B603
+        _entrypoint_command("/usr/bin/env"),
+        check=False,
+        capture_output=True,
+        text=True,
+        env=_entrypoint_process_env(env_file, marker_dir),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "AUTH_MODE=multi_user\n" in result.stdout
+    assert f"DATABASE_URL={database_url}\n" in result.stdout
+    assert f"JOBS_DB_URL={jobs_url}\n" in result.stdout
+    assert f'TLDW_DATABASE_URL_OVERRIDE="{database_url}"' not in result.stdout
+    assert f"TLDW_JOBS_DB_URL_OVERRIDE='{jobs_url}'" not in result.stdout
 
 
 def _entrypoint_process_env(env_file: Path, marker_dir: Path) -> dict[str, str]:
@@ -526,7 +573,8 @@ def _compose_process_env(env_file: Path, marker_dir: Path, extra: dict[str, str]
 
 
 def _write_entrypoint_env(path: Path, extra_lines: tuple[str, ...] = ()) -> None:
-    path.write_text(
+    _write_text_lf(
+        path,
         "\n".join(
             (
                 "AUTH_MODE=multi_user",
@@ -542,8 +590,6 @@ def _write_entrypoint_env(path: Path, extra_lines: tuple[str, ...] = ()) -> None
             )
         )
         + "\n",
-        encoding="utf-8",
-        newline="\n",
     )
 
 
@@ -753,7 +799,8 @@ def test_multi_user_entrypoint_fails_when_admin_bootstrap_fails(tmp_path: Path) 
     wrapper_dir.mkdir()
     _write_entrypoint_env(env_file)
     python_wrapper = wrapper_dir / "python"
-    python_wrapper.write_text(
+    _write_text_lf(
+        python_wrapper,
         "\n".join(
             (
                 "#!/bin/sh",
@@ -774,8 +821,6 @@ def test_multi_user_entrypoint_fails_when_admin_bootstrap_fails(tmp_path: Path) 
             )
         )
         + "\n",
-        encoding="utf-8",
-        newline="\n",
     )
     python_wrapper.chmod(0o700)
     # Keep this test focused on admin bootstrap failure; env-file parsing has
@@ -795,6 +840,74 @@ def test_multi_user_entrypoint_fails_when_admin_bootstrap_fails(tmp_path: Path) 
     assert result.returncode != 0
     assert "[test-wrapper] create_admin failed" in result.stdout
     assert "ERROR: Admin bootstrap failed; refusing to continue startup." in result.stderr
+
+
+def test_production_docker_command_runs_first_use_auth_before_guarded_launcher(tmp_path: Path) -> None:
+    if os.name == "nt":
+        pytest.skip("Production Docker command is POSIX shell-specific")
+
+    dockerfile = Path("Dockerfiles/Dockerfile.prod").read_text(encoding="utf-8")
+    cmd_line = next(line for line in dockerfile.splitlines() if line.startswith("CMD ["))
+    docker_command = json.loads(cmd_line.removeprefix("CMD "))
+    assert "tldw_Server_API.scripts.run_server_guarded_mcp" in docker_command[-1]
+
+    env_file = tmp_path / ".env"
+    marker_dir = tmp_path / "markers"
+    wrapper_dir = tmp_path / "bin"
+    call_log = tmp_path / "python-calls.log"
+    marker_dir.mkdir()
+    wrapper_dir.mkdir()
+    _write_text_lf(
+        env_file,
+        "\n".join(
+            (
+                "AUTH_MODE=single_user",
+                "SINGLE_USER_API_KEY=secure-entrypoint-key-1234567890",
+                "MCP_JWT_SECRET=mcp_jwt_secret_for_entrypoint_test_32_chars",
+                "MCP_API_KEY_SALT=mcp_api_salt_for_entrypoint_test_32_chars",
+                "BYOK_ENCRYPTION_KEY=byok_secret_for_entrypoint_test_32_chars",
+            )
+        )
+        + "\n",
+    )
+    python_wrapper = wrapper_dir / "python"
+    _write_text_lf(
+        python_wrapper,
+        "\n".join(
+            (
+                "#!/bin/sh",
+                'echo "$*" >> "$TLDW_TEST_PYTHON_CALL_LOG"',
+                'if [ "$1" = "-m" ] && [ "$2" = "tldw_Server_API.app.core.AuthNZ.initialize" ]; then',
+                "  exit 0",
+                "fi",
+                'if [ "$1" = "-m" ] && [ "$2" = "tldw_Server_API.scripts.run_server_guarded_mcp" ]; then',
+                "  exit 0",
+                "fi",
+                'exec "$TLDW_TEST_REAL_PYTHON" "$@"',
+            )
+        )
+        + "\n",
+    )
+    python_wrapper.chmod(0o700)
+    env = _entrypoint_process_env(env_file, marker_dir)
+    env["PATH"] = f"{wrapper_dir}:{env['PATH']}"
+    env["PYTHON_BIN"] = str(python_wrapper)
+    env["TLDW_TEST_REAL_PYTHON"] = sys.executable
+    env["TLDW_TEST_PYTHON_CALL_LOG"] = str(call_log)
+
+    result = subprocess.run(  # nosec B603
+        _entrypoint_command(*docker_command),
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (marker_dir / ".authnz_initialized_single_user").is_file()
+    calls = call_log.read_text(encoding="utf-8")
+    assert "-m tldw_Server_API.app.core.AuthNZ.initialize --non-interactive" in calls
+    assert "-m tldw_Server_API.scripts.run_server_guarded_mcp" in calls
 
 
 def test_multi_user_entrypoint_rejects_stale_env_database_url_when_structured_postgres_exists() -> None:
@@ -852,9 +965,7 @@ def test_multi_user_entrypoint_requires_postgres_or_explicit_database_override()
 def test_dockerignore_excludes_public_setup_env_secrets() -> None:
     dockerignore = Path(".dockerignore").read_text(encoding="utf-8")
     patterns = {
-        line.strip()
-        for line in dockerignore.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
+        line.strip() for line in dockerignore.splitlines() if line.strip() and not line.lstrip().startswith("#")
     }
 
     for expected in (

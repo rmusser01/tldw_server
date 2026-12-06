@@ -2,21 +2,36 @@
 # Description: Pydantic settings for user registration system with persistent JWT secret management
 #
 from __future__ import annotations
+
 # Imports
 import contextlib
 import json
 import os
+import re
 from pathlib import Path
 from typing import Annotated, Literal, Optional
 
 #
 # Local imports
+from dotenv import dotenv_values
 from loguru import logger
 from pydantic import Field, field_validator
 
 #
 # 3rd-party imports
 from pydantic_settings import BaseSettings, NoDecode
+
+from tldw_Server_API.app.core.config_sections.auth import (
+    api_key_env,
+    resolve_access_token_expire_minutes,
+    resolve_auth_mode,
+    resolve_database_url,
+    resolve_jwt_secret_key,
+    resolve_redis_url,
+    resolve_single_user_api_key,
+    single_user_api_key_env,
+)
+from tldw_Server_API.app.core.config_sections.precedence import resolve
 
 _SETTINGS_IMPORT_EXCEPTIONS = (
     ImportError,
@@ -48,26 +63,25 @@ _SETTINGS_NONCRITICAL_EXCEPTIONS = (
 
 try:
     # Prefer centralized loader to honor project config precedence
-    from tldw_Server_API.app.core.config import get_tldw_env_file_path
-    from tldw_Server_API.app.core.config import load_comprehensive_config
+    from tldw_Server_API.app.core.config import get_tldw_env_file_path, load_comprehensive_config
     from tldw_Server_API.app.core.config import settings as core_settings
 except _SETTINGS_IMPORT_EXCEPTIONS:
     get_tldw_env_file_path = None  # Fallback if import graph changes
     load_comprehensive_config = None  # Fallback if import graph changes
     core_settings = None
 
-try:
-    from tldw_Server_API.app.core.testing import (
-        is_truthy as _is_truthy,
-        is_explicit_pytest_runtime as _is_explicit_pytest_runtime,
-    )
-except _SETTINGS_IMPORT_EXCEPTIONS:
-    def _is_truthy(value: str | None) -> bool:
-        s = str(value or "").strip().lower()
-        return s == "1" or s == "true" or s == "yes" or s == "y" or s == "on"
-
-    def _is_explicit_pytest_runtime() -> bool:
-        return bool(os.getenv("PYTEST_CURRENT_TEST"))
+from tldw_Server_API.app.core.testing import (
+    is_explicit_pytest_runtime as _is_explicit_pytest_runtime,
+)
+from tldw_Server_API.app.core.testing import (
+    is_production_like_env as _is_production_like_env,
+)
+from tldw_Server_API.app.core.testing import (
+    is_truthy as _is_truthy,
+)
+from tldw_Server_API.app.core.testing import (
+    runtime_environment as _runtime_environment,
+)
 
 SECURE_KEY_INIT_COMMAND = "python -m tldw_Server_API.app.core.AuthNZ.initialize"
 SECURE_KEY_GUIDANCE = f"Generate a secure key via:\n  {SECURE_KEY_INIT_COMMAND}"
@@ -86,21 +100,34 @@ SINGLE_USER_KEY_TOO_SHORT = (
     f"{SECURE_KEY_GUIDANCE}"
 )
 SINGLE_USER_KEY_PRODUCTION_FORMAT = (
-    "In production (tldw_production=true), SINGLE_USER_API_KEY must use the "
+    "SINGLE_USER_API_KEY must use the "
     "server-generated format (tldw_<kid>.<secret>). "
     f"{SECURE_KEY_GUIDANCE}\n"
     "or set TLDW_ALLOW_LEGACY_SINGLE_USER_KEY=true to temporarily bypass."
 )
 SINGLE_USER_KEY_PRODUCTION_WEAK = (
-    "In production (tldw_production=true), SINGLE_USER_API_KEY must be set to a secure value (>=24 chars) "
+    "SINGLE_USER_API_KEY must be set to a secure value (>=24 chars) "
     f"and must not use defaults.\n{SECURE_KEY_GUIDANCE}"
 )
+
+
+def _in_production() -> str:
+    """Prefix for a production hard-fail, naming the key that made the runtime production-like."""
+    return f"In a production-like runtime ({_runtime_environment().source_key}), "
+
+
 SINGLE_USER_API_KEY_PLACEHOLDERS = {
     "CHANGE_ME_TO_SECURE_API_KEY",
     "default-secret-key-for-single-user",
     "change-me-in-production",
     "CHANGE-ME-to-a-secure-key-at-least-16-chars",
 }
+SINGLE_USER_SESSION_COOKIE_NAME_PATTERN = re.compile(
+    r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$"
+)
+SINGLE_USER_SESSION_COOKIE_RESERVED_PREFIXES = ("__host-", "__http-", "__secure-")
+
+
 def _authnz_default_env_file() -> Path:
     if get_tldw_env_file_path:
         explicit_env_file = get_tldw_env_file_path()
@@ -110,6 +137,25 @@ def _authnz_default_env_file() -> Path:
 
 
 AUTHNZ_DEFAULT_ENV_FILE = _authnz_default_env_file()
+_AUTHNZ_TRANSACTION_POLICY_CONFIG_KEYS = (
+    ("AUTHNZ_SQLITE_LOCK_MAX_RETRIES", "authnz_sqlite_lock_max_retries"),
+    (
+        "AUTHNZ_SQLITE_LOCK_RETRY_BASE_SECONDS",
+        "authnz_sqlite_lock_retry_base_seconds",
+    ),
+    (
+        "AUTHNZ_SQLITE_LOCK_RETRY_MAX_SECONDS",
+        "authnz_sqlite_lock_retry_max_seconds",
+    ),
+    (
+        "AUTHNZ_SQLITE_LOCK_RETRY_AFTER_SECONDS",
+        "authnz_sqlite_lock_retry_after_seconds",
+    ),
+    (
+        "AUTHNZ_DB_POOL_ACQUIRE_TIMEOUT_SECONDS",
+        "authnz_db_pool_acquire_timeout_seconds",
+    ),
+)
 ENTERPRISE_SUPPORTED_PROFILES = {
     "enterprise",
     "enterprise-postgres",
@@ -163,6 +209,12 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(
         default=7,
         description="Refresh token expiration time in days"
+    )
+
+    MAX_SESSIONS_PER_USER: int = Field(
+        default=4,
+        ge=1,
+        description="Live signed-in sessions per user; creating one more revokes the least recently active",
     )
 
     MAGIC_LINK_EXPIRE_MINUTES: int = Field(
@@ -294,8 +346,8 @@ class Settings(BaseSettings):
     # ===== Storage Settings =====
     DEFAULT_STORAGE_QUOTA_MB: int = Field(
         default=5120,  # 5GB
-        ge=100,
-        description="Default storage quota in MB"
+        ge=0,
+        description="Deprecated (spec 2): no longer sets any user's storage quota; only the one-time storage quota migration reads it to skip the old default."
     )
 
     USER_DATA_BASE_PATH: str = Field(
@@ -327,6 +379,10 @@ class Settings(BaseSettings):
             "moderation.review.decide",
             "moderation.review.bulk_decide",
             "moderation.audit.read",
+            "notes.graph.suggest",
+            "notes.graph.semantic.manage",
+            "notes.link_keyword",
+            "keywords.create",
         ],
         description="Default permissions granted to the single-user principal in single_user mode",
     )
@@ -371,6 +427,31 @@ class Settings(BaseSettings):
     DATABASE_MAX_INACTIVE_CONNECTION_LIFETIME: int = Field(
         default=300,
         description="Maximum inactive connection lifetime in seconds"
+    )
+
+    AUTHNZ_SQLITE_LOCK_MAX_RETRIES: int | str = Field(
+        default=2,
+        description="Raw AuthNZ SQLite transaction-entry retry count",
+    )
+
+    AUTHNZ_SQLITE_LOCK_RETRY_BASE_SECONDS: float | str = Field(
+        default=0.05,
+        description="Raw AuthNZ SQLite transaction-entry base backoff",
+    )
+
+    AUTHNZ_SQLITE_LOCK_RETRY_MAX_SECONDS: float | str = Field(
+        default=0.25,
+        description="Raw AuthNZ SQLite transaction-entry maximum backoff",
+    )
+
+    AUTHNZ_SQLITE_LOCK_RETRY_AFTER_SECONDS: int | str = Field(
+        default=1,
+        description="Raw Retry-After metadata for AuthNZ database contention",
+    )
+
+    AUTHNZ_DB_POOL_ACQUIRE_TIMEOUT_SECONDS: float | str = Field(
+        default=5.0,
+        description="Raw PostgreSQL transaction pool acquisition timeout",
     )
 
     # ===== Session Settings =====
@@ -433,6 +514,13 @@ class Settings(BaseSettings):
         default=None,
         description="Secondary BYOK encryption key for dual-read during rotations"
     )
+    AUTOMATION_MESSAGE_ENCRYPTION_KEY: Optional[str] = Field(
+        default=None,
+        description=(
+            "Base64-encoded 32-byte key for the scheduled-automation message "
+            "store (ADR-184); falls back to BYOK_ENCRYPTION_KEY when unset"
+        ),
+    )
     OPENAI_OAUTH_ENABLED: bool = Field(
         default=False,
         description="Enable OpenAI OAuth account-linking for BYOK users",
@@ -484,8 +572,11 @@ class Settings(BaseSettings):
         description="Maximum outstanding OpenAI OAuth state records per user/provider",
     )
     OPENAI_OAUTH_REFRESH_LOCK_BACKEND: Literal["memory", "redis", "db"] = Field(
-        default="memory",
-        description="Backend used for OpenAI OAuth refresh locking",
+        default="db",
+        description=(
+            "Cross-worker backend used for whole-row OpenAI credential mutation "
+            "locking; name retained for compatibility"
+        ),
     )
 
     # ===== Enterprise Federation / MCP Broker =====
@@ -779,6 +870,19 @@ class Settings(BaseSettings):
         default=1,
         description="Fixed user ID for single-user mode"
     )
+
+    SINGLE_USER_SESSION_COOKIE_NAME: str = Field(
+        default="tldw_single_user_session",
+        description="Host-only cookie name for opaque single-user sessions",
+    )
+
+    SINGLE_USER_SESSION_EXPIRE_DAYS: int = Field(
+        default=30,
+        ge=1,
+        le=365,
+        description="Opaque single-user session lifetime in days",
+    )
+
     # Optional IP allowlist for single-user mode (comma-separated env or list)
     SINGLE_USER_ALLOWED_IPS: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
@@ -847,21 +951,20 @@ class Settings(BaseSettings):
                 )
 
             # Hard fail in production if default/weak
-            prod_flag = os.getenv("tldw_production", "false").lower() in {"true", "1", "yes", "y", "on"}
-            if prod_flag:
+            if _is_production_like_env():
                 default_values = {"CHANGE_ME_TO_SECURE_RANDOM_KEY_MIN_32_CHARS"}
                 if self.JWT_SECRET_KEY in default_values:
                     raise ValueError(
-                        "In production (tldw_production=true), JWT_SECRET_KEY must not use default template values.\n"
+                        _in_production() + "JWT_SECRET_KEY must not use default template values.\n"
                         "Set a strong key via environment or .env. Example:\n"
                         "  export JWT_SECRET_KEY=$(python -c \"import secrets; print(secrets.token_urlsafe(32))\")"
                     )
             logger.info("Using configured JWT secret key")
             return
 
-        # Allow deterministic fallback only in explicit pytest runtime.
-        test_mode = _is_explicit_pytest_runtime()
-        if test_mode:
+        # Allow deterministic fallback only in explicit pytest runtime, and never in a
+        # production-like one: the fallback secret is public, so JWTs would be forgeable.
+        if _is_explicit_pytest_runtime() and not _is_production_like_env():
             fallback = os.getenv(
                 "JWT_SECRET_TEST_KEY",
                 "test-secret-jwt-key-please-change-1234567890"
@@ -884,12 +987,16 @@ class Settings(BaseSettings):
         """Validate API key for single-user mode with deterministic test fallback."""
         if self.AUTH_MODE == "single_user":
             # If an explicit key is provided via env/.env, honor it (legacy API_KEY supported)
-            explicit_env_key = os.getenv("SINGLE_USER_API_KEY") or os.getenv("API_KEY")
+            explicit_env_key = single_user_api_key_env() or api_key_env()
 
             # Detect explicit test contexts where the server should expose a
             # stable key so client tests can authenticate. Only rely on server
             # environment variables; never trust request headers.
-            in_test_context = _is_explicit_pytest_runtime() or os.getenv("E2E_TEST_BASE_URL") is not None
+            # A production-like runtime is never a test context, even under pytest.
+            prod_flag = _is_production_like_env()
+            in_test_context = not prod_flag and (
+                _is_explicit_pytest_runtime() or bool(os.getenv("E2E_TEST_BASE_URL"))
+            )
 
             if not self.SINGLE_USER_API_KEY:
                 if explicit_env_key:
@@ -923,7 +1030,6 @@ class Settings(BaseSettings):
                 raise ValueError(SINGLE_USER_KEY_TOO_SHORT)
 
             # Hard fail in production if key is missing/weak/default
-            prod_flag = os.getenv("tldw_production", "false").lower() in {"true", "1", "yes", "y", "on"}
             allow_legacy = os.getenv("TLDW_ALLOW_LEGACY_SINGLE_USER_KEY", "").lower() in {"true", "1", "yes", "y", "on"}
             if not in_test_context:
                 try:
@@ -936,7 +1042,7 @@ class Settings(BaseSettings):
 
                 if not is_new_format and not allow_legacy:
                     if prod_flag:
-                        raise ValueError(SINGLE_USER_KEY_PRODUCTION_FORMAT)
+                        raise ValueError(_in_production() + SINGLE_USER_KEY_PRODUCTION_FORMAT)
                     logger.warning(
                         "SINGLE_USER_API_KEY uses a legacy format; "
                         "generate a new server-generated key for improved security."
@@ -948,7 +1054,7 @@ class Settings(BaseSettings):
                     or len(self.SINGLE_USER_API_KEY) < 24
                 )
                 if weak:
-                    raise ValueError(SINGLE_USER_KEY_PRODUCTION_WEAK)
+                    raise ValueError(_in_production() + SINGLE_USER_KEY_PRODUCTION_WEAK)
 
     def _apply_enterprise_guardrails(self) -> None:
         """Log guardrail decisions for enterprise-only feature flags."""
@@ -1019,6 +1125,18 @@ class Settings(BaseSettings):
 
         if v and len(v) < 32:
             raise ValueError("JWT_SECRET_KEY must be at least 32 characters")
+        return v
+
+    @field_validator("SINGLE_USER_SESSION_COOKIE_NAME")
+    @classmethod
+    def validate_single_user_session_cookie_name(cls, v: str) -> str:
+        """Reject names incompatible with the single-user session cookie contract."""
+        if not SINGLE_USER_SESSION_COOKIE_NAME_PATTERN.fullmatch(v):
+            raise ValueError("must be a non-empty RFC cookie token")
+        if v == "csrf_token":
+            raise ValueError("must not collide with the CSRF cookie name")
+        if v.lower().startswith(SINGLE_USER_SESSION_COOKIE_RESERVED_PREFIXES):
+            raise ValueError("must not use a reserved secure cookie prefix")
         return v
 
     @field_validator("SINGLE_USER_ALLOWED_IPS", mode="before")
@@ -1169,10 +1287,10 @@ class Settings(BaseSettings):
             env_val = os.getenv("OPENAI_OAUTH_REFRESH_LOCK_BACKEND")
             if env_val is not None:
                 v = env_val
-        text = str(v or "memory").strip().lower()
+        text = str(v or "db").strip().lower()
         if text in {"memory", "redis", "db"}:
             return text
-        return "memory"
+        return "db"
 
     @field_validator("DATABASE_URL")
     @classmethod
@@ -1182,10 +1300,9 @@ class Settings(BaseSettings):
 
         if auth_mode == "multi_user" and v.startswith("sqlite"):
             # In production, disallow SQLite for multi-user mode
-            prod_flag = os.getenv("tldw_production", "false").lower() in {"true", "1", "yes", "y", "on"}
-            if prod_flag:
+            if _is_production_like_env():
                 raise ValueError(
-                    "In production (tldw_production=true) with AUTH_MODE=multi_user, SQLite is not supported.\n"
+                    _in_production() + "AUTH_MODE=multi_user does not support SQLite.\n"
                     "Please configure PostgreSQL via DATABASE_URL. Examples:\n"
                     "  export DATABASE_URL=postgresql://tldw_user:TestPassword123!@localhost:5432/tldw_users\n"
                     "  # With docker-compose service name:\n"
@@ -1271,15 +1388,28 @@ def _load_overrides_from_config() -> dict:
 
         def maybe_set(field: str, key: str, caster=lambda v: v):
             # Map config key to Settings field if env var not set
-            env_name = field
-            if os.getenv(env_name) is None and cfg.has_option("AuthNZ", key):
-                with contextlib.suppress(_SETTINGS_CAST_EXCEPTIONS):
-                    overrides[field] = caster(cfg.get("AuthNZ", key))
+            resolved = resolve((field,), (("AuthNZ", key),), config_parser=cfg, blank_env=True, blank_config=True)
+            if resolved.source == "config":
+                with contextlib.suppress(*_SETTINGS_CAST_EXCEPTIONS):
+                    overrides[field] = caster(resolved.value)
 
-        maybe_set("AUTH_MODE", "auth_mode", lambda v: v.strip())
-        maybe_set("DATABASE_URL", "database_url", lambda v: v.strip())
-        maybe_set("JWT_SECRET_KEY", "jwt_secret_key", lambda v: v.strip())
-        maybe_set("SINGLE_USER_API_KEY", "single_user_api_key", lambda v: v.strip())
+        resolved_mode = resolve_auth_mode(cfg)  # the raw text goes to pydantic, which rejects a bad mode
+        if resolved_mode.source == "config":
+            with contextlib.suppress(*_SETTINGS_CAST_EXCEPTIONS):
+                overrides["AUTH_MODE"] = str(resolved_mode.value).strip()
+        resolved_url = resolve_database_url(cfg)
+        if resolved_url.source == "config":
+            overrides["DATABASE_URL"] = str(resolved_url.value).strip()
+        resolved_jwt = resolve_jwt_secret_key(cfg)
+        if resolved_jwt.source == "config":
+            with contextlib.suppress(*_SETTINGS_CAST_EXCEPTIONS):
+                overrides["JWT_SECRET_KEY"] = str(resolved_jwt.value).strip()
+        resolved_key = resolve_single_user_api_key(cfg)
+        if resolved_key.source == "config":
+            with contextlib.suppress(*_SETTINGS_CAST_EXCEPTIONS):
+                overrides["SINGLE_USER_API_KEY"] = str(resolved_key.value).strip()
+        for field, key in _AUTHNZ_TRANSACTION_POLICY_CONFIG_KEYS:
+            maybe_set(field, key, lambda v: v.strip())
         maybe_set("BYOK_ENABLED", "byok_enabled", _bool_from_str)
         maybe_set("BYOK_ALLOWED_PROVIDERS", "byok_allowed_providers", _split_csv)
         maybe_set("BYOK_ALLOWED_BASE_URL_PROVIDERS", "byok_allowed_base_url_providers", _split_csv)
@@ -1335,7 +1465,10 @@ def _load_overrides_from_config() -> dict:
             "org_invite_allow_missing_email",
             _bool_from_str,
         )
-        maybe_set("ACCESS_TOKEN_EXPIRE_MINUTES", "access_token_expire_minutes", lambda v: int(v))
+        resolved_ttl = resolve_access_token_expire_minutes(cfg)
+        if resolved_ttl.source == "config":
+            with contextlib.suppress(*_SETTINGS_CAST_EXCEPTIONS):
+                overrides["ACCESS_TOKEN_EXPIRE_MINUTES"] = int(resolved_ttl.value)
         maybe_set("REFRESH_TOKEN_EXPIRE_DAYS", "refresh_token_expire_days", lambda v: int(v))
         maybe_set("MAGIC_LINK_EXPIRE_MINUTES", "magic_link_expire_minutes", lambda v: int(v))
         maybe_set("PUBLIC_WEB_BASE_URL", "public_web_base_url", lambda v: v.strip())
@@ -1354,7 +1487,10 @@ def _load_overrides_from_config() -> dict:
             "public_magic_link_path",
             lambda v: v.strip(),
         )
-        maybe_set("REDIS_URL", "redis_url", lambda v: v.strip())
+        resolved_redis = resolve_redis_url(cfg)
+        if resolved_redis.source == "config":
+            with contextlib.suppress(*_SETTINGS_CAST_EXCEPTIONS):
+                overrides["REDIS_URL"] = str(resolved_redis.value).strip()
         maybe_set("SECURITY_ALERTS_ENABLED", "security_alerts_enabled", _bool_from_str)
         maybe_set("SECURITY_ALERT_MIN_SEVERITY", "security_alert_min_severity", lambda v: v.strip())
         maybe_set("SECURITY_ALERT_FILE_PATH", "security_alert_file_path", lambda v: v.strip())
@@ -1382,40 +1518,33 @@ def _load_overrides_from_config() -> dict:
             "org_rbac_scoped_permission_denylist",
             _split_csv,
         )
-
-        # If DATABASE_URL is not provided via env or explicit key, synthesize from db_type fields
-        if os.getenv("DATABASE_URL") is None and "DATABASE_URL" not in overrides:
-            if cfg.has_option("AuthNZ", "db_type"):
-                db_type = cfg.get("AuthNZ", "db_type").strip().lower()
-                if db_type == "sqlite":
-                    # sqlite_path supports relative paths; default to Databases/users.db
-                    sqlite_path = cfg.get("AuthNZ", "sqlite_path", fallback="./Databases/users.db").strip()
-                    overrides["DATABASE_URL"] = f"sqlite:///{sqlite_path}"
-                elif db_type in {"postgres", "postgresql"}:
-                    host = cfg.get("AuthNZ", "pg_host", fallback="localhost").strip()
-                    port = cfg.get("AuthNZ", "pg_port", fallback="5432").strip()
-                    db   = cfg.get("AuthNZ", "pg_db", fallback="tldw_users").strip()
-                    user = cfg.get("AuthNZ", "pg_user", fallback="tldw_user").strip()
-                    # Do NOT silently synthesize with a placeholder password.
-                    pwd  = cfg.get("AuthNZ", "pg_password", fallback="").strip()
-                    sslm = cfg.get("AuthNZ", "pg_sslmode", fallback="prefer").strip()
-                    if not pwd:
-                        # In production, require explicit password; outside, skip synthesis to avoid insecure defaults
-                        from os import getenv as _getenv
-                        prod_flag = _getenv("tldw_production", "false").lower() in {"true", "1", "yes", "y", "on"}
-                        logger.warning("AuthNZ: pg_password not set in config.txt; not synthesizing DATABASE_URL.")
-                        if prod_flag:
-                            # Leave DATABASE_URL unset to force explicit configuration
-                            pass
-                        else:
-                            # Still avoid insecure default; allow env DATABASE_URL to win if present elsewhere
-                            pass
-                    else:
-                        overrides["DATABASE_URL"] = f"postgresql://{user}:{pwd}@{host}:{port}/{db}?sslmode={sslm}"
-                # else: ignore unknown types
     except _SETTINGS_NONCRITICAL_EXCEPTIONS as e:
         logger.debug(f"AuthNZ settings: failed to load overrides from config.txt: {e}")
     return overrides
+
+
+def get_authnz_transaction_policy_fallback_values() -> dict[str, str]:
+    """Read non-process transaction settings without constructing Settings."""
+    values: dict[str, str] = {}
+    if load_comprehensive_config:
+        try:
+            config = load_comprehensive_config()
+            if config and config.has_section("AuthNZ"):
+                for field, key in _AUTHNZ_TRANSACTION_POLICY_CONFIG_KEYS:
+                    if config.has_option("AuthNZ", key):
+                        values[field] = config.get("AuthNZ", key)
+        except _SETTINGS_NONCRITICAL_EXCEPTIONS:
+            pass
+
+    try:
+        env_file_values = dotenv_values(str(AUTHNZ_DEFAULT_ENV_FILE))
+    except (OSError, UnicodeError, ValueError):
+        env_file_values = {}
+    for field, _ in _AUTHNZ_TRANSACTION_POLICY_CONFIG_KEYS:
+        raw = env_file_values.get(field)
+        if raw is not None:
+            values[field] = raw
+    return values
 
 
 # Internal generation counter for settings cache invalidation
@@ -1455,6 +1584,11 @@ def get_settings() -> Settings:
         except _SETTINGS_IMPORT_EXCEPTIONS:
             pass
         _settings = Settings(**overrides)
+        if os.getenv("DEFAULT_STORAGE_QUOTA_MB") is not None:
+            logger.warning(
+                "DEFAULT_STORAGE_QUOTA_MB is deprecated and no longer sets any user's storage quota; "
+                "set limits.storage_quota_mb per user instead."
+            )
         try:
             base_dir = None
             if core_settings:

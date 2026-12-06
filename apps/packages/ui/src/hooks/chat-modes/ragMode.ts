@@ -1,4 +1,6 @@
-import { promptForRag } from "~/services/tldw-server" // Reuse prompts storage for now
+import { captureNormalChatPreparation, runChatModeWithHistory, type HistoryChatModeParams } from "./normalChatMode"
+import type { ActorSceneSend } from "@/hooks/chat/actor-scene-source"
+import type { ActorSceneRead } from "@/services/actor-settings"
 import {
   type ChatHistory,
   type Message,
@@ -16,19 +18,21 @@ import { coerceBooleanOrNull } from "@/services/settings/registry"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { ActorSettings } from "@/types/actor"
 import { maybeInjectActorMessage } from "@/utils/actor"
-import {
-  parseProviderQualifiedModelSelection,
-  resolveApiProviderForModel
-} from "@/utils/resolve-api-provider"
 import type { ChatModelSettings } from "@/store/model"
 import type { SaveMessageData, SaveMessageErrorData } from "@/types/chat-modes"
 import {
-  runChatPipeline,
+  getRequiredServicePrompt,
   type ChatModeContext,
   type ChatModeDefinition
 } from "./chatModePipeline"
 import { appendSystemPromptSuffix } from "@/utils/output-formatting-guide"
 import type { ChatSubmitResult } from "@/hooks/chat/chat-action-utils"
+import {
+  loadServicePromptSnapshot,
+  renderServicePromptPart,
+  type ServicePromptSnapshot
+} from "@/services/service-prompts"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 const RAG_STRING_ARRAY_KEYS = new Set([
   "sources",
@@ -38,7 +42,8 @@ const RAG_STRING_ARRAY_KEYS = new Set([
   "content_policy_types",
   "html_allowed_tags",
   "html_allowed_attrs",
-  "batch_queries"
+  "batch_queries",
+  "ground_truth_doc_ids"
 ])
 const RAG_NUMBER_ARRAY_KEYS = new Set(["include_media_ids"])
 const RAG_NULLABLE_STRING_KEYS = new Set([
@@ -46,11 +51,22 @@ const RAG_NULLABLE_STRING_KEYS = new Set([
   "generation_provider",
   "generation_prompt",
   "user_id",
-  "session_id"
+  "session_id",
+  "grading_model",
+  "grading_provider",
+  "fast_hallucination_provider",
+  "fast_hallucination_model",
+  "utility_grading_provider",
+  "utility_grading_model"
+])
+const RAG_NULLABLE_NUMBER_KEYS = new Set([
+  "collection_id",
+  "accumulation_time_budget_sec",
+  "subquery_time_budget_sec",
+  "subquery_doc_budget"
 ])
 const RAG_ALLOWED_KEYS = new Set([
-  ...Object.keys(DEFAULT_RAG_SETTINGS).filter((key) => key !== "query"),
-  "filters"
+  ...Object.keys(DEFAULT_RAG_SETTINGS).filter((key) => key !== "query")
 ])
 
 const normalizeStringArray = (values: unknown[]) => {
@@ -81,15 +97,18 @@ const sanitizeRagAdvancedOptions = (options?: Record<string, unknown>) => {
   if (!options) return {}
   const sanitized: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(options)) {
-    if (value === undefined || value === null) continue
-    if (typeof value === "string" && value.trim() === "") continue
+    if (value === undefined) continue
     if (!RAG_ALLOWED_KEYS.has(key)) continue
-
-    if (key === "filters") {
-      if (typeof value !== "object" || Array.isArray(value)) continue
-      sanitized[key] = value
+    if (value === null) {
+      if (
+        RAG_NULLABLE_STRING_KEYS.has(key) ||
+        RAG_NULLABLE_NUMBER_KEYS.has(key)
+      ) {
+        sanitized[key] = null
+      }
       continue
     }
+    if (typeof value === "string" && value.trim() === "") continue
 
     if (RAG_STRING_ARRAY_KEYS.has(key)) {
       if (!Array.isArray(value)) continue
@@ -132,6 +151,12 @@ const sanitizeRagAdvancedOptions = (options?: Record<string, unknown>) => {
       if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
         continue
       }
+      sanitized[key] = value
+      continue
+    }
+
+    if (RAG_NULLABLE_NUMBER_KEYS.has(key)) {
+      if (typeof value !== "number" || !Number.isFinite(value)) continue
       sanitized[key] = value
       continue
     }
@@ -203,7 +228,7 @@ type RagSourceEntry = {
   metadata: RagDocumentMetadata
 }
 
-type RagModeParams = {
+type RagModeParams = HistoryChatModeParams & {
   selectedModel: string
   useOCR: boolean
   selectedKnowledge: Knowledge | null
@@ -216,6 +241,8 @@ type RagModeParams = {
   setIsProcessing: (value: boolean) => void
   setStreaming: (value: boolean) => void
   setAbortController: (controller: AbortController | null) => void
+  releaseAbortControllerIfOwned?: (signal: AbortSignal) => boolean
+  discardCurrentTurnOnAbort?: () => boolean
   historyId: string | null
   setHistoryId: (id: string) => void
   ragMediaIds: number[] | null
@@ -226,6 +253,8 @@ type RagModeParams = {
   ragSources: string[]
   ragAdvancedOptions?: Record<string, unknown>
   systemPromptAppendix?: string
+  actorSceneSend?: ActorSceneSend
+  actorScene?: ActorSceneRead
   actorSettings?: ActorSettings
   clusterId?: string
   userMessageType?: string
@@ -237,6 +266,7 @@ type RagModeParams = {
   assistantParentMessageId?: string | null
   historyForModel?: ChatHistory
   regenerateFromMessage?: Message
+  servicePromptSnapshot?: ServicePromptSnapshot
 }
 
 type PreparedRagRetrieval = {
@@ -248,8 +278,12 @@ type PreparedRagRetrieval = {
 
 const selectedSourceRetrievalCache = new WeakMap<object, PreparedRagRetrieval>()
 
-const hasSelectedMediaSources = (ctx: Pick<RagModeParams, "ragMediaIds">) =>
-  Array.isArray(ctx.ragMediaIds) && ctx.ragMediaIds.length > 0
+const selectedMediaIds = (ctx: ChatModeContext<RagModeParams>) =>
+  ctx.historyTurn?.owner.kind === "native" && ctx.historyTurn.owner.documentTarget
+    ? [ctx.historyTurn.owner.documentTarget.mediaId]
+    : ctx.ragMediaIds
+
+const hasSelectedMediaSources = (ctx: ChatModeContext<RagModeParams>) => Boolean(selectedMediaIds(ctx)?.length)
 
 const getRagDocuments = (ragRes: RagResponse | null | undefined) => {
   const docs = ragRes?.results || ragRes?.documents || ragRes?.docs || []
@@ -264,19 +298,7 @@ const getMetadataString = (
   return typeof value === "string" && value.trim() ? value.trim() : ""
 }
 
-const getGeneratedRagAnswer = (ragRes: RagResponse | null | undefined) =>
-  typeof ragRes?.generated_answer === "string"
-    ? ragRes.generated_answer.trim()
-    : ""
-
-const buildSelectedSourceNoEvidenceText = (
-  ragRes: RagResponse | null | undefined
-) => {
-  const generatedAnswer = getGeneratedRagAnswer(ragRes)
-  if (generatedAnswer) {
-    return `${generatedAnswer}\n\nI did not send this as general chat because selected-source answers must be grounded in retrieved source evidence.`
-  }
-
+const buildSelectedSourceNoEvidenceText = () => {
   return "I couldn't find supporting evidence in the selected sources for that question. I did not send this as general chat because selected-source answers must be grounded in retrieved source evidence. Try rephrasing the question, selecting more ready sources, or checking ingestion and indexing status."
 }
 
@@ -310,16 +332,13 @@ const buildSelectedSourceGroundingResponse = (
           ? error
           : undefined
   },
-  saveToDb: false
+  saveToDb: false,
+  skipHistoryAppend: true
 })
 
-const resolveRagQuery = async (
-  ctx: ChatModeContext<RagModeParams>,
-  questionPrompt: string
-) => {
-  let query = ctx.message
+const buildRagRewritePrompt = (ctx: ChatModeContext<RagModeParams>) => {
   if (hasSelectedMediaSources(ctx)) {
-    return query
+    return null
   }
 
   const contextMessages = ctx.isRegenerate
@@ -336,7 +355,7 @@ const resolveRagQuery = async (
       ]
 
   if (contextMessages.length <= 2) {
-    return query
+    return null
   }
 
   const lastTenMessages = contextMessages.slice(-10)
@@ -346,14 +365,32 @@ const resolveRagQuery = async (
       return `${message.isBot ? "Assistant: " : "Human: "}${message.message}`
     })
     .join("\n")
-  const promptForQuestion = questionPrompt
-    .replaceAll("{chat_history}", chat_history)
-    .replaceAll("{question}", ctx.message)
+  const rewritePrompt = getRequiredServicePrompt(
+    ctx.servicePromptSnapshot,
+    "chat.rag.question_rewrite"
+  )
+  return renderServicePromptPart(
+    rewritePrompt.definition,
+    "template",
+    rewritePrompt.parts.template,
+    { chat_history, question: ctx.message }
+  )
+}
+
+const resolveRagQuery = async (
+  ctx: ChatModeContext<RagModeParams>,
+  promptForQuestion: string | null
+) => {
+  ctx.assertPreparationCurrent?.()
+  if (!promptForQuestion) return ctx.message
   const questionOllama = await pageAssistModel({
     model: ctx.selectedModel,
     toolChoice: "none",
-    saveToDb: false
+    tools: [],
+    saveToDb: false,
+    requestScope: ctx.servicePromptSnapshot?.requestScope
   })
+  ctx.assertPreparationCurrent?.()
   const questionMessage = await humanMessageFormatter({
     content: [
       {
@@ -364,9 +401,13 @@ const resolveRagQuery = async (
     model: ctx.selectedModel,
     useOCR: ctx.useOCR
   })
-  const response = await questionOllama.invoke([questionMessage])
-  query = response.content.toString()
-  return removeReasoning(query)
+  ctx.assertPreparationCurrent?.()
+  const response = await questionOllama.invoke(
+    [questionMessage],
+    { signal: ctx.signal }
+  )
+  ctx.assertPreparationCurrent?.()
+  return removeReasoning(response.content.toString())
 }
 
 const buildRagOptions = async (
@@ -382,36 +423,19 @@ const buildRagOptions = async (
   )
   // Precedence for top_k: (1) ctx.ragTopK if valid > 0, (2) ragOptions.top_k if valid > 0,
   // (3) defaultTopK fallback. ctx.ragSearchMode always overrides ragOptions.search_mode.
-  // ctx.ragEnableGeneration/citations control presence of their flags, even if set.
+  // Chat generates its answer through the streaming completion below. RAG is
+  // retrieval only here; requesting another answer delays evidence and the
+  // backend answer is never consumed by this path.
   if (typeof ctx.ragTopK === "number" && ctx.ragTopK > 0) {
     ragOptions.top_k = ctx.ragTopK
   } else if (ragOptions.top_k == null) {
     ragOptions.top_k = top_k
   }
   ragOptions.search_mode = ctx.ragSearchMode
-  // Delete false flags so the backend can apply its default behavior.
-  if (ctx.ragEnableGeneration) {
-    ragOptions.enable_generation = true
-    const rawSelectedGenerationModel = ctx.selectedModel?.trim()
-    const selectedModelSelection = parseProviderQualifiedModelSelection(
-      rawSelectedGenerationModel
-    )
-    const selectedGenerationModel = (
-      selectedModelSelection.modelId || rawSelectedGenerationModel
-    )?.trim()
-    if (selectedGenerationModel) {
-      ragOptions.generation_model = selectedGenerationModel
-    }
-    const selectedGenerationProvider = await resolveApiProviderForModel({
-      modelId: rawSelectedGenerationModel,
-      explicitProvider: ctx.currentChatModelSettings?.apiProvider
-    })
-    if (selectedGenerationProvider) {
-      ragOptions.generation_provider = selectedGenerationProvider
-    }
-  } else {
-    delete ragOptions.enable_generation
-  }
+  ragOptions.enable_generation = false
+  delete ragOptions.generation_model
+  delete ragOptions.generation_provider
+  delete ragOptions.generation_prompt
   if (ctx.ragEnableCitations) {
     ragOptions.enable_citations = true
   } else {
@@ -423,7 +447,7 @@ const buildRagOptions = async (
     ragOptions.sources = ctx.ragSources
   }
   if (hasSelectedMediaSources(ctx)) {
-    ragOptions.include_media_ids = ctx.ragMediaIds
+    ragOptions.include_media_ids = selectedMediaIds(ctx)
     ragOptions.sources = ["media_db"]
     // Explicit source selection is already the user's disambiguation context.
     // Backend intent routing can otherwise bypass retrieval and produce an
@@ -431,18 +455,26 @@ const buildRagOptions = async (
     ragOptions.enable_intent_routing = false
     ragOptions.enable_pre_retrieval_clarification = false
   }
+  ragOptions.signal = ctx.signal
+  ragOptions.requestScope = ctx.servicePromptSnapshot?.requestScope
   return ragOptions
 }
 
 const prepareRagRetrieval = async (
   ctx: ChatModeContext<RagModeParams>,
-  questionPrompt: string
+  rewritePrompt: string | null
 ): Promise<PreparedRagRetrieval> => {
-  const query = await resolveRagQuery(ctx, questionPrompt)
+  ctx.assertPreparationCurrent?.()
+  const query = await resolveRagQuery(ctx, rewritePrompt)
+  ctx.assertPreparationCurrent?.()
   await tldwClient.initialize()
+  ctx.assertPreparationCurrent?.()
   const defaultTopK = await getNoOfRetrievedDocs()
+  ctx.assertPreparationCurrent?.()
   const ragOptions = await buildRagOptions(ctx, defaultTopK)
+  ctx.assertPreparationCurrent?.()
   const ragRes = (await tldwClient.ragSearch(query, ragOptions)) as RagResponse
+  ctx.assertPreparationCurrent?.()
   const docs = getRagDocuments(ragRes)
   const context = formatDocs(
     docs.map((doc) => ({
@@ -506,20 +538,24 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       return null
     }
 
-    const { ragQuestionPrompt: questionPrompt } = await promptForRag()
     try {
-      const retrieval = await prepareRagRetrieval(ctx, questionPrompt)
+      const retrieval = await prepareRagRetrieval(ctx, null)
+      ctx.assertPreparationCurrent?.()
       if (retrieval.source.length > 0) {
         selectedSourceRetrievalCache.set(ctx, retrieval)
         return null
       }
 
       return buildSelectedSourceGroundingResponse(
-        buildSelectedSourceNoEvidenceText(retrieval.rawResponse),
+        buildSelectedSourceNoEvidenceText(),
         "selected_source_evidence_not_found",
         retrieval.rawResponse
       )
     } catch (error) {
+      ctx.assertPreparationCurrent?.()
+      if (ctx.signal.aborted || isRequestConfigScopeChangedError(error)) {
+        throw error
+      }
       return buildSelectedSourceGroundingResponse(
         buildSelectedSourceRetrievalErrorText(error),
         "selected_source_retrieval_failed",
@@ -529,12 +565,12 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
     }
   },
   preparePrompt: async (ctx) => {
-    const { ragPrompt: systemPrompt, ragQuestionPrompt: questionPrompt } =
-      await promptForRag()
-    const resolvedSystemPrompt = appendSystemPromptSuffix(
-      systemPrompt,
-      ctx.systemPromptAppendix
+    ctx.assertPreparationCurrent?.()
+    const answerPrompt = getRequiredServicePrompt(
+      ctx.servicePromptSnapshot,
+      "chat.rag.answer"
     )
+    const rewritePrompt = buildRagRewritePrompt(ctx)
 
     let context = ""
     let source: RagSourceEntry[] = []
@@ -544,13 +580,16 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
         selectedSourceRetrievalCache.delete(ctx)
       }
       const retrieval =
-        cachedRetrieval || (await prepareRagRetrieval(ctx, questionPrompt))
+        cachedRetrieval || (await prepareRagRetrieval(ctx, rewritePrompt))
+      ctx.assertPreparationCurrent?.()
       context = retrieval.context
       source = retrieval.source
       if (hasSelectedMediaSources(ctx) && source.length === 0) {
-        throw new Error(buildSelectedSourceNoEvidenceText(retrieval.rawResponse))
+        throw new Error(buildSelectedSourceNoEvidenceText())
       }
     } catch (e) {
+      ctx.assertPreparationCurrent?.()
+      if (ctx.signal.aborted || isRequestConfigScopeChangedError(e)) throw e
       if (hasSelectedMediaSources(ctx)) {
         throw e
       }
@@ -559,18 +598,28 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       source = []
     }
 
+    const renderedSystemPrompt = renderServicePromptPart(
+      answerPrompt.definition,
+      "template",
+      answerPrompt.parts.template,
+      { context, question: ctx.message }
+    )
+    const resolvedSystemPrompt = appendSystemPromptSuffix(
+      renderedSystemPrompt,
+      ctx.systemPromptAppendix
+    )
+
     const humanMessage = await humanMessageFormatter({
       content: [
         {
-          text: resolvedSystemPrompt
-            .replace("{context}", context)
-            .replace("{question}", ctx.message),
+          text: resolvedSystemPrompt,
           type: "text"
         }
       ],
       model: ctx.selectedModel,
       useOCR: ctx.useOCR
     })
+    ctx.assertPreparationCurrent?.()
 
     let applicationChatHistory = generateHistory(
       ctx.historyForModel ?? ctx.history,
@@ -583,6 +632,7 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       ctx.actorSettings || null,
       templatesActive
     )
+    ctx.assertPreparationCurrent?.()
 
     return {
       chatHistory: applicationChatHistory,
@@ -602,16 +652,42 @@ export const ragMode = async (
   params: RagModeParams
 ): Promise<ChatSubmitResult> => {
   console.log("Using ragMode")
-  return runChatPipeline(
-    ragModeDefinition,
-    message,
-    image,
-    isRegenerate,
-    messages,
-    history,
-    signal,
-    params
-  )
+  const historyPreparation = params.historySelection
+    ? params.historyPreparation ?? captureNormalChatPreparation(params)
+    : undefined
+  const ownsServicePromptSnapshot = !params.servicePromptSnapshot
+  const servicePromptSnapshot =
+    params.servicePromptSnapshot ??
+    (await loadServicePromptSnapshot(
+      ["chat.rag.answer", "chat.rag.question_rewrite"],
+      { signal, requestScope: params.actorSceneSend?.requestScope }
+    ))
+  const scopeInvalidatedSignal = servicePromptSnapshot.scopeInvalidatedSignal
+  try {
+    getRequiredServicePrompt(servicePromptSnapshot, "chat.rag.answer")
+    getRequiredServicePrompt(servicePromptSnapshot, "chat.rag.question_rewrite")
+    return await runChatModeWithHistory(
+      ragModeDefinition,
+      message,
+      image,
+      isRegenerate,
+      messages,
+      history,
+      signal,
+      {
+        ...params,
+        historyPreparation,
+        servicePromptSnapshot,
+        discardCurrentTurnOnAbort: () =>
+          scopeInvalidatedSignal.aborted,
+        releaseAbortControllerIfOwned: params.releaseAbortControllerIfOwned
+          ? () => params.releaseAbortControllerIfOwned!(signal)
+          : undefined
+      }
+    )
+  } finally {
+    if (ownsServicePromptSnapshot) servicePromptSnapshot.release()
+  }
 }
 
 export const __testing__ = {

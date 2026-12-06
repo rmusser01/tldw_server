@@ -15,6 +15,8 @@ export interface User {
   created_at: string;
   updated_at: string;
   last_login?: string;
+  /** Set while the account is security-locked (ADR 104); the users list sends it. */
+  security_locked_at?: string | null;
 }
 
 export interface UserWithKeyCount extends User {
@@ -329,6 +331,7 @@ export interface LLMProviderOverride {
   provider: string;
   is_enabled?: boolean;
   allowed_models?: string[];
+  denied_models?: string[];
   config?: Record<string, unknown>;
   credential_fields?: Record<string, unknown>;
   has_api_key?: boolean;
@@ -518,7 +521,20 @@ export interface VoiceAnalyticsSummary {
 }
 
 export type { IncidentEvent, IncidentItem, IncidentNotifyResponse, IncidentsResponse } from './incidents';
-export type { WebhookItem, WebhookCreateResponse, WebhookListResponse, WebhookDeliveryItem, WebhookDeliveryListResponse } from './webhooks';
+export type {
+  WebhookCatalog,
+  WebhookCatalogItem,
+  WebhookCreateRequest,
+  WebhookDeleteResponse,
+  WebhookErrorResponse,
+  WebhookLimits,
+  WebhookListResponse,
+  WebhookMigrationStatus,
+  WebhookPatchRequest,
+  WebhookRegistration,
+  WebhookSecretResponse,
+  WebhookStatus,
+} from './webhooks';
 export type { EmailDeliveryStatus, EmailDeliveryItem, EmailDeliveryListResponse } from './email-deliveries';
 
 // ============================================
@@ -614,49 +630,6 @@ export interface FeatureRegistryEntry {
   plans: string[];
   category: string;
   availability_type?: 'core' | 'plan_gated' | 'add_on';
-}
-
-// Admin Webhooks
-export interface AdminWebhook {
-  id: number;
-  url: string;
-  event_types: string[];
-  description: string;
-  active: boolean;
-  retry_count: number;
-  timeout_seconds: number;
-  created_by: number | null;
-  created_at: string | null;
-  updated_at: string | null;
-}
-
-export interface AdminWebhooksResponse {
-  items: AdminWebhook[];
-  total: number;
-}
-
-export interface AdminWebhookDeliveryLogEntry {
-  id: number;
-  webhook_id: number;
-  event_type: string;
-  status_code: number | null;
-  latency_ms: number | null;
-  retry_attempt: number;
-  error_message: string | null;
-  delivered_at: string | null;
-  created_at: string | null;
-}
-
-export interface AdminWebhookDeliveryLogResponse {
-  items: AdminWebhookDeliveryLogEntry[];
-  total: number;
-}
-
-export interface AdminWebhookTestResult {
-  success: boolean;
-  status_code: number | null;
-  latency_ms: number | null;
-  error: string | null;
 }
 
 export interface ComplianceReportSchedule {

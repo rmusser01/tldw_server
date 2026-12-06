@@ -6,6 +6,8 @@ import pytest
 import numpy as np
 import tempfile
 import os
+import sys
+import types
 from unittest.mock import Mock, patch, MagicMock
 from pathlib import Path
 
@@ -29,15 +31,24 @@ class TestNemoTranscription:
         return audio_data, sample_rate
 
     @pytest.fixture
-    def mock_config(self):
-        """Mock configuration for testing."""
+    def mock_config(self, monkeypatch, tmp_path):
+        """Provide flat STT settings with private cache state and paths."""
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (
+            Audio_Transcription_Nemo as nemo_mod,
+        )
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (
+            Audio_Transcription_Parakeet_ONNX as onnx_mod,
+        )
+
+        monkeypatch.setattr(nemo_mod, "_model_cache", {})
+        monkeypatch.setattr(onnx_mod, "_onnx_model_cache", {})
+        cache_dir = tmp_path / "nemo"
+        monkeypatch.setenv("NEMO_CACHE_DIR", str(cache_dir))
         return {
-            'STT-Settings': {
-                'default_transcriber': 'parakeet',
-                'nemo_model_variant': 'standard',
-                'nemo_device': 'cpu',
-                'nemo_cache_dir': './test_models/nemo'
-            }
+            'default_transcriber': 'parakeet',
+            'nemo_model_variant': 'standard',
+            'nemo_device': 'cpu',
+            'nemo_cache_dir': str(cache_dir),
         }
 
     def test_import_nemo_module(self):
@@ -49,7 +60,7 @@ class TestNemoTranscription:
         except ImportError:
             pytest.skip("Nemo module not available")
 
-    @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.loaded_config_data')
+    @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.get_stt_config')
     def test_cache_dir_creation(self, mock_config_data, mock_config):
         """Test that cache directory is created properly."""
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
@@ -80,7 +91,7 @@ class TestNemoTranscription:
         assert key3 == 'parakeet_onnx'
 
     @patch('nemo.collections.asr.models.EncDecRNNTBPEModel.from_pretrained')
-    @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.loaded_config_data')
+    @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.get_stt_config')
     def test_load_parakeet_standard(self, mock_config_data, mock_from_pretrained, mock_config):
         """Test loading standard Parakeet model."""
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
@@ -101,7 +112,7 @@ class TestNemoTranscription:
         assert 'parakeet_standard' in _model_cache
 
     @patch('nemo.collections.asr.models.EncDecMultiTaskModel.from_pretrained')
-    @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.loaded_config_data')
+    @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.get_stt_config')
     def test_load_canary_model(self, mock_config_data, mock_from_pretrained, mock_config):
         """Test loading Canary model."""
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
@@ -190,6 +201,186 @@ class TestNemoTranscription:
         assert kwargs.get("target_lang") == "en"
 
     @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.load_canary_model')
+    def test_transcribe_with_canary_resamples_numpy_before_direct_transcribe(self, mock_load_model: MagicMock) -> None:
+        """Canary direct NumPy path should honor non-16kHz caller sample rates."""
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
+            transcribe_with_canary,
+        )
+
+        audio_data = np.ones(8000, dtype=np.float32)
+        mock_model = MagicMock()
+        mock_model.transcribe.return_value = ["resampled canary"]
+        mock_load_model.return_value = mock_model
+
+        result = transcribe_with_canary(audio_data, 8000, "en")
+
+        assert result == "resampled canary"
+        args, _kwargs = mock_model.transcribe.call_args
+        assert isinstance(args[0], list)
+        assert len(args[0][0]) == 16000
+
+    @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.load_parakeet_model')
+    def test_transcribe_with_parakeet_resamples_numpy_before_direct_transcribe(self, mock_load_model: MagicMock) -> None:
+        """Parakeet direct NumPy path should honor non-16kHz caller sample rates."""
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
+            transcribe_with_parakeet,
+        )
+
+        audio_data = np.ones(8000, dtype=np.float32)
+        mock_model = MagicMock()
+        mock_model.transcribe.return_value = ["resampled parakeet"]
+        mock_load_model.return_value = mock_model
+
+        result = transcribe_with_parakeet(audio_data, 8000, "standard")
+
+        assert result == "resampled parakeet"
+        args, _kwargs = mock_model.transcribe.call_args
+        assert len(args[0]) == 16000
+
+    @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.load_parakeet_model')
+    def test_transcribe_with_parakeet_empty_numpy_does_not_resample_crash(self, mock_load_model: MagicMock) -> None:
+        """Parakeet direct NumPy path should not crash before provider validation on empty audio."""
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
+            transcribe_with_parakeet,
+        )
+
+        audio_data = np.array([], dtype=np.float32)
+        mock_model = MagicMock()
+        mock_model.transcribe.return_value = ["empty parakeet"]
+        mock_load_model.return_value = mock_model
+
+        result = transcribe_with_parakeet(audio_data, 8000, "standard")
+
+        assert result == "empty parakeet"
+        args, _kwargs = mock_model.transcribe.call_args
+        assert args[0].size == 0
+
+    def test_prepare_numpy_audio_for_nemo_downmixes_stereo(self) -> None:
+        """Direct helper should downmix multi-channel arrays to mono."""
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
+            _prepare_numpy_audio_for_nemo,
+        )
+
+        audio_data = np.column_stack(
+            (
+                np.ones(8, dtype=np.float32),
+                np.zeros(8, dtype=np.float32),
+            )
+        )
+
+        audio_np, sample_rate = _prepare_numpy_audio_for_nemo(audio_data, 16000)
+
+        assert sample_rate == 16000
+        assert audio_np.shape == (8,)
+        assert np.allclose(audio_np, 0.5)
+
+    def test_prepare_numpy_audio_for_nemo_skips_polyphase_when_terms_are_large(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Large up/down terms should use the linear fallback instead of resample_poly."""
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
+            _prepare_numpy_audio_for_nemo,
+        )
+
+        fake_scipy = types.ModuleType("scipy")
+        fake_signal = types.SimpleNamespace(
+            resample_poly=lambda *_args, **_kwargs: pytest.fail("resample_poly should not be used")
+        )
+        fake_scipy.signal = fake_signal
+        monkeypatch.setitem(sys.modules, "scipy", fake_scipy)
+
+        audio_np, sample_rate = _prepare_numpy_audio_for_nemo(
+            np.ones(16001, dtype=np.float32),
+            16001,
+        )
+
+        assert sample_rate == 16000
+        assert len(audio_np) == 16000
+
+    def test_prepare_numpy_audio_for_nemo_uses_linear_fallback_without_scipy(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """SciPy import failure should fall back to bounded linear interpolation."""
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
+            _prepare_numpy_audio_for_nemo,
+        )
+
+        real_import = __import__
+
+        def fake_import(name: str, *args: object, **kwargs: object) -> object:
+            if name == "scipy":
+                raise ImportError("scipy unavailable")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr("builtins.__import__", fake_import)
+
+        audio_np, sample_rate = _prepare_numpy_audio_for_nemo(
+            np.ones(8000, dtype=np.float32),
+            8000,
+        )
+
+        assert sample_rate == 16000
+        assert len(audio_np) == 16000
+
+    def test_prepare_numpy_audio_for_nemo_uses_linear_fallback_when_scipy_fails(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """SciPy resampling failure should fall back to bounded linear interpolation."""
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
+            _prepare_numpy_audio_for_nemo,
+        )
+
+        fake_scipy = types.ModuleType("scipy")
+
+        def fail_resample_poly(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("polyphase resampling failed")
+
+        fake_signal = types.SimpleNamespace(resample_poly=fail_resample_poly)
+        fake_scipy.signal = fake_signal
+        monkeypatch.setitem(sys.modules, "scipy", fake_scipy)
+
+        audio_np, sample_rate = _prepare_numpy_audio_for_nemo(
+            np.ones(8000, dtype=np.float32),
+            8000,
+        )
+
+        np.testing.assert_equal(sample_rate, 16000)
+        np.testing.assert_equal(len(audio_np), 16000)
+
+    def test_prepare_numpy_audio_for_nemo_rejects_invalid_sample_rates(self) -> None:
+        """Invalid or implausible sample rates should fail before resampling."""
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
+            _prepare_numpy_audio_for_nemo,
+        )
+
+        with pytest.raises(ValueError, match="sample_rate must be positive"):
+            _prepare_numpy_audio_for_nemo(np.ones(8, dtype=np.float32), 0)
+
+        with pytest.raises(ValueError, match="supported range"):
+            _prepare_numpy_audio_for_nemo(np.ones(8, dtype=np.float32), 1)
+
+    def test_prepare_numpy_audio_for_nemo_rejects_large_resample_ratio(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Fallback interpolation should fail fast when the requested ratio is too large."""
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
+            _prepare_numpy_audio_for_nemo,
+        )
+
+        monkeypatch.setitem(sys.modules, "scipy", None)
+
+        with pytest.raises(ValueError, match="resample ratio is too large"):
+            _prepare_numpy_audio_for_nemo(
+                np.ones(8000, dtype=np.float32),
+                8000,
+                target_sample_rate=128000,
+            )
+
+    @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.load_canary_model')
     def test_transcribe_with_canary_sanitizes_runtime_errors(self, mock_load_model):
         """Canary runtime failures should not leak backend exception text."""
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
@@ -274,7 +465,7 @@ class TestNemoTranscription:
 
     @patch('onnxruntime.InferenceSession')
     @patch('huggingface_hub.snapshot_download')
-    @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.loaded_config_data')
+    @patch('tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo.get_stt_config')
     def test_load_parakeet_onnx(self, mock_config_data, mock_download, mock_ort_session, mock_config):
         """Test loading ONNX variant of Parakeet."""
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Nemo import (
@@ -304,7 +495,11 @@ class TestNemoTranscription:
                 mock_session = MagicMock()
                 mock_ort_session.return_value = mock_session
 
-                model = load_parakeet_model('onnx')
+                with patch(
+                    'tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Parakeet_ONNX.get_stt_config',
+                    return_value={"parakeet_onnx_model_id": str(model_path)},
+                ):
+                    model = load_parakeet_model('onnx')
 
                 # Should create session with the onnx file
                 assert model is not None
@@ -402,3 +597,51 @@ class TestNemoModelsActual:
 
         model = load_canary_model()
         assert model is not None
+
+
+def test_concurrent_canary_loads_call_factory_once(monkeypatch, tmp_path):
+    """Two threads missing the cache for the same key must load the (1-3 GB)
+    model once, not twice (check-then-act race without a lock)."""
+    import threading
+    import time
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import (
+        Audio_Transcription_Nemo as nemo_mod,
+    )
+
+    calls = []
+
+    def _from_pretrained(name):
+        calls.append(name)
+        time.sleep(0.2)  # widen the race window
+        return MagicMock()
+
+    asr = types.ModuleType("nemo.collections.asr")
+    asr.models = types.SimpleNamespace(
+        EncDecMultiTaskModel=types.SimpleNamespace(from_pretrained=_from_pretrained)
+    )
+    collections = types.ModuleType("nemo.collections")
+    collections.asr = asr
+    nemo = types.ModuleType("nemo")
+    nemo.collections = collections
+    monkeypatch.setitem(sys.modules, "nemo", nemo)
+    monkeypatch.setitem(sys.modules, "nemo.collections", collections)
+    monkeypatch.setitem(sys.modules, "nemo.collections.asr", asr)
+    monkeypatch.setattr(nemo_mod, "_torch_cuda_available", lambda **_kw: False)
+    monkeypatch.setattr(nemo_mod, "get_stt_config", lambda: {})
+    monkeypatch.setattr(nemo_mod, "_model_cache", {})
+    monkeypatch.setattr(nemo_mod, "_get_cache_dir", lambda: tmp_path)
+    monkeypatch.setenv("NEMO_CACHE_DIR", str(tmp_path))  # restored on teardown
+
+    results = []
+    threads = [
+        threading.Thread(target=lambda: results.append(nemo_mod.load_canary_model()))
+        for _ in range(2)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(calls) == 1
+    assert results[0] is results[1]

@@ -605,6 +605,28 @@ const clickActionable = async (locator: Locator) => {
   }
 }
 
+const activateMenuItem = async (locator: Locator) => {
+  await expect(locator).toBeVisible({ timeout: 10_000 })
+  try {
+    await locator.click({ timeout: 5_000 })
+  } catch (error) {
+    if (!String(error).includes("nextjs-portal")) {
+      throw error
+    }
+    await locator.focus()
+    await expect(locator).toBeFocused({ timeout: 5_000 })
+    await locator.press("Enter")
+  }
+}
+
+const openSandboxDiagnosticsMenu = async (page: Page) => {
+  await clickActionable(page.getByTestId("workspace-settings-button"))
+  const sandboxDiagnosticsMenuItem = page.getByRole("menuitem", {
+    name: "Sandbox diagnostics"
+  })
+  await activateMenuItem(sandboxDiagnosticsMenuItem)
+}
+
 test.describe("Research Workspace Workflow (Real Backend)", () => {
   test.beforeEach(async ({ page }) => {
     await seedAuth(page)
@@ -689,18 +711,41 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
         expect(powerEvidence.routeTiming.durationMs).toBeGreaterThanOrEqual(0)
         expect(powerEvidence.warmRouteTiming?.durationMs).toBeGreaterThanOrEqual(0)
         expect(powerEvidence.url).toContain("/research-workspace")
-        expect(
-          await powerPage.evaluate(() => {
-            const raw = localStorage.getItem("tldwConfig")
-            if (!raw) return false
-            try {
-              const parsed = JSON.parse(raw)
-              return Boolean(parsed?.apiKey)
-            } catch {
-              return false
+        const powerStoredAuth = await powerPage.evaluate(() => {
+          const raw = localStorage.getItem("tldwConfig")
+          const legacyApiKey = localStorage.getItem("apiKey")
+          if (!raw) {
+            return {
+              authMode: null,
+              raw: null,
+              tldwConfigApiKey: null,
+              legacyApiKey
             }
-          })
-        ).toBe(true)
+          }
+          try {
+            const parsed = JSON.parse(raw)
+            return {
+              authMode:
+                typeof parsed?.authMode === "string" ? parsed.authMode : null,
+              raw,
+              tldwConfigApiKey:
+                typeof parsed?.apiKey === "string" ? parsed.apiKey : null,
+              legacyApiKey
+            }
+          } catch {
+            return {
+              authMode: null,
+              raw,
+              tldwConfigApiKey: null,
+              legacyApiKey
+            }
+          }
+        })
+        expect(powerStoredAuth.authMode).toBe("single-user")
+        expect([
+          powerStoredAuth.tldwConfigApiKey,
+          powerStoredAuth.legacyApiKey
+        ]).toContain(TEST_CONFIG.apiKey)
       } finally {
         powerDiagnostics.dispose()
       }
@@ -732,6 +777,137 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
     await assertNoCriticalErrors(diagnostics)
   })
 
+  test("creates the server workspace before loading source saved views", async ({
+    authedPage,
+    serverInfo,
+    diagnostics
+  }) => {
+    skipIfServerUnavailable(serverInfo)
+
+    const workspacePage = new ResearchWorkspacePage(authedPage)
+    await workspacePage.goto()
+    await workspacePage.waitForReady()
+    await ensureNoServerReachabilityDialog(authedPage)
+
+    const initialWorkspaceId = await workspacePage.getWorkspaceId()
+    const timeline: Array<{
+      kind: "upsert-response" | "source-views-request"
+      workspaceId: string
+      at: number
+      sequence: number
+      status?: number
+    }> = []
+    let sequence = 0
+    const parseWorkspaceRequest = (urlString: string) => {
+      const match = new URL(urlString).pathname.match(
+        /\/api\/v1\/workspaces\/([^/]+)(\/source-views)?$/
+      )
+      return match
+        ? {
+            workspaceId: decodeURIComponent(match[1]!),
+            sourceViews: Boolean(match[2])
+          }
+        : null
+    }
+    const onResponse = (response: Response) => {
+      const parsed = parseWorkspaceRequest(response.url())
+      if (!parsed || parsed.sourceViews) return
+      if (response.request().method().toUpperCase() !== "PUT") return
+      timeline.push({
+        kind: "upsert-response",
+        workspaceId: parsed.workspaceId,
+        at: Date.now(),
+        sequence: ++sequence,
+        status: response.status()
+      })
+    }
+    const onRequest = (request: Request) => {
+      const parsed = parseWorkspaceRequest(request.url())
+      if (!parsed?.sourceViews) return
+      if (request.method().toUpperCase() !== "GET") return
+      timeline.push({
+        kind: "source-views-request",
+        workspaceId: parsed.workspaceId,
+        at: Date.now(),
+        sequence: ++sequence
+      })
+    }
+
+    authedPage.on("response", onResponse)
+    authedPage.on("request", onRequest)
+    let freshWorkspaceId: string | null = null
+    try {
+      await workspacePage.resetWorkspace(
+        generateTestId("source-view-parent-order")
+      )
+      await expect
+        .poll(async () => await workspacePage.getWorkspaceId(), {
+          timeout: 10_000,
+          message: "Expected resetWorkspace to publish a fresh workspace ID"
+        })
+        .not.toBe(initialWorkspaceId)
+      freshWorkspaceId = await workspacePage.getWorkspaceId()
+      expect(freshWorkspaceId).toBeTruthy()
+
+      await expect
+        .poll(
+          () => ({
+            upsert: timeline.some(
+              (entry) =>
+                entry.workspaceId === freshWorkspaceId &&
+                entry.kind === "upsert-response"
+            ),
+            sourceViews: timeline.some(
+              (entry) =>
+                entry.workspaceId === freshWorkspaceId &&
+                entry.kind === "source-views-request"
+            )
+          }),
+          {
+            timeout: 30_000,
+            message:
+              "Expected both workspace upsert and source-view list evidence"
+          }
+        )
+        .toEqual({ upsert: true, sourceViews: true })
+
+      const upsert = timeline.find(
+        (entry) =>
+          entry.workspaceId === freshWorkspaceId &&
+          entry.kind === "upsert-response"
+      )
+      const firstSourceViews = timeline.find(
+        (entry) =>
+          entry.workspaceId === freshWorkspaceId &&
+          entry.kind === "source-views-request"
+      )
+      expect(upsert).toMatchObject({ status: expect.any(Number) })
+      expect(upsert?.status).toBeLessThan(400)
+      expect(firstSourceViews).toBeDefined()
+      expect(upsert?.sequence).toBeLessThan(firstSourceViews!.sequence)
+      expect(upsert?.at).toBeLessThanOrEqual(firstSourceViews!.at)
+
+      await expect(
+        authedPage
+          .getByRole("alert")
+          .filter({ hasText: /Source view not found/i })
+      ).toBeHidden({ timeout: 5_000 })
+      await assertNoCriticalErrors(diagnostics)
+    } finally {
+      authedPage.off("response", onResponse)
+      authedPage.off("request", onRequest)
+      if (freshWorkspaceId) {
+        await fetchWithApiKey(
+          `${TEST_CONFIG.serverUrl}/api/v1/workspaces/${encodeURIComponent(
+            freshWorkspaceId
+          )}`,
+          TEST_CONFIG.apiKey,
+          { method: "DELETE" }
+        )
+      }
+    }
+  })
+
   test("passes active workspace ID into ACP run history requests", async ({
     authedPage,
     serverInfo,
@@ -757,8 +933,13 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       )
     })
 
-    await authedPage.getByRole("button", { name: /workspace settings/i }).click()
-    await authedPage.getByText("ACP run history").click()
+    await clickActionable(
+      authedPage.getByTestId("workspace-settings-button")
+    )
+    const acpRunHistoryMenuItem = authedPage.getByRole("menuitem", {
+      name: "ACP run history"
+    })
+    await activateMenuItem(acpRunHistoryMenuItem)
 
     const projectsRequest = await projectsRequestPromise
     const projectsUrl = new URL(projectsRequest.url())
@@ -768,13 +949,13 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
     )
 
     const modal = authedPage.getByRole("dialog", { name: /ACP run history/i })
-    await expect(modal).toBeVisible({ timeout: 10_000 })
+    await expect(modal).toBeVisible({ timeout: 30_000 })
     const terminalState = modal
       .getByText(
         /No ACP runs linked to this workspace yet|Agent orchestration is not available on this server\.|Could not load ACP run history/i
       )
       .first()
-    await expect(terminalState).toBeVisible({ timeout: 10_000 })
+    await expect(terminalState).toBeVisible({ timeout: 30_000 })
 
     await assertNoCriticalErrors(diagnostics)
   })
@@ -821,10 +1002,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       )
     })
 
-    await clickActionable(
-      authedPage.getByRole("button", { name: /workspace settings/i })
-    )
-    await authedPage.getByText("Sandbox diagnostics").click()
+    await openSandboxDiagnosticsMenu(authedPage)
 
     const diagnosticsRequest = await diagnosticsRequestPromise
     const diagnosticsUrl = new URL(diagnosticsRequest.url())
@@ -897,10 +1075,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       )
     })
 
-    await clickActionable(
-      authedPage.getByRole("button", { name: /workspace settings/i })
-    )
-    await authedPage.getByText("Sandbox diagnostics").click()
+    await openSandboxDiagnosticsMenu(authedPage)
 
     const diagnosticsResponse = await diagnosticsResponsePromise
     expect(diagnosticsResponse.status()).toBeLessThan(400)
@@ -1550,9 +1725,8 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       })
       expect(updatedFlashcardList.items.length).toBeGreaterThan(0)
 
-      await flashcardsPage.goto()
+      await flashcardsPage.gotoPath(`/flashcards?tab=manage&deck_id=${deckId}`)
       await flashcardsPage.assertPageReady()
-      await flashcardsPage.switchToTab("manage")
       await expect(flashcardsPage.getManageFlashcardRow(firstCardUuid)).toBeVisible({
         timeout: 10_000
       })

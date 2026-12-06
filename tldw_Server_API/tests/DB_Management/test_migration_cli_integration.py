@@ -1,20 +1,29 @@
 from __future__ import annotations
 
-import os
-import sqlite3
+import json
 import socket
+import sqlite3
+import subprocess  # nosec B404
+import sys
 import uuid
+from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management import migrate_db as migrate_db_cli
+from tldw_Server_API.app.core.DB_Management import migration_tools
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    BackendType,
+    DatabaseBackend,
+    DatabaseConfig,
+    DatabaseError,
+)
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
-from tldw_Server_API.app.core.DB_Management import migration_tools
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
-from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 
 try:
     import psycopg as _psycopg_v3
@@ -470,30 +479,226 @@ def _sqlite_workflow_counts(path: Path) -> tuple[int, int, int, int]:
 
 @requires_postgres_driver
 @pytest.mark.integration
-def test_migration_cli_transfers_workflow_rows(sqlite_workflows_db: Path, temp_postgres_config: DatabaseConfig) -> None:
-    backend = DatabaseBackendFactory.create_backend(temp_postgres_config)
-    wf_db = WorkflowsDatabase(db_path=":memory:", backend=backend)
-    wf_db.close_connection()
+def test_migration_cli_transfers_workflow_rows(sqlite_workflows_db: Path, workflow_target: WorkflowTarget) -> None:
+    config, backend = workflow_target
+    with closing(sqlite3.connect(sqlite_workflows_db)) as source, source:
+        source.execute("ALTER TABLE workflow_runs DROP COLUMN status_reason")
+        source.execute("UPDATE workflow_runs SET cancel_requested = 'FALSE'")
 
-    migration_tools.migrate_workflows_sqlite_to_postgres(
-        sqlite_workflows_db,
-        temp_postgres_config,
-        batch_size=32,
+    # The CLI configures the process-wide logger. Use a fresh interpreter and
+    # supply its parsed arguments on stdin to keep the fixture password off argv.
+    cli = subprocess.run(  # nosec B603
+        [
+            sys.executable, "-c",
+            "import json, sys; from tldw_Server_API.app.core.DB_Management.migration_tools import main; "
+            "sys.exit(main(json.load(sys.stdin)))",
+        ],
+        input=json.dumps([
+            "--workflows-sqlite", str(sqlite_workflows_db), "--batch-size", "32",
+            "--pg-host", config.pg_host, "--pg-port", str(config.pg_port),
+            "--pg-database", config.pg_database, "--pg-user", config.pg_user,
+            "--pg-password", config.pg_password,
+        ]),
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
     )
+    assert cli.returncode == 0, cli.stderr  # nosec B101
+    assert "Completed migration of workflows database (1 definitions, 1 runs)" in cli.stderr  # nosec B101
+    migrated = backend.execute("SELECT cancel_requested, status_reason FROM workflow_runs").one
+    assert migrated == {"cancel_requested": False, "status_reason": None}  # nosec B101
 
     sqlite_counts = _sqlite_workflow_counts(sqlite_workflows_db)
-    pg_counts = _postgres_workflow_counts(temp_postgres_config)
+    pg_counts = _postgres_workflow_counts(config)
 
-    if sqlite_counts != pg_counts:
-        pytest.fail(
-            f"Expected workflow row counts to match after migration: "
-            f"sqlite={sqlite_counts!r}, postgres={pg_counts!r}"
-        )
+    assert sqlite_counts == pg_counts  # nosec B101
+    assert all(pg_counts)  # nosec B101
 
-    defs, runs, _, _ = pg_counts
-    if defs <= 0 or runs <= 0:
-        pytest.fail(
-            f"Expected migrated workflow definitions and runs to be > 0, got {(defs, runs)!r}"
+
+WorkflowTarget = tuple[DatabaseConfig, DatabaseBackend]
+
+
+@pytest.fixture()
+def workflow_target(temp_postgres_config: DatabaseConfig) -> Iterator[WorkflowTarget]:
+    backend = DatabaseBackendFactory.create_backend(temp_postgres_config)
+    try:
+        yield temp_postgres_config, backend
+    finally:
+        backend.get_pool().close_all()
+        _drop_postgres_database(temp_postgres_config)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("populated", [False, True], ids=["fresh", "populated"])
+@pytest.mark.parametrize(
+    ("bad_schema", "table"),
+    [
+        ("DROP TABLE workflow_artifacts", "workflow_artifacts"),
+        ("ALTER TABLE workflow_runs RENAME COLUMN run_id TO old_id", "workflow_runs"),
+    ],
+)
+def test_workflow_import_preflights_schema(
+    sqlite_workflows_db: Path,
+    workflow_target: WorkflowTarget,
+    bad_schema: str,
+    table: str,
+    populated: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config, backend = workflow_target
+    if populated:
+        migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config)
+        before = _workflow_target_rows(backend)
+    with closing(sqlite3.connect(sqlite_workflows_db)) as source, source:
+        source.execute("UPDATE workflows SET description = 'must not replace the destination'")
+        source.execute(bad_schema)
+
+    def unexpected_bootstrap(*args, **kwargs):
+        pytest.fail("An invalid SQLite source reached PostgreSQL schema initialization")
+
+    monkeypatch.setattr(migration_tools, "WorkflowsDatabase", unexpected_bootstrap)
+    with pytest.raises(ValueError, match=table):
+        migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config)
+    if populated:
+        assert _workflow_target_rows(backend) == before  # nosec B101
+    else:
+        assert backend.execute("SELECT to_regclass('public.workflows')").scalar is None  # nosec B101
+
+
+def _workflow_target_rows(backend: DatabaseBackend) -> dict[str, list[dict]]:
+    tables = (
+        "workflows", "workflow_runs", "workflow_step_runs", "workflow_events", "workflow_artifacts",
+        "workflow_step_attempts", "workflow_research_waits",
+    )
+    return {
+        table: backend.execute(f'SELECT * FROM "{table}" ORDER BY 1').rows  # nosec B608
+        for table in tables
+    }
+
+
+@pytest.mark.integration
+def test_workflow_import_reads_step_tenants_from_legacy_parent_runs(
+    sqlite_workflows_db: Path, workflow_target: WorkflowTarget
+) -> None:
+    config, backend = workflow_target
+    with closing(sqlite3.connect(sqlite_workflows_db)) as source, source:
+        source.execute("ALTER TABLE workflow_step_runs DROP COLUMN tenant_id")
+
+    migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config)
+
+    step = backend.execute("SELECT step_run_id, tenant_id FROM workflow_step_runs").one
+    assert step == {"step_run_id": "wf-step", "tenant_id": "tenant-wf"}  # nosec B101
+    with closing(sqlite3.connect(sqlite_workflows_db)) as source:
+        original_columns = {row[1] for row in source.execute("PRAGMA table_info(workflow_step_runs)")}
+    assert "tenant_id" not in original_columns  # nosec B101
+
+
+@pytest.mark.integration
+def test_workflow_import_preserves_all_target_rows_on_failure(
+    sqlite_workflows_db: Path, workflow_target: WorkflowTarget
+) -> None:
+    config, backend = workflow_target
+    migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config)
+    with backend.transaction() as conn:
+        backend.execute(
+            "INSERT INTO workflow_step_attempts "
+            "(attempt_id,tenant_id,run_id,step_run_id,step_id,attempt_number,status,started_at) "
+            "VALUES ('attempt','tenant-wf','wf-run-source','wf-step','step-1',1,'succeeded',now())",
+            connection=conn,
         )
-    # Cleanup temporary DB
-    _drop_postgres_database(temp_postgres_config)
+        backend.execute(
+            "INSERT INTO workflow_research_waits "
+            "(wait_id,tenant_id,workflow_run_id,step_id,research_run_id,checkpoint_id,checkpoint_type,"
+            "wait_status,wait_payload_json,created_at,updated_at) "
+            "VALUES ('wait','tenant-wf','wf-run-source','step-1','research','check','review','waiting','{}',now(),now())",
+            connection=conn,
+        )
+        # Schema bootstrap would recreate this index. Its DDL must also roll back.
+        backend.execute("DROP INDEX idx_runs_status", connection=conn)
+        # An ordinary destination constraint injects a failure on the final table.
+        backend.execute(
+            "ALTER TABLE workflow_artifacts ADD CONSTRAINT reject_uri CHECK (uri <> 'rejected')",
+            connection=conn,
+        )
+    before = _workflow_target_rows(backend)
+    assert all(before.values()), "Every copied and cascading table must be populated"  # nosec B101
+    with closing(sqlite3.connect(sqlite_workflows_db)) as source, source:
+        source.execute("UPDATE workflows SET description = 'replacement'")
+        source.execute("UPDATE workflow_runs SET status = 'replacement'")
+        source.execute("UPDATE workflow_step_runs SET name = 'replacement'")
+        source.execute("UPDATE workflow_events SET event_type = 'replacement'")
+        source.execute("UPDATE workflow_artifacts SET uri = 'rejected'")
+
+    with pytest.raises(DatabaseError):
+        migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config, batch_size=1)
+    assert _workflow_target_rows(backend) == before  # nosec B101
+    assert backend.execute("SELECT to_regclass('public.idx_runs_status')").scalar is None  # nosec B101
+
+
+@pytest.mark.integration
+def test_workflow_import_uses_one_source_snapshot(
+    sqlite_workflows_db: Path, workflow_target: WorkflowTarget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, backend = workflow_target
+    from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
+
+    execute_many = PostgreSQLBackend.execute_many
+    batches = []
+
+    def copy_batch(self, query, params_list, connection=None):
+        if not batches:
+            # Commit a WAL writer between the first and last source table reads.
+            with closing(sqlite3.connect(sqlite_workflows_db)) as writer, writer:
+                assert writer.execute("PRAGMA journal_mode").fetchone()[0] == "wal"  # nosec B101
+                writer.execute("UPDATE workflow_artifacts SET uri = 'after-snapshot'")
+        batches.append(len(params_list))
+        return execute_many(self, query, params_list, connection=connection)
+
+    monkeypatch.setattr(PostgreSQLBackend, "execute_many", copy_batch)
+    with closing(sqlite3.connect(sqlite_workflows_db)) as source, source:
+        source.execute("UPDATE workflows SET is_active = 0")
+        source.execute("UPDATE workflow_runs SET cancel_requested = 1")
+        source.execute(
+            "INSERT INTO workflow_artifacts (artifact_id,tenant_id,run_id,uri,created_at) "
+            "SELECT 'second',tenant_id,run_id,'second-uri',created_at FROM workflow_artifacts"
+        )
+    migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config, batch_size=1)
+    assert max(batches) == 1  # nosec B101
+    artifacts = backend.execute("SELECT artifact_id, uri FROM workflow_artifacts ORDER BY artifact_id").rows
+    assert artifacts == [  # nosec B101
+        {"artifact_id": "second", "uri": "second-uri"},
+        {"artifact_id": "wf-artifact", "uri": "s3://bucket/wf.txt"},
+    ]
+    assert backend.execute("SELECT is_active FROM workflows").scalar is False  # nosec B101
+    assert backend.execute("SELECT cancel_requested FROM workflow_runs").scalar is True  # nosec B101
+    assert backend.execute("SELECT step_run_id FROM workflow_step_runs").scalar == "wf-step"  # nosec B101
+    assert backend.execute("SELECT payload_json FROM workflow_events").scalar == {"source": "sqlite"}  # nosec B101
+
+
+@pytest.mark.integration
+def test_workflow_import_excludes_concurrent_destination_writers(
+    sqlite_workflows_db: Path, workflow_target: WorkflowTarget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, observer = workflow_target
+    from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
+
+    # The observer must see existing tables even if bootstrap runs transactionally.
+    WorkflowsDatabase(db_path=":memory:", backend=observer)
+    execute_many = PostgreSQLBackend.execute_many
+    checked = []
+    driver = _psycopg_v3 if _PG_DRIVER == "psycopg" else _psycopg2
+
+    def check_writer_locks(self, query, params_list, connection=None):
+        if not checked:
+            for table in ("workflows", "workflow_runs", "workflow_step_runs", "workflow_events", "workflow_artifacts"):
+                # Ordinary inserts, deletes and updates first acquire this lock.
+                with pytest.raises(driver.errors.LockNotAvailable):
+                    with observer.transaction() as other, other.cursor() as cur:
+                        cur.execute(f'LOCK TABLE "{table}" IN ROW EXCLUSIVE MODE NOWAIT')  # nosec B608
+                checked.append(table)
+        return execute_many(self, query, params_list, connection=connection)
+
+    monkeypatch.setattr(PostgreSQLBackend, "execute_many", check_writer_locks)
+    migration_tools.migrate_workflows_sqlite_to_postgres(sqlite_workflows_db, config)
+    assert len(checked) == 5  # nosec B101

@@ -1,20 +1,25 @@
-import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { quickIngestAuthority, useQuickIngestAuthority } from '@/services/tldw/quick-ingest-authority'
+import { requestScopeFields } from '@/services/tldw/domains/service-prompts'
+import { mediaResultKey } from '@/components/Media/types'
 import { useNavigate } from 'react-router-dom'
 import { useStorage } from '@plasmohq/storage/hook'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
-import { setSetting } from '@/services/settings/registry'
+import { clearSetting, setSetting } from '@/services/settings/registry'
 import { bgRequest } from '@/services/background-proxy'
 import {
   LAST_MEDIA_ID_SETTING,
+  MEDIA_REVIEW_SELECTION_SNAPSHOT_SETTING,
   MEDIA_REVIEW_SELECTION_SETTING
 } from '@/services/settings/ui-settings'
 import { downloadBlob } from '@/utils/download-blob'
 import { useUndoNotification } from '@/hooks/useUndoNotification'
 import type { MediaResultItem } from '@/components/Media/types'
 import type { MediaLibraryStorageUsage } from '@/components/Media/MediaLibraryStatsPanel'
-import { getErrorStatusCode } from './useMediaSearch'
+import { getErrorStatusCode, useMediaRequestLifetime } from './useMediaSearch'
 
 const MEDIA_COLLECTIONS_STORAGE_KEY = 'media:collections:v1'
+const READING_PROGRESS_MEDIA_ID_SEPARATOR = '\u001f'
 
 const toNonNegativeFiniteNumber = (value: unknown): number | null => {
   if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value
@@ -63,15 +68,70 @@ const supportsReadingProgressForResult = (item: MediaResultItem): boolean => {
   return READING_PROGRESS_SUPPORTED_MEDIA_TYPES.has(rawType.trim().toLowerCase())
 }
 
-type MediaCollectionRecord = {
+const areReadingProgressMapsEqual = (
+  left: Map<string, number>,
+  right: Map<string, number>
+): boolean => {
+  if (left.size !== right.size) return false
+  for (const [key, value] of right) {
+    if (left.get(key) !== value) return false
+  }
+  return true
+}
+
+export type MediaCollectionRecord = {
   id: string
   name: string
+  description?: string
   itemIds: string[]
   createdAt: string
   updatedAt: string
 }
 
+type OwnedMediaValues<T> = { ownerScope: string; values: T[] }
+
+/** Never adopt unowned legacy values, or render the previous key while a new key hydrates. */
+function useOwnedMediaValues<T>(key: string, ownerScope: string | null, isCurrent: () => boolean) {
+  const [record, setRecord, meta] = useStorage<OwnedMediaValues<T> | null>(
+    `${key}:owner:${ownerScope ?? 'unresolved'}`, null
+  )
+  const loading = meta?.isLoading
+  const setRenderValue = meta?.setRenderValue
+  const current = isCurrent()
+  const values = useMemo(() => current && record?.ownerScope === ownerScope && Array.isArray(record.values) ? record.values : [],
+    [current, record, ownerScope])
+  const setValues = useCallback(async (next: React.SetStateAction<T[]>) => {
+    if (!ownerScope || !isCurrent() || loading) return
+    let previousRecord: OwnedMediaValues<T> | null = null
+    let attempted: OwnedMediaValues<T> | null = null
+    try {
+      await setRecord(previous => {
+        previousRecord = previous ?? null
+        const values = previous?.ownerScope === ownerScope && Array.isArray(previous.values) ? previous.values : []
+        attempted = { ownerScope, values: typeof next === 'function' ? next(values) : next }
+        return attempted
+      })
+    } catch (error) {
+      // Roll back only this failed optimistic write, never a newer write or owner.
+      if (isCurrent()) setRenderValue?.(value => value === attempted ? previousRecord : value)
+      throw error
+    }
+  }, [ownerScope, isCurrent, loading, setRenderValue, setRecord])
+  return [values, setValues, loading !== true] as const
+}
+
+export interface MediaBulkTrashRecovery {
+  mediaCount: number
+  noteCount: number
+  restoreNotes: () => Promise<number>
+}
+
+// Both recovery paths use the delete operation's captured request and deleted version.
+const restoreDeletedNote = (request: (init: Parameters<typeof bgRequest>[0]) => Promise<unknown>, id: string, version: number) =>
+  request({ path: `/api/v1/notes/${encodeURIComponent(id)}/restore?expected_version=${version}` as any, method: 'POST' as any })
+
 export interface UseMediaSelectionDeps {
+  ownerScope: string | null
   t: (key: string, opts?: Record<string, any>) => string
   message: {
     error: (msg: string) => void
@@ -89,33 +149,84 @@ export interface UseMediaSelectionDeps {
 
 export function useMediaSelection(deps: UseMediaSelectionDeps) {
   const {
-    t, message, displayResults,
+    t, message, displayResults, ownerScope,
     selected, setSelected, setSelectedContent, setSelectedDetail, setLastFetchedId,
     refetch
   } = deps
   const navigate = useNavigate()
+  const authorityKey = useQuickIngestAuthority()
+  const selectedMetadata = useRef(new Map<string, MediaResultItem>())
+  const [, setMetadataRevision] = useState(0)
+  const lastDisplayResults = useRef(displayResults)
+  const authorityRef = useRef(authorityKey)
+  authorityRef.current = authorityKey
   const { showUndoNotification } = useUndoNotification()
 
+  const ownerRef = useRef(ownerScope)
+  ownerRef.current = ownerScope
+  const lifetime = useMediaRequestLifetime(() => {
+    updateBulkSelectedIds([])
+    selectedMetadata.current.clear()
+    setBulkKeywordsDraft('')
+    setCollectionDraftName('')
+    setActiveCollectionId(null)
+    setShowFavoritesOnly(false)
+    setReadingProgressMap(new Map())
+    setLibraryStorageUsage({ ...DEFAULT_MEDIA_LIBRARY_STORAGE_USAGE, loading: false })
+  })
+  const captureOperation = useCallback(() => {
+    const localSignal = lifetime.current.signal
+    let verified: ReturnType<typeof quickIngestAuthority.capture> | null = null
+    try { verified = quickIngestAuthority.capture({ sessionBound: false }) } catch { /* Unverified authority disables actions. */ }
+    const signal = verified?.signal ? AbortSignal.any([localSignal, verified.signal]) : localSignal
+    const isCurrent = () => Boolean(verified?.authorityKey === authorityKey && verified?.isCurrent() && ownerScope && ownerRef.current === ownerScope && !signal.aborted)
+    const request = async <T,>(init: Parameters<typeof bgRequest<T>>[0]): Promise<T> => {
+      if (!isCurrent()) throw new DOMException('Media account changed', 'AbortError')
+      const scoped = requestScopeFields(verified!.requestScope)
+      const result = await bgRequest<T>({ ...init, ...scoped, headers: { ...init.headers, ...scoped.headers }, abortSignal: signal })
+      if (!isCurrent()) throw new DOMException('Media account changed', 'AbortError')
+      return result
+    }
+    return { signal, isCurrent, request, authorityKey: verified?.authorityKey }
+  }, [authorityKey, lifetime, ownerScope])
+  const isOwnerCurrent = useCallback(() => captureOperation().isCurrent(), [captureOperation])
+
   // Favorites
-  const [favorites, setFavorites] = useStorage<string[]>('media:favorites', [])
+  const [favorites, setFavorites] = useOwnedMediaValues<string>('media:favorites', ownerScope, isOwnerCurrent)
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false)
   const favoritesSet = useMemo(() => new Set(favorites || []), [favorites])
 
   // Bulk selection
   const [bulkSelectionMode, setBulkSelectionMode] = useState(false)
-  const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([])
+  const [bulkSelectedIds, updateBulkSelectedIds] = useState<string[]>([])
+  const setBulkSelectedIds = useCallback((value: React.SetStateAction<string[]>) => {
+    if (!ownerScope || ownerRef.current !== ownerScope || !authorityKey || authorityRef.current !== authorityKey) return
+    updateBulkSelectedIds(previous => {
+      const next = typeof value === 'function' ? value(previous) : value
+      return next.map(id => {
+        const item = displayResults.find(row => mediaResultKey(row) === id) || displayResults.find(row => String(row.id) === id)
+        if (item) { const key = mediaResultKey(item); if (!selectedMetadata.current.has(key)) selectedMetadata.current.set(key, item); return key }
+        return id
+      })
+    })
+  }, [authorityKey, displayResults, ownerScope])
+  useLayoutEffect(() => {
+    updateBulkSelectedIds(previous => previous.length ? [] : previous)
+    selectedMetadata.current.clear()
+    setBulkSelectionMode(false)
+  }, [authorityKey, ownerScope])
   const [bulkKeywordsDraft, setBulkKeywordsDraft] = useState('')
   const [bulkExportFormat, setBulkExportFormat] = useState<'json' | 'markdown' | 'text'>(
     'json'
   )
 
   // Collections
-  const [mediaCollections, setMediaCollections] = useStorage<MediaCollectionRecord[]>(
-    MEDIA_COLLECTIONS_STORAGE_KEY,
-    []
+  const [mediaCollections, setMediaCollections, collectionsReady] = useOwnedMediaValues<MediaCollectionRecord>(
+    MEDIA_COLLECTIONS_STORAGE_KEY, ownerScope, isOwnerCurrent
   )
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null)
   const [collectionDraftName, setCollectionDraftName] = useState('')
+  const collectionAddPending = useRef(false)
 
   // Storage usage
   const [libraryStorageUsage, setLibraryStorageUsage] = useState<MediaLibraryStorageUsage>(
@@ -125,6 +236,18 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
   // Reading progress
   const [readingProgressMap, setReadingProgressMap] = useState<Map<string, number>>(new Map())
   const readingProgressUnavailableRef = useRef(false)
+  const readingProgressMediaIdsKey = useMemo(() => {
+    const mediaIds = displayResults
+      .filter((r) => supportsReadingProgressForResult(r))
+      .map((r) => String(r.id))
+    return mediaIds.join(READING_PROGRESS_MEDIA_ID_SEPARATOR)
+  }, [displayResults])
+  const updateReadingProgressMap = useCallback((entries: Array<[string, number]>) => {
+    const next = new Map(entries)
+    setReadingProgressMap((prev) =>
+      areReadingProgressMapsEqual(prev, next) ? prev : next
+    )
+  }, [])
 
   const toggleFavorite = useCallback((id: string) => {
     const idStr = String(id)
@@ -148,10 +271,25 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     () => new Set(bulkSelectedIds),
     [bulkSelectedIds]
   )
-  const bulkSelectedItems = useMemo(
-    () => displayResults.filter((item) => bulkSelectedIdSet.has(String(item.id))),
-    [bulkSelectedIdSet, displayResults]
-  )
+  useEffect(() => {
+    for (const key of selectedMetadata.current.keys()) {
+      if (!bulkSelectedIdSet.has(key)) selectedMetadata.current.delete(key)
+    }
+    const resultsChanged = lastDisplayResults.current !== displayResults
+    lastDisplayResults.current = displayResults
+    let refreshed = false
+    for (const item of displayResults) {
+      const key = mediaResultKey(item)
+      if (resultsChanged && bulkSelectedIdSet.has(key) && selectedMetadata.current.get(key) !== item) {
+        selectedMetadata.current.set(key, item)
+        refreshed = true
+      }
+    }
+    if (refreshed) setMetadataRevision(previous => previous + 1)
+  }, [bulkSelectedIdSet, displayResults])
+  const bulkSelectedItems = bulkSelectedIds
+    .map(id => selectedMetadata.current.get(id) || displayResults.find(item => mediaResultKey(item) === id))
+    .filter((item): item is MediaResultItem => Boolean(item))
   const bulkSelectedMediaItems = useMemo(
     () => bulkSelectedItems.filter((item) => item.kind === 'media'),
     [bulkSelectedItems]
@@ -163,20 +301,10 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     [activeCollectionId, mediaCollections]
   )
 
-  // Sync bulk selection with visible results
-  useEffect(() => {
-    if (bulkSelectedIds.length === 0) return
-    const visibleIdSet = new Set(displayResults.map((item) => String(item.id)))
-    setBulkSelectedIds((prev) => {
-      const next = prev.filter((id) => visibleIdSet.has(id))
-      return next.length === prev.length ? prev : next
-    })
-  }, [bulkSelectedIds.length, displayResults])
-
   useEffect(() => {
     if (bulkSelectionMode || bulkSelectedIds.length === 0) return
     setBulkSelectedIds([])
-  }, [bulkSelectedIds.length, bulkSelectionMode])
+  }, [bulkSelectedIds.length, bulkSelectionMode, setBulkSelectedIds])
 
   useEffect(() => {
     if (!activeCollectionId) return
@@ -188,29 +316,32 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
 
   // Reading progress
   useEffect(() => {
+    const { signal, isCurrent } = captureOperation()
+    if (!isCurrent()) return
     if (readingProgressUnavailableRef.current) {
-      setReadingProgressMap(new Map())
+      updateReadingProgressMap([])
       return
     }
-    const mediaIds = displayResults
-      .filter((r) => supportsReadingProgressForResult(r))
-      .map((r) => String(r.id))
+    const mediaIds = readingProgressMediaIdsKey === ''
+      ? []
+      : readingProgressMediaIdsKey.split(READING_PROGRESS_MEDIA_ID_SEPARATOR)
     if (mediaIds.length === 0) {
-      setReadingProgressMap(new Map())
+      updateReadingProgressMap([])
       return
     }
     const getReadingProgress = (tldwClient as any).getReadingProgress
     if (typeof getReadingProgress !== 'function') {
-      setReadingProgressMap(new Map())
+      updateReadingProgressMap([])
       return
     }
     let cancelled = false
     const fetchProgress = async () => {
       const entries: Array<[string, number]> = []
       for (const mediaId of mediaIds) {
+        if (cancelled || !isCurrent()) return
         try {
-          const result = await getReadingProgress.call(tldwClient, mediaId)
-          if (cancelled) return
+          const result = await getReadingProgress.call(tldwClient, mediaId, { signal })
+          if (cancelled || !isCurrent()) return
           if (result?.has_progress !== false) {
             const pct = result?.percent_complete
             if (typeof pct === 'number' && pct > 0) {
@@ -218,24 +349,26 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
             }
           }
         } catch (error) {
-          if (cancelled) return
+          if (cancelled || !isCurrent()) return
           if (isReadingProgressEndpointUnavailableError(error)) {
             readingProgressUnavailableRef.current = true
-            setReadingProgressMap(new Map(entries))
+            updateReadingProgressMap(entries)
             return
           }
         }
       }
-      if (!cancelled) {
-        setReadingProgressMap(new Map(entries))
+      if (!cancelled && isCurrent()) {
+        updateReadingProgressMap(entries)
       }
     }
     void fetchProgress()
     return () => { cancelled = true }
-  }, [displayResults])
+  }, [readingProgressMediaIdsKey, updateReadingProgressMap, captureOperation])
 
   // Storage usage
   const refreshLibraryStorageUsage = useCallback(async () => {
+    const { request, isCurrent } = captureOperation()
+    if (!isCurrent()) return
     setLibraryStorageUsage((prev) => ({
       ...prev,
       loading: true,
@@ -246,8 +379,9 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       let response: any = null
       if (typeof (tldwClient as any).getCurrentUserStorageQuota === 'function') {
         try {
-          response = await (tldwClient as any).getCurrentUserStorageQuota()
+          response = await request({ path: '/api/v1/users/storage', method: 'GET' })
         } catch {
+          if (!isCurrent()) return
           response = null
         }
       }
@@ -255,8 +389,8 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
         response == null &&
         typeof (tldwClient as any).getCurrentUserProfile === 'function'
       ) {
-        const profile = await (tldwClient as any).getCurrentUserProfile({
-          sections: 'quotas'
+        const profile = await request<{ quotas?: Record<string, unknown> }>({
+          path: '/api/v1/users/me/profile?sections=quotas', method: 'GET'
         })
         const quotas = profile?.quotas ?? {}
         response = {
@@ -265,6 +399,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
           usage_percentage: quotas?.usage_percentage
         }
       }
+      if (!isCurrent()) return
       const totalMb = toNonNegativeFiniteNumber(
         response?.storage_used_mb ??
           response?.storageUsedMb ??
@@ -294,6 +429,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
         warning
       })
     } catch {
+      if (!isCurrent()) return
       setLibraryStorageUsage({
         loading: false,
         error: 'Unable to load storage usage.',
@@ -303,7 +439,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
         warning: null
       })
     }
-  }, [])
+  }, [captureOperation])
 
   useEffect(() => {
     void refreshLibraryStorageUsage()
@@ -316,7 +452,9 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
   }, [])
 
   const toggleBulkItemSelection = useCallback((id: string | number) => {
-    const idStr = String(id)
+    const item = displayResults.find(row => mediaResultKey(row) === String(id)) || displayResults.find(row => String(row.id) === String(id))
+    if (!item) return
+    const idStr = mediaResultKey(item)
     setBulkSelectedIds((prev) => {
       const next = new Set(prev)
       if (next.has(idStr)) {
@@ -326,23 +464,25 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       }
       return Array.from(next)
     })
-  }, [])
+  }, [displayResults, setBulkSelectedIds])
 
   const handleSelectAllVisibleItems = useCallback(() => {
-    setBulkSelectedIds(displayResults.map((item) => String(item.id)))
-  }, [displayResults])
+    setBulkSelectedIds(previous => Array.from(new Set([...previous, ...displayResults.map(mediaResultKey)])))
+  }, [displayResults, setBulkSelectedIds])
 
   const handleClearBulkSelection = useCallback(() => {
     setBulkSelectedIds([])
-  }, [])
+  }, [setBulkSelectedIds])
 
-  const handleBulkAddKeywords = useCallback(async () => {
-    const keywordsToAdd = bulkKeywordsDraft
+  const handleBulkKeywords = useCallback(async (mode: 'add' | 'remove') => {
+    const { request, isCurrent } = captureOperation()
+    if (!isCurrent()) return
+    const requestedKeywords = bulkKeywordsDraft
       .split(',')
       .map((keyword) => keyword.trim())
       .filter((keyword, index, all) => keyword.length > 0 && all.indexOf(keyword) === index)
 
-    if (keywordsToAdd.length === 0) {
+    if (requestedKeywords.length === 0) {
       message.warning(
         t('review:mediaPage.bulkAddKeywordsMissing', {
           defaultValue: 'Enter at least one keyword.'
@@ -365,30 +505,37 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     const updatedKeywordMap = new Map<string, string[]>()
 
     for (const item of bulkSelectedMediaItems) {
-      const currentKeywords = Array.isArray(item.keywords) ? item.keywords : []
-      const mergedKeywords = Array.from(new Set([...currentKeywords, ...keywordsToAdd]))
+      if (!isCurrent()) return
+      const currentItem = selectedMetadata.current.get(mediaResultKey(item)) || item
       try {
-        await bgRequest({
-          path: `/api/v1/media/${item.id}` as any,
-          method: 'PUT' as any,
+        const updated = await request<{ keywords: string[] }>({
+          path: `/api/v1/media/${item.id}/keywords` as any,
+          method: 'PATCH' as any,
           headers: { 'Content-Type': 'application/json' },
-          body: { keywords: mergedKeywords }
+          body: { keywords: requestedKeywords, mode }
         })
-        updatedKeywordMap.set(String(item.id), mergedKeywords)
+        if (!Array.isArray(updated?.keywords) || !updated.keywords.every(keyword => typeof keyword === 'string')) {
+          throw new Error('Invalid media keyword confirmation')
+        }
+        selectedMetadata.current.set(mediaResultKey(item), { ...currentItem, keywords: updated.keywords })
+        setMetadataRevision(previous => previous + 1)
+        updatedKeywordMap.set(String(item.id), updated.keywords)
         updatedCount += 1
       } catch {
+        if (!isCurrent()) return
         failedCount += 1
       }
     }
 
     if (updatedKeywordMap.size > 0) {
       setSelected((prev) => {
-        if (!prev) return prev
+        if (!prev || prev.kind !== 'media') return prev
         const nextKeywords = updatedKeywordMap.get(String(prev.id))
         if (!nextKeywords) return prev
         return { ...prev, keywords: nextKeywords }
       })
       await refetch()
+      if (!isCurrent()) return
     }
 
     if (failedCount > 0) {
@@ -417,6 +564,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       )
     }
   }, [
+    captureOperation,
     bulkKeywordsDraft,
     bulkSelectedMediaItems,
     bulkSelectedNoteCount,
@@ -426,7 +574,12 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     t
   ])
 
-  const handleBulkDelete = useCallback(async () => {
+  const handleBulkAddKeywords = useCallback(() => handleBulkKeywords('add'), [handleBulkKeywords])
+  const handleBulkRemoveKeywords = useCallback(() => handleBulkKeywords('remove'), [handleBulkKeywords])
+
+  const handleBulkDelete = useCallback(async (): Promise<MediaBulkTrashRecovery | void> => {
+    const { request, isCurrent } = captureOperation()
+    if (!isCurrent()) return
     if (bulkSelectedItems.length === 0) {
       message.warning(
         t('review:mediaPage.bulkDeleteNothingSelected', {
@@ -448,11 +601,14 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     let deletedCount = 0
     let failedCount = 0
     const deletedIdSet = new Set<string>()
+    const deletedNoteVersions = new Map<string, number>()
+    let deletedMediaCount = 0
 
     for (const item of bulkSelectedItems) {
+      if (!isCurrent()) return
       try {
         if (item.kind === 'note') {
-          const latest = await bgRequest<any>({
+          const latest = await request<any>({
             path: `/api/v1/notes/${item.id}` as any,
             method: 'GET' as any
           })
@@ -461,31 +617,34 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
           if (expectedVersion == null) {
             throw new Error('Missing expected version')
           }
-          await bgRequest({
+          await request({
             path: `/api/v1/notes/${item.id}` as any,
             method: 'DELETE' as any,
             headers: { 'expected-version': String(expectedVersion) }
           })
+          deletedNoteVersions.set(String(item.id), expectedVersion + 1)
         } else {
-          await bgRequest({
+          await request({
             path: `/api/v1/media/${item.id}` as any,
             method: 'DELETE' as any
           })
         }
-        deletedIdSet.add(String(item.id))
+        if (item.kind === 'media') deletedMediaCount += 1
+        deletedIdSet.add(mediaResultKey(item))
         deletedCount += 1
       } catch {
+        if (!isCurrent()) return
         failedCount += 1
       }
     }
 
     if (deletedIdSet.size > 0) {
       setFavorites((prev: string[] | undefined) =>
-        (prev || []).filter((favoriteId) => !deletedIdSet.has(String(favoriteId)))
+        (prev || []).filter((favoriteId) => !deletedIdSet.has(`media:${favoriteId}`))
       )
       setSelected((prev) => {
         if (!prev) return prev
-        if (!deletedIdSet.has(String(prev.id))) return prev
+        if (!deletedIdSet.has(mediaResultKey(prev))) return prev
         return null
       })
       setBulkSelectedIds((prev) => prev.filter((id) => !deletedIdSet.has(id)))
@@ -493,27 +652,60 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       setSelectedDetail(null)
       setLastFetchedId(null)
       await refetch()
+      if (!isCurrent()) return
       void refreshLibraryStorageUsage()
+    }
+
+    let restoring = false
+    const recovery: MediaBulkTrashRecovery = {
+      mediaCount: deletedMediaCount,
+      noteCount: deletedNoteVersions.size,
+      restoreNotes: async () => {
+        if (!isCurrent() || restoring) return deletedNoteVersions.size
+        restoring = true
+        try {
+          for (const [id, version] of deletedNoteVersions) {
+            if (!isCurrent()) return deletedNoteVersions.size
+            try {
+              await restoreDeletedNote(request, id, version)
+              deletedNoteVersions.delete(id)
+            } catch {
+              if (!isCurrent()) return deletedNoteVersions.size
+            }
+          }
+          await refetch()
+          if (isCurrent() && deletedNoteVersions.size > 0) {
+            message.warning(t('review:mediaPage.noteRestorePartial', {
+              defaultValue: '{{count}} notes could not be restored. Try again.', count: deletedNoteVersions.size
+            }))
+          }
+          return deletedNoteVersions.size
+        } finally {
+          restoring = false
+        }
+      }
     }
 
     if (failedCount > 0) {
       message.warning(
         t('review:mediaPage.bulkDeletePartial', {
-          defaultValue: 'Deleted {{deleted}} item(s), {{failed}} failed.',
+          defaultValue: 'Moved {{deleted}} item(s) to trash, {{failed}} failed.',
           deleted: deletedCount,
           failed: failedCount
         })
       )
-      return
+      return recovery
     }
 
     message.success(
       t('review:mediaPage.bulkDeleteSuccess', {
-        defaultValue: 'Deleted {{count}} item(s).',
+        defaultValue: 'Moved {{count}} item(s) to trash.',
         count: deletedCount
       })
     )
+    return recovery
   }, [
+    captureOperation,
     bulkSelectedItems,
     message,
     refetch,
@@ -523,10 +715,12 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     setSelected,
     setSelectedContent,
     setSelectedDetail,
+    setBulkSelectedIds,
     t
   ])
 
   const handleBulkExport = useCallback(() => {
+    if (!isOwnerCurrent()) return
     if (bulkSelectedItems.length === 0) {
       message.warning(
         t('review:mediaPage.bulkExportNothingSelected', {
@@ -596,117 +790,207 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
         defaultValue: 'Bulk export ready.'
       })
     )
-  }, [bulkExportFormat, bulkSelectedItems, message, t])
+  }, [bulkExportFormat, bulkSelectedItems, isOwnerCurrent, message, t])
 
-  const handleAddSelectionToCollection = useCallback(() => {
-    if (bulkSelectedItems.length === 0) {
-      message.warning(
-        t('review:mediaPage.collectionRequiresSelection', {
-          defaultValue: 'Select at least one item first.'
-        })
-      )
-      return
+  const saveCollections = useCallback(async (next: React.SetStateAction<MediaCollectionRecord[]>) => {
+    if (!isOwnerCurrent() || !collectionsReady) return false
+    try {
+      await setMediaCollections(next)
+      return isOwnerCurrent()
+    } catch {
+      if (isOwnerCurrent()) message.error(t('review:mediaPage.collectionSaveFailed', { defaultValue: 'Could not save collections. Please try again.' }))
+      return false
     }
+  }, [collectionsReady, isOwnerCurrent, message, setMediaCollections, t])
 
-    const targetCollectionName =
-      collectionDraftName.trim() || activeCollection?.name?.trim() || ''
-    if (!targetCollectionName) {
-      message.warning(
-        t('review:mediaPage.collectionNameRequired', {
-          defaultValue: 'Enter a collection name.'
-        })
-      )
-      return
+  const handleSaveCollection = useCallback(async (id: string | null, name: string, description: string) => {
+    if (!isOwnerCurrent()) return null
+    name = name.trim()
+    description = description.trim()
+    if (!name || name.length > 120 || description.length > 2000 ||
+        mediaCollections.some(row => row.id !== id && row.name.toLowerCase() === name.toLowerCase()) ||
+        (id && !mediaCollections.some(row => row.id === id))) {
+      message.warning(t('review:mediaPage.collectionInvalidName', { defaultValue: 'Use a unique collection name (1–120 characters) and a description up to 2000 characters.' }))
+      return null
     }
-
-    const selectedItemIds = bulkSelectedItems.map((item) => String(item.id))
     const now = new Date().toISOString()
-    const normalizedName = targetCollectionName.toLowerCase()
-    const existing = mediaCollections.find(
-      (entry) => entry.name.trim().toLowerCase() === normalizedName
-    )
-    if (existing) {
-      setMediaCollections((prevCollections) => {
-        const collections = Array.isArray(prevCollections) ? prevCollections : []
-        return collections.map((entry) => {
-          if (entry.id !== existing.id) return entry
-          const mergedIds = Array.from(
-            new Set([...entry.itemIds.map((id) => String(id)), ...selectedItemIds])
-          )
-          return {
-            ...entry,
-            itemIds: mergedIds,
-            updatedAt: now
-          }
-        })
-      })
-      setActiveCollectionId(existing.id)
-    } else {
-      const slug =
-        targetCollectionName
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/(^-|-$)/g, '') || 'collection'
-      const created: MediaCollectionRecord = {
-        id: `${slug}-${Date.now()}`,
-        name: targetCollectionName,
-        itemIds: Array.from(new Set(selectedItemIds)),
-        createdAt: now,
-        updatedAt: now
-      }
-      setMediaCollections((prevCollections) => {
-        const collections = Array.isArray(prevCollections) ? prevCollections : []
-        return [...collections, created]
-      })
-      setActiveCollectionId(created.id)
-    }
-    setCollectionDraftName('')
-    message.success(
-      t('review:mediaPage.collectionSaved', {
-        defaultValue: 'Saved selection to collection.'
-      })
-    )
-  }, [
-    activeCollection?.name,
-    bulkSelectedItems,
-    collectionDraftName,
-    mediaCollections,
-    message,
-    setMediaCollections,
-    t
-  ])
+    const collectionId = id || crypto.randomUUID()
+    if (!await saveCollections(rows => id
+      ? rows.map(row => row.id === id ? { ...row, name, description, updatedAt: now } : row)
+      : [...rows, { id: collectionId, name, description, itemIds: [], createdAt: now, updatedAt: now }])) return null
+    setActiveCollectionId(collectionId)
+    return collectionId
+  }, [isOwnerCurrent, mediaCollections, message, saveCollections, t])
 
-  const handleOpenSelectionInMultiReview = useCallback(async () => {
-    if (bulkSelectedIds.length === 0) {
-      message.warning(
-        t('review:mediaPage.bulkOpenInMultiReviewNone', {
-          defaultValue: 'Select items to open in multi-review.'
-        })
-      )
+  const handleRemoveCollectionMember = useCallback(async (id: string, memberId: string) => {
+    return saveCollections(rows => rows.map(row => row.id === id
+      ? { ...row, itemIds: row.itemIds.filter(value => value !== memberId), updatedAt: new Date().toISOString() } : row))
+  }, [saveCollections])
+
+  const handleDeleteCollection = useCallback(async (id: string) => {
+    const saved = await saveCollections(rows => rows.filter(row => row.id !== id))
+    if (saved && activeCollectionId === id) setActiveCollectionId(null)
+    return saved
+  }, [activeCollectionId, saveCollections])
+
+  const checkCollectionMembers = useCallback(async (ids: string[]) => {
+    const { request, isCurrent } = captureOperation()
+    const result = await Promise.all(ids.map(async id => {
+      if (!isCurrent()) return { id, available: false }
+      const note = id.startsWith('note:')
+      const sourceId = id.replace(/^(media|note):/, '')
+      try {
+        const detail = await request<{ is_deleted?: boolean; deleted?: boolean; deleted_at?: string | null; title?: string; source?: { title?: string } }>({ path: `/api/v1/${note ? 'notes' : 'media'}/${encodeURIComponent(sourceId)}` as `/${string}`, method: 'GET' })
+        const available = !!detail && !detail.is_deleted && !detail.deleted && !detail.deleted_at
+        return { id, available, ...(available && (detail.title || detail.source?.title) ? { title: String(detail.title || detail.source.title) } : {}) }
+      } catch {
+        return { id, available: false }
+      }
+    }))
+    return isCurrent() ? result : null
+  }, [captureOperation])
+
+  const handleCheckCollection = useCallback(async (id: string) => {
+    if (!isOwnerCurrent()) return null
+    const row = mediaCollections.find(row => row.id === id)
+    return row ? checkCollectionMembers(row.itemIds) : null
+  }, [checkCollectionMembers, isOwnerCurrent, mediaCollections])
+
+  const handleAddSelectionToCollection = useCallback(async () => {
+    if (!isOwnerCurrent() || !collectionsReady || collectionAddPending.current) return
+    collectionAddPending.current = true
+    try {
+    if (!bulkSelectedItems.length) {
+      message.warning(t('review:mediaPage.collectionRequiresSelection', { defaultValue: 'Select at least one item first.' }))
       return
     }
-    await setSetting(MEDIA_REVIEW_SELECTION_SETTING, bulkSelectedIds)
-    await setSetting(LAST_MEDIA_ID_SETTING, String(bulkSelectedIds[0]))
-    navigate('/media-multi')
-  }, [bulkSelectedIds, message, navigate, t])
+    const name = collectionDraftName.trim() || activeCollection?.name || ''
+    if (!name || name.length > 120) {
+      message.warning(t('review:mediaPage.collectionNameRequired', { defaultValue: 'Enter a collection name (1–120 characters).' }))
+      return
+    }
+    const existing = mediaCollections.find(row => row.name.toLowerCase() === name.toLowerCase())
+    const checked = await checkCollectionMembers(bulkSelectedItems.map(mediaResultKey))
+    if (!checked) return
+    const selectedItemIds = checked.filter(row => row.available).map(row => row.id)
+    const failed = checked.filter(row => !row.available).map(row => row.id)
+    if (failed.length) message.warning(t('review:mediaPage.collectionPartialAdd', { defaultValue: 'Not added (unavailable or inaccessible): {{ids}}', ids: failed.join(', ') }))
+    if (!selectedItemIds.length) return
+    const now = new Date().toISOString()
+    let id = existing?.id || crypto.randomUUID()
+    if (!await saveCollections(rows => {
+      const destination = existing ? rows.find(row => row.id === existing.id)
+        : rows.find(row => row.name.toLowerCase() === name.toLowerCase())
+      if (existing && !destination) throw new Error('Collection was removed during member checks')
+      if (destination) {
+        id = destination.id
+        return rows.map(row => row.id === id ? { ...row, itemIds: Array.from(new Set([...row.itemIds, ...selectedItemIds])), updatedAt: now } : row)
+      }
+      return [...rows, { id, name, description: '', itemIds: Array.from(new Set(selectedItemIds)), createdAt: now, updatedAt: now }]
+    })) return
+    setActiveCollectionId(id)
+    setCollectionDraftName('')
+    message.success(t('review:mediaPage.collectionSaved', { defaultValue: 'Saved selection to collection.' }))
+    } finally { collectionAddPending.current = false }
+  }, [activeCollection?.name, bulkSelectedItems, checkCollectionMembers, collectionDraftName, collectionsReady, isOwnerCurrent, mediaCollections, message, saveCollections, t])
+
+  const handleOpenSelectionInMultiReview = useCallback(
+    async (items = bulkSelectedMediaItems) => {
+      const { isCurrent, authorityKey: capturedAuthority } = captureOperation()
+      if (!isCurrent()) return
+      if (items.length === 0) {
+        message.warning(
+          t("review:mediaPage.bulkOpenInMultiReviewNone", {
+            defaultValue: "Select items to open in multi-review."
+          })
+        )
+        return
+      }
+      const mediaIds = items
+        .filter((item) => item.kind === "media")
+        .map((item) => String(item.id))
+      if (!mediaIds.length) return
+      try {
+        await setSetting(MEDIA_REVIEW_SELECTION_SNAPSHOT_SETTING, {
+          version: 1,
+          authorityKey: capturedAuthority!,
+          selectedIds: mediaIds
+        })
+        if (!isCurrent()) return
+        // The owned snapshot is authoritative; legacy mirrors are best-effort.
+        await setSetting(MEDIA_REVIEW_SELECTION_SETTING, mediaIds).catch(() => {
+          console.warn("Could not update a legacy Media review setting.")
+        })
+        if (!isCurrent()) return
+        await setSetting(LAST_MEDIA_ID_SETTING, String(mediaIds[0])).catch(() => {
+          console.warn("Could not update a legacy Media review setting.")
+        })
+        if (!isCurrent()) return
+        navigate("/media-multi")
+      } catch {
+        if (!isCurrent()) return
+        message.error(
+          t("review:mediaPage.reviewSelectionSaveFailed", {
+            defaultValue:
+              "Could not save the selection for Review. Please try again."
+          })
+        )
+      }
+    },
+    [bulkSelectedMediaItems, captureOperation, message, navigate, t]
+  )
 
   const handleOpenCollectionInMultiReview = useCallback(async () => {
+    const { isCurrent, authorityKey: capturedAuthority } = captureOperation()
+    if (!isCurrent()) return
     if (!activeCollection || activeCollection.itemIds.length === 0) {
       message.warning(
-        t('review:mediaPage.collectionEmpty', {
-          defaultValue: 'No items in this collection.'
+        t("review:mediaPage.collectionEmpty", {
+          defaultValue: "No items in this collection."
         })
       )
       return
     }
-    const collectionIds = activeCollection.itemIds.map((id) => String(id))
-    await setSetting(MEDIA_REVIEW_SELECTION_SETTING, collectionIds)
-    await setSetting(LAST_MEDIA_ID_SETTING, String(collectionIds[0]))
-    navigate('/media-multi')
-  }, [activeCollection, message, navigate, t])
+    const collectionIds = activeCollection.itemIds
+      .filter((id) => !id.startsWith("note:"))
+      .map((id) => id.replace(/^media:/, ""))
+    if (!collectionIds.length) return
+    try {
+      await setSetting(MEDIA_REVIEW_SELECTION_SNAPSHOT_SETTING, {
+        version: 1,
+        authorityKey: capturedAuthority!,
+        selectedIds: collectionIds
+      })
+      if (!isCurrent()) return
+      // The owned snapshot is authoritative; legacy mirrors are best-effort.
+      await setSetting(MEDIA_REVIEW_SELECTION_SETTING, collectionIds).catch(
+        () => {
+          console.warn("Could not update a legacy Media review setting.")
+        }
+      )
+      if (!isCurrent()) return
+      await setSetting(LAST_MEDIA_ID_SETTING, String(collectionIds[0])).catch(
+        () => {
+          console.warn("Could not update a legacy Media review setting.")
+        }
+      )
+      if (!isCurrent()) return
+      navigate("/media-multi")
+    } catch {
+      if (!isCurrent()) return
+      message.error(
+        t("review:mediaPage.reviewSelectionSaveFailed", {
+          defaultValue:
+            "Could not save the selection for Review. Please try again."
+        })
+      )
+    }
+  }, [activeCollection, captureOperation, message, navigate, t])
 
   const handleDeleteItem = useCallback(
     async (item: MediaResultItem, detail: any | null) => {
+      const { request, isCurrent } = captureOperation()
+      if (!isCurrent()) return
       const id = item.id
       const idStr = String(id)
       const wasFavorite = favoritesSet.has(idStr)
@@ -743,7 +1027,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
           }
           if (expectedVersion == null) {
             try {
-              const latest = await bgRequest<any>({
+              const latest = await request<any>({
                 path: `/api/v1/notes/${id}` as any,
                 method: 'GET' as any
               })
@@ -765,19 +1049,20 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
               })
             )
           }
-          await bgRequest({
+          await request({
             path: `/api/v1/notes/${id}` as any,
             method: 'DELETE' as any,
             headers: { 'expected-version': String(expectedVersion) }
           })
           deletedAtVersion = expectedVersion + 1
         } else {
-          await bgRequest({
+          await request({
             path: `/api/v1/media/${id}` as any,
             method: 'DELETE' as any
           })
         }
       } catch (err) {
+        if (!isCurrent()) return
         const status = err && typeof err === 'object' && 'status' in err
           ? (err as { status?: number }).status
           : undefined
@@ -803,12 +1088,15 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
         (prev || []).filter((fav) => fav !== idStr)
       )
 
+      await clearSetting(LAST_MEDIA_ID_SETTING)
+      if (!isCurrent()) return
+
       const remainingResults = displayResults.filter(
-        (r) => String(r.id) !== idStr
+        (r) => mediaResultKey(r) !== mediaResultKey(item)
       )
       if (remainingResults.length > 0) {
         const currentIndex = displayResults.findIndex(
-          (r) => String(r.id) === idStr
+          (r) => mediaResultKey(r) === mediaResultKey(item)
         )
         const nextIndex =
           currentIndex >= 0
@@ -834,15 +1122,13 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
           title: itemTitle
         }),
         onUndo: async () => {
+          if (!isCurrent()) return
           if (item.kind === 'note') {
             if (deletedAtVersion != null) {
-              await bgRequest({
-                path: `/api/v1/notes/${id}/restore?expected_version=${deletedAtVersion}` as any,
-                method: 'POST' as any
-              })
+              await restoreDeletedNote(request, idStr, deletedAtVersion)
             }
           } else {
-            await bgRequest({
+            await request({
               path: `/api/v1/media/${id}/restore` as any,
               method: 'POST' as any
             })
@@ -855,6 +1141,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
             })
           }
           const refreshed = await refetch()
+          if (!isCurrent()) return
           void refreshLibraryStorageUsage()
           const restoredItem = refreshed.data?.find(
             (r: MediaResultItem) => String(r.id) === idStr
@@ -870,6 +1157,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       })
     },
     [
+      captureOperation,
       displayResults,
       favoritesSet,
       refetch,
@@ -916,9 +1204,11 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     handleSelectAllVisibleItems,
     handleClearBulkSelection,
     handleBulkAddKeywords,
+    handleBulkRemoveKeywords,
     handleBulkDelete,
     handleBulkExport,
     handleAddSelectionToCollection,
+    handleSaveCollection, handleRemoveCollectionMember, handleDeleteCollection, handleCheckCollection,
     handleOpenSelectionInMultiReview,
     handleOpenCollectionInMultiReview,
     handleDeleteItem,

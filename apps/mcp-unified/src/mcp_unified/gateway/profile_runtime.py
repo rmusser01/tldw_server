@@ -7,6 +7,7 @@ import hashlib
 from collections import OrderedDict
 from collections.abc import Sequence
 from copy import deepcopy
+from dataclasses import replace
 from typing import Any, Protocol
 
 from loguru import logger
@@ -282,18 +283,36 @@ class ProfileAwareGatewayRuntime:
         )
 
     async def list_resources(self, context: GatewayRequestContext) -> list[dict[str, Any]]:
-        """Delegate resource discovery unchanged for this profile slice."""
+        """Return resources visible to the resolved profile."""
 
-        return await self._backend.list_resources(context)
+        profile_result = await self._resolve_profile(context)
+        if profile_result.status != "resolved" or profile_result.profile is None:
+            return []
+        policy_result = build_effective_policy_result(profile_result.profile)
+        if policy_result.status != "resolved" or policy_result.policy is None:
+            return []
+        return await self._backend.list_resources(
+            _context_with_effective_policy(context, policy_result.policy)
+        )
 
     async def read_resource(
         self,
         uri: str,
         context: GatewayRequestContext,
     ) -> dict[str, Any]:
-        """Delegate resource reads unchanged for this profile slice."""
+        """Read resources through the resolved profile policy."""
 
-        return await self._backend.read_resource(uri, context)
+        profile = await self._require_profile(context)
+        policy_result = build_effective_policy_result(profile)
+        if policy_result.status != "resolved" or policy_result.policy is None:
+            raise _policy_denied(
+                policy_result,
+                message=f"Gateway profile denied resource read: {policy_result.reason_code}",
+            )
+        return await self._backend.read_resource(
+            uri,
+            _context_with_effective_policy(context, policy_result.policy),
+        )
 
     async def list_prompts(self, context: GatewayRequestContext) -> list[dict[str, Any]]:
         """Delegate prompt discovery unchanged for this profile slice."""
@@ -885,12 +904,7 @@ def _context_with_effective_policy(
         return context
     metadata = dict(context.metadata or {})
     metadata[EFFECTIVE_POLICY_METADATA_KEY] = _json_safe_model(policy)
-    return GatewayRequestContext(
-        request_id=context.request_id,
-        client_id=context.client_id,
-        user_id=context.user_id,
-        metadata=metadata,
-    )
+    return replace(context, metadata=metadata)
 
 
 def _policy_with_ttl_path_grants(
@@ -944,12 +958,7 @@ def _context_with_metadata_value(
 
     metadata = dict(context.metadata or {})
     metadata[key] = value
-    return GatewayRequestContext(
-        request_id=context.request_id,
-        client_id=context.client_id,
-        user_id=context.user_id,
-        metadata=metadata,
-    )
+    return replace(context, metadata=metadata)
 
 
 def _context_with_bridge_tool_use_metadata(
@@ -973,12 +982,7 @@ def _context_with_bridge_tool_use_metadata(
 
     metadata = dict(context.metadata or {})
     metadata.update(side_channel)
-    return GatewayRequestContext(
-        request_id=context.request_id,
-        client_id=context.client_id,
-        user_id=context.user_id,
-        metadata=metadata,
-    )
+    return replace(context, metadata=metadata)
 
 
 def _bridge_tool_use_metadata(context: GatewayRequestContext) -> dict[str, Any]:

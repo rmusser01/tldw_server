@@ -28,7 +28,7 @@ graph TB
     subgraph "Service Layer"
         Service[ChatbookService]
         Validator[ChatbookValidator]
-        Quota[QuotaManager]
+        Quota[QuotaManager - off switch and file-size cap]
     end
 
     subgraph "Core Components"
@@ -67,8 +67,9 @@ tldw_Server_API/app/core/Chatbooks/
 ├── __init__.py
 ├── chatbook_service.py       # Main service class
 ├── chatbook_models.py        # Data models and enums
+├── chatbook_format_v1_1.py   # v1.1 feature registry, envelopes, inventory, preview/import validation
 ├── chatbook_validators.py    # Input validation
-├── quota_manager.py          # User quota management
+├── quota_manager.py          # Off switch and the 100 MB file-size cap
 ├── jobs_adapter.py          # Core Jobs adapter (queue/status integration)
 └── exceptions.py             # Custom exceptions
 
@@ -83,8 +84,9 @@ tldw_Server_API/app/api/v1/
 
 - **chatbook_service.py**: Core business logic for export/import operations
 - **chatbook_models.py**: Defines ChatbookManifest, ExportJob, ImportJob models
+- **chatbook_format_v1_1.py**: Shared helpers for the v1.1 format contract
 - **chatbook_validators.py**: Input validation and sanitization
-- **quota_manager.py**: Manages user quotas and rate limiting
+- **quota_manager.py**: Keeps the quota off switch and the fixed 100 MB file-size cap. It has no tiers; daily export/import and concurrent-job limits are `limits.chatbooks_*` values enforced in `chatbook_service.py` job admission
 - **jobs_adapter.py**: Core Jobs integration for enqueueing and status mapping
 
 ## Database Schema
@@ -196,6 +198,64 @@ def preview_chatbook(
 ) -> Tuple[Optional[ChatbookManifest], Optional[str]]:
     """Preview chatbook contents without importing."""
 ```
+
+### Chatbook v1.1 Format Helpers
+
+`chatbook_format_v1_1.py` owns the shared v1.1 contract logic so producer,
+preview, and importer behavior stays consistent:
+
+- `FEATURE_REGISTRY` and `ensure_known_features()` define stable feature tokens
+  and report unsupported features without crashing on malformed manifest input.
+- `sha256_file()` and `build_file_inventory()` hash bundled files and omit
+  `manifest.json` and archive checksum sidecars to avoid self-referential
+  hashes.
+- `build_content_envelope()` creates the content-envelope shape used by v1.1
+  producers for structured payloads, rendered representations, integrity,
+  lossiness, source references, and redaction metadata.
+- `build_preview_report()` creates the deterministic preview report fields:
+  `compatibility`, `features`, `integrity`, `lossiness`, `source_refs`,
+  `warnings`, and `errors`.
+- `validate_v1_1_before_import()` converts preview/inventory findings into
+  pre-write import warnings or blocking errors according to the manifest
+  compatibility policy.
+
+Keep new v1.1 behaviors in this module when they are shared across content
+types. Content-specific exporters and importers should call these helpers
+instead of duplicating feature checks, hash formats, or report shapes.
+
+### Chatbook v1.1 Flow
+
+Export remains v1.0.0 by default. `CreateChatbookRequest.format_version` and
+`ChatbookService.create_chatbook(..., format_version=...)` are coerced through
+the shared version helper; v1.1 output is produced only when callers request
+`"1.1.0"`.
+
+For v1.1 export, `ChatbookService` builds the normal v1-compatible manifest and
+then adds `features_used`, `producer`, `source_instance`, `compatibility`, and
+`file_inventory`. Producer-specific content envelopes can be added
+incrementally for content types that have stable structured restore payloads;
+until then, content payloads keep the v1-compatible `file_path` layout.
+
+Character JSON payloads preserve image bytes as a base64 `image` string with
+`image_encoding: "base64"`. Import validates this encoding and restores the
+bytes before database insertion. Character serialization errors fail the export
+job; character JSON is serialized before its file is opened so unsupported
+values cannot leave a truncated payload in a completed archive.
+
+Preview keeps `preview_chatbook()` as the legacy two-tuple. The API endpoint
+prefers `preview_chatbook_with_report()`, which reuses the safe extraction flow
+and adds the v1.1 preview report from `build_preview_report()`. This keeps
+existing service doubles and v1.0 clients compatible while exposing v1.1
+feature, integrity, lossiness, and source-reference summaries.
+
+Import parses the manifest and runs `validate_v1_1_before_import()` immediately
+for v1.1 archives, before building selections or calling content import methods.
+Validation checks inventory hashes, missing listed files, unsafe inventory
+paths, unsupported feature policy, and required inventory coverage for each
+payload path that can be imported. Coverage includes explicit
+`ContentItem.file_path` values where applicable, legacy fallback paths used by
+current importers, and bundled conversation image attachment paths discovered
+from verified conversation payloads.
 
 ### Chatbook Models
 
@@ -466,32 +526,24 @@ class CreateChatbookRequest(BaseModel):
 
 ### Quota Management
 
+Chatbooks have no tiers. Three per-user limits are UserProfiles values, unlimited unless a platform admin sets them and `USAGE_QUOTAS_ENABLED` is on:
+
+- `limits.chatbooks_exports_per_day`
+- `limits.chatbooks_imports_per_day`
+- `limits.chatbooks_concurrent_jobs`
+
+`ChatbookService._resolve_job_limits` reads them through `user_quota`, and `_check_chatbook_job_admission` (`chatbook_service.py`) compares them with the user's `export_jobs` / `import_jobs` rows. A refusal is a `QuotaExceededError` (HTTP 429). `QuotaManager` keeps only the off switch the admission check reads and the fixed file-size cap:
+
 ```python
+MAX_CHATBOOK_FILE_SIZE_MB = 100
+
 class QuotaManager:
-    """Manages user quotas and limits."""
-
-    async def check_export_quota(self) -> Tuple[bool, Optional[str]]:
-        """Check if user can create an export."""
-        # Check daily limit
-        today_exports = await self._count_today_exports()
-        if today_exports >= self.tier_limits['exports_per_day']:
-            return False, "Daily export limit reached"
-
-        # Check storage quota
-        used_storage = await self._calculate_storage_used()
-        if used_storage >= self.tier_limits['storage_bytes']:
-            return False, "Storage quota exceeded"
-
-        return True, None
-
-    async def check_file_size(self, size_bytes: int) -> Tuple[bool, Optional[str]]:
-        """Check if file size is within limits."""
-        max_size = self.tier_limits['max_file_size_bytes']
-        if size_bytes > max_size:
-            return False, f"File too large. Max: {max_size} bytes"
-
-        return True, None
+    # _quotas_disabled: True when usage quotas are off, or CHATBOOKS_DISABLE_QUOTAS is set
+    async def check_file_size(self, file_size_bytes: int) -> tuple[bool, str]:
+        """Refuse a file larger than MAX_CHATBOOK_FILE_SIZE_MB."""
 ```
+
+The upload endpoints call `check_file_size` (`endpoints/chatbooks.py`). The file-size cap is a fixed guardrail, not a usage quota. See `Docs/Operations/Usage_Quotas.md`.
 
 ### Authentication & Authorization
 
@@ -667,6 +719,20 @@ if ContentType.CUSTOM_TYPE in content_selections:
         work_dir, manifest, content
     )
 ```
+
+5. **Add v1.1 Coverage When Applicable**:
+- Exporters that produce v1.1 content should call `build_content_envelope()`
+  and store the result in `content_items[].metadata.envelope`.
+- Keep v1-compatible `file_path` and `checksum` populated when there is a
+  bundled primary payload.
+- Add rendered, binary, attachment, or external-reference representations to
+  the envelope instead of inventing ad hoc metadata fields.
+- Ensure every bundled file is covered by `file_inventory`; `build_file_inventory()`
+  handles the final archive-wide inventory.
+- Extend `validate_v1_1_before_import()` when a new importer reads fallback
+  paths, attachment paths, or representation paths before writing.
+- Add tests that prove missing inventory coverage, missing files, and checksum
+  mismatches fail before import writes.
 
 ### Adding Export Formats
 
@@ -964,7 +1030,7 @@ from prometheus_client import Counter, Histogram, Gauge
 export_counter = Counter(
     'chatbook_exports_total',
     'Total number of chatbook exports',
-    ['user_tier', 'status']
+    ['status']
 )
 
 export_duration = Histogram(
@@ -985,15 +1051,9 @@ async def create_chatbook(self, **kwargs):
     active_jobs.labels(job_type='export').inc()
     try:
         # ... operation ...
-        export_counter.labels(
-            user_tier=self.user_tier,
-            status='success'
-        ).inc()
+        export_counter.labels(status='success').inc()
     except Exception as e:
-        export_counter.labels(
-            user_tier=self.user_tier,
-            status='failure'
-        ).inc()
+        export_counter.labels(status='failure').inc()
         raise
     finally:
         active_jobs.labels(job_type='export').dec()

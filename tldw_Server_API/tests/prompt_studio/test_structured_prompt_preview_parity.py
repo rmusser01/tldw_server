@@ -1,4 +1,5 @@
 import pytest
+from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_prompts import (
     preview_prompt,
@@ -43,6 +44,42 @@ def _make_prompt_definition_payload() -> dict:
                 "is_template": True,
             },
         ],
+    }
+
+
+def _make_recipe_definition_payload() -> dict:
+    return {
+        "schema_version": 2,
+        "format": "structured",
+        "definition_kind": "single_text_recipe",
+        "variables": [
+            {
+                "name": "topic",
+                "label": "Topic",
+                "required": True,
+                "default_value": None,
+                "input_type": "text",
+            }
+        ],
+        "blocks": [
+            {
+                "id": "objective",
+                "name": "Objective",
+                "section_key": "objective",
+                "role": "system",
+                "kind": "objective",
+                "content": "Explain {{topic}}.",
+                "enabled": True,
+                "order": 10,
+                "is_template": True,
+            }
+        ],
+        "assembly_config": {
+            "assembly_mode": "single_text",
+            "target_role": "system",
+            "render_format": "xml",
+            "block_separator": "\n\n",
+        },
     }
 
 
@@ -125,3 +162,59 @@ async def test_structured_prompt_preview_matches_executor_assembly(isolated_db):
     assert preview_data.assembled_messages[1]["content"] == "Module style_rules: tone=concise"
     assert "Evaluate SQLite FTS" in preview_data.legacy_user_prompt
     assert "Please format your response as JSON" in preview_data.legacy_user_prompt
+
+
+@pytest.mark.asyncio
+async def test_recipe_preview_returns_exact_single_text_without_messages(isolated_db):
+    project = isolated_db.create_project(name="Recipe Preview Project", user_id="test-user")
+
+    preview_response = await preview_prompt(
+        StructuredPromptPreviewRequest(
+            project_id=project["id"],
+            prompt_format="structured",
+            prompt_schema_version=2,
+            prompt_definition=_make_recipe_definition_payload(),
+            variables={"topic": "SQLite FTS"},
+        ),
+        db=isolated_db,
+        security_config=None,
+        user_context={
+            "user_id": "test-user",
+            "client_id": "test-client",
+            "is_admin": False,
+        },
+    )
+
+    preview_data = preview_response.data
+    assert preview_data is not None
+    assert preview_data.rendered_text == "<objective>Explain SQLite FTS.</objective>"
+    assert preview_data.assembled_messages == []
+    assert preview_data.legacy_system_prompt == preview_data.rendered_text
+    assert preview_data.legacy_user_prompt == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("schema_version", [1, 2])
+async def test_c02_invalid_preview_has_actionable_safe_guidance(isolated_db, schema_version):
+    project = isolated_db.create_project(name="C02 invalid preview", user_id="test-user")
+    definition = _make_prompt_definition_payload() if schema_version == 1 else _make_recipe_definition_payload()
+    definition["blocks"][-1]["content"] = "PRIVATE_SOURCE_SENTINEL {{undeclared_private_name}}"
+    definition["blocks"][-1]["is_template"] = True
+
+    with pytest.raises(HTTPException) as caught:
+        await preview_prompt(
+            StructuredPromptPreviewRequest(
+                project_id=project["id"],
+                prompt_format="structured",
+                prompt_schema_version=schema_version,
+                prompt_definition=definition,
+            ),
+            db=isolated_db,
+            security_config=None,
+            user_context={"user_id": "test-user", "client_id": "test-client", "is_admin": False},
+        )
+
+    assert caught.value.status_code == 400  # nosec B101 - Pytest checks the public validation status.
+    assert caught.value.detail == (  # nosec B101 - Exact fixed guidance also excludes private source/name values.
+        "Invalid structured prompt definition. Check schema version, block roles, and declared template variables."
+    )

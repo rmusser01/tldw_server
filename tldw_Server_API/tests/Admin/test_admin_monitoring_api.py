@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import uuid
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,19 +17,12 @@ def _setup_env(tmp_path) -> None:
 
 async def _seed_assignable_user() -> int:
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
 
     pool = await get_db_pool()
     username = "monitoring_assignee"
     email = "monitoring_assignee@example.com"
-    await pool.execute(
-        "INSERT OR IGNORE INTO users (uuid, username, email, password_hash, is_active) VALUES (?,?,?,?,1)",
-        str(uuid.uuid4()),
-        username,
-        email,
-        "x",
-    )
-    user_id = await pool.fetchval("SELECT id FROM users WHERE username = ?", username)
-    return int(user_id)
+    return await ensure_test_user(pool, username, email)
 
 
 def _seed_runtime_alert(alerts_db_path: str) -> int:
@@ -60,12 +52,10 @@ def _seed_runtime_alert(alerts_db_path: str) -> int:
 
 
 @pytest.mark.asyncio
-async def test_admin_monitoring_rules_and_actions(tmp_path) -> None:
+async def test_admin_monitoring_rules_and_actions(tmp_path, fresh_services) -> None:
     _setup_env(tmp_path)
 
     from tldw_Server_API.app.api.v1.endpoints import monitoring as monitoring_endpoints
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
-    from tldw_Server_API.app.core.AuthNZ.session_manager import reset_session_manager
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
     os.environ["MONITORING_ALERTS_DB"] = str(tmp_path / "monitoring_alerts.db")
@@ -73,9 +63,7 @@ async def test_admin_monitoring_rules_and_actions(tmp_path) -> None:
     alert_identity = f"alert:{alert_id}"
     noncanonical_alert_identity = f"alert:{str(alert_id).zfill(len(str(alert_id)) + 2)}"
 
-    await reset_db_pool()
     reset_settings()
-    await reset_session_manager()
     monitoring_endpoints._TOPIC_MONITORING_DB = None
 
     headers = {"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}

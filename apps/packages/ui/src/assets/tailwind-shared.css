@@ -76,17 +76,28 @@
   --color-surface-2: 240 237 231;
   --color-elevated: 251 250 247;
   --color-primary: 47 111 237;
+  --color-primary-foreground: 0 0 0;
   --color-primary-strong: 36 86 199;
+  --color-primary-strong-foreground: 255 255 255;
   --color-accent: 31 181 159;
-  --color-success: 34 160 123;
-  --color-warn: 217 119 6;
-  --color-danger: 224 88 109;
+  --color-success: 4 120 87;
+  --color-warn: 168 82 7;
+  --color-danger: 190 45 74;
+  /* What text-primary, text-success, text-warn and text-danger paint with:
+     each colour moved towards --color-text until it reaches 4.5:1 on the
+     page, card and panel surfaces and on its own /10 tint (#3124). Custom
+     themes derive them in themes/text-on-tint.ts. */
+  --color-primary-text: 43 92 188;
+  --color-success-text: 7 112 82;
+  --color-warn-text: 154 77 10;
+  --color-danger-text: 174 44 71;
   --color-muted: 102 112 133;
   --color-border: 226 221 211;
   --color-border-strong: 207 200 186;
   --color-text: 31 35 40;
   --color-text-muted: 91 100 114;
-  --color-text-subtle: 110 120 135;
+  /* Same as muted: the light theme has one secondary text tier (#3101). */
+  --color-text-subtle: 91 100 114;
   --color-focus: 13 134 119;
   --state-ready: var(--color-success);
   --state-unavailable: var(--color-danger);
@@ -142,11 +153,17 @@
   --color-surface-2: 29 33 40;
   --color-elevated: 35 40 50;
   --color-primary: 92 141 255;
+  --color-primary-foreground: 0 0 0;
   --color-primary-strong: 62 106 224;
+  --color-primary-strong-foreground: 255 255 255;
   --color-accent: 79 209 176;
   --color-success: 59 214 150;
   --color-warn: 247 185 85;
   --color-danger: 255 107 139;
+  --color-primary-text: 99 146 254;
+  --color-success-text: 59 214 150;
+  --color-warn-text: 247 185 85;
+  --color-danger-text: 255 107 139;
   --color-muted: 154 163 178;
   --color-border: 43 49 59;
   --color-border-strong: 59 67 80;
@@ -212,6 +229,39 @@ body {
 }
 
 @layer components {
+  @media (width < 400px) {
+    .markdown-table[data-stackable],
+    .markdown-table[data-stackable] > caption,
+    .markdown-table[data-stackable] > tbody,
+    .markdown-table[data-stackable] > tbody > tr {
+      display: block;
+    }
+
+    .markdown-table[data-stackable] > thead {
+      @apply sr-only;
+    }
+
+    .markdown-table[data-stackable] > tbody > tr {
+      @apply py-1;
+    }
+
+    .markdown-table[data-stackable] > tbody > tr + tr,
+    .markdown-table[data-stackable] > tbody + tbody {
+      @apply border-t border-border;
+    }
+
+    .markdown-table[data-stackable] > tbody > tr > td {
+      @apply block border-0 px-3 py-1.5 whitespace-normal;
+      overflow-wrap: anywhere;
+    }
+
+    .markdown-table[data-stackable] > tbody > tr > td::before {
+      @apply me-2 font-semibold text-text;
+      content: attr(data-column-label) ":";
+      content: attr(data-column-label) ":" / "";
+    }
+  }
+
   .citation-mark {
     background: rgb(var(--color-primary) / 0.1);
     border-bottom: 1px dashed rgb(var(--color-primary));
@@ -365,19 +415,194 @@ body {
   box-shadow: none !important;
 }
 
-/* Inputs/selects background + focus states for light/dark themes */
+/* Ant Design bridge: keep generated component CSS aligned with app theme tokens. */
+.ant-card {
+  background-color: rgb(var(--color-surface)) !important;
+  color: rgb(var(--color-text)) !important;
+  border-color: rgb(var(--color-border)) !important;
+}
+
+.ant-table,
+.ant-table-wrapper .ant-table,
+.ant-table-container,
+.ant-table-content {
+  background-color: rgb(var(--color-surface)) !important;
+  color: rgb(var(--color-text)) !important;
+  border-color: rgb(var(--color-border)) !important;
+}
+
+.ant-popover,
+.ant-popover-container,
+.ant-popover-inner,
+.ant-dropdown-menu,
+.ant-notification-notice,
+.ant-notification-notice-wrapper,
+.ant-modal-container,
+.ant-modal-content,
+.ant-modal-header,
+.ant-drawer-section,
+.ant-drawer-content,
+.ant-drawer-header {
+  background-color: rgb(var(--color-elevated)) !important;
+  color: rgb(var(--color-text)) !important;
+  border-color: rgb(var(--color-border)) !important;
+}
+
+.ant-drawer-body {
+  background-color: rgb(var(--color-elevated)) !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-card-head,
+.ant-modal-title,
+.ant-modal-body,
+.ant-notification-notice-title,
+.ant-notification-notice-message,
+.ant-notification-notice-description,
+.ant-notification-notice-close,
+.ant-table,
+.ant-table-cell,
+.ant-table-column-title,
+.ant-table-column-sorter,
+.ant-tag,
+.ant-drawer-title,
+.ant-typography:not(.ant-typography-danger):not(.ant-typography-success):not(.ant-typography-warning):not(.ant-typography-secondary),
+.ant-form-item-label > label,
+.ant-checkbox-wrapper,
+.ant-radio-wrapper,
+.ant-radio-button-wrapper,
+.ant-btn:not(.ant-btn-primary):not(.ant-btn-dangerous):not(.ant-btn-link),
+.ant-dropdown-menu-item,
+.ant-dropdown-menu-submenu-title,
+.ant-dropdown-menu-title-content,
+.ant-tabs .ant-tabs-tab-btn,
+.ant-segmented,
+.ant-segmented-item-label {
+  color: rgb(var(--color-text)) !important;
+}
+
+/* Keep Ant Design solid actions on the same readable pairs as shared buttons. */
+.ant-btn-color-primary.ant-btn-variant-solid:not(:disabled):not([aria-disabled="true"]):not(.ant-btn-disabled):not(.ant-btn-dangerous):not(.ant-btn-background-ghost) {
+  background-color: rgb(var(--color-primary)) !important;
+  color: rgb(var(--color-primary-foreground)) !important;
+}
+
+.ant-btn-color-primary.ant-btn-variant-solid:not(:disabled):not([aria-disabled="true"]):not(.ant-btn-disabled):not(.ant-btn-dangerous):not(.ant-btn-background-ghost):is(:hover, :active) {
+  background-color: rgb(var(--color-primary-strong)) !important;
+  color: rgb(var(--color-primary-strong-foreground)) !important;
+}
+
+.ant-card-head {
+  border-color: rgb(var(--color-border)) !important;
+}
+
+.ant-table-thead > tr > th,
+.ant-table-thead > tr > td {
+  background-color: rgb(var(--color-surface-2)) !important;
+  border-color: rgb(var(--color-border)) !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-table-tbody > tr > td,
+.ant-table-cell {
+  background-color: rgb(var(--color-surface)) !important;
+  border-color: rgb(var(--color-border)) !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-table-column-sort {
+  background-color: rgb(var(--color-surface-2)) !important;
+}
+
+.ant-table-tbody > tr.ant-table-row:hover > td,
+.ant-table-tbody > tr > td.ant-table-cell-row-hover,
+.ant-table-tbody > tr.ant-table-row-selected > td,
+.ant-table-tbody > tr.ant-table-row-selected:hover > td {
+  background-color: rgb(var(--color-elevated)) !important;
+}
+
+.ant-tag {
+  background-color: rgb(var(--color-surface-2)) !important;
+  border-color: rgb(var(--color-border)) !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-dropdown-menu-item-disabled,
+.ant-dropdown-menu-submenu-title-disabled,
+.ant-dropdown-menu-item-disabled .ant-dropdown-menu-title-content,
+.ant-dropdown-menu-submenu-title-disabled .ant-dropdown-menu-title-content,
+.ant-form-item-extra,
+.ant-form-item-explain,
+.ant-modal-close,
+.ant-modal-close-x,
+.ant-typography-secondary,
+.ant-typography .ant-typography-secondary,
+.ant-tabs .ant-tabs-tab:not(.ant-tabs-tab-active) .ant-tabs-tab-btn {
+  color: rgb(var(--color-text-muted)) !important;
+}
+
+.ant-modal-close:hover,
+.ant-modal-close:focus-visible {
+  background-color: rgb(var(--color-surface-2)) !important;
+}
+
+.ant-modal-close:hover,
+.ant-modal-close:hover .ant-modal-close-x,
+.ant-modal-close:focus-visible,
+.ant-modal-close:focus-visible .ant-modal-close-x {
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-tabs .ant-tabs-tab:hover .ant-tabs-tab-btn,
+.ant-tabs .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: rgb(var(--color-primary)) !important;
+}
+
+/* --color-primary on --color-bg is 4.06:1 in the light theme; the ink bar already marks the tab. */
+.ant-tabs.watchlists-tabs .ant-tabs-tab:hover .ant-tabs-tab-btn,
+.ant-tabs.watchlists-tabs .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-typography.ant-typography-danger {
+  color: rgb(var(--color-danger)) !important;
+}
+
+.ant-typography.ant-typography-success {
+  color: rgb(var(--color-success)) !important;
+}
+
+.ant-typography.ant-typography-warning {
+  color: rgb(var(--color-warn)) !important;
+}
+
 .ant-input,
 .ant-input-affix-wrapper,
 .ant-input-number,
 .ant-input-number-input,
 .ant-input-textarea,
 .ant-input-textarea textarea,
+.ant-select,
 .ant-select-selector,
 .ant-picker {
-  background-color: rgb(var(--color-surface-2));
-  border-color: rgb(var(--color-border));
-  color: rgb(var(--color-text));
+  background-color: rgb(var(--color-surface-2)) !important;
+  border-color: rgb(var(--color-border)) !important;
+  color: rgb(var(--color-text)) !important;
   transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ant-select {
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.ant-input input,
+.ant-input-affix-wrapper input,
+.ant-input-number-input,
+.ant-picker-input > input,
+.ant-select-selection-item,
+.ant-select-selection-search-input {
+  color: rgb(var(--color-text)) !important;
 }
 
 .ant-input:hover,
@@ -385,7 +610,7 @@ body {
 .ant-input-number:hover,
 .ant-select-selector:hover,
 .ant-picker:hover {
-  border-color: rgb(var(--color-primary));
+  border-color: rgb(var(--color-primary)) !important;
 }
 
 .ant-input:focus,
@@ -394,15 +619,208 @@ body {
 .ant-input-number-focused,
 .ant-select-focused .ant-select-selector,
 .ant-picker-focused {
-  border-color: rgb(var(--color-primary));
-  box-shadow: 0 0 0 2px rgb(var(--color-focus) / 0.4);
+  border-color: rgb(var(--color-primary)) !important;
+  /* Opaque so the halo itself reaches 3:1 against the surface (AX-08). */
+  box-shadow: 0 0 0 2px rgb(var(--color-focus)) !important;
+}
+
+.ant-form-item-has-error .ant-form-item-explain,
+.ant-form-item-has-error .ant-form-item-explain-error {
+  color: rgb(var(--color-danger)) !important;
+}
+
+.ant-form-item-has-warning .ant-form-item-explain,
+.ant-form-item-has-warning .ant-form-item-explain-warning {
+  color: rgb(var(--color-warn)) !important;
+}
+
+.ant-form-item-has-success .ant-form-item-explain,
+.ant-form-item-has-success .ant-form-item-explain-success {
+  color: rgb(var(--color-success)) !important;
+}
+
+.ant-input-status-error,
+.ant-input-status-error:hover,
+.ant-input-affix-wrapper-status-error,
+.ant-input-affix-wrapper-status-error:hover,
+.ant-input-number-status-error,
+.ant-input-number-status-error:hover,
+.ant-picker-status-error,
+.ant-picker-status-error:hover,
+.ant-select-status-error .ant-select-selector,
+.ant-select-status-error .ant-select-selector:hover,
+.ant-form-item-has-error .ant-input,
+.ant-form-item-has-error .ant-input:hover,
+.ant-form-item-has-error .ant-input-affix-wrapper,
+.ant-form-item-has-error .ant-input-affix-wrapper:hover,
+.ant-form-item-has-error .ant-input-number,
+.ant-form-item-has-error .ant-input-number:hover,
+.ant-form-item-has-error .ant-select-selector,
+.ant-form-item-has-error .ant-select-selector:hover,
+.ant-form-item-has-error .ant-picker,
+.ant-form-item-has-error .ant-picker:hover {
+  border-color: rgb(var(--color-danger)) !important;
+}
+
+.ant-input-status-error:focus,
+.ant-input-affix-wrapper-status-error.ant-input-affix-wrapper-focused,
+.ant-input-number-status-error.ant-input-number-focused,
+.ant-picker-status-error.ant-picker-focused,
+.ant-select-status-error.ant-select-focused .ant-select-selector,
+.ant-form-item-has-error .ant-input:focus,
+.ant-form-item-has-error .ant-input-affix-wrapper-focused,
+.ant-form-item-has-error .ant-input-number-focused,
+.ant-form-item-has-error .ant-select-focused .ant-select-selector,
+.ant-form-item-has-error .ant-picker-focused {
+  border-color: rgb(var(--color-danger)) !important;
+  box-shadow: 0 0 0 2px rgb(var(--color-danger) / 0.24) !important;
+}
+
+.ant-input-status-warning,
+.ant-input-status-warning:hover,
+.ant-input-affix-wrapper-status-warning,
+.ant-input-affix-wrapper-status-warning:hover,
+.ant-input-number-status-warning,
+.ant-input-number-status-warning:hover,
+.ant-picker-status-warning,
+.ant-picker-status-warning:hover,
+.ant-select-status-warning .ant-select-selector,
+.ant-select-status-warning .ant-select-selector:hover,
+.ant-form-item-has-warning .ant-input,
+.ant-form-item-has-warning .ant-input:hover,
+.ant-form-item-has-warning .ant-input-affix-wrapper,
+.ant-form-item-has-warning .ant-input-affix-wrapper:hover,
+.ant-form-item-has-warning .ant-input-number,
+.ant-form-item-has-warning .ant-input-number:hover,
+.ant-form-item-has-warning .ant-select-selector,
+.ant-form-item-has-warning .ant-select-selector:hover,
+.ant-form-item-has-warning .ant-picker,
+.ant-form-item-has-warning .ant-picker:hover {
+  border-color: rgb(var(--color-warn)) !important;
+}
+
+.ant-input-status-warning:focus,
+.ant-input-affix-wrapper-status-warning.ant-input-affix-wrapper-focused,
+.ant-input-number-status-warning.ant-input-number-focused,
+.ant-picker-status-warning.ant-picker-focused,
+.ant-select-status-warning.ant-select-focused .ant-select-selector,
+.ant-form-item-has-warning .ant-input:focus,
+.ant-form-item-has-warning .ant-input-affix-wrapper-focused,
+.ant-form-item-has-warning .ant-input-number-focused,
+.ant-form-item-has-warning .ant-select-focused .ant-select-selector,
+.ant-form-item-has-warning .ant-picker-focused {
+  border-color: rgb(var(--color-warn)) !important;
+  box-shadow: 0 0 0 2px rgb(var(--color-warn) / 0.24) !important;
+}
+
+.ant-input-status-success,
+.ant-input-status-success:hover,
+.ant-input-affix-wrapper-status-success,
+.ant-input-affix-wrapper-status-success:hover,
+.ant-input-number-status-success,
+.ant-input-number-status-success:hover,
+.ant-picker-status-success,
+.ant-picker-status-success:hover,
+.ant-select-status-success .ant-select-selector,
+.ant-select-status-success .ant-select-selector:hover,
+.ant-form-item-has-success .ant-input,
+.ant-form-item-has-success .ant-input:hover,
+.ant-form-item-has-success .ant-input-affix-wrapper,
+.ant-form-item-has-success .ant-input-affix-wrapper:hover,
+.ant-form-item-has-success .ant-input-number,
+.ant-form-item-has-success .ant-input-number:hover,
+.ant-form-item-has-success .ant-select-selector,
+.ant-form-item-has-success .ant-select-selector:hover,
+.ant-form-item-has-success .ant-picker,
+.ant-form-item-has-success .ant-picker:hover {
+  border-color: rgb(var(--color-success)) !important;
 }
 
 .ant-input::placeholder,
 .ant-input-textarea::placeholder,
 .ant-input-textarea textarea::placeholder,
-.ant-select-selection-placeholder {
-  color: rgb(var(--color-text-muted));
+.ant-input-affix-wrapper input::placeholder,
+.ant-picker-input > input::placeholder,
+.ant-select-selection-placeholder,
+.ant-select-placeholder {
+  color: var(--ant-color-text-placeholder, rgb(var(--color-text-muted))) !important;
+}
+
+.ant-input-password-icon,
+.ant-select-arrow,
+.ant-picker-suffix,
+.ant-picker-clear {
+  color: rgb(var(--color-text-muted)) !important;
+}
+
+.ant-segmented {
+  background-color: rgb(var(--color-surface-2)) !important;
+}
+
+.ant-segmented .ant-segmented-item-selected {
+  background-color: rgb(var(--color-surface)) !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-segmented .ant-segmented-item:not(.ant-segmented-item-selected):hover {
+  background-color: rgb(var(--color-elevated)) !important;
+}
+
+.ant-dropdown-menu-item:hover,
+.ant-dropdown-menu-item-active,
+.ant-dropdown-menu-submenu-title:hover,
+.ant-dropdown-menu-submenu-title-active {
+  background-color: rgb(var(--color-surface-2)) !important;
+}
+
+.ant-btn-default:not(.ant-btn-dangerous) {
+  background-color: rgb(var(--color-surface)) !important;
+  border-color: rgb(var(--color-border)) !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-btn-default:not(.ant-btn-dangerous):hover,
+.ant-btn-default:not(.ant-btn-dangerous):focus {
+  background-color: rgb(var(--color-surface-2)) !important;
+  border-color: rgb(var(--color-primary)) !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-btn-default.ant-btn-dangerous {
+  background-color: rgb(var(--color-danger) / 0.12) !important;
+  border-color: rgb(var(--color-danger)) !important;
+  color: rgb(var(--color-danger)) !important;
+}
+
+.ant-btn-default.ant-btn-dangerous:hover,
+.ant-btn-default.ant-btn-dangerous:focus {
+  background-color: rgb(var(--color-danger) / 0.18) !important;
+  border-color: rgb(var(--color-danger)) !important;
+  color: rgb(var(--color-danger)) !important;
+}
+
+.ant-input-disabled,
+.ant-input[disabled],
+.ant-input-affix-wrapper-disabled,
+.ant-input-affix-wrapper-disabled input,
+.ant-input-number-disabled,
+.ant-input-number-disabled input,
+.ant-picker-disabled,
+.ant-picker-disabled input,
+.ant-select-disabled .ant-select-selector,
+.ant-select-disabled .ant-select-selection-item,
+.ant-select-disabled .ant-select-arrow,
+.ant-checkbox-wrapper-disabled,
+.ant-radio-wrapper-disabled,
+.ant-radio-button-wrapper-disabled,
+.ant-btn:disabled,
+.ant-btn.ant-btn-disabled,
+.ant-btn-default:disabled,
+.ant-btn-default.ant-btn-disabled {
+  background-color: rgb(var(--color-surface-2) / 0.5) !important;
+  border-color: rgb(var(--color-border) / 0.5) !important;
+  color: rgb(var(--color-text-muted) / 0.72) !important;
+  cursor: not-allowed !important;
 }
 
 .focus-ring:focus-visible {
@@ -411,13 +829,20 @@ body {
   border-radius: 8px;
 }
 
+/* A checked switch's label sits on the primary track; antd writes it white,
+   which fails contrast on light primaries such as the dark theme's (AX-07). */
+.ant-switch.ant-switch-checked .ant-switch-inner .ant-switch-inner-checked {
+  color: rgb(var(--color-primary-foreground));
+}
+
 .focus-ring.ant-switch:focus-visible {
-  box-shadow: 0 0 0 3px rgb(var(--color-focus) / 0.35);
+  /* A surface gap keeps the ring distinct from a checked switch's fill. */
+  box-shadow: 0 0 0 2px rgb(var(--color-surface)), 0 0 0 4px rgb(var(--color-focus));
 }
 
 .focus-ring.ant-select-focused .ant-select-selector,
 .focus-ring .ant-select-selector:focus-visible {
-  box-shadow: 0 0 0 3px rgb(var(--color-focus) / 0.35) !important;
+  box-shadow: 0 0 0 2px rgb(var(--color-focus)) !important;
   border-color: rgb(var(--color-focus)) !important;
   border-radius: 8px !important;
 }
@@ -593,6 +1018,34 @@ body {
   .characters-motion-overlay * {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+@media (pointer: coarse) {
+  .watchlists-pipeline-wizard .ant-input,
+  .watchlists-pipeline-wizard .ant-input-number,
+  .watchlists-pipeline-wizard .ant-input-number-input-wrap,
+  .watchlists-pipeline-wizard .ant-input-number-input,
+  .watchlists-pipeline-wizard .ant-select-selector,
+  .watchlists-pipeline-wizard .ant-select-selection-search-input,
+  .watchlists-pipeline-wizard .ant-radio-wrapper,
+  .watchlists-pipeline-wizard .ant-checkbox-wrapper,
+  .watchlists-pipeline-wizard .ant-switch,
+  .watchlists-pipeline-wizard .ant-btn {
+    min-height: 44px !important;
+  }
+
+  .watchlists-pipeline-wizard .ant-radio-wrapper,
+  .watchlists-pipeline-wizard .ant-checkbox-wrapper,
+  .watchlists-pipeline-wizard .ant-switch,
+  .watchlists-pipeline-wizard .ant-btn {
+    min-width: 44px !important;
+  }
+
+  .watchlists-pipeline-wizard .ant-radio-wrapper,
+  .watchlists-pipeline-wizard .ant-checkbox-wrapper {
+    display: inline-flex;
+    align-items: center;
   }
 }
 
@@ -819,46 +1272,6 @@ body {
   outline: 2px solid rgba(255, 160, 0, 0.7);
 }
 
-/* Onboarding path selection radio cards - hide default radio circle */
-.onboarding-path-radio .ant-radio {
-  position: absolute;
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.onboarding-path-radio .ant-radio-wrapper {
-  margin: 0;
-  padding: 0;
-}
-
-.onboarding-path-radio .ant-radio-wrapper::after {
-  display: none;
-}
-
-.onboarding-path-radio .ant-radio + span {
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-/* Keyboard focus indicator for onboarding path selection cards */
-.onboarding-path-radio .ant-radio-wrapper:focus-within {
-  outline: 2px solid rgb(var(--color-focus));
-  outline-offset: 2px;
-}
-
-@supports selector(.onboarding-path-radio .ant-radio-wrapper:has(.ant-radio-input:focus-visible)) {
-  .onboarding-path-radio .ant-radio-wrapper:focus-within {
-    outline: none;
-  }
-
-  .onboarding-path-radio .ant-radio-wrapper:has(.ant-radio-input:focus-visible) {
-    outline: 2px solid rgb(var(--color-focus));
-    outline-offset: 2px;
-  }
-}
-
 @media (max-width: 640px) {
   /* -------- Uncomment for Option B -----------
      Stacked mini-card view.
@@ -980,5 +1393,53 @@ body {
     box-shadow:
       0 0 0 1px rgba(var(--color-warn), 0.14),
       0 12px 28px -18px rgba(var(--color-warn), 0.36);
+  }
+}
+
+/* ===== Accessibility: forced colours (AX-15, #3124) =====
+   Windows High Contrast and other forced-colour modes replace fills, so a
+   selected toggle that differs only by background looks like its neighbours.
+   Outline the selected state in a system colour that survives. */
+@media (forced-colors: active) {
+  [aria-pressed="true"],
+  [role="radio"][aria-checked="true"],
+  [role="tab"][aria-selected="true"],
+  .ant-pagination-item-active,
+  .ant-segmented-item-selected {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+/* ===== Accessibility: link focus (AX-08, #3124) =====
+   antd's global reset sets `a { outline: none }` and `a:focus { outline: 0 }`
+   (scoped by its hashed class), so links without focus classes of their own
+   showed nothing on keyboard focus. Links that already style their focus
+   (Tailwind focus: / focus-visible: utilities) are left alone. */
+a[href]:focus-visible:not([class*="focus:"]):not([class*="focus-visible:"]) {
+  outline: 2px solid rgb(var(--color-focus));
+  outline-offset: 2px;
+}
+
+/* ===== Accessibility: reduced motion (AX-19, #3124) =====
+   Honour the OS "reduce motion" setting everywhere: stop looping and
+   decorative animations (shake, pulse, bounce, spinners), make transitions
+   effectively instant and turn off CSS smooth scrolling. This overrides the
+   app's own animation setting too, including "subtle". A behaviour passed
+   from script still wins over CSS, so scripted scrolls must use
+   smoothScrollBehavior() from utils/reduced-motion, as
+   utils/__tests__/smooth-scroll.guard.test.ts enforces. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-base: 0ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

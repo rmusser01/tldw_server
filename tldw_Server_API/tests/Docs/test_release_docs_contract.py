@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
+
+pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -17,6 +22,143 @@ from Helper_Scripts.release import (  # noqa: E402
     update_readme_release_references,
     update_release_notes_entry_point,
 )
+
+
+def _workflow(relative_path: str) -> dict[str, object]:
+    # BaseLoader reads trusted local workflow text without constructing Python objects.
+    loaded = yaml.load(  # nosec B506
+        (REPO_ROOT / relative_path).read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+def _mkdocs_config() -> dict[str, object]:
+    loaded = yaml.safe_load((REPO_ROOT / "Docs/mkdocs.yml").read_text(encoding="utf-8"))
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+def test_mkdocs_output_does_not_alias_canonical_site_sources() -> None:
+    config = _mkdocs_config()
+    config_dir = REPO_ROOT / "Docs"
+    configured_site_dir = str(config.get("site_dir", "site"))
+    canonical_source = (config_dir / "Site").resolve()
+    output = (config_dir / configured_site_dir).resolve()
+
+    assert configured_site_dir == "_site"
+    assert canonical_source.as_posix().casefold() != output.as_posix().casefold()
+
+
+def test_mkdocs_workflow_uploads_configured_site_output() -> None:
+    config = _mkdocs_config()
+    deploy = _workflow(".github/workflows/mkdocs.yml")
+    deploy_steps = deploy["jobs"]["build"]["steps"]
+    upload_step = next(step for step in deploy_steps if step["name"] == "Upload artifact")
+
+    assert upload_step["with"]["path"] == f"Docs/{config['site_dir']}"
+
+
+def test_docs_workflows_enforce_strict_build_and_boundary_paths() -> None:
+    deploy = _workflow(".github/workflows/mkdocs.yml")
+    gate = _workflow(".github/workflows/onboarding-docs-gate.yml")
+    strict = "mkdocs build --strict -f Docs/mkdocs.yml"
+
+    gate_on = gate["on"]
+    assert isinstance(gate_on, dict)
+    for event in ("pull_request", "push"):
+        paths = gate_on[event]["paths"]
+        assert "Helper_Scripts/refresh_docs_published.sh" in paths
+        assert ".github/workflows/mkdocs.yml" in paths
+
+    gate_steps = gate["jobs"]["onboarding-docs-gate"]["steps"]
+    deploy_steps = deploy["jobs"]["build"]["steps"]
+    gate_by_name = {step["name"]: step for step in gate_steps}
+    deploy_by_name = {step["name"]: step for step in deploy_steps}
+
+    assert strict in gate_by_name["MkDocs build"]["run"].splitlines()
+    assert strict in deploy_by_name["Build site"]["run"].splitlines()
+    assert "continue-on-error" not in gate_by_name["MkDocs build"]
+    assert "continue-on-error" not in deploy_by_name["Build site"]
+    assert (
+        "python Helper_Scripts/docs/check_public_private_boundary.py"
+        in gate_by_name["Check public/private docs boundary"]["run"].splitlines()
+    )
+
+    gate_names = [step["name"] for step in gate_steps]
+    assert (
+        gate_names.index("Refresh curated docs")
+        < gate_names.index("Check public/private docs boundary")
+        < gate_names.index("Onboarding command boundary check")
+        < gate_names.index("Onboarding endpoint drift check")
+        < gate_names.index("Docs test suite")
+        < gate_names.index("MkDocs build")
+    )
+    deploy_names = [step["name"] for step in deploy_steps]
+    assert (
+        deploy_names.index("Refresh curated docs")
+        < deploy_names.index("Check public/private docs boundary")
+        < deploy_names.index("Build site")
+    )
+
+
+def test_docs_site_guide_requires_strict_for_every_operator_build() -> None:
+    guide = (REPO_ROOT / "Docs/Code_Documentation/Docs_Site_Guide.md").read_text(encoding="utf-8")
+    build_lines = [line for line in guide.splitlines() if "mkdocs build" in line]
+
+    assert build_lines
+    assert all("mkdocs build --strict -f Docs/mkdocs.yml" in line for line in build_lines)
+
+
+def test_docs_site_guide_describes_dev_build_without_deployment() -> None:
+    guide = (REPO_ROOT / "Docs/Code_Documentation/Docs_Site_Guide.md").read_text(encoding="utf-8")
+
+    assert "pushes to `dev`, `main`, and `PG-Backend`" in guide
+    assert "`dev` builds are validated but are not deployed" in guide
+
+
+def test_strict_local_build_preserves_canonical_site_sources() -> None:
+    config = _mkdocs_config()
+    canonical_dir = (REPO_ROOT / "Docs/Site").resolve()
+    configured_site_dir = str(config.get("site_dir", "site"))
+    output = (REPO_ROOT / "Docs" / configured_site_dir).resolve()
+    canonical_files = (canonical_dir / "index.md", canonical_dir / "RELEASE_NOTES.md")
+    before = {path: path.read_bytes() for path in canonical_files}
+
+    assert configured_site_dir == "_site"
+    assert output.parent == (REPO_ROOT / "Docs").resolve()
+    assert canonical_dir.as_posix().casefold() != output.as_posix().casefold()
+    if output.exists():
+        shutil.rmtree(output)
+    # The full-suite jobs check out at fetch-depth 1. With GITHUB_ACTIONS set, the
+    # git-revision-date plugin then warns about the shallow clone and --strict aborts.
+    # That warning is about the runner, not the docs; the Pages workflow builds with
+    # full history.
+    build_env = {key: value for key, value in os.environ.items() if key != "GITHUB_ACTIONS"}
+    try:
+        result = subprocess.run(  # nosec B603
+            [
+                sys.executable,
+                "-m",
+                "mkdocs",
+                "build",
+                "--strict",
+                "-f",
+                "Docs/mkdocs.yml",
+            ],
+            cwd=REPO_ROOT,
+            env=build_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert output.is_dir()
+        assert before == {path: path.read_bytes() for path in canonical_files}
+    finally:
+        if output.exists():
+            shutil.rmtree(output)
 
 
 def test_readme_release_references_update_to_target_version() -> None:
@@ -37,13 +179,8 @@ def test_readme_release_references_update_to_target_version() -> None:
     updated_text = update_readme_release_references(readme_text, target_version)
 
     assert f"`{target_version}` Beta status. Expect rough edges and please report issues." in updated_text
-    assert (
-        f"The `dev` branch currently contains additional unreleased work beyond `{target_version}`;"
-        in updated_text
-    )
-    assert (
-        f"Currently landing on `dev` (post-`{target_version}` branch work):" in updated_text
-    )
+    assert f"The `dev` branch currently contains additional unreleased work beyond `{target_version}`;" in updated_text
+    assert f"Currently landing on `dev` (post-`{target_version}` branch work):" in updated_text
 
 
 def test_mkdocs_version_metadata_updates_coherently() -> None:
@@ -57,13 +194,13 @@ def test_mkdocs_version_metadata_updates_coherently() -> None:
         "      link: https://github.com/rmusser01/tldw_server\n"
         "      name: GitHub\n"
         "copyright: |\n"
-        "  © 2024-2025 tldw_Server - v0.1.19 - <a href=\"https://github.com/rmusser01/tldw_server\">GitHub</a>\n"
+        '  © 2024-2025 tldw_Server - v0.1.19 - <a href="https://github.com/rmusser01/tldw_server">GitHub</a>\n'
     )
 
     updated_text = update_mkdocs_version_metadata(mkdocs_text, target_version)
 
     assert f"version: v{target_version}" in updated_text
-    assert f"v{target_version} - <a href=\"https://github.com/rmusser01/tldw_server\">GitHub</a>" in updated_text
+    assert f'v{target_version} - <a href="https://github.com/rmusser01/tldw_server">GitHub</a>' in updated_text
     assert "© 2024-2025 tldw_Server" in updated_text
 
 
@@ -73,13 +210,13 @@ def test_mkdocs_version_metadata_does_not_depend_on_copyright_url() -> None:
         "  generator: false\n"
         "  version: v0.1.19\n"
         "copyright: |\n"
-        "  © 2024-2025 tldw_Server - v0.1.19 - <a href=\"https://example.com/project\">Project</a>\n"
+        '  © 2024-2025 tldw_Server - v0.1.19 - <a href="https://example.com/project">Project</a>\n'
     )
 
     updated_text = update_mkdocs_version_metadata(mkdocs_text, "0.1.31")
 
     assert "version: v0.1.31" in updated_text
-    assert "v0.1.31 - <a href=\"https://example.com/project\">Project</a>" in updated_text
+    assert 'v0.1.31 - <a href="https://example.com/project">Project</a>' in updated_text
 
 
 def test_mkdocs_version_metadata_updates_version_inside_multiline_copyright() -> None:
@@ -90,7 +227,7 @@ def test_mkdocs_version_metadata_updates_version_inside_multiline_copyright() ->
         "copyright: |\n"
         "  Maintained by tldw_Server contributors.\n"
         "  Release train: v0.1.19\n"
-        "  <a href=\"https://example.com/project\">Project</a>\n"
+        '  <a href="https://example.com/project">Project</a>\n'
     )
 
     updated_text = update_mkdocs_version_metadata(mkdocs_text, "0.1.31")
@@ -110,6 +247,28 @@ def test_repository_release_metadata_matches_pyproject() -> None:
     assert f"post-`{current_version}` branch work" in readme_text
     assert f"version: v{current_version}" in mkdocs_text
     assert f"v{current_version}" in mkdocs_text
+
+
+def test_release_helper_updates_repository_readme_release_references() -> None:
+    readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    target_version = "9.9.9"
+
+    updated_text = update_readme_release_references(readme_text, target_version)
+
+    assert f"`{target_version}` Beta status. Expect rough edges and please report issues." in updated_text
+    assert f"beyond `{target_version}`" in updated_text
+    assert f"post-`{target_version}` branch work" in updated_text
+
+
+def test_release_helper_raises_when_post_release_anchor_is_missing() -> None:
+    readme_text = (
+        "## Current Status\n\n"
+        "- `0.1.34` Beta status. Expect rough edges and please report issues.\n"
+        "- The `dev` branch carries work beyond `0.1.34`.\n"
+    )
+
+    with pytest.raises(ValueError, match="post-release reference"):
+        update_readme_release_references(readme_text, "9.9.9")
 
 
 def test_mkdocs_version_metadata_raises_for_missing_anchor() -> None:
@@ -140,11 +299,12 @@ def test_release_notes_entry_point_raises_for_missing_anchor() -> None:
 def test_docs_site_repo_policy_keeps_generated_site_untracked() -> None:
     gitignore_lines = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
 
-    assert "/Docs/site/" in gitignore_lines
-    assert "!Docs/site/**/*.json" not in gitignore_lines
+    assert "/Docs/_site/" in gitignore_lines
+    assert "/Docs/site/" not in gitignore_lines
+    assert "!Docs/_site/**/*.json" not in gitignore_lines
 
     result = subprocess.run(  # nosec B603 B607
-        ["git", "ls-files", "Docs/site"],
+        ["git", "ls-files", "Docs/_site"],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
@@ -160,13 +320,15 @@ def test_release_helper_does_not_manage_generated_docs_site_outputs() -> None:
 
 def test_release_process_doc_is_authoritative_operator_path() -> None:
     release_process_path = REPO_ROOT / "Docs/Development/Release_Process.md"
-    release_notes_path = REPO_ROOT / "Docs/Published/RELEASE_NOTES.md"
+    canonical_release_notes_path = REPO_ROOT / "Docs/Site/RELEASE_NOTES.md"
+    published_release_notes_path = REPO_ROOT / "Docs/Published/RELEASE_NOTES.md"
     release_checklist_path = REPO_ROOT / "Docs/Release_Checklist.md"
 
     assert release_process_path.exists(), "expected release process operator doc to exist"
 
     release_process_text = release_process_path.read_text(encoding="utf-8")
-    release_notes_text = release_notes_path.read_text(encoding="utf-8")
+    canonical_release_notes_text = canonical_release_notes_path.read_text(encoding="utf-8")
+    published_release_notes_text = published_release_notes_path.read_text(encoding="utf-8")
     release_checklist_text = release_checklist_path.read_text(encoding="utf-8")
 
     assert all(
@@ -184,10 +346,21 @@ def test_release_process_doc_is_authoritative_operator_path() -> None:
     assert "recover" in release_process_text.lower()
     assert "PyPI" in release_process_text
     assert "manual" in release_process_text.lower()
+    assert "`Docs/_site/`" in release_process_text
+    assert "`Docs/site/`" not in release_process_text
 
-    assert "Docs/Development/Release_Process.md" in release_notes_text
-    assert "](../Development/Release_Process.md)" in release_notes_text
-    assert "](../Release_Checklist.md)" in release_notes_text
+    assert canonical_release_notes_text == published_release_notes_text
+    release_process_url = "https://github.com/rmusser01/tldw_server/blob/main/" "Docs/Development/Release_Process.md"
+    release_checklist_url = "https://github.com/rmusser01/tldw_server/blob/main/Docs/Release_Checklist.md"
+    for release_notes_text in (
+        canonical_release_notes_text,
+        published_release_notes_text,
+    ):
+        assert "Docs/Development/Release_Process.md" in release_notes_text
+        assert f"]({release_process_url})" in release_notes_text
+        assert f"]({release_checklist_url})" in release_notes_text
+        assert "](../Development/Release_Process.md)" not in release_notes_text
+        assert "](../Release_Checklist.md)" not in release_notes_text
 
     assert "Docs/Development/Release_Process.md" in release_checklist_text
     assert "broad readiness checklist" in release_checklist_text.lower()

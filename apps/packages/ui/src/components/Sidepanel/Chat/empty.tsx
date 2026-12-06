@@ -2,6 +2,7 @@ import React from "react";
 import { useTranslation } from "react-i18next";
 import { browser } from "wxt/browser";
 import {
+  useConnectionActions,
   useConnectionState,
   useConnectionUxState,
 } from "@/hooks/useConnectionState";
@@ -9,13 +10,15 @@ import { ConnectionPhase } from "@/types/connection";
 import { cleanUrl } from "@/libs/clean-url";
 import {
   MessageSquare,
-  Wifi,
   Sparkles,
   FileText,
   Search,
-  BookOpen,
 } from "lucide-react";
 import { RecoveryCallout, type RecoveryState } from "@/components/ui/state";
+import {
+  useConnectionRetry,
+  useStickyServerErrorUxState,
+} from "./useConnectionRetry";
 
 type EmptySidePanelProps = {
   inputRef?: React.RefObject<HTMLTextAreaElement>;
@@ -29,8 +32,16 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
     "playground",
   ]);
   const { phase, isConnected, serverUrl } = useConnectionState();
-  const { uxState, mode, configStep, hasCompletedFirstRun } =
-    useConnectionUxState();
+  const {
+    uxState: liveUxState,
+    mode,
+    configStep,
+    hasCompletedFirstRun,
+  } = useConnectionUxState();
+  const { checkOnce } = useConnectionActions();
+  // XS-11: a re-check keeps the error card (and its focused buttons) mounted.
+  const uxState = useStickyServerErrorUxState(liveUxState);
+  const { retry, isRetrying, retryButtonRef } = useConnectionRetry(checkOnce);
   const isConnectionReady = isConnected && phase === ConnectionPhase.CONNECTED;
   const primaryButtonRef = React.useRef<HTMLButtonElement | null>(null);
 
@@ -146,9 +157,9 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
     return hasCompletedFirstRun
       ? t(
           "option:connectionCard.headlineMissing",
-          "Connect tldw Assistant to your server to open Companion Home",
+          "Connect to your server to start chatting",
         )
-      : t("sidepanel:firstRun.headline", "Finish setup to open Companion Home");
+      : t("sidepanel:firstRun.headline", "Finish setup to start chatting");
   })();
 
   const bannerBody = (() => {
@@ -168,7 +179,7 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
     if (!hasCompletedFirstRun) {
       return t(
         "sidepanel:firstRun.description",
-        "Before you can use Companion Home here, finish the short setup flow in Options to connect tldw Assistant to your tldw server or choose demo mode.",
+        "Finish setup in Options to connect to your tldw server, then return here to chat.",
       );
     }
     return t(
@@ -178,14 +189,10 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
   })();
 
   const insertPrompt = (text: string) => {
-    const input =
-      inputRef?.current ??
-      document.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]');
-    if (input) {
-      input.value = text;
-      input.focus();
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    }
+    window.dispatchEvent(new CustomEvent("tldw:set-composer-message", {
+      detail: { message: text },
+    }));
+    inputRef?.current?.focus();
   };
 
   React.useEffect(() => {
@@ -210,6 +217,26 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
       : uxState === "error_auth" || uxState === "error_unreachable"
         ? t("sidepanel:firstRun.reviewSettings", "Review settings")
         : t("sidepanel:firstRun.openOptionsPrimary", "Open tldw Settings");
+    // XS-11: a server error can be retried right away, and the panel keeps
+    // checking in the background while it is unreachable.
+    const isServerError =
+      uxState === "error_unreachable" || uxState === "error_auth";
+    const secondaryActions = isServerError
+      ? [
+          {
+            label: t("sidepanel:firstRun.retryNow", "Retry now"),
+            onClick: retry,
+            loading: isRetrying,
+            ref: retryButtonRef,
+            "data-testid": "chat-connection-retry",
+          },
+          {
+            label: t("sidepanel:firstRun.openDiagnostics", "Open diagnostics"),
+            onClick: () => openExtensionUrl("/options.html#/settings/health"),
+            "data-testid": "chat-connection-diagnostics",
+          },
+        ]
+      : undefined;
     const stepDiagnostics = stepSummary
       ? [
           {
@@ -232,9 +259,19 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
             ref: primaryButtonRef,
             "data-testid": "chat-connection-cta",
           }}
+          secondaryActions={secondaryActions}
           data-testid="chat-empty-connection"
           className="rounded-2xl border-border/70 bg-surface/95"
-        />
+        >
+          {uxState === "error_unreachable" ? (
+            <p className="text-xs text-text-muted">
+              {t(
+                "sidepanel:firstRun.retryingAutomatically",
+                "Retrying automatically every few seconds…",
+              )}
+            </p>
+          ) : null}
+        </RecoveryCallout>
 
         {/* Quick tips for first-time users */}
         {!hasCompletedFirstRun && (
@@ -252,23 +289,19 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
   // Connected state: show welcoming empty chat guidance
   return (
     <div
-      className="mt-4 flex w-full flex-col items-center justify-center px-4"
+      className="mt-2 flex w-full flex-col items-center justify-center px-4"
       data-testid="chat-empty-connected"
     >
       {/* Animated icon */}
-      <div className="relative mb-3">
-        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-success/10">
-          <MessageSquare className="size-6 text-success" />
+      <div className="relative mb-2">
+        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-success/10">
+          <MessageSquare className="size-5 text-success" />
         </div>
         <div className="absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-bg bg-success" />
       </div>
 
-      {/* Status and heading */}
-      <div className="mb-1 flex items-center gap-1 text-xs font-medium text-success">
-        <Wifi className="size-3" />
-        {t("sidepanel:emptyChat.connected", "Connected")}
-      </div>
-      <p className="mb-4 text-sm font-medium text-text">
+      {/* Heading */}
+      <p className="mb-3 text-sm font-medium text-text">
         {mode === "demo"
           ? t(
               "sidepanel:emptyChat.demoHint",
@@ -326,31 +359,6 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
             {t(
               "sidepanel:emptyChat.examplePrompt2",
               '"What are the key points?"',
-            )}
-          </span>
-        </button>
-        <button
-          type="button"
-          data-testid="chat-suggestion-3"
-          className="group flex w-full items-center gap-3 rounded-2xl border border-border/70 bg-surface px-3 py-2 text-left transition-colors hover:border-primary/40 hover:bg-surface2"
-          title={t(
-            "sidepanel:emptyChat.examplePrompt3",
-            '"Explain this in simple terms"',
-          )}
-          onClick={() =>
-            insertPrompt(
-              t(
-                "sidepanel:emptyChat.examplePrompt3Text",
-                "Explain this in simple terms",
-              ),
-            )
-          }
-        >
-          <BookOpen className="size-4 text-text-subtle group-hover:text-primary flex-shrink-0" />
-          <span className="text-xs text-text-muted">
-            {t(
-              "sidepanel:emptyChat.examplePrompt3",
-              '"Explain this in simple terms"',
             )}
           </span>
         </button>

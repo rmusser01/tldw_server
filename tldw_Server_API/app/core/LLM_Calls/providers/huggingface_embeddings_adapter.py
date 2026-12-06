@@ -5,12 +5,19 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.http_client import create_client
+from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
+    EMBEDDING_REDIRECT_STATUS_CODES,
+    encode_huggingface_model_path,
+    resolve_runtime_embedding_base_url,
+)
 from tldw_Server_API.app.core.testing import is_truthy
 
-from .base import EmbeddingsProvider
+from .base import EmbeddingsAdapterUnavailableError, EmbeddingsProvider, EmbeddingsUpstreamError
+from .embeddings_http import post_embeddings_json
+from .engine_embeddings_adapters import EngineEmbeddingsMixin
 
 
-class HuggingFaceEmbeddingsAdapter(EmbeddingsProvider):
+class HuggingFaceEmbeddingsAdapter(EngineEmbeddingsMixin, EmbeddingsProvider):
     name = "huggingface-embeddings"
 
     def capabilities(self) -> dict[str, Any]:
@@ -73,9 +80,37 @@ class HuggingFaceEmbeddingsAdapter(EmbeddingsProvider):
         if inputs is None or not model:
             raise ValueError("Embeddings: 'input' and 'model' are required")
 
+        if request.get("credentials_resolved") is True and not (
+            isinstance(api_key, str) and api_key.strip()
+        ):
+            raw_base_url = request.get("base_url")
+            if not (isinstance(raw_base_url, str) and raw_base_url.strip()):
+                raise EmbeddingsAdapterUnavailableError(
+                    "Resolved keyless Hugging Face embeddings require local fallback."
+                )
+
+            from tldw_Server_API.app.core.exceptions import ChatConfigurationError
+
+            raise ChatConfigurationError(
+                provider=self.name,
+                message="Hugging Face embedding credentials are not configured.",
+            )
+
+        credentials_resolved = request.get("credentials_resolved") is True
+
         # Native HTTP path via centralized client (mock-friendly)
-        if self._use_native_http():
-            url = f"{self._base_url()}/{model}"
+        if request.get("_require_native_http") is True or self._use_native_http():
+            base_url = resolve_runtime_embedding_base_url(request, provider=self.name)
+            try:
+                model_path = encode_huggingface_model_path(model)
+            except ValueError:
+                from tldw_Server_API.app.core.exceptions import ChatBadRequestError
+
+                raise ChatBadRequestError(
+                    provider=self.name,
+                    message="Invalid provider model identifier.",
+                ) from None
+            url = f"{base_url or self._base_url()}/{model_path}"
             headers = self._headers(api_key)
             payload: dict[str, Any]
             if isinstance(inputs, list):
@@ -84,16 +119,28 @@ class HuggingFaceEmbeddingsAdapter(EmbeddingsProvider):
             else:
                 payload = {"inputs": inputs, "options": {"wait_for_model": True}}
                 multi = False
+            provider_error: Exception | None = None
             try:
-                with create_client(timeout=timeout or 60.0) as client:
+                client_options: dict[str, Any] = {"timeout": timeout or 60.0}
+                if credentials_resolved:
+                    client_options["follow_redirects"] = False
+                with create_client(**client_options) as client:
                     resp = client.post(url, headers=headers, json=payload)
+                    if getattr(resp, "status_code", None) in EMBEDDING_REDIRECT_STATUS_CODES:
+                        raise RuntimeError("Embedding provider redirected the request")
                     if hasattr(resp, "raise_for_status"):
                         resp.raise_for_status()
                     data = resp.json()
                 return self._normalize(data, multi=multi)
-            except Exception as e:
-                from tldw_Server_API.app.core.Chat.Chat_Deps import ChatProviderError
-                raise ChatProviderError(provider=self.name, message=str(e)) from e
+            except Exception:  # noqa: BLE001 - sanitize arbitrary provider transport failures
+                from tldw_Server_API.app.core.exceptions import ChatProviderError
+
+                provider_error = ChatProviderError(
+                    provider=self.name,
+                    message="Embedding provider request failed.",
+                )
+            if provider_error is not None:
+                raise provider_error
 
         # Fallback: do not attempt legacy path; endpoint will fall back
         msg = (
@@ -101,5 +148,43 @@ class HuggingFaceEmbeddingsAdapter(EmbeddingsProvider):
             "(set LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE=1 to enable)"
         )
         logger.debug(msg)
-        from tldw_Server_API.app.core.Chat.Chat_Deps import ChatProviderError
-        raise ChatProviderError(provider=self.name, message=msg)
+        raise EmbeddingsAdapterUnavailableError(msg)
+
+    async def aembed(self, request: dict[str, Any]) -> dict[str, Any]:
+        texts = request["input"]
+        base_url = request.get("base_url")
+        if not base_url:
+            return await EngineEmbeddingsMixin.aembed(self, request)
+        api_key = request.get("api_key")
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise EmbeddingsUpstreamError(503, "Hugging Face API key not configured")
+        raw_model = str(request.get("model") or "").strip()
+        try:
+            encoded_model = encode_huggingface_model_path(raw_model)
+        except ValueError:
+            raise EmbeddingsUpstreamError(400, "Invalid Hugging Face embedding model identifier") from None
+        data = await post_embeddings_json(
+            request,
+            url=f"{str(base_url).rstrip('/')}/{encoded_model}",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            payload={"inputs": texts, "options": {"wait_for_model": True}},
+            error_message="Hugging Face embeddings error",
+        )
+        if isinstance(data, dict):
+            if isinstance(data.get("data"), list):
+                data = [item.get("embedding") if isinstance(item, dict) else None for item in data["data"]]
+            else:
+                data = data.get("embeddings")
+        if len(texts) == 1 and isinstance(data, list) and data and not isinstance(data[0], list):
+            data = [data]
+        if (
+            not isinstance(data, list)
+            or len(data) != len(texts)
+            or any(not isinstance(vector, list) or not vector for vector in data)
+        ):
+            raise EmbeddingsUpstreamError(502, "Invalid Hugging Face embeddings response format")
+        return {
+            "data": [{"index": i, "embedding": vec} for i, vec in enumerate(data)],
+            "object": "list",
+            "model": request.get("model"),
+        }

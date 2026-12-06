@@ -9,7 +9,7 @@ from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
 
 
 @pytest.mark.asyncio
-async def test_handle_import_defaults_import_media_to_false(tmp_path):
+async def test_handle_import_defaults_chatbook_media_and_embeddings_to_true(tmp_path):
     archive_path = tmp_path / "input.chatbook"
     archive_path.write_text("dummy", encoding="utf-8")
 
@@ -20,6 +20,7 @@ async def test_handle_import_defaults_import_media_to_false(tmp_path):
                 status=ImportStatus.PENDING,
                 completed_at=None,
                 error_message=None,
+                metadata={"source_filename": "backup.chatbook"},
             )
             self.called_args = None
 
@@ -54,6 +55,9 @@ async def test_handle_import_defaults_import_media_to_false(tmp_path):
             }
             return True, "ok", {"imported_items": {"note": 1}, "warnings": []}
 
+        async def finalize_account_restore(self, success, message, result):
+            return success, message, result
+
     service = FakeService()
 
     result = await jobs_worker._handle_import(
@@ -64,8 +68,14 @@ async def test_handle_import_defaults_import_media_to_false(tmp_path):
 
     assert result == {"imported_items": {"note": 1}, "warnings": []}
     assert service.called_args is not None
-    assert service.called_args["import_media"] is False
+    assert service.called_args["selections"] is None
+    assert service.called_args["import_media"] is True
+    assert service.called_args["import_embeddings"] is True
     assert service.import_job.status == ImportStatus.COMPLETED
+    assert service.import_job.progress_percentage == 100
+    assert service.import_job.successful_items == 1
+    assert service.import_job.metadata["source_filename"] == "backup.chatbook"
+    assert service.import_job.metadata["imported_items"] == {"note": 1}
     assert isinstance(service.import_job.completed_at, datetime)
     assert not archive_path.exists()
 
@@ -82,6 +92,8 @@ async def test_handle_import_dispatches_openwebui_json_without_archive_import(tm
                 status=ImportStatus.PENDING,
                 completed_at=None,
                 error_message=None,
+                warnings=[],
+                metadata={},
             )
             self.openwebui_called = False
             self.archive_called = False
@@ -162,6 +174,8 @@ async def test_handle_import_dispatches_openwebui_db_with_selected_user_without_
                 status=ImportStatus.PENDING,
                 completed_at=None,
                 error_message=None,
+                warnings=[],
+                metadata={},
             )
             self.openwebui_db_called = False
             self.archive_called = False
@@ -258,6 +272,8 @@ async def test_handle_import_requires_openwebui_db_selected_user(tmp_path):
                 status=ImportStatus.PENDING,
                 completed_at=None,
                 error_message=None,
+                warnings=[],
+                metadata={},
             )
 
         def _claim_import_job(self, _job_id: str) -> bool:
@@ -294,6 +310,8 @@ async def test_handle_import_cleans_openwebui_db_file_when_import_fails(tmp_path
                 status=ImportStatus.PENDING,
                 completed_at=None,
                 error_message=None,
+                warnings=[],
+                metadata={},
             )
 
         def _claim_import_job(self, _job_id: str) -> bool:
@@ -350,6 +368,8 @@ async def test_handle_import_marks_claimed_validation_failure_as_failed():
                 status=ImportStatus.PENDING,
                 completed_at=None,
                 error_message=None,
+                warnings=[],
+                metadata={},
             )
 
         def _claim_import_job(self, _job_id: str) -> bool:

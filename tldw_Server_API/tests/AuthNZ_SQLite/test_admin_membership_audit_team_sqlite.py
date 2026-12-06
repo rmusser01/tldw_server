@@ -4,12 +4,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 from tldw_Server_API.tests.helpers.audit_helpers import await_audit_action, flush_audit_events
 
 
 @pytest.mark.real_audit
 @pytest.mark.asyncio
-async def test_team_membership_audit_events_sqlite(tmp_path, real_audit_service):
+async def test_team_membership_audit_events_sqlite(tmp_path, real_audit_service, fresh_services):
     # Configure single-user mode with API key; real_audit_service sets USER_DB_BASE_DIR
     os.environ['AUTH_MODE'] = 'single_user'
     os.environ['SINGLE_USER_API_KEY'] = 'audit-key-123'
@@ -19,31 +20,25 @@ async def test_team_membership_audit_events_sqlite(tmp_path, real_audit_service)
     os.environ['DATABASE_URL'] = f'sqlite:///{db_path}'
 
     # Reset singletons and init schema
-    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(pool.db_path))
 
-    # Create admin user (should be id=1) and a target user
-    async with pool.transaction() as conn:
-        await conn.execute(
-            "INSERT INTO users (username, email, password_hash, is_active) VALUES (?, ?, ?, 1)",
-            ("single_user", "single@example.com", "x"),
-        )
-        await conn.execute(
-            "INSERT INTO users (username, email, password_hash, is_active) VALUES (?, ?, ?, 1)",
-            ("victim", "victim@example.com", "x"),
-        )
-    admin_id = await pool.fetchval("SELECT id FROM users WHERE username = ?", "single_user")
-    target_id = await pool.fetchval("SELECT id FROM users WHERE username = ?", "victim")
+    # Create admin user (should be id=1) and a target user.
+    admin_id = await create_authnz_test_user(
+        pool, username="single_user", email="single@example.com"
+    )
+    target_id = await create_authnz_test_user(
+        pool, username="victim", email="victim@example.com"
+    )
 
     # Prepare app
-    from tldw_Server_API.app.main import app
     from tldw_Server_API.app.core.config import settings as app_settings
+    from tldw_Server_API.app.main import app
     app_settings['CSRF_ENABLED'] = False
 
     headers = {"X-API-KEY": os.environ['SINGLE_USER_API_KEY']}
@@ -53,6 +48,13 @@ async def test_team_membership_audit_events_sqlite(tmp_path, real_audit_service)
         r = client.post("/api/v1/admin/orgs", json={"name": "Audit Org"}, headers=headers)
         assert r.status_code == 200, r.text
         org = r.json()
+
+        r = client.post(
+            f"/api/v1/admin/orgs/{org['id']}/members",
+            json={"user_id": target_id, "role": "member"},
+            headers=headers,
+        )
+        assert r.status_code == 200, r.text
 
         # Create team
         r = client.post(f"/api/v1/admin/orgs/{org['id']}/teams", json={"name": "QA"}, headers=headers)

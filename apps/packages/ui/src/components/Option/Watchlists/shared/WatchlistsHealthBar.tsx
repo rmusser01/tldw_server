@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react"
+import React, { useCallback, useState } from "react"
 import { Button, Spin, Tooltip } from "antd"
 import {
   AlertTriangle,
@@ -8,16 +8,13 @@ import {
   Newspaper,
   RefreshCw,
   Rss,
-  Settings,
   Workflow
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
-import {
-  fetchWatchlistsOverviewData,
-  type WatchlistsOverviewData,
-  type WatchlistsOverviewHealthModel
-} from "@/services/watchlists-overview"
+import { fetchWatchlistsOverviewData } from "@/services/watchlists-overview"
+import { describeNextRun } from "./next-run"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
 
@@ -43,52 +40,23 @@ const writeHealthBarExpanded = (expanded: boolean): void => {
 }
 
 interface HealthBarProps {
-  onOpenSettings?: () => void
   onNavigate?: (tab: string) => void
 }
 
-export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, onNavigate }) => {
+export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onNavigate }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const [expanded, setExpanded] = useState(readHealthBarExpanded)
-  const [data, setData] = useState<WatchlistsOverviewData | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [refreshing, setRefreshing] = useState(false)
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
-
-  const setOverviewHealth = useWatchlistsStore((s) => s.setOverviewHealth)
-  const storeSetActiveTab = useWatchlistsStore((s) => s.setActiveTab)
-  const overviewHealth = useWatchlistsStore((s) => s.overviewHealth)
-  const goToTab = onNavigate ?? storeSetActiveTab
-
-  const loadData = useCallback(
-    async (showLoading: boolean) => {
-      if (showLoading) setLoading(true)
-      else setRefreshing(true)
-      try {
-        const result = await fetchWatchlistsOverviewData()
-        setData(result)
-        if (typeof setOverviewHealth === "function") {
-          setOverviewHealth(result.health, result.fetchedAt)
-        }
-      } catch (err) {
-        console.warn("[WatchlistsHealthBar] Failed to fetch overview data:", err)
-      } finally {
-        setLoading(false)
-        setRefreshing(false)
-      }
-    },
-    [setOverviewHealth]
+  const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
+  const { data, isLoading: loading, isRefetching: refreshing } = useWatchlistsQuery(
+    "overview",
+    { watchlist_id: selectedWatchlistId },
+    ({ signal }) => fetchWatchlistsOverviewData({ watchlist_id: selectedWatchlistId ?? undefined }, signal),
+    { enabled: selectedWatchlistId != null, refetchInterval: HEALTH_BAR_REFRESH_MS }
   )
-
-  useEffect(() => {
-    void loadData(true)
-    intervalRef.current = setInterval(() => {
-      void loadData(false)
-    }, HEALTH_BAR_REFRESH_MS)
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current)
-    }
-  }, [loadData])
+  const storeSetActiveTab = useWatchlistsStore((s) => s.setActiveTab)
+  const overviewHealth = data?.health
+  const goToTab = onNavigate ?? storeSetActiveTab
+  const invalidate = useInvalidateWatchlists()
 
   const toggleExpanded = useCallback(() => {
     setExpanded((prev) => {
@@ -99,8 +67,8 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
   }, [])
 
   const handleRefresh = useCallback(() => {
-    void loadData(false)
-  }, [loadData])
+    void invalidate("overview")
+  }, [invalidate])
 
   const feedsCount = data?.sources.total ?? 0
   const monitorsTotal = data?.jobs.total ?? 0
@@ -109,11 +77,9 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
   const pendingRuns = data?.runs.pending ?? 0
   const failedRuns = data?.runs.failed ?? 0
   const outputsTotal = data?.outputs.total ?? 0
-  const lastCheckedAt = data?.runs.running > 0
+  const lastCheckedAt = runningRuns > 0
     ? t("watchlists:healthBar.runningNow", "running now")
-    : data?.jobs.nextRunAt
-      ? formatRelativeTime(data.jobs.nextRunAt, t)
-      : data?.fetchedAt
+    : data?.fetchedAt
         ? formatRelativeTime(data.fetchedAt, t)
         : null
   const unreadUpdates = data?.items.unread ?? 0
@@ -155,7 +121,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
   if (lastCheckedAt && hasOperationalData) {
     summaryParts.push(
       data?.jobs.nextRunAt
-        ? t("watchlists:healthBar.nextRun", "Next run {{time}}", { time: lastCheckedAt })
+        ? describeNextRun(data.jobs.nextRunAt, t)
         : t("watchlists:healthBar.lastChecked", "Checked {{time}}", { time: lastCheckedAt })
     )
   }
@@ -184,29 +150,32 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
       data-testid="watchlists-health-bar"
     >
       {/* Collapsed bar */}
-      <div
-        className="flex cursor-pointer items-center gap-3 px-4 py-2"
-        onClick={toggleExpanded}
-        role="button"
-        tabIndex={0}
-        aria-expanded={expanded}
-        aria-label={t("watchlists:healthBar.toggleLabel", "Toggle health bar")}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault()
-            toggleExpanded()
-          }
-        }}
-      >
-        {hasAttention && (
-          <Tooltip title={t("watchlists:healthBar.attentionTooltip", "{{count}} items need attention", { count: attentionTotal })}>
-            <AlertTriangle className="h-4 w-4 text-amber-500" />
-          </Tooltip>
-        )}
-        <span className="flex-1 text-sm text-text-muted" data-testid="watchlists-health-bar-summary">
-          {summaryParts.length > 0 ? summaryParts.join(" \u00B7 ") : t("watchlists:healthBar.noData", "No watchlist data yet")}
-        </span>
-        <div className="flex items-center gap-2">
+      <div className="flex min-h-11 items-center">
+        <button
+          type="button"
+          className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 px-4 py-2 text-left"
+          onClick={toggleExpanded}
+          aria-expanded={expanded}
+          aria-label={expanded
+            ? t("watchlists:accessibilityHardening.health.hide", "Hide Watchlists health details")
+            : t("watchlists:accessibilityHardening.health.show", "Show Watchlists health details")}
+          aria-describedby="watchlists-health-bar-summary"
+        >
+          {hasAttention && (
+            <Tooltip title={t("watchlists:healthBar.attentionTooltip", "{{count}} items need attention", { count: attentionTotal })}>
+              <AlertTriangle className="h-4 w-4 text-amber-500" aria-hidden />
+            </Tooltip>
+          )}
+          <span id="watchlists-health-bar-summary" className="flex-1 text-sm text-text-muted" data-testid="watchlists-health-bar-summary">
+            {summaryParts.length > 0 ? summaryParts.join(" \u00B7 ") : t("watchlists:healthBar.noData", "No watchlist data yet")}
+          </span>
+          {expanded ? (
+            <ChevronUp className="h-4 w-4 shrink-0 text-text-muted" aria-hidden />
+          ) : (
+            <ChevronDown className="h-4 w-4 shrink-0 text-text-muted" aria-hidden />
+          )}
+        </button>
+        <div className="flex items-center gap-2 pr-4">
           {hasNoWatchlistData && (
             <>
               <Button
@@ -220,17 +189,6 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
               >
                 {t("watchlists:quickActions.sources", "Set up feeds")}
               </Button>
-              <Button
-                size="small"
-                type="default"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  goToTab("jobs")
-                }}
-                data-testid="watchlists-health-setup-monitors"
-              >
-                {t("watchlists:quickActions.jobs", "Configure monitors")}
-              </Button>
             </>
           )}
           {refreshing && <Spin size="small" />}
@@ -238,7 +196,9 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
             <Button
               type="text"
               size="small"
-              icon={<RefreshCw className="h-3.5 w-3.5" />}
+              icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden />}
+              className="min-h-11 min-w-11"
+              aria-label={t("watchlists:accessibilityHardening.health.refresh", "Refresh Watchlists health")}
               onClick={(e) => {
                 e.stopPropagation()
                 handleRefresh()
@@ -246,25 +206,6 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
               data-testid="watchlists-health-bar-refresh"
             />
           </Tooltip>
-          {onOpenSettings && (
-            <Tooltip title={t("watchlists:tabs.settings", "Settings")}>
-              <Button
-                type="text"
-                size="small"
-                icon={<Settings className="h-3.5 w-3.5" />}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onOpenSettings()
-                }}
-                data-testid="watchlists-health-bar-settings"
-              />
-            </Tooltip>
-          )}
-          {expanded ? (
-            <ChevronUp className="h-4 w-4 text-text-muted" />
-          ) : (
-            <ChevronDown className="h-4 w-4 text-text-muted" />
-          )}
         </div>
       </div>
 
@@ -455,17 +396,10 @@ const HealthCard: React.FC<HealthCardProps> = ({
   detail,
   onClick
 }) => (
-  <div
+  <button
+    type="button"
     className="flex cursor-pointer items-start gap-2 rounded-md border border-border p-2 transition-colors hover:bg-surface-hover"
     onClick={onClick}
-    role="button"
-    tabIndex={0}
-    onKeyDown={(e) => {
-      if ((e.key === "Enter" || e.key === " ") && onClick) {
-        e.preventDefault()
-        onClick()
-      }
-    }}
   >
     <span className={statusColor(status)}>{icon}</span>
     <div className="min-w-0 flex-1">
@@ -473,5 +407,5 @@ const HealthCard: React.FC<HealthCardProps> = ({
       <div className="text-sm font-semibold">{value}</div>
       {detail && <div className="text-xs text-text-muted">{detail}</div>}
     </div>
-  </div>
+  </button>
 )

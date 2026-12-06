@@ -10,7 +10,6 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -142,6 +141,58 @@ def test_search_by_safe_metadata_uses_json_fallback_and_zero_result_fast_return(
     assert count_params == ("%nature%",)
 
 
+def test_search_by_safe_metadata_eq_matches_default_json_spacing() -> None:
+    safe_metadata_search_ops_module = _load_safe_metadata_search_ops_module()
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.executescript(
+        """
+        CREATE TABLE Media (
+            id INTEGER PRIMARY KEY,
+            title TEXT,
+            type TEXT,
+            deleted INTEGER NOT NULL DEFAULT 0,
+            last_modified TEXT,
+            system_operation_id TEXT
+        );
+        CREATE TABLE DocumentVersions (
+            id INTEGER PRIMARY KEY,
+            media_id INTEGER NOT NULL,
+            version_number INTEGER NOT NULL,
+            created_at TEXT,
+            safe_metadata TEXT,
+            deleted INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO Media (id, title, type, last_modified)
+        VALUES (7, 'Provider paper', 'pdf', '2026-07-12T00:00:00Z');
+        INSERT INTO DocumentVersions (
+            id, media_id, version_number, created_at, safe_metadata
+        ) VALUES (
+            1,
+            7,
+            1,
+            '2026-07-12T00:00:00Z',
+            '{"provider_ids": {"openalex_id": "W123"}}'
+        );
+        """
+    )
+    db = SimpleNamespace(
+        backend_type=BackendType.SQLITE,
+        execute_query=connection.execute,
+    )
+
+    try:
+        rows, total = safe_metadata_search_ops_module.search_by_safe_metadata(
+            db,
+            filters=[{"field": "openalex_id", "op": "eq", "value": "W123"}],
+        )
+    finally:
+        connection.close()
+
+    assert total == 1
+    assert rows[0]["media_id"] == 7
+
+
 def test_search_by_safe_metadata_ungrouped_query_preserves_standard_constraints_and_postgres_title_sort() -> None:
     safe_metadata_search_ops_module = _load_safe_metadata_search_ops_module()
 
@@ -157,8 +208,17 @@ def test_search_by_safe_metadata_ungrouped_query_preserves_standard_constraints_
         def fetchall(self):
             return self._rows
 
-    def _execute_query(query, params):
+    # Keyword filters resolve to ids first (KeywordsRepository.match_identities).
+    keyword_rows = [
+        {"id": 11, "uuid": "kw-11", "keyword": "Review", "deleted": False, "version": 1},
+        {"id": 12, "uuid": "kw-12", "keyword": "Biology", "deleted": False, "version": 1},
+        {"id": 13, "uuid": "kw-13", "keyword": "private", "deleted": False, "version": 1},
+    ]
+
+    def _execute_query(query, params=()):
         normalized = " ".join(query.split())
+        if "FROM Keywords" in normalized:
+            return _Cursor(keyword_rows)
         queries.append((normalized, params))
         if "COUNT(*) AS total_count" in normalized:
             return _Cursor([{"total_count": 1}])
@@ -206,7 +266,7 @@ def test_search_by_safe_metadata_ungrouped_query_preserves_standard_constraints_
     assert "LOWER(COALESCE(m.title, '')) LIKE ?" in count_sql
     assert "LOWER(COALESCE(dv.safe_metadata, '')) LIKE ?" in count_sql
     assert "LOWER(m.type) IN (?)" in count_sql
-    assert "COUNT(DISTINCT k_mh.id)" in count_sql
+    assert "EXISTS (SELECT 1 FROM MediaKeywords mk WHERE mk.media_id = m.id AND mk.keyword_id IN (?))" in count_sql
     assert "NOT EXISTS" in count_sql
     assert "dv.created_at >= ?" in count_sql
     assert "dv.created_at <= ?" in count_sql
@@ -215,10 +275,9 @@ def test_search_by_safe_metadata_ungrouped_query_preserves_standard_constraints_
         "%biology%",
         "%biology%",
         "pdf",
-        "review",
-        "biology",
-        2,
-        "private",
+        11,
+        12,
+        13,
         "2026-01-01T00:00:00.000Z",
         "2026-01-31T23:59:59.999Z",
     )

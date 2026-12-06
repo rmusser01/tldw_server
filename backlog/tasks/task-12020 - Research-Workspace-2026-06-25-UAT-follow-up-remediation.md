@@ -1,22 +1,24 @@
 ---
 id: TASK-12020
 title: Research Workspace 2026-06-25 UAT follow-up remediation
-status: To Do
-created_date: 2026-06-25 20:05
+status: In Progress
+assignee: []
+created_date: '2026-06-25 20:05'
+updated_date: '2026-08-22 08:11'
 labels:
-- research-workspace
-- uat
-- ux
-- webui
-priority: High
+  - research-workspace
+  - uat
+  - ux
+  - webui
 milestone: Research Workspace UAT Remediation
+dependencies: []
 references:
-- TASK-478
-- TASK-12019
-- /private/tmp/tldw_research_workspace_uat_2026-06-25
+  - TASK-478
+  - TASK-12019
+  - /private/tmp/tldw_research_workspace_uat_2026-06-25
 documentation:
-- Docs/Reviews/RESEARCH_WORKSPACE_LIVE_UAT_MATRIX_2026_05_25.md
-updated_date: 2026-06-25 20:16
+  - Docs/Reviews/RESEARCH_WORKSPACE_LIVE_UAT_MATRIX_2026_05_25.md
+priority: high
 ---
 
 ## Description
@@ -42,7 +44,6 @@ Planning pass completed under `TASK-12020.1`. Created child tasks `TASK-12020.2`
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

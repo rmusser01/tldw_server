@@ -1,0 +1,40 @@
+# Queries whose tenant predicate is applied only when the scope is truthy.
+#
+# A falsy scope drops the predicate instead of raising. Harmless on
+# SQLite (one file per user), a full-table read on shared PostgreSQL.
+#
+# Some entries are correct: an explicitly named unscoped read for a
+# system worker, such as list_all_schedules(user_id=None), is the shape
+# to prefer when an unscoped read is genuinely needed.
+#
+# Entries are keyed by qualified name, so line shifts do not change them;
+# regenerate when you add, remove or rename a listed function:
+#   python Helper_Scripts/ci/scope_predicate_ratchet.py --write-baseline
+tldw_Server_API/app/core/AuthNZ/repos/token_blacklist_repo.py::AuthnzTokenBlacklistRepo.get_blacklist_stats if user_id
+tldw_Server_API/app/core/Character_Chat/chat_dictionary.py::ChatDictionaryService.get_dictionary_usage_summary if client_id
+tldw_Server_API/app/core/DB_Management/Workflows_DB.py::WorkflowsDatabase.list_definitions if owner_id
+tldw_Server_API/app/core/DB_Management/Workflows_DB.py::WorkflowsDatabase.list_definitions if tenant_id
+tldw_Server_API/app/core/DB_Management/Workflows_DB.py::WorkflowsDatabase.list_runs if user_id
+tldw_Server_API/app/core/DB_Management/Workflows_Scheduler_DB.py::WorkflowsSchedulerDB.list_all_schedules if user_id
+tldw_Server_API/app/core/DB_Management/Workflows_Scheduler_DB.py::WorkflowsSchedulerDB.list_schedules if user_id
+tldw_Server_API/app/core/DB_Management/media_db/api.py::list_chunking_templates if user_id
+tldw_Server_API/app/core/DB_Management/prompt_studio_db/repositories/projects.py::ProjectsRepository.list if user_id
+tldw_Server_API/app/core/Jobs/manager.py::JobManager.acquire_next_job if owner_user_id
+tldw_Server_API/app/core/Jobs/manager.py::JobManager.count_jobs if owner_user_id
+tldw_Server_API/app/core/Jobs/manager.py::JobManager.count_jobs if owner_user_id #2
+tldw_Server_API/app/core/Jobs/manager.py::JobManager.list_jobs if owner_user_id
+tldw_Server_API/app/core/Jobs/manager.py::JobManager.list_jobs if owner_user_id #2
+tldw_Server_API/app/core/Jobs/manager.py::JobManager.summarize_by_status if owner_user_id
+tldw_Server_API/app/core/Jobs/manager.py::JobManager.summarize_by_status if owner_user_id #2
+tldw_Server_API/app/core/Jobs/operations/postgres/lifecycle.py::_candidate_sql if owner_user_id
+tldw_Server_API/app/core/Jobs/operations/postgres/lifecycle.py::acquire_job if owner_user_id
+tldw_Server_API/app/core/Jobs/operations/sqlite/lifecycle.py::_candidate_sql if owner_user_id
+tldw_Server_API/app/core/Jobs/operations/sqlite/lifecycle.py::_candidate_sql if owner_user_id #2
+tldw_Server_API/app/core/Jobs/operations/sqlite/lifecycle.py::acquire_job if owner_user_id
+tldw_Server_API/app/core/RAG/rag_service/pipeline/query_prep.py::run_query_expansion if user_id
+tldw_Server_API/app/core/RAG/rag_service/security_filters.py::SecurityAuditor.get_audit_trail if user_id
+tldw_Server_API/app/core/Sandbox/store.py::PostgresStore.count_runs if user_id
+tldw_Server_API/app/core/Sandbox/store.py::PostgresStore.list_runs if user_id
+tldw_Server_API/app/core/Sandbox/store.py::SQLiteStore.count_runs if user_id
+tldw_Server_API/app/core/Sandbox/store.py::SQLiteStore.list_runs if user_id
+tldw_Server_API/app/services/registration_service.py::RegistrationService.list_registration_codes if created_by

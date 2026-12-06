@@ -15,8 +15,10 @@
 #
 ####################
 
+import dataclasses
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
@@ -25,6 +27,24 @@ import soundfile as sf
 from loguru import logger
 
 from tldw_Server_API.app.core.config import get_stt_config
+from tldw_Server_API.app.core.exceptions import (
+    STTExecutionPlanError,
+    STTExecutionUnsupportedError,
+    STTTranscriptionError,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
+    SttBatchExecutionPlan,
+    SttExecutionRoute,
+    SttLoadedRuntime,
+    SttTranscriptionOutcome,
+    actual_execution_from_route,
+    raise_for_planned_stt_sentinel,
+    require_local_execution_route,
+    validate_stt_loaded_runtime,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
+    is_explicit_local_model_path as _is_explicit_local_model_path,
+)
 
 try:
     import onnxruntime as ort
@@ -38,8 +58,11 @@ except ImportError:
     snapshot_download = None
     logger.warning("huggingface_hub not installed. Install with: pip install huggingface_hub")
 
-# Global cache for model and tokenizer
+# Global cache for model and tokenizer. Loads run under the lock so concurrent
+# misses on one key load once; cached hits skip the lock.
+# ponytail: one module lock serialises loads of different models too; per-key locks if that matters.
 _onnx_model_cache: dict[str, Any] = {}
+_onnx_model_cache_lock = threading.Lock()
 _PARAKEET_ONNX_ALLOW_PATTERNS = [
     "*.onnx",
     "**/*.onnx",
@@ -48,6 +71,7 @@ _PARAKEET_ONNX_ALLOW_PATTERNS = [
     "vocab.txt",
     "config.json",
 ]
+_PARAKEET_ONNX_REQUIRED_SIDECARS = ("vocab.txt", "config.json")
 _PARAKEET_ONNX_SILENCE_ABS_THRESHOLD = 1e-6
 
 logger = logger
@@ -226,6 +250,27 @@ class ParakeetOnnxAsrRuntime:
         return result if result else "[No speech detected]"
 
 
+_MEL_WINDOW = 400
+_MEL_HOP = 160
+
+
+def _optional_librosa() -> Any:
+    """Return the optional centered mel extractor when installed."""
+    try:
+        import librosa
+    except ImportError:
+        return None
+    return librosa
+
+
+def _mel_frame_count(sample_count: int, *, centered: bool) -> int:
+    """Count frames for librosa's centered FFT or the fallback's full windows."""
+    if sample_count == 0:
+        return 0
+    start = 0 if centered else _MEL_WINDOW
+    return 1 + max(0, (sample_count - start) // _MEL_HOP)
+
+
 def get_mel_features(audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
     """
     Extract mel-spectrogram features from audio.
@@ -237,12 +282,7 @@ def get_mel_features(audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
     Returns:
         Mel-spectrogram features
     """
-    try:
-        import librosa
-        use_librosa = True
-    except ImportError:
-        logger.debug("librosa not installed; using lightweight fallback feature extractor")
-        use_librosa = False
+    librosa = _optional_librosa()
 
     # Ensure audio is float32
     if audio.dtype != np.float32:
@@ -252,14 +292,15 @@ def get_mel_features(audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
     if np.abs(audio).max() > 1.0:
         audio = audio / np.abs(audio).max()
 
-    if use_librosa:
+    if librosa is not None:
         # Extract mel-spectrogram via librosa
         mel_spec = librosa.feature.melspectrogram(
             y=audio,
             sr=sample_rate,
             n_fft=512,
-            hop_length=160,  # 10ms hop
-            win_length=400,  # 25ms window
+            hop_length=_MEL_HOP,
+            win_length=_MEL_WINDOW,
+            center=True,
             n_mels=80,
             fmin=0,
             fmax=8000
@@ -267,8 +308,9 @@ def get_mel_features(audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
         log_mel = np.log(mel_spec + 1e-10).T  # (time, features)
     else:
         # Minimal fallback: frame and compute simple energy-based features
-        frame = 400
-        hop = 160
+        logger.debug("librosa not installed; using lightweight fallback feature extractor")
+        frame = _MEL_WINDOW
+        hop = _MEL_HOP
         if audio.ndim != 1:
             audio = audio.reshape(-1)
         # Pad to full frames
@@ -277,7 +319,7 @@ def get_mel_features(audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
             pad = frame - total
             audio = np.pad(audio, (0, pad), mode='constant')
             total = len(audio)
-        num_frames = 1 + max(0, (total - frame) // hop)
+        num_frames = _mel_frame_count(total, centered=False)
         feats = np.zeros((num_frames, 80), dtype=np.float32)
         for i in range(num_frames):
             start = i * hop
@@ -387,81 +429,64 @@ def _prepare_waveform_input(audio_data: np.ndarray) -> np.ndarray:
     return np.expand_dims(waveform, axis=0)
 
 
+@dataclasses.dataclass(frozen=True)
+class _OnnxInputLayout:
+    """Graph inputs and the units expected for its signal."""
+
+    signal: str | None
+    waveform: bool
+    lengths: tuple[str, ...]
+    batches: tuple[str, ...]
+
+
+def _onnx_input_layout(session: Any) -> _OnnxInputLayout:
+    """Resolve the signal and auxiliary inputs once per transcription."""
+    metadata = list(session.get_inputs() or [])
+    signal = next((item for item in metadata if _is_raw_waveform_input(item)), None)
+    waveform = signal is not None
+    if signal is None:
+        signal = next((item for item in metadata if _is_feature_input(item)), None)
+        if signal is None:
+            signal = next(
+                (item for item in metadata if not _is_length_input_name(_onnx_input_name(item))),
+                None,
+            )
+            waveform = _onnx_input_rank(signal) == 2
+
+    name = _onnx_input_name(signal) if signal is not None else None
+    auxiliary = [_onnx_input_name(item) for item in metadata if item is not signal]
+    lengths = tuple(key for key in auxiliary if _is_length_input_name(key) or "seq_len" in key.lower())
+    batches = tuple(key for key in auxiliary if key not in lengths and "batch" in key.lower())
+    return _OnnxInputLayout(name, waveform, lengths, batches)
+
+
 def _prepare_onnx_inputs(
-    session: Any,
-    features: np.ndarray,
-    waveform: Optional[np.ndarray] = None,
-    signal_length: int | None = None,
-) -> dict[str, np.ndarray]:
-    """
-    Build a best-effort ONNX input map from runtime input names.
+    layout: _OnnxInputLayout,
+    audio: np.ndarray,
+    sample_rate: int,
+    valid_samples: int,
+) -> dict[str, np.ndarray] | None:
+    """Prepare only the graph's signal, with lengths measured before chunk padding."""
+    if audio.size == 0:
+        raise ValueError("Cannot prepare an empty Parakeet ONNX input")
+    if layout.waveform:
+        tensor = _prepare_waveform_input(audio)
+        length = valid_samples
+    else:
+        features = get_mel_features(audio, sample_rate)
+        if features.size == 0:
+            return None
+        tensor = np.expand_dims(features, axis=0)
+        length = features.shape[0]
+        if layout.lengths and valid_samples < len(audio):
+            length = _mel_frame_count(valid_samples, centered=_optional_librosa() is not None)
 
-    Different exported Parakeet variants use different names for the feature
-    or waveform tensor (e.g. `input_features`, `encoder_outputs`, `waveforms`).
-    This helper keeps mapping resilient across those variants and test doubles.
-    """
-    inputs_meta = list(session.get_inputs() or [])
-    input_names = [_onnx_input_name(inp) for inp in inputs_meta]
-    prepared: dict[str, np.ndarray] = {}
-    explicit_signal_length: int | None = None
-    if signal_length is not None:
-        try:
-            explicit_signal_length = max(0, int(signal_length))
-        except (OverflowError, TypeError, ValueError):
-            explicit_signal_length = None
-
-    signal_name: str | None = None
-    signal_tensor = features
-    signal_length = int(features.shape[1]) if features.ndim >= 2 else int(features.size)
-
-    if waveform is not None:
-        for input_meta in inputs_meta:
-            if _is_raw_waveform_input(input_meta):
-                signal_name = _onnx_input_name(input_meta)
-                signal_tensor = waveform.astype(np.float32, copy=False)
-                signal_length = (
-                    explicit_signal_length
-                    if explicit_signal_length is not None
-                    else int(signal_tensor.shape[-1])
-                )
-                break
-
-    if signal_name is None:
-        for input_meta in inputs_meta:
-            if _is_feature_input(input_meta):
-                signal_name = _onnx_input_name(input_meta)
-                signal_tensor = features
-                signal_length = int(features.shape[1]) if features.ndim >= 2 else int(features.size)
-                break
-
-    if signal_name is None:
-        for input_meta in inputs_meta:
-            name = _onnx_input_name(input_meta)
-            if _is_length_input_name(name):
-                continue
-            signal_name = name
-            if waveform is not None and _onnx_input_rank(input_meta) == 2:
-                signal_tensor = waveform.astype(np.float32, copy=False)
-                signal_length = (
-                    explicit_signal_length
-                    if explicit_signal_length is not None
-                    else int(signal_tensor.shape[-1])
-                )
-            break
-
-    if signal_name is not None:
-        prepared[signal_name] = signal_tensor
-
-    for name in input_names:
-        if name == signal_name:
-            continue
-        lname = str(name).lower()
-        if _is_length_input_name(name) or "seq_len" in lname:
-            prepared[name] = np.array([signal_length], dtype=np.int64)
-        elif "batch" in lname:
-            prepared[name] = np.array([signal_tensor.shape[0]], dtype=np.int64)
-
-    return prepared
+    inputs = {layout.signal: tensor} if layout.signal is not None else {}
+    for key in layout.lengths:
+        inputs[key] = np.array([length], dtype=np.int64)
+    for key in layout.batches:
+        inputs[key] = np.array([tensor.shape[0]], dtype=np.int64)
+    return inputs
 
 
 def _existing_path(path: Path) -> Path | None:
@@ -478,29 +503,26 @@ def _select_graph_path(model_dir: Path, candidates: list[str]) -> Path | None:
     return None
 
 
-def _resolve_parakeet_tdt_bundle_paths(model_dir: Path) -> dict[str, Path] | None:
+def _resolve_parakeet_tdt_bundle_paths(
+    model_dir: Path,
+    quantization: str | None,
+) -> dict[str, Path] | None:
     """Resolve the multi-graph Parakeet TDT ONNX export layout when present."""
     preprocessor_path = _select_graph_path(model_dir, ["nemo128.onnx", "nemo80.onnx"])
-    encoder_path = _select_graph_path(model_dir, ["encoder-model.int8.onnx", "encoder-model.onnx"])
-    decoder_joint_path = _select_graph_path(
-        model_dir,
-        ["decoder_joint-model.int8.onnx", "decoder_joint-model.onnx"],
-    )
+    suffix = ".int8" if quantization == "int8" else ""
+    encoder_path = _existing_path(model_dir / f"encoder-model{suffix}.onnx")
+    decoder_joint_path = _existing_path(model_dir / f"decoder_joint-model{suffix}.onnx")
     vocab_path = _existing_path(model_dir / "vocab.txt")
+    config_path = _existing_path(model_dir / "config.json")
 
-    if preprocessor_path and encoder_path and decoder_joint_path and vocab_path:
+    if preprocessor_path and encoder_path and decoder_joint_path and vocab_path and config_path:
         return {
             "preprocessor": preprocessor_path,
             "encoder": encoder_path,
             "decoder_joint": decoder_joint_path,
             "vocab": vocab_path,
+            "config": config_path,
         }
-    if preprocessor_path and encoder_path and decoder_joint_path:
-        logger.error(
-            "Parakeet ONNX multi-graph export found in {} but vocab.txt is missing; "
-            "cannot decode tokens safely.",
-            model_dir,
-        )
     return None
 
 
@@ -535,6 +557,107 @@ def _has_parakeet_tdt_graphs(model_dir: Path) -> bool:
     )
 
 
+def _remote_parakeet_cache_needs_refresh(model_dir: Path) -> bool:
+    """Return whether a remote cache lacks required metadata or TDT graphs."""
+    if any(
+        not (model_dir / sidecar).exists()
+        for sidecar in _PARAKEET_ONNX_REQUIRED_SIDECARS
+    ):
+        return True
+
+    try:
+        with (model_dir / "config.json").open("rt", encoding="utf-8") as config_file:
+            config = json.load(config_file)
+    except (OSError, TypeError, ValueError):
+        return True
+
+    if not isinstance(config, dict) or config.get("model_type") != "nemo-conformer-tdt":
+        return False
+
+    quantization = _resolve_parakeet_tdt_quantization(model_dir)
+    return _resolve_parakeet_tdt_bundle_paths(model_dir, quantization) is None
+
+
+def _config_declares_parakeet_tdt(model_dir: Path) -> bool:
+    """Return whether config.json identifies an onnx-asr Parakeet TDT bundle."""
+    try:
+        with (model_dir / "config.json").open("rt", encoding="utf-8") as config_file:
+            config = json.load(config_file)
+    except (OSError, TypeError, ValueError):
+        return False
+    return isinstance(config, dict) and config.get("model_type") == "nemo-conformer-tdt"
+
+
+def _load_parakeet_features_size(config_path: Path, model_dir: Path) -> int | None:
+    """Read the positive integer feature count required by onnx-asr."""
+    try:
+        with config_path.open("rt", encoding="utf-8") as config_file:
+            config = json.load(config_file)
+    except (OSError, TypeError, ValueError):
+        config = None
+
+    if config is None:
+        logger.error("Invalid Parakeet ONNX config in {}: unreadable or malformed JSON", model_dir)
+        return None
+
+    if not isinstance(config, dict):
+        logger.error("Invalid Parakeet ONNX config in {}: expected a JSON object", model_dir)
+        return None
+
+    features_size = config.get("features_size")
+    if isinstance(features_size, bool) or not isinstance(features_size, int) or features_size <= 0:
+        logger.error(
+            "Invalid Parakeet ONNX config in {}: features_size must be a positive integer",
+            model_dir,
+        )
+        return None
+    return features_size
+
+
+def _encoder_features_match_config(
+    runtime: Any,
+    encoder_path: Path,
+    session_options: Any,
+    configured_features: int,
+    model_dir: Path,
+) -> bool:
+    """Validate a static encoder feature axis with a CPU-only metadata session."""
+    try:
+        encoder_session = runtime.InferenceSession(
+            str(encoder_path),
+            sess_options=session_options,
+            providers=["CPUExecutionProvider"],
+        )
+        audio_input = next(
+            (input_meta for input_meta in encoder_session.get_inputs() if _onnx_input_name(input_meta) == "audio_signal"),
+            None,
+        )
+    except Exception as exc:
+        logger.exception("Failed to inspect Parakeet ONNX encoder in {}: {}", model_dir, exc)
+        return False
+
+    if audio_input is None:
+        logger.error("Invalid Parakeet ONNX encoder in {}: audio_signal input is missing", model_dir)
+        return False
+
+    shape = getattr(audio_input, "shape", None)
+    declared_features = shape[1] if isinstance(shape, (list, tuple)) and len(shape) > 1 else None
+    if (
+        isinstance(declared_features, int)
+        and not isinstance(declared_features, bool)
+        and declared_features > 0
+        and declared_features != configured_features
+    ):
+        logger.error(
+            "Parakeet ONNX feature mismatch in {}: config features_size={} but encoder expects {}",
+            model_dir,
+            configured_features,
+            declared_features,
+        )
+        return False
+    return True
+
+
 def _middle_trimmed_chunk_text(text: str, chunk_duration: float, overlap_duration: float) -> str:
     """Trim the start of a chunk transcript using the existing middle-merge heuristic."""
     if chunk_duration <= 0 or overlap_duration <= 0:
@@ -545,7 +668,95 @@ def _middle_trimmed_chunk_text(text: str, chunk_duration: float, overlap_duratio
     return text[overlap_chars // 2:]
 
 
-def load_parakeet_onnx_model(model_path: Optional[str] = None, device: str = 'cpu'):
+def _effective_onnx_device(session: object) -> str | None:
+    devices = {
+        "CUDAExecutionProvider": "cuda",
+        "CoreMLExecutionProvider": "mps",
+        "CPUExecutionProvider": "cpu",
+    }
+    pending = [session]
+    visited: set[int] = set()
+    effective: list[str] = []
+    nested_attributes = (
+        "upstream_model",
+        "model",
+        "asr",
+        "_encoder",
+        "_decoder_joint",
+        "_decoder",
+        "_model",
+    )
+    while pending:
+        component = pending.pop()
+        component_id = id(component)
+        if component_id in visited:
+            continue
+        visited.add(component_id)
+        get_providers = getattr(component, "get_providers", None)
+        if callable(get_providers):
+            for provider in map(str, get_providers()):
+                if provider in devices:
+                    effective.append(devices[provider])
+                    break
+        for attribute in nested_attributes:
+            nested = getattr(component, attribute, None)
+            if nested is not None:
+                pending.append(nested)
+    if not effective or len(set(effective)) != 1:
+        return None
+    return effective[0]
+
+
+def _onnx_loaded_runtime(
+    route: SttExecutionRoute,
+    session: object,
+    tokenizer: object,
+) -> SttLoadedRuntime:
+    device = _effective_onnx_device(session)
+    if device is None:
+        raise STTExecutionPlanError(
+            "Parakeet ONNX did not expose an effective execution provider"
+        )
+    actual = actual_execution_from_route(
+        route,
+        device=device,
+    )
+    return SttLoadedRuntime(
+        components=(session, tokenizer),
+        actual_execution=actual,
+    )
+
+
+def validate_local_onnx_artifact(model_path: str | Path) -> Path:
+    """Require a complete local ONNX graph and tokenizer artifact."""
+    path = Path(model_path)
+    if not path.is_dir() or path.is_symlink():
+        raise STTExecutionUnsupportedError(
+            "Planned Parakeet ONNX requires a complete local artifact"
+        )
+    resolved = path.resolve()
+    quantization = _resolve_parakeet_tdt_quantization(resolved)
+    if _resolve_parakeet_tdt_bundle_paths(resolved, quantization) is not None:
+        return resolved
+    has_graph = any(resolved.glob("*.onnx"))
+    has_tokenizer = any(
+        (resolved / name).is_file()
+        for name in ("vocab.json", "tokenizer.json")
+    )
+    if not has_graph or not has_tokenizer:
+        raise STTExecutionUnsupportedError(
+            "Planned Parakeet ONNX requires a complete local artifact"
+        )
+    return resolved
+
+
+def load_parakeet_onnx_model(
+    model_path: Optional[str] = None,
+    device: str = "cpu",
+    *,
+    allow_download: bool = True,
+    execution_route: SttExecutionRoute | None = None,
+) -> tuple[Any, Any] | SttLoadedRuntime:
     """
     Load Parakeet ONNX model and tokenizer.
 
@@ -556,9 +767,8 @@ def load_parakeet_onnx_model(model_path: Optional[str] = None, device: str = 'cp
     Returns:
         Tuple of (ONNX session, tokenizer) or (None, None) if loading fails
     """
-    global _onnx_model_cache
-
     global ort
+    planned = execution_route is not None
     if ort is None or not hasattr(ort, 'InferenceSession'):
         # Attempt a late import to support tests that patch onnxruntime
         try:
@@ -572,12 +782,35 @@ def load_parakeet_onnx_model(model_path: Optional[str] = None, device: str = 'cp
                 ort = None
     if ort is None or not hasattr(ort, 'InferenceSession'):
         logger.error("ONNX Runtime not available")
+        if planned:
+            raise STTExecutionUnsupportedError(
+                "Planned Parakeet ONNX execution requires ONNX Runtime"
+            )
         return None, None
 
-    try:
-        stt_cfg = get_stt_config() or {}
-    except (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError):
-        stt_cfg = {}
+    if planned:
+        require_local_execution_route(
+            execution_route,
+            provider="parakeet",
+            backend="onnxruntime",
+        )
+        if allow_download:
+            raise STTExecutionPlanError(
+                "Planned Parakeet ONNX execution must prohibit downloads"
+            )
+    if not allow_download:
+        if model_path is None:
+            raise STTExecutionUnsupportedError(
+                "No-download Parakeet ONNX execution requires an explicit local model directory"
+            )
+        planned_dir = validate_local_onnx_artifact(model_path)
+        model_path = str(planned_dir)
+        stt_cfg: dict[str, Any] = {}
+    else:
+        try:
+            stt_cfg = get_stt_config() or {}
+        except (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError):
+            stt_cfg = {}
 
     # Default model
     if model_path is None:
@@ -590,21 +823,67 @@ def load_parakeet_onnx_model(model_path: Optional[str] = None, device: str = 'cp
         if raw_configured_revision is not None
         else None
     )
-    revision = configured_revision or os.getenv("PARAKEET_ONNX_REVISION")
+    revision = (
+        None
+        if planned
+        else configured_revision or os.getenv("PARAKEET_ONNX_REVISION")
+    )
 
     cache_key = f"{model_path}_{revision or ''}_{device}"
-    if cache_key in _onnx_model_cache:
-        logger.debug(f"Using cached ONNX model: {model_path}")
-        return _onnx_model_cache[cache_key]
+    if cache_key not in _onnx_model_cache:
+        with _onnx_model_cache_lock:
+            if cache_key not in _onnx_model_cache:
+                return _load_parakeet_onnx_uncached(
+                    model_path,
+                    device,
+                    cache_key=cache_key,
+                    revision=revision,
+                    allow_download=allow_download,
+                    planned=planned,
+                    execution_route=execution_route,
+                )
+    logger.debug(
+        "Using cached planned local ONNX model"
+        if planned
+        else f"Using cached ONNX model: {model_path}"
+    )
+    cached_session, cached_tokenizer = _onnx_model_cache[cache_key]
+    if execution_route is None:
+        return cached_session, cached_tokenizer
+    return _onnx_loaded_runtime(
+        execution_route,
+        cached_session,
+        cached_tokenizer,
+    )
 
+
+def _load_parakeet_onnx_uncached(
+    model_path: str,
+    device: str,
+    *,
+    cache_key: str,
+    revision: Optional[str],
+    allow_download: bool,
+    planned: bool,
+    execution_route: SttExecutionRoute | None,
+) -> tuple[Any, Any] | SttLoadedRuntime:
+    """Load and cache the ONNX bundle; caller holds _onnx_model_cache_lock."""
     try:
         # Check if it's a local path or HuggingFace repo
-        model_dir = Path(model_path)
+        model_dir = Path(model_path).expanduser()
 
-        download_fn = _resolve_snapshot_download()
+        download_fn = _resolve_snapshot_download() if allow_download else None
 
         is_existing_local_dir = model_dir.exists() and model_dir.is_dir()
-        if not is_existing_local_dir and download_fn:
+        is_explicit_local_path = _is_explicit_local_model_path(model_path)
+        is_local_model = is_existing_local_dir or is_explicit_local_path
+        if is_explicit_local_path and not is_existing_local_dir:
+            logger.error("Local Parakeet ONNX model directory does not exist: {}", model_dir)
+            return None, None
+
+        remote_model_id = None if is_local_model or not download_fn else model_path
+        repair_attempted = False
+        if not is_local_model and download_fn:
             # Download from HuggingFace
             logger.info(f"Downloading ONNX model from HuggingFace: {model_path}")
             cache_dir = Path.home() / '.cache' / 'parakeet_onnx'
@@ -615,22 +894,33 @@ def load_parakeet_onnx_model(model_path: Optional[str] = None, device: str = 'cp
             )
             model_dir = cache_dir / f"{model_path.replace('/', '_')}_{revision_token}"
 
-            # Limit download to model artifacts and required decoding sidecars.
-            # Existing caches may have only the ONNX graphs from older builds, so
-            # call snapshot_download when required sidecars are missing too.
-            if not model_dir.exists() or not (model_dir / "vocab.txt").exists():
+            # Existing caches may contain only part of a TDT graph bundle from an
+            # interrupted or older download, so refresh any incomplete bundle.
+            if not model_dir.exists() or _remote_parakeet_cache_needs_refresh(model_dir):
                 download_fn(
                     repo_id=model_path,
                     local_dir=str(model_dir),
                     revision=revision,
                     allow_patterns=_PARAKEET_ONNX_ALLOW_PATTERNS,
                 )  # nosec B615
+                repair_attempted = True
+                if _remote_parakeet_cache_needs_refresh(model_dir):
+                    logger.error(
+                        "Remote Parakeet ONNX cache remains incomplete after refresh: {}",
+                        model_dir,
+                    )
+                    return None, None
 
         # Set up providers
-        providers = []
-        if device == 'cuda':
-            providers.append('CUDAExecutionProvider')
-        providers.append('CPUExecutionProvider')
+        providers = [
+            "CUDAExecutionProvider"
+            if device == "cuda"
+            else "CPUExecutionProvider"
+        ] if planned else (
+            ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            if device == "cuda"
+            else ["CPUExecutionProvider"]
+        )
 
         # Create ONNX sessions. Use a fresh import so patched attributes are respected.
         try:
@@ -638,14 +928,58 @@ def load_parakeet_onnx_model(model_path: Optional[str] = None, device: str = 'cp
             _runtime = _importlib.import_module('onnxruntime')
         except (ImportError, ModuleNotFoundError, RuntimeError):
             _runtime = ort
+        if planned:
+            get_available_providers = getattr(
+                _runtime,
+                "get_available_providers",
+                None,
+            )
+            available = (
+                set(map(str, get_available_providers()))
+                if callable(get_available_providers)
+                else set()
+            )
+            if callable(get_available_providers) and providers[0] not in available:
+                raise STTExecutionUnsupportedError(
+                    "Planned Parakeet ONNX device provider is unavailable"
+                )
 
         session_options = _runtime.SessionOptions()
         session_options.graph_optimization_level = _runtime.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-        bundle_paths = _resolve_parakeet_tdt_bundle_paths(model_dir)
-        if bundle_paths is not None:
+        for _attempt in range(2):
+            quantization = _resolve_parakeet_tdt_quantization(model_dir)
+            bundle_paths = _resolve_parakeet_tdt_bundle_paths(model_dir, quantization)
+            if bundle_paths is None:
+                break
+
+            features_size = _load_parakeet_features_size(bundle_paths["config"], model_dir)
+            encoder_matches = features_size is not None and _encoder_features_match_config(
+                _runtime,
+                bundle_paths["encoder"],
+                session_options,
+                features_size,
+                model_dir,
+            )
+            if not encoder_matches:
+                if remote_model_id is not None and not repair_attempted:
+                    logger.warning("Refreshing remote Parakeet ONNX cache after validation failure")
+                    download_fn(
+                        repo_id=remote_model_id,
+                        local_dir=str(model_dir),
+                        revision=revision,
+                        allow_patterns=_PARAKEET_ONNX_ALLOW_PATTERNS,
+                    )  # nosec B615
+                    repair_attempted = True
+                    continue
+                return None, None
+
             load_onnx_asr_model = _resolve_onnx_asr_load_model()
             if load_onnx_asr_model is None:
+                if planned:
+                    raise STTExecutionUnsupportedError(
+                        "Planned Parakeet ONNX execution requires onnx-asr"
+                    )
                 logger.error(
                     "Parakeet ONNX TDT export found in {} but onnx-asr is not installed. "
                     "Install with: pip install 'onnx-asr[hub]'",
@@ -653,42 +987,92 @@ def load_parakeet_onnx_model(model_path: Optional[str] = None, device: str = 'cp
                 )
                 return None, None
 
-            logger.info(
-                "Loading Parakeet TDT ONNX graph bundle through upstream onnx-asr from: {}",
-                model_dir,
-            )
-            quantization = _resolve_parakeet_tdt_quantization(model_dir)
-            upstream_model = load_onnx_asr_model(
-                "nemo-conformer-tdt",
-                path=model_dir,
-                quantization=quantization,
-                sess_options=session_options,
-                providers=providers,
-                preprocessor_config={"use_numpy_preprocessors": True},
-            )
+            if planned:
+                logger.info("Loading planned local Parakeet ONNX graph bundle")
+            else:
+                logger.info(
+                    "Loading Parakeet TDT ONNX graph bundle through upstream onnx-asr from: {}",
+                    model_dir,
+                )
+            try:
+                upstream_model = load_onnx_asr_model(
+                    "nemo-conformer-tdt",
+                    path=model_dir,
+                    quantization=quantization,
+                    sess_options=session_options,
+                    providers=providers,
+                    preprocessor_config={"use_numpy_preprocessors": True},
+                )
+            except Exception:
+                if remote_model_id is not None and not repair_attempted:
+                    logger.warning("Refreshing remote Parakeet ONNX cache after model load failure")
+                    download_fn(
+                        repo_id=remote_model_id,
+                        local_dir=str(model_dir),
+                        revision=revision,
+                        allow_patterns=_PARAKEET_ONNX_ALLOW_PATTERNS,
+                    )  # nosec B615
+                    repair_attempted = True
+                    continue
+                raise
             tokenizer = ParakeetONNXTokenizer(bundle_paths["vocab"])
             session = ParakeetOnnxAsrRuntime(upstream_model)
             _onnx_model_cache[cache_key] = (session, tokenizer)
             logger.info("Successfully loaded Parakeet TDT ONNX graph bundle through onnx-asr")
-            return session, tokenizer
+            if execution_route is None:
+                return session, tokenizer
+            return _onnx_loaded_runtime(execution_route, session, tokenizer)
+        if _config_declares_parakeet_tdt(model_dir):
+            if planned:
+                raise STTExecutionUnsupportedError(
+                    "Planned Parakeet ONNX graph bundle is incomplete"
+                )
+            logger.error("Parakeet ONNX TDT graph bundle in {} remains incomplete", model_dir)
+            return None, None
         if _has_parakeet_tdt_graphs(model_dir):
-            logger.error(
-                "Parakeet ONNX TDT graph bundle found in {} but vocab.txt is missing. "
-                "Add vocab.txt beside the ONNX graphs or use the upstream Hugging Face repo id.",
-                model_dir,
-            )
+            missing_sidecars = [
+                sidecar
+                for sidecar in _PARAKEET_ONNX_REQUIRED_SIDECARS
+                if not (model_dir / sidecar).exists()
+            ]
+            if planned:
+                detail = (
+                    "missing required sidecars"
+                    if missing_sidecars
+                    else "lacks a compatible encoder/decoder graph pair"
+                )
+                raise STTExecutionUnsupportedError(
+                    f"Planned Parakeet ONNX graph bundle {detail}"
+                )
+            if missing_sidecars:
+                logger.error(
+                    "Parakeet ONNX TDT graph bundle in {} is missing required sidecar(s): {}",
+                    model_dir,
+                    ", ".join(missing_sidecars),
+                )
+            else:
+                logger.error(
+                    "Parakeet ONNX TDT graph bundle in {} lacks a compatible encoder/decoder graph pair",
+                    model_dir,
+                )
             return None, None
 
         # Find ONNX files
         onnx_files = list(model_dir.glob("*.onnx"))
         if not onnx_files:
-            # In test environments, the session may be mocked; proceed with a placeholder path
-            logger.warning(f"No ONNX files found in {model_dir}; proceeding with placeholder path for session initialization")
+            # Legacy mode preserves its historical mocked-session fallback.
+            logger.warning(
+                f"No ONNX files found in {model_dir}; proceeding with placeholder path for session initialization"
+            )
             onnx_path = model_dir / "model.onnx"
         else:
             # Use the first ONNX file (usually encoder.onnx or model.onnx)
             onnx_path = onnx_files[0]
-        logger.info(f"Loading ONNX model from: {onnx_path}")
+        logger.info(
+            "Loading planned local ONNX model"
+            if planned
+            else f"Loading ONNX model from: {onnx_path}"
+        )
 
         session = _runtime.InferenceSession(
             str(onnx_path),
@@ -707,9 +1091,17 @@ def load_parakeet_onnx_model(model_path: Optional[str] = None, device: str = 'cp
         _onnx_model_cache[cache_key] = (session, tokenizer)
 
         logger.info(f"Successfully loaded ONNX model with {len(session.get_inputs())} inputs")
-        return session, tokenizer
+        if execution_route is None:
+            return session, tokenizer
+        return _onnx_loaded_runtime(execution_route, session, tokenizer)
 
+    except (STTExecutionPlanError, STTExecutionUnsupportedError):
+        raise
     except Exception as e:
+        if planned:
+            raise STTExecutionUnsupportedError(
+                "Planned local Parakeet ONNX artifact could not be loaded"
+            ) from None
         logger.exception(f"Failed to load ONNX model: {e}")
         return None, None
 
@@ -722,8 +1114,11 @@ def transcribe_with_parakeet_onnx(
     chunk_duration: Optional[float] = None,
     overlap_duration: float = 0.5,
     merge_algo: str = 'middle',
-    chunk_callback: Optional[Callable[[int, int], None]] = None
-) -> str:
+    chunk_callback: Optional[Callable[[int, int], None]] = None,
+    *,
+    execution_plan: SttBatchExecutionPlan | None = None,
+    execution_route: SttExecutionRoute | None = None,
+) -> str | SttTranscriptionOutcome:
     """
     Transcribe audio using Parakeet ONNX model.
 
@@ -740,19 +1135,64 @@ def transcribe_with_parakeet_onnx(
     Returns:
         Transcribed text
     """
+    loaded_runtime: SttLoadedRuntime | None = None
+
+    def _finish(text: str) -> str | SttTranscriptionOutcome:
+        if loaded_runtime is None:
+            return text
+        raise_for_planned_stt_sentinel(text)
+        return SttTranscriptionOutcome(
+            artifact={
+                "text": text,
+                "segments": [
+                    {
+                        "start_seconds": 0.0,
+                        "end_seconds": 0.0,
+                        "Text": text,
+                    }
+                ],
+                "language": execution_plan.language if execution_plan else None,
+            },
+            actual_execution=loaded_runtime.actual_execution,
+        )
+
     # Load model
     try:
-        session, tokenizer = load_parakeet_onnx_model(model_path, device)
+        loaded = load_parakeet_onnx_model(
+            model_path,
+            device,
+            allow_download=execution_plan is None,
+            execution_route=(
+                execution_route or execution_plan.descriptor.primary_route
+                if execution_plan is not None
+                else None
+            ),
+        )
+        if execution_plan is not None:
+            route = execution_route or execution_plan.descriptor.primary_route
+            loaded_runtime = validate_stt_loaded_runtime(loaded, route)
+            session, tokenizer = loaded.components
+        else:
+            session, tokenizer = loaded
+    except (STTExecutionPlanError, STTExecutionUnsupportedError):
+        raise
     except Exception as e:
+        if execution_plan is not None:
+            raise STTTranscriptionError(
+                "Parakeet ONNX model load failed during planned execution"
+            ) from None
         logger.exception(f"Failed to load ONNX model: {e}")
-        return "[Error: Failed to load ONNX model]"
+        return _finish("[Error: Failed to load ONNX model]")
     if session is None or tokenizer is None:
-        return "[Error: Failed to load ONNX model]"
+        return _finish("[Error: Failed to load ONNX model]")
 
     # Load audio if it's a file path
     if isinstance(audio_data, (str, Path)):
         try:
             audio_data, file_sr = sf.read(str(audio_data))
+            # SoundFile returns frames × channels. Resample the mono time series.
+            if audio_data.ndim > 1:
+                audio_data = audio_data.mean(axis=1)
             if file_sr != sample_rate:
                 # Resample if needed
                 import librosa
@@ -762,16 +1202,17 @@ def transcribe_with_parakeet_onnx(
                     target_sr=sample_rate
                 )
         except (ImportError, OSError, RuntimeError, TypeError, ValueError) as e:
+            if execution_plan is not None:
+                raise STTTranscriptionError(
+                    "Parakeet ONNX audio decode failed during planned execution"
+                ) from None
             logger.exception(f"Failed to load audio file: {e}")
-            return "[Error: Failed to load audio]"
+            return _finish("[Error: Failed to load audio]")
 
-    # Ensure numpy array
-    if not isinstance(audio_data, np.ndarray):
-        return "[Error: Invalid audio data type]"
-
-    # Convert to mono if stereo
-    if len(audio_data.shape) > 1:
-        audio_data = np.mean(audio_data, axis=1)
+    elif not isinstance(audio_data, np.ndarray):
+        return _finish("[Error: Invalid audio data type]")
+    elif audio_data.ndim > 1:
+        audio_data = audio_data.mean(axis=1)
 
     # Check if we need chunking
     audio_duration = len(audio_data) / sample_rate
@@ -812,15 +1253,23 @@ def transcribe_with_parakeet_onnx(
                     if merge_algo == "overlap"
                     else " ".join(transcripts)
                 )
-                return result.strip() if result.strip() else "[No speech detected]"
-            return bundle_transcribe(audio_data, sample_rate)
+                return _finish(
+                    result.strip() if result.strip() else "[No speech detected]"
+                )
+            return _finish(bundle_transcribe(audio_data, sample_rate))
+        except (STTExecutionPlanError, STTExecutionUnsupportedError, STTTranscriptionError):
+            raise
         except Exception as e:
+            if execution_plan is not None:
+                raise STTTranscriptionError(
+                    "Parakeet ONNX transcription failed during planned execution"
+                ) from None
             logger.exception(f"Parakeet TDT ONNX graph bundle transcription error: {e}")
-            return "[Error: Parakeet ONNX transcription failed]"
+            return _finish("[Error: Parakeet ONNX transcription failed]")
 
     if chunk_duration and audio_duration > chunk_duration:
         # Use chunked transcription
-        return transcribe_chunked_onnx(
+        return _finish(transcribe_chunked_onnx(
             audio_data,
             sample_rate,
             session,
@@ -829,25 +1278,15 @@ def transcribe_with_parakeet_onnx(
             overlap_duration,
             merge_algo,
             chunk_callback
-        )
+        ))
 
     # Single transcription
     try:
-        # Extract features
-        features = get_mel_features(audio_data, sample_rate)
-
-        if features.size == 0:
-            return "[Error: Feature extraction failed]"
-
-        # Prepare input for ONNX
-        # Add batch dimension
-        features = np.expand_dims(features, axis=0)
-        waveform = _prepare_waveform_input(audio_data)
-
+        layout = _onnx_input_layout(session)
+        inputs = _prepare_onnx_inputs(layout, audio_data, sample_rate, len(audio_data))
+        if inputs is None:
+            return _finish("[Error: Feature extraction failed]")
         output_names = [out.name for out in session.get_outputs()]
-
-        # Prepare inputs
-        inputs = _prepare_onnx_inputs(session, features, waveform=waveform)
 
         # Run inference
         outputs = session.run(output_names, inputs)
@@ -872,13 +1311,19 @@ def transcribe_with_parakeet_onnx(
 
             # Decode to text
             text = tokenizer.decode(token_ids.tolist())
-            return text if text else "[No speech detected]"
+            return _finish(text if text else "[No speech detected]")
 
-        return "[Error: No output from model]"
+        return _finish("[Error: No output from model]")
 
+    except (STTExecutionPlanError, STTExecutionUnsupportedError, STTTranscriptionError):
+        raise
     except Exception as e:
+        if execution_plan is not None:
+            raise STTTranscriptionError(
+                "Parakeet ONNX transcription failed during planned execution"
+            ) from None
         logger.exception(f"Transcription error: {e}")
-        return "[Error: Parakeet ONNX transcription failed]"
+        return _finish("[Error: Parakeet ONNX transcription failed]")
 
 
 def transcribe_chunked_onnx(
@@ -916,7 +1361,7 @@ def transcribe_chunked_onnx(
 
     transcripts = []
 
-    # Get input/output names
+    layout: _OnnxInputLayout | None = None
     output_names = [out.name for out in session.get_outputs()]
 
     for i in range(num_chunks):
@@ -933,23 +1378,11 @@ def transcribe_chunked_onnx(
             chunk = np.pad(chunk, (0, chunk_samples - len(chunk)), mode='constant')
 
         try:
-            # Extract features
-            features = get_mel_features(chunk, sample_rate)
-
-            if features.size == 0:
+            if layout is None:
+                layout = _onnx_input_layout(session)
+            inputs = _prepare_onnx_inputs(layout, chunk, sample_rate, chunk_length)
+            if inputs is None:
                 continue
-
-            # Add batch dimension
-            features = np.expand_dims(features, axis=0)
-            waveform = _prepare_waveform_input(chunk)
-
-            # Prepare inputs
-            inputs = _prepare_onnx_inputs(
-                session,
-                features,
-                waveform=waveform,
-                signal_length=chunk_length,
-            )
 
             # Run inference
             outputs = session.run(output_names, inputs)

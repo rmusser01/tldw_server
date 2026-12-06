@@ -107,6 +107,18 @@ def test_chat_completion_request_valid_api_provider():
 
 
 @pytest.mark.unit
+def test_chat_completion_request_normalizes_llama_provider_alias() -> None:
+    """Catalog provider id `llama` should validate as canonical `llama.cpp`."""
+    req = ChatCompletionRequest(
+        model="gemma-4-26B-A4B-it-ultra-uncensored-heretic-Q4_K_M.gguf",
+        messages=[ChatCompletionUserMessageParam(role="user", content="hi")],
+        api_provider="llama",
+    )
+
+    assert req.api_provider == "llama.cpp"
+
+
+@pytest.mark.unit
 def test_supported_api_endpoints_uses_python310_safe_runtime_validation():
     assert SUPPORTED_API_ENDPOINTS is str
 
@@ -364,3 +376,40 @@ def test_function_definition_type_array():
     with pytest.raises(ValidationError) as exc_info:
         FunctionDefinition(name="invalid_union", parameters=invalid_union_params)
     assert "Invalid JSON Schema type" in str(exc_info.value)
+
+
+_REQUEST_SCHEMA_MODULES = (
+    "tldw_Server_API.app.api.v1.schemas.chat_request_schemas",
+    "tldw_Server_API.app.core.Chat.chat_request_schemas",
+)
+
+
+@pytest.mark.parametrize("module_name", _REQUEST_SCHEMA_MODULES)
+def test_api_keys_maps_are_gone(module_name):
+    import importlib
+
+    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+
+    chat_request_schemas = importlib.import_module(module_name)
+
+    assert not hasattr(chat_request_schemas, "API_KEYS")
+    assert not hasattr(chat_endpoint, "API_KEYS")
+
+
+_MOVED = ("DEFAULT_LLM_PROVIDER", "get_api_keys", "get_default_provider", "load_and_log_configs",
+          "is_test_mode", "_config", "_get_setting", "_config_default_llm_provider")
+
+
+@pytest.mark.parametrize("module_name", _REQUEST_SCHEMA_MODULES)
+def test_chat_request_schemas_has_no_config_names(module_name):
+    import importlib
+
+    chat_request_schemas = importlib.import_module(module_name)
+    assert [name for name in _MOVED if hasattr(chat_request_schemas, name)] == []
+
+
+def test_api_provider_description_names_no_provider():
+    assert ChatCompletionRequest.model_fields["api_provider"].description == (
+        "[Extension] The target LLM provider (e.g., 'openai', 'anthropic'). "
+        "If omitted, defaults to the server's configured default provider."
+    )

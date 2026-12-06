@@ -159,7 +159,7 @@ export const useMessageOperations = (opts: UseMessageOperationsOptions) => {
         }
       } catch (err) {
         console.error("[deleteMessage] Failed to delete message", err);
-        return;
+        throw err;
       }
 
       setMessages((prev) => prev.filter((m) => m.id !== targetId));
@@ -333,6 +333,7 @@ export const useMessageOperations = (opts: UseMessageOperationsOptions) => {
     });
 
     const boundRegenerateLastMessage = createRegenerateLastMessage({
+      allowOrdinaryRetry: true,
       validateBeforeSubmitFn,
       history,
       messages,
@@ -350,16 +351,7 @@ export const useMessageOperations = (opts: UseMessageOperationsOptions) => {
         const branchIndex = nextMessages.length - 1;
         if (branchIndex < 0) return;
 
-        const branchedChatId = await createServerOnlyChatBranch(branchIndex);
-        if (!branchedChatId) {
-          throw new Error("Failed to create branch for regeneration");
-        }
-
-        return {
-          submitExtras: {
-            serverChatIdOverride: branchedChatId,
-          },
-        };
+        throw new Error("unsupported_history_regeneration");
       },
     });
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_ep
-from tldw_Server_API.app.api.v1.endpoints.workspaces_rate_limit_policy import (
+from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_DELETE_RATE_LIMIT_RESOURCE,
     WORKSPACES_RATE_LIMIT_POLICY,
     WORKSPACES_READ_RATE_LIMIT_RESOURCE,
@@ -46,6 +46,12 @@ def test_workspace_routes_include_expected_rbac_rate_limits() -> None:
     assert WORKSPACES_DELETE_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/sources/{source_id}", "DELETE")]
     assert WORKSPACES_WRITE_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/sources/selection", "PUT")]
     assert WORKSPACES_WRITE_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/sources/reorder", "PUT")]
+    assert WORKSPACES_WRITE_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/sources/review-state", "PUT")]
+
+    assert WORKSPACES_READ_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/source-views", "GET")]
+    assert WORKSPACES_WRITE_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/source-views", "POST")]
+    assert WORKSPACES_WRITE_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/source-views/{view_id}", "PATCH")]
+    assert WORKSPACES_DELETE_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/source-views/{view_id}", "DELETE")]
 
     assert WORKSPACES_READ_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/artifacts", "GET")]
     assert WORKSPACES_WRITE_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/artifacts", "POST")]

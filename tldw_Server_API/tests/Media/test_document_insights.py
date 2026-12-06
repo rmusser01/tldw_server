@@ -2,6 +2,7 @@
 #
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -12,7 +13,17 @@ from httpx import ASGITransport, AsyncClient
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints.media import document_insights as insights_mod
 from tldw_Server_API.app.api.v1.schemas.document_insights import GenerateInsightsRequest
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.LLM_Calls import gateway
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
+
+
+def _llm(adapter: Any):
+    """Route the gateway's adapter lookup (where the endpoint now calls the provider) to ``adapter``."""
+    registry = SimpleNamespace(
+        get_adapter=lambda _provider: adapter, get_audited_call_policy_transport=lambda _provider: None, capabilities=dict
+    )
+    return patch.object(gateway, "_get_llm_registry", return_value=registry)
 
 
 async def _allow_non_authz_dep() -> None:
@@ -24,7 +35,7 @@ app.include_router(insights_mod.router, prefix="/api/v1/media")
 
 
 def _install_route_dependency_overrides() -> None:
-    for route in app.routes:
+    for route in iter_served_routes(app.routes):
         dependant = getattr(route, "dependant", None)
         if dependant is None:
             continue
@@ -44,10 +55,7 @@ def reset_app_dependency_overrides():
 
 @pytest.fixture
 def mock_user():
-    user = MagicMock()
-    user.id = 1
-    user.username = "testuser"
-    return user
+    return User(id=1, username="testuser")
 
 
 @pytest.fixture
@@ -109,12 +117,12 @@ async def test_generate_document_insights_success(mock_user, mock_db):
     }
 
     with (
-        patch.object(insights_mod, "_get_adapter", return_value=_StubAdapter()),
-        patch.object(insights_mod, "resolve_provider_api_key", return_value=("key", None)),
-        patch.object(insights_mod, "provider_requires_api_key", return_value=False),
+        _llm(_StubAdapter()),
+        patch("tldw_Server_API.app.core.Chat.chat_service.resolve_provider_api_key", return_value=("key", None)),
+        patch("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", return_value=False),
         patch.object(insights_mod, "_resolve_model", return_value="test-model"),
-        patch.object(insights_mod, "extract_response_content", return_value=insights_payload),
-        patch.object(insights_mod, "get_cached_response", return_value=None),
+        patch("tldw_Server_API.app.core.Chat.chat_helpers.extract_response_content", return_value=insights_payload),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/api/v1/media/1/insights")
@@ -147,8 +155,8 @@ async def test_generate_document_insights_cached(mock_user, mock_db):
     }
 
     with (
-        patch.object(insights_mod, "get_cached_response", return_value=("etag", cached_payload)),
-        patch.object(insights_mod, "_get_adapter", side_effect=AssertionError("LLM should not be called")),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=("etag", cached_payload)),
+        patch.object(gateway, "_get_llm_registry", side_effect=AssertionError("LLM should not be called")),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/api/v1/media/1/insights")
@@ -169,6 +177,7 @@ def test_build_insights_cache_key_includes_scope_and_length(mock_db):
         user_id="42",
         db_scope=mock_db.db_path_str,
         max_content_length=1234,
+        prompt_fingerprint="test-fingerprint",
     )
     assert "user:42" in key
     assert f"db:{mock_db.db_path_str}" in key
@@ -182,19 +191,16 @@ async def test_generate_document_insights_parses_fenced_json_with_think(mock_use
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
     fenced_payload = (
-        "<think>analysis</think>\n"
-        "```json\n"
-        '{"insights":[{"category":"summary","title":"T","content":"C"}]}\n'
-        "```"
+        '<think>analysis</think>\n```json\n{"insights":[{"category":"summary","title":"T","content":"C"}]}\n```'
     )
 
     with (
-        patch.object(insights_mod, "_get_adapter", return_value=_StubAdapter()),
-        patch.object(insights_mod, "resolve_provider_api_key", return_value=("key", None)),
-        patch.object(insights_mod, "provider_requires_api_key", return_value=False),
+        _llm(_StubAdapter()),
+        patch("tldw_Server_API.app.core.Chat.chat_service.resolve_provider_api_key", return_value=("key", None)),
+        patch("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", return_value=False),
         patch.object(insights_mod, "_resolve_model", return_value="test-model"),
-        patch.object(insights_mod, "extract_response_content", return_value=fenced_payload),
-        patch.object(insights_mod, "get_cached_response", return_value=None),
+        patch("tldw_Server_API.app.core.Chat.chat_helpers.extract_response_content", return_value=fenced_payload),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/api/v1/media/1/insights")
@@ -220,12 +226,12 @@ async def test_generate_document_insights_sanitizes_missing_insights_list_warnin
     monkeypatch.setattr(insights_mod, "logger", logger_stub, raising=True)
 
     with (
-        patch.object(insights_mod, "_get_adapter", return_value=_StubAdapter()),
-        patch.object(insights_mod, "resolve_provider_api_key", return_value=("key", None)),
-        patch.object(insights_mod, "provider_requires_api_key", return_value=False),
+        _llm(_StubAdapter()),
+        patch("tldw_Server_API.app.core.Chat.chat_service.resolve_provider_api_key", return_value=("key", None)),
+        patch("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", return_value=False),
         patch.object(insights_mod, "_resolve_model", return_value="test-model"),
-        patch.object(insights_mod, "extract_response_content", return_value={"unexpected": "shape"}),
-        patch.object(insights_mod, "get_cached_response", return_value=None),
+        patch("tldw_Server_API.app.core.Chat.chat_helpers.extract_response_content", return_value={"unexpected": "shape"}),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/api/v1/media/1/insights")
@@ -256,11 +262,11 @@ async def test_generate_document_insights_sanitizes_llm_service_error_log(
     monkeypatch.setattr(insights_mod, "logger", logger_stub, raising=True)
 
     with (
-        patch.object(insights_mod, "_get_adapter", return_value=_ExplodingAdapter()),
-        patch.object(insights_mod, "resolve_provider_api_key", return_value=("key", None)),
-        patch.object(insights_mod, "provider_requires_api_key", return_value=False),
+        _llm(_ExplodingAdapter()),
+        patch("tldw_Server_API.app.core.Chat.chat_service.resolve_provider_api_key", return_value=("key", None)),
+        patch("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", return_value=False),
         patch.object(insights_mod, "_resolve_model", return_value="test-model"),
-        patch.object(insights_mod, "get_cached_response", return_value=None),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/api/v1/media/1/insights")
@@ -289,7 +295,7 @@ async def test_generate_document_insights_sanitizes_db_fetch_error_log(
     logger_stub = _LoggerStub()
     monkeypatch.setattr(insights_mod, "logger", logger_stub, raising=True)
 
-    with patch.object(insights_mod, "get_cached_response", return_value=None):
+    with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/api/v1/media/1/insights")
 
@@ -313,12 +319,12 @@ async def test_generate_document_insights_invalid_json_returns_500(mock_user, mo
     monkeypatch.setattr(insights_mod, "logger", logger_stub, raising=True)
 
     with (
-        patch.object(insights_mod, "_get_adapter", return_value=_StubAdapter()),
-        patch.object(insights_mod, "resolve_provider_api_key", return_value=("key", None)),
-        patch.object(insights_mod, "provider_requires_api_key", return_value=False),
+        _llm(_StubAdapter()),
+        patch("tldw_Server_API.app.core.Chat.chat_service.resolve_provider_api_key", return_value=("key", None)),
+        patch("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", return_value=False),
         patch.object(insights_mod, "_resolve_model", return_value="test-model"),
-        patch.object(insights_mod, "extract_response_content", return_value="this is not json"),
-        patch.object(insights_mod, "get_cached_response", return_value=None),
+        patch("tldw_Server_API.app.core.Chat.chat_helpers.extract_response_content", return_value="this is not json"),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/api/v1/media/1/insights")
@@ -344,20 +350,18 @@ async def test_generate_document_insights_sanitizes_configuration_errors(mock_us
     monkeypatch.setattr(insights_mod, "logger", logger_stub, raising=True)
 
     with (
-        patch.object(insights_mod, "_get_adapter", return_value=_StubAdapter()),
-        patch.object(insights_mod, "resolve_provider_api_key", return_value=("key", None)),
-        patch.object(insights_mod, "provider_requires_api_key", return_value=False),
+        _llm(_StubAdapter()),
+        patch("tldw_Server_API.app.core.Chat.chat_service.resolve_provider_api_key", return_value=("key", None)),
+        patch("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", return_value=False),
         patch.object(insights_mod, "_resolve_model", return_value=None),
-        patch.object(insights_mod, "get_cached_response", return_value=None),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/api/v1/media/1/insights")
 
     assert response.status_code == 503
     assert response.json()["detail"] == "LLM provider configuration error"
-    assert [args[0] for args, _kwargs in logger_stub.error_calls if args] == [
-        "LLM configuration error for insights"
-    ]
+    assert [args[0] for args, _kwargs in logger_stub.error_calls if args] == ["LLM configuration error for insights"]
     assert all(not kwargs.get("exc_info") for _args, kwargs in logger_stub.error_calls)
     rendered_calls = repr(logger_stub.error_calls)
     assert "Model is required" not in rendered_calls
@@ -374,9 +378,9 @@ async def test_generate_document_insights_sanitizes_missing_api_key(mock_user, m
     monkeypatch.setattr(insights_mod, "logger", logger_stub, raising=True)
 
     with (
-        patch.object(insights_mod, "resolve_provider_api_key", return_value=("", None)),
-        patch.object(insights_mod, "provider_requires_api_key", return_value=True),
-        patch.object(insights_mod, "get_cached_response", return_value=None),
+        patch("tldw_Server_API.app.core.Chat.chat_service.resolve_provider_api_key", return_value=("", None)),
+        patch("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", return_value=True),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/api/v1/media/1/insights")
@@ -391,3 +395,70 @@ async def test_generate_document_insights_sanitizes_missing_api_key(mock_user, m
     assert "openai" not in rendered_calls
 
     app.dependency_overrides.clear()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_generate_document_insights_passes_an_llm_quota_refusal_through(mock_user, mock_db):
+    """The refusal from the provider call keeps its 402; it is not reported as an LLM service error (spec §4b)."""
+    from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402
+
+    class _RefusingAdapter:
+        def chat(self, _request, **_kwargs):
+            """Refuse, as the provider method does for a user over the LLM quota."""
+            raise LLMQuotaExceededError(
+                category="llm_tokens_month", current=0, limit=0, message="Monthly LLM token limit reached", retry_after=60
+            )
+
+    app.dependency_overrides[get_request_user] = lambda: mock_user
+    app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
+    with (
+        _llm(_RefusingAdapter()),
+        patch("tldw_Server_API.app.core.Chat.chat_service.resolve_provider_api_key", return_value=("key", None)),
+        patch("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", return_value=False),
+        patch.object(insights_mod, "_resolve_model", return_value="test-model"),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/v1/media/1/insights")
+
+    app.dependency_overrides.clear()
+    assert_llm_quota_402(response)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["provider_disabled", "model_not_allowed", "credential_store_unavailable"])
+async def test_generate_document_insights_keeps_an_admin_refusals_code_and_status(mock_user, mock_db, code):
+    """TASK-15581: the provider base class's admin-override refusal is a 403 (503 for an unreadable store) with its own
+    code, not the generic 503 'configuration error' that hides the admin's decision."""
+    from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
+    from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
+    from tldw_Server_API.app.core.LLM_Calls.provider_results import (
+        ADMIN_REFUSAL_STATUS,
+        PROVIDER_STREAM_ERROR_MESSAGES,
+    )
+
+    class _RefusingAdapter:
+        def chat(self, _request, **_kwargs):
+            """Refuse, as the provider base class does."""
+            raise ChatConfigurationError("refused", provider="openai", error_code=code)
+
+    app.dependency_overrides[get_request_user] = lambda: mock_user
+    app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
+    with (
+        # The registry instance, not the endpoint module: the endpoint-patch ratchet freezes patches of the latter.
+        patch.object(get_registry(), "get_adapter", return_value=_RefusingAdapter()),
+        patch("tldw_Server_API.app.core.Chat.chat_service.resolve_provider_api_key", return_value=("key", None)),
+        patch("tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", return_value=False),
+        patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/v1/media/1/insights", json={"model": "test-model"})
+
+    app.dependency_overrides.clear()
+    assert (response.status_code, response.json()["detail"]) == (
+        ADMIN_REFUSAL_STATUS[code],
+        {"error_code": code, "message": PROVIDER_STREAM_ERROR_MESSAGES[code]},
+    )

@@ -1,9 +1,12 @@
+import { MessageViewSelect } from "@/components/Common/Playground/MessageViewSelect"
 import { useCallback, useMemo, useRef, type ChangeEvent } from "react"
 import { Input, Select, Switch, Tooltip } from "antd"
 import { useStorage } from "@plasmohq/storage/hook"
 import { useTranslation } from "react-i18next"
 import {
   DEFAULT_CHAT_SETTINGS,
+  SIDEPANEL_STICKY_CHAT_INPUT_DEFAULT,
+  SIDEPANEL_STICKY_CHAT_INPUT_KEY,
   type ChatRichTextColorOption,
   type ChatRichTextFontOption,
   type ChatRichTextMode,
@@ -15,10 +18,15 @@ import { useChatSettings } from "@/hooks/useChatSettings"
 import { useSetting } from "@/hooks/useSetting"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import { toBase64 } from "@/libs/to-base64"
+import { isExtensionRuntime } from "@/utils/browser-runtime"
 import {
   CHAT_BACKGROUND_IMAGE_MAX_BASE64_LENGTH,
   CHAT_BACKGROUND_IMAGE_MAX_SIZE_MB,
-  CHAT_BACKGROUND_IMAGE_SETTING
+  CHAT_BACKGROUND_IMAGE_SETTING,
+  CHAT_CHARACTER_IMAGE_OPACITY_SETTING,
+  CHAT_MESSAGE_OPACITY_SETTING,
+  CHAT_MESSAGE_VIEW_SETTING,
+  CHAT_WINDOW_OPACITY_SETTING
 } from "@/services/settings/ui-settings"
 import { RotateCcw, Upload } from "lucide-react"
 import { DiscoSkillsSettings } from "./DiscoSkillsSettings"
@@ -36,16 +44,35 @@ import {
 import { ComposerStyleSettings } from "@/components/Chat/composer/settings/ComposerStyleSettings"
 
 const SELECT_CLASSNAME = "w-[200px]"
+const OPACITY_RANGE_CLASSNAME = "w-40 accent-primary"
 export const ChatSettings = () => {
+  const [messageView, setMessageView] = useSetting(CHAT_MESSAGE_VIEW_SETTING)
   const { t } = useTranslation("settings")
   const notification = useAntdNotification()
   const [chatBackgroundImage, setChatBackgroundImage] = useSetting(
     CHAT_BACKGROUND_IMAGE_SETTING
   )
+  const [chatWindowOpacity, setChatWindowOpacity] = useSetting(
+    CHAT_WINDOW_OPACITY_SETTING
+  )
+  const [chatMessageOpacity, setChatMessageOpacity] = useSetting(
+    CHAT_MESSAGE_OPACITY_SETTING
+  )
+  const [chatCharacterImageOpacity, setChatCharacterImageOpacity] = useSetting(
+    CHAT_CHARACTER_IMAGE_OPACITY_SETTING
+  )
   const [quickChatStrictDocsOnly, setQuickChatStrictDocsOnly] = useStorage<boolean>(
     "quickChatStrictDocsOnly",
     true
   )
+  const [sidepanelStickyChatInput, setSidepanelStickyChatInput] =
+    useStorage<boolean>(
+      SIDEPANEL_STICKY_CHAT_INPUT_KEY,
+      SIDEPANEL_STICKY_CHAT_INPUT_DEFAULT
+    )
+  // The web app shares this screen but has no side panel and cannot read
+  // browser tabs.
+  const hasSidepanel = isExtensionRuntime()
   const [quickChatDocsNamespace, setQuickChatDocsNamespace] = useStorage<string>(
     "quickChatDocsIndexNamespace",
     QUICK_CHAT_DEFAULT_PROJECT_DOCS_NAMESPACE
@@ -461,7 +488,7 @@ export const ChatSettings = () => {
     [notification, setChatBackgroundImage, t]
   )
 
-  const getResetProps = <T extends boolean | string>(
+  const getResetProps = <T extends boolean | number | string>(
     value: T,
     defaultValue: T,
     setter: (next: T | ((prev: T) => T)) => void | Promise<void>
@@ -469,6 +496,32 @@ export const ChatSettings = () => {
     modified: value !== defaultValue,
     onReset: () => void setter(defaultValue)
   })
+
+  const renderOpacityControl = (
+    value: number,
+    setter: (next: number) => void | Promise<void>,
+    label: string
+  ) => {
+    const safeValue = Number.isFinite(value) ? value : 100
+
+    return (
+      <div className="flex min-w-[220px] items-center gap-3">
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={5}
+          value={safeValue}
+          onChange={(event) => void setter(Number(event.currentTarget.value))}
+          className={OPACITY_RANGE_CLASSNAME}
+          aria-label={label}
+        />
+        <span className="w-10 text-right tabular-nums text-text-muted">
+          {safeValue}%
+        </span>
+      </div>
+    )
+  }
 
   return (
     <div className="flex flex-col space-y-6 text-sm">
@@ -738,6 +791,29 @@ export const ChatSettings = () => {
           />
         }
       />
+      {hasSidepanel && (
+        <SettingRow
+          label={t(
+            "generalSettings.settings.sidepanelStickyChatInput.label",
+            "Keep the side panel chat input visible while scrolling"
+          )}
+          {...getResetProps(
+            sidepanelStickyChatInput,
+            SIDEPANEL_STICKY_CHAT_INPUT_DEFAULT,
+            setSidepanelStickyChatInput
+          )}
+          control={
+            <Switch
+              checked={sidepanelStickyChatInput}
+              onChange={setSidepanelStickyChatInput}
+              aria-label={t(
+                "generalSettings.settings.sidepanelStickyChatInput.label",
+                "Keep the side panel chat input visible while scrolling"
+              )}
+            />
+          }
+        />
+      )}
       <SettingRow
         label={t("generalSettings.settings.menuDensity.label", "Menu density")}
         {...getResetProps(
@@ -1202,26 +1278,29 @@ export const ChatSettings = () => {
           />
         }
       />
-      <SettingRow
-        label={
-          <span className="inline-flex items-center gap-2">
-            {t("generalSettings.settings.tabMentionsEnabled.label")}
-            <BetaTag />
-          </span>
-        }
-        {...getResetProps(
-          tabMentionsEnabled,
-          DEFAULT_CHAT_SETTINGS.tabMentionsEnabled,
-          setTabMentionsEnabled
-        )}
-        control={
-          <Switch
-            checked={tabMentionsEnabled}
-            onChange={setTabMentionsEnabled}
-            aria-label={t("generalSettings.settings.tabMentionsEnabled.label")}
-          />
-        }
-      />
+      {/* '@' tab mentions read browser tabs, which only the extension can (CC-11). */}
+      {hasSidepanel && (
+        <SettingRow
+          label={
+            <span className="inline-flex items-center gap-2">
+              {t("generalSettings.settings.tabMentionsEnabled.label")}
+              <BetaTag />
+            </span>
+          }
+          {...getResetProps(
+            tabMentionsEnabled,
+            DEFAULT_CHAT_SETTINGS.tabMentionsEnabled,
+            setTabMentionsEnabled
+          )}
+          control={
+            <Switch
+              checked={tabMentionsEnabled}
+              onChange={setTabMentionsEnabled}
+              aria-label={t("generalSettings.settings.tabMentionsEnabled.label")}
+            />
+          }
+        />
+      )}
       <SettingRow
         label={t("generalSettings.settings.pasteLargeTextAsFile.label")}
         {...getResetProps(
@@ -1297,6 +1376,13 @@ export const ChatSettings = () => {
       </div>
 
       <SettingRow
+        label={t("playground:messageViews.label", "Message view")}
+        description={t("playground:messageViews.preferenceHelp", "Choose a reading layout for this device.")}
+        {...getResetProps(messageView, CHAT_MESSAGE_VIEW_SETTING.defaultValue, setMessageView)}
+        control={<MessageViewSelect value={messageView} onChange={setMessageView} />}
+      />
+
+      <SettingRow
         label={t(
           "chatAppearance.backgroundImage.label",
           "Chat background image"
@@ -1350,6 +1436,66 @@ export const ChatSettings = () => {
             />
           </div>
         }
+      />
+
+      <SettingRow
+        label={t("chatAppearance.windowOpacity.label", "Chat window opacity")}
+        description={t(
+          "chatAppearance.windowOpacity.description",
+          "Adjusts the chat screen wash over your background image."
+        )}
+        {...getResetProps(
+          chatWindowOpacity,
+          CHAT_WINDOW_OPACITY_SETTING.defaultValue,
+          setChatWindowOpacity
+        )}
+        control={renderOpacityControl(
+          chatWindowOpacity,
+          setChatWindowOpacity,
+          t("chatAppearance.windowOpacity.label", "Chat window opacity")
+        )}
+      />
+
+      <SettingRow
+        label={t("chatAppearance.messageOpacity.label", "Message window opacity")}
+        description={t(
+          "chatAppearance.messageOpacity.description",
+          "Adjusts message bubble backgrounds without fading the message text."
+        )}
+        {...getResetProps(
+          chatMessageOpacity,
+          CHAT_MESSAGE_OPACITY_SETTING.defaultValue,
+          setChatMessageOpacity
+        )}
+        control={renderOpacityControl(
+          chatMessageOpacity,
+          setChatMessageOpacity,
+          t("chatAppearance.messageOpacity.label", "Message window opacity")
+        )}
+      />
+
+      <SettingRow
+        label={t(
+          "chatAppearance.characterImageOpacity.label",
+          "Character image opacity"
+        )}
+        description={t(
+          "chatAppearance.characterImageOpacity.description",
+          "Adjusts character portraits and assistant avatars in chat."
+        )}
+        {...getResetProps(
+          chatCharacterImageOpacity,
+          CHAT_CHARACTER_IMAGE_OPACITY_SETTING.defaultValue,
+          setChatCharacterImageOpacity
+        )}
+        control={renderOpacityControl(
+          chatCharacterImageOpacity,
+          setChatCharacterImageOpacity,
+          t(
+            "chatAppearance.characterImageOpacity.label",
+            "Character image opacity"
+          )
+        )}
       />
 
       <div className="pt-4">

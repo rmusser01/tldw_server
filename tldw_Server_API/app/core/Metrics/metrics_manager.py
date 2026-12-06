@@ -5,9 +5,10 @@ This module provides a unified interface for all metric operations,
 supporting both OpenTelemetry and fallback implementations.
 """
 
-import hashlib
+import hmac
 import os
 import re
+import secrets
 import statistics
 import threading
 import time
@@ -19,8 +20,9 @@ from typing import Any, Callable, Optional
 
 from loguru import logger
 
-from .telemetry import OTEL_AVAILABLE, get_telemetry_manager
+from .email_metrics import iter_email_metric_definitions
 from .stt_metrics import iter_stt_metric_definitions
+from .telemetry import OTEL_AVAILABLE, get_telemetry_manager
 
 if OTEL_AVAILABLE:
     from opentelemetry.metrics import CallbackOptions, Observation
@@ -59,6 +61,10 @@ class MetricsRegistry:
     _PROM_METRIC_NAME_RE = re.compile(r"[^a-zA-Z0-9_:]")
     _PROM_LABEL_KEY_RE = re.compile(r"[^a-zA-Z0-9_]")
     _SENSITIVE_LABEL_RENAMES = {"user_id": "user_hash"}
+    _SENSITIVE_LABEL_HASH_ENV = "METRICS_SENSITIVE_LABEL_HASH_KEY"
+    _SENSITIVE_LABEL_HASH_FALLBACK_ENV = "TLDW_LOG_HASH_SECRET"
+    _SENSITIVE_LABEL_HASH_FALLBACK_KEY = secrets.token_bytes(32)
+    _sensitive_label_hash_fallback_warned = False
 
     def __init__(self):
         """Initialize the metrics registry."""
@@ -153,14 +159,44 @@ class MetricsRegistry:
         return normalized
 
     @staticmethod
-    def _hash_sensitive_label_value(value: Any) -> str:
+    def _env_truthy(name: str) -> bool:
+        return str(os.getenv(name) or "").strip().lower() in {"1", "true", "yes", "on"}
+
+    @classmethod
+    def _sensitive_label_hash_key(cls) -> bytes:
+        raw_secret = os.getenv(cls._SENSITIVE_LABEL_HASH_ENV) or os.getenv(
+            cls._SENSITIVE_LABEL_HASH_FALLBACK_ENV
+        )
+        if raw_secret:
+            return raw_secret.encode("utf-8")
+        if cls._env_truthy("METRICS_REQUIRE_SENSITIVE_LABEL_HASH_KEY") or cls._env_truthy(
+            "TLDW_ENFORCE_LOG_HASH_SECRET"
+        ):
+            raise RuntimeError(
+                "METRICS_SENSITIVE_LABEL_HASH_KEY or TLDW_LOG_HASH_SECRET is required for sensitive metric labels"
+            )
+        if not cls._sensitive_label_hash_fallback_warned:
+            logger.warning(
+                "MetricsRegistry using process-local sensitive label hash key; set {} for stable hashes",
+                cls._SENSITIVE_LABEL_HASH_ENV,
+            )
+            cls._sensitive_label_hash_fallback_warned = True
+        return cls._SENSITIVE_LABEL_HASH_FALLBACK_KEY
+
+    @classmethod
+    def _hash_sensitive_label_value(cls, value: Any) -> str:
         """Return a stable non-reversible public label value."""
         if value is None:
             return "unknown"
         value_str = str(value)
         if not value_str:
             return "unknown"
-        digest = hashlib.sha256(value_str.encode("utf-8")).hexdigest()[:16]
+        digest = hmac.digest(
+            cls._sensitive_label_hash_key(),
+            # lgtm[py/weak-sensitive-data-hashing]: HMAC-SHA256 is used for label pseudonymization, not password storage.
+            value_str.encode("utf-8"),
+            "sha256",
+        ).hex()[:16]
         return f"u_{digest}"
 
     @classmethod
@@ -407,6 +443,14 @@ class MetricsRegistry:
                 description="Cumulative LLM API cost in dollars",
                 unit="$",
                 labels=["provider", "model"]
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="llm_quota_refusals_total",
+                type=MetricType.COUNTER,
+                description="LLM work refused because a user was over an LLM quota",
+                labels=["category"],
             )
         )
         # Detailed LLM usage variants for dashboards
@@ -1379,6 +1423,57 @@ class MetricsRegistry:
                 labels=["path_kind", "outcome"],
             )
         )
+        for definition in iter_email_metric_definitions():
+            self.register_metric(
+                MetricDefinition(**{**definition, "type": MetricType(definition["type"])})
+            )
+
+        self.register_metric(
+            MetricDefinition(
+                name="email_native_persist_total",
+                type=MetricType.COUNTER,
+                description="Native email persistence outcomes by path",
+                labels=["path_kind", "outcome"],
+            )
+        )
+
+        # Email query helpers emit only fixed phase and boolean-presence labels.
+        self.register_metric(
+            MetricDefinition(
+                name="email_native_search_requests_total",
+                type=MetricType.COUNTER,
+                description="Native email search attempts and outcomes",
+                labels=["phase", "query_present", "include_deleted"],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="email_native_search_parse_failures_total",
+                type=MetricType.COUNTER,
+                description="Native email search query and cursor validation failures",
+                labels=["query_present", "include_deleted"],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="email_native_search_duration_seconds",
+                type=MetricType.HISTOGRAM,
+                description="Native email search duration including failed attempts",
+                unit="s",
+                labels=["query_present", "include_deleted"],
+                buckets=[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="email_native_search_results_total",
+                type=MetricType.HISTOGRAM,
+                description="Matching message count per successful native email search",
+                unit="messages",
+                labels=["query_present", "include_deleted"],
+                buckets=[0, 1, 5, 10, 25, 50, 100, 250, 500, 1000, 10000],
+            )
+        )
 
         self.register_metric(
             MetricDefinition(
@@ -1388,6 +1483,34 @@ class MetricsRegistry:
                 unit="s",
                 labels=["provider", "model"],
                 buckets=[0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1]
+            )
+        )
+
+        # Quiz generation: bounded profile/source labels shared by every client.
+        self.register_metric(
+            MetricDefinition(
+                name="quiz_generation_requests_total",
+                type=MetricType.COUNTER,
+                description="Quiz generation attempts entering the shared generation service",
+                labels=["profile", "source_type"],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="quiz_generation_outcomes_total",
+                type=MetricType.COUNTER,
+                description="Completed quiz generation attempts by outcome",
+                labels=["profile", "source_type", "outcome"],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="quiz_generation_duration_seconds",
+                type=MetricType.HISTOGRAM,
+                description="End-to-end quiz generation duration including failed and cancelled attempts",
+                unit="s",
+                labels=["profile", "source_type", "outcome"],
+                buckets=[0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600],
             )
         )
 
@@ -1924,7 +2047,7 @@ class MetricsRegistry:
                 return
 
             definition = self.metrics[metric_name]
-            label_key = self._normalize_label_key(labels)
+            label_key = tuple(sorted((labels or {}).items()))
             store_sample = True
 
             if definition.type == MetricType.COUNTER and value < 0:

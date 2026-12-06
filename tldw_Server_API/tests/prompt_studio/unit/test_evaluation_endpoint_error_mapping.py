@@ -1,6 +1,6 @@
 import pytest
-from fastapi import BackgroundTasks
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
+from loguru import logger
 
 from tldw_Server_API.app.api.v1.endpoints.prompt_studio import (
     prompt_studio_evaluations as evaluations_endpoint,
@@ -12,10 +12,19 @@ from tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_evaluation
     list_evaluations,
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_schemas import EvaluationCreate
+from tldw_Server_API.app.core.AuthNZ.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError
 
-
 pytestmark = pytest.mark.unit
+
+
+def test_prompt_studio_maps_revoked_credential_scope_to_forbidden() -> None:
+    mapped = evaluations_endpoint._prompt_studio_credential_http_exception(
+        ByokResolutionError("credential_scope_revoked", "openai")
+    )
+
+    assert mapped.status_code == 403
+    assert mapped.detail["error_code"] == "credential_scope_revoked"
 
 
 class _FakePsLogger:
@@ -34,7 +43,13 @@ class _FakePsLogger:
         self.exception_calls.append((args, kwargs))
 
 
+class _AuthorizedListDb:
+    def get_project(self, project_id):
+        return {"id": project_id, "user_id": "tester"}
+
+
 _SENSITIVE_MARKERS = (
+    "byok-secret-sentinel",
     "driver failed",
     "driver exploded",
     "/private/tmp/prompt-studio.db",
@@ -67,25 +82,27 @@ def _assert_sanitized_debug_log(
         assert marker not in rendered_calls
 
 
+def _assert_detached_http_exception(exc: HTTPException) -> None:
+    assert exc.__cause__ is None
+    assert exc.__context__ is None
+
+
 def _patch_prompt_studio_request_logging(
     monkeypatch: pytest.MonkeyPatch,
 ) -> _FakePsLogger:
     ps_logger = _FakePsLogger()
     monkeypatch.setattr(
-        evaluations_endpoint,
-        "ensure_request_id",
+        "tldw_Server_API.app.core.Logging.log_context.ensure_request_id",
         lambda _request: "req-1",
         raising=True,
     )
     monkeypatch.setattr(
-        evaluations_endpoint,
-        "ensure_traceparent",
+        "tldw_Server_API.app.core.Logging.log_context.ensure_traceparent",
         lambda _request: "tp-1",
         raising=True,
     )
     monkeypatch.setattr(
-        evaluations_endpoint,
-        "get_ps_logger",
+        "tldw_Server_API.app.core.Logging.log_context.get_ps_logger",
         lambda **_kwargs: ps_logger,
         raising=True,
     )
@@ -110,7 +127,10 @@ class _BrokenCreateEvaluationManager:
         pass
 
     async def run_evaluation_async(self, *_args, **_kwargs):
-        raise DatabaseError("driver failed /private/tmp/prompt-studio.db")
+        try:
+            raise RuntimeError("driver failed /private/tmp/prompt-studio.db")
+        except RuntimeError as private_error:
+            raise DatabaseError("driver failed /private/tmp/prompt-studio.db") from private_error
 
 
 class _UnexpectedConnectionDb:
@@ -118,42 +138,16 @@ class _UnexpectedConnectionDb:
         raise RuntimeError("driver exploded /private/tmp/prompt-studio.db")
 
 
-class _ColumnCheckFailureCursor:
-    def __init__(self):
-        self.rowcount = 0
-        self._execute_count = 0
+class _DeleteDb:
+    """delete_evaluation reports whether a row existed; the table has no soft delete."""
 
-    def execute(self, *_args, **_kwargs):
-        self._execute_count += 1
-        if self._execute_count == 1:
-            raise RuntimeError("driver exploded /private/tmp/prompt-studio.db")
-        self.rowcount = 1
+    def __init__(self, exists: bool):
+        self.exists = exists
+        self.deleted: list[int] = []
 
-    def fetchall(self):
-        return []
-
-
-class _ColumnCheckFailureConnection:
-    def __init__(self):
-        self.cursor_instance = _ColumnCheckFailureCursor()
-        self.committed = False
-
-    def cursor(self):
-        return self.cursor_instance
-
-    def commit(self):
-        self.committed = True
-
-
-class _ColumnCheckFailureDb:
-    backend_type = "sqlite"
-    backend = None
-
-    def __init__(self):
-        self.connection = _ColumnCheckFailureConnection()
-
-    def get_connection(self):
-        return self.connection
+    def delete_evaluation(self, evaluation_id: int) -> bool:
+        self.deleted.append(evaluation_id)
+        return self.exists
 
 
 class _UnexpectedEvaluationManager:
@@ -169,69 +163,149 @@ class _UnexpectedCreateEvaluationManager:
         pass
 
     async def run_evaluation_async(self, *_args, **_kwargs):
-        raise RuntimeError("driver exploded /private/tmp/prompt-studio.db")
+        try:
+            raise ValueError("driver exploded /private/tmp/prompt-studio.db")
+        except ValueError as private_error:
+            raise RuntimeError("driver exploded /private/tmp/prompt-studio.db") from private_error
 
 
-class _NoByokResolution:
+class _NoProviderCredentials:
     api_key = None
     app_config = None
-    uses_byok = False
+    credentials_resolved = True
 
-    async def touch_last_used(self):
+
+class _NoCredentialRuntime:
+    async def resolve(self, *_args, **_kwargs):
+        return _NoProviderCredentials()
+
+    async def mark_used(self, *_args, **_kwargs):
         return None
+
+    async def close(self):
+        return None
+
+
+def _patch_no_credentials_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
+        lambda **_kwargs: _NoCredentialRuntime(),
+        raising=True,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
+        lambda *_args: (None, [], [], False),
+        raising=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_evaluation_detaches_byok_error_graph(monkeypatch):
+    logs: list[str] = []
+
+    class _BoundEvaluationDb:
+        @staticmethod
+        def get_prompt_with_project(
+            prompt_id: int,
+            include_deleted: bool = False,
+        ) -> dict[str, int]:
+            return {"id": prompt_id, "project_id": 42}
+
+        @staticmethod
+        def get_project(project_id: int) -> dict[str, str | int]:
+            return {"id": project_id, "user_id": "1"}
+
+    class _ChainedByokRuntime:
+        async def resolve(self, *_args, **_kwargs):
+            try:
+                raise RuntimeError(
+                    "byok-secret-sentinel /private/tmp/prompt-studio.db"
+                )
+            except RuntimeError as private_error:
+                raise ByokResolutionError(
+                    "credential_store_unavailable",
+                    "openai",
+                ) from private_error
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
+        lambda **_kwargs: _ChainedByokRuntime(),
+        raising=True,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
+        lambda *_args: (1, [], [], False),
+        raising=True,
+    )
+
+    sink_id = logger.add(logs.append, format="{message}")
+    try:
+        with pytest.raises(HTTPException) as exc_info:
+            await create_evaluation(
+                evaluation=EvaluationCreate(
+                    project_id=42,
+                    prompt_id=7,
+                    config={"provider": "openai", "model_name": "model-a"},
+                ),
+                background_tasks=BackgroundTasks(),
+                request=object(),
+                db=_BoundEvaluationDb(),
+                user_context={"user_id": "1", "is_admin": False},
+            )
+    finally:
+        logger.remove(sink_id)
+
+    assert exc_info.value.status_code == 503
+    assert "byok-secret-sentinel" not in repr(exc_info.value.detail)
+    assert "byok-secret-sentinel" not in "".join(logs)
+    _assert_detached_http_exception(exc_info.value)
 
 
 @pytest.mark.asyncio
 async def test_create_evaluation_maps_database_error(monkeypatch):
     ps_logger = _patch_prompt_studio_request_logging(monkeypatch)
     monkeypatch.setattr(
-        evaluations_endpoint,
-        "EvaluationManager",
+        "tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager.EvaluationManager",
         _BrokenCreateEvaluationManager,
         raising=True,
     )
-    monkeypatch.setattr(
-        evaluations_endpoint,
-        "_is_prompt_studio_test_mode",
-        lambda: True,
-        raising=True,
-    )
 
-    async def _fake_resolve_byok_credentials(*_args, **_kwargs):
-        return _NoByokResolution()
+    _patch_no_credentials_runtime(monkeypatch)
 
-    monkeypatch.setattr(
-        evaluations_endpoint,
-        "resolve_byok_credentials",
-        _fake_resolve_byok_credentials,
-        raising=True,
-    )
-
-    with pytest.raises(HTTPException) as exc_info:
-        await create_evaluation(
-            evaluation=EvaluationCreate(
-                project_id=42,
-                prompt_id=7,
-                name="Broken Eval",
-                test_case_ids=[],
-            ),
-            background_tasks=BackgroundTasks(),
-            request=object(),
-            db=object(),
-            user_context={"user_id": "tester"},
-        )
+    logs: list[str] = []
+    sink_id = logger.add(logs.append, format="{message}")
+    try:
+        with pytest.raises(HTTPException) as exc_info:
+            await create_evaluation(
+                evaluation=EvaluationCreate(
+                    project_id=42,
+                    prompt_id=7,
+                    name="Broken Eval",
+                    test_case_ids=[],
+                ),
+                background_tasks=BackgroundTasks(),
+                request=object(),
+                db=object(),
+                user_context={"user_id": "tester"},
+            )
+    finally:
+        logger.remove(sink_id)
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Failed to create evaluation"
+    _assert_detached_http_exception(exc_info.value)
     _assert_sanitized_endpoint_error_log(ps_logger, "Failed to create evaluation")
+    assert all(marker not in "".join(logs) for marker in _SENSITIVE_MARKERS)
 
 
 @pytest.mark.asyncio
 async def test_list_evaluations_maps_database_error(monkeypatch):
     ps_logger = _patch_prompt_studio_request_logging(monkeypatch)
     monkeypatch.setattr(
-        evaluations_endpoint,
-        "EvaluationManager",
+        "tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager.EvaluationManager",
         _BrokenEvaluationManager,
         raising=True,
     )
@@ -243,12 +317,13 @@ async def test_list_evaluations_maps_database_error(monkeypatch):
             prompt_id=None,
             limit=100,
             offset=0,
-            db=object(),
-            user_context={"user_id": "tester"},
+            db=_AuthorizedListDb(),
+            user_context={"user_id": "tester", "is_admin": False},
         )
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Failed to list evaluations"
+    _assert_detached_http_exception(exc_info.value)
     _assert_sanitized_endpoint_error_log(ps_logger, "Failed to list evaluations")
 
 
@@ -266,6 +341,7 @@ async def test_get_evaluation_maps_database_error(monkeypatch):
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Failed to get evaluation"
+    _assert_detached_http_exception(exc_info.value)
     _assert_sanitized_endpoint_error_log(ps_logger, "Failed to get evaluation")
 
 
@@ -283,55 +359,39 @@ async def test_delete_evaluation_maps_database_error(monkeypatch):
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Failed to delete evaluation"
+    _assert_detached_http_exception(exc_info.value)
     _assert_sanitized_endpoint_error_log(ps_logger, "Failed to delete evaluation")
 
 
 @pytest.mark.asyncio
-async def test_delete_evaluation_column_check_failure_log_is_sanitized(monkeypatch):
-    logger_stub = _FakePsLogger()
-    monkeypatch.setattr(evaluations_endpoint, "logger", logger_stub, raising=True)
-    db = _ColumnCheckFailureDb()
+async def test_delete_evaluation_deletes_through_the_repository():
+    db = _DeleteDb(exists=True)
 
-    result = await delete_evaluation(
-        evaluation_id=42,
-        request=object(),
-        db=db,
-        user_context={"user_id": "tester"},
-    )
+    result = await delete_evaluation(evaluation_id=42, request=object(), db=db, user_context={"user_id": "tester"})
 
     assert result == {"message": "Evaluation 42 deleted successfully"}
-    assert db.connection.committed is True
-    _assert_sanitized_debug_log(
-        logger_stub,
-        "Failed to check prompt_studio_evaluations columns",
-    )
+    assert db.deleted == [42]
+
+
+@pytest.mark.asyncio
+async def test_delete_missing_evaluation_is_404():
+    with pytest.raises(HTTPException) as exc_info:
+        await delete_evaluation(
+            evaluation_id=42, request=object(), db=_DeleteDb(exists=False), user_context={"user_id": "tester"}
+        )
+    assert exc_info.value.status_code == 404
 
 
 @pytest.mark.asyncio
 async def test_create_evaluation_sanitizes_unexpected_error(monkeypatch):
     ps_logger = _patch_prompt_studio_request_logging(monkeypatch)
     monkeypatch.setattr(
-        evaluations_endpoint,
-        "EvaluationManager",
+        "tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager.EvaluationManager",
         _UnexpectedCreateEvaluationManager,
         raising=True,
     )
-    monkeypatch.setattr(
-        evaluations_endpoint,
-        "_is_prompt_studio_test_mode",
-        lambda: True,
-        raising=True,
-    )
 
-    async def _fake_resolve_byok_credentials(*_args, **_kwargs):
-        return _NoByokResolution()
-
-    monkeypatch.setattr(
-        evaluations_endpoint,
-        "resolve_byok_credentials",
-        _fake_resolve_byok_credentials,
-        raising=True,
-    )
+    _patch_no_credentials_runtime(monkeypatch)
 
     with pytest.raises(HTTPException) as exc_info:
         await create_evaluation(
@@ -349,6 +409,7 @@ async def test_create_evaluation_sanitizes_unexpected_error(monkeypatch):
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Failed to create evaluation"
+    _assert_detached_http_exception(exc_info.value)
     _assert_sanitized_endpoint_error_log(ps_logger, "Failed to create evaluation")
 
 
@@ -356,8 +417,7 @@ async def test_create_evaluation_sanitizes_unexpected_error(monkeypatch):
 async def test_list_evaluations_sanitizes_unexpected_error(monkeypatch):
     ps_logger = _patch_prompt_studio_request_logging(monkeypatch)
     monkeypatch.setattr(
-        evaluations_endpoint,
-        "EvaluationManager",
+        "tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager.EvaluationManager",
         _UnexpectedEvaluationManager,
         raising=True,
     )
@@ -369,12 +429,13 @@ async def test_list_evaluations_sanitizes_unexpected_error(monkeypatch):
             prompt_id=None,
             limit=100,
             offset=0,
-            db=object(),
-            user_context={"user_id": "tester"},
+            db=_AuthorizedListDb(),
+            user_context={"user_id": "tester", "is_admin": False},
         )
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Failed to list evaluations"
+    _assert_detached_http_exception(exc_info.value)
     _assert_sanitized_endpoint_error_log(ps_logger, "Failed to list evaluations")
 
 
@@ -392,6 +453,7 @@ async def test_get_evaluation_sanitizes_unexpected_error(monkeypatch):
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Failed to get evaluation"
+    _assert_detached_http_exception(exc_info.value)
     _assert_sanitized_endpoint_error_log(ps_logger, "Failed to get evaluation")
 
 
@@ -409,4 +471,5 @@ async def test_delete_evaluation_sanitizes_unexpected_error(monkeypatch):
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Failed to delete evaluation"
+    _assert_detached_http_exception(exc_info.value)
     _assert_sanitized_endpoint_error_log(ps_logger, "Failed to delete evaluation")

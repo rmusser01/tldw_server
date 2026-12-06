@@ -11,19 +11,53 @@ on:
           - testpypi
           - pypi
         default: testpypi
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
 
+concurrency:
+  group: publish-pypi-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build:
-    name: Build Distributions
+  qualify:
+    name: Qualify the publication commit
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: read
+
+  rolling-image:
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' &&
+      needs.qualify.result == 'success' && needs.qualify.outputs.qualified == 'true'
+    needs: qualify
+    uses: ./.github/workflows/publish-ghcr-main.yml
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+
+  detect-version:
+    name: Detect PyPI Version
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.detect.outputs.version }}
+      published: ${{ steps.detect.outputs.published }}
+      should_publish: ${{ steps.detect.outputs.should_publish }}
+      reason: ${{ steps.detect.outputs.reason }}
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Python
@@ -31,25 +65,157 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install packaging tools
+      - name: Detect package version on PyPI
+        id: detect
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import time
+          import tomllib
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from pathlib import Path
+
+          project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]
+          name = project["name"]
+          version = project["version"]
+          event_name = os.environ["GITHUB_EVENT_NAME"]
+          url = f"https://pypi.org/pypi/{urllib.parse.quote(name)}/json"
+
+          published = False
+          reason = "manual_dispatch"
+
+          candidate = event_name == "push"
+          if candidate:
+              before = os.environ["BEFORE_SHA"]
+              if not re.fullmatch(r"[0-9a-f]{40}", before):
+                  raise SystemExit("Expected an exact push base SHA")
+              if before != "0" * 40:
+                  changed = subprocess.check_output([
+                      "git", "diff", "--name-only", before, os.environ["GITHUB_SHA"], "--",
+                      "pyproject.toml", ".github/workflows/publish-pypi.yml",
+                  ])
+                  candidate = bool(changed)
+              if not candidate:
+                  reason = "publish_paths_unchanged"
+
+          if candidate:
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "Accept": "application/json",
+                      "User-Agent": "tldw-server-publish-workflow",
+                  },
+              )
+              payload = None
+              last_error = None
+              for attempt in range(3):
+                  try:
+                      with urllib.request.urlopen(request, timeout=15) as response:
+                          payload = json.load(response)
+                      break
+                  except urllib.error.HTTPError as exc:
+                      if exc.code == 404:
+                          payload = {"releases": {}}
+                          break
+                      last_error = exc
+                  except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+                      last_error = exc
+                  if attempt < 2:
+                      time.sleep(2 ** attempt)
+              if payload is None:
+                  print(f"PyPI lookup failed for {name} {version}: {last_error}", file=sys.stderr)
+                  published = True
+                  reason = "pypi_lookup_failed"
+              else:
+                  published = version in payload.get("releases", {})
+                  reason = "already_published" if published else "missing_from_pypi"
+
+          should_publish = candidate and not published and reason != "pypi_lookup_failed"
+
+
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              print(f"version={version}", file=output)
+              print(f"published={str(published).lower()}", file=output)
+              print(f"should_publish={str(should_publish).lower()}", file=output)
+              print(f"reason={reason}", file=output)
+
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          summary.write_text(
+              "\n".join(
+                  [
+                      "## PyPI publish decision",
+                      "",
+                      f"- Package: `{name}`",
+                      f"- Version: `{version}`",
+                      f"- Event: `{event_name}`",
+                      f"- Already on PyPI: `{str(published).lower()}`",
+                      f"- Auto publish: `{str(should_publish).lower()}`",
+                      f"- Reason: `{reason}`",
+                  ]
+              )
+              + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+  release-gate:
+    name: Release Contract Gate
+    needs: detect-version
+    if: ${{ github.event_name == 'workflow_dispatch' || needs.detect-version.outputs.should_publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+
+      - name: Install FFmpeg and PortAudio (Linux)
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'false'
+          install-portaudio: 'true'
+
+      - name: Setup Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install build twine setuptools wheel loguru
+          python -m pip install -e ".[dev]"
 
-      - name: Build and validate package
-        run: make pypi-check
+      - name: Run release contract tests
+        timeout-minutes: 5
+        run: |
+          python -m pytest -q \
+            tldw_Server_API/tests/CI/test_pypi_workflow_contracts.py
 
-      - name: Upload dist artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: tldw-server-pypi-dist
-          path: dist/*
-          if-no-files-found: error
+      - name: Run minimal startup smoke
+        timeout-minutes: 5
+        run: python Helper_Scripts/ci/minimal_env_smoke.py --timeout 150
 
   publish-testpypi:
     name: Publish to TestPyPI
-    needs: build
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi' }}
+    needs:
+      - detect-version
+      - release-gate
+      - qualify
+    if: >-
+      always() && !cancelled() &&
+      needs.detect-version.result == 'success' && needs.release-gate.result == 'success' &&
+      needs.qualify.result == 'success' && needs.qualify.outputs.qualified == 'true' &&
+      github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -60,18 +226,26 @@ jobs:
       - name: Download dist artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: tldw-server-pypi-dist
+          name: tldw-server-qualified-dist
           path: dist
 
       - name: Publish to TestPyPI
-        uses: pypa/gh-action-pypi-publish@ed0c53931b1dc9bd32cbe73a98c7f6766f8a527e
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
           repository-url: https://test.pypi.org/legacy/
 
   publish-pypi:
     name: Publish to PyPI
-    needs: build
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'pypi' }}
+    needs:
+      - detect-version
+      - release-gate
+      - qualify
+    if: >-
+      always() && !cancelled() &&
+      needs.detect-version.result == 'success' && needs.release-gate.result == 'success' &&
+      needs.qualify.result == 'success' && needs.qualify.outputs.qualified == 'true' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.target == 'pypi') ||
+       (github.event_name == 'push' && needs.detect-version.outputs.should_publish == 'true'))
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -82,8 +256,8 @@ jobs:
       - name: Download dist artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: tldw-server-pypi-dist
+          name: tldw-server-qualified-dist
           path: dist
 
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@ed0c53931b1dc9bd32cbe73a98c7f6766f8a527e
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086

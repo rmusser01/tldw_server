@@ -6,13 +6,13 @@ Implements JSON-RPC 2.0 with enhanced error handling and request routing.
 
 import asyncio
 import contextlib
+import contextvars
 import inspect
 import json
 import re
 import secrets
 import time
 import uuid
-from collections import OrderedDict
 from datetime import datetime, timezone
 from enum import IntEnum
 from typing import Any, Callable, Literal, Optional, Union
@@ -35,7 +35,7 @@ from mcp_unified.interfaces.path_scope import PathScopeCandidate
 from mcp_unified.tool_use_reporting.models import ToolUseEvent, ToolUseStatus
 
 from ..exception_types import PromptCatalogError
-from .auth.authnz_rbac import Action, Resource
+from .auth.authnz_rbac import Action, PermissionContext, Resource
 from .auth.rate_limiter import RateLimitExceeded
 from .config import get_config
 from .interfaces.runtime import (
@@ -74,6 +74,9 @@ from .protocol_types import (
     _has_trusted_compat_claims,
 )
 from .protocol_types import (
+    AuthenticatedExecutionScope as AuthenticatedExecutionScope,
+)
+from .protocol_types import (
     _metadata_claim_values as _metadata_claim_values,
 )
 from .protocol_types import (
@@ -87,21 +90,14 @@ from .protocol_types import (
 )
 from .tool_execution import ToolExecutionCoordinator, ToolExecutionDependencies, ToolExecutionReporter
 from .tool_execution.hooks import ToolExecutionHooks
+from .tool_execution.idempotency import IdempotencyManager, RedisError
+from .tool_execution.models import PreparedExecutionPolicy
 from .tool_execution.runtime import ToolExecutionRuntime
 from .tool_execution.security import ToolExecutionSecurity
 from .tool_observability import ensure_tool_definition_eval_metadata
-
-try:  # pragma: no cover - optional dependency
-    from redis.exceptions import RedisError
-except ImportError:  # pragma: no cover - redis not installed
-    class RedisError(Exception):
-        """Fallback RedisError when redis-py is unavailable."""
-        pass
-
-
-# Redis exceptions can include connection URLs and credentials; keep logs sanitized.
-def _redact_redis_error(exc: Exception) -> str:
-    return f"{exc.__class__.__name__}: Redis connection error - details redacted"
+from .transport.guarded_slides_websocket import (
+    is_guarded_slides_websocket_metadata,
+)
 
 
 # JSON-RPC 2.0 Error Codes
@@ -122,7 +118,6 @@ class ErrorCode(IntEnum):
 
 
 _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS = (
-    asyncio.CancelledError,
     asyncio.TimeoutError,
     AssertionError,
     AttributeError,
@@ -147,6 +142,9 @@ _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS = (
 
 _MCP_TOOL_EXECUTION_ERROR = "tool_execution_error"
 _TRUTHY_VALUES = {"1", "true", "yes", "y", "on"}
+_ACTIVE_BATCHED_RBAC_CHECK: contextvars.ContextVar[
+    Optional[tuple[Any, Any, Callable[..., Any]]]
+] = contextvars.ContextVar("_active_batched_rbac_check", default=None)
 
 
 def _is_truthy(value: Any) -> bool:
@@ -187,11 +185,6 @@ def _validate_jsonrpc_id(value: Any) -> Any:
     if not _jsonrpc_id_is_valid(value):
         raise ValueError("JSON-RPC id must be a string, integer, or null")
     return value
-
-
-async def _no_redis_client_factory(**_kwargs: Any) -> None:
-    """Fallback Redis factory used when embedders do not provide Redis support."""
-    return None
 
 
 class MCPRequest(BaseModel):
@@ -266,304 +259,6 @@ class MCPResponse(BaseModel):
             if self.error is not None and self.result is not None:
                 raise ValueError("Response cannot have both result and error")
             return self
-
-
-class IdempotencyManager:
-    """Idempotency manager with Redis backing and local lock fallback."""
-
-    def __init__(self, redis_client_factory: Optional[Callable[..., Any]] = None) -> None:
-        self._local_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
-        self._local_bindings: OrderedDict[str, tuple[float, str]] = OrderedDict()
-        self._local_locks: dict[str, asyncio.Lock] = {}
-        self._local_guard = asyncio.Lock()
-        self._redis_client: Any | None = None
-        self._redis_ready = False
-        self._redis_attempted = False
-        self._redis_guard = asyncio.Lock()
-        self._redis_client_factory = redis_client_factory or _no_redis_client_factory
-
-    def _prune_local_locks(self) -> None:
-        """Drop stale local locks once their cache/binding entries are gone."""
-        active_keys = set(self._local_cache.keys()) | set(self._local_bindings.keys())
-        stale_keys = [
-            key
-            for key, lock in self._local_locks.items()
-            if key not in active_keys and not lock.locked()
-        ]
-        for key in stale_keys:
-            with contextlib.suppress(_MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS):
-                del self._local_locks[key]
-
-    async def _ensure_redis(self) -> bool:
-        if self._redis_attempted:
-            return self._redis_ready
-        async with self._redis_guard:
-            if self._redis_attempted:
-                return self._redis_ready
-            self._redis_attempted = True
-            cfg = get_config()
-            params = cfg.get_redis_connection_params()
-            if not params:
-                self._redis_ready = False
-                return False
-            url = params.pop("url", None)
-            try:
-                self._redis_client = await self._redis_client_factory(
-                    preferred_url=url,
-                    decode_responses=True,
-                    fallback_to_fake=False,
-                    context="mcp_idempotency",
-                    redis_kwargs=params,
-                )
-                if self._redis_client is None:
-                    logger.warning(
-                        "MCP idempotency Redis unavailable; falling back to local locks. "
-                        "Error: Redis client factory returned None for context=mcp_idempotency",
-                    )
-                    self._redis_client = None
-                    self._redis_ready = False
-                    return False
-                self._redis_ready = True
-            except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(
-                    "MCP idempotency Redis unavailable; falling back to local locks. Error: {}",
-                    _redact_redis_error(exc),
-                )
-                self._redis_client = None
-                self._redis_ready = False
-            return self._redis_ready
-
-    def _local_get(self, cache_key: str, ttl: int) -> Optional[dict[str, Any]]:
-        item = self._local_cache.get(cache_key)
-        if not item:
-            return None
-        ts, payload = item
-        if time.time() - ts > ttl:
-            with contextlib.suppress(_MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS):
-                del self._local_cache[cache_key]
-            self._prune_local_locks()
-            return None
-        with contextlib.suppress(_MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS):
-            self._local_cache.move_to_end(cache_key)
-        return payload
-
-    def _local_put(self, cache_key: str, payload: dict[str, Any], ttl: int, max_size: int) -> None:
-        now = time.time()
-        self._local_cache[cache_key] = (now, payload)
-        with contextlib.suppress(_MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS):
-            self._local_cache.move_to_end(cache_key)
-        # Evict expired entries opportunistically
-        expired = [k for k, (ts, _) in self._local_cache.items() if now - ts > ttl]
-        for k in expired:
-            with contextlib.suppress(_MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS):
-                del self._local_cache[k]
-        # Enforce max size (LRU)
-        while len(self._local_cache) > max_size:
-            try:
-                self._local_cache.popitem(last=False)
-            except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
-                break
-        self._prune_local_locks()
-
-    def _local_get_binding(self, binding_key: str, ttl: int) -> Optional[str]:
-        item = self._local_bindings.get(binding_key)
-        if not item:
-            return None
-        ts, arguments_hash = item
-        if time.time() - ts > ttl:
-            with contextlib.suppress(_MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS):
-                del self._local_bindings[binding_key]
-            self._prune_local_locks()
-            return None
-        with contextlib.suppress(_MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS):
-            self._local_bindings.move_to_end(binding_key)
-        return arguments_hash
-
-    def _local_put_binding(self, binding_key: str, arguments_hash: str, ttl: int, max_size: int) -> None:
-        now = time.time()
-        self._local_bindings[binding_key] = (now, arguments_hash)
-        with contextlib.suppress(_MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS):
-            self._local_bindings.move_to_end(binding_key)
-        expired = [k for k, (ts, _) in self._local_bindings.items() if now - ts > ttl]
-        for k in expired:
-            with contextlib.suppress(_MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS):
-                del self._local_bindings[k]
-        while len(self._local_bindings) > max_size:
-            try:
-                self._local_bindings.popitem(last=False)
-            except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
-                break
-        self._prune_local_locks()
-
-    async def _get_local_lock(self, cache_key: str) -> asyncio.Lock:
-        async with self._local_guard:
-            lock = self._local_locks.get(cache_key)
-            if lock is None:
-                lock = asyncio.Lock()
-                self._local_locks[cache_key] = lock
-            return lock
-
-    async def _redis_get(self, client: Any, key: str) -> Optional[dict[str, Any]]:
-        raw = await client.get(key)
-        if not raw:
-            return None
-        try:
-            return json.loads(raw)
-        except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
-            return None
-
-    async def _redis_set(self, client: Any, key: str, payload: dict[str, Any], ttl: int) -> None:
-        data = json.dumps(payload, separators=(",", ":"), default=str)
-        await client.set(key, data, ex=ttl)
-
-    async def _redis_try_acquire(self, client: Any, key: str, token: str, ttl: int) -> bool:
-        resp = await client.set(key, token, nx=True, ex=ttl)
-        return bool(resp)
-
-    async def _redis_release(self, client: Any, key: str, token: str) -> None:
-        lua_script = (
-            "if redis.call('get', KEYS[1]) == ARGV[1] "
-            "then return redis.call('del', KEYS[1]) end"
-        )
-        with contextlib.suppress(_MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS):
-            await client.eval(lua_script, 1, key, token)
-
-    async def _redis_bind_arguments(self, client: Any, key: str, arguments_hash: str, ttl: int) -> bool:
-        binding_key = f"mcp:idemp:args:{key}"
-        created = await client.set(binding_key, arguments_hash, nx=True, ex=ttl)
-        if created:
-            return True
-        existing = await client.get(binding_key)
-        if existing is None:
-            # Key may have expired between checks; retry once.
-            created = await client.set(binding_key, arguments_hash, nx=True, ex=ttl)
-            if created:
-                return True
-            existing = await client.get(binding_key)
-        if existing is None:
-            return True
-        if existing == arguments_hash:
-            with contextlib.suppress(_MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS):
-                await client.expire(binding_key, ttl)
-            return True
-        return False
-
-    async def _run_local(
-        self,
-        cache_key: str,
-        execute_fn: Callable[[], Any],
-        *,
-        ttl: int,
-        max_size: int,
-    ) -> tuple[dict[str, Any], bool]:
-        async with self._local_guard:
-            cached = self._local_get(cache_key, ttl)
-        if cached is not None:
-            return cached, True
-
-        lock = await self._get_local_lock(cache_key)
-        try:
-            async with lock:
-                async with self._local_guard:
-                    cached = self._local_get(cache_key, ttl)
-                if cached is not None:
-                    return cached, True
-                result = await execute_fn()
-                async with self._local_guard:
-                    self._local_put(cache_key, result, ttl, max_size)
-                return result, False
-        finally:
-            async with self._local_guard:
-                self._prune_local_locks()
-
-    async def _run_redis(
-        self,
-        cache_key: str,
-        execute_fn: Callable[[], Any],
-        *,
-        ttl: int,
-        lock_ttl: int,
-    ) -> tuple[dict[str, Any], bool]:
-        client = self._redis_client
-        if client is None:
-            raise RuntimeError("Redis client not initialized")
-        result_key = f"mcp:idemp:result:{cache_key}"
-        lock_key = f"mcp:idemp:lock:{cache_key}"
-        cached = await self._redis_get(client, result_key)
-        if cached is not None:
-            return cached, True
-
-        poll_interval = 0.2
-        while True:
-            token = secrets.token_urlsafe(16)
-            acquired = await self._redis_try_acquire(client, lock_key, token, lock_ttl)
-            if acquired:
-                try:
-                    result = await execute_fn()
-                    await self._redis_set(client, result_key, result, ttl)
-                finally:
-                    await self._redis_release(client, lock_key, token)
-                return result, False
-
-            cached = await self._redis_get(client, result_key)
-            if cached is not None:
-                return cached, True
-            await asyncio.sleep(poll_interval)
-
-    async def run(
-        self,
-        cache_key: str,
-        execute_fn: Callable[[], Any],
-        *,
-        ttl: int,
-        max_size: int,
-        lock_ttl: int,
-    ) -> tuple[dict[str, Any], bool]:
-        if await self._ensure_redis():
-            try:
-                return await self._run_redis(
-                    cache_key,
-                    execute_fn,
-                    ttl=ttl,
-                    lock_ttl=lock_ttl,
-                )
-            except RedisError as exc:
-                logger.warning(
-                    "MCP idempotency Redis path failed; falling back to local locks. Error: {}",
-                    _redact_redis_error(exc),
-                )
-                self._redis_ready = False
-        return await self._run_local(cache_key, execute_fn, ttl=ttl, max_size=max_size)
-
-    async def bind_arguments(
-        self,
-        cache_key: str,
-        arguments_hash: str,
-        *,
-        ttl: int,
-        max_size: int,
-    ) -> bool:
-        if await self._ensure_redis():
-            try:
-                client = self._redis_client
-                if client is not None:
-                    return await self._redis_bind_arguments(client, cache_key, arguments_hash, ttl)
-            except RedisError as exc:
-                logger.warning(
-                    "MCP idempotency binding Redis path failed; falling back to local cache. Error: {}",
-                    _redact_redis_error(exc),
-                )
-                self._redis_ready = False
-
-        async with self._local_guard:
-            existing = self._local_get_binding(cache_key, ttl)
-            if existing is None:
-                self._local_put_binding(cache_key, arguments_hash, ttl, max_size)
-                return True
-            if existing != arguments_hash:
-                return False
-            self._local_put_binding(cache_key, arguments_hash, ttl, max_size)
-            return True
 
 
 class MCPProtocol:
@@ -661,6 +356,9 @@ class MCPProtocol:
         # Idempotency manager for write-capable tools
         self._idempotency = IdempotencyManager(
             redis_client_factory=self.dependencies.redis_client_factory,
+            on_degraded=lambda stage, _error_type: self.metrics.record_idempotency_degraded(
+                stage
+            ),
         )
         # Integrity secret for prepared tool call execution
         self._prepared_call_secret = secrets.token_bytes(32)
@@ -749,7 +447,6 @@ class MCPProtocol:
             noncritical_exceptions=_MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS,
             tool_execution_error=_MCP_TOOL_EXECUTION_ERROR,
             generic_exception_like=self._generic_exception_like,
-            make_idempotency_cache_key=ToolExecutionRuntime.make_idempotency_cache_key,
             run_post_tool_hooks=lambda **kwargs: self._run_post_tool_hooks(**kwargs),
         )
         self._tool_execution = ToolExecutionCoordinator(
@@ -970,6 +667,11 @@ class MCPProtocol:
         )
 
     async def _rbac_check(self, user_id: Optional[str], resource: Resource, action: Action, resource_id: Optional[str] = None) -> bool:
+        active = _ACTIVE_BATCHED_RBAC_CHECK.get()
+        if active is not None:
+            owner, policy, batched_fn = active
+            if owner is self and policy is self.rbac_policy:
+                return await batched_fn(user_id, resource, action, resource_id)
         return await self._tool_execution_security.rbac_check(
             user_id,
             resource,
@@ -1031,7 +733,13 @@ class MCPProtocol:
             scope_allows=self._scope_allows,
         )
 
-    async def _has_tool_permission(self, context: RequestContext, tool_name: str, *, is_write: Optional[bool] = None) -> bool:
+    async def _has_tool_permission(
+        self,
+        context: RequestContext,
+        tool_name: str,
+        *,
+        is_write: Optional[bool] = None,
+    ) -> bool:
         return await self._tool_execution_security.has_tool_permission(
             context,
             tool_name,
@@ -1041,6 +749,46 @@ class MCPProtocol:
             api_key_allows=self._api_key_allows,
             tool_authorization_names=self._tool_authorization_names,
         )
+
+    def _make_batched_rbac_check(self) -> Optional[Callable[..., Any]]:
+        """Build an rbac_check callback that resolves the permission context once per user.
+
+        The returned callback lazily resolves each caller's PermissionContext on
+        first use (so scope-only paths such as trusted compatibility claims
+        never query the RBAC backend) and then serves every subsequent check
+        for that user_id from the cached context. Returns None when the
+        configured policy does not support batched resolution, leaving the
+        per-call path unchanged.
+        """
+        policy = self.rbac_policy
+        resolve = getattr(policy, "resolve_permission_context", None)
+        check_with_context = getattr(policy, "check_permission_with_context", None)
+        if not callable(resolve) or not callable(check_with_context):
+            return None
+        resolved_by_user: dict[Optional[str], PermissionContext] = {}
+
+        async def _batched_rbac_check(
+            user_id: Optional[str],
+            resource: Resource,
+            action: Action,
+            resource_id: Optional[str] = None,
+        ) -> bool:
+            if not user_id:
+                return False
+            try:
+                ctx = resolved_by_user.get(user_id)
+                if ctx is None:
+                    result = resolve(user_id)
+                    ctx = await result if inspect.isawaitable(result) else result
+                    resolved_by_user[user_id] = ctx
+                allowed = check_with_context(ctx, resource, action, resource_id)
+                if inspect.isawaitable(allowed):
+                    allowed = await allowed
+                return bool(allowed)
+            except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
+                return False
+
+        return _batched_rbac_check
 
     async def _has_resource_permission(self, context: RequestContext, resource_uri: str, module_id: Optional[str]) -> bool:
         if await self._rbac_check(context.user_id, Resource.RESOURCE, Action.READ, resource_uri):
@@ -1194,26 +942,38 @@ class MCPProtocol:
         self,
         module: BaseModule,
         tool_args: Any,
+        *,
+        tool_name: str | None = None,
     ) -> Any:
-        return self._tool_execution_security.harden_and_sanitize_tool_arguments(module, tool_args)
+        return self._tool_execution_security.harden_and_sanitize_tool_arguments(
+            module, tool_args, tool_name=tool_name
+        )
 
     def _prepared_tool_call_payload(
         self,
         *,
         tool_name: str,
         module_id: str | None,
-        is_write: bool | None,
+        policy: PreparedExecutionPolicy,
         idempotency_cache_key: str | None,
+        normalized_idempotency_key_digest: str,
         arguments_hash: str | None,
         context_fingerprint: str,
+        idempotency_scope_fingerprint: str,
+        tool_definition_sha256: str,
+        scope_reporting_sha256: str,
     ) -> bytes:
         return ToolExecutionSecurity.prepared_tool_call_payload(
             tool_name=tool_name,
             module_id=module_id,
-            is_write=is_write,
+            policy=policy,
             idempotency_cache_key=idempotency_cache_key,
+            normalized_idempotency_key_digest=normalized_idempotency_key_digest,
             arguments_hash=arguments_hash,
             context_fingerprint=context_fingerprint,
+            idempotency_scope_fingerprint=idempotency_scope_fingerprint,
+            tool_definition_sha256=tool_definition_sha256,
+            scope_reporting_sha256=scope_reporting_sha256,
         )
 
     def _build_prepared_tool_call_integrity_tag(
@@ -1221,18 +981,26 @@ class MCPProtocol:
         *,
         tool_name: str,
         module_id: str | None,
-        is_write: bool | None,
+        policy: PreparedExecutionPolicy,
         idempotency_cache_key: str | None,
+        normalized_idempotency_key_digest: str,
         arguments_hash: str | None,
         context_fingerprint: str,
+        idempotency_scope_fingerprint: str,
+        tool_definition_sha256: str,
+        scope_reporting_sha256: str,
     ) -> str:
         return self._tool_execution_security.build_prepared_tool_call_integrity_tag(
             tool_name=tool_name,
             module_id=module_id,
-            is_write=is_write,
+            policy=policy,
             idempotency_cache_key=idempotency_cache_key,
+            normalized_idempotency_key_digest=normalized_idempotency_key_digest,
             arguments_hash=arguments_hash,
             context_fingerprint=context_fingerprint,
+            idempotency_scope_fingerprint=idempotency_scope_fingerprint,
+            tool_definition_sha256=tool_definition_sha256,
+            scope_reporting_sha256=scope_reporting_sha256,
         )
 
     def _verify_prepared_tool_call_integrity(
@@ -1911,7 +1679,13 @@ class MCPProtocol:
         data: Optional[Any]
     ) -> Optional[Any]:
         """Attach a structured hint for common error scenarios."""
+        metadata = self._error_recovery_metadata(code, message)
         if data is not None:
+            if isinstance(data, dict) and metadata and not any(key in data for key in ("governance", "approval")):
+                merged = dict(data)
+                for key, value in metadata.items():
+                    merged.setdefault(key, value)
+                return merged
             return data
 
         hint: Optional[str] = None
@@ -1932,8 +1706,48 @@ class MCPProtocol:
         elif code == ErrorCode.AUTHORIZATION_ERROR and "write tools are disabled" in lowered:
             hint = "Enable write tools (set MCP_DISABLE_WRITE_TOOLS=0) or switch to a read-only operation."
 
+        recovery: dict[str, Any] = dict(metadata or {})
         if hint:
-            return {"hint": hint}
+            recovery["hint"] = hint
+        return recovery or None
+
+    @staticmethod
+    def _error_recovery_metadata(code: ErrorCode, message: str) -> dict[str, str] | None:
+        """Return additive recovery metadata for known JSON-RPC errors."""
+        lowered = message.lower()
+        if code == ErrorCode.INVALID_PARAMS:
+            return {
+                "reason_code": "invalid_params",
+                "next_action": "Check the method parameters or tool input schema from tools/list before retrying.",
+            }
+        if code == ErrorCode.AUTHENTICATION_ERROR:
+            return {
+                "reason_code": "authentication_required",
+                "next_action": "Send Authorization: Bearer <token> or X-API-KEY with the request.",
+            }
+        if code == ErrorCode.AUTHORIZATION_ERROR:
+            if "write tools are disabled" in lowered:
+                return {
+                    "reason_code": "write_tools_disabled",
+                    "next_action": (
+                        "Enable write tools (set MCP_DISABLE_WRITE_TOOLS=0) "
+                        "or switch to a read-only operation."
+                    ),
+                }
+            return {
+                "reason_code": "permission_denied",
+                "next_action": "Use a token or API key with the required MCP permission.",
+            }
+        if code == ErrorCode.MODULE_ERROR:
+            return {
+                "reason_code": "module_unavailable",
+                "next_action": "Check /api/v1/mcp/status for problem_modules.",
+            }
+        if code == ErrorCode.TIMEOUT_ERROR:
+            return {
+                "reason_code": "upstream_unavailable",
+                "next_action": "Retry after checking the upstream module or external service.",
+            }
         return None
 
     async def _check_authorization(
@@ -2005,7 +1819,9 @@ class MCPProtocol:
                     module = await self.module_registry.find_module_for_tool(resource_id)
                     if module is not None:
                         tool_def = await self._resolve_tool_definition(module, resource_id)
-                        tool_args = self._harden_and_sanitize_tool_arguments(module, tool_args)
+                        tool_args = self._harden_and_sanitize_tool_arguments(
+                            module, tool_args, tool_name=resource_id
+                        )
                         is_write = self._resolve_write_classification(
                             module,
                             resource_id,
@@ -2184,6 +2000,18 @@ class MCPProtocol:
     ) -> dict[str, Any]:
         """List available tools"""
         tools = []
+        effective_policy = await self._resolve_effective_tool_policy(context)
+        discovery_policy = None
+        if isinstance(effective_policy, dict):
+            discovery_policy = dict(effective_policy)
+            allowed_patterns = [str(pattern).strip() for pattern in effective_policy.get("allowed_tools") or []]
+            # Discovery has no arguments; restricted allow rules keep the name conditionally available.
+            discovery_policy["allowed_tools"] = []
+            for pattern in allowed_patterns:
+                base, separator, _ = pattern.partition("(")
+                if separator and pattern.endswith(")") and self._tool_name_re.fullmatch(base.strip()):
+                    pattern = base.strip()
+                discovery_policy["allowed_tools"].append(pattern)
         catalog_filter = await self._resolve_catalog_tool_names(params, context)
         catalog_meta = self._catalog_filter_metadata(params, catalog_filter)
         modules = await self.module_registry.get_all_modules()
@@ -2196,56 +2024,78 @@ class MCPProtocol:
         elif isinstance(module_filter, list):
             allowed_modules = {str(m).strip() for m in module_filter if str(m).strip()}
 
-        for module_id, module in modules.items():
-            if allowed_modules is not None and module_id not in allowed_modules:
-                continue
-            if catalog_filter is not None:
-                context.logger.info(
-                    "Catalog filter applied",
-                    catalog=catalog_filter,
-                    module_count=len(modules),
-                )
-            try:
-                if not await self._has_module_permission(context, module_id):
+        # Resolve the caller's RBAC permission context at most once for the
+        # whole listing (module + per-tool checks) instead of per tool.
+        batched_rbac_check = self._make_batched_rbac_check()
+        rbac_token = (
+            _ACTIVE_BATCHED_RBAC_CHECK.set((self, self.rbac_policy, batched_rbac_check))
+            if batched_rbac_check is not None
+            else None
+        )
+        try:
+            for module_id, module in modules.items():
+                if module_id.lower() == "slides" and not self._slides_tools_allowed(context):
                     continue
-                module_tools = await module.get_tools()
+                if allowed_modules is not None and module_id not in allowed_modules:
+                    continue
+                if catalog_filter is not None:
+                    context.logger.info(
+                        "Catalog filter applied",
+                        catalog=catalog_filter,
+                        module_count=len(modules),
+                    )
+                try:
+                    if not await self._has_module_permission(context, module_id):
+                        continue
+                    module_tools = await module.get_tools()
 
-                for tool in module_tools:
-                    tool_copy = tool.copy()
-                    name = tool_copy.get("name")
-                    if isinstance(name, str) and name.strip():
-                        try:
-                            tool_copy = ensure_tool_definition_eval_metadata(tool_copy)
-                        except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as exc:
-                            context.logger.opt(exception=exc).debug(
-                                "Failed to attach eval metadata to listed tool: module_id={module_id} "
-                                "tool_name={tool_name} error_type={error_type}",
-                                module_id=module_id,
-                                tool_name=name,
-                                error_type=exc.__class__.__name__,
-                            )
-                    tool_copy["module"] = module_id
-                    # Scoped tool permissions: when scopes are present, list only matching tools
-                    if self._mcp_scopes(context) and isinstance(name, str):
-                        if not self._scope_allows_tool_name(context, name):
+                    for tool in module_tools:
+                        tool_copy = tool.copy()
+                        name = tool_copy.get("name")
+                        if isinstance(name, str) and name.startswith("slides.") and not self._slides_tools_allowed(context):
                             continue
-                    # Catalog filter: include only when in selected catalog
-                    if catalog_filter is not None and isinstance(name, str):
-                        meta = tool_copy.get("metadata") if isinstance(tool_copy, dict) else None
-                        exempt = isinstance(meta, dict) and bool(meta.get("catalog_exempt"))
-                        if name not in catalog_filter and not exempt:
-                            continue
-                    is_write = None
-                    try:
-                        if isinstance(tool_copy, dict):
-                            is_write = module.is_write_tool_def(tool_copy)
-                    except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
+                        if isinstance(name, str) and name.strip():
+                            try:
+                                tool_copy = ensure_tool_definition_eval_metadata(tool_copy)
+                            except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as exc:
+                                context.logger.opt(exception=exc).debug(
+                                    "Failed to attach eval metadata to listed tool: module_id={module_id} "
+                                    "tool_name={tool_name} error_type={error_type}",
+                                    module_id=module_id,
+                                    tool_name=name,
+                                    error_type=exc.__class__.__name__,
+                                )
+                        tool_copy["module"] = module_id
+                        # Scoped tool permissions: when scopes are present, list only matching tools
+                        if self._mcp_scopes(context) and isinstance(name, str):
+                            if not self._scope_allows_tool_name(context, name):
+                                continue
+                        # Catalog filter: include only when in selected catalog
+                        if catalog_filter is not None and isinstance(name, str):
+                            meta = tool_copy.get("metadata") if isinstance(tool_copy, dict) else None
+                            exempt = isinstance(meta, dict) and bool(meta.get("catalog_exempt"))
+                            if name not in catalog_filter and not exempt:
+                                continue
                         is_write = None
-                    can_execute = await self._has_tool_permission(context, name, is_write=is_write) if name else False
-                    tool_copy["canExecute"] = can_execute
-                    tools.append(tool_copy)
-            except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as e:
-                context.logger.exception(f"Error getting tools from module {module_id}: {e}")
+                        try:
+                            if isinstance(tool_copy, dict):
+                                is_write = module.is_write_tool_def(tool_copy)
+                        except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
+                            is_write = None
+                        can_execute = (
+                            await self._has_tool_permission(context, name, is_write=is_write)
+                            if name
+                            else False
+                        )
+                        tool_copy["canExecute"] = can_execute and self._is_tool_allowed_by_effective_policy(
+                            name, None, discovery_policy
+                        )
+                        tools.append(tool_copy)
+                except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as e:
+                    context.logger.exception(f"Error getting tools from module {module_id}: {e}")
+        finally:
+            if rbac_token is not None:
+                _ACTIVE_BATCHED_RBAC_CHECK.reset(rbac_token)
 
         response: dict[str, Any] = {"tools": tools}
         if catalog_meta is not None:
@@ -2413,7 +2263,25 @@ class MCPProtocol:
         context: RequestContext
     ) -> dict[str, Any]:
         """Execute a tool."""
+        tool_name = params.get("name") if isinstance(params, dict) else None
+        if isinstance(tool_name, str) and tool_name.startswith("slides.") and not self._slides_tools_allowed(context):
+            return {
+                "success": False,
+                "error": {
+                    "code": "slides_websocket_guard_required",
+                    "operation": tool_name,
+                },
+            }
         return await self._tool_execution.handle_tools_call(params, context)
+
+    @staticmethod
+    def _slides_tools_allowed(context: RequestContext) -> bool:
+        """Allow Slides normally except on WebSockets lacking the trusted guard."""
+
+        metadata = context.metadata if isinstance(context.metadata, dict) else {}
+        if metadata.get("mcp_transport") != "websocket":
+            return True
+        return is_guarded_slides_websocket_metadata(metadata)
 
     async def prepare_tool_call(
         self,
@@ -2453,19 +2321,29 @@ class MCPProtocol:
         self._sync_tool_execution_dependencies()
         return await self._tool_execution_runtime.execute_prepared_tool_call(prepared)
 
+    async def shutdown(self) -> None:
+        """Terminally drain protocol-owned tool execution state."""
+
+        await self._idempotency.shutdown()
+
+    @property
+    def has_pending_shutdown_work(self) -> bool:
+        """Whether protocol-owned execution cleanup remains pending."""
+
+        return self._idempotency.has_pending_shutdown_work
+
+    async def wait_for_shutdown_completion(self) -> None:
+        """Wait for retained protocol-owned execution cleanup."""
+
+        await self._idempotency.wait_for_shutdown_completion()
+
     # -------------------------
     # Idempotency cache helpers
     # -------------------------
     def _make_idempotency_cache_key(self, context: RequestContext, module_name: str, tool_name: str, idempotency_key: str) -> str:
-        runtime = getattr(self, "_tool_execution_runtime", None)
-        if runtime is None:
-            return ToolExecutionRuntime.make_idempotency_cache_key(
-                context,
-                module_name,
-                tool_name,
-                idempotency_key,
-            )
-        return runtime.make_idempotency_cache_key(
+        """Compatibility delegate to ToolExecutionSecurity's authoritative builder."""
+
+        return self._tool_execution_security.make_idempotency_cache_key(
             context,
             module_name,
             tool_name,

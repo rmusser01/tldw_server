@@ -23,18 +23,39 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.routing import APIRoute
 from loguru import logger
 from starlette import status as _starlette_status
 from starlette.requests import ClientDisconnect
-from starlette.responses import FileResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.staticfiles import StaticFiles
 
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.startup_logging import (
+    normalize_startup_log_level as _normalize_startup_log_level,
     startup_api_key_log_value as _startup_api_key_log_value,
+)
+from tldw_Server_API.app.core.Logging.access_log_middleware import (
+    redact_access_log_message as _redact_access_log_message,
+)
+from tldw_Server_API.app.core.Security.drain_gate_middleware import (
+    CORS_EXPOSE_HEADERS,
+    CORS_EXPOSE_HEADERS_VALUE,
+    merge_vary_origin,
+)
+from tldw_Server_API.app.core.Slides.generation_disconnect import SlidesGenerationDisconnectMiddleware
+from tldw_Server_API.app.core.Security.standalone_html_request_guard import (
+    StandaloneHtmlRequestGuardMiddleware,
+    is_standalone_sensitive_route,
+    standalone_request_validation_response,
+    standalone_response_invalid_response,
 )
 from tldw_Server_API.app.api.v1.router_registry import include_router_idempotent, register_router_specs
 from tldw_Server_API.app.services.app_lifecycle import (
@@ -42,6 +63,8 @@ from tldw_Server_API.app.services.app_lifecycle import (
     mark_lifecycle_startup,  # noqa: F401 - re-exported for lifecycle contract tests.
     get_or_create_lifecycle_state,
 )
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission
+from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
 from tldw_Server_API.app.services import shutdown_coordinated_runtime as _shutdown_coordinated_runtime
 from tldw_Server_API.app.services import shutdown_owned_job_pollers as _shutdown_owned_job_pollers
 from tldw_Server_API.app.services import startup_pg_rls as _startup_pg_rls
@@ -59,8 +82,12 @@ from tldw_Server_API.app.core.testing import (
     is_explicit_pytest_runtime as _shared_is_explicit_pytest_runtime,
 )
 from tldw_Server_API.app.core.testing import (
+    is_production_like_env as _is_production_like_env,
+)
+from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import (
     ensure_chacha_rls,
     ensure_prompt_studio_rls,
@@ -116,6 +143,7 @@ _REQUEST_GUARD_EXCEPTIONS = (
     ValueError,
 )
 _READINESS_GUARD_EXCEPTIONS = _REQUEST_GUARD_EXCEPTIONS + (
+    DatabaseError,
     ImportError,
     ModuleNotFoundError,
 )
@@ -423,10 +451,6 @@ class InterceptHandler(logging.Handler):
             break
         message = record.getMessage()
         try:
-            from tldw_Server_API.app.core.Logging.access_log_middleware import (
-                redact_access_log_message as _redact_access_log_message,
-            )
-
             message = _redact_access_log_message(message)
         except _LOGGING_SETUP_EXCEPTIONS:
             pass
@@ -674,6 +698,17 @@ class _StderrInterceptor:
     def __getattr__(self, name):
         return getattr(self._stream, name)
 
+
+def harden_httpcore_logging() -> None:
+    """Keep HTTPcore wire traces above DEBUG at supported entrypoint setup."""
+    # HTTPcore DEBUG traces include complete response headers and raw parser
+    # exceptions, which may contain cookies, signed URLs, or hostile bytes.
+    for logger_name in ("httpcore", "httpcore.http11"):
+        httpcore_logger = logging.getLogger(logger_name)
+        if httpcore_logger.getEffectiveLevel() < logging.INFO:
+            httpcore_logger.setLevel(logging.INFO)
+
+
 def _redirect_external_loggers() -> None:
     """Ensure third-party loggers route through our Loguru interceptor."""
     try:
@@ -715,6 +750,10 @@ def _redirect_external_loggers() -> None:
         logging.getLogger("aiosqlite").setLevel(level)
     except _LOGGING_SETUP_EXCEPTIONS as exc:
         _safe_debug(f"Failed to set aiosqlite log level: {exc}")
+    try:
+        harden_httpcore_logging()
+    except _LOGGING_SETUP_EXCEPTIONS as exc:
+        _safe_debug(f"Failed to set httpcore log level: {exc}")
 
 
 def _install_stderr_redirect() -> None:
@@ -736,7 +775,7 @@ def _unwrap_stderr(stream):
 
 # Reset Loguru and configure a single, thread-safe sink
 logger.remove()
-_log_level = "DEBUG"
+_log_level = _normalize_startup_log_level(_early_os.getenv("LOG_LEVEL"))
 _force_color = _shared_env_flag_enabled("FORCE_COLOR") or _shared_env_flag_enabled("PY_COLORS")
 _sink_choice = _early_os.getenv("LOG_STREAM", "stderr").lower()
 _stderr = _unwrap_stderr(sys.__stderr__ or sys.stderr)
@@ -853,7 +892,7 @@ def _caller_allowed_for_loguru_config() -> bool:
 
 # Ensure any subsequent logger.add calls wrap raw streams with SafeStreamWrapper
 _ROOT_LOGGER = logger
-_original_logger_add = _ROOT_LOGGER.add
+_original_logger_add = _unwrap_logger_add(_ROOT_LOGGER.add)
 _original_unwrapped_logger_add = _unwrap_logger_add(_original_logger_add)
 
 
@@ -913,7 +952,7 @@ _install_stderr_redirect()
 if not hasattr(_ROOT_LOGGER, "_tldw_original_remove"):
     _ROOT_LOGGER._tldw_original_remove = _unwrap_loguru_wrapper(_ROOT_LOGGER.remove)  # type: ignore[attr-defined]
 _original_logger_remove = getattr(_ROOT_LOGGER, "_tldw_original_remove", None)
-_root_configure = getattr(_ROOT_LOGGER, "configure", None)
+_root_configure = _unwrap_loguru_wrapper(getattr(_ROOT_LOGGER, "configure", None))
 if callable(_root_configure) and not hasattr(_ROOT_LOGGER, "_tldw_original_configure"):
     _ROOT_LOGGER._tldw_original_configure = _unwrap_loguru_wrapper(_root_configure)  # type: ignore[attr-defined]
 _original_logger_configure = getattr(_ROOT_LOGGER, "_tldw_original_configure", None)
@@ -1000,6 +1039,8 @@ try:
 except _LOGGING_SETUP_EXCEPTIONS:
     logging.getLogger().handlers = [InterceptHandler()]
     logging.getLogger().setLevel(0)
+# A removed handler's class methods retain its retired main module globals.
+_h = None
 
 for _name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
     _lg = logging.getLogger(_name)
@@ -1143,11 +1184,19 @@ else:
 
 # Metrics and Telemetry - import directly and fail fast on errors
 # Core helpers - import directly (fail fast if missing)
-from tldw_Server_API.app.core.Metrics import (
-    get_metrics_registry,
-    track_metrics,
+# Stable callbacks do not retain an app-owning main module through FastAPI caches.
+from tldw_Server_API.app.api.v1.endpoints.control_plane import (
+    _set_diagnostics_no_store,
+    api_metrics,
+    favicon,
+    health_check,
+    internal_readiness_check,
+    metrics,
+    readiness_alias,
+    readiness_check,
+    root,
+    serve_setup_page,
 )
-from tldw_Server_API.app.core.Setup.setup_manager import needs_setup
 
 # MCP Unified config validation (fail-fast hardening)
 try:
@@ -1201,7 +1250,6 @@ except _IMPORT_EXCEPTIONS as _e:
 
 
 BASE_DIR = Path(__file__).resolve().parent
-FAVICON_PATH = BASE_DIR / "static" / "favicon.ico"
 
 ############################# TEST DB Handling #####################################
 # --- TEST DB Instance ---
@@ -1223,11 +1271,20 @@ async def lifespan(app: FastAPI):
         None: Yields once to allow the application to run; when resumed performs orderly shutdown and resource cleanup.
     """
     _startup_trace("lifespan: entered")
+    from tldw_Server_API.app.core.Usage.llm_accounting import set_accounting_loop
+
+    set_accounting_loop(asyncio.get_running_loop())
+    from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
+
+    ensure_llm_state_executor(asyncio.get_running_loop())
+    from tldw_Server_API.app.core.Utils.app_services import app_services
     from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
         LifespanWorkerRuntimeState,
     )
 
     worker_runtime = LifespanWorkerRuntimeState()
+    services = app_services()
+    app.state.services = services
     # Fail fast if the assembled app contains duplicate method+path route registrations.
     _fail_on_duplicate_route_method_pairs(app, context="lifespan startup")
     from tldw_Server_API.app.services.lifespan_startup_sequence import (
@@ -1244,7 +1301,7 @@ async def lifespan(app: FastAPI):
         route_enabled=route_enabled,
         get_mcp_config=get_mcp_config,
         validate_mcp_config=validate_mcp_config,
-        test_mode=bool(globals().get("_TEST_MODE")),
+        test_mode=_shared_is_explicit_pytest_runtime(),
         run_pg_rls_auto_ensure=_run_pg_rls_auto_ensure,
         register_owned_job_poller=_register_owned_job_poller,
         replace_owned_job_poller_inventory=_replace_owned_job_poller_inventory,
@@ -1252,8 +1309,6 @@ async def lifespan(app: FastAPI):
         startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
         import_exceptions=_IMPORT_EXCEPTIONS,
     )
-    db_pool = startup_sequence_handles.db_pool
-    session_manager = startup_sequence_handles.session_manager
     heavy_startup_handles = startup_sequence_handles.heavy_startup_handles
 
     # Note: Audit service now uses dependency injection
@@ -1262,29 +1317,38 @@ async def lifespan(app: FastAPI):
 
     _run_startup_config_validation()
 
-    yield
-    from tldw_Server_API.app.services.lifespan_shutdown_sequence import (
-        run_lifespan_shutdown_sequence,
-    )
+    try:
+        from tldw_Server_API.app.services.startup_auth import refresh_provider_override_snapshot
+        from tldw_Server_API.app.services.startup_openapi import warm_openapi_schema
 
-    await run_lifespan_shutdown_sequence(
-        app=app,
-        worker_runtime=worker_runtime,
-        readiness_state=READINESS_STATE,
-        db_pool=locals().get("db_pool"),
-        session_manager=locals().get("session_manager"),
-        heavy_startup_handles=locals().get("heavy_startup_handles"),
-        build_legacy_shutdown_context=_build_legacy_shutdown_context,
-        apply_shutdown_transition_gate=_apply_shutdown_transition_gate,
-        quiesce_owned_job_pollers_for_shutdown=_quiesce_owned_job_pollers_for_shutdown,
-        run_coordinated_shutdown=_run_coordinated_shutdown,
-        startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
-        import_exceptions=_IMPORT_EXCEPTIONS,
-        in_pytest_runtime=_shared_is_explicit_pytest_runtime(),
-        test_db_instance_ref=test_db_instance_ref,
-        timed_shutdown_segment=_timed_shutdown_segment,
-        record_shutdown_timing_total=_record_shutdown_timing_total,
-    )
+        await warm_openapi_schema(app)
+        await refresh_provider_override_snapshot(services.db_pool)
+        yield
+    finally:
+        # Forced ASGI shutdown cancels this suspended lifespan. Owned workers
+        # still need teardown before cancellation can leave the application.
+        from tldw_Server_API.app.services.lifespan_shutdown_sequence import (
+            run_lifespan_shutdown_sequence,
+        )
+
+        await run_lifespan_shutdown_sequence(
+            app=app,
+            worker_runtime=worker_runtime,
+            readiness_state=READINESS_STATE,
+            db_pool=services.db_pool,
+            session_manager=services.session_manager,
+            heavy_startup_handles=heavy_startup_handles,
+            build_legacy_shutdown_context=_build_legacy_shutdown_context,
+            apply_shutdown_transition_gate=_apply_shutdown_transition_gate,
+            quiesce_owned_job_pollers_for_shutdown=_quiesce_owned_job_pollers_for_shutdown,
+            run_coordinated_shutdown=_run_coordinated_shutdown,
+            startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
+            import_exceptions=_IMPORT_EXCEPTIONS,
+            in_pytest_runtime=_shared_is_explicit_pytest_runtime(),
+            test_db_instance_ref=test_db_instance_ref,
+            timed_shutdown_segment=_timed_shutdown_segment,
+            record_shutdown_timing_total=_record_shutdown_timing_total,
+        )
 
 
 #
@@ -1307,15 +1371,15 @@ def _ext_url(path: str) -> str:
 
 
 OPENAPI_TAGS = [
-    {"name": "health", "description": "Health and status checks."},
+    {"name": "health", "description": "Check whether the API server and core dependencies are reachable."},
     {
         "name": "authentication",
-        "description": "AuthNZ endpoints for API key and JWT-based auth.",
+        "description": "Sign in, refresh tokens, inspect auth state, and use API key or JWT auth.",
         "externalDocs": {"description": "AuthNZ usage", "url": _ext_url("/docs-static/AUTHNZ_USAGE_EXAMPLES.md")},
     },
     {
         "name": "users",
-        "description": "User management: create, list, roles, and profiles.",
+        "description": "Manage users, profiles, roles, and user-scoped API keys.",
         "externalDocs": {
             "description": "Permission matrix",
             "url": _ext_url("/docs-static/AUTHNZ_PERMISSION_MATRIX.md"),
@@ -1323,7 +1387,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "organizations",
-        "description": "Organization management: create orgs, manage membership, teams, and roles.",
+        "description": "Manage organizations, teams, shared keys, and membership.",
     },
     {
         "name": "invites",
@@ -1331,15 +1395,15 @@ OPENAPI_TAGS = [
     },
     {
         "name": "billing",
-        "description": "Billing and subscription management (plans, invoices, webhooks).",
+        "description": "Admin-only billing and subscription management surfaces.",
     },
     {
         "name": "kanban",
-        "description": "Kanban board endpoints: boards, lists, cards, and actions.",
+        "description": "Manage boards, lists, cards, labels, links, checklists, comments, and workflow controls.",
     },
     {
         "name": "admin",
-        "description": "Administrative operations and diagnostics (non-Jobs). For Jobs Admin endpoints (stats, prune, TTL sweep, requeue quarantined, integrity sweep), see the 'jobs' tag.",
+        "description": "Run administrative operations, diagnostics, and operator-only maintenance tasks.",
         "externalDocs": {
             "description": "Jobs Admin Examples",
             "url": _ext_url("/docs-static/Code_Documentation/Jobs_Admin_Examples.md"),
@@ -1347,7 +1411,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "jobs",
-        "description": "Jobs queue manager and admin (SQLite/PG).",
+        "description": "Manage background jobs, queues, retries, sweeps, and job status.",
         "externalDocs": {
             "description": "Jobs Manager ordering",
             "url": _ext_url("/docs-static/Code_Documentation/Jobs_Manager.md"),
@@ -1355,17 +1419,17 @@ OPENAPI_TAGS = [
     },
     {
         "name": "media",
-        "description": "Ingest and process media (video/audio/PDF/EPUB/HTML/Markdown).",
+        "description": "Ingest, inspect, search, and manage videos, audio, documents, web pages, and source material.",
         "externalDocs": {"description": "Overview", "url": _ext_url("/docs-static/Documentation.md")},
     },
     {
         "name": "audio",
-        "description": "Audio transcription and TTS (OpenAI-compatible).",
+        "description": "Transcribe audio, synthesize speech, list voices, manage presets, and inspect audio health.",
         "externalDocs": {"description": "Nemo STT setup", "url": _ext_url("/docs-static/NEMO_STT_DOCUMENTATION.md")},
     },
     {
         "name": "audio-websocket",
-        "description": "Real-time streaming transcription over WebSocket.",
+        "description": "Stream audio for real-time transcription over WebSocket.",
         "externalDocs": {
             "description": "Streaming STT",
             "url": _ext_url("/docs-static/NEMO_STREAMING_DOCUMENTATION.md"),
@@ -1373,7 +1437,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "audio-jobs",
-        "description": "Background audio processing via Jobs (fan-out pipeline).",
+        "description": "Run long audio processing and transcription through background Jobs.",
         "externalDocs": {
             "description": "Audio Jobs API",
             "url": _ext_url("/docs-static/API-related/Audio_Jobs_API.md"),
@@ -1381,7 +1445,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "chat",
-        "description": "Chat completions and conversation management (OpenAI-compatible).",
+        "description": "Run OpenAI-compatible chat completions and manage conversations.",
         "externalDocs": {
             "description": "Chat API",
             "url": _ext_url("/docs-static/API-related/Chat_API_Documentation.md"),
@@ -1389,7 +1453,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "characters",
-        "description": "Character cards/personas and related operations.",
+        "description": "Manage character cards, personas, imports, exports, and related assets.",
         "externalDocs": {
             "description": "Character Chat API",
             "url": _ext_url("/docs-static/CHARACTER_CHAT_API_DOCUMENTATION.md"),
@@ -1397,7 +1461,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "character-chat-sessions",
-        "description": "Character chat sessions lifecycle management.",
+        "description": "Create, list, update, and archive character chat sessions.",
         "externalDocs": {
             "description": "Character Chat API",
             "url": _ext_url("/docs-static/CHARACTER_CHAT_API_DOCUMENTATION.md"),
@@ -1405,7 +1469,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "character-messages",
-        "description": "Character message creation, retrieval, and search.",
+        "description": "Create, retrieve, edit, and search character messages.",
         "externalDocs": {
             "description": "Character Chat API",
             "url": _ext_url("/docs-static/CHARACTER_CHAT_API_DOCUMENTATION.md"),
@@ -1413,13 +1477,13 @@ OPENAPI_TAGS = [
     },
     {
         "name": "metrics",
-        "description": "Metrics and monitoring endpoints.",
+        "description": "Expose metrics and Prometheus-compatible telemetry.",
         "externalDocs": {"description": "Metrics design", "url": _ext_url("/docs-static/Design/Metrics.md")},
     },
-    {"name": "monitoring", "description": "OpenTelemetry/metrics reporting in JSON."},
+    {"name": "monitoring", "description": "Read OpenTelemetry and JSON monitoring data."},
     {
         "name": "audit",
-        "description": "Audit export, count, and tools. Includes /audit/export and /audit/count.",
+        "description": "Export, count, and inspect audit records.",
         "externalDocs": {
             "description": "Audit Export & Count API",
             "url": _ext_url("/docs-static/API/Audit_Export.md"),
@@ -1427,17 +1491,17 @@ OPENAPI_TAGS = [
     },
     {
         "name": "chunking",
-        "description": "Content chunking operations and utilities.",
+        "description": "Chunk raw text or content into retrieval-ready units.",
         "externalDocs": {"description": "Chunking design", "url": _ext_url("/docs-static/Design/Chunking.md")},
     },
     {
         "name": "chunking-templates",
-        "description": "Chunking template management (create, list, update).",
+        "description": "Create and manage reusable chunking templates.",
         "externalDocs": {"description": "Templates", "url": _ext_url("/docs-static/Chunking_Templates.md")},
     },
     {
         "name": "embeddings",
-        "description": "OpenAI-compatible embeddings generation.",
+        "description": "Generate OpenAI-compatible embeddings for semantic search and retrieval.",
         "externalDocs": {
             "description": "Embeddings API Guide",
             "url": _ext_url("/docs-static/Embeddings/Embeddings-API-Guide.md"),
@@ -1445,7 +1509,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "vector-stores",
-        "description": "OpenAI-compatible vector store APIs (indexes, vectors).",
+        "description": "Manage and query OpenAI-compatible vector stores.",
         "externalDocs": {
             "description": "Embedding & Vector Store Config",
             "url": _ext_url("/docs-static/Development/Embedding-and-Vectorstore-Config.md"),
@@ -1453,36 +1517,44 @@ OPENAPI_TAGS = [
     },
     {
         "name": "claims",
-        "description": "Claims extraction, indexing, and maintenance for media.",
+        "description": "Extract, index, search, and maintain claims from media.",
         "externalDocs": {"description": "Claims design", "url": _ext_url("/docs-static/Design/ingestion_claims.md")},
     },
     {
         "name": "media-embeddings",
-        "description": "Generate embeddings for uploaded/ingested media.",
+        "description": "Generate embeddings for ingested media and related content.",
         "externalDocs": {
             "description": "Embeddings docs",
             "url": _ext_url("/docs-static/Embeddings/Embeddings-Documentation.md"),
         },
     },
-    {"name": "notes", "description": "Notes and knowledge management."},
-    {"name": "writing", "description": "Writing Playground sessions, templates, themes, and token utilities."},
+    {"name": "notes", "description": "Create, search, organize, graph, and manage notebook-style notes."},
+    {"name": "writing", "description": "Manage Writing Playground sessions, templates, themes, and token utilities."},
     {
         "name": "data-tables",
-        "description": "Data table generation jobs and CRUD.",
+        "description": "Create and manage data table generation jobs and records.",
     },
     {
         "name": "notes-graph",
-        "description": "Graph of notes, tags, and sources.",
+        "description": "Explore graph relationships between notes, tags, and sources.",
         "externalDocs": {"description": "Graphing PRD", "url": _ext_url("/docs-static/Design/Graphing-Notes-PRD.md")},
     },
     {
+        "name": "notes-semantic-index",
+        "description": "Manage the opt-in Notes semantic index and its nested runs.",
+        "externalDocs": {
+            "description": "Notes semantic index API",
+            "url": _ext_url("/docs-static/API/Notes_Semantic_Index.md"),
+        },
+    },
+    {
         "name": "prompts",
-        "description": "Prompt library management (import/export).",
+        "description": "Manage prompt library entries, imports, exports, and metadata.",
         "externalDocs": {"description": "Prompts design", "url": _ext_url("/docs-static/Design/Prompts.md")},
     },
     {
         "name": "prompt-studio",
-        "description": "Projects, prompts, tests, optimization, and background jobs (experimental).",
+        "description": "Build, test, compare, and optimize prompts as reusable projects and runs.",
         "externalDocs": {
             "description": "Prompt Studio API",
             "url": _ext_url("/docs-static/API-related/Prompt_Studio_API.md"),
@@ -1490,17 +1562,17 @@ OPENAPI_TAGS = [
     },
     {
         "name": "rag-health",
-        "description": "RAG health, caching, and metrics.",
+        "description": "Inspect RAG health, cache state, and retrieval metrics.",
         "externalDocs": {"description": "RAG notes", "url": _ext_url("/docs-static/RAG_Notes.md")},
     },
     {
         "name": "rag-unified",
-        "description": "Unified RAG: FTS5 + embeddings + re-ranking.",
+        "description": "Search indexed knowledge with keyword, vector, reranking, and context-building controls.",
         "externalDocs": {"description": "RAG notes", "url": _ext_url("/docs-static/RAG_Notes.md")},
     },
     {
         "name": "feedback",
-        "description": "User feedback capture for RAG quality and relevance signals.",
+        "description": "Capture explicit feedback for RAG and chat quality.",
         "externalDocs": {
             "description": "Feedback system design",
             "url": _ext_url("/docs-static/Design/Feedback_System.md"),
@@ -1508,45 +1580,45 @@ OPENAPI_TAGS = [
     },
     {
         "name": "workflows",
-        "description": "Workflow definitions and execution (scaffolding, experimental).",
+        "description": "Define and execute workflow scaffolding.",
         "externalDocs": {"description": "Workflows", "url": _ext_url("/docs-static/Design/Workflows.md")},
     },
     {
         "name": "research",
-        "description": "Research providers and web data collection.",
+        "description": "Run research-provider and web data collection endpoints.",
         "externalDocs": {"description": "Researcher", "url": _ext_url("/docs-static/Design/Researcher.md")},
     },
     {
         "name": "paper-search",
-        "description": "Provider-specific paper search (arXiv, BioRxiv/MedRxiv, PubMed, Semantic Scholar).",
+        "description": "Search scholarly providers such as arXiv, PubMed, Semantic Scholar, BioRxiv, and MedRxiv.",
         "externalDocs": {"description": "Paper Search", "url": _ext_url("/docs-static/Design/PaperSearch.md")},
     },
     {
         "name": "evaluations",
-        "description": "Unified evaluation APIs (geval, batch, metrics).",
+        "description": "Create datasets, run evaluations, manage recipes, and inspect metrics.",
         "externalDocs": {"description": "Eval report", "url": _ext_url("/docs-static/EVALUATION_TEST_REPORT.md")},
     },
     {
         "name": "benchmarks",
-        "description": "Benchmarking endpoints and utilities.",
+        "description": "Run benchmarking endpoints and benchmark utilities.",
         "externalDocs": {"description": "RAG benchmarks", "url": _ext_url("/docs-static/RAG_Benchmarks.md")},
     },
-    {"name": "config", "description": "Server configuration and capability info."},
-    {"name": "sync", "description": "Synchronization operations and helpers."},
-    {"name": "tools", "description": "Tooling endpoints (utilities)."},
+    {"name": "config", "description": "Inspect server capabilities, effective config, quickstart info, and diagnostics."},
+    {"name": "sync", "description": "Synchronize client data and server state."},
+    {"name": "tools", "description": "Access utility tooling endpoints."},
     {
         "name": "mcp-unified",
-        "description": "MCP server + endpoints (JWT/RBAC) - experimental surface in 0.1.",
+        "description": "Use the unified MCP API surface with JWT/RBAC.",
         "externalDocs": {
             "description": "MCP Unified Developer Guide",
             "url": _ext_url("/docs-static/MCP/Unified/Developer_Guide.md"),
         },
     },
-    {"name": "flashcards", "description": "Flashcards/Decks (ChaChaNotes)"},
-    {"name": "quizzes", "description": "Quizzes (ChaChaNotes)"},
+    {"name": "flashcards", "description": "Create and manage flashcards and decks."},
+    {"name": "quizzes", "description": "Create and manage quizzes."},
     {
         "name": "chatbooks",
-        "description": "Import/export chatbooks (backup/restore).",
+        "description": "Import and export chatbooks, OpenWebUI data, and related attachments.",
         "externalDocs": {
             "description": "Chatbooks API",
             "url": _ext_url("/docs-static/API-related/Chatbook_Features_API_Documentation.md"),
@@ -1554,7 +1626,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "llm",
-        "description": "LLM provider configuration and discovery.",
+        "description": "Discover configured LLM providers and model capabilities.",
         "externalDocs": {
             "description": "Chat developer guide",
             "url": _ext_url("/docs-static/Code_Documentation/Chat_Developer_Guide.md"),
@@ -1562,7 +1634,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "llamacpp",
-        "description": "Llama.cpp helpers and management.",
+        "description": "Manage llama.cpp helper and model-serving endpoints.",
         "externalDocs": {
             "description": "Inference engines",
             "url": _ext_url("/docs-static/Design/Inference_Engines.md"),
@@ -1570,12 +1642,12 @@ OPENAPI_TAGS = [
     },
     {
         "name": "web-scraping",
-        "description": "Web scraping management and job control.",
+        "description": "Create and manage web scraping jobs and captured web content.",
         "externalDocs": {"description": "Web scraping design", "url": _ext_url("/docs-static/Design/WebScraping.md")},
     },
     {
         "name": "chat-dictionaries",
-        "description": "Per-user/domain dictionaries for chat preprocessing and postprocessing.",
+        "description": "Manage dictionaries for chat preprocessing and postprocessing.",
         "externalDocs": {
             "description": "Character Chat API",
             "url": _ext_url("/docs-static/CHARACTER_CHAT_API_DOCUMENTATION.md"),
@@ -1584,7 +1656,7 @@ OPENAPI_TAGS = [
     {"name": "chat-documents", "description": "Generate documents from conversations and templates."},
     {
         "name": "personalization",
-        "description": "Opt-in user profiles, memories, and RAG biasing.",
+        "description": "Manage opt-in profiles, memories, and personalization signals.",
         "externalDocs": {
             "description": "Personalization design",
             "url": _ext_url("/docs-static/Design/Personalization_Design.md"),
@@ -1592,16 +1664,84 @@ OPENAPI_TAGS = [
     },
     {
         "name": "persona",
-        "description": "Persona agent (voice, tools, MCP).",
+        "description": "Use the persona agent surface for voice, tools, and MCP-backed interactions.",
         "externalDocs": {
             "description": "Persona design",
             "url": _ext_url("/docs-static/Design/Persona_Agent_Design.md"),
         },
     },
+    {"name": "setup", "description": "Complete first-run setup and inspect onboarding readiness."},
+    {"name": "consent", "description": "Record and inspect consent decisions for optional features."},
+    {"name": "authnz-debug", "description": "Debug AuthNZ state in development or explicit test runs."},
+    {"name": "moderation", "description": "Check content against moderation policies, rules, review queues, and enforcement helpers."},
+    {"name": "messages", "description": "Use Anthropic-style message endpoints and conversion helpers."},
+    {"name": "chat-workflows", "description": "Manage chat workflow templates and workflow runs."},
+    {"name": "character-memory", "description": "Manage cross-session memory for characters."},
+    {"name": "persona-archetypes", "description": "Manage persona archetype definitions."},
+    {"name": "companion", "description": "Use experimental companion-oriented agent endpoints."},
+    {"name": "research-discovery", "description": "Use standalone research discovery routes."},
+    {"name": "research-runs", "description": "Manage deep research session lifecycle and run state."},
+    {"name": "research-workspace", "description": "Inspect readiness and capability state for the Research Workspace UI."},
+    {"name": "ocr", "description": "List OCR backends and run OCR extraction."},
+    {"name": "text2sql", "description": "Convert natural language questions into SQL-oriented workflows."},
+    {"name": "vlm", "description": "Use visual-language model processing endpoints."},
+    {"name": "reading", "description": "Manage reading-list entries and reading state."},
+    {"name": "reading-highlights", "description": "Create and manage highlights for reading items."},
+    {"name": "study-suggestions", "description": "Read and refresh study suggestion snapshots."},
+    {"name": "manuscripts", "description": "Manage writing projects, parts, chapters, and scenes."},
+    {"name": "slides", "description": "Generate and manage slide or presentation artifacts."},
+    {"name": "outputs", "description": "Create, inspect, and retrieve generated outputs and artifacts."},
+    {"name": "outputs-templates", "description": "Create and preview reusable output templates."},
+    {"name": "skills", "description": "Manage skill metadata and skill-facing API surfaces."},
+    {"name": "translation", "description": "Translate text through configured translation providers."},
+    {"name": "files", "description": "Work with generated or uploaded files exposed through the API."},
+    {"name": "storage", "description": "Manage user files, folders, downloads, quotas, trash, and storage usage."},
+    {"name": "audiobooks", "description": "Create and manage audiobook projects, chapters, narration, alignment, subtitles, and packaging."},
+    {"name": "audio-ws", "description": "Compatibility alias for streaming audio routes in minimal router profiles."},
+    {"name": "voice-assistant", "description": "Send voice-assistant commands and manage assistant interactions."},
+    {"name": "voice-assistant-ws", "description": "Use the real-time voice assistant WebSocket surface."},
+    {"name": "ingestion-sources", "description": "Manage user-defined sources and sync operations."},
+    {"name": "connectors", "description": "Manage experimental connector definitions and external-source adapters."},
+    {"name": "web-clipper", "description": "Save clipped browser content and request enrichment."},
+    {"name": "collections-feeds", "description": "Manage feed collections and imported feed items."},
+    {"name": "collections-websub", "description": "Receive and manage WebSub push callbacks for feed updates."},
+    {"name": "items", "description": "Manage generic item records."},
+    {"name": "tasks", "description": "Create and list reminder-style tasks."},
+    {"name": "notifications", "description": "List notification inbox entries and stream notification events."},
+    {"name": "email", "description": "Process and search email content."},
+    {"name": "meetings", "description": "Manage meeting-intelligence workflows."},
+    {"name": "slack", "description": "Integrate with Slack ingestion or interaction surfaces."},
+    {"name": "discord", "description": "Integrate with Discord ingestion or interaction surfaces."},
+    {"name": "telegram", "description": "Integrate with Telegram ingestion or interaction surfaces."},
+    {"name": "integrations", "description": "Manage integration control-plane records."},
+    {"name": "watchlists", "description": "Track recurring sources, runs, alert rules, and monitored topics."},
+    {"name": "scheduler", "description": "Manage scheduler-backed workflow execution."},
+    {"name": "scheduled-tasks", "description": "Control user-visible scheduled task automation."},
+    {"name": "privileges", "description": "Manage privilege and permission definitions."},
+    {"name": "resource-governor", "description": "Inspect and manage resource governance diagnostics."},
+    {"name": "mcp-hub", "description": "Manage MCP hub profiles, external servers, tools, and user-facing MCP connections."},
+    {"name": "mcp-catalogs", "description": "Manage MCP tool catalogs for org or team leads."},
+    {"name": "acp", "description": "Use experimental Agent Client Protocol session endpoints."},
+    {"name": "acp-schedules", "description": "Manage ACP schedules."},
+    {"name": "acp-triggers", "description": "Manage ACP triggers and webhook-style activation."},
+    {"name": "acp-permissions", "description": "Manage ACP permission policy endpoints."},
+    {"name": "acp-multiplex", "description": "Use ACP multiplexing endpoints."},
+    {"name": "agent-orchestration", "description": "Coordinate higher-level agent orchestration APIs."},
+    {"name": "sandbox", "description": "Run sandbox jobs and inspect artifacts, diagnostics, and execution controls."},
+    {"name": "prototype-workspaces", "description": "Use prototype workspace collaboration endpoints."},
+    {"name": "sharing", "description": "Clone, share, revoke, and manage shared workspace resources."},
+    {"name": "workspaces", "description": "Create and manage research workspaces, memberships, migrations, and active context."},
+    {"name": "guardian", "description": "Configure family guardrails and guardian controls."},
+    {"name": "self-monitoring", "description": "Use self-monitoring endpoints for guarded experiences."},
+    {"name": "vn-capabilities", "description": "Inspect visual-novel platform capability state."},
+    {"name": "vn-assets", "description": "Manage visual-novel asset pack metadata."},
+    {"name": "vn-scripts", "description": "Author and manage visual-novel scripts."},
+    {"name": "vn-policy", "description": "Manage VN policy profiles and preflight checks."},
+    {"name": "vn-play", "description": "Use visual-novel runtime play endpoints."},
 ]
 
 
-_prod_flag = _env_os.getenv("tldw_production", "false").lower() in {"true", "1", "yes", "y", "on"}
+_prod_flag = _is_production_like_env()
 
 APP_DESCRIPTION = """
     Too Long; Didn't Watch Server (tldw_server) - unified research assistant and media analysis platform.
@@ -1637,8 +1777,7 @@ _swagger_static_dir = BASE_DIR / "static" / "swagger"
 _swagger_bundle = _swagger_static_dir / "swagger-ui-bundle.js"
 _swagger_css = _swagger_static_dir / "swagger-ui.css"
 _swagger_use_local = _swagger_bundle.exists() and _swagger_css.exists()
-_swagger_ui_js_url = "/static/swagger/swagger-ui-bundle.js" if _swagger_use_local else None
-_swagger_ui_css_url = "/static/swagger/swagger-ui.css" if _swagger_use_local else None
+_swagger_oauth2_redirect_url = f"{_docs_url}/oauth2-redirect"
 
 # Merge Swagger UI parameters and include our overrides via customCssUrl
 _swagger_ui_params = {
@@ -1658,45 +1797,73 @@ _swagger_ui_params = {
 
 app = FastAPI(
     title="tldw API",
-    version="0.1.0",
+    version="0.1.47",
     description=APP_DESCRIPTION,
-    terms_of_service="https://github.com/cpacker/tldw_server",
+    terms_of_service="https://github.com/rmusser01/tldw_server",
     contact={
         "name": "tldw_server Maintainers",
-        "url": "https://github.com/cpacker/tldw_server/issues",
+        "url": "https://github.com/rmusser01/tldw_server/issues",
     },
     license_info={
-        "name": "GNU GPL v2.0",
-        "url": "https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html",
+        "name": "Apache License 2.0 (OpenAPI contract only)",
+        "identifier": "Apache-2.0",
     },
     openapi_tags=OPENAPI_TAGS,
     swagger_ui_parameters=_swagger_ui_params,
-    swagger_ui_js_url=_swagger_ui_js_url,
-    swagger_ui_css_url=_swagger_ui_css_url,
-    docs_url=_docs_url,
+    swagger_ui_oauth2_redirect_url=_swagger_oauth2_redirect_url,
+    docs_url=None if _swagger_use_local else _docs_url,
     redoc_url=_redoc_url,
     openapi_url=_openapi_url,
     lifespan=lifespan,
 )
+
+
+async def _local_swagger_ui(request: Request) -> HTMLResponse:
+    """Serve the bundled Swagger UI under the app's deployment prefix."""
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    return get_swagger_ui_html(
+        openapi_url=f"{root_path}{_openapi_url}",
+        title=f"{app.title} - Swagger UI",
+        swagger_js_url=f"{root_path}/static/swagger/{_swagger_bundle.name}",
+        swagger_css_url=f"{root_path}/static/swagger/{_swagger_css.name}",
+        oauth2_redirect_url=f"{root_path}{_swagger_oauth2_redirect_url}",
+        swagger_ui_parameters={
+            **_swagger_ui_params,
+            "customCssUrl": f"{root_path}{_swagger_ui_params['customCssUrl']}",
+        },
+    )
+
+
+async def _swagger_oauth2_redirect(_request: Request) -> HTMLResponse:
+    """Complete Swagger UI's OAuth2 redirect flow."""
+    return get_swagger_ui_oauth2_redirect_html()
+
+
+if _swagger_use_local:
+    app.add_route(_docs_url, _local_swagger_ui, include_in_schema=False)
+    app.add_route(_swagger_oauth2_redirect_url, _swagger_oauth2_redirect, include_in_schema=False)
+
 _startup_trace("FastAPI app created")
 
 
 def _iter_route_method_pairs(app: FastAPI) -> list[tuple[str, str, str]]:
     """Return explicit route method/path pairs for duplicate detection."""
     rows: list[tuple[str, str, str]] = []
-    for route in getattr(app, "routes", []):
-        if not isinstance(route, APIRoute):
+    # Served routes: under FastAPI >= 0.137 app.routes holds one _IncludedRouter per
+    # include_router, so a direct walk would check only the top-level routes.
+    for route in iter_served_routes(getattr(app, "routes", [])):
+        if not isinstance(route.route, APIRoute):
             continue
-        path = str(getattr(route, "path", "") or "")
+        path = route.path
         if not path:
             continue
-        methods = set(getattr(route, "methods", set()) or set())
+        methods = set(route.methods)
         for method in sorted(methods):
             method_upper = str(method).upper()
             # Ignore framework-generated methods to keep duplicate checks focused.
             if method_upper in {"HEAD", "OPTIONS"}:
                 continue
-            rows.append((path, method_upper, str(getattr(route, "name", "<unnamed>"))))
+            rows.append((path, method_upper, str(route.name or "<unnamed>")))
     return rows
 
 
@@ -1841,12 +2008,12 @@ def _apply_runtime_cors_headers(request: Request, response: Any) -> Any:
 
     response.headers.setdefault("Access-Control-Allow-Origin", allow_origin)
     if allow_origin != "*":
-        response.headers.setdefault("Vary", "Origin")
+        merge_vary_origin(response.headers)
     if _cors_allow_credentials:
         response.headers.setdefault("Access-Control-Allow-Credentials", "true")
     response.headers.setdefault(
         "Access-Control-Expose-Headers",
-        "X-Request-ID, traceparent, X-Trace-Id"
+        CORS_EXPOSE_HEADERS_VALUE,
     )
     return response
 
@@ -1856,10 +2023,13 @@ def _apply_runtime_cors_headers(request: Request, response: Any) -> Any:
 # layers would otherwise swallow, producing only a bare
 # "Exception in ASGI application" in the uvicorn log.
 # ---------------------------------------------------------------------------
-from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402
+from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402, I001
+    admin_refusal_exception_handler as _admin_refusal_handler,
     client_disconnect_handler as _client_disconnect_handler,
     global_unhandled_exception_handler as _global_handler,
+    tts_public_http_exception_handler as _tts_public_http_handler,
 )
+from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException  # noqa: E402
 
 
 def _run_startup_config_validation() -> None:
@@ -1874,13 +2044,82 @@ def _run_startup_config_validation() -> None:
 
 @app.exception_handler(Exception)
 async def _global_unhandled_exception_handler(request, exc):
+    if is_standalone_sensitive_route(request.method, request.url.path):
+        logger.error(
+            "Standalone Slides response failed",
+            request_id=getattr(request.state, "request_id", None),
+            route="standalone_slides_route",
+            code="standalone_html_response_invalid",
+        )
+        return _apply_runtime_cors_headers(
+            request,
+            standalone_response_invalid_response(),
+        )
     response = await _global_handler(request, exc)
     return _apply_runtime_cors_headers(request, response)
+
+
+@app.exception_handler(RequestValidationError)
+async def _standalone_request_validation_exception_handler(
+    request: Request,
+    exc: RequestValidationError,
+):
+    if is_standalone_sensitive_route(request.method, request.url.path):
+        response = standalone_request_validation_response(request, exc)
+        logger.warning(
+            "Standalone Slides request validation rejected",
+            request_id=getattr(request.state, "request_id", None),
+            route="standalone_slides_route",
+            code="standalone_html_request_invalid",
+            error_count=min(len(exc.errors()), 20),
+        )
+    else:
+        response = await request_validation_exception_handler(request, exc)
+    return _apply_runtime_cors_headers(request, response)
+
+
+@app.exception_handler(ResponseValidationError)
+async def _standalone_response_validation_exception_handler(
+    request: Request,
+    exc: ResponseValidationError,
+):
+    if not is_standalone_sensitive_route(request.method, request.url.path):
+        response = await _global_handler(request, exc)
+        return _apply_runtime_cors_headers(request, response)
+    logger.error(
+        "Standalone Slides response validation failed",
+        request_id=getattr(request.state, "request_id", None),
+        route="standalone_slides_route",
+        code="standalone_html_response_invalid",
+    )
+    return _apply_runtime_cors_headers(
+        request,
+        standalone_response_invalid_response(),
+    )
 
 
 @app.exception_handler(ClientDisconnect)
 async def _client_disconnect_exception_handler(request: Request, exc: ClientDisconnect):
     response = await _client_disconnect_handler(request, exc)
+    return _apply_runtime_cors_headers(request, response)
+
+
+@app.exception_handler(ChatConfigurationError)
+async def _admin_refusal_exception_handler(request: Request, exc: ChatConfigurationError):
+    # An admin provider-override refusal no endpoint mapped answers 403/503 (TASK-15581). A standalone Slides route
+    # and any other ChatConfigurationError go on to the catch-all handler, as before.
+    if is_standalone_sensitive_route(request.method, request.url.path):
+        raise exc
+    response = await _admin_refusal_handler(request, exc)
+    return _apply_runtime_cors_headers(request, response)
+
+
+@app.exception_handler(TTSPublicHTTPException)
+async def _tts_public_http_exception_handler(
+    request: Request,
+    exc: TTSPublicHTTPException,
+):
+    response = await _tts_public_http_handler(request, exc)
     return _apply_runtime_cors_headers(request, response)
 
 
@@ -1897,7 +2136,7 @@ try:
     from tldw_Server_API.app.core.config import rg_enabled as _rg_enabled_flag  # noqa: E402
 
     try:
-        _rg_global_enabled = bool(_rg_enabled_flag(False))
+        _rg_global_enabled = bool(_rg_enabled_flag(True))
     except _STARTUP_GUARD_EXCEPTIONS:
         _rg_global_enabled = False
 
@@ -1918,49 +2157,90 @@ except _STARTUP_GUARD_EXCEPTIONS as _rg_mw_err:
     logger.debug(f"RGSimpleMiddleware not enabled: {_rg_mw_err}")
 
 
-@app.middleware("http")
-async def _guard_workflow_templates_traversal(request, call_next):
-    try:
-        p = request.url.path or ""
-        # Only inspect under the workflows templates prefix
-        prefix = "/api/v1/workflows/templates/"
-        if p.startswith(prefix):
-            tail = p[len(prefix) :]
-            # If any traversal segments are found in the raw path, reject early with 400
-            # This runs before route resolution so it also handles router-level 404 shortcuts.
-            if ".." in tail.split("/"):
-                return JSONResponse({"detail": "Invalid template name"}, status_code=400)
-    except _REQUEST_GUARD_EXCEPTIONS:
-        pass
-    return await call_next(request)
+class _WorkflowTemplateTraversalGuard:
+    """Reject `..` segments under the workflows templates prefix, before routing.
+
+    Pure ASGI rather than @app.middleware("http"): this runs on every request but
+    acts on one prefix, and a BaseHTTPMiddleware layer costs ~0.08 ms per request
+    for its anyio task group regardless of how little work it does.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap the downstream ASGI application."""
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Reject traversal under the templates prefix, else delegate."""
+        if scope["type"] == "http":
+            try:
+                p = scope.get("path") or ""
+                # Only inspect under the workflows templates prefix
+                prefix = "/api/v1/workflows/templates/"
+                if p.startswith(prefix):
+                    tail = p[len(prefix) :]
+                    # If any traversal segments are found in the raw path, reject early with 400
+                    # This runs before route resolution so it also handles router-level 404 shortcuts.
+                    if ".." in tail.split("/"):
+                        response = JSONResponse(
+                            {"detail": "Invalid template name"}, status_code=400
+                        )
+                        await response(scope, receive, send)
+                        return
+            except _REQUEST_GUARD_EXCEPTIONS:
+                pass
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_WorkflowTemplateTraversalGuard)
 
 
 # Early middleware to guard sandbox artifact path traversal/double-slash before Starlette routing
-@app.middleware("http")
-async def _guard_sandbox_artifact_path(request: Request, call_next):
-    try:
-        # Inspect raw ASGI path first to avoid client/Starlette normalization
-        raw_path = request.scope.get("raw_path")
-        path_raw = (
-            raw_path.decode("utf-8", "ignore") if isinstance(raw_path, (bytes, bytearray)) else (request.url.path or "")
-        )
-        # Debug logging removed after verification
-        # Quick filter: only check sandbox artifact endpoints
-        # Example: /api/v1/sandbox/runs/{run_id}/artifacts/{path}
-        if "/api/v1/sandbox/runs/" in path_raw and "/artifacts/" in path_raw:
-            from urllib.parse import unquote
+class _SandboxArtifactPathGuard:
+    """Reject traversal / absolute / double-slash sandbox artifact paths.
 
-            # Segment after /artifacts/
-            idx = path_raw.find("/artifacts/")
-            tail = path_raw[idx + len("/artifacts/") :]
-            tail_unquoted = unquote(tail)
-            # Reject traversal attempts and absolute/double-slash paths
-            if ".." in tail_unquoted.split("/") or tail_unquoted.startswith("/") or "//" in tail:
-                return JSONResponse({"detail": "invalid_path"}, status_code=400)
-    except _REQUEST_GUARD_EXCEPTIONS:
-        # Fail open: if guard fails, let the request proceed
-        pass
-    return await call_next(request)
+    Pure ASGI for the same reason as _WorkflowTemplateTraversalGuard above.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap the downstream ASGI application."""
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Reject unsafe sandbox artifact paths, else delegate."""
+        if scope["type"] == "http":
+            try:
+                # Inspect raw ASGI path first to avoid client/Starlette normalization
+                raw_path = scope.get("raw_path")
+                path_raw = (
+                    raw_path.decode("utf-8", "ignore")
+                    if isinstance(raw_path, (bytes, bytearray))
+                    else (scope.get("path") or "")
+                )
+                # Quick filter: only check sandbox artifact endpoints
+                # Example: /api/v1/sandbox/runs/{run_id}/artifacts/{path}
+                if "/api/v1/sandbox/runs/" in path_raw and "/artifacts/" in path_raw:
+                    from urllib.parse import unquote
+
+                    # Segment after /artifacts/
+                    idx = path_raw.find("/artifacts/")
+                    tail = path_raw[idx + len("/artifacts/") :]
+                    tail_unquoted = unquote(tail)
+                    # Reject traversal attempts and absolute/double-slash paths
+                    if (
+                        ".." in tail_unquoted.split("/")
+                        or tail_unquoted.startswith("/")
+                        or "//" in tail
+                    ):
+                        response = JSONResponse({"detail": "invalid_path"}, status_code=400)
+                        await response(scope, receive, send)
+                        return
+            except _REQUEST_GUARD_EXCEPTIONS:
+                # Fail open: if guard fails, let the request proceed
+                pass
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_SandboxArtifactPathGuard)
 
 
 _OPENAPI_HTTP_METHODS = {"get", "post", "put", "patch", "delete", "options", "head", "trace"}
@@ -2001,8 +2281,12 @@ def custom_openapi():
         description=app.description,
         routes=app.routes,
         tags=OPENAPI_TAGS,
+        terms_of_service=app.terms_of_service,
+        contact=app.contact,
+        license_info=app.license_info,
     )
     _ensure_openapi_operation_tags_declared(openapi_schema)
+    openapi_schema.setdefault("info", {})["x-server-code-license"] = "GPL-3.0-only"
 
     # Servers for common deployments
     openapi_schema["servers"] = [
@@ -2044,44 +2328,176 @@ def custom_openapi():
         {"BearerAuth": []},
     ]
 
-    # ReDoc tag grouping for better navigation in /redoc
+    # ReDoc tag grouping for better navigation in /redoc.
     openapi_schema["x-tagGroups"] = [
         {
-            "name": "Core",
-            "tags": ["health", "authentication", "users", "admin"],
-        },
-        {
-            "name": "Media",
-            "tags": ["media", "audio", "media-embeddings", "web-scraping", "research", "paper-search"],
-        },
-        {
-            "name": "Chat & TTS",
+            "name": "Start, Auth, And Configuration",
             "tags": [
-                "chat",
-                "chat-dictionaries",
-                "chat-documents",
-                "audio-websocket",
-                "characters",
-                "character-chat-sessions",
-                "character-messages",
-                "persona",
+                "health",
+                "setup",
+                "authentication",
+                "users",
+                "organizations",
+                "invites",
+                "config",
+                "consent",
+                "sync",
             ],
         },
         {
-            "name": "RAG & Evals",
-            "tags": ["rag-health", "rag-unified", "feedback", "evaluations", "benchmarks"],
+            "name": "Media, Documents, And Ingestion",
+            "tags": [
+                "media",
+                "media-embeddings",
+                "chunking",
+                "chunking-templates",
+                "ocr",
+                "ingestion-sources",
+                "connectors",
+                "web-scraping",
+                "web-clipper",
+                "collections-feeds",
+                "collections-websub",
+                "files",
+                "storage",
+                "reading",
+                "reading-highlights",
+            ],
         },
         {
-            "name": "Embeddings & Vectors",
-            "tags": ["embeddings", "vector-stores", "claims"],
+            "name": "Audio, Voice, And Speech",
+            "tags": [
+                "audio",
+                "audio-websocket",
+                "audio-jobs",
+                "audiobooks",
+                "voice-assistant",
+                "voice-assistant-ws",
+            ],
         },
         {
-            "name": "Studio & Knowledge",
-            "tags": ["prompt-studio", "prompts", "notes", "personalization", "chatbooks", "tools"],
+            "name": "Chat, Characters, And Persona",
+            "tags": [
+                "chat",
+                "messages",
+                "chat-dictionaries",
+                "chat-documents",
+                "chat-workflows",
+                "characters",
+                "character-chat-sessions",
+                "character-memory",
+                "character-messages",
+                "persona",
+                "persona-archetypes",
+                "personalization",
+                "companion",
+            ],
         },
         {
-            "name": "Infra",
-            "tags": ["metrics", "monitoring", "config", "sync", "llm", "llamacpp", "mcp-unified", "workflows"],
+            "name": "Search, RAG, Embeddings, And Evaluation",
+            "tags": [
+                "rag-unified",
+                "rag-health",
+                "research",
+                "research-discovery",
+                "research-runs",
+                "research-workspace",
+                "paper-search",
+                "embeddings",
+                "vector-stores",
+                "claims",
+                "feedback",
+                "evaluations",
+                "benchmarks",
+                "vlm",
+                "text2sql",
+            ],
+        },
+        {
+            "name": "Notes, Prompts, Study, And Generated Work",
+            "tags": [
+                "notes",
+                "notes-graph",
+                "prompts",
+                "prompt-studio",
+                "chatbooks",
+                "flashcards",
+                "quizzes",
+                "study-suggestions",
+                "writing",
+                "manuscripts",
+                "slides",
+                "outputs",
+                "outputs-templates",
+                "data-tables",
+                "kanban",
+                "skills",
+                "translation",
+            ],
+        },
+        {
+            "name": "Automation, Jobs, And Integrations",
+            "tags": [
+                "jobs",
+                "workflows",
+                "scheduler",
+                "scheduled-tasks",
+                "items",
+                "tasks",
+                "notifications",
+                "email",
+                "meetings",
+                "slack",
+                "discord",
+                "telegram",
+                "integrations",
+                "watchlists",
+            ],
+        },
+        {
+            "name": "Admin, Governance, And Operations",
+            "tags": [
+                "admin",
+                "audit",
+                "monitoring",
+                "metrics",
+                "billing",
+                "privileges",
+                "resource-governor",
+                "llm",
+                "llamacpp",
+                "mcp-unified",
+                "mcp-hub",
+                "mcp-catalogs",
+                "tools",
+                "moderation",
+            ],
+        },
+        {
+            "name": "Experimental And Advanced Surfaces",
+            "tags": [
+                "acp",
+                "acp-schedules",
+                "acp-triggers",
+                "acp-permissions",
+                "acp-multiplex",
+                "agent-orchestration",
+                "sandbox",
+                "prototype-workspaces",
+                "sharing",
+                "workspaces",
+                "guardian",
+                "self-monitoring",
+                "vn-capabilities",
+                "vn-assets",
+                "vn-scripts",
+                "vn-policy",
+                "vn-play",
+            ],
+        },
+        {
+            "name": "Compatibility And Internal Tags",
+            "tags": ["audio-ws", "authnz-debug"],
         },
     ]
 
@@ -2103,6 +2519,17 @@ from tldw_Server_API.app.core.config import (
     should_disable_cors,
 )
 
+# Starlette wraps later middleware around earlier middleware. Register LLM
+# budget first so receive-time admission runs before its JSON body parsing.
+from tldw_Server_API.app.core.Usage.llm_budget_middleware import LLMBudgetMiddleware
+
+try:
+    app.add_middleware(LLMBudgetMiddleware)
+except _STARTUP_GUARD_EXCEPTIONS as _e:
+    logger.debug(f"Skipping LLMBudgetMiddleware: {_e}")
+
+app.add_middleware(StandaloneHtmlRequestGuardMiddleware)
+
 # FIXME - CORS
 if should_disable_cors():
     logger.warning("CORS middleware disabled via configuration/ENV flag.")
@@ -2122,7 +2549,7 @@ else:
         from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_cors_settings
         _cors_auth_mode = _get_cors_settings().AUTH_MODE
     except Exception:
-        _cors_auth_mode = os.getenv("AUTH_MODE", "single_user")
+        _cors_auth_mode = load_auth_config().mode
 
     _SINGLE_USER_LOCALHOST_ORIGINS = [
         "http://localhost:8080",
@@ -2168,7 +2595,7 @@ else:
             "allow_origin_regex": _cors_allow_origin_regex,
             "allow_credentials": _cors_allow_credentials,
             "allowed_origins": _cors_allowed_openapi_origins,
-            "expose_headers": "X-Request-ID, traceparent, X-Trace-Id",
+            "expose_headers": CORS_EXPOSE_HEADERS_VALUE,
         }
     except _STARTUP_GUARD_EXCEPTIONS:
         pass
@@ -2180,7 +2607,7 @@ else:
         allow_credentials=_cors_allow_credentials,
         allow_methods=["*"],  # Must include OPTIONS, GET, POST, DELETE etc.
         allow_headers=["*"],
-        expose_headers=["X-Request-ID", "traceparent", "X-Trace-Id"],
+        expose_headers=CORS_EXPOSE_HEADERS,
     )
 
     # Ensure OpenAPI schema is consumable across common local origins (helpful when docs are
@@ -2201,10 +2628,10 @@ else:
                 if allow_origin:
                     response.headers.setdefault("Access-Control-Allow-Origin", allow_origin)
                     if allow_origin != "*":
-                        response.headers.setdefault("Vary", "Origin")
+                        merge_vary_origin(response.headers)
                 response.headers.setdefault("Access-Control-Allow-Methods", "GET, OPTIONS")
                 response.headers.setdefault("Access-Control-Allow-Headers", "*")
-                response.headers.setdefault("Access-Control-Expose-Headers", "X-Request-ID, traceparent, X-Trace-Id")
+                response.headers.setdefault("Access-Control-Expose-Headers", CORS_EXPOSE_HEADERS_VALUE)
         except _REQUEST_GUARD_EXCEPTIONS:
             pass
         return response
@@ -2228,8 +2655,8 @@ except _STARTUP_GUARD_EXCEPTIONS as _csrf_e:
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 
 # Security middleware (headers + request size limit)
-from tldw_Server_API.app.core.AuthNZ.llm_budget_middleware import LLMBudgetMiddleware
 from tldw_Server_API.app.core.AuthNZ.usage_logging_middleware import UsageLoggingMiddleware
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.Metrics.http_middleware import HTTPMetricsMiddleware
 from tldw_Server_API.app.core.Sandbox.middleware import SandboxArtifactTraversalGuardMiddleware
 from tldw_Server_API.app.core.Security.drain_gate_middleware import DrainGateMiddleware
@@ -2237,173 +2664,73 @@ from tldw_Server_API.app.core.Security.middleware import SecurityHeadersMiddlewa
 from tldw_Server_API.app.core.Security.request_id_middleware import RequestIDMiddleware
 from tldw_Server_API.app.core.Security.setup_access_guard import SetupAccessGuardMiddleware
 from tldw_Server_API.app.core.Security.setup_csp import SetupCSPMiddleware
-from tldw_Server_API.app.core.testing import (
-    env_flag_enabled as _test_env_flag_enabled,
-)
-from tldw_Server_API.app.core.testing import (
-    is_explicit_pytest_runtime as _is_explicit_pytest_runtime,
-)
-from tldw_Server_API.app.core.testing import (
-    is_test_mode as _shared_is_test_mode,
-)
 
-_TEST_FLAGS_SET = _shared_is_test_mode() or _test_env_flag_enabled("TESTING")
-_EXPLICIT_PYTEST_RUNTIME = _is_explicit_pytest_runtime()
-_TEST_MODE = _EXPLICIT_PYTEST_RUNTIME and (
-    _TEST_FLAGS_SET or bool(_env_os.getenv("PYTEST_CURRENT_TEST"))
+_enable_sec_headers_env = _env_os.getenv("ENABLE_SECURITY_HEADERS")
+_enable_sec_headers = (
+    True
+    if (_prod_flag and _enable_sec_headers_env is None)
+    else ((_enable_sec_headers_env or "true").lower() in {"true", "1", "yes", "y", "on"})
 )
+# Apply Setup CSP nonce injection before security headers
+try:
+    app.add_middleware(SetupCSPMiddleware)
+except _STARTUP_GUARD_EXCEPTIONS as _e:
+    logger.debug(f"Skipping SetupCSPMiddleware: {_e}")
+# Enforce Setup remote access policy
+try:
+    app.add_middleware(SetupAccessGuardMiddleware)
+except _STARTUP_GUARD_EXCEPTIONS as _e:
+    logger.debug(f"Skipping SetupAccessGuardMiddleware: {_e}")
 
-if _TEST_FLAGS_SET and not _EXPLICIT_PYTEST_RUNTIME:
-    logger.warning(
-        "Test flags are set without explicit pytest runtime; startup guard will reject this configuration."
-    )
+if _enable_sec_headers:
+    app.add_middleware(SecurityHeadersMiddleware, enabled=True)
 
-if _TEST_MODE:
-    logger.info("TEST_MODE detected: Skipping non-essential middlewares (security headers, metrics, usage logging)")
-    # Apply Setup CSP nonce injection even in tests to keep behavior consistent
+# HTTP request metrics middleware (records count and latency per route)
+app.add_middleware(HTTPMetricsMiddleware)
+
+# Structured access logs (request_id, method, host, status, duration)
+try:
+    from tldw_Server_API.app.core.Logging.access_log_middleware import AccessLogMiddleware
+
+    app.add_middleware(AccessLogMiddleware)
+except _IMPORT_EXCEPTIONS as _e:
+    logger.debug(f"Skipping AccessLogMiddleware: {_e}")
+
+# Sandbox artifact traversal guard (pre-routing)
+try:
+    app.add_middleware(SandboxArtifactTraversalGuardMiddleware)
+except _IMPORT_EXCEPTIONS as _e:
+    logger.debug(f"Skipping SandboxArtifactTraversalGuardMiddleware: {_e}")
+
+# Per-request usage logging (guarded by settings flag)
+app.add_middleware(UsageLoggingMiddleware)
+
+# Add trace headers middleware: propagate trace context to HTTP responses
+@app.middleware("http")
+async def _trace_headers_middleware(request: Request, call_next):
+    from tldw_Server_API.app.core.Metrics.traces import get_tracing_manager
+
+    tm = get_tracing_manager()
+    # Ensure request_id is in baggage (RequestIDMiddleware already set it)
     try:
-        app.add_middleware(SetupCSPMiddleware)
-    except _STARTUP_GUARD_EXCEPTIONS as _e:
-        logger.debug(f"Skipping SetupCSPMiddleware in tests: {_e}")
-    # Guard Setup remote access in tests too (should evaluate loopback as allowed)
+        req_id = getattr(request.state, "request_id", None) or request.headers.get("X-Request-ID")
+        if req_id:
+            tm.set_baggage("request_id", str(req_id))
+    except _REQUEST_GUARD_EXCEPTIONS:
+        pass
+    response = await call_next(request)
+    # Add trace headers to response
     try:
-        app.add_middleware(SetupAccessGuardMiddleware)
-    except _STARTUP_GUARD_EXCEPTIONS as _e:
-        logger.debug(f"Skipping SetupAccessGuardMiddleware in tests: {_e}")
-
-    # Sandbox artifact traversal guard (pre-routing)
-    try:
-        app.add_middleware(SandboxArtifactTraversalGuardMiddleware)
-    except _IMPORT_EXCEPTIONS as _e:
-        logger.debug(f"Skipping SandboxArtifactTraversalGuardMiddleware in tests: {_e}")
-
-    @app.middleware("http")
-    async def _trace_headers_middleware(request: Request, call_next):
-        from tldw_Server_API.app.core.Metrics.traces import get_tracing_manager
-
-        tm = get_tracing_manager()
-        # Ensure request_id is in baggage (RequestIDMiddleware already set it)
-        try:
-            req_id = getattr(request.state, "request_id", None) or request.headers.get("X-Request-ID")
-            if req_id:
-                tm.set_baggage("request_id", str(req_id))
-        except _REQUEST_GUARD_EXCEPTIONS as _baggage_err:
-            logger.debug(f"Trace headers: failed to set baggage request_id: {_baggage_err}")
-        response = await call_next(request)
-        # Add trace headers to response
-        try:
-            span = tm.get_current_span()
-            if span:
-                ctx = span.get_span_context()
-                if ctx and getattr(ctx, "is_valid", False):
-                    trace_id = f"{ctx.trace_id:032x}"
-                    span_id = f"{ctx.span_id:016x}"
-                    response.headers.setdefault("X-Trace-Id", trace_id)
-                    response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
-                else:
-                    # No active span; synthesize a valid W3C traceparent for tests
-                    try:
-                        from secrets import token_hex as _th
-
-                        trace_id = _th(16)  # 32 hex chars
-                        span_id = _th(8)  # 16 hex chars
-                        response.headers.setdefault("X-Trace-Id", trace_id)
-                        response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
-                    except _REQUEST_GUARD_EXCEPTIONS as _synth_err:
-                        logger.debug(f"Trace headers: failed to synthesize traceparent: {_synth_err}")
+        span = tm.get_current_span()
+        if span:
+            ctx = span.get_span_context()
+            if ctx and getattr(ctx, "is_valid", False):
+                trace_id = f"{ctx.trace_id:032x}"
+                span_id = f"{ctx.span_id:016x}"
+                response.headers.setdefault("X-Trace-Id", trace_id)
+                response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
             else:
-                # No span; synthesize trace headers
-                try:
-                    from secrets import token_hex as _th
-
-                    trace_id = _th(16)
-                    span_id = _th(8)
-                    response.headers.setdefault("X-Trace-Id", trace_id)
-                    response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
-                except _REQUEST_GUARD_EXCEPTIONS as _synth_err2:
-                    logger.debug(f"Trace headers: failed to synthesize trace headers (no-span case): {_synth_err2}")
-        except _REQUEST_GUARD_EXCEPTIONS as _trace_hdr_err:
-            logger.debug(f"Trace headers: middleware error while setting headers: {_trace_hdr_err}")
-        return response
-
-else:
-    _enable_sec_headers_env = _env_os.getenv("ENABLE_SECURITY_HEADERS")
-    _enable_sec_headers = (
-        True
-        if (_prod_flag and _enable_sec_headers_env is None)
-        else ((_enable_sec_headers_env or "true").lower() in {"true", "1", "yes", "y", "on"})
-    )
-    # Apply Setup CSP nonce injection before security headers
-    try:
-        app.add_middleware(SetupCSPMiddleware)
-    except _STARTUP_GUARD_EXCEPTIONS as _e:
-        logger.debug(f"Skipping SetupCSPMiddleware: {_e}")
-    # Enforce Setup remote access policy
-    try:
-        app.add_middleware(SetupAccessGuardMiddleware)
-    except _STARTUP_GUARD_EXCEPTIONS as _e:
-        logger.debug(f"Skipping SetupAccessGuardMiddleware: {_e}")
-
-    if _enable_sec_headers:
-        app.add_middleware(SecurityHeadersMiddleware, enabled=True)
-
-    # HTTP request metrics middleware (records count and latency per route)
-    app.add_middleware(HTTPMetricsMiddleware)
-
-    # Structured access logs (request_id, method, host, status, duration)
-    try:
-        from tldw_Server_API.app.core.Logging.access_log_middleware import AccessLogMiddleware
-
-        app.add_middleware(AccessLogMiddleware)
-    except _IMPORT_EXCEPTIONS as _e:
-        logger.debug(f"Skipping AccessLogMiddleware: {_e}")
-
-    # Sandbox artifact traversal guard (pre-routing)
-    try:
-        app.add_middleware(SandboxArtifactTraversalGuardMiddleware)
-    except _IMPORT_EXCEPTIONS as _e:
-        logger.debug(f"Skipping SandboxArtifactTraversalGuardMiddleware: {_e}")
-
-    # Per-request usage logging (guarded by settings flag)
-    app.add_middleware(UsageLoggingMiddleware)
-
-    # Add trace headers middleware: propagate trace context to HTTP responses
-    @app.middleware("http")
-    async def _trace_headers_middleware(request: Request, call_next):
-        from tldw_Server_API.app.core.Metrics.traces import get_tracing_manager
-
-        tm = get_tracing_manager()
-        # Ensure request_id is in baggage (RequestIDMiddleware already set it)
-        try:
-            req_id = getattr(request.state, "request_id", None) or request.headers.get("X-Request-ID")
-            if req_id:
-                tm.set_baggage("request_id", str(req_id))
-        except _REQUEST_GUARD_EXCEPTIONS:
-            pass
-        response = await call_next(request)
-        # Add trace headers to response
-        try:
-            span = tm.get_current_span()
-            if span:
-                ctx = span.get_span_context()
-                if ctx and getattr(ctx, "is_valid", False):
-                    trace_id = f"{ctx.trace_id:032x}"
-                    span_id = f"{ctx.span_id:016x}"
-                    response.headers.setdefault("X-Trace-Id", trace_id)
-                    response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
-                else:
-                    # No active span; synthesize a valid W3C traceparent
-                    try:
-                        from secrets import token_hex as _th
-
-                        trace_id = _th(16)
-                        span_id = _th(8)
-                        response.headers.setdefault("X-Trace-Id", trace_id)
-                        response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
-                    except _REQUEST_GUARD_EXCEPTIONS:
-                        pass
-            else:
-                # No span; synthesize trace headers
+                # No active span; synthesize a valid W3C traceparent
                 try:
                     from secrets import token_hex as _th
 
@@ -2413,41 +2740,29 @@ else:
                     response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
                 except _REQUEST_GUARD_EXCEPTIONS:
                     pass
-        except _REQUEST_GUARD_EXCEPTIONS:
-            pass
-        return response
+        else:
+            # No span; synthesize trace headers
+            try:
+                from secrets import token_hex as _th
 
+                trace_id = _th(16)
+                span_id = _th(8)
+                response.headers.setdefault("X-Trace-Id", trace_id)
+                response.headers.setdefault("traceparent", f"00-{trace_id}-{span_id}-01")
+            except _REQUEST_GUARD_EXCEPTIONS:
+                pass
+    except _REQUEST_GUARD_EXCEPTIONS:
+        pass
+    return response
 
-# Always apply LLM budget middleware (guarded by settings) even in tests so allowlists/budgets are enforced
-try:
-    app.add_middleware(LLMBudgetMiddleware)
-except _STARTUP_GUARD_EXCEPTIONS as _e:
-    logger.debug(f"Skipping LLMBudgetMiddleware: {_e}")
 
 # Request ID context should be available before the drain gate, and the drain gate
 # should reject work before the LLM budget middleware gets a chance to do heavier setup.
+app.add_middleware(ChaChaOperationMiddleware)
 app.add_middleware(DrainGateMiddleware)
 app.add_middleware(RequestIDMiddleware)
-
-# Keep Setup UI HTML outside the static mounts to avoid bypassing the
-# /setup gating via direct file access.
-SETUP_PAGE_PATH = BASE_DIR / "Setup_UI" / "setup.html"
-
-
-async def serve_setup_page():
-    """Serve the first-time setup UI when required."""
-    try:
-        setup_required = needs_setup()
-    except FileNotFoundError:
-        raise HTTPException(status_code=500, detail="Configuration file missing; cannot render setup UI.") from None
-
-    if not setup_required:
-        return RedirectResponse(url="/api/v1/config/quickstart", status_code=307)
-
-    if not SETUP_PAGE_PATH.exists():
-        raise HTTPException(status_code=404, detail="Setup UI assets missing. Reinstall the setup UI bundle.")
-
-    return FileResponse(SETUP_PAGE_PATH)
+# Observe raw Slides disconnects before BaseHTTPMiddleware adds cancellable receive scopes.
+app.add_middleware(SlidesGenerationDisconnectMiddleware)
 
 
 # Register setup UI route conditionally
@@ -2474,13 +2789,12 @@ else:
 
 
 # Favicon serving
-@app.get("/favicon.ico", include_in_schema=False)
-async def favicon():
-    return FileResponse(FAVICON_PATH, media_type="image/x-icon")
+app.get("/favicon.ico", include_in_schema=False)(favicon)
 
 
-@app.get(
+app.get(
     "/",
+    response_model=None,
     openapi_extra={"security": []},
     responses={
         _starlette_status.HTTP_307_TEMPORARY_REDIRECT: {
@@ -2493,37 +2807,7 @@ async def favicon():
             },
         },
     },
-)
-async def root():
-    try:
-        if needs_setup():
-            try:
-                if route_enabled("setup"):
-                    return RedirectResponse(url="/setup", status_code=307)
-            except _REQUEST_GUARD_EXCEPTIONS:
-                pass
-    except FileNotFoundError:
-        logger.warning("config.txt missing while handling root request; serving default message.")
-
-    return {
-        "message": "Welcome to the tldw API; if you're seeing this, the server is running! "
-        "Check out /api/v1/config/quickstart, /docs, or /metrics to get started."
-    }
-
-
-# Metrics endpoint for Prometheus scraping (registered conditionally below)
-async def metrics():
-    from tldw_Server_API.app.api.v1.endpoints.metrics import build_prometheus_metrics_response
-
-    return await build_prometheus_metrics_response()
-
-
-# OpenTelemetry metrics endpoint (if using OTLP) - registered conditionally below
-@track_metrics(labels={"endpoint": "metrics"})
-async def api_metrics():
-    """Get current metrics in JSON format."""
-    registry = get_metrics_registry()
-    return registry.get_all_metrics()
+)(root)
 
 
 # Router for health monitoring endpoints (NEW)
@@ -2551,6 +2835,15 @@ else:
 
     logger.info("Auth router consolidated: endpoints/auth.py")
     # Tools router included above with prefix f"{API_V1_PREFIX}"; avoid duplicate nested path
+
+if not _ULTRA_MINIMAL_APP:
+    try:
+        from tldw_Server_API.app.api.v2.router import api_v2_router
+
+        include_router_idempotent(app, api_v2_router)
+    except _IMPORT_EXCEPTIONS as _api_v2_err:
+        logger.warning(f"Failed to include API v2 router: {_api_v2_err}")
+
 # Register control-plane metrics endpoints (works in both minimal and full modes)
 if _shared_env_flag_enabled("ENABLE_ADMIN_E2E_TEST_MODE"):
     try:
@@ -2569,14 +2862,44 @@ if _shared_env_flag_enabled("ENABLE_ADMIN_E2E_TEST_MODE"):
 
 try:
     if route_enabled("metrics"):
-        app.add_api_route("/metrics", metrics, include_in_schema=False)
-        app.add_api_route(f"{API_V1_PREFIX}/metrics", api_metrics, methods=["GET"], tags=["monitoring"])
+        app.add_api_route(
+            "/metrics",
+            metrics,
+            include_in_schema=False,
+            dependencies=[Depends(RequirePermission(SYSTEM_LOGS))],
+        )
+        app.add_api_route(
+            f"{API_V1_PREFIX}/metrics",
+            api_metrics,
+            response_model=None,
+            methods=["GET"],
+            tags=["monitoring"],
+            dependencies=[
+                Depends(RequirePermission(SYSTEM_LOGS)),
+                Depends(_set_diagnostics_no_store),
+            ],
+        )
     else:
         logger.info("Route disabled by policy: metrics")
 except _STARTUP_GUARD_EXCEPTIONS as _metrics_rt_err:
     logger.warning(f"Route gating error for metrics; including by default. Error: {_metrics_rt_err}")
-    app.add_api_route("/metrics", metrics, include_in_schema=False)
-    app.add_api_route(f"{API_V1_PREFIX}/metrics", api_metrics, methods=["GET"], tags=["monitoring"])
+    app.add_api_route(
+        "/metrics",
+        metrics,
+        include_in_schema=False,
+        dependencies=[Depends(RequirePermission(SYSTEM_LOGS))],
+    )
+    app.add_api_route(
+        f"{API_V1_PREFIX}/metrics",
+        api_metrics,
+        response_model=None,
+        methods=["GET"],
+        tags=["monitoring"],
+        dependencies=[
+            Depends(RequirePermission(SYSTEM_LOGS)),
+            Depends(_set_diagnostics_no_store),
+        ],
+    )
 
 # Router for trash endpoints - deletion of media items / trash file handling (FIXME: Secure delete vs lag on delete?)
 # app.include_router(trash_router, prefix=f"{API_V1_PREFIX}/trash", tags=["trash"])
@@ -2586,162 +2909,19 @@ except _STARTUP_GUARD_EXCEPTIONS as _metrics_rt_err:
 # The docs at http://localhost:8000/docs will show an “Authorize” button. You can log in by calling POST /api/v1/auth/login with a form that includes username and password. The docs interface is automatically aware because we used OAuth2PasswordBearer.
 
 
-# Health check (registered conditionally below)
-async def health_check():
-    body = {"status": "healthy"}
-    # Always attempt to include RG policy snapshot: prefer app.state, fallback to configured file
-    try:
-        rgv = getattr(app.state, "rg_policy_version", None)
-        if rgv is not None:
-            body["rg_policy_version"] = int(rgv)
-            body["rg_policy_store"] = getattr(app.state, "rg_policy_store", None)
-            body["rg_policy_count"] = getattr(app.state, "rg_policy_count", None)
-        else:
-            # Fallback to RG_POLICY_PATH (file-based) when loader not initialized
-            import os as _os
-            from pathlib import Path as _Path
-
-            import yaml as _yaml
-
-            p = _os.getenv("RG_POLICY_PATH")
-            if p and _Path(p).exists():
-                try:
-                    with _Path(p).open("r", encoding="utf-8") as _f:
-                        _data = _yaml.safe_load(_f) or {}
-                    body["rg_policy_version"] = int(_data.get("version") or 1)
-                    body["rg_policy_store"] = _os.getenv("RG_POLICY_STORE", "file")
-                    body["rg_policy_count"] = len((_data.get("policies") or {}).keys())
-                except _REQUEST_GUARD_EXCEPTIONS:
-                    pass
-    except _REQUEST_GUARD_EXCEPTIONS:
-        pass
-    return body
-
-
-# Readiness check (verifies critical dependencies) - registered conditionally below
-async def readiness_check(request: Request) -> JSONResponse:
-    """Readiness probe for orchestrators and load balancers."""
-    try:
-        lifecycle = get_or_create_lifecycle_state(request.app)
-        if lifecycle.draining or lifecycle.phase == "draining":
-            return JSONResponse(
-                {"status": "not_ready", "reason": "shutdown_in_progress"},
-                status_code=503,
-            )
-        # Engine stats
-        try:
-            from tldw_Server_API.app.core.Workflows.engine import WorkflowScheduler as _WS
-
-            engine_stats = _WS.instance().stats()
-        except _REQUEST_GUARD_EXCEPTIONS:
-            engine_stats = {"queue_depth": None, "active_tenants": None, "active_workflows": None}
-
-        # DB health (AuthNZ pool basic health for API; Workflows DB schema check below)
-        from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-
-        db_pool = await get_db_pool()
-        db_health = await db_pool.health_check()
-
-        # Workflows backend schema check
-        try:
-            from tldw_Server_API.app.core.DB_Management.DB_Manager import (
-                create_workflows_database,
-                get_content_backend_instance,
-            )
-            from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase as _WDB
-
-            backend = get_content_backend_instance()
-            wdb: _WDB = create_workflows_database(backend=backend)
-            if wdb._using_backend():
-                with wdb.backend.transaction() as conn:  # type: ignore[union-attr]
-                    try:
-                        wf_schema_version = int(wdb._get_backend_schema_version(conn))  # type: ignore[attr-defined]
-                        wf_expected_version = int(wdb._CURRENT_SCHEMA_VERSION)  # type: ignore[attr-defined]
-                    except _REQUEST_GUARD_EXCEPTIONS:
-                        wf_schema_version = None
-                        wf_expected_version = None
-            else:
-                wf_schema_version = None
-                wf_expected_version = None
-        except _REQUEST_GUARD_EXCEPTIONS:
-            wf_schema_version = None
-            wf_expected_version = None
-
-        # Provider manager health (if initialized)
-        try:
-            from tldw_Server_API.app.core.Chat.provider_manager import get_provider_manager
-
-            pm = get_provider_manager()
-            provider_health = pm.get_health_report() if pm else {}
-            providers_ok = pm is not None
-        except _REQUEST_GUARD_EXCEPTIONS:
-            provider_health = {}
-            providers_ok = False
-
-        # OTEL status
-        from tldw_Server_API.app.core.Metrics import OTEL_AVAILABLE
-
-        ready = db_health.get("status") == "healthy"
-        # If workflows backend reports schema version, ensure it matches expected
-        if wf_schema_version is not None and wf_expected_version is not None:
-            ready = ready and (wf_schema_version == wf_expected_version)
-        body = {
-            "status": "ready" if ready else "not_ready",
-            "database": db_health,
-            "workflows_db": {
-                "schema_version": wf_schema_version,
-                "expected_version": wf_expected_version,
-            },
-            "engine": engine_stats,
-            "providers_initialized": providers_ok,
-            "provider_health": provider_health,
-            "otel_available": bool(OTEL_AVAILABLE),
-        }
-        # Include Resource Governor policy metadata; prefer app.state and fallback to RG_POLICY_PATH
-        try:
-            rgv = getattr(app.state, "rg_policy_version", None)
-            if rgv is not None:
-                body["rg_policy"] = {
-                    "version": int(rgv),
-                    "store": getattr(app.state, "rg_policy_store", None),
-                    "policies": getattr(app.state, "rg_policy_count", None),
-                }
-            else:
-                import os as _os
-                from pathlib import Path as _Path
-
-                import yaml as _yaml
-
-                p = _os.getenv("RG_POLICY_PATH")
-                if p and _Path(p).exists():
-                    try:
-                        with _Path(p).open("r", encoding="utf-8") as _f:
-                            _data = _yaml.safe_load(_f) or {}
-                        body["rg_policy"] = {
-                            "version": int(_data.get("version") or 1),
-                            "store": _os.getenv("RG_POLICY_STORE", "file"),
-                            "policies": len((_data.get("policies") or {}).keys()),
-                        }
-                    except _REQUEST_GUARD_EXCEPTIONS:
-                        pass
-        except _REQUEST_GUARD_EXCEPTIONS:
-            pass
-        return JSONResponse(body, status_code=(200 if ready else 503))
-    except _READINESS_GUARD_EXCEPTIONS as exc:
-        logger.debug(f"Readiness check failed: {type(exc).__name__}: {exc}")
-        return JSONResponse(
-            {"status": "not_ready", "reason": "dependency_check_failed"},
-            status_code=503,
-        )
-
-
-# /health/ready alias for some orchestrators (registered conditionally below)
-async def readiness_alias(request: Request) -> JSONResponse:
-    return await readiness_check(request)
-
-
 def _add_public_control_plane_route(path: str, endpoint: Any) -> None:
     route_kwargs = {"tags": ["health"], "openapi_extra": {"security": []}}
+    app.add_api_route(path, endpoint, methods=["GET"], **route_kwargs)
+    app.add_api_route(path, endpoint, methods=["HEAD"], **route_kwargs)
+
+
+def _add_operator_readiness_route(path: str, endpoint: Any) -> None:
+    """Register authenticated readiness without duplicating OpenAPI operation IDs."""
+
+    route_kwargs = {
+        "tags": ["health"],
+        "dependencies": [Depends(RequirePermission(SYSTEM_LOGS))],
+    }
     app.add_api_route(path, endpoint, methods=["GET"], **route_kwargs)
     app.add_api_route(path, endpoint, methods=["HEAD"], **route_kwargs)
 
@@ -2750,15 +2930,27 @@ def _add_public_control_plane_route(path: str, endpoint: Any) -> None:
 try:
     if route_enabled("health"):
         _add_public_control_plane_route("/health", health_check)
-        _add_public_control_plane_route("/ready", readiness_check)
-        _add_public_control_plane_route("/health/ready", readiness_alias)
+        app.add_api_route(
+            "/internal/ready",
+            internal_readiness_check,
+            methods=["GET", "HEAD"],
+            include_in_schema=False,
+        )
+        _add_operator_readiness_route("/ready", readiness_check)
+        _add_operator_readiness_route("/health/ready", readiness_alias)
     else:
         logger.info("Route disabled by policy: health (/health, /ready, /health/ready)")
 except _STARTUP_GUARD_EXCEPTIONS as _health_rt_err:
     logger.warning(f"Route gating error for health; including by default. Error: {_health_rt_err}")
     _add_public_control_plane_route("/health", health_check)
-    _add_public_control_plane_route("/ready", readiness_check)
-    _add_public_control_plane_route("/health/ready", readiness_alias)
+    app.add_api_route(
+        "/internal/ready",
+        internal_readiness_check,
+        methods=["GET", "HEAD"],
+        include_in_schema=False,
+    )
+    _add_operator_readiness_route("/ready", readiness_check)
+    _add_operator_readiness_route("/health/ready", readiness_alias)
 
 # Import-time CI/startup guard: fail immediately if the route table contains duplicates.
 _fail_on_duplicate_route_method_pairs(app, context="module import")

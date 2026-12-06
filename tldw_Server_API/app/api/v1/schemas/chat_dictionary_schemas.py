@@ -14,10 +14,21 @@ from datetime import datetime
 from typing import Any, Optional, Union
 
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 from tldw_Server_API.app.core.Character_Chat.constants import MAX_CHAT_DICTIONARY_TEXT_LENGTH
+from tldw_Server_API.app.core.Character_Chat.dictionary_metadata import (
+    MAX_DICTIONARY_CATEGORY,
+    MAX_DICTIONARY_DESCRIPTION,
+    MAX_DICTIONARY_NAME,
+    DictionaryCreateMetadata,
+    normalize_dictionary_category,
+    normalize_dictionary_ids,
+    normalize_dictionary_tags,
+    positive_dictionary_id,
+)
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 # Maximum length for regex patterns to prevent complexity attacks
 MAX_REGEX_PATTERN_LENGTH = 500
@@ -42,112 +53,6 @@ def _default_offset_pagination_aliases(response):
     if response.next_offset is None:
         response.next_offset = response.pagination.next_offset
     return response
-
-
-MAX_DICTIONARY_TAGS = 20
-MAX_DICTIONARY_TAG_LENGTH = 40
-MAX_INCLUDED_DICTIONARIES = 50
-
-
-def _normalize_dictionary_category(value: Any) -> Optional[str]:
-    if value is None:
-        return None
-    normalized = str(value).strip()
-    return normalized or None
-
-
-def _normalize_dictionary_tags(value: Any) -> list[str]:
-    if value is None:
-        return []
-
-    raw_values: list[Any]
-    if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return []
-        try:
-            parsed = json.loads(stripped)
-        except json.JSONDecodeError:
-            parsed = [part.strip() for part in stripped.split(",")]
-        if isinstance(parsed, (list, tuple, set)):
-            raw_values = list(parsed)
-        else:
-            raw_values = [parsed]
-    elif isinstance(value, (list, tuple, set)):
-        raw_values = list(value)
-    else:
-        raise ValueError("tags must be a list of strings")
-
-    normalized_tags: list[str] = []
-    seen: set[str] = set()
-    for item in raw_values:
-        if item is None:
-            continue
-        tag = str(item).strip()
-        if not tag:
-            continue
-        if len(tag) > MAX_DICTIONARY_TAG_LENGTH:
-            raise ValueError(
-                f"Tag '{tag[:20]}...' exceeds max length of {MAX_DICTIONARY_TAG_LENGTH} characters"
-            )
-        dedupe_key = tag.lower()
-        if dedupe_key in seen:
-            continue
-        seen.add(dedupe_key)
-        normalized_tags.append(tag)
-
-    if len(normalized_tags) > MAX_DICTIONARY_TAGS:
-        raise ValueError(f"At most {MAX_DICTIONARY_TAGS} tags are allowed")
-
-    return normalized_tags
-
-
-def _normalize_included_dictionary_ids(
-    value: Any,
-    *,
-    field_name: str = "included_dictionary_ids",
-) -> list[int]:
-    if value is None:
-        return []
-
-    raw_values: list[Any]
-    if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return []
-        try:
-            parsed = json.loads(stripped)
-        except json.JSONDecodeError:
-            parsed = [part.strip() for part in stripped.split(",")]
-        if isinstance(parsed, (list, tuple, set)):
-            raw_values = list(parsed)
-        else:
-            raw_values = [parsed]
-    elif isinstance(value, (list, tuple, set)):
-        raw_values = list(value)
-    else:
-        raise ValueError(f"{field_name} must be a list of integers")
-
-    normalized: list[int] = []
-    seen: set[int] = set()
-    for item in raw_values:
-        if item is None or isinstance(item, bool):
-            continue
-        try:
-            dictionary_id = int(item)
-        except (TypeError, ValueError):
-            raise ValueError(f"Invalid dictionary ID '{item}' in {field_name}") from None
-        if dictionary_id <= 0:
-            raise ValueError(f"{field_name} must contain positive integers")
-        if dictionary_id in seen:
-            continue
-        seen.add(dictionary_id)
-        normalized.append(dictionary_id)
-
-    if len(normalized) > MAX_INCLUDED_DICTIONARIES:
-        raise ValueError(f"At most {MAX_INCLUDED_DICTIONARIES} {field_name} are allowed")
-
-    return normalized
 
 
 def _has_nested_quantifiers(pattern: str) -> bool:
@@ -252,6 +157,41 @@ class TimedEffects(BaseModel):
     delay: int = Field(0, ge=0, description="Initial delay before first trigger in seconds")
 
 
+def parse_timed_effects(value: Any) -> TimedEffects | None:
+    """
+    Normalize various representations into a TimedEffects instance.
+
+    Accepts:
+    - None -> None
+    - TimedEffects -> returned as-is
+    - dict -> TimedEffects(**dict) when possible
+    - JSON string containing a dict payload
+
+    Malformed stored values fall back to None (so one bad row cannot fail a whole
+    listing) but are logged, so they are not indistinguishable from "no effects".
+    """
+    if value is None:
+        return None
+    if isinstance(value, TimedEffects):
+        return value
+    payload: Any = value
+    if isinstance(value, str):
+        if not value.strip():
+            return None
+        try:
+            payload = json.loads(value)
+        except ValueError as exc:  # json.JSONDecodeError is a ValueError
+            logger.warning("Ignoring unparseable timed_effects: {}", type(exc).__name__)
+            return None
+    if not isinstance(payload, dict):
+        return None
+    try:
+        return TimedEffects(**payload)
+    except (ValidationError, TypeError) as exc:
+        logger.warning("Ignoring invalid timed_effects: {}", type(exc).__name__)
+        return None
+
+
 class DictionaryEntryBase(BaseModel):
     """Base schema for dictionary entries."""
     pattern: str = Field(..., min_length=1, description="Pattern to match (literal or regex)")
@@ -318,11 +258,11 @@ class DictionaryEntryResponse(DictionaryEntryBase):
 
 class ChatDictionaryBase(BaseModel):
     """Base schema for chat dictionaries."""
-    name: str = Field(..., min_length=1, max_length=100, description="Unique dictionary name")
-    description: Optional[str] = Field(None, max_length=500, description="Dictionary description")
+    name: str = Field(..., min_length=1, max_length=MAX_DICTIONARY_NAME, description="Unique dictionary name")
+    description: Optional[str] = Field(None, max_length=MAX_DICTIONARY_DESCRIPTION, description="Dictionary description")
     category: Optional[str] = Field(
         None,
-        max_length=100,
+        max_length=MAX_DICTIONARY_CATEGORY,
         description="Optional category for organizing dictionaries",
     )
     tags: list[str] = Field(default_factory=list, description="Optional tags for dictionary filtering")
@@ -340,62 +280,30 @@ class ChatDictionaryBase(BaseModel):
     @field_validator("category", mode="before")
     @classmethod
     def normalize_category(cls, value: Any) -> Optional[str]:
-        return _normalize_dictionary_category(value)
+        return normalize_dictionary_category(value)
 
     @field_validator("tags", mode="before")
     @classmethod
     def normalize_tags(cls, value: Any) -> list[str]:
-        return _normalize_dictionary_tags(value)
+        return normalize_dictionary_tags(value)
 
     @field_validator("included_dictionary_ids", mode="before")
     @classmethod
     def normalize_included_dictionary_ids(cls, value: Any) -> list[int]:
-        return _normalize_included_dictionary_ids(value)
+        return normalize_dictionary_ids(value)
 
 
-class ChatDictionaryCreate(BaseModel):
+class ChatDictionaryCreate(DictionaryCreateMetadata):
     """Schema for creating a chat dictionary."""
-    name: str = Field(..., min_length=1, max_length=100, description="Unique dictionary name")
-    description: Optional[str] = Field(None, max_length=500, description="Dictionary description")
-    category: Optional[str] = Field(
-        None,
-        max_length=100,
-        description="Optional category for organizing dictionaries",
-    )
-    tags: list[str] = Field(default_factory=list, description="Optional tags for dictionary filtering")
-    included_dictionary_ids: list[int] = Field(
-        default_factory=list,
-        description="Optional included dictionary IDs for composition.",
-    )
-    default_token_budget: Optional[int] = Field(
-        None,
-        ge=1,
-        description="Optional default token budget.",
-    )
-
-    @field_validator("category", mode="before")
-    @classmethod
-    def normalize_category(cls, value: Any) -> Optional[str]:
-        return _normalize_dictionary_category(value)
-
-    @field_validator("tags", mode="before")
-    @classmethod
-    def normalize_tags(cls, value: Any) -> list[str]:
-        return _normalize_dictionary_tags(value)
-
-    @field_validator("included_dictionary_ids", mode="before")
-    @classmethod
-    def normalize_included_dictionary_ids(cls, value: Any) -> list[int]:
-        return _normalize_included_dictionary_ids(value)
 
 
 class ChatDictionaryUpdate(BaseModel):
     """Schema for updating a chat dictionary."""
-    name: Optional[str] = Field(None, min_length=1, max_length=100, description="New dictionary name")
-    description: Optional[str] = Field(None, max_length=500, description="New description")
+    name: Optional[str] = Field(None, min_length=1, max_length=MAX_DICTIONARY_NAME, description="New dictionary name")
+    description: Optional[str] = Field(None, max_length=MAX_DICTIONARY_DESCRIPTION, description="New description")
     category: Optional[str] = Field(
         None,
-        max_length=100,
+        max_length=MAX_DICTIONARY_CATEGORY,
         description="New category value (null clears category)",
     )
     tags: Optional[list[str]] = Field(
@@ -421,21 +329,21 @@ class ChatDictionaryUpdate(BaseModel):
     @field_validator("category", mode="before")
     @classmethod
     def normalize_category(cls, value: Any) -> Optional[str]:
-        return _normalize_dictionary_category(value)
+        return normalize_dictionary_category(value)
 
     @field_validator("tags", mode="before")
     @classmethod
     def normalize_tags(cls, value: Any) -> Optional[list[str]]:
         if value is None:
             return None
-        return _normalize_dictionary_tags(value)
+        return normalize_dictionary_tags(value)
 
     @field_validator("included_dictionary_ids", mode="before")
     @classmethod
     def normalize_included_dictionary_ids(cls, value: Any) -> Optional[list[int]]:
         if value is None:
             return None
-        return _normalize_included_dictionary_ids(value)
+        return normalize_dictionary_ids(value)
 
 
 class DictionaryUsageChatRef(BaseModel):
@@ -465,6 +373,12 @@ class ChatDictionaryResponse(ChatDictionaryBase):
         description="Small preview of linked chat sessions",
     )
 
+    @field_validator("created_at", "updated_at")
+    @classmethod
+    def normalize_timestamps(cls, value: datetime) -> datetime:
+        """Expose validated SQLite/ISO dictionary timestamps as aware UTC."""
+        return parse_iso_utc(value) or value
+
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -489,12 +403,17 @@ class ProcessTextRequest(BaseModel):
         description="Optional chat session ID for activity/audit attribution.",
     )
 
+    @field_validator("dictionary_id", mode="before")
+    @classmethod
+    def normalize_dictionary_id(cls, value: Any) -> Optional[int]:
+        return positive_dictionary_id(value) if value is not None else None
+
     @field_validator("dictionary_ids", mode="before")
     @classmethod
     def normalize_dictionary_ids(cls, value: Any) -> Optional[list[int]]:
         if value is None:
             return None
-        return _normalize_included_dictionary_ids(value, field_name="dictionary_ids")
+        return normalize_dictionary_ids(value, field_name="dictionary_ids")
 
 
 class ProcessTextResponse(BaseModel):
@@ -603,7 +522,7 @@ class DictionaryVersionRevertResponse(BaseModel):
 
 class ImportDictionaryRequest(BaseModel):
     """Request schema for importing a dictionary from markdown."""
-    name: str = Field(..., min_length=1, max_length=100, description="Name for the imported dictionary")
+    name: str = Field(..., min_length=1, max_length=MAX_DICTIONARY_NAME, description="Name for the imported dictionary")
     content: str = Field(..., description="Markdown content to import")
     activate: bool = Field(True, description="Whether to activate the dictionary after import")
 
@@ -627,6 +546,13 @@ class ImportDictionaryJSONRequest(BaseModel):
     """Request schema for importing a dictionary from JSON."""
     data: dict[str, Any] = Field(..., description="Dictionary JSON data with 'name' and 'entries'")
     activate: bool = Field(True, description="Whether to activate the dictionary after import")
+
+    @field_validator("data")
+    @classmethod
+    def validate_metadata(cls, value: dict[str, Any]) -> dict[str, Any]:
+        metadata = DictionaryCreateMetadata.model_validate({**value, "name": value.get("name") or "Imported Dictionary"})
+        return {**value, **metadata.model_dump(exclude_unset=True)}
+
 
 class ExportDictionaryJSONResponse(BaseModel):
     """Response schema for JSON export of a dictionary."""

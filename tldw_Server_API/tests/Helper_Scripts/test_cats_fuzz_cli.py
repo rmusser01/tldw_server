@@ -62,6 +62,42 @@ def test_cli_rejects_existing_server_url_with_path_query_or_fragment(
     assert "must be an origin URL without a path, query, or fragment" in capsys.readouterr().err
 
 
+@pytest.mark.unit
+def test_cli_rejects_mutually_exclusive_start_server_and_server_url(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from Helper_Scripts.cats_fuzz.cli import parse_args
+
+    with pytest.raises(SystemExit) as exc_info:
+        parse_args(["--start-server", "--server-url", "http://127.0.0.1:8000"])
+
+    assert exc_info.value.code == 2
+    assert "--start-server and --server-url are mutually exclusive" in capsys.readouterr().err
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "server_url",
+    [
+        "http://user:pass@127.0.0.1:8000",
+        "http://user@127.0.0.1:8000",
+        "http://:pass@127.0.0.1:8000",
+        "http://:@127.0.0.1:8000",
+    ],
+)
+def test_cli_rejects_server_url_with_embedded_credentials(
+    server_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from Helper_Scripts.cats_fuzz.cli import parse_args
+
+    with pytest.raises(SystemExit) as exc_info:
+        parse_args(["--block", "public-read", "--server-url", server_url])
+
+    assert exc_info.value.code == 2
+    assert "--server-url must not include embedded credentials" in capsys.readouterr().err
+
+
 def _summary(block: str, exit_code: int) -> CatsRunSummary:
     return CatsRunSummary(
         block=block,
@@ -106,14 +142,19 @@ def test_contract_only_run_exports_openapi_and_returns_contract_exit_code(
         cats_version: str,
         *,
         cats_bin: str,
+        env: dict[str, str] | None = None,
     ) -> CatsRunSummary:
-        calls.append(("contract", (contract_path, output_dir, cats_version, cats_bin)))
+        calls.append(("contract", (contract_path, output_dir, cats_version, cats_bin, env)))
         return _summary("contract", 7)
+
+    def fake_cats_version(cats_bin: str, *, env: dict[str, str] | None = None) -> str:
+        calls.append(("version", (cats_bin, env)))
+        return "cats 13.8.0"
 
     monkeypatch.setattr(cli, "build_child_env", lambda output_dir, allow_external=False: {"SAFE": "1"})
     monkeypatch.setattr(cli, "build_openapi_export_command", lambda path: ["python", "export", str(path)])
     monkeypatch.setattr(cli.subprocess, "run", fake_run)
-    monkeypatch.setattr(cli, "_cats_version", lambda cats_bin: "cats 13.8.0")
+    monkeypatch.setattr(cli, "_cats_version", fake_cats_version)
     monkeypatch.setattr(cli, "start_server", fail_start_server)
     monkeypatch.setattr(cli, "run_contract_block", fake_run_contract_block)
 
@@ -124,7 +165,8 @@ def test_contract_only_run_exports_openapi_and_returns_contract_exit_code(
         "subprocess",
         (["python", "export", str(tmp_path / "openapi.json")], False, True, True, 120, {"SAFE": "1"}),
     )
-    assert calls[1] == ("contract", (tmp_path / "openapi.json", tmp_path, "cats 13.8.0", "cats"))
+    assert calls[1] == ("version", ("cats", {"SAFE": "1"}))
+    assert calls[2] == ("contract", (tmp_path / "openapi.json", tmp_path, "cats 13.8.0", "cats", {"SAFE": "1"}))
 
 
 @pytest.mark.unit
@@ -170,8 +212,9 @@ def test_runtime_default_blocks_start_server_use_started_url_and_stop_finally(
         cats_version: str,
         *,
         cats_bin: str,
+        env: dict[str, str] | None = None,
     ) -> CatsRunSummary:
-        events.append(("contract", (contract_path, output_dir, cats_version, cats_bin)))
+        events.append(("contract", (contract_path, output_dir, cats_version, cats_bin, env)))
         return _summary("contract", 0)
 
     def fake_run_runtime_block(
@@ -202,7 +245,7 @@ def test_runtime_default_blocks_start_server_use_started_url_and_stop_finally(
     monkeypatch.setattr(cli, "build_server_env", fake_build_server_env)
     monkeypatch.setattr(cli, "build_openapi_export_command", lambda path: ["python", "export", str(path)])
     monkeypatch.setattr(cli.subprocess, "run", fake_run)
-    monkeypatch.setattr(cli, "_cats_version", lambda cats_bin: "cats 13.8.0")
+    monkeypatch.setattr(cli, "_cats_version", lambda cats_bin, env=None: "cats 13.8.0")
     monkeypatch.setattr(cli, "start_server", fake_start_server)
     monkeypatch.setattr(cli, "stop_server", fake_stop_server)
     monkeypatch.setattr(cli, "run_contract_block", fake_run_contract_block)
@@ -267,7 +310,7 @@ def test_runtime_run_with_existing_server_url_does_not_start_server(
     monkeypatch.setattr(
         cli.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr="")
     )
-    monkeypatch.setattr(cli, "_cats_version", lambda cats_bin: "cats 13.8.0")
+    monkeypatch.setattr(cli, "_cats_version", lambda cats_bin, env=None: "cats 13.8.0")
     monkeypatch.setattr(cli, "start_server", fail_start_server)
     monkeypatch.setattr(cli, "run_runtime_block", fake_run_runtime_block)
 
@@ -317,7 +360,7 @@ def test_runtime_run_with_server_url_only_does_not_start_server(
     monkeypatch.setattr(
         cli.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr="")
     )
-    monkeypatch.setattr(cli, "_cats_version", lambda cats_bin: "cats 13.8.0")
+    monkeypatch.setattr(cli, "_cats_version", lambda cats_bin, env=None: "cats 13.8.0")
     monkeypatch.setattr(cli, "start_server", fail_start_server)
     monkeypatch.setattr(cli, "run_runtime_block", fake_run_runtime_block)
 
@@ -486,16 +529,20 @@ Built on: 2026-04-01 17:42:27 UTC
         check: bool = False,
         capture_output: bool = False,
         text: bool = False,
+        timeout: int | None = None,
+        env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         assert command == ["cats", "--version"]
         assert check is False
         assert capture_output is True
         assert text is True
+        assert timeout == cli.CATS_VERSION_TIMEOUT_SECONDS
+        assert env == {"SAFE": "1"}
         return subprocess.CompletedProcess(command, 0, stdout=cats_banner_output, stderr="")
 
     monkeypatch.setattr(cli.subprocess, "run", fake_run)
 
-    assert cli._cats_version("cats") == "CATS version 13.8.0"
+    assert cli._cats_version("cats", env={"SAFE": "1"}) == "CATS version 13.8.0"
 
 
 @pytest.mark.unit
@@ -508,3 +555,16 @@ def test_cats_version_falls_back_to_unknown(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(cli.subprocess, "run", fake_run)
 
     assert cli._cats_version("cats") == "unknown"
+
+
+@pytest.mark.unit
+def test_cats_version_returns_unknown_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from Helper_Scripts.cats_fuzz import cli
+
+    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert kwargs["timeout"] == cli.CATS_VERSION_TIMEOUT_SECONDS
+        raise subprocess.TimeoutExpired(command, cli.CATS_VERSION_TIMEOUT_SECONDS)
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+
+    assert cli._cats_version("cats", env={"SAFE": "1"}) == "unknown"

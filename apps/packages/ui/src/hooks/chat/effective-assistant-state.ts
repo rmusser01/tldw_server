@@ -86,6 +86,25 @@ export const resolveEffectiveAssistantState = ({
 }: ResolveEffectiveAssistantStateInput): EffectiveAssistantState => {
   const trackedAssistantKind = tracked?.assistantKind
   const trackedCharacterId = normalizeId(tracked?.characterId)
+  const trackedAssistantId = normalizeId(tracked?.assistantId)
+  const draftSelectionMode = getAssistantSelectionMode(draftSelection)
+  // An active saved conversation owns its identity. A draft preference may
+  // change in another tab without replacing this conversation.
+  const hasTrackedIdentity =
+    (trackedAssistantKind === "character" && trackedCharacterId) ||
+    (trackedAssistantKind === "persona" && trackedAssistantId)
+  if (!hasTrackedIdentity && draftSelection && draftSelectionMode === "tracked") {
+    return {
+      mode: draftSelection.kind === "persona" ? "tracked_persona" : "tracked_character",
+      kind: draftSelection.kind,
+      id: draftSelection.id,
+      displayName: normalizeText(draftSelection.name) ?? null,
+      avatarUrl: normalizeText(draftSelection.avatar_url) ?? null,
+      systemPromptSnapshot: normalizeText(draftSelection.system_prompt) ?? null,
+      source: "tracked"
+    }
+  }
+
   if (trackedAssistantKind === "character" && trackedCharacterId) {
     const matchedDraft = getMatchingDraftSelection(
       draftSelection,
@@ -112,7 +131,6 @@ export const resolveEffectiveAssistantState = ({
     }
   }
 
-  const trackedAssistantId = normalizeId(tracked?.assistantId)
   if (trackedAssistantKind === "persona" && trackedAssistantId) {
     const matchedDraft = getMatchingDraftSelection(
       draftSelection,

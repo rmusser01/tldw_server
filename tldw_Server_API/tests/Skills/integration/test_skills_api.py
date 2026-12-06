@@ -3,10 +3,13 @@
 # Integration tests for Skills REST API endpoints
 #
 
+import gc
 import os
+import weakref
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,24 +19,24 @@ import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
-# Keep module-level app import lightweight for this suite.
+# Use the standard minimal test profile without disabling other suites' routes.
 os.environ.setdefault("MINIMAL_TEST_APP", "1")
 os.environ.setdefault("TEST_MODE", "1")
-_routes_disable = {
-    part.strip() for part in str(os.environ.get("ROUTES_DISABLE", "")).split(",") if part and part.strip()
-}
-_routes_disable.update({"media", "audio", "audio-websocket"})
-os.environ["ROUTES_DISABLE"] = ",".join(sorted(_routes_disable))
 
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
-from tldw_Server_API.app.api.v1.endpoints.skills import MAX_SKILL_IMPORT_PREVIEW_UPLOAD_BYTES
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.endpoints.skills import (
+    MAX_SKILL_IMPORT_PREVIEW_UPLOAD_BYTES,
+    _metadata_to_summary,
+    _skill_data_to_response,
+)
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.Context_Integrity.resolver import clear_global_context_integrity_resolver
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Skills.exceptions import SkillsError
+from tldw_Server_API.app.core.Skills.runtime_metadata import build_skill_runtime_metadata
 from tldw_Server_API.app.core.Skills.skills_service import SkillsService
 
 pytestmark = pytest.mark.integration
@@ -194,6 +197,58 @@ class TestListSkills:
         assert data["skills"] == []
         assert data["total"] == 0
 
+    def test_list_skills_reuses_service_for_cached_database(self, client, monkeypatch):
+        """Repeated requests reuse debounce and maintenance state for one user DB."""
+        constructor_calls = 0
+        original_init = SkillsService.__init__
+
+        def _counting_init(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+            nonlocal constructor_calls
+            constructor_calls += 1
+            original_init(self, *args, **kwargs)
+
+        monkeypatch.setattr(SkillsService, "__init__", _counting_init)
+
+        first = client.get(f"{SKILLS_PREFIX}/")
+        second = client.get(f"{SKILLS_PREFIX}/")
+
+        assert first.status_code == 200, first.text
+        assert second.status_code == 200, second.text
+        assert constructor_calls == 1
+
+    def test_cached_service_does_not_outlive_database_owner(self, tmp_path, monkeypatch):
+        """Service reuse must not keep an evicted ChaCha database alive globally."""
+        from tldw_Server_API.app.api.v1.endpoints import skills as skills_endpoint
+
+        class StubDatabase:
+            pass
+
+        class StubService:
+            def __init__(self, user_id, base_path, db):
+                self.user_id = user_id
+                self.base_path = base_path
+                self.db = db
+
+        clear_cache = getattr(skills_endpoint._get_cached_skills_service, "cache_clear", None)
+        if clear_cache is not None:
+            clear_cache()
+        monkeypatch.setattr("tldw_Server_API.app.core.Skills.skills_service.SkillsService", StubService)
+        db = StubDatabase()
+        service = skills_endpoint._get_cached_skills_service(42, tmp_path, db)
+        assert skills_endpoint._get_cached_skills_service(42, tmp_path, db) is service
+        db_ref = weakref.ref(db)
+        service_ref = weakref.ref(service)
+
+        del service
+        del db
+        gc.collect()
+        try:
+            assert db_ref() is None
+            assert service_ref() is None
+        finally:
+            if clear_cache is not None:
+                clear_cache()
+
     def test_list_skills_uses_current_principal_alias(self, principal_client):
         r = principal_client.get(f"{SKILLS_PREFIX}/")
         assert r.status_code == 200, r.text
@@ -342,6 +397,96 @@ class TestListSkills:
         assert data["has_more"] is False
         assert data["next_offset"] is None
 
+    def test_list_skills_includes_version(self, client: TestClient) -> None:
+        """List summaries expose the registry version for optimistic deletes."""
+        create_resp = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "listed-version", "content": "content"},
+        )
+        assert create_resp.status_code == 201, create_resp.text
+
+        r = client.get(f"{SKILLS_PREFIX}/?limit=50&offset=0")
+        assert r.status_code == 200, r.text
+        listed = {skill["name"]: skill for skill in r.json()["skills"]}
+        assert listed["listed-version"]["version"] == create_resp.json()["version"]
+
+    def test_metadata_summary_defaults_missing_version(self) -> None:
+        """Legacy metadata without a version still produces a valid summary."""
+        metadata = SimpleNamespace(
+            name="legacy-version",
+            description=None,
+            argument_hint=None,
+            user_invocable=True,
+            disable_model_invocation=False,
+            context="inline",
+            version=None,
+        )
+
+        summary = _metadata_to_summary(metadata)
+
+        assert summary.version == 1
+
+    def test_metadata_summary_defaults_explicit_none_runtime_fields(self) -> None:
+        """Legacy metadata with explicit null runtime fields still produces a valid summary."""
+        metadata = SimpleNamespace(
+            name="legacy-runtime",
+            description=None,
+            argument_hint=None,
+            user_invocable=True,
+            disable_model_invocation=None,
+            allowed_tools=["Read"],
+            model=None,
+            context=None,
+            version=1,
+        )
+
+        summary = _metadata_to_summary(metadata)
+
+        assert summary.context == "inline"
+        assert summary.disable_model_invocation is False
+        assert summary.runtime.execution_mode == "inline"
+        assert summary.runtime.declared_tool_count == 1
+
+    def test_skill_response_defaults_explicit_none_runtime_fields(self) -> None:
+        """Detail responses preserve schema defaults when legacy rows contain nulls."""
+        now = datetime.now(timezone.utc)
+        response = _skill_data_to_response(
+            {
+                "id": "legacy-runtime-id",
+                "name": "legacy-runtime",
+                "description": None,
+                "argument_hint": None,
+                "disable_model_invocation": None,
+                "user_invocable": True,
+                "allowed_tools": ["Read"],
+                "model": None,
+                "context": None,
+                "content": "Body",
+                "supporting_files": None,
+                "directory_path": "/tmp/legacy-runtime",
+                "created_at": now,
+                "last_modified": now,
+                "version": 1,
+            }
+        )
+
+        assert response.context == "inline"
+        assert response.disable_model_invocation is False
+        assert response.runtime.execution_mode == "inline"
+        assert response.runtime.declared_tool_count == 1
+
+    def test_runtime_metadata_counts_single_tool_string_as_one(self) -> None:
+        """Defensive runtime metadata treats one tool string as one declaration."""
+        metadata = build_skill_runtime_metadata(
+            context="fork",
+            allowed_tools="Read",
+            model=None,
+            disable_model_invocation=False,
+        )
+
+        assert metadata["declares_tools"] is True
+        assert metadata["declared_tool_count"] == 1
+
     def test_list_skills_search_filters_before_pagination(self, client):
         for i in range(12):
             r = client.post(
@@ -432,6 +577,50 @@ class TestListSkills:
             "next_offset": 1,
         }
 
+    def test_list_and_detail_responses_include_runtime_metadata(self, client):
+        r = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={
+                "name": "runtime-review",
+                "content": (
+                    "---\n"
+                    "description: Runtime metadata review\n"
+                    "context: fork\n"
+                    "allowed-tools:\n"
+                    "  - Read\n"
+                    "  - \"Bash(git *)\"\n"
+                    "model: gpt-4o\n"
+                    "disable-model-invocation: true\n"
+                    "---\n\n"
+                    "Use this with runtime metadata."
+                ),
+            },
+        )
+        assert r.status_code == 201, r.text
+
+        r = client.get(f"{SKILLS_PREFIX}/?q=runtime-review")
+        assert r.status_code == 200, r.text
+        list_body = r.json()
+        assert list_body["count"] == 1
+        summary = list_body["skills"][0]
+        assert summary["allowed_tools"] == ["Read", "Bash(git *)"]
+        assert summary["model"] == "gpt-4o"
+        assert summary["runtime"] == {
+            "execution_mode": "fork",
+            "test_run_may_call_model": True,
+            "declares_tools": True,
+            "declared_tool_count": 2,
+            "model_override": "gpt-4o",
+            "auto_invocation_enabled": False,
+        }
+
+        r = client.get(f"{SKILLS_PREFIX}/runtime-review")
+        assert r.status_code == 200, r.text
+        detail = r.json()
+        assert detail["allowed_tools"] == ["Read", "Bash(git *)"]
+        assert detail["model"] == "gpt-4o"
+        assert detail["runtime"] == summary["runtime"]
+
     def test_list_skills_explicit_hidden_filter(self, client):
         for name, user_invocable in (("visible", "true"), ("hidden", "false")):
             r = client.post(
@@ -458,15 +647,23 @@ class TestListSkills:
 
 class TestCreateAndGetSkill:
     def test_create_skill_and_get(self, client):
+        source = (
+            SAMPLE_SKILL.replace("name: test-skill", "name: new-skill")
+            .replace(
+                "context: inline",
+                "custom-review-key: preserve-me\ncontext: inline",
+            )
+        )
         r = client.post(
             f"{SKILLS_PREFIX}/",
-            json={"name": "new-skill", "content": SAMPLE_SKILL},
+            json={"name": "new-skill", "content": source},
         )
         assert r.status_code == 201, r.text
         created = r.json()
         assert created["name"] == "new-skill"
         assert created["description"] == "A test skill for API integration"
         assert created["version"] == 1
+        assert created["raw_content"] == source
 
         # Get it back
         r = client.get(f"{SKILLS_PREFIX}/new-skill")
@@ -474,6 +671,8 @@ class TestCreateAndGetSkill:
         got = r.json()
         assert got["name"] == "new-skill"
         assert "Process $ARGUMENTS" in got["content"]
+        assert got["raw_content"] == source
+        assert "custom-review-key: preserve-me" in got["raw_content"]
 
     def test_create_skill_invalid_name_400(self, client):
         r = client.post(
@@ -528,6 +727,23 @@ class TestUpdateSkill:
         updated = r.json()
         assert updated["description"] == "Updated"
         assert updated["version"] == 2
+
+    def test_update_skill_accepts_quoted_if_match(self, client: TestClient) -> None:
+        """Standard quoted entity tags are accepted for optimistic updates."""
+        created = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "quoted-update", "content": "v1"},
+        )
+        assert created.status_code == 201, created.text
+
+        updated = client.put(
+            f"{SKILLS_PREFIX}/quoted-update",
+            json={"content": "v2"},
+            headers={"If-Match": f'"{created.json()["version"]}"'},
+        )
+
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["version"] == created.json()["version"] + 1
 
     def test_update_skill_version_conflict_409(self, client):
         client.post(
@@ -602,6 +818,78 @@ class TestDeleteSkill:
         r = client.get(f"{SKILLS_PREFIX}/del-skill")
         assert r.status_code == 404
 
+    def test_delete_skill_accepts_matching_if_match(self, client: TestClient) -> None:
+        """Deletes with a matching If-Match version remove the skill."""
+        create_resp = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "del-versioned", "content": "content"},
+        )
+        assert create_resp.status_code == 201, create_resp.text
+        version = create_resp.json()["version"]
+
+        r = client.delete(
+            f"{SKILLS_PREFIX}/del-versioned",
+            headers={"If-Match": f'"{version}"'},
+        )
+        assert r.status_code == 204, r.text
+
+        missing = client.get(f"{SKILLS_PREFIX}/del-versioned")
+        assert missing.status_code == 404
+
+    def test_delete_skill_stale_if_match_returns_409_and_keeps_skill(
+        self,
+        client: TestClient,
+    ) -> None:
+        """Stale If-Match deletes return 409 without deleting the current skill."""
+        create_resp = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "del-stale", "content": "v1"},
+        )
+        assert create_resp.status_code == 201, create_resp.text
+
+        update_resp = client.put(
+            f"{SKILLS_PREFIX}/del-stale",
+            json={"content": "v2"},
+        )
+        assert update_resp.status_code == 200, update_resp.text
+        assert update_resp.json()["version"] == create_resp.json()["version"] + 1
+
+        r = client.delete(
+            f"{SKILLS_PREFIX}/del-stale",
+            headers={"If-Match": str(create_resp.json()["version"])},
+        )
+        assert r.status_code == 409
+
+        still_there = client.get(f"{SKILLS_PREFIX}/del-stale")
+        assert still_there.status_code == 200, still_there.text
+        assert still_there.json()["version"] == update_resp.json()["version"]
+
+    def test_delete_skill_rejects_malformed_if_match_with_400(self, client: TestClient) -> None:
+        """Malformed or weak entity tags fail as client input, not schema errors."""
+        created = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "invalid-etag", "content": "content"},
+        )
+        assert created.status_code == 201, created.text
+
+        response = client.delete(
+            f"{SKILLS_PREFIX}/invalid-etag",
+            headers={"If-Match": 'W/"1"'},
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "If-Match must be a numeric skill version"
+
+    def test_delete_skill_rejects_oversized_if_match_with_400(self, client: TestClient) -> None:
+        """Unbounded numeric entity tags fail as input instead of integer conversion."""
+        response = client.delete(
+            f"{SKILLS_PREFIX}/missing-skill",
+            headers={"If-Match": "9" * 5000},
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "If-Match must be a numeric skill version"
+
     def test_delete_skill_not_found_404(self, client):
         r = client.delete(f"{SKILLS_PREFIX}/nonexistent")
         assert r.status_code == 404
@@ -621,6 +909,285 @@ class TestDeleteSkill:
         assert "Error deleting skill" in joined
         assert "skills backend exploded" not in joined
         assert "/private/" not in joined
+
+
+class TestBulkDeleteSkills:
+    def test_bulk_delete_accepts_matching_versions(self, client: TestClient) -> None:
+        """Bulk delete removes all selected skills when versions match."""
+        first = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "bulk-delete-a", "content": "content a"},
+        )
+        second = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "bulk-delete-b", "content": "content b"},
+        )
+        assert first.status_code == 201, first.text
+        assert second.status_code == 201, second.text
+
+        r = client.post(
+            f"{SKILLS_PREFIX}/bulk-delete",
+            json={
+                "skills": [
+                    {"name": "bulk-delete-a", "version": first.json()["version"]},
+                    {"name": "bulk-delete-b", "version": second.json()["version"]},
+                ],
+            },
+        )
+
+        assert r.status_code == 200, r.text
+        assert r.json() == {
+            "deleted": ["bulk-delete-a", "bulk-delete-b"],
+            "count": 2,
+        }
+        assert client.get(f"{SKILLS_PREFIX}/bulk-delete-a").status_code == 404
+        assert client.get(f"{SKILLS_PREFIX}/bulk-delete-b").status_code == 404
+
+    def test_bulk_delete_keeps_unknown_version_compatible(
+        self,
+        client: TestClient,
+    ) -> None:
+        """Bulk delete remains compatible for legacy rows without known versions."""
+        created = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "bulk-delete-legacy", "content": "content"},
+        )
+        assert created.status_code == 201, created.text
+
+        r = client.post(
+            f"{SKILLS_PREFIX}/bulk-delete",
+            json={"skills": [{"name": "bulk-delete-legacy"}]},
+        )
+
+        assert r.status_code == 200, r.text
+        assert r.json()["deleted"] == ["bulk-delete-legacy"]
+        assert client.get(f"{SKILLS_PREFIX}/bulk-delete-legacy").status_code == 404
+
+    def test_bulk_delete_stale_version_returns_409_without_partial_delete(
+        self,
+        client: TestClient,
+    ) -> None:
+        """A stale bulk delete conflicts before deleting any selected skill."""
+        stale = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "bulk-stale", "content": "v1"},
+        )
+        fresh = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "bulk-fresh", "content": "content"},
+        )
+        assert stale.status_code == 201, stale.text
+        assert fresh.status_code == 201, fresh.text
+
+        updated = client.put(
+            f"{SKILLS_PREFIX}/bulk-stale",
+            json={"content": "v2"},
+        )
+        assert updated.status_code == 200, updated.text
+
+        r = client.post(
+            f"{SKILLS_PREFIX}/bulk-delete",
+            json={
+                "skills": [
+                    {"name": "bulk-stale", "version": stale.json()["version"]},
+                    {"name": "bulk-fresh", "version": fresh.json()["version"]},
+                ],
+            },
+        )
+
+        assert r.status_code == 409
+        assert client.get(f"{SKILLS_PREFIX}/bulk-stale").status_code == 200
+        assert client.get(f"{SKILLS_PREFIX}/bulk-fresh").status_code == 200
+
+    def test_bulk_delete_sanitized_error_log_has_request_context(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Bulk delete 500 logs should include request context without leaking details."""
+
+        async def _boom(self, items):  # noqa: ANN001, ANN202
+            raise SkillsError("bulk backend exploded at /private/bulk-delete")
+
+        monkeypatch.setattr(SkillsService, "bulk_delete_skills", _boom)
+
+        with _capture_skills_endpoint_errors() as messages:
+            r = client.post(
+                f"{SKILLS_PREFIX}/bulk-delete",
+                json={"skills": [{"name": "bulk-log", "version": 1}]},
+            )
+
+        joined = "\n".join(messages)
+        assert r.status_code == 500
+        assert r.json()["detail"] == "Failed to bulk delete skills"
+        assert "Error bulk deleting skills" in joined
+        assert "selected_count=1" in joined
+        assert f"user_id={TEST_USER_ID}" in joined
+        assert "bulk backend exploded" not in joined
+        assert "/private/" not in joined
+
+
+class TestSkillTrash:
+    def test_delete_list_restore_and_purge_roundtrip(self, client: TestClient) -> None:
+        """Trash endpoints expose durable state and preserve optimistic versions."""
+        created = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={
+                "name": "trash-api",
+                "content": "---\ndescription: Trash API\n---\nBody",
+                "supporting_files": {"notes.md": "keep"},
+            },
+        )
+        assert created.status_code == 201, created.text
+
+        deleted = client.delete(
+            f"{SKILLS_PREFIX}/trash-api",
+            headers={"If-Match": str(created.json()["version"])},
+        )
+        assert deleted.status_code == 204, deleted.text
+
+        trash = client.get(f"{SKILLS_PREFIX}/trash")
+        assert trash.status_code == 200, trash.text
+        assert trash.json()["total"] == 1
+        item = trash.json()["skills"][0]
+        assert item["name"] == "trash-api"
+        assert item["restorable"] is True
+        assert item["version"] == created.json()["version"] + 1
+
+        restored = client.post(
+            f"{SKILLS_PREFIX}/trash-api/restore",
+            headers={"If-Match": f'"{item["version"]}"'},
+        )
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["supporting_files"] == {"notes.md": "keep"}
+        assert client.get(f"{SKILLS_PREFIX}/trash").json()["total"] == 0
+
+        deleted_again = client.delete(
+            f"{SKILLS_PREFIX}/trash-api",
+            headers={"If-Match": str(restored.json()["version"])},
+        )
+        assert deleted_again.status_code == 204, deleted_again.text
+        trashed_again = client.get(f"{SKILLS_PREFIX}/trash").json()["skills"][0]
+
+        purged = client.delete(
+            f"{SKILLS_PREFIX}/trash-api/purge",
+            headers={"If-Match": f'"{trashed_again["version"]}"'},
+        )
+        assert purged.status_code == 204, purged.text
+        assert client.get(f"{SKILLS_PREFIX}/trash").json()["total"] == 0
+
+    def test_restore_and_purge_reject_stale_versions(self, client: TestClient) -> None:
+        created = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "trash-stale", "content": "Body"},
+        )
+        client.delete(
+            f"{SKILLS_PREFIX}/trash-stale",
+            headers={"If-Match": str(created.json()["version"])},
+        )
+
+        restore = client.post(
+            f"{SKILLS_PREFIX}/trash-stale/restore",
+            headers={"If-Match": str(created.json()["version"])},
+        )
+        purge = client.delete(
+            f"{SKILLS_PREFIX}/trash-stale/purge",
+            headers={"If-Match": str(created.json()["version"])},
+        )
+
+        assert restore.status_code == 409
+        assert purge.status_code == 409
+
+    def test_trash_list_error_log_has_sanitized_request_context(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async def _boom(self, *, limit=100, offset=0):  # noqa: ANN001, ANN202
+            raise SkillsError("trash backend exploded at /private/trash.db")
+
+        monkeypatch.setattr(SkillsService, "list_trash", _boom)
+
+        with _capture_skills_endpoint_errors() as messages:
+            response = client.get(f"{SKILLS_PREFIX}/trash?limit=7&offset=3")
+
+        joined = "\n".join(messages)
+        assert response.status_code == 500
+        assert response.json()["detail"] == "Failed to list Skills Trash"
+        assert "Error listing Skills Trash" in joined
+        assert f"user_id={TEST_USER_ID}" in joined
+        assert "limit=7" in joined
+        assert "offset=3" in joined
+        assert "error_type=SkillsError" in joined
+        assert "trash backend exploded" not in joined
+        assert "/private/" not in joined
+
+    @pytest.mark.parametrize(
+        ("method", "action", "service_method", "log_message", "detail"),
+        [
+            (
+                "POST",
+                "restore",
+                "restore_skill",
+                "Error restoring skill from Trash",
+                "Failed to restore skill",
+            ),
+            (
+                "DELETE",
+                "purge",
+                "purge_skill",
+                "Error permanently deleting skill from Trash",
+                "Failed to permanently delete skill",
+            ),
+        ],
+    )
+    def test_trash_mutation_error_logs_have_sanitized_request_context(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        method: str,
+        action: str,
+        service_method: str,
+        log_message: str,
+        detail: str,
+    ) -> None:
+        async def _boom(self, name, expected_version=None):  # noqa: ANN001, ANN202
+            raise SkillsError("trash backend exploded at /private/trash.db")
+
+        monkeypatch.setattr(SkillsService, service_method, _boom)
+
+        with _capture_skills_endpoint_errors() as messages:
+            response = client.request(
+                method,
+                f"{SKILLS_PREFIX}/trash-log/{action}",
+                headers={"If-Match": '"3"'},
+            )
+
+        joined = "\n".join(messages)
+        assert response.status_code == 500
+        assert response.json()["detail"] == detail
+        assert log_message in joined
+        assert f"user_id={TEST_USER_ID}" in joined
+        assert "skill_name=trash-log" in joined
+        assert "expected_version=3" in joined
+        assert "error_type=SkillsError" in joined
+        assert "trash backend exploded" not in joined
+        assert "/private/" not in joined
+
+    @pytest.mark.parametrize(
+        ("method", "action"),
+        [("POST", "restore"), ("DELETE", "purge")],
+    )
+    def test_restore_and_purge_reject_invalid_skill_names(
+        self,
+        client: TestClient,
+        method: str,
+        action: str,
+    ) -> None:
+        response = client.request(method, f"{SKILLS_PREFIX}/INVALID!/{action}")
+
+        assert response.status_code == 400
+        assert "Invalid skill name" in response.json()["detail"]
 
 
 class TestImportExport:
@@ -663,6 +1230,70 @@ class TestImportExport:
         persisted = client.get(f"{SKILLS_PREFIX}/preview-conflict")
         assert persisted.status_code == 200
         assert persisted.json()["content"] == "Original"
+
+    def test_text_import_rejects_stale_preview_version(self, client):
+        created = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "stale-text", "content": "Original"},
+        )
+        assert created.status_code == 201, created.text
+        preview = client.post(
+            f"{SKILLS_PREFIX}/import/preview",
+            json={"name": "stale-text", "content": "Replacement"},
+        )
+        assert preview.status_code == 200, preview.text
+        preview_version = preview.json()["existing_version"]
+        updated = client.put(
+            f"{SKILLS_PREFIX}/stale-text",
+            json={"content": "Concurrent edit"},
+            headers={"If-Match": str(preview_version)},
+        )
+        assert updated.status_code == 200, updated.text
+
+        response = client.post(
+            f"{SKILLS_PREFIX}/import",
+            json={
+                "name": "stale-text",
+                "content": "Replacement",
+                "overwrite": True,
+                "expected_version": preview_version,
+            },
+        )
+
+        assert response.status_code == 409
+        persisted = client.get(f"{SKILLS_PREFIX}/stale-text")
+        assert persisted.status_code == 200
+        assert persisted.json()["content"] == "Concurrent edit"
+
+    def test_file_import_rejects_stale_preview_version(self, client):
+        created = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={"name": "stale-file", "content": "Original"},
+        )
+        assert created.status_code == 201, created.text
+        preview = client.post(
+            f"{SKILLS_PREFIX}/import/file/preview",
+            files={"file": ("stale-file.md", b"Replacement", "text/markdown")},
+        )
+        assert preview.status_code == 200, preview.text
+        preview_version = preview.json()["existing_version"]
+        updated = client.put(
+            f"{SKILLS_PREFIX}/stale-file",
+            json={"content": "Concurrent edit"},
+            headers={"If-Match": str(preview_version)},
+        )
+        assert updated.status_code == 200, updated.text
+
+        response = client.post(
+            f"{SKILLS_PREFIX}/import/file",
+            params={"overwrite": "true", "expected_version": preview_version},
+            files={"file": ("stale-file.md", b"Replacement", "text/markdown")},
+        )
+
+        assert response.status_code == 409
+        persisted = client.get(f"{SKILLS_PREFIX}/stale-file")
+        assert persisted.status_code == 200
+        assert persisted.json()["content"] == "Concurrent edit"
 
     def test_import_skill_preview_invalid_content_returns_review_error(self, client):
         r = client.post(
@@ -743,6 +1374,31 @@ class TestImportExport:
         assert imported.status_code == 201, imported.text
         assert imported.json()["version"] == 1
 
+    def test_import_skill_file_zip_sniffs_content_without_zip_filename(self, client):
+        buffer = BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            zf.writestr(
+                "sniffed-import/SKILL.md",
+                "---\nname: sniffed-import\ndescription: Sniffed import\n---\nZip import content",
+            )
+
+        response = client.post(
+            f"{SKILLS_PREFIX}/import/file",
+            files={
+                "file": (
+                    "skill.bundle",
+                    buffer.getvalue(),
+                    "application/octet-stream",
+                )
+            },
+        )
+
+        assert response.status_code == 201, response.text
+        assert response.json()["name"] == "sniffed-import"
+        persisted = client.get(f"{SKILLS_PREFIX}/sniffed-import")
+        assert persisted.status_code == 200
+        assert persisted.json()["description"] == "Sniffed import"
+
     def test_import_skill_file_zip_non_utf8_skill_md_returns_400(self, client):
         buffer = BytesIO()
         with zipfile.ZipFile(buffer, "w") as zf:
@@ -763,6 +1419,18 @@ class TestImportExport:
 
         r = client.post(
             f"{SKILLS_PREFIX}/import/file/preview",
+            files={"file": ("too-large.md", too_large, "text/markdown")},
+        )
+
+        assert r.status_code == 413, r.text
+        assert "exceeds" in r.json()["detail"]
+
+    def test_import_skill_file_rejects_oversized_upload(self, client):
+        """The mutating import path must enforce the same upload limit as preview."""
+        too_large = b"a" * (MAX_SKILL_IMPORT_PREVIEW_UPLOAD_BYTES + 1)
+
+        r = client.post(
+            f"{SKILLS_PREFIX}/import/file",
             files={"file": ("too-large.md", too_large, "text/markdown")},
         )
 
@@ -829,7 +1497,15 @@ class TestImportExport:
         assert r.json()["description"] == "Overwritten"
 
     def test_import_skill_sanitizes_skills_error(self, client, monkeypatch):
-        async def _boom(self, *, content, name=None, supporting_files=None, overwrite=False):  # noqa: ANN001, ANN202
+        async def _boom(  # noqa: ANN001, ANN202
+            self,
+            *,
+            content,
+            name=None,
+            supporting_files=None,
+            overwrite=False,
+            expected_version=None,
+        ):
             raise SkillsError("skills backend exploded at /private/import")
 
         monkeypatch.setattr(SkillsService, "import_skill", _boom)
@@ -888,7 +1564,15 @@ class TestImportExport:
         assert r.status_code == 201, r.text
 
     def test_import_skill_file_sanitizes_skills_error(self, client, monkeypatch):
-        async def _boom(self, *, content, name=None, supporting_files=None, overwrite=False):  # noqa: ANN001, ANN202
+        async def _boom(  # noqa: ANN001, ANN202
+            self,
+            *,
+            content,
+            name=None,
+            supporting_files=None,
+            overwrite=False,
+            expected_version=None,
+        ):
             raise SkillsError("skills backend exploded at /private/import-file")
 
         monkeypatch.setattr(SkillsService, "import_skill", _boom)
@@ -986,10 +1670,14 @@ class TestImportExport:
         assert r.status_code == 400
 
     def test_export_skill_zip(self, client):
-        client.post(
+        create_response = client.post(
             f"{SKILLS_PREFIX}/",
-            json={"name": "export-skill", "content": SAMPLE_SKILL},
+            json={
+                "name": "export-skill",
+                "content": SAMPLE_SKILL.replace("name: test-skill", "name: export-skill"),
+            },
         )
+        assert create_response.status_code == 201, create_response.text
         r = client.get(f"{SKILLS_PREFIX}/export-skill/export")
         assert r.status_code == 200
         assert r.headers["content-type"] == "application/zip"
@@ -1217,6 +1905,73 @@ class TestContextPayload:
         data = r.json()
         assert len(data["available_skills"]) >= 1
         assert "ctx-skill" in data["context_text"]
+        listed = {skill["name"]: skill for skill in data["available_skills"]}
+        assert listed["ctx-skill"]["version"] == 1
+        ctx_line = next(line for line in data["context_text"].splitlines() if "ctx-skill" in line)
+        assert "version" not in ctx_line.lower()
+
+    def test_get_context_payload_includes_runtime_metadata(self, client):
+        r = client.post(
+            f"{SKILLS_PREFIX}/",
+            json={
+                "name": "ctx-runtime",
+                "content": (
+                    "---\n"
+                    "description: Context runtime test\n"
+                    "argument-hint: \"[topic]\"\n"
+                    "context: fork\n"
+                    "allowed-tools:\n"
+                    "  - Read\n"
+                    "model: gpt-4o-mini\n"
+                    "---\n\n"
+                    "Context runtime body"
+                ),
+            },
+        )
+        assert r.status_code == 201, r.text
+
+        r = client.get(f"{SKILLS_PREFIX}/context")
+        assert r.status_code == 200, r.text
+        data = r.json()
+        listed = {skill["name"]: skill for skill in data["available_skills"]}
+        assert listed["ctx-runtime"]["allowed_tools"] == ["Read"]
+        assert listed["ctx-runtime"]["model"] == "gpt-4o-mini"
+        assert listed["ctx-runtime"]["runtime"] == {
+            "execution_mode": "fork",
+            "test_run_may_call_model": True,
+            "declares_tools": True,
+            "declared_tool_count": 1,
+            "model_override": "gpt-4o-mini",
+            "auto_invocation_enabled": True,
+        }
+        ctx_line = next(line for line in data["context_text"].splitlines() if "ctx-runtime" in line)
+        assert "gpt-4o-mini" not in ctx_line
+        assert "Read" not in ctx_line
+
+    def test_context_payload_defaults_explicit_none_context(self):
+        service = SkillsService.__new__(SkillsService)
+        service._is_skill_allowed = lambda _name, purpose: True
+
+        payload = service._build_context_payload(
+            [
+                {
+                    "name": "legacy-context",
+                    "description": "Legacy context row",
+                    "argument_hint": None,
+                    "user_invocable": True,
+                    "disable_model_invocation": False,
+                    "allowed_tools": ["Read"],
+                    "model": None,
+                    "context": None,
+                    "version": 1,
+                }
+            ]
+        )
+
+        skill = payload["available_skills"][0]
+        assert skill["context"] == "inline"
+        assert skill["runtime"]["execution_mode"] == "inline"
+        assert skill["runtime"]["declared_tool_count"] == 1
 
     def test_get_context_payload_uses_async_service_method(self, client, monkeypatch):
         calls = {"async": 0}

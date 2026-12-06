@@ -1,4 +1,5 @@
 import type { Character } from "@/types/character"
+import { createImageDataUrl, safeImageUrl } from "@/utils/image-utils"
 import {
   normalizePersonaBuddySummary,
   type PersonaBuddySummary
@@ -6,6 +7,12 @@ import {
 
 export type AssistantKind = "character" | "persona"
 export type AssistantSelectionMode = "tracked" | "overlay"
+
+export const isProtectedTrackedPersonaUnavailable = (
+  hasHistorySelection: boolean,
+  kind: AssistantKind | null | undefined,
+  mode: AssistantSelectionMode | null | undefined
+): boolean => hasHistorySelection && kind === "persona" && mode !== "overlay"
 
 export type AssistantSelection = {
   kind: AssistantKind
@@ -87,6 +94,23 @@ const normalizeOptionalText = (value: unknown): string | null | undefined => {
   return value
 }
 
+const resolveAvatarUrl = (
+  candidate: StoredSelectionRecord
+): string | null | undefined => {
+  const avatarUrl = normalizeOptionalText(candidate.avatar_url)
+  const externalAvatarUrl = safeImageUrl(avatarUrl)
+  const embeddedImageUrl =
+    typeof candidate.image_base64 === "string"
+      ? createImageDataUrl(candidate.image_base64)
+      : null
+
+  return (
+    externalAvatarUrl ??
+    embeddedImageUrl ??
+    (avatarUrl === undefined ? undefined : null)
+  )
+}
+
 export const isAssistantKind = (value: unknown): value is AssistantKind =>
   value === "character" || value === "persona"
 
@@ -118,7 +142,7 @@ export const normalizeAssistantSelection = (
     id,
     slug: normalizeOptionalText(candidate.slug),
     name,
-    avatar_url: normalizeOptionalText(candidate.avatar_url),
+    avatar_url: resolveAvatarUrl(candidate),
     greeting: normalizeOptionalText(candidate.greeting),
     system_prompt: normalizeOptionalText(candidate.system_prompt),
     buddy_summary: normalizePersonaBuddySummary(rawBuddySummary),

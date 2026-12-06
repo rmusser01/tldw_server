@@ -94,6 +94,7 @@ router = APIRouter()
 # Load subrouters defensively so one optional import failure does not disable
 # the full media route surface.
 _MEDIA_ENDPOINT_MODULES: tuple[str, ...] = (
+    "capabilities",
     "listing",
     "item",
     "versions",
@@ -104,6 +105,7 @@ _MEDIA_ENDPOINT_MODULES: tuple[str, ...] = (
     "playlist_preflight",
     "collections",
     "process_code",
+    "document_upload_processing",
     "process_documents",
     "process_pdfs",
     "process_ebooks",
@@ -111,6 +113,7 @@ _MEDIA_ENDPOINT_MODULES: tuple[str, ...] = (
     "process_videos",
     "process_audios",
     "process_web_scraping",
+    "quick_ingest_dispatch",
     "process_mediawiki",
     "reprocess",
     "transcription_models",
@@ -120,6 +123,8 @@ _MEDIA_ENDPOINT_MODULES: tuple[str, ...] = (
     "document_references",
     "document_figures",
     "document_annotations",
+    "document_chats",
+    "document_rendering",
     "reading_progress",
 )
 

@@ -5,15 +5,15 @@ from pathlib import Path
 import pytest
 from fastapi import BackgroundTasks
 
-from tldw_Server_API.app.api.v1.endpoints import rag_unified
 import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
 import tldw_Server_API.app.core.RAG.rag_service as rag_service
+import tldw_Server_API.app.core.RAG.rag_service.retrieval_plan as retrieval_plan_module
+from tldw_Server_API.app.api.v1.endpoints import rag_unified
+from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import ProviderCallCredentials
 from tldw_Server_API.app.core.RAG.rag_service.request_bundle import ResolvedRequestBundle
 from tldw_Server_API.app.core.RAG.rag_service.request_resolution import ResolvedRAGRequest
-import tldw_Server_API.app.core.RAG.rag_service.retrieval_plan as retrieval_plan_module
 from tldw_Server_API.app.core.RAG.rag_service.retrieval_plan import RetrievalPlan
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import UnifiedSearchResult
-
 
 pytestmark = pytest.mark.unit
 
@@ -77,13 +77,13 @@ async def test_streaming_endpoint_frames_core_events_as_ndjson(monkeypatch: pyte
     async def fake_log_rag_queries_for_org(*args, **kwargs):  # noqa: ANN002, ANN003, ARG001
         return None
 
-    async def fake_stream_rag_events(**kwargs):  # noqa: ANN003, ARG001
+    async def fake_stream_rag_events(**kwargs):  # noqa: ARG001
         yield {"type": "first", "value": 1}
         yield {"type": "second", "value": 2}
 
     monkeypatch.setattr(rag_ep, "_build_standard_request_bundle", fake_build_standard_request_bundle)
     monkeypatch.setattr(rag_ep, "_log_rag_queries_for_org", fake_log_rag_queries_for_org)
-    monkeypatch.setattr(rag_ep, "stream_rag_events", fake_stream_rag_events)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.streaming_executor.stream_rag_events", fake_stream_rag_events)
 
     response = await rag_ep.unified_search_stream_endpoint(
         request_raw=object(),
@@ -166,6 +166,31 @@ def test_checkpoint_config_sanitizer_drops_non_primitive_pipeline_objects() -> N
     json.dumps(sanitized)
 
 
+def test_checkpoint_config_sanitizer_rejects_direct_nested_and_cyclic_credentials() -> None:
+    handle = ProviderCallCredentials(
+        provider="openai",
+        api_key="checkpoint-secret",
+        app_config={},
+        auth_source="api_key",
+        runtime_generation=0,
+        runtime_identity=object(),
+        credential_identity=object(),
+    )
+    cyclic: dict[str, object] = {}
+    cyclic["self"] = cyclic
+    cyclic["credential"] = handle
+
+    payloads = (
+        {"credential": handle},
+        {"nested": {"items": ["safe", handle]}},
+        {"cyclic": cyclic},
+    )
+    for payload in payloads:
+        with pytest.raises(TypeError) as exc_info:
+            rag_ep._sanitize_checkpoint_config_for_persistence(payload)
+        assert str(exc_info.value) == "ProviderCallCredentials cannot be serialized"  # nosec B101
+
+
 def test_rag_endpoint_private_helpers_keep_docstrings() -> None:
     helper_names = (
         "_build_unified_pipeline_kwargs",
@@ -229,7 +254,7 @@ async def test_unified_search_standard_path_maps_core_result_directly(
     def fake_build_standard_request_bundle(*args, **kwargs):  # noqa: ANN002, ANN003, ARG001
         return bundle
 
-    async def fake_unified_rag_pipeline(**kwargs):  # noqa: ANN003, ARG001
+    async def fake_unified_rag_pipeline(rcfg):  # noqa: ARG001
         return standard_result
 
     def fake_rag_result_from_unified_search_result(result):  # noqa: ANN001
@@ -244,9 +269,9 @@ async def test_unified_search_standard_path_maps_core_result_directly(
         return None
 
     monkeypatch.setattr(rag_ep, "_build_standard_request_bundle", fake_build_standard_request_bundle)
-    monkeypatch.setattr(rag_ep, "unified_rag_pipeline", fake_unified_rag_pipeline)
-    monkeypatch.setattr(rag_ep, "rag_result_from_unified_search_result", fake_rag_result_from_unified_search_result)
-    monkeypatch.setattr(rag_ep, "rag_result_to_response", fake_rag_result_to_response)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", fake_unified_rag_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.response_mapping.rag_result_from_unified_search_result", fake_rag_result_from_unified_search_result)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.response_mapping.rag_result_to_response", fake_rag_result_to_response)
     monkeypatch.setattr(rag_ep, "_log_rag_queries_for_org", fake_log_rag_queries_for_org)
 
     response = await rag_ep.unified_search_endpoint(

@@ -21,6 +21,8 @@ export type UsePlaygroundContextItemsDeps = {
   webSearch: boolean;
   sessionUsageTotalTokens: number;
   sessionUsageLabel: string;
+  composerMessageCount?: number;
+  composerMessageCountLabel?: string | null;
   selectedSystemPrompt: string | null | undefined;
   selectedQuickPrompt: string | null | undefined;
   systemPrompt: string | null | undefined;
@@ -72,8 +74,9 @@ export function usePlaygroundContextItems(
     webSearch,
     sessionUsageTotalTokens,
     sessionUsageLabel,
+    composerMessageCount = 0,
+    composerMessageCountLabel = null,
     selectedSystemPrompt,
-    selectedQuickPrompt,
     systemPrompt,
     promptSummaryLabel,
     jsonMode,
@@ -158,8 +161,8 @@ export function usePlaygroundContextItems(
       const identityValue = characterPendingApply
         ? toText(
             t(
-              "playground:composer.context.characterNextTurn",
-              "{{name}} (next turn)",
+              "playground:composer.context.characterPendingSelection",
+              "{{name}} (pending selection)",
               {
                 name: rolePlayState.identity.name || identityLabelFallback,
               } as any,
@@ -172,7 +175,7 @@ export function usePlaygroundContextItems(
         id: "rolePlayIdentity",
         label: toText(t(identityLabelKey, identityLabelFallback)),
         value: identityValue,
-        tone: "active",
+        tone: characterPendingApply ? "warning" : "neutral",
         onClick: onClearRolePlayIdentity ?? (() => setOpenActorSettings(true)),
       });
     }
@@ -186,15 +189,12 @@ export function usePlaygroundContextItems(
       const isPersona = rolePlayState.identity.kind === "persona";
       const label = isPersona
         ? toText(
-            t(
-              "playground:composer.context.personaContext",
-              "Persona context",
-            ),
+            t("playground:composer.context.personaSetup", "Persona setup"),
           )
         : toText(
             t(
-              "playground:composer.context.characterContext",
-              "Character context",
+              "playground:composer.context.characterSetup",
+              "Character setup",
             ),
           );
       const valueByStatus: Record<
@@ -202,12 +202,15 @@ export function usePlaygroundContextItems(
         string
       > = {
         included: toText(
-          t("playground:composer.rolePlayCompatibility.included", "Included"),
+          t(
+            "playground:composer.rolePlayCompatibility.selected",
+            "Selected",
+          ),
         ),
         blended: toText(
           t(
-            "playground:composer.rolePlayCompatibility.blended",
-            "Blended with sources",
+            "playground:composer.rolePlayCompatibility.selectedWithSources",
+            "Selected with sources",
           ),
         ),
         excluded: toText(
@@ -228,7 +231,8 @@ export function usePlaygroundContextItems(
       > = {
         custom_prompt: onClearRolePlayBehavior,
         rag_sources: () => openKnowledgePanel("search"),
-        compare_mode: onDisableCompareMode ?? (() => setOpenModelSettings(true)),
+        compare_mode:
+          onDisableCompareMode ?? (() => setOpenModelSettings(true)),
         context_files: openContextWindowModal,
         documents: openContextWindowModal,
         image_command: onOpenRolePlaySetup,
@@ -238,7 +242,7 @@ export function usePlaygroundContextItems(
         label,
         value: valueByStatus[rolePlayCompatibility.status],
         tone:
-          rolePlayCompatibility.status === "included" ? "active" : "warning",
+          rolePlayCompatibility.status === "included" ? "neutral" : "warning",
         ...(actionByReason[rolePlayCompatibility.reasonCode]
           ? { onClick: actionByReason[rolePlayCompatibility.reasonCode] }
           : {}),
@@ -274,7 +278,7 @@ export function usePlaygroundContextItems(
           ),
         ),
         value: behaviorValue,
-        tone: "active",
+        tone: "neutral",
         ...(onClearRolePlayBehavior
           ? { onClick: onClearRolePlayBehavior }
           : {}),
@@ -284,11 +288,15 @@ export function usePlaygroundContextItems(
     if (hasRolePlayState && rolePlayState?.scene) {
       items.push({
         id: "rolePlayScene",
-        label: toText(t("playground:composer.context.scene", "Scene")),
+        label: toText(
+          t("playground:composer.context.sceneDraft", "Scene draft"),
+        ),
         value:
           rolePlayState.scene.summary ||
-          toText(t("playground:composer.context.sceneActive", "Active")),
-        tone: "active",
+          toText(
+            t("playground:composer.context.sceneDraftEnabled", "Draft enabled"),
+          ),
+        tone: "neutral",
         onClick: () => setOpenActorSettings(true),
       });
     }
@@ -362,13 +370,13 @@ export function usePlaygroundContextItems(
         value: characterPendingApply
           ? toText(
               t(
-                "playground:composer.context.characterNextTurn",
-                "{{name}} (next turn)",
+                "playground:composer.context.characterPendingSelection",
+                "{{name}} (pending selection)",
                 { name: selectedCharacterName } as any,
               ),
             )
           : selectedCharacterName,
-        tone: "active",
+        tone: characterPendingApply ? "warning" : "neutral",
         onClick: () => setOpenActorSettings(true),
       });
     }
@@ -416,11 +424,33 @@ export function usePlaygroundContextItems(
         onClick: openSessionInsightsModal,
       });
     }
+    const normalizedComposerMessageCount =
+      typeof composerMessageCount === "number" &&
+      Number.isFinite(composerMessageCount)
+        ? Math.max(0, Math.trunc(composerMessageCount))
+        : 0;
+    if (normalizedComposerMessageCount > 0) {
+      items.push({
+        id: "messageCount",
+        label: toText(t("playground:composer.context.chat", "Chat")),
+        value:
+          composerMessageCountLabel ||
+          toText(
+            t("playground:composer.context.messageCount", {
+              defaultValue:
+                normalizedComposerMessageCount === 1
+                  ? "{{count}} message"
+                  : "{{count}} messages",
+              count: normalizedComposerMessageCount,
+            } as any),
+          ),
+        tone: "neutral",
+        onClick: openSessionInsightsModal,
+      });
+    }
     if (
       !hasRolePlayState &&
-      (selectedSystemPrompt ||
-        selectedQuickPrompt ||
-        String(systemPrompt || "").trim().length > 0)
+      (selectedSystemPrompt || String(systemPrompt || "").trim().length > 0)
     ) {
       items.push({
         id: "prompt",
@@ -524,8 +554,9 @@ export function usePlaygroundContextItems(
     ragPinnedResultsLength,
     selectedCharacterName,
     selectedModel,
-    selectedQuickPrompt,
     selectedSystemPrompt,
+    composerMessageCount,
+    composerMessageCountLabel,
     sessionUsageLabel,
     sessionUsageTotalTokens,
     openSessionInsightsModal,

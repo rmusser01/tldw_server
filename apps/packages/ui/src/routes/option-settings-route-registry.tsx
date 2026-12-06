@@ -5,16 +5,20 @@ import type { RouteDefinition } from "./route-registry"
 import { createSettingsRoute } from "./settings-route"
 
 const OptionSettings = createSettingsRoute(
-  () => import("~/components/Option/Settings/general-settings"),
-  "GeneralSettings"
+  () => import("~/components/Option/Settings/setup-recovery-settings"),
+  "SetupRecoverySettings"
+)
+const OptionPreferencesSettings = createSettingsRoute(
+  () => import("~/components/Option/Settings/preferences-settings"),
+  "PreferencesSettings"
 )
 const OptionModal = createSettingsRoute(
   () => import("~/components/Option/Models"),
   "ModelsBody"
 )
 const OptionPrompt = createSettingsRoute(
-  () => import("~/components/Option/Settings/WorkspaceLinks"),
-  "PromptWorkspaceSettings"
+  () => import("~/components/Option/Settings/ServicePromptsSettings"),
+  "ServicePromptsSettings"
 )
 const OptionShare = createSettingsRoute(
   () => import("~/components/Option/Share"),
@@ -63,6 +67,10 @@ const OptionProviderKeysSettings = createSettingsRoute(
   () => import("~/components/Option/Settings/ProviderKeysSettings"),
   "ProviderKeysSettings"
 )
+const OptionActiveSessionsSettings = createSettingsRoute(
+  () => import("~/components/Option/Settings/ActiveSessionsSettings"),
+  "ActiveSessionsSettings"
+)
 const OptionDataManagementSettings = createSettingsRoute(
   () => import("~/components/Option/Settings/data-management"),
   "DataManagementSettings"
@@ -70,6 +78,10 @@ const OptionDataManagementSettings = createSettingsRoute(
 const OptionChatSettings = createSettingsRoute(
   () => import("~/components/Option/Settings/ChatSettings"),
   "ChatSettings"
+)
+const OptionChatMacrosSettings = createSettingsRoute(
+  () => import("~/components/Option/Settings/ChatMacrosSettings"),
+  "ChatMacrosSettings"
 )
 const OptionUiCustomization = createSettingsRoute(
   () => import("~/components/Option/Settings/ui-customization"),
@@ -111,6 +123,11 @@ export const optionSettingsRoutes: RouteDefinition[] = [
   },
   {
     kind: "options",
+    path: "/settings/preferences",
+    element: <OptionPreferencesSettings />,
+  },
+  {
+    kind: "options",
     path: "/settings/tldw",
     element: <OptionTldwSettings />,
   },
@@ -118,6 +135,11 @@ export const optionSettingsRoutes: RouteDefinition[] = [
     kind: "options",
     path: "/settings/provider-keys",
     element: <OptionProviderKeysSettings />,
+  },
+  {
+    kind: "options",
+    path: "/settings/sessions",
+    element: <OptionActiveSessionsSettings />,
   },
   {
     kind: "options",
@@ -148,6 +170,11 @@ export const optionSettingsRoutes: RouteDefinition[] = [
     kind: "options",
     path: "/settings/chat",
     element: <OptionChatSettings />,
+  },
+  {
+    kind: "options",
+    path: "/settings/chat-macros",
+    element: <OptionChatMacrosSettings />,
   },
   {
     kind: "options",

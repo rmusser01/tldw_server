@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -8,10 +7,10 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.email_service import get_email_service
 from tldw_Server_API.app.core.Chat.document_generator import DocumentGeneratorService, DocumentType
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
-_EMAIL_RECIPIENT_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 MAX_EMAIL_RECIPIENTS = 50
 MAX_EMAIL_ATTACHMENTS = 5
 MAX_EMAIL_ATTACHMENT_BYTES = 10 * 1024 * 1024
@@ -33,6 +32,18 @@ def _mask_email_address(address: str) -> str:
     return f"{prefix}***@{domain}"
 
 
+def _is_basic_email_address(value: str) -> bool:
+    local, separator, domain = value.partition("@")
+    if not separator or not local or not domain:
+        return False
+    if "@" in domain or "." not in domain:
+        return False
+    if any(char.isspace() for char in value):
+        return False
+    labels = domain.split(".")
+    return all(labels) and all(label.strip() == label for label in labels)
+
+
 def _normalize_email_recipients(recipients: list[str] | None) -> tuple[list[str], int]:
     normalized: list[str] = []
     seen: set[str] = set()
@@ -43,12 +54,13 @@ def _normalize_email_recipients(recipients: list[str] | None) -> tuple[list[str]
             continue
         recipient = raw_recipient.strip()
         if not recipient:
+            invalid_count += 1
             continue
         if (
             len(recipient) > 254
             or "\r" in recipient
             or "\n" in recipient
-            or not _EMAIL_RECIPIENT_PATTERN.fullmatch(recipient.lower())
+            or not _is_basic_email_address(recipient)
         ):
             invalid_count += 1
             continue
@@ -58,6 +70,11 @@ def _normalize_email_recipients(recipients: list[str] | None) -> tuple[list[str]
         seen.add(dedupe_key)
         normalized.append(recipient)
     return normalized, invalid_count
+
+
+def normalize_email_recipients(recipients: list[Any] | None) -> tuple[list[str], int]:
+    """Public validation helper shared by API preconditions and delivery."""
+    return _normalize_email_recipients(recipients)  # type: ignore[arg-type]
 
 
 def _redacted_exception_for_log(exc: BaseException) -> RuntimeError:
@@ -233,6 +250,7 @@ class NotificationsService:
             details={"deliveries": deliveries, "recipient_count": len(recips)},
         )
 
+    @owns_chacha_checkouts
     def deliver_chatbook(
         self,
         *,
@@ -265,9 +283,15 @@ class NotificationsService:
                 details={"document_id": doc_id, "provider": provider, "model": model},
             )
         except Exception as exc:
-            logger.error(f"Chatbook delivery failed: {exc}")
+            logger.bind(
+                operation="notifications.deliver_chatbook",
+                user_id=self.user_id,
+                exception_type=type(exc).__name__,
+            ).opt(exception=_redacted_exception_for_log(exc)).error(
+                "Chatbook delivery failed"
+            )
             return NotificationResult(
                 channel="chatbook",
                 status="failed",
-                details={"error": str(exc)},
+                details={"error_type": type(exc).__name__},
             )

@@ -32,6 +32,9 @@ export interface DataTableSource {
   snippet?: string // Preview of source content
 }
 
+export const dataTableSourceKey = ({ type, id }: Pick<DataTableSource, "type" | "id">): string =>
+  `${type}:${id}`
+
 // Full data table record
 export interface DataTable {
   id: string

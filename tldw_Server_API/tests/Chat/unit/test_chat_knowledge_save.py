@@ -1,15 +1,13 @@
-import os
 from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.endpoints import chat as chat_router
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.endpoints import chat as chat_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
 
 pytestmark = pytest.mark.unit
 
@@ -93,7 +91,7 @@ def test_knowledge_save_requires_exact_scope_match_for_workspace_conversations(t
     db = CharactersRAGDB(db_path=str(db_path), client_id="user-1")
     app = _build_app(db)
 
-    db.upsert_workspace("ws-1", "Workspace One")
+    db.workspace_store.upsert_workspace("ws-1", "Workspace One")
     conv_id = db.add_conversation(
         {
             "id": "workspace-conv-1",
@@ -129,3 +127,193 @@ def test_knowledge_save_requires_exact_scope_match_for_workspace_conversations(t
         json={**base_payload, "scope_type": "workspace", "workspace_id": "ws-1"},
     )
     assert correct_scope.status_code == 201, correct_scope.text
+
+
+@pytest.mark.parametrize("make_flashcard", [False, True])
+def test_knowledge_save_excludes_reasoning_and_saves_completed_card(tmp_path, make_flashcard):
+    db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
+    try:
+        app = _build_app(db)
+        conv_id = db.add_conversation({"character_id": 1, "title": "Garden", "client_id": "user-1"})
+        msg_id = db.add_message({"conversation_id": conv_id, "sender": "assistant", "content": "Garden answer"})
+        response = app.post(
+            "/api/v1/chat/knowledge/save",
+            json={
+                "conversation_id": conv_id,
+                "message_id": msg_id,
+                "snippet": "<think>Private model reasoning.</think>The garden has seven raised beds.",
+                "make_flashcard": make_flashcard,
+                "flashcard_front": "How many raised beds does the garden have?",
+                "flashcard_back": "<reasoning>Private reasoning.</reasoning>Seven raised beds.",
+            },
+        )
+        assert response.status_code == 201, response.text
+        saved = response.json()
+        assert db.get_note_by_id(saved["note_id"])["content"] == "The garden has seven raised beds."
+        if make_flashcard:
+            card = db.flashcard_store.get_flashcard(saved["flashcard_id"])
+            assert card["front"] == "How many raised beds does the garden have?"
+            assert card["back"] == "Seven raised beds."
+            assert card["conversation_id"] == conv_id
+            assert card["message_id"] == msg_id
+
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.parametrize(
+    "card_fields",
+    [
+        {},
+        {"flashcard_front": "Question"},
+        {"flashcard_back": "Answer"},
+        {"flashcard_front": "Question", "flashcard_back": " "},
+        {"flashcard_front": " ", "flashcard_back": "Answer"},
+        {"flashcard_front": "Question", "flashcard_back": "<think>Still reasoning"},
+    ],
+)
+def test_knowledge_save_rejects_incomplete_card_before_creating_note(tmp_path, card_fields):
+    db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
+    try:
+        app = _build_app(db)
+        conv_id = db.add_conversation({"character_id": 1, "title": "Garden", "client_id": "user-1"})
+        response = app.post(
+            "/api/v1/chat/knowledge/save",
+            json={
+                "conversation_id": conv_id,
+                "snippet": "Answer",
+                "make_flashcard": True,
+                **card_fields,
+            },
+        )
+        assert response.status_code == 422, response.text
+        assert db.count_notes() == 0
+
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.parametrize("scope_type", ["global", "workspace"])
+def test_legacy_knowledge_save_uses_owned_parent_question_and_public_excerpt(tmp_path, scope_type):
+    """Chatbook's legacy shape produces a complete card from its linked public turn."""
+    db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
+    try:
+        app = _build_app(db)
+        scope = {"scope_type": scope_type}
+        if scope_type == "workspace":
+            db.workspace_store.upsert_workspace("garden", "Garden workspace")
+            scope["workspace_id"] = "garden"
+        conv_id = db.add_conversation({"character_id": 1, "title": "Garden", "client_id": "user-1", **scope})
+        question_id = db.add_message({
+            "conversation_id": conv_id, "sender": "user",
+            "content": "<think>Private draft.</think>How many raised beds does the garden have?",
+        })
+        answer_id = db.add_message({
+            "conversation_id": conv_id, "sender": "assistant", "parent_message_id": question_id,
+            "content": "<reasoning>Private model draft.</reasoning>The garden has seven raised beds. They contain herbs.",
+        })
+        db.add_message({"conversation_id": conv_id, "sender": "user", "content": "Which plants grow there?"})
+        response = app.post("/api/v1/chat/knowledge/save", json={
+            "conversation_id": conv_id, "message_id": answer_id,
+            "snippet": "<think>Private model draft.</think>The garden has seven raised beds.",
+            "make_flashcard": True, **scope,
+        })
+        assert response.status_code == 201, response.text
+        saved = response.json()
+        card = db.flashcard_store.get_flashcard(saved["flashcard_id"])
+        assert card["front"] == "How many raised beds does the garden have?"
+        assert card["back"] == "The garden has seven raised beds."
+        assert card["conversation_id"] == conv_id
+        assert card["message_id"] == answer_id
+        assert card["source_ref_id"] == saved["note_id"]
+        assert db.get_note_by_id(saved["note_id"])["content"] == "The garden has seven raised beds."
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.parametrize(
+    ("question", "answer", "snippet", "parent_sender"),
+    [
+        ("How many beds?", "Seven beds.", "Nineteen beds.", "user"),
+        ("How many beds?", "<think>Seven beds.</think>", "Seven beds.", "user"),
+        ("<think>How many beds?</think>", "Seven beds.", "Seven beds.", "user"),
+        ("How many beds?", "Seven beds.", "Seven beds.", "assistant"),
+        ('{"type":"text","text":"How many beds?"}', "Seven beds.", "Seven beds.", "user"),
+        ("How many beds?", '[{"type":"reasoning","text":"Private draft"}]', '[{"type":"reasoning","text":"Private draft"}]', "user"),
+    ],
+)
+def test_legacy_knowledge_save_rejects_ungrounded_turn_before_writes(tmp_path, question, answer, snippet, parent_sender):
+    db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
+    try:
+        app = _build_app(db)
+        conv_id = db.add_conversation({"character_id": 1, "client_id": "user-1"})
+        parent_id = db.add_message({"conversation_id": conv_id, "sender": parent_sender, "content": question})
+        answer_id = db.add_message({
+            "conversation_id": conv_id, "sender": "assistant", "content": answer, "parent_message_id": parent_id,
+        })
+        response = app.post("/api/v1/chat/knowledge/save", json={
+            "conversation_id": conv_id, "message_id": answer_id, "snippet": snippet, "make_flashcard": True,
+        })
+        assert response.status_code == 422, response.text
+        assert db.count_notes() == 0
+        assert db.flashcard_store.list_flashcards() == []
+    finally:
+        db.close_connection()
+
+
+def test_legacy_knowledge_save_rejects_foreign_parent_before_writes(
+    tmp_path, monkeypatch
+):
+    db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
+    try:
+        app = _build_app(db)
+        conv_id = db.add_conversation({"character_id": 1, "client_id": "user-1"})
+        foreign_id = db.add_conversation({"character_id": 1, "client_id": "other-user"})
+        parent_id = db.add_message(
+            {
+                "conversation_id": foreign_id,
+                "sender": "user",
+                "content": "Private question?",
+            }
+        )
+        with pytest.raises(InputError, match="parent_message_unavailable"):
+            db.add_message(
+                {
+                    "conversation_id": conv_id,
+                    "sender": "assistant",
+                    "content": "Seven beds.",
+                    "parent_message_id": parent_id,
+                }
+            )
+        assert db.get_messages_for_conversation(conv_id) == []
+        answer_id = db.add_message(
+            {
+                "conversation_id": conv_id,
+                "sender": "assistant",
+                "content": "Seven beds.",
+            }
+        )
+        get_message = db.get_message_by_id
+
+        def historical_message(message_id):
+            """Present only the old malformed link; keep real parent ownership reads."""
+            message = get_message(message_id)
+            if message_id == answer_id:
+                return {**message, "parent_message_id": parent_id}
+            return message
+
+        monkeypatch.setattr(db, "get_message_by_id", historical_message)
+        response = app.post(
+            "/api/v1/chat/knowledge/save",
+            json={
+                "conversation_id": conv_id,
+                "message_id": answer_id,
+                "snippet": "Seven beds.",
+                "make_flashcard": True,
+            },
+        )
+        assert response.status_code == 403, response.text
+        assert db.count_notes() == 0
+        assert db.flashcard_store.list_flashcards() == []
+    finally:
+        db.close_connection()

@@ -17,14 +17,12 @@ from fastapi.responses import JSONResponse, Response
 from loguru import logger
 import soundfile as sf
 from starlette import status
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_auth_principal, get_db_transaction, get_request_user, TokenScopeGuard, User
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, require_expected_user, get_auth_principal, get_db_transaction, get_request_user, TokenScopeGuard, User
 
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import get_billing_org_id, require_within_limit
 from tldw_Server_API.app.core.Resource_Governance import cost_units
 from tldw_Server_API.app.core.Billing.enforcement import (
     LimitCategory,
-    enforcement_enabled,
-    get_billing_enforcer,
 )
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
     UsageEventLogger,
@@ -46,7 +44,6 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy import
     apply_transcript_text_policy,
     build_audio_retention_decision,
     redact_timed_segments,
-    resolve_effective_stt_policy,
     retain_stt_audio_artifact,
 )
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
@@ -58,18 +55,12 @@ from tldw_Server_API.app.core.Metrics.stt_metrics import (
     observe_stt_latency_seconds,
 )
 from tldw_Server_API.app.core.testing import is_test_mode
-from tldw_Server_API.app.core.Usage.audio_quota import (
-    add_daily_minutes,
-    can_start_job,
-    check_daily_minutes_allow,
-    consume_daily_minutes,
-    consume_daily_minutes_with_compat,
-    finish_job,
-    get_job_heartbeat_interval_seconds,
-    get_limits_for_user,
-    heartbeat_jobs,
-    increment_jobs_started,
-)
+from tldw_Server_API.app.core.Usage import concurrency_quota, quota_checks
+import tldw_Server_API.app.core.Usage.audio_quota as _audio_quota
+import tldw_Server_API.app.core.Billing.enforcement as _enforcement
+import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy as _stt_policy
+
+TRANSCRIPTIONS_KEY = "limits.audio_concurrent_transcriptions"
 
 router = APIRouter(
     tags=["Audio"],
@@ -159,6 +150,16 @@ def _sniff_audio_upload_suffix(sample: bytes) -> str:
     return ""
 
 
+def _has_wav_container_header(path: PathLib) -> bool:
+    """Return True when a file starts with a RIFF/WAVE container header."""
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(12)
+    except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
+        return False
+    return len(header) >= 12 and header.startswith(b"RIFF") and header[8:12] == b"WAVE"
+
+
 def _resolve_audio_upload_suffix(
     filename: str | None,
     content_type: str | None,
@@ -185,88 +186,17 @@ def _resolve_audio_upload_suffix(
     return ".audio"
 
 
-def _audio_shim_attr(name: str):
-    defaults: dict[str, Any] = {
-        "check_daily_minutes_allow": check_daily_minutes_allow,
-        "add_daily_minutes": add_daily_minutes,
-        "consume_daily_minutes": consume_daily_minutes,
-        "get_job_heartbeat_interval_seconds": get_job_heartbeat_interval_seconds,
-        "heartbeat_jobs": heartbeat_jobs,
-        "get_limits_for_user": get_limits_for_user,
-        "can_start_job": can_start_job,
-        "increment_jobs_started": increment_jobs_started,
-        "finish_job": finish_job,
-        "sf": sf,
-    }
-    default_value = defaults.get(name)
-    package_candidate: Any = None
-    module_candidate: Any = None
+def _max_upload_bytes(limits: dict[str, Any]) -> int:
+    """The user's upload cap from their audio limits, else [Media-Processing] max_audio_file_size_mb."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Files as audio_files
 
-    def _is_test_override(value: Any) -> bool:
+    cap_mb = limits.get("max_file_size_mb")
+    if cap_mb:
         try:
-            module_name = str(getattr(value, "__module__", "") or "")
-        except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
-            module_name = ""
-        if module_name.startswith("tldw_Server_API.tests") or module_name.startswith("tests."):
-            return True
-        if module_name == "__main__":
-            return True
-        try:
-            class_module = str(getattr(getattr(value, "__class__", object), "__module__", "") or "")
-        except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
-            class_module = ""
-        return class_module.startswith("tldw_Server_API.tests") or class_module.startswith("tests.")
-
-    try:
-        from tldw_Server_API.app.api.v1.endpoints import audio as audio_pkg_shim
-
-        if hasattr(audio_pkg_shim, name):
-            package_candidate = getattr(audio_pkg_shim, name)
-    except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
-        logger.debug("audio_transcriptions shim package lookup failed")
-    except Exception:
-        logger.debug("audio_transcriptions shim package lookup raised unexpected error")
-    try:
-        from tldw_Server_API.app.api.v1.endpoints.audio import audio as audio_module_shim
-
-        if hasattr(audio_module_shim, name):
-            module_candidate = getattr(audio_module_shim, name)
-    except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
-        logger.debug("audio_transcriptions shim module lookup failed")
-    except Exception:
-        logger.debug("audio_transcriptions shim module lookup raised unexpected error")
-
-    if package_candidate is not None and module_candidate is not None:
-        if package_candidate is module_candidate:
-            return package_candidate
-        package_is_test_override = _is_test_override(package_candidate)
-        module_is_test_override = _is_test_override(module_candidate)
-        if package_is_test_override != module_is_test_override:
-            return package_candidate if package_is_test_override else module_candidate
-        if default_value is not None:
-            package_changed = package_candidate is not default_value
-            module_changed = module_candidate is not default_value
-            if package_changed != module_changed:
-                return package_candidate if package_changed else module_candidate
-            if package_changed and module_changed:
-                return package_candidate
-        return module_candidate
-
-    if package_candidate is not None:
-        return package_candidate
-    if module_candidate is not None:
-        return module_candidate
-    if name in defaults:
-        return defaults[name]
-    raise NameError(name)
-
-
-async def _check_daily_minutes_allow(user_id: int, minutes: float):
-    return await _audio_shim_attr("check_daily_minutes_allow")(user_id, minutes)
-
-
-async def _add_daily_minutes(user_id: int, minutes: float):
-    return await _audio_shim_attr("add_daily_minutes")(user_id, minutes)
+            return int(float(cap_mb) * 1024 * 1024)
+        except (TypeError, ValueError):
+            logger.warning("Could not parse max_file_size_mb {!r}; using the media-processing cap", cap_mb)
+    return int(audio_files.MAX_FILE_SIZE)
 
 
 async def _consume_daily_minutes(
@@ -275,12 +205,7 @@ async def _consume_daily_minutes(
     *,
     operation_id: str | None = None,
 ) -> tuple[bool, float | None]:
-    return await consume_daily_minutes_with_compat(
-        user_id=user_id,
-        minutes=minutes,
-        operation_id=operation_id,
-        quota_helper_resolver=_audio_shim_attr,
-    )
+    return await _audio_quota.consume_daily_minutes(user_id, minutes, operation_id=operation_id)
 
 
 def _stt_provider_envelope(stt_registry: Any, provider_name: str) -> Optional[dict[str, Any]]:
@@ -463,6 +388,7 @@ def _dictation_error_detail(
     summary="Transcribes audio into text (OpenAI Compatible)",
     responses=_OPENAI_AUDIO_TRANSCRIPT_RESPONSES,
     dependencies=[
+        Depends(require_expected_user),
         Depends(check_rate_limit),
         Depends(
             TokenScopeGuard("any", require_if_present=True, endpoint_id="audio.transcriptions", count_as="call")
@@ -572,8 +498,8 @@ async def create_transcription(
         "audio/opus",
         "audio/webm",
     }
-    ctype = (file.content_type or "").lower()
-    if ctype and ctype not in allowed_types:
+    ctype = (file.content_type or "").split(";", 1)[0].strip().lower()
+    if file.content_type and ctype not in allowed_types:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=f"Unsupported media type: {file.content_type}"
         )
@@ -583,7 +509,7 @@ async def create_transcription(
     async def _maybe_start_job_heartbeat(user_id: int) -> Optional[asyncio.Task]:
         """Best-effort RG job heartbeat loop (no-op when unsupported)."""
         try:
-            interval = _audio_shim_attr("get_job_heartbeat_interval_seconds")()
+            interval = _audio_quota.get_job_heartbeat_interval_seconds()
         except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
             logger.debug("audio.transcriptions job heartbeat interval lookup failed; skipping job heartbeat")
             return None
@@ -594,7 +520,7 @@ async def create_transcription(
             while True:
                 await asyncio.sleep(interval)
                 try:
-                    await _audio_shim_attr("heartbeat_jobs")(user_id)
+                    await _audio_quota.heartbeat_jobs(user_id)
                 except asyncio.CancelledError:
                     raise
                 except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
@@ -608,30 +534,16 @@ async def create_transcription(
 
     # Resolve per-tier file size limit
     try:
-        limits = await _audio_shim_attr("get_limits_for_user")(current_user.id)
+        limits = await _audio_quota.get_limits_for_user(current_user.id)
     except EXPECTED_DB_EXC as e:
         logger.exception(
-            'Failed to get limits for user {} during upload, using defaults: {}; request_id={}',
+            'Failed to get limits for user {} during upload; using the media-processing cap: {}; request_id={}',
             current_user.id,
             e,
             rid,
         )
-        limits = {
-            "daily_minutes": 30.0,
-            "concurrent_streams": 1,
-            "concurrent_jobs": 1,
-            "max_file_size_mb": 25,
-        }
-    try:
-        max_file_size = int((limits.get("max_file_size_mb") or 25) * 1024 * 1024)
-    except (ValueError, TypeError) as e:
-        logger.warning(
-            'Could not parse max_file_size_mb for user {}; defaulting to 25MB: {}; request_id={}',
-            current_user.id,
-            e,
-            rid,
-        )
-        max_file_size = 25 * 1024 * 1024
+        limits = {}
+    max_file_size = _max_upload_bytes(limits)
     upload_chunk_size = 1024 * 1024
 
     # Resolve default model from config when omitted.
@@ -642,19 +554,36 @@ async def create_transcription(
 
         model = resolve_default_transcription_model("whisper-1")
 
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import (
+        parse_transcription_model,
+    )
+
+    requested_provider, _, requested_variant = parse_transcription_model(model or "")
+    if requested_provider == "parakeet" and requested_variant == "onnx":
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Files import (
+            check_transcription_model_status,
+        )
+
+        if check_transcription_model_status(model or "").get("usable") is False:
+            metrics_provider = "parakeet"
+            _emit_error_metrics(status_label="model_unavailable", reason="model_unavailable")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=_dictation_error_detail(
+                    http_status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail_status="model_unavailable",
+                    message="The configured Parakeet ONNX model is not available. Check the Audio Setup Guide before retrying.",
+                ),
+            )
+
     # Before any heavy work, enforce concurrent jobs cap per user
-    ok_job, msg_job = await _audio_shim_attr("can_start_job")(current_user.id)
+    ok_job, msg_job = await _audio_quota.can_start_job(current_user.id)
     if not ok_job:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=msg_job)
-    try:
-        job_heartbeat_task = await _maybe_start_job_heartbeat(current_user.id)
-    except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
-        job_heartbeat_task = None
-
     # Record job start (best-effort)
     acquired_job_slot = False
     try:
-        await _audio_shim_attr("increment_jobs_started")(current_user.id)
+        await _audio_quota.increment_jobs_started(current_user.id)
         acquired_job_slot = True
     except EXPECTED_DB_EXC as e:
         logger.exception(
@@ -668,7 +597,7 @@ async def create_transcription(
     temp_audio_path = None
     canonical_path = None
     try:
-        effective_stt_policy = await resolve_effective_stt_policy(
+        effective_stt_policy = await _stt_policy.resolve_effective_stt_policy(
             principal=principal,
             user_id=int(current_user.id) if getattr(current_user, "id", None) is not None else None,
             db=db,
@@ -676,6 +605,23 @@ async def create_transcription(
     except Exception:
         _emit_error_metrics(status_label="internal_error", reason="policy_resolution_failed")
         raise
+    # One of the user's direct-transcription slots, held until the finally below (TASK-13435).
+    try:
+        transcription_slot = await concurrency_quota.acquire_slot(
+            current_user.id, TRANSCRIPTIONS_KEY, "jobs"
+        )
+    except concurrency_quota.ConcurrencyQuotaExceeded as exc:
+        _emit_error_metrics(status_label="quota_exceeded", reason="quota")
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Concurrent transcription limit reached ({exc.limit})",
+            headers=quota_checks.rate_limit_headers(exc.limit, 0, exc.retry_after) if exc.retry_after else None,
+        ) from exc
+    # Started after the last await that can fail or be cancelled, so no exit leaks it.
+    try:
+        job_heartbeat_task = await _maybe_start_job_heartbeat(current_user.id)
+    except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
+        job_heartbeat_task = None
     try:
         first_chunk = await file.read(upload_chunk_size)
         file_extension = _resolve_audio_upload_suffix(
@@ -704,6 +650,20 @@ async def create_transcription(
             temp_audio_path = tmp_file.name
 
         # Convert to canonical 16k mono WAV for consistent processing; base_dir constrains output location.
+        def _raise_invalid_audio(cause: Exception | None = None) -> None:
+            """Raise the canonical invalid_audio response for failed WAV preparation."""
+            exc = HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=_dictation_error_detail(
+                    http_status=status.HTTP_400_BAD_REQUEST,
+                    detail_status="invalid_audio",
+                    message="Audio file could not be converted to canonical WAV.",
+                ),
+            )
+            if cause is not None:
+                raise exc from cause
+            raise exc
+
         try:
             from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import (
                 ConversionError,
@@ -713,33 +673,53 @@ async def create_transcription(
             )
         except ImportError as e:
             logger.debug(
-                'convert_to_wav import failed; using original temp file: path={}, error={}',
+                'convert_to_wav import failed; rejecting audio upload: path={}, error={}',
                 temp_audio_path,
                 e,
             )
-            canonical_path = temp_audio_path
+            _raise_invalid_audio(cause=e)
         else:
             try:
                 canonical_path = _convert_to_wav(
                     temp_audio_path,
                     offset=0,
-                    overwrite=False,
+                    overwrite=True,
                     base_dir=PathLib(temp_audio_path).parent,
                 )
             except (ConversionError, OSError, RuntimeError, ValueError) as e:
                 logger.debug(
-                    'convert_to_wav failed; using original temp file: path={}, error={}',
+                    'convert_to_wav failed; rejecting audio upload: path={}, error={}',
                     temp_audio_path,
                     e,
                 )
-                canonical_path = temp_audio_path
+                _raise_invalid_audio(cause=e)
+
+        if not canonical_path:
+            logger.debug(
+                'convert_to_wav returned empty output; rejecting audio upload: input_path={}',
+                temp_audio_path,
+            )
+            _raise_invalid_audio()
+
+        canonical_path_obj = PathLib(canonical_path)
+        if (
+            canonical_path_obj.suffix.lower() != ".wav"
+            or not canonical_path_obj.exists()
+            or not _has_wav_container_header(canonical_path_obj)
+        ):
+            logger.debug(
+                'convert_to_wav returned unusable output; rejecting audio upload: input_path={}, output_path={}',
+                temp_audio_path,
+                canonical_path,
+            )
+            _raise_invalid_audio()
 
         if is_test_mode():
             logger.debug("TEST_MODE: canonical audio path resolved")
 
-        base_dir = PathLib(canonical_path).parent
+        base_dir = canonical_path_obj.parent
 
-        sf_mod = _audio_shim_attr("sf")
+        sf_mod = sf
         duration_seconds = 0.0
         try:
             info_fn = getattr(sf_mod, "info", None)
@@ -851,11 +831,9 @@ async def create_transcription(
 
         minutes_est = duration_seconds / 60.0
         try:
-            allow, remaining_after = await _consume_daily_minutes(
-                current_user.id,
-                minutes_est,
-                operation_id=f"audio-transcription:{rid}:daily-minutes",
-            )
+            # No operation_id: the ledger generates one. rid is the client's X-Request-ID,
+            # and a repeated op_id would dedupe away later transcriptions' minutes.
+            allow, remaining_after = await _consume_daily_minutes(current_user.id, minutes_est)
         except _AUDIO_QUOTA_DB_EXC as e:
             logger.exception(
                 'consume_daily_minutes failed; allowing by default: user_id={}, error={}; request_id={}',
@@ -866,7 +844,7 @@ async def create_transcription(
             allow = True
         if not allow:
             try:
-                await _audio_shim_attr("finish_job")(current_user.id)
+                await _audio_quota.finish_job(current_user.id)
             except EXPECTED_DB_EXC as e:
                 logger.exception(
                     'Failed to release job slot after quota denial: user_id={}, error={}; request_id={}',
@@ -879,20 +857,21 @@ async def create_transcription(
                 job_heartbeat_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await job_heartbeat_task
+            period = "monthly" if await _audio_quota.monthly_minutes_exhausted(current_user.id, minutes_est) else "daily"
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail=_dictation_error_detail(
                     http_status=status.HTTP_402_PAYMENT_REQUIRED,
                     detail_status="quota_exceeded",
-                    message="Transcription quota exceeded (daily minutes)",
+                    message=f"Transcription quota exceeded ({period} minutes)",
                 ),
             )
         # Secondary billing check with the real minute estimate (the dependency
         # pre-check only gates on 1 unit to verify the org has *any* quota).
-        if enforcement_enabled() and billing_org_id is not None and minutes_est > 1:
+        if _enforcement.enforcement_enabled() and billing_org_id is not None and minutes_est > 1:
             _real_units = max(1, int(math.ceil(minutes_est)))
             try:
-                _enforcer = get_billing_enforcer()
+                _enforcer = _enforcement.get_billing_enforcer()
                 _recheck = await _enforcer.check_limit(
                     billing_org_id,
                     LimitCategory.TRANSCRIPTION_MINUTES_MONTH,
@@ -1029,16 +1008,26 @@ async def create_transcription(
                                 },
                             ),
                         )
-                    artifact = adapter.transcribe_batch(
-                        canonical_path,
-                        model=model_for_provider,
-                        language=language_for_provider,
-                        task=task_normalized,
-                        word_timestamps=("word" in granularity_tokens),
-                        prompt=prompt,
-                        hotwords=hotwords_norm,
-                        base_dir=base_dir,
-                    )
+                    transcribe_kwargs = {
+                        "model": model_for_provider,
+                        "language": language_for_provider,
+                        "task": task_normalized,
+                        "word_timestamps": ("word" in granularity_tokens),
+                        "prompt": prompt,
+                        "hotwords": hotwords_norm,
+                        "base_dir": base_dir,
+                    }
+                    if provider == "audio-cpp":
+                        artifact = await asyncio.to_thread(
+                            adapter.transcribe_batch,
+                            canonical_path,
+                            **transcribe_kwargs,
+                        )
+                    else:
+                        artifact = adapter.transcribe_batch(
+                            canonical_path,
+                            **transcribe_kwargs,
+                        )
                     detected_language = artifact.get("language")
                     segments_for_timing = artifact.get("segments") or []
                     transcribed_text = artifact.get("text", "")
@@ -1067,7 +1056,7 @@ async def create_transcription(
                     with contextlib.suppress(asyncio.CancelledError):
                         await job_heartbeat_task
                 if acquired_job_slot:
-                    await _audio_shim_attr("finish_job")(current_user.id)
+                    await _audio_quota.finish_job(current_user.id)
             except EXPECTED_DB_EXC as e:
                 logger.exception(
                     'Failed to release job slot in finally: user_id={}, error={}; request_id={}',
@@ -1107,10 +1096,10 @@ async def create_transcription(
             redaction_outcome = "skipped"
 
         # Billing: record actual transcription minutes to org-level enforcement
-        if enforcement_enabled() and billing_org_id is not None and minutes_est > 0:
+        if _enforcement.enforcement_enabled() and billing_org_id is not None and minutes_est > 0:
             _billed_minutes = max(1, int(math.ceil(minutes_est)))
             try:
-                get_billing_enforcer().apply_usage_delta(
+                _enforcement.get_billing_enforcer().apply_usage_delta(
                     billing_org_id,
                     LimitCategory.TRANSCRIPTION_MINUTES_MONTH,
                     _billed_minutes,
@@ -1353,6 +1342,10 @@ async def create_transcription(
                     )
                 except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
                     logger.debug("metrics increment failed (audio tempfile_remove_failed)")
+        if job_heartbeat_task:
+            job_heartbeat_task.cancel()
+        # Last, so every cleanup above has run whatever the release does (TASK-13435).
+        await transcription_slot.release()
 
 
 @router.post(

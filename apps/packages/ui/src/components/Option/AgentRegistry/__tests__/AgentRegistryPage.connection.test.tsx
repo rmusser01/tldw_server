@@ -1,9 +1,12 @@
 import React from "react"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { render as renderUi, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { MemoryRouter } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { AgentRegistryPage } from "../index"
+
+const render = (ui: React.ReactElement) => renderUi(<MemoryRouter>{ui}</MemoryRouter>)
 
 const baseACPHealthPayload = {
   runner: "ok",
@@ -162,28 +165,32 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   }
 }))
 
-vi.mock("@/services/acp/client", () => ({
-  ACPRestClient: class {
-    private config: {
-      serverUrl: string
-      getAuthHeaders: () => Promise<Record<string, string>>
-      getAuthParams: () => Promise<{ token?: string; api_key?: string }>
-    }
+vi.mock("@/services/acp/client", async (importActual) => {
+  const actual = await importActual<typeof import("@/services/acp/client")>()
+  return {
+    ...actual,
+    ACPRestClient: class {
+      private config: {
+        serverUrl: string
+        getAuthHeaders: () => Promise<Record<string, string>>
+        getAuthParams: () => Promise<{ token?: string; api_key?: string }>
+      }
 
-    constructor(config: {
-      serverUrl: string
-      getAuthHeaders: () => Promise<Record<string, string>>
-      getAuthParams: () => Promise<{ token?: string; api_key?: string }>
-    }) {
-      this.config = config
-      acpMocks.constructedConfigs.push(config)
-    }
+      constructor(config: {
+        serverUrl: string
+        getAuthHeaders: () => Promise<Record<string, string>>
+        getAuthParams: () => Promise<{ token?: string; api_key?: string }>
+      }) {
+        this.config = config
+        acpMocks.constructedConfigs.push(config)
+      }
 
-    async getAvailableAgents() {
-      return acpMocks.getAvailableAgents(this.config)
+      async getAvailableAgents() {
+        return acpMocks.getAvailableAgents(this.config)
+      }
     }
   }
-}))
+})
 
 vi.mock("antd", () => ({
   Alert: ({
@@ -332,6 +339,28 @@ describe("AgentRegistryPage connection config", () => {
             "X-API-KEY": "real-key"
           })
         })
+      )
+    })
+  })
+
+  it("routes health calls through the shared cookie-aware ACP transport", async () => {
+    process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "quickstart"
+    configMocks.getConfig.mockResolvedValue({
+      serverUrl: window.location.origin,
+      authMode: "single-user",
+      authSource: "cookie-session"
+    })
+
+    render(<AgentRegistryPage />)
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/v1/acp/health",
+        expect.objectContaining({ credentials: "same-origin" })
+      )
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/v1/admin/acp/execution-health/summary?range_days=30",
+        expect.objectContaining({ credentials: "same-origin" })
       )
     })
   })
@@ -511,7 +540,7 @@ describe("AgentRegistryPage connection config", () => {
       "/api/v1/admin/acp/execution-health/summary?range_days=30"
     )
     expect(diagnostics).not.toHaveTextContent("http://127.0.0.1:8000")
-    expect(screen.getByText("Runner Binary")).toBeInTheDocument()
+    expect(screen.getByText("Runner status")).toBeInTheDocument()
   })
 
   it("renders shared ACP health recovery with diagnostics while keeping registry cards usable", async () => {
@@ -606,4 +635,20 @@ describe("AgentRegistryPage connection config", () => {
     expect(screen.getByText("No setup blockers in this window")).toBeInTheDocument()
     expect(screen.getByText("Review redaction settings")).toBeInTheDocument()
   })
+
+  it("shows a failed live runner probe and only actually configured agent availability", async () => {
+    installACPFetchMock({ healthPayload: {
+      runner: { status: "ok", source: "PATH" },
+      runner_probe: { status: "error", detail: "Check runner_cwd before dispatch" },
+      agents: [
+        { status: "available", is_configured: false, api_key_set: true },
+        { status: "available", is_configured: true, api_key_set: true }
+      ]
+    } })
+    render(<AgentRegistryPage />)
+    const label = await screen.findByText("Runner status")
+    expect(within(label.parentElement!).getByText("error")).toBeInTheDocument()
+    expect(screen.getByText(/Check runner_cwd before dispatch/)).toHaveTextContent("1/2 agents available")
+  })
+
 })

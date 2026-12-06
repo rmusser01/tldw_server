@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Dropdown,
   Tooltip,
@@ -20,7 +20,7 @@ import { useAntdModal } from "@/hooks/useAntdModal"
 import { useConfirmModal } from "@/hooks/useConfirmModal"
 import { useSelectedCharacter } from "@/hooks/useSelectedCharacter"
 import { collectGreetings } from "@/utils/character-greetings"
-import { createImageDataUrl } from "@/utils/image-utils"
+import { createImageDataUrl, safeImageUrl } from "@/utils/image-utils"
 import {
   CHARACTER_MOOD_OPTIONS,
   getCharacterMoodImagesFromExtensions,
@@ -34,6 +34,8 @@ import {
   normalizeMessageSteeringPrompts
 } from "@/utils/message-steering"
 import { useClearChat } from "@/hooks/chat/useClearChat"
+import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import { captureChatDraftSource, hasTemporaryChatContent } from "@/hooks/chat/chat-draft-transition"
 import { useStoreMessageOption } from "@/store/option"
 import { preserveAssistantSelectionMode } from "@/types/assistant-selection"
 import type { MessageSteeringPromptTemplates } from "@/types/message-steering"
@@ -43,6 +45,11 @@ import {
   buildCharactersRoute as buildCharactersRouteUrl,
   resolveCharactersDestinationMode
 } from "@/utils/characters-route"
+import {
+  readFavoriteFromExtensions,
+  applyFavoriteToExtensions,
+  MAX_IMPORT_FILE_BYTES
+} from "@/components/Option/Characters/utils"
 
 type Props = {
   className?: string
@@ -104,12 +111,6 @@ type CharacterSelection = {
 
 type CharacterSortMode = "favorites" | "az"
 
-type FavoriteCharacter = {
-  id?: string
-  slug?: string
-  name: string
-}
-
 const MAX_PERSONA_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_MOOD_IMAGE_BYTES = 5 * 1024 * 1024
 
@@ -125,10 +126,9 @@ const normalizeCharacter = (
   }
 
   const avatar =
-    character.avatar_url ||
-    (character.image_base64
-      ? createImageDataUrl(character.image_base64) || ""
-      : "")
+    safeImageUrl(character.avatar_url) ??
+    createImageDataUrl(character.image_base64) ??
+    ""
 
   const greetings = collectGreetings(character)
   const [primaryGreeting, ...alternateGreetings] = greetings
@@ -167,13 +167,23 @@ export const CharacterSelect: React.FC<Props> = ({
 }) => {
   const { t } = useTranslation(["option", "common", "settings", "playground"])
   const notification = useAntdNotification()
+  const queryClient = useQueryClient()
   const modal = useAntdModal()
   const confirmWithModal = useConfirmModal()
   const [selectedCharacter, setSelectedCharacter] =
     useSelectedCharacter<CharacterSelection | null>(null)
   const clearChat = useClearChat()
-  const messages = useStoreMessageOption((state) => state.messages)
-  const serverChatId = useStoreMessageOption((state) => state.serverChatId)
+  const captureSelectionFence = useHistorySelectionContext()?.fence
+  // Derived boolean subscription (WP-06): the component only consumes the
+  // transcript through hasActiveChat, so subscribing to the boolean keeps
+  // message-text updates (streaming flushes) from re-rendering this tree.
+  const hasActiveChat = useStoreMessageOption(
+    (state) =>
+      Boolean(state.serverChatId) ||
+      state.messages.some(
+        (message) => message.messageType !== "character:greeting"
+      )
+  )
   const [userDisplayName, setUserDisplayName] = useStorage(
     "chatUserDisplayName",
     ""
@@ -240,10 +250,6 @@ export const CharacterSelect: React.FC<Props> = ({
   const [menuDensity] = useStorage<"comfortable" | "compact">(
     "menuDensity",
     "comfortable"
-  )
-  const [favoriteCharacters, setFavoriteCharacters] = useStorage<FavoriteCharacter[]>(
-    "favoriteCharacters",
-    []
   )
   const [sortMode, setSortMode] = useStorage<CharacterSortMode>(
     "characterSortMode",
@@ -314,12 +320,6 @@ export const CharacterSelect: React.FC<Props> = ({
     () => getCharacterMoodImagesFromExtensions(selectedCharacter?.extensions),
     [selectedCharacter?.extensions]
   )
-  const hasActiveChat = React.useMemo(() => {
-    if (serverChatId) return true
-    return messages.some(
-      (message) => message.messageType !== "character:greeting"
-    )
-  }, [messages, serverChatId])
   const openDisplayNameModal = React.useCallback(() => {
     let nextValue = trimmedDisplayName
     displayNameModalRef.current = modal.confirm({
@@ -821,9 +821,9 @@ export const CharacterSelect: React.FC<Props> = ({
       if (nextId === currentId) return
 
       if (hasActiveChat) {
-        const confirmed = await confirmCharacterSwitch(next?.name)
-        if (!confirmed) return
-        clearChat()
+        const source = captureChatDraftSource(captureSelectionFence?.())
+        if (!hasTemporaryChatContent(useStoreMessageOption.getState()) && !await confirmCharacterSwitch(next?.name)) return
+        if (!source.isCurrent() || clearChat() === false) return
       }
 
       latestSelectionIdRef.current = nextId
@@ -869,6 +869,7 @@ export const CharacterSelect: React.FC<Props> = ({
     },
     [
       clearChat,
+      captureSelectionFence,
       confirmCharacterSwitch,
       hasActiveChat,
       notification,
@@ -1023,6 +1024,21 @@ export const CharacterSelect: React.FC<Props> = ({
       const file = event.target.files?.[0]
       if (!file) return
 
+      if (file.size > MAX_IMPORT_FILE_BYTES) {
+        notification.error({
+          message: t("settings:manageCharacters.notification.error", {
+            defaultValue: "Error"
+          }),
+          description: t("settings:manageCharacters.import.tooLarge", {
+            defaultValue:
+              "This file is too large to import. Please choose a smaller file (under {{maxMb}} MB).",
+            maxMb: Math.floor(MAX_IMPORT_FILE_BYTES / (1024 * 1024))
+          })
+        })
+        event.target.value = ""
+        return
+      }
+
       const getImageOnlyDetail = (error: unknown): ImageOnlyErrorDetail | null => {
         const details = (error as ImportError)?.details
         if (!details || typeof details !== "object") return null
@@ -1137,18 +1153,6 @@ export const CharacterSelect: React.FC<Props> = ({
     })
   }, [data, searchQuery])
 
-  const favoriteIndex = React.useMemo(() => {
-    const ids = new Set<string>()
-    const slugs = new Set<string>()
-    const names = new Set<string>()
-    ;(favoriteCharacters || []).forEach((fav) => {
-      if (fav.id) ids.add(String(fav.id))
-      if (fav.slug) slugs.add(String(fav.slug))
-      if (fav.name) names.add(String(fav.name))
-    })
-    return { ids, slugs, names }
-  }, [favoriteCharacters])
-
   const getCharacterDisplayName = React.useCallback((character: CharacterSummary) => {
     return (
       character.name ||
@@ -1158,41 +1162,117 @@ export const CharacterSelect: React.FC<Props> = ({
     ).toString()
   }, [])
 
+  // Favorite is a server-side flag (extensions.tldw.favorite) so the header and
+  // the Characters Manager share a single source of truth instead of a stale
+  // localStorage mirror.
   const isFavoriteCharacter = React.useCallback(
-    (character: CharacterSummary) => {
-      const id = character.id != null ? String(character.id) : ""
-      const slug = character.slug ? String(character.slug) : ""
-      const name = getCharacterDisplayName(character)
-      return (
-        (id && favoriteIndex.ids.has(id)) ||
-        (slug && favoriteIndex.slugs.has(slug)) ||
-        (name && favoriteIndex.names.has(name))
-      )
-    },
-    [favoriteIndex, getCharacterDisplayName]
+    (character: CharacterSummary) =>
+      readFavoriteFromExtensions(character.extensions),
+    []
   )
 
   const toggleFavoriteCharacter = React.useCallback(
-    (character: CharacterSummary) => {
-      const name = getCharacterDisplayName(character).trim()
-      const id = character.id != null ? String(character.id) : undefined
-      const slug = character.slug ? String(character.slug) : undefined
-      if (!name) return
-      void setFavoriteCharacters((prev) => {
-        const list = Array.isArray(prev) ? prev : []
-        const next = list.filter((fav) => {
-          if (id && fav.id && fav.id === id) return false
-          if (slug && fav.slug && fav.slug === slug) return false
-          if (name && fav.name === name) return false
-          return true
+    async (character: CharacterSummary) => {
+      const id =
+        character.id != null
+          ? String(character.id)
+          : character.slug
+            ? String(character.slug)
+            : ""
+      if (!id) return
+
+      const nextFavorite = !readFavoriteFromExtensions(character.extensions)
+      const nextExtensions = applyFavoriteToExtensions(
+        character.extensions,
+        nextFavorite
+      )
+      if (nextExtensions === null) {
+        notification.warning({
+          message: t(
+            "settings:manageCharacters.notification.favoriteInvalidExtensions",
+            {
+              defaultValue: "Couldn't update favorite"
+            }
+          ),
+          description: t(
+            "settings:manageCharacters.notification.favoriteInvalidExtensionsDesc",
+            {
+              defaultValue:
+                "This character has invalid extensions JSON. Fix the extensions field before toggling favorite."
+            }
+          )
         })
-        if (next.length === list.length) {
-          next.push({ id, slug, name })
+        return
+      }
+
+      const matchesCharacter = (candidate: any) => {
+        const candidateId =
+          candidate?.id != null
+            ? String(candidate.id)
+            : candidate?.slug
+              ? String(candidate.slug)
+              : ""
+        return candidateId === id
+      }
+      const applyToItem = (candidate: any) =>
+        matchesCharacter(candidate)
+          ? { ...candidate, extensions: nextExtensions ?? {} }
+          : candidate
+      const updateCachedList = (old: any): any => {
+        if (Array.isArray(old)) return old.map(applyToItem)
+        if (old && Array.isArray(old.items)) {
+          return { ...old, items: old.items.map(applyToItem) }
         }
-        return next
-      })
+        return old
+      }
+
+      // Optimistically update every cached character list (bare header key and
+      // the Manager's 3-element paginated keys) by prefix match.
+      let previousEntries: [readonly unknown[], unknown][] = []
+      try {
+        previousEntries =
+          (queryClient.getQueriesData?.({
+            queryKey: ["tldw:listCharacters"]
+          }) as [readonly unknown[], unknown][] | undefined) ?? []
+        queryClient.setQueriesData?.(
+          { queryKey: ["tldw:listCharacters"] },
+          updateCachedList
+        )
+      } catch {
+        // Optimistic update not available
+      }
+
+      try {
+        await tldwClient.initialize().catch(() => null)
+        await tldwClient.updateCharacter(
+          id,
+          { extensions: nextExtensions ?? {} },
+          character.version
+        )
+        queryClient.invalidateQueries({ queryKey: ["tldw:listCharacters"] })
+      } catch (error) {
+        for (const [key, prev] of previousEntries) {
+          try {
+            queryClient.setQueryData?.(key, prev)
+          } catch {
+            // noop
+          }
+        }
+        const messageText =
+          error instanceof Error ? error.message : String(error)
+        notification.error({
+          message: t("settings:manageCharacters.notification.error", {
+            defaultValue: "Error"
+          }),
+          description:
+            messageText ||
+            t("settings:manageCharacters.notification.someError", {
+              defaultValue: "Something went wrong. Please try again later"
+            })
+        })
+      }
     },
-    [getCharacterDisplayName, setFavoriteCharacters]
+    [notification, queryClient, t]
   )
 
   const sortedCharacters = React.useMemo(() => {
@@ -1260,7 +1340,7 @@ export const CharacterSelect: React.FC<Props> = ({
               onClick={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
-                toggleFavoriteCharacter(character)
+                void toggleFavoriteCharacter(character)
               }}
               aria-label={favoriteTitle}
               title={favoriteTitle}
@@ -1675,8 +1755,15 @@ export const CharacterSelect: React.FC<Props> = ({
             setSearchQuery("")
           }
         }}
+        classNames={{
+          root: "character-select-dropdown bg-surface text-text shadow-lg"
+        }}
         popupRender={(menu) => (
-          <div className="w-64" ref={menuContainerRef}>
+          <div
+            data-testid="character-select-popup"
+            className="w-64 rounded-lg border border-border bg-surface text-text shadow-lg"
+            ref={menuContainerRef}
+          >
             <div className="px-2 py-2 border-b border-border flex items-center gap-2">
               <Input
                 ref={searchInputRef}
@@ -1697,6 +1784,11 @@ export const CharacterSelect: React.FC<Props> = ({
                 size="small"
                 value={sortMode}
                 onChange={(value) => setSortMode(value as CharacterSortMode)}
+                classNames={{
+                  popup: {
+                    root: "character-select-sort-dropdown bg-surface text-text shadow-lg"
+                  }
+                }}
                 options={[
                   {
                     value: "favorites",

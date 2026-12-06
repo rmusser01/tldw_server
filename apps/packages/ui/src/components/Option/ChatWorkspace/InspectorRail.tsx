@@ -1,4 +1,6 @@
 import { getDesignSystemState } from "@/design-system"
+import type { WorkspaceAssistantDefaultDegradedReason } from "@/types/workspace"
+import type { ChatWorkspaceAssistantSource } from "./types"
 
 export type InspectorRailStagedSource = {
   sourceId: string
@@ -10,9 +12,14 @@ export type InspectorRailProps = {
   stagedSourceCount: number
   stagedSources: InspectorRailStagedSource[]
   selectedModelLabel: string
+  hasModelSelected: boolean
   selectedPersonaLabel: string | null
+  assistantSource: ChatWorkspaceAssistantSource
+  workspaceAssistantDegradedReason?: WorkspaceAssistantDefaultDegradedReason | null
   backendAvailable: boolean
+  workspaceReady: boolean
   streaming: boolean
+  sendError?: string | null
 }
 
 const panelClass = "rounded-md border border-border bg-surface px-3 py-2"
@@ -21,12 +28,65 @@ const valueClass = "mt-1 text-sm font-medium text-text"
 const mutedClass = "mt-1 text-xs text-text-muted"
 const READY_STATE_LABEL = getDesignSystemState("ready").label
 
-const getRuntimeLabel = (backendAvailable: boolean, streaming: boolean) => {
+const getRuntimeLabel = (
+  backendAvailable: boolean,
+  workspaceReady: boolean,
+  streaming: boolean,
+  sendError?: string | null
+) => {
   if (!backendAvailable) {
     return "Server unavailable"
   }
 
+  if (!workspaceReady) {
+    return "Loading workspace context"
+  }
+
+  if (sendError) {
+    return "Send failed"
+  }
+
   return streaming ? "Streaming" : READY_STATE_LABEL
+}
+
+const getRuntimeRecoveryCopy = (
+  backendAvailable: boolean,
+  workspaceReady: boolean,
+  sendError?: string | null
+) => {
+  if (!backendAvailable) {
+    return "Reconnect to the server before sending workspace chat."
+  }
+
+  if (!workspaceReady) {
+    return "Wait for workspace identity before sending."
+  }
+
+  if (sendError) {
+    return "Draft and staged context were preserved for retry."
+  }
+
+  return null
+}
+
+const degradedReasonLabels: Record<
+  WorkspaceAssistantDefaultDegradedReason,
+  string
+> = {
+  invalid_default: "Invalid default",
+  permission_denied: getDesignSystemState("permission_denied").label,
+  persona_deleted: "Persona deleted",
+  persona_feature_disabled: "Persona feature disabled",
+  persona_unavailable: "Persona unavailable",
+  unsupported_assistant_kind: "Unsupported assistant kind"
+}
+
+const getAssistantSourceLabel = (
+  assistantSource: ChatWorkspaceAssistantSource
+) => {
+  if (assistantSource === "workspace") return "Inherited from workspace"
+  if (assistantSource === "explicit") return "Explicit persona"
+  return null
 }
 
 export const InspectorRail = ({
@@ -34,11 +94,38 @@ export const InspectorRail = ({
   stagedSourceCount,
   stagedSources,
   selectedModelLabel,
+  hasModelSelected,
   selectedPersonaLabel,
+  assistantSource,
+  workspaceAssistantDegradedReason,
   backendAvailable,
-  streaming
+  workspaceReady,
+  streaming,
+  sendError
 }: InspectorRailProps) => {
-  const runtimeLabel = getRuntimeLabel(backendAvailable, streaming)
+  const runtimeLabel = getRuntimeLabel(
+    backendAvailable,
+    workspaceReady,
+    streaming,
+    sendError
+  )
+  const runtimeRecoveryCopy = getRuntimeRecoveryCopy(
+    backendAvailable,
+    workspaceReady,
+    sendError
+  )
+  const assistantSourceLabel = getAssistantSourceLabel(assistantSource)
+  const degradedReasonLabel = workspaceAssistantDegradedReason
+    ? degradedReasonLabels[workspaceAssistantDegradedReason]
+    : null
+  const modelRecoveryCopy =
+    !hasModelSelected
+      ? "Choose a model before sending."
+      : null
+  const personaRecoveryCopy =
+    assistantSource === "none"
+      ? "Persona is optional; workspace defaults apply when available."
+      : null
 
   return (
     <aside
@@ -74,22 +161,37 @@ export const InspectorRail = ({
       <section className={panelClass}>
         <h2 className={headingClass}>Model / Persona</h2>
         <p className={valueClass}>{selectedModelLabel}</p>
-        <p className={mutedClass}>{selectedPersonaLabel ?? "No persona selected"}</p>
-      </section>
-
-      <section className={panelClass}>
-        <h2 className={headingClass}>Approvals</h2>
-        <p className={valueClass}>Not configured</p>
-      </section>
-
-      <section className={panelClass}>
-        <h2 className={headingClass}>Task Progress</h2>
-        <p className={valueClass}>No active task</p>
+        {assistantSource === "unavailable" ? (
+          <>
+            <p className={mutedClass}>Workspace default unavailable</p>
+            {degradedReasonLabel ? (
+              <p className={mutedClass}>{degradedReasonLabel}</p>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <p className={mutedClass}>
+              {selectedPersonaLabel ?? "No persona selected"}
+            </p>
+            {assistantSourceLabel ? (
+              <p className={mutedClass}>{assistantSourceLabel}</p>
+            ) : null}
+            {modelRecoveryCopy ? (
+              <p className={mutedClass}>{modelRecoveryCopy}</p>
+            ) : null}
+            {personaRecoveryCopy ? (
+              <p className={mutedClass}>{personaRecoveryCopy}</p>
+            ) : null}
+          </>
+        )}
       </section>
 
       <section className={panelClass}>
         <h2 className={headingClass}>Runtime</h2>
         <p className={valueClass}>{runtimeLabel}</p>
+        {runtimeRecoveryCopy ? (
+          <p className={mutedClass}>{runtimeRecoveryCopy}</p>
+        ) : null}
       </section>
     </aside>
   )

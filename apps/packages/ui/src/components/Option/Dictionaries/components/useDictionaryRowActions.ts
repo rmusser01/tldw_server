@@ -57,22 +57,29 @@ export function useDictionaryRowActions({
       t,
     })
 
+  const statsRequest = React.useRef(0)
+  React.useEffect(() => () => { statsRequest.current += 1 }, [])
+
   const openDictionaryStatsModal = React.useCallback(
     async (record: any) => {
+      const request = ++statsRequest.current
       statsDialogFocusReturnRef.current = getActiveFocusableElement()
       try {
         const [stats, activity] = await Promise.all([
           tldwClient.dictionaryStatistics(record.id),
           tldwClient.dictionaryActivity(record.id, { limit: 10, offset: 0 }).catch(() => null),
         ])
+        if (request !== statsRequest.current) return
         setStatsFor({
           ...stats,
           default_token_budget:
             stats?.default_token_budget ?? record?.default_token_budget ?? null,
+          recent_activity_failed: activity === null,
           recent_activity: Array.isArray(activity?.events) ? activity.events : [],
           recent_activity_total: Number(activity?.total || 0),
         })
       } catch (error: any) {
+        if (request !== statsRequest.current) return
         statsDialogFocusReturnRef.current = null
         notification.error({ message: "Stats failed", description: error?.message })
       }

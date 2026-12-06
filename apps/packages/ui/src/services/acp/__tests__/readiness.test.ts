@@ -1,4 +1,17 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+
+const designSystemLabels = vi.hoisted(() => ({
+  setupRequired: "Registry setup required"
+}))
+
+vi.mock("@/design-system", async (importActual) => {
+  const actual = await importActual<typeof import("@/design-system")>()
+
+  return {
+    ...actual,
+    SETUP_REQUIRED_STATE_LABEL: designSystemLabels.setupRequired
+  }
+})
 
 import {
   buildACPAgentSetupSummary,
@@ -9,6 +22,12 @@ import {
 import type { ACPAgentInfo } from "@/services/acp/types"
 
 describe("ACP readiness normalization", () => {
+  it("preserves non-overridden design-system exports in the test mock", async () => {
+    const designSystem = await import("@/design-system")
+
+    expect(typeof designSystem.getDesignSystemState).toBe("function")
+  })
+
   it("treats an empty agent inventory as unavailable even when overall is degraded", () => {
     const health = normalizeACPHealthStatus({
       runner: { status: "ok" },
@@ -190,5 +209,68 @@ describe("ACP readiness normalization", () => {
     expect(summary.disabled).toBe(true)
     expect(summary.title).toBe("Install agent binary")
     expect(summary.description).toContain("Install Goose")
+  })
+
+  it("uses the design-system setup-required label for generic setup blockers", () => {
+    const missingEntrypointAgent: ACPAgentInfo = {
+      type: "custom",
+      name: "Custom Agent",
+      description: "Custom ACP agent.",
+      is_configured: false
+    }
+    const blockedEntrypointAgent: ACPAgentInfo = {
+      type: "custom",
+      name: "Custom Agent",
+      description: "Custom ACP agent.",
+      is_configured: false,
+      entrypoint: {
+        profile_key: "custom",
+        entrypoint_strategy: "native_acp",
+        probe_state: "blocked",
+        acp_command: "custom-acp",
+        acp_args: [],
+        primary_blocker: null,
+        blockers: [],
+        credential_state: "delegated"
+      }
+    }
+
+    expect(buildACPAgentSetupSummary(missingEntrypointAgent).title).toBe(
+      designSystemLabels.setupRequired
+    )
+    expect(buildACPAgentSetupSummary(blockedEntrypointAgent).title).toBe(
+      designSystemLabels.setupRequired
+    )
+  })
+})
+
+
+describe("live C04 execution readiness", () => {
+  it.each(["error", "not_running"])("refuses a healthy executable with a %s runner probe", (status) => {
+    const health = normalizeACPHealthStatus({
+      runner: { status: "ok" },
+      runner_probe: { status, detail: "Check runner_cwd before dispatch" },
+      agents: [{ status: "available", is_configured: true, api_key_set: true }]
+    })
+    expect(health?.runner).toBe(status === "not_running" ? "unavailable" : "error")
+    expect(health?.details).toContain("runner_cwd")
+    expect(buildACPSetupIssues(health).map((issue) => issue.code)).toContain("runner_unavailable")
+  })
+
+  it("does not count an installed CLI with a missing adapter as a configured agent", () => {
+    const health = normalizeACPHealthStatus({
+      runner: { status: "ok" },
+      runner_probe: { status: "ok" },
+      agents: [{ status: "available", is_configured: false, api_key_set: true }]
+    })
+    expect(health?.agent).toBe("unavailable")
+    expect(buildACPSetupIssues(health).map((issue) => issue.code)).toContain("agent_unavailable")
+  })
+
+  it("preserves legacy structured readiness without probe or configured fields", () => {
+    expect(normalizeACPHealthStatus({
+      runner: { status: "ok" },
+      agents: [{ status: "available", api_key_set: true }]
+    })).toMatchObject({ runner: "ok", agent: "available", api_keys: "ok" })
   })
 })

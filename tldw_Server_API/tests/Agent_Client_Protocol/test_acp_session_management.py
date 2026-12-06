@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -346,6 +347,24 @@ def test_audit_db_singleton_updates_explicit_retention(monkeypatch):
         monkeypatch.setattr(audit_db_module, "_audit_db", None)
 
 
+def test_audit_db_path_env_override_and_explicit_precedence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """ACP audit persistence stays profile-owned unless a caller passes a path."""
+    from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import ACPAuditDB
+
+    env_path = tmp_path / "profile" / "acp_audit.db"
+    explicit_path = tmp_path / "explicit" / "acp_audit.db"
+    monkeypatch.setenv("ACP_AUDIT_DB_PATH", str(env_path))
+
+    env_db = ACPAuditDB()
+    explicit_db = ACPAuditDB(db_path=str(explicit_path))
+
+    assert env_db._db_path == str(env_path.resolve())
+    assert explicit_db._db_path == str(explicit_path.resolve())
+
+
 def test_audit_db_singleton_clamps_negative_explicit_retention(monkeypatch):
     """Explicit singleton retention overrides cannot remain negative."""
     import tldw_Server_API.app.core.DB_Management.ACP_Audit_DB as audit_db_module
@@ -405,7 +424,7 @@ def test_acp_record_audit_event_sanitizes_persistence_failure(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_permission_response_audit_records_policy_snapshot_fingerprint(monkeypatch):
+async def test_permission_response_audit_records_policy_snapshot_fingerprint(monkeypatch, admitted_permission_prompt):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
     from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
         ACPRunnerClient,
@@ -423,6 +442,8 @@ async def test_permission_response_audit_records_policy_snapshot_fingerprint(mon
     client = ACPRunnerClient(cfg)
     session_id = "audit-session"
     request_id = "perm-1"
+    client._session_owners[session_id] = 7
+    await admitted_permission_prompt(client, session_id)
     future = asyncio.get_running_loop().create_future()
 
     registry = SessionWebSocketRegistry(session_id=session_id)
@@ -438,6 +459,7 @@ async def test_permission_response_audit_records_policy_snapshot_fingerprint(mon
         governance_reason="policy_approval_required",
     )
     client._ws_registry[session_id] = registry
+    client._active_prompts[session_id].permission_ids.add(request_id)
 
     recorded: list[dict[str, object]] = []
 
@@ -473,9 +495,14 @@ async def test_permission_response_audit_records_policy_snapshot_fingerprint(mon
     assert recorded
     event = recorded[-1]
     assert event["action"] == "permission_response"
+    assert event["user_id"] == 7
+    assert event["session_id"] == session_id
     assert event["metadata"]["approved"] is True
     assert event["metadata"]["policy_snapshot_fingerprint"] == "snapshot-audit-123"
     assert event["metadata"]["approval_requirement"] == "approval_required"
+    assert future.result() == {"outcome": "approved"}
+    assert request_id not in registry.pending_permissions
+    assert request_id not in client._active_prompts[session_id].permission_ids
 
 
 @pytest.mark.asyncio

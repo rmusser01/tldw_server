@@ -12,6 +12,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
@@ -92,7 +93,6 @@ _SANDBOX_OPERATOR_STATUS_OPERATIONAL_EXCEPTIONS = (
 )
 
 _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS = (
-    asyncio.CancelledError,
     asyncio.TimeoutError,
     AssertionError,
     AttributeError,
@@ -211,6 +211,7 @@ class SandboxService:
         self._bg_executor_lock = threading.RLock()
         self._bg_executor: ThreadPoolExecutor | None = None
         self._bg_executor_workers = 0
+        self._background_pending_run_ids: set[str] = set()
         self._snapshots = SnapshotManager(
             storage_path=os.getenv("SANDBOX_SNAPSHOT_PATH")
         )
@@ -508,6 +509,7 @@ class SandboxService:
             executor = self._bg_executor
             self._bg_executor = None
             self._bg_executor_workers = 0
+            self._background_pending_run_ids.clear()
         if executor is not None:
             with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                 executor.shutdown(wait=False, cancel_futures=True)
@@ -543,6 +545,7 @@ class SandboxService:
             snapshot_summary = self._snapshots.enforce_quota_all_sessions(
                 max_snapshots=self._effective_snapshot_max_count(),
                 max_size_mb=self._effective_snapshot_max_size_mb(),
+                lock_session=self._snapshot_storage_lock,
             )
 
         duration_ms = max(0.0, (time.monotonic() - start) * 1000.0)
@@ -694,6 +697,16 @@ class SandboxService:
     def _admit_run_starting(self, run_id: str) -> RunStatus | None:
         max_active_runs = self._effective_max_concurrent_runs()
         lease_seconds = self._effective_claim_lease_seconds()
+        claimed = self._orch.try_claim_run(
+            run_id,
+            worker_id=self._claim_worker_id,
+            lease_seconds=lease_seconds,
+        )
+        if claimed is None:
+            # Another worker may have claimed or started the run while this
+            # callback waited in the bounded executor. Fail closed: observing
+            # its status does not grant this callback permission to execute.
+            return None
         max_active_per_user = self._effective_active_limit("SANDBOX_ACTIVE_MAX_PER_USER", "SANDBOX_ACTIVE_MAX_PER_USER")
         max_active_per_persona = self._effective_active_limit("SANDBOX_ACTIVE_MAX_PER_PERSONA", "SANDBOX_ACTIVE_MAX_PER_PERSONA")
         max_active_per_workspace = self._effective_active_limit("SANDBOX_ACTIVE_MAX_PER_WORKSPACE", "SANDBOX_ACTIVE_MAX_PER_WORKSPACE")
@@ -701,6 +714,8 @@ class SandboxService:
             "SANDBOX_ACTIVE_MAX_PER_WORKSPACE_GROUP",
             "SANDBOX_ACTIVE_MAX_PER_WORKSPACE_GROUP",
         )
+        renew_interval = max(0.5, min(5.0, float(lease_seconds) / 3.0))
+        next_renew = time.monotonic()
         while True:
             admitted = self._orch.try_admit_run_start(
                 run_id,
@@ -719,7 +734,16 @@ class SandboxService:
                 return None
             owner = str(getattr(current, "claim_owner", "") or "").strip()
             if current.phase != RunPhase.queued or owner != self._claim_worker_id:
-                return current
+                return None
+            now_monotonic = time.monotonic()
+            if now_monotonic >= next_renew:
+                with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                    self._orch.renew_run_claim(
+                        run_id,
+                        worker_id=self._claim_worker_id,
+                        lease_seconds=lease_seconds,
+                    )
+                next_renew = now_monotonic + renew_interval
             time.sleep(0.05)
 
     def _apply_admitted_status(self, target: RunStatus, admitted: RunStatus) -> None:
@@ -732,7 +756,7 @@ class SandboxService:
 
     def _run_with_claim_lease(self, run_id: str, fn):
         lease_seconds = self._effective_claim_lease_seconds()
-        heartbeat_interval = max(1, min(10, lease_seconds // 3 if lease_seconds > 2 else 1))
+        heartbeat_interval = max(0.1, min(10.0, float(lease_seconds) / 3.0))
         stop = threading.Event()
 
         def _heartbeat() -> None:
@@ -1989,6 +2013,10 @@ class SandboxService:
         else:
             spec = _prepare_spec_for_enqueue(spec)
             status = self._orch.enqueue_run(user_id=user_id, spec=spec, spec_version=spec_version, idem_key=idem_key, body=raw_body)
+        if status.phase != RunPhase.queued:
+            # A newly created run is always queued. Any later phase came from
+            # an idempotent replay and must not schedule another execution.
+            return status
         # Configure stdin caps in hub if interactive is requested (spec 1.1)
         try:
             interactive = bool(spec.interactive) if getattr(spec, "interactive", None) is not None else False
@@ -2023,17 +2051,8 @@ class SandboxService:
                 execute_enabled = bool(getattr(app_settings, "SANDBOX_ENABLE_EXECUTION", False))
         except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
             execute_enabled = False
-        if execute_enabled:
-            lease_seconds = self._effective_claim_lease_seconds()
-            claimed = self._orch.try_claim_run(
-                status.id,
-                worker_id=self._claim_worker_id,
-                lease_seconds=lease_seconds,
-            )
-            if claimed is None:
-                existing = self._orch.get_run(status.id)
-                return existing or status
-            status = claimed
+        background_worker = None
+        background_failure_reason = None
         if execute_enabled and spec.runtime == RuntimeType.docker:
             try:
                 env_bg = os.getenv("SANDBOX_BACKGROUND_EXECUTION")
@@ -2103,11 +2122,8 @@ class SandboxService:
                         except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
                             logger.warning(f"Background docker execution failed: {e}")
                             self._mark_run_failed(status, reason="docker_failed")
-                    try:
-                        self._submit_background_worker(_worker)
-                    except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"Background docker submission failed: {e}")
-                        self._mark_run_failed(status, reason="docker_failed")
+                    background_worker = _worker
+                    background_failure_reason = "docker_failed"
                 else:
                     dr = DockerRunner()
                     ws = self._orch.get_session_workspace_path(spec.session_id) if spec.session_id else None
@@ -2195,11 +2211,8 @@ class SandboxService:
                         except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
                             logger.warning(f"Firecracker background execution failed: {e}")
                             self._mark_run_failed(status, reason="firecracker_failed")
-                    try:
-                        self._submit_background_worker(_worker_fc)
-                    except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"Firecracker background submission failed: {e}")
-                        self._mark_run_failed(status, reason="firecracker_failed")
+                    background_worker = _worker_fc
+                    background_failure_reason = "firecracker_failed"
                 else:
                     # Foreground
                     fr = FirecrackerRunner()
@@ -2297,11 +2310,8 @@ class SandboxService:
                         except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
                             logger.warning(f"Lima background execution failed: {e}")
                             self._mark_run_failed(status, reason="lima_failed")
-                    try:
-                        self._submit_background_worker(_worker_lima)
-                    except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"Lima background submission failed: {e}")
-                        self._mark_run_failed(status, reason="lima_failed")
+                    background_worker = _worker_lima
+                    background_failure_reason = "lima_failed"
                 else:
                     # Foreground
                     ws = self._orch.get_session_workspace_path(spec.session_id) if spec.session_id else None
@@ -2406,11 +2416,6 @@ class SandboxService:
                 artifacts[pattern] = b""
             if artifacts:
                 self._orch.store_artifacts(status.id, artifacts)
-        # Attach canonical policy hash for metadata consistency
-        try:
-            status.policy_hash = compute_policy_hash(self.policy.cfg)
-        except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
-            status.policy_hash = None  # type: ignore[assignment]
         # Keep phase/status fields contract-safe and persist before returning so
         # POST response fields match subsequent GET/cross-node reads.
         now = datetime.utcnow()
@@ -2425,10 +2430,45 @@ class SandboxService:
                 status.finished_at = now
             if status.exit_code is None and status.phase == RunPhase.completed:
                 status.exit_code = 0
-        try:
-            self._orch.update_run(status.id, status)
-        except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as _e:
-            logger.debug(f"sandbox: update_run(final) skipped: {_e}")
+        if background_worker is None:
+            try:
+                self._orch.update_run(status.id, status)
+            except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as _e:
+                logger.debug(f"sandbox: update_run(final) skipped: {_e}")
+        else:
+            run_id = status.id
+            with self._bg_executor_lock:
+                if run_id in self._background_pending_run_ids:
+                    return self._orch.get_run(run_id) or status
+                self._background_pending_run_ids.add(run_id)
+
+            def _guarded_background_worker() -> None:
+                try:
+                    background_worker()
+                finally:
+                    with self._bg_executor_lock:
+                        self._background_pending_run_ids.discard(run_id)
+
+            try:
+                # Enqueueing already persisted the queued run. Do not write
+                # that stale snapshot again: another node may have admitted it
+                # while this request prepared its response.
+                self._submit_background_worker(_guarded_background_worker)
+            except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
+                with self._bg_executor_lock:
+                    self._background_pending_run_ids.discard(run_id)
+                logger.warning(f"Background execution submission failed: {e}")
+                failure_claim = self._orch.try_claim_run(
+                    run_id,
+                    worker_id=f"{self._claim_worker_id}:submission-failure",
+                    lease_seconds=self._effective_claim_lease_seconds(),
+                )
+                if failure_claim is not None:
+                    self._mark_run_failed(
+                        failure_claim,
+                        reason=background_failure_reason or "execution_failed",
+                    )
+                status = self._orch.get_run(run_id) or failure_claim or status
         return status
 
     def get_run(self, run_id: str) -> RunStatus | None:
@@ -2546,16 +2586,27 @@ class SandboxService:
         return ws
 
     @contextlib.contextmanager
-    def _workspace_operation_lock(self, session_id: str, workspace_root: str | None = None):
+    def _snapshot_storage_lock(
+        self,
+        session_id: str,
+        workspace_root: str | None = None,
+    ):
+        """Serialize snapshot storage operations across threads and processes."""
         sid = str(session_id or "").strip()
         with self._snapshot_lock(sid):
             lock_path = self._workspace_operation_lock_path(sid, workspace_root)
             lock_handle = _acquire_workspace_file_lock(lock_path)
             try:
-                ws = self._resolve_workspace_operation_root(sid, workspace_root)
-                yield ws
+                yield
             finally:
                 _release_workspace_file_lock(lock_handle)
+
+    @contextlib.contextmanager
+    def _workspace_operation_lock(self, session_id: str, workspace_root: str | None = None):
+        sid = str(session_id or "").strip()
+        with self._snapshot_storage_lock(sid, workspace_root):
+            ws = self._resolve_workspace_operation_root(sid, workspace_root)
+            yield ws
 
     @contextlib.asynccontextmanager
     async def async_workspace_operation_lock(self, session_id: str, workspace_root: str | None = None):
@@ -2595,9 +2646,18 @@ class SandboxService:
         ws = str(workspace_root or "").strip()
         if not ws:
             return
-        ws_path = os.path.abspath(ws)
-        session_root = os.path.dirname(ws_path) if os.path.basename(ws_path) == "workspace" else ws_path
-        shutil.rmtree(session_root, ignore_errors=True)
+        resolved_ws = self._orch._resolve_workspace_path_from_store(ws)
+        if resolved_ws is None:
+            logger.warning("Refusing to remove sandbox workspace outside sandbox root: {}", ws)
+            return
+        session_root = resolved_ws.parent if resolved_ws.name == "workspace" else resolved_ws
+        sandbox_root = self._orch._workspace_root()
+        try:
+            session_root.relative_to(sandbox_root)
+        except ValueError:
+            logger.warning("Refusing to remove sandbox session outside sandbox root: {}", session_root)
+            return
+        shutil.rmtree(Path(session_root), ignore_errors=True)
 
     def _cleanup_vz_session_control(self, session_id: str) -> None:
         control = self._orch.get_vz_session_control(session_id)

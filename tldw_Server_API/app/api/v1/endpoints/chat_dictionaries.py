@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import datetime
+import json
 import re
 import time
 import warnings
+from collections.abc import Awaitable, Callable
+from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.routing import APIRoute
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas import (
     BulkEntryOperation,
@@ -38,11 +42,11 @@ from tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas import (
     ImportDictionaryResponse,
     ProcessTextRequest,
     ProcessTextResponse,
+    parse_timed_effects,
     validate_regex_pattern_safety,
 )
-from tldw_Server_API.app.api.v1.utils.datetime_utils import coerce_datetime, parse_timed_effects
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.app.core.Character_Chat.chat_dictionary import (
-    ChatDictionaryService,
     TokenBudgetExceededWarning,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
@@ -51,8 +55,50 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     InputError,
 )
+import tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas as _chat_dictionary_schemas
+import tldw_Server_API.app.core.Character_Chat.chat_dictionary as _chat_dictionary
 
-router = APIRouter()
+class _DictionaryIdRequest(Request):
+    """Recover exact ID literals only when ordinary JSON decoding produces an integral float."""
+
+    def __init__(self, request: Request, *, json_import: bool) -> None:
+        super().__init__(request.scope, request.receive)
+        self.json_import = json_import
+
+    async def json(self) -> Any:
+        body = await super().json()
+        if not isinstance(body, dict):
+            return body
+        metadata = body.get("data") if self.json_import else body
+        if not isinstance(metadata, dict):
+            return body
+        fields = ("dictionary_id", "dictionary_ids", "included_dictionary_ids")
+        for name in fields:
+            value = metadata.get(name)
+            members = value if isinstance(value, list) else (value,)
+            if any(isinstance(item, float) and item.is_integer() for item in members):
+                exact = json.loads(await self.body(), parse_float=Decimal)
+                exact_metadata = exact["data"] if self.json_import else exact
+                metadata.update({key: exact_metadata[key] for key in fields if key in metadata})
+                break
+        return body
+
+
+class _DictionaryRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+        id_models = (ChatDictionaryCreate, ChatDictionaryUpdate, ProcessTextRequest, ImportDictionaryJSONRequest)
+        if self.body_field is None or self.body_field.field_info.annotation not in id_models:
+            return handler
+        json_import = self.body_field.field_info.annotation is ImportDictionaryJSONRequest
+
+        async def handle(request: Request) -> Response:
+            return await handler(_DictionaryIdRequest(request, json_import=json_import))
+
+        return handle
+
+
+router = APIRouter(route_class=_DictionaryRoute)
 
 
 def _entry_dict_to_response(
@@ -111,27 +157,20 @@ def _entry_dict_to_response(
     )
 
 
-def _coerce_optional_datetime(value: Any) -> datetime.datetime | None:
-    """Best-effort conversion for optional datetime fields."""
-    if value is None:
-        return None
-    if isinstance(value, datetime.datetime):
-        return value
-    if isinstance(value, str):
-        normalized = value.replace("Z", "+00:00").replace(" ", "T")
-        try:
-            return datetime.datetime.fromisoformat(normalized)
-        except ValueError:
-            for fmt in (
-                "%Y-%m-%dT%H:%M:%S",
-                "%Y-%m-%dT%H:%M:%S.%f",
-            ):
-                try:
-                    return datetime.datetime.strptime(normalized, fmt)
-                except ValueError:
-                    continue
-            return None
-    return None
+# Optional timestamps: aware UTC, or None when missing/unparseable.
+_coerce_optional_datetime = parse_iso_utc
+
+
+def coerce_datetime(value: Any) -> datetime.datetime:
+    """Required response timestamps: aware UTC; a missing or unparseable value is
+    reported as the current time (logged), since the response models require one."""
+    parsed = parse_iso_utc(value)
+    if parsed is None:
+        if value is not None:
+            logger.warning("Chat dictionary timestamp could not be parsed; substituting current time")
+        return datetime.datetime.now(datetime.timezone.utc)
+    return parsed
+
 
 def _entry_has_timed_effects(entry_data: dict[str, Any]) -> bool:
     timed_effects = parse_timed_effects(entry_data.get("timed_effects"))
@@ -401,7 +440,7 @@ async def create_chat_dictionary(
     """
     Create a new chat dictionary for pattern-based text replacements.
     """
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         dict_id = service.create_dictionary(
             name=dictionary.name,
@@ -448,7 +487,7 @@ async def list_chat_dictionaries(
 ) -> DictionaryListResponse:
     """List all chat dictionaries for the current user."""
     try:
-        service = ChatDictionaryService(db)
+        service = _chat_dictionary.ChatDictionaryService(db)
         dictionaries = service.list_dictionaries_with_entry_counts(include_inactive=include_inactive)
         if include_usage and dictionaries:
             usage_summary = service.get_dictionary_usage_summary(
@@ -519,7 +558,7 @@ async def get_chat_dictionary(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> ChatDictionaryWithEntries:
     """Get a specific dictionary with all its entries."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         dict_data = service.get_dictionary(dictionary_id)
         entries = service.get_entries(dictionary_id=dictionary_id, active_only=False) if dict_data else []
@@ -563,7 +602,7 @@ async def update_chat_dictionary(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> ChatDictionaryResponse:
     """Update a dictionary's metadata."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         success = service.update_dictionary(
             dictionary_id,
@@ -618,7 +657,7 @@ async def delete_chat_dictionary(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> Response:
     """Delete a dictionary (soft delete by default)."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         success = service.delete_dictionary(dictionary_id, hard_delete=hard_delete)
     except HTTPException:
@@ -654,7 +693,7 @@ async def add_dictionary_entry(
     """
     Add a new entry to a dictionary.
     """
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         dict_data = service.get_dictionary(dictionary_id)
     except CharactersRAGDBError as e:
@@ -686,8 +725,7 @@ async def add_dictionary_entry(
             case_sensitive=entry.case_sensitive,
         )
 
-        created_entries = service.get_entries(dictionary_id=dictionary_id, active_only=False)
-        entry_data = next((item for item in created_entries if item.get("id") == entry_id), None)
+        entry_data = service.get_entry(entry_id, active_only=False)
     except (InputError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, InputError):
             logger.error("Error adding dictionary entry")
@@ -732,7 +770,7 @@ async def list_dictionary_entries(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> EntryListResponse:
     """List all entries in a dictionary, optionally filtered by group."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         dict_data = service.get_dictionary(dictionary_id)
         entries = service.get_entries(dictionary_id=dictionary_id, group=group, active_only=False) if dict_data else []
@@ -776,12 +814,11 @@ async def update_dictionary_entry(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> DictionaryEntryResponse:
     """Update a dictionary entry."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
 
     # Security: Validate regex pattern safety when updates could enable regex matching.
     # The Pydantic validator only validates when BOTH type and pattern are provided.
     # We need to check existing values when only one field changes.
-    existing_dict_id = None
     if (
         (update.pattern is not None and update.type is None)
         or (update.type == "regex" and update.pattern is None)
@@ -794,8 +831,7 @@ async def update_dictionary_entry(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Entry not found for validation",
                 )
-            existing_dict_id = existing_entry.get("dictionary_id")
-            if existing_dict_id is None:
+            if existing_entry.get("dictionary_id") is None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Entry not found for validation",
@@ -847,20 +883,7 @@ async def update_dictionary_entry(
             case_sensitive=update.case_sensitive,
         )
 
-        if success:
-            dictionary_id_for_entry = (
-                existing_dict_id
-                if existing_dict_id is not None
-                else service.get_entry_dictionary_id(entry_id)
-            )
-        else:
-            dictionary_id_for_entry = None
-        refreshed_entries = (
-            service.get_entries(dictionary_id=dictionary_id_for_entry, active_only=False)
-            if dictionary_id_for_entry is not None
-            else []
-        )
-        updated_entry = next((item for item in refreshed_entries if item.get("id") == entry_id), None)
+        updated_entry = service.get_entry(entry_id, active_only=False) if success else None
     except (InputError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, InputError):
             logger.error("Error updating dictionary entry")
@@ -872,10 +895,10 @@ async def update_dictionary_entry(
             detail="Failed to update dictionary entry",
         ) from e
 
-    if not success or dictionary_id_for_entry is None or not updated_entry:
+    if not updated_entry:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Entry not found")
 
-    return _entry_dict_to_response(updated_entry, fallback_dictionary_id=dictionary_id_for_entry)
+    return _entry_dict_to_response(updated_entry)
 
 
 @router.delete(
@@ -891,7 +914,7 @@ async def delete_dictionary_entry(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> Response:
     """Delete a dictionary entry."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         success = service.delete_entry(entry_id)
     except HTTPException:
@@ -923,7 +946,7 @@ async def bulk_dictionary_entry_operations(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> BulkOperationResponse:
     """Perform bulk operations on dictionary entries with partial-failure reporting."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         affected_count = 0
         failed_ids: list[int] = []
@@ -955,7 +978,7 @@ async def bulk_dictionary_entry_operations(
         if failed_ids:
             message += f", {len(failed_ids)} failed"
 
-        return BulkOperationResponse(
+        return _chat_dictionary_schemas.BulkOperationResponse(
             success=len(failed_ids) == 0,
             affected_count=affected_count,
             failed_ids=failed_ids,
@@ -984,7 +1007,7 @@ async def reorder_dictionary_entries(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> DictionaryEntryReorderResponse:
     """Reorder entries for a dictionary using a full ordered list of entry IDs."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         dict_data = service.get_dictionary(dictionary_id)
         if not dict_data:
@@ -1034,7 +1057,7 @@ async def process_text_with_dictionaries(
     Process text through active dictionaries to apply replacements.
     """
     try:
-        service = ChatDictionaryService(db)
+        service = _chat_dictionary.ChatDictionaryService(db)
 
         start_time = time.time()
         dictionary_ids = request.dictionary_ids
@@ -1057,8 +1080,9 @@ async def process_text_with_dictionaries(
             iterations = 0
             entries_used: list[int] = []
             token_budget_exceeded = False
-            remaining_token_budget = request.token_budget
-            token_budget_used = 0 if request.token_budget is not None else None
+            token_budget_used = request.token_budget
+            if not dictionary_ids and request.token_budget is not None:
+                token_budget_used = 0
 
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
@@ -1069,7 +1093,8 @@ async def process_text_with_dictionaries(
                         dictionary_id=dictionary_id,
                         group=request.group,
                         max_iterations=request.max_iterations,
-                        token_budget=remaining_token_budget,
+                        token_budget=request.token_budget,
+                        reject_over_budget=True,
                         return_stats=True,
                         chat_id=request.chat_id,
                     )
@@ -1077,18 +1102,9 @@ async def process_text_with_dictionaries(
                     replacements += stats.get("replacements", 0)
                     iterations += stats.get("iterations", 0)
                     step_budget_used = stats.get("token_budget_used")
-                    if isinstance(step_budget_used, (int, float)):
-                        normalized_step_budget_used = int(step_budget_used)
-                        token_budget_used = (
-                            normalized_step_budget_used
-                            if token_budget_used is None
-                            else token_budget_used + normalized_step_budget_used
-                        )
-                        if remaining_token_budget is not None:
-                            remaining_token_budget = max(
-                                remaining_token_budget - normalized_step_budget_used,
-                                0,
-                            )
+                    if request.token_budget is None and step_budget_used is not None:
+                        # Without a request override, preserve the sum of the applied defaults.
+                        token_budget_used = (token_budget_used or 0) + step_budget_used
                     for entry_id in stats.get("entries_used", []):
                         if entry_id not in entries_used:
                             entries_used.append(entry_id)
@@ -1175,22 +1191,12 @@ async def import_dictionary(
     Import a dictionary from markdown format.
     """
     try:
-        service = ChatDictionaryService(db)
+        service = _chat_dictionary.ChatDictionaryService(db)
 
-        dict_id = service.import_from_markdown(import_request.content, import_request.name)
-
-        entries = service.get_entries(dictionary_id=dict_id, active_only=False)
-        groups = list({e.get("group") for e in entries if e.get("group")})
-
-        if import_request.activate:
-            service.update_dictionary(dict_id, is_active=True)
-
-        return ImportDictionaryResponse(
-            dictionary_id=dict_id,
-            name=import_request.name,
-            entries_imported=len(entries),
-            groups_created=groups,
+        result = service.import_from_markdown(
+            import_request.content, import_request.name, activate=import_request.activate, with_summary=True,
         )
+        return ImportDictionaryResponse.model_validate(result)
     except (InputError, ConflictError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, (ConflictError, InputError)):
             logger.error("Error importing dictionary")
@@ -1221,7 +1227,7 @@ async def export_dictionary(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> ExportDictionaryResponse:
     """Export a dictionary to markdown format."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         dict_data = service.get_dictionary(dictionary_id)
         content = service.export_to_markdown(dictionary_id) if dict_data else None
@@ -1265,7 +1271,7 @@ async def export_dictionary_json(
 ) -> ExportDictionaryJSONResponse:
     """Export a dictionary to JSON."""
     try:
-        service = ChatDictionaryService(db)
+        service = _chat_dictionary.ChatDictionaryService(db)
         data = service.export_to_json(dictionary_id)
         return ExportDictionaryJSONResponse(**data)
     except (InputError, CharactersRAGDBError) as e:
@@ -1296,18 +1302,9 @@ async def import_dictionary_json(
 ) -> ImportDictionaryResponse:
     """Import a dictionary and entries from JSON."""
     try:
-        service = ChatDictionaryService(db)
-        dict_id = service.import_from_json(import_request.data)
-        entries = service.get_entries(dictionary_id=dict_id, active_only=False)
-        if import_request.activate:
-            service.update_dictionary(dict_id, is_active=True)
-        name = import_request.data.get("name") or service.get_dictionary(dict_id).get("name", "Imported")
-        return ImportDictionaryResponse(
-            dictionary_id=dict_id,
-            name=name,
-            entries_imported=len(entries),
-            groups_created=list({e.get("group") for e in entries if e.get("group")}),
-        )
+        service = _chat_dictionary.ChatDictionaryService(db)
+        result = service.import_from_json(import_request.data, activate=import_request.activate, with_summary=True)
+        return ImportDictionaryResponse.model_validate(result)
     except (InputError, ConflictError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, (ConflictError, InputError)):
             logger.error("Error importing dictionary JSON")
@@ -1334,7 +1331,7 @@ async def list_dictionary_activity(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> DictionaryActivityListResponse:
     """Return paginated recent transformation activity for a dictionary."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         dict_data = service.get_dictionary(dictionary_id)
         if not dict_data:
@@ -1385,7 +1382,7 @@ async def list_dictionary_versions(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> DictionaryVersionListResponse:
     """Return paginated dictionary version history."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         dict_data = service.get_dictionary(dictionary_id)
         if not dict_data:
@@ -1441,7 +1438,7 @@ async def get_dictionary_version(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> DictionaryVersionDetailResponse:
     """Get a specific dictionary revision snapshot."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         snapshot = service.get_dictionary_version(dictionary_id, revision)
         if not snapshot:
@@ -1504,7 +1501,7 @@ async def revert_dictionary_version(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> DictionaryVersionRevertResponse:
     """Revert dictionary to a previous version snapshot."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         result = service.revert_dictionary_to_revision(dictionary_id, revision)
         return DictionaryVersionRevertResponse(**result)
@@ -1542,7 +1539,7 @@ async def get_dictionary_statistics(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> DictionaryStatistics:
     """Get statistics for a dictionary."""
-    service = ChatDictionaryService(db)
+    service = _chat_dictionary.ChatDictionaryService(db)
     try:
         dict_data = service.get_dictionary(dictionary_id)
         stats = service.get_statistics(dictionary_id) if dict_data else {}

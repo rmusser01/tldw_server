@@ -146,7 +146,8 @@ const installWatchlistsRuntimeBridge = async (context: BrowserContext) => {
               if (data == null) {
                 return { ok: false, status: 404, error: 'Not found' }
               }
-              return { ok: true, status: 200, data }
+              // Runtime messages return detached snapshots of the backend fixtures.
+              return { ok: true, status: 200, data: structuredClone(data) }
             } catch (error) {
               return { ok: false, status: 500, error: String(error || '') }
             }
@@ -190,17 +191,13 @@ const watchlistsDestinationConfig = (name: string) => {
       return {
         key: 'jobs',
         label: 'Monitors',
-        parentLabel: 'Feeds',
-        sectionTestId: 'watchlists-secondary-monitors',
-        sectionLabel: 'Monitors'
+        parentLabel: 'Feeds'
       }
     case 'Activity':
       return {
         key: 'runs',
         label: 'Activity',
-        parentLabel: 'Updates',
-        sectionTestId: 'watchlists-secondary-activity',
-        sectionLabel: 'Recent Activity'
+        parentLabel: 'Updates'
       }
     case 'Articles':
     case 'Updates':
@@ -213,9 +210,7 @@ const watchlistsDestinationConfig = (name: string) => {
       return {
         key: 'templates',
         label: 'Templates',
-        parentLabel: 'Reports',
-        sectionTestId: 'watchlists-secondary-templates',
-        sectionLabel: 'Templates'
+        parentLabel: 'Reports'
       }
     case 'Settings':
       return { key: 'settings', label: 'Settings' }
@@ -232,6 +227,7 @@ const watchlistsContentShell = (page: Page) =>
 
 const navigateWatchlistsDestination = async (page: Page, name: string) => {
   await expect(page.getByRole('heading', { name: 'Watchlists' })).toBeVisible({ timeout: 15_000 })
+  await expect(watchlistsContentShell(page)).toBeVisible()
   const destination = watchlistsDestinationConfig(name)
   const experimentButton = page.getByTestId(`watchlists-experimental-tab-${destination.key}`)
   if (await isVisibleLocator(experimentButton)) {
@@ -257,16 +253,11 @@ const navigateWatchlistsDestination = async (page: Page, name: string) => {
     return
   }
 
-  if (destination.parentLabel && destination.sectionTestId) {
+  if (destination.parentLabel) {
     const parentTab = page.getByRole('tab', { name: destination.parentLabel })
     if (await isVisibleLocator(parentTab)) {
       await parentTab.first().click()
-      const section = page.getByTestId(destination.sectionTestId)
-      await expect(section).toBeVisible()
-      const toggle = section.getByRole('button', { name: new RegExp(destination.sectionLabel ?? destination.label) })
-      if ((await toggle.first().getAttribute('aria-expanded')) !== 'true') {
-        await toggle.first().click()
-      }
+      await page.getByTestId(`watchlists-sub-view-${destination.key}`).click()
       return
     }
   }
@@ -301,12 +292,10 @@ const expectWatchlistsDestination = async (page: Page, name: string) => {
     return
   }
 
-  if (destination.sectionTestId) {
-    const section = page.getByTestId(destination.sectionTestId)
-    if (await isVisibleLocator(section)) {
-      await expect(section.getByRole('button').first()).toHaveAttribute('aria-expanded', 'true')
-      return
-    }
+  const subView = page.getByTestId(`watchlists-sub-view-${destination.key}`)
+  if (await isVisibleLocator(subView)) {
+    await expect(subView).toHaveAttribute('aria-pressed', 'true')
+    return
   }
 
   if (destination.key === 'overview') {
@@ -741,11 +730,10 @@ test.describe('Watchlists playground smoke', () => {
     await basePage.close().catch(() => {})
 
     await expect(page.getByRole('heading', { name: 'Watchlists' })).toBeVisible()
-    await expect(
-      page.getByText('Create scheduled monitors to automatically scrape and process content.')
-    ).toBeVisible()
     await expectWatchlistsDestination(page, 'Overview')
-    await expect(page.getByText('At-a-glance watchlist health')).toBeVisible()
+    await expect(
+      watchlistsContentShell(page).getByTestId('watchlists-overview-stats')
+    ).toBeVisible()
 
     await navigateWatchlistsDestination(page, 'Feeds')
     await expect(page.getByText('Tech Daily')).toBeVisible()
@@ -763,18 +751,13 @@ test.describe('Watchlists playground smoke', () => {
     ).toBeVisible()
 
     await navigateWatchlistsDestination(page, 'Activity')
-    await expect(
-      watchlistsContentShell(page).getByText('Showing core columns. Use advanced mode for run metrics.')
-    ).toBeVisible()
     await page.getByTestId('watchlists-runs-advanced-toggle').click()
     await expect(
       watchlistsContentShell(page).getByText('Filter by monitor')
     ).toBeVisible()
 
     await navigateWatchlistsDestination(page, 'Reports')
-    await expect(
-      watchlistsContentShell(page).getByText('Showing core columns. Use advanced mode for format/run details.')
-    ).toBeVisible()
+    await expect(page.getByTestId('watchlists-outputs-advanced-toggle')).toBeVisible()
     await expect(
       watchlistsContentShell(page).getByText('+2 more')
     ).toBeVisible()
@@ -1104,8 +1087,7 @@ test.describe('Watchlists playground smoke', () => {
     await expect(page.getByText('Failed', { exact: true }).first()).toBeVisible()
 
     await page.getByRole('button', { name: 'View Details' }).first().click()
-    await expect(page.getByRole('dialog', { name: 'Run Details' })).toBeVisible()
-    await expect(page.getByText('Suggested recovery steps')).toBeVisible()
+    await expect(page.getByRole('dialog').getByText('Suggested recovery steps')).toBeVisible()
 
     await page.getByRole('button', { name: 'Retry run' }).click()
 
@@ -1279,24 +1261,21 @@ test.describe('Watchlists playground smoke', () => {
 
     await expect(page.getByRole('heading', { name: 'Watchlists' })).toBeVisible()
     await expectWatchlistsDestination(page, 'Overview')
-    await expect(page.getByText('Setup complete')).toBeVisible()
-    await expect(page.getByText('System requires attention')).toBeVisible()
-    await expect(page.getByText('Recent Failed Runs')).toBeVisible()
-    await expect(page.getByText('Alert Monitor')).toBeVisible()
-
-    const failedRunCard = page.locator('.ant-card').filter({ hasText: 'Recent Failed Runs' }).first()
-    await expect(failedRunCard).toContainText('Rate limit exceeded while fetching source')
-    await failedRunCard.getByRole('button', { name: 'View run' }).click()
+    const attention = page.getByTestId('watchlists-overview-attention')
+    await expect(attention).toContainText('Needs attention')
+    await expect(attention).toContainText('Alert Monitor')
+    await expect(attention).toContainText('Rate limit exceeded while fetching source')
+    await attention.getByRole('button', { name: 'View run: Alert Monitor' }).click()
 
     await expectWatchlistsDestination(page, 'Activity')
-    const runDialog = page.getByRole('dialog', { name: 'Run Details' })
+    const runDialog = page.getByRole('dialog', { name: /Alert Monitor/ })
     await expect(runDialog).toBeVisible()
     await expect(runDialog.getByText('Rate limit exceeded while fetching source')).toBeVisible()
 
     await context.close()
   })
 
-  test('overview quick setup callout drives first tab transition', async () => {
+  test('overview canonical briefing entry opens the setup flow', async () => {
     test.setTimeout(WATCHLISTS_E2E_TEST_TIMEOUT_MS)
     const { context, page: basePage, optionsUrl } = await launchWatchlistsExtensionOrSkip(test, {
       seedConfig: seededWatchlistsConfig
@@ -1305,9 +1284,6 @@ test.describe('Watchlists playground smoke', () => {
 
     await context.addInitScript(() => {
       ;(window as any).__watchlistsStubbed = true
-      try {
-        localStorage.setItem('watchlists:quickSetup:autoshown:v1', '1')
-      } catch {}
 
       const paginate = (list, page, size) => {
         const current = page || 1
@@ -1360,26 +1336,26 @@ test.describe('Watchlists playground smoke', () => {
     })
     await basePage.close().catch(() => {})
 
-    await expect(page.getByText('Add feeds to this Watchlist')).toBeVisible()
-    await expect(page.getByText('Create a monitor')).toBeVisible()
-    await expect(page.getByText('Review results')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Latest briefing' })).toBeVisible()
+    await expect(page.getByTestId('watchlists-overview-first-run')).toBeVisible()
+    await expect(page.getByText('Add initial collection')).toHaveCount(0)
 
-    const autoQuickSetupDialog = page.getByRole('dialog', { name: 'Add initial collection' })
-    await autoQuickSetupDialog.waitFor({ state: 'visible', timeout: 1_000 }).catch(() => {})
-    if (await isVisibleLocator(autoQuickSetupDialog)) {
-      await autoQuickSetupDialog.getByRole('button', { name: 'Cancel' }).click()
-      await expect(autoQuickSetupDialog).toBeHidden()
-    }
+    const setupTrigger = page.getByRole('button', { name: 'Set up briefing' })
+    await expect(setupTrigger).toBeVisible()
+    await setupTrigger.click()
 
-    const addFirstFeedButton = page.getByRole('button', { name: 'Add first feed' })
-    await expect(addFirstFeedButton).toBeVisible()
-    await addFirstFeedButton.click()
-    await expectWatchlistsDestination(page, 'Feeds')
+    const setupDialog = page.getByRole('dialog', { name: 'Set up briefing' })
+    await expect(setupDialog).toBeVisible()
+    await expect(setupDialog.getByLabel('Add a new feed')).toBeChecked()
+    await expect(page.getByRole('dialog', { name: 'Add initial collection' })).toHaveCount(0)
+    await setupDialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(setupDialog).toBeHidden()
+    await expect(setupTrigger).toBeFocused()
 
     await context.close()
   })
 
-  test('guided quick setup creates feed and monitor in three steps', async () => {
+  test('canonical briefing setup creates and activates a feed and monitor', async () => {
     test.setTimeout(WATCHLISTS_E2E_TEST_TIMEOUT_MS)
     const { context, page: basePage, optionsUrl } = await launchWatchlistsExtensionOrSkip(test, {
       seedConfig: seededWatchlistsConfig
@@ -1388,12 +1364,10 @@ test.describe('Watchlists playground smoke', () => {
 
     await context.addInitScript(() => {
       ;(window as any).__watchlistsStubbed = true
-      try {
-        localStorage.setItem('watchlists:quickSetup:autoshown:v1', '1')
-      } catch {}
       ;(window as any).__watchlistsQuickSetup = {
         sourceBody: null,
         jobBody: null,
+        jobUpdates: [],
         run: null
       }
 
@@ -1473,6 +1447,15 @@ test.describe('Watchlists playground smoke', () => {
           return created
         }
 
+        const jobMatch = pathname.match(/^\/api\/v1\/watchlists\/jobs\/(\d+)$/)
+        if (jobMatch && method === 'PATCH') {
+          ;(window as any).__watchlistsQuickSetup.jobUpdates.push(body)
+          const job = jobs.find((item) => item.id === Number(jobMatch[1]))
+          if (!job) return null
+          Object.assign(job, body, { updated_at: now() })
+          return job
+        }
+
         const runTriggerMatch = pathname.match(/^\/api\/v1\/watchlists\/jobs\/(\d+)\/run$/)
         if (runTriggerMatch && method === 'POST') {
           const run = {
@@ -1547,34 +1530,30 @@ test.describe('Watchlists playground smoke', () => {
     })
     await basePage.close().catch(() => {})
 
-    const dialog = page.getByRole('dialog', { name: 'Add initial collection' })
-    await dialog.waitFor({ state: 'visible', timeout: 1_000 }).catch(() => {})
-    if (!(await isVisibleLocator(dialog))) {
-      const guidedSetupButton = page.getByTestId('watchlists-overview-cta-guided-setup')
-      await expect(guidedSetupButton).toBeVisible()
-      await guidedSetupButton.click()
-    }
-
+    await page.getByRole('button', { name: 'Set up briefing' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Set up briefing' })
     await expect(dialog).toBeVisible()
-    await dialog.getByPlaceholder('e.g., Daily Tech Feed').fill('Guided Feed')
-    await dialog.getByPlaceholder('https://example.com/feed.xml').fill('https://example.com/guided.xml')
-    await dialog.getByRole('button', { name: 'Next' }).click()
+    await dialog.getByLabel('Add a new feed').check()
+    await dialog.getByLabel('Feed name').fill('Guided Feed')
+    await dialog.getByLabel('Feed URL').fill('https://example.com/guided.xml')
+    await dialog.getByRole('button', { name: 'Continue to Cadence' }).click()
+    await dialog.getByLabel('Monitor name').fill('Guided Monitor')
+    await dialog.getByRole('button', { name: 'Continue to Briefing' }).click()
+    await dialog.getByRole('button', { name: 'Continue to Delivery' }).click()
+    await dialog.getByRole('button', { name: 'Continue to Test' }).click()
+    await dialog.getByRole('button', { name: 'Activate schedule' }).click()
 
-    await expect(dialog.getByPlaceholder('e.g., Morning Brief')).toBeVisible()
-    await dialog.getByPlaceholder('e.g., Morning Brief').fill('Guided Monitor')
-    await dialog.getByRole('button', { name: 'Next' }).click()
-    const createCollectionButton = dialog.getByRole('button', { name: /Create collection/ })
-    await expect(createCollectionButton).toBeVisible()
-    await createCollectionButton.click()
-
-    await expectWatchlistsDestination(page, 'Activity')
+    await expect(dialog).toBeHidden()
+    await expectWatchlistsDestination(page, 'Overview')
 
     const quickSetupState = await page.evaluate(() => (window as any).__watchlistsQuickSetup)
     expect(quickSetupState.sourceBody?.name).toBe('Guided Feed')
     expect(quickSetupState.sourceBody?.url).toBe('https://example.com/guided.xml')
     expect(quickSetupState.jobBody?.name).toBe('Guided Monitor')
     expect(quickSetupState.jobBody?.scope?.sources).toEqual([501])
-    expect(quickSetupState.run?.job_id).toBe(601)
+    expect(quickSetupState.jobBody?.active).toBe(false)
+    expect(quickSetupState.jobUpdates).toEqual([{ active: true }])
+    expect(quickSetupState.run).toBeNull()
 
     await context.close()
   })
@@ -1980,11 +1959,12 @@ test.describe('Watchlists playground smoke', () => {
     await basePage.close().catch(() => {})
 
     await navigateWatchlistsDestination(page, 'Articles')
-    await expect(page.locator('button[data-testid^="watchlists-item-row-"]')).toHaveCount(50)
+    await expect(page.getByTestId(/^watchlists-item-row-\d+$/)).toHaveCount(50)
 
+    await page.getByText('Saved views and bulk actions').click()
     await page.getByTestId('watchlists-items-mark-page').click()
     const firstConfirm = page.locator('.ant-modal-confirm').last()
-    await firstConfirm.getByRole('button', { name: 'Mark as reviewed' }).click()
+    await firstConfirm.getByRole('button', { name: 'Mark as read' }).click()
 
     await expect
       .poll(async () => page.evaluate(() => (window as any).__watchlistsItemReviewUpdates))
@@ -1994,7 +1974,7 @@ test.describe('Watchlists playground smoke', () => {
 
     await page.getByTestId('watchlists-items-mark-all-filtered').click()
     const secondConfirm = page.locator('.ant-modal-confirm').last()
-    await secondConfirm.getByRole('button', { name: 'Mark as reviewed' }).click()
+    await secondConfirm.getByRole('button', { name: 'Mark as read' }).click()
 
     await expect
       .poll(async () => page.evaluate(() => (window as any).__watchlistsItemReviewUpdates))
@@ -2219,7 +2199,7 @@ test.describe('Watchlists playground smoke', () => {
       .toBeGreaterThan(fetchCountBeforeRefresh)
 
     await page.keyboard.press('n')
-    await expect(page.getByRole('dialog', { name: 'Add Source' })).toBeVisible()
+    await expect(page.getByRole('dialog', { name: 'Add Feed' })).toBeVisible()
 
     await context.close()
   })
@@ -2671,7 +2651,7 @@ test.describe('Watchlists playground smoke', () => {
     await context.close()
   })
 
-  test('watchlists help links and guided-tour resume are discoverable', async () => {
+  test('watchlists help links are discoverable', async () => {
     test.setTimeout(WATCHLISTS_E2E_TEST_TIMEOUT_MS)
     const { context, page: basePage, optionsUrl } = await launchWatchlistsExtensionOrSkip(test, {
       seedConfig: seededWatchlistsConfig
@@ -2680,10 +2660,6 @@ test.describe('Watchlists playground smoke', () => {
 
     await context.addInitScript(() => {
       ;(window as any).__watchlistsStubbed = true
-      localStorage.setItem(
-        'watchlists:guided-tour:v1',
-        JSON.stringify({ status: 'in_progress', step: 2 })
-      )
 
       const now = () => new Date().toISOString()
       const sources = [
@@ -2807,34 +2783,26 @@ test.describe('Watchlists playground smoke', () => {
     })
     await basePage.close().catch(() => {})
 
-    await expect(page.getByTestId('watchlists-main-docs-link')).toHaveAttribute(
+    await page.getByTestId('watchlists-help-icon').click()
+    const helpDialog = page.getByRole('dialog', { name: 'Watchlists help' })
+    await expect(helpDialog).toBeVisible()
+    await expect(helpDialog.getByTestId('watchlists-main-docs-link')).toHaveAttribute(
       'href',
       'https://github.com/rmusser01/tldw_server/blob/main/Docs/API-related/Watchlists_API.md'
     )
-    await expect(page.getByTestId('watchlists-beta-docs-link')).toHaveAttribute(
-      'href',
-      'https://github.com/rmusser01/tldw_server/blob/main/Docs/API-related/Watchlists_API.md'
-    )
-    await expect(page.getByTestId('watchlists-beta-report-link')).toHaveAttribute(
+    await expect(helpDialog.getByRole('link', { name: 'Report an issue' })).toHaveAttribute(
       'href',
       'https://github.com/rmusser01/tldw_server/issues/new'
     )
-    await expect(page.getByTestId('watchlists-context-docs-link')).toHaveAttribute(
+    await expect(helpDialog.getByTestId('watchlists-context-docs-link')).toHaveAttribute(
       'href',
       'https://github.com/rmusser01/tldw_server/blob/main/Docs/Product/Watchlists/Watchlist_PRD.md'
     )
 
-    await expect(page.getByTestId('watchlists-resume-guide')).toBeVisible()
-    await page.getByTestId('watchlists-resume-guide').click()
-    await expect(page.getByText('Watchlists guided tour')).toBeVisible()
-    await expect(page.getByText('Step 3 of 5')).toBeVisible()
-    await expect(page.getByTestId('watchlists-context-docs-link')).toHaveAttribute(
-      'href',
-      'https://github.com/rmusser01/tldw_server/blob/main/Docs/API-related/Watchlists_API.md#runs'
-    )
-
-    await page.getByRole('button', { name: 'Skip' }).click()
+    await helpDialog.getByRole('button', { name: 'Close' }).click()
+    await expect(helpDialog).toBeHidden()
     await navigateWatchlistsDestination(page, 'Feeds')
+    await page.getByTestId('watchlists-help-icon').click()
     await expect(page.getByTestId('watchlists-context-docs-link')).toHaveAttribute(
       'href',
       'https://github.com/rmusser01/tldw_server/blob/main/Docs/API/Watchlists_Filters_OPML.md'

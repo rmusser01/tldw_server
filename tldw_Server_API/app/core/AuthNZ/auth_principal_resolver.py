@@ -8,20 +8,25 @@ principal for a request. It intentionally reuses existing AuthNZ helpers
 so that behavior stays aligned with current authentication flows.
 """
 
-import os
 from typing import Any, Optional
 
 from fastapi import HTTPException, Request, status
 from loguru import logger
+from starlette.requests import HTTPConnection
 
 from tldw_Server_API.app.core.AuthNZ import User_DB_Handling
-from tldw_Server_API.app.core.AuthNZ.exceptions import InvalidTokenError, TokenExpiredError
+from tldw_Server_API.app.core.AuthNZ.exceptions import (
+    InvalidTokenError,
+    SessionRevokedException,
+    TokenExpiredError,
+)
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
     is_service_token_ip_allowed,
     is_single_user_ip_allowed,
     resolve_client_ip,
 )
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.AuthNZ.principal_model import (
     AuthContext,
     AuthPrincipal,
@@ -29,9 +34,9 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import (
 )
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.AuthNZ.single_user_session import validate_single_user_session
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, _looks_like_jwt
 from tldw_Server_API.app.core.exceptions import InactiveUserError
-from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _RESOLVER_MODE_EXCEPTIONS = (
     AttributeError,
@@ -62,20 +67,29 @@ _SINGLE_USER_COMPAT_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
-_PLATFORM_ADMIN_ROLES = frozenset({"admin", "owner", "super_admin"})
-_ADMIN_CLAIM_PERMISSIONS = frozenset({"*", "system.configure", "admin"})
+# Imported, not restated: see AuthNZ/platform_admin.py for why there is one copy.
+_PLATFORM_ADMIN_ROLES = PLATFORM_ADMIN_ROLES
+_ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 
 
-def _extract_bearer_token(request: Request) -> Optional[str]:
-    """Extract Bearer token from Authorization header."""
+def bearer_credential(value: Optional[str]) -> Optional[str]:
+    """Return ``<credential>`` from ``Bearer <credential>`` (the scheme in any case), else None.
+
+    The one bearer-scheme parser (TASK-13950.7): endpoints that read a bearer from a header call
+    it rather than splitting the header themselves.
+    """
+    if not isinstance(value, str):
+        return None
+    scheme, _, credential = value.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return credential.strip() or None
+
+
+def _extract_bearer_token(request: HTTPConnection) -> Optional[str]:
+    """Extract Bearer token from Authorization header (of a request or a WebSocket handshake)."""
     try:
-        auth_header = request.headers.get("Authorization")
-        if not auth_header:
-            return None
-        scheme, _, credential = auth_header.partition(" ")
-        if scheme.lower() != "bearer" or not credential:
-            return None
-        return credential.strip()
+        return bearer_credential(request.headers.get("Authorization"))
     except (AttributeError, TypeError):
         return None
 
@@ -88,12 +102,6 @@ def _extract_api_key(request: Request) -> Optional[str]:
             return api_key.strip()
     except (AttributeError, TypeError):
         return None
-
-
-def _looks_like_jwt(token: Optional[str]) -> bool:
-    if not isinstance(token, str):
-        return False
-    return token.count(".") == 2
 
 
 def _peek_jwt_token_type(token: str) -> Optional[str]:
@@ -162,16 +170,6 @@ def _resolve_service_identity(payload: dict) -> tuple[str, list[str], list[str]]
     return str(service_name), permissions, roles
 
 
-def _is_test_context() -> bool:
-    """Return True when running in pytest or explicit test-mode contexts."""
-    if os.getenv("PYTEST_CURRENT_TEST") is not None:
-        return True
-    for flag in ("TEST_MODE", "TLDW_TEST_MODE", "TESTING"):
-        if env_flag_enabled(flag):
-            return True
-    return False
-
-
 def _build_principal_from_user(
     user: User,
     *,
@@ -227,9 +225,6 @@ def _build_principal_from_user(
 
     # Claims on the User model are the canonical source of truth.
     raw_roles = list(getattr(user, "roles", []) or [])
-    raw_role = getattr(user, "role", None)
-    if raw_role:
-        raw_roles.append(raw_role)
     roles: list[str] = []
     _seen_roles: set[str] = set()
     for role in raw_roles:
@@ -324,17 +319,19 @@ async def get_auth_principal(request: Request) -> AuthPrincipal:
     # Fast-path: reuse existing AuthContext if present
     existing = getattr(request.state, "auth", None)
     if isinstance(existing, AuthContext):
+        User_DB_Handling.activate_authenticated_content_scope(existing.principal, request=request)
+        await User_DB_Handling.record_pending_api_key_usage(request)
         return existing.principal
     # Prefer Bearer JWT, fall back to X-API-KEY
+    has_authorization_header = request.headers.get("Authorization") is not None
+    has_api_key_header = request.headers.get("X-API-KEY") is not None
     token = _extract_bearer_token(request)
     api_key = _extract_api_key(request)
 
-    raw_token = token
     token_is_jwt = _looks_like_jwt(token)
-    test_context = _is_test_context()
 
     # In single-user mode, always treat Bearer tokens as API keys. In multi-user
-    # mode, keep non-JWT tokens as API keys unless we are in a test context.
+    # mode, keep non-JWT tokens as API keys.
     if token and not api_key:
         try:
             settings = get_settings()
@@ -345,11 +342,31 @@ async def get_auth_principal(request: Request) -> AuthPrincipal:
             # In single-user mode, treat Bearer tokens as API keys (no legacy bearer tokens).
             api_key = token
             token = None
-        elif not token_is_jwt and not test_context:
+        elif not token_is_jwt:
             api_key = token
             token = None
 
     if not token and not api_key:
+        if not has_authorization_header and not has_api_key_header:
+            try:
+                identity = await validate_single_user_session(request)
+            except SessionRevokedException:
+                identity = None
+            if identity is not None:
+                user = User_DB_Handling.get_single_user_instance()
+                principal = _build_principal_from_user(
+                    user=user,
+                    kind="user",
+                    request=request,
+                    token_type="single_user_session",  # nosec B106
+                    subject="single_user",
+                )
+                request.state.single_user_session_id = identity.session_id
+                request.state.user_id = identity.user_id
+                request.state.auth = _build_context(principal, request)
+                request.state._auth_user = user
+                User_DB_Handling.activate_authenticated_content_scope(principal, request=request)
+                return principal
         # Align with existing 401 semantics when no credentials are provided
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -453,21 +470,14 @@ async def get_auth_principal(request: Request) -> AuthPrincipal:
         except HTTPException as exc:
             if exc.status_code == status.HTTP_401_UNAUTHORIZED and api_key:
                 token = None
-            elif raw_token and not token_is_jwt and test_context:
-                api_key = raw_token
-                token = None
             else:
                 raise
         except Exception as exc:
-            if raw_token and not token_is_jwt and test_context:
-                api_key = raw_token
-                token = None
-            else:
-                logger.exception("Error resolving principal from JWT: {}", exc)
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Authentication failed due to internal error",
-                ) from exc
+            logger.exception("Error resolving principal from JWT: {}", exc)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Authentication failed due to internal error",
+            ) from exc
 
         if token is not None:
             # verify_jwt_and_fetch_user populates request.state.auth / _auth_user; reuse if present.
@@ -498,7 +508,7 @@ async def get_auth_principal(request: Request) -> AuthPrincipal:
 
     # API key path
     if api_key:
-        # Single-user compatibility: treat SINGLE_USER_API_KEY/SINGLE_USER_TEST_API_KEY
+        # Single-user compatibility: treat SINGLE_USER_API_KEY
         # as a user-kind principal without requiring API key store lookups.
         try:
             from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_settings  # noqa: WPS433
@@ -509,10 +519,6 @@ async def get_auth_principal(request: Request) -> AuthPrincipal:
                 primary_key = getattr(settings, "SINGLE_USER_API_KEY", None)
                 if primary_key:
                     allowed_keys.add(primary_key)
-                if test_context:
-                    test_key = os.getenv("SINGLE_USER_TEST_API_KEY")
-                    if test_key:
-                        allowed_keys.add(test_key)
                 if api_key in allowed_keys:
                     client_ip = resolve_client_ip(request, settings)
                     if not is_single_user_ip_allowed(client_ip, settings):
@@ -544,6 +550,7 @@ async def get_auth_principal(request: Request) -> AuthPrincipal:
                             "auth_principal_resolver: unable to attach single-user state context: {}",
                             state_exc,
                         )
+                    User_DB_Handling.activate_authenticated_content_scope(principal, request=request)
                     return principal
         except _SINGLE_USER_COMPAT_EXCEPTIONS as single_exc:
             logger.debug(

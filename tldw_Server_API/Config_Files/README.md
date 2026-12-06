@@ -14,6 +14,24 @@ How to apply changes
 - Edit `tldw_Server_API/Config_Files/config.txt` and restart the server.
 - Some modules cache settings at import; prefer restart after edits.
 
+## Migrating provider credentials
+
+Run either command from the repository root. Use `--config-dir PATH` to select another directory containing `config.txt` and `.env`.
+
+```sh
+python tldw_Server_API/Config_Files/migrate_config.py --dry-run
+python tldw_Server_API/Config_Files/migrate_config.py
+python tldw_Server_API/Config_Files/migrate_api_keys.py --remove-from-config
+```
+
+Both commands fill empty dotenv assignments and preserve existing values that already match. The general command asks before overwriting a conflicting value. The focused command leaves conflicts in place unless you pass `--force`. Local credentials use `[Local-API]`, with `[API]` supported for older configurations. An explicitly configured process environment takes precedence at runtime.
+
+A copy leaves credentials in the original INI and any backups. On POSIX, the scripts publish new files and backups with mode `0600`. Each backup name is unique. The general command writes backups under `backups/` unless you pass `--no-backup`. The focused command places its backups alongside the source. Keep these files private when restoring or moving them.
+
+Explicit cleanup reopens the published dotenv file and redacts only source entries that remain equivalent without relying on the migration process's environment. A failed source update can leave both copies intact. Correct the reported problem and repeat cleanup. If the destination changes while a confirmation is pending, rerun the command to review the new settings. A dry run writes no files.
+
+The INI reader preserves percent signs, quoted characters and inline hashes in credentials. Values that the runtime cannot represent literally, including a NUL or a dotenv variable expansion, are reported by setting name before publication.
+
 ---
 
 ## Diagnostics
@@ -274,9 +292,28 @@ Local service backends (Kobold, LLaMA, Oobabooga, Tabby, vLLM, Ollama, Aphrodite
 - `<engine>_max_tokens` (int), `<engine>_api_timeout|_api_retry|_api_retry_delay`
 Common: `max_tokens`, `local_api_timeout`, `local_api_retries`, `local_api_retry_delay`, `streaming`, `temperature`, `top_p`, `min_p`.
 
+Configured local endpoints use an exact-origin egress scope. This permits the configured scheme, host, and port on loopback, LAN, Docker, or approved overlay addresses without disabling private-address protection or opening that port for unrelated outbound integrations. Examples:
+
+```ini
+[Local-API]
+# LAN-hosted llama.cpp
+llama_api_IP = http://192.168.1.50:8080/v1
+llama_model = local-model.gguf
+
+# Docker Compose service DNS (when the API container can resolve `llama`)
+vllm_api_IP = http://llama:8000/v1
+vllm_model = organization/model-name
+
+# Tailscale/overlay address or MagicDNS name
+ooba_api_IP = http://100.90.80.70:5000/v1
+ooba_model = local-model
+```
+
+The hostname must resolve from the `tldw_server` process or container. The scope does not authorize redirects to another scheme, hostname, or port, and it never permits metadata or other forbidden special-use targets.
+
 ## [STT-Settings]
-- `default_batch_transcription_model` (str): explicit batch/offline default model id when requests omit `model` (default: `parakeet-tdt-0.6b-v3-onnx`; legacy alias `parakeet-onnx` is still accepted).
-- `default_streaming_transcription_model` (str): explicit WebSocket streaming default model id when clients omit `model` (default: `parakeet-tdt-0.6b-v3-onnx`; legacy alias `parakeet-onnx` is still accepted).
+- `default_batch_transcription_model` (str): batch/offline default model id when requests omit `model` (default: `auto`; resolves to `parakeet-mlx` on macOS and `parakeet-tdt-0.6b-v3-onnx` on Linux/Windows; legacy alias `parakeet-onnx` is still accepted).
+- `default_streaming_transcription_model` (str): WebSocket streaming default model id when clients omit `model` (default: `auto`; resolves to `parakeet-mlx` on macOS and `parakeet-tdt-0.6b-v3-onnx` on Linux/Windows; legacy alias `parakeet-onnx` is still accepted).
 - `default_transcriber` (str): legacy provider default (`faster-whisper|parakeet|canary|...`) used for compatibility when explicit model defaults are absent.
 - `nemo_model_variant` (str), `nemo_device` (str), `nemo_cache_dir` (path)
 - `nemo_chunk_duration|nemo_overlap_duration` (sec)
@@ -587,14 +624,24 @@ async for evt in astream_sse(method="GET", url="https://host/stream"):
   - `workflows_denylist` → `WORKFLOWS_EGRESS_DENYLIST`
 
 - Ports, profile, private IPs
-  - `allowed_ports` → `WORKFLOWS_EGRESS_ALLOWED_PORTS` (csv of ints; default `80,443`)
+  - `allowed_ports` → `WORKFLOWS_EGRESS_ALLOWED_PORTS` (csv of ints; default `80,443,8080`)
   - `block_private` → `WORKFLOWS_EGRESS_BLOCK_PRIVATE` (bool; default `true`)
   - `profile` → `WORKFLOWS_EGRESS_PROFILE` (`strict|permissive|custom`)
 
 Notes
 - The egress policy denies unsupported schemes, disallowed ports, denylisted hosts, and private/reserved IP ranges by default (when `block_private=true`).
 - HTTP helpers in `http_client.py` and workflows/webhook components consult this policy before network I/O and on each redirect hop.
-- Local LLM model discovery (e.g., Aphrodite/Oobabooga/VLLM/Ollama endpoints) also uses the same egress policy. If a local endpoint runs on non-default ports like `8080` or on `127.0.0.1`, discovery calls can be blocked unless the port is listed in `WORKFLOWS_EGRESS_ALLOWED_PORTS` and private IP blocking is disabled via `WORKFLOWS_EGRESS_BLOCK_PRIVATE=false`. To avoid discovery entirely, set the provider’s model explicitly in config (e.g., `aphrodite_model=...`).
+- Trusted configured local LLM discovery and runtime calls use the exact-origin scope described under `[Local-API]`. Do not disable `WORKFLOWS_EGRESS_BLOCK_PRIVATE` or add a global port merely to reach a configured local model.
+- If an older workaround set `block_private=false`, restore `block_private=true` only after auditing other integrations that may have come to depend on the broader setting. The server does not rewrite this configuration automatically.
+
+Local provider readiness troubleshooting codes:
+
+- `egress_blocked`: the configured origin or one of its resolved addresses is forbidden. Check for a scheme/host/port mismatch, metadata/link-local target, denylist entry, or mixed DNS answer.
+- `endpoint_unreachable`: DNS resolution, connection, or timeout failed. Verify the address from the API server/container, not only from the browser.
+- `auth_failed`: the endpoint rejected its configured credentials. Update the provider key or remove authentication if the local server does not require it.
+- `endpoint_error`: the endpoint returned a server or protocol error. Inspect the local server logs and its OpenAI-compatible path.
+- `model_discovery_unavailable`: the endpoint responded, but its model-list response could not be used. Set an explicit provider model if the server does not implement model discovery.
+- `no_models_reported`: discovery succeeded with no models. Load a model on the local server or configure the explicit model field.
 
 ## [Moderation]
 - `enabled` (bool)
@@ -669,14 +716,16 @@ Notes
   - `enable` (csv): Route keys to force-enable (useful when `stable_only=true`).
   - `experimental_routes` (csv): Extend the curated experimental set with more route keys.
 
-Environment overrides
+Environment overrides (honoured only in a test runtime, pytest or `TEST_MODE`; in production `[API-Routes]` is authoritative)
 - `ROUTES_STABLE_ONLY=true|false`
 - `ROUTES_DISABLE="sandbox,connectors"`
 - `ROUTES_ENABLE="workflows"`
 - `ROUTES_EXPERIMENTAL="workflows,scheduler"`
 
 Known route keys (not exhaustive)
-`health, metrics, monitoring, moderation, audit, auth, auth-enhanced, users, privileges, admin, mcp-catalogs, media, audio, audio-jobs, audio-websocket, chat, characters, character-chat-sessions, character-messages, chunking, chunking-templates, outputs-templates, outputs, embeddings, vector-stores, connectors, claims, media-embeddings, items, reading, watchlists, subscriptions-deprecated, notes, prompts, reading-highlights, prompt-studio, rag-health, rag-unified, workflows, scheduler, research, paper-search, evaluations, ocr, vlm, benchmarks, setup, config, jobs, sync, tools, sandbox, flashcards, personalization, persona, mcp-unified, chatbooks, llm, llamacpp, web-scraping`
+`health, metrics, monitoring, moderation, audit, auth, auth-enhanced, users, privileges, admin, mcp-catalogs, media, audio, audio-jobs, audio-websocket, audio-realtime, chat, characters, character-chat-sessions, character-messages, chunking, chunking-templates, outputs-templates, outputs, embeddings, vector-stores, connectors, claims, media-embeddings, items, reading, watchlists, subscriptions-deprecated, notes, prompts, reading-highlights, prompt-studio, rag-health, rag-unified, workflows, scheduler, research, paper-search, evaluations, ocr, vlm, benchmarks, setup, config, jobs, sync, tools, sandbox, flashcards, personalization, persona, mcp-unified, chatbooks, llm, llamacpp, web-scraping`
+
+Realtime audio WebSockets use the `audio-realtime` route key for both the native `/api/v1/audio/realtime` route and the OpenAI-compatible `/v1/realtime` route. Header authentication is the supported Stage 3 path; the compatibility route does not consume the first `session.update` protocol message as an auth fallback. The default realtime pipeline accepts `REALTIME_CHAT_PROVIDER_HINT` and `REALTIME_TTS_PROVIDER_HINT` to route chat and speech synthesis independently; `REALTIME_PROVIDER_HINT` remains a compatibility fallback when a more specific hint is not set.
 
 Curated experimental set (gated by `stable_only=true` unless explicitly enabled)
 `sandbox, connectors, workflows, scheduler, flashcards, personalization, persona, jobs, benchmarks`

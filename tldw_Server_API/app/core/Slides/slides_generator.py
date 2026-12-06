@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import json
 import re
+from functools import partial
 from typing import Any, Callable
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call
+from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import ProviderOverridePolicyError
 from tldw_Server_API.app.core.Slides.visual_style_generation import (
     apply_visual_block_fallback,
     build_visual_style_generation_prompt,
 )
-from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.tokenizer import count_tokens
 
@@ -61,8 +65,14 @@ _SYSTEM_PROMPT = (
     "  ]\n"
     "}\n\n"
     "Guidelines:\n"
-    "- 5-12 slides typical length\n"
-    "- Title slide first, conclusion/summary last\n"
+    "- Use only facts explicitly supported by the source material.\n"
+    "- Do not invent recommendations, next steps, objectives, methods, trial status, comparisons, "
+    "or conclusions unless the source explicitly states them.\n"
+    "- Speaker notes must stay source-grounded and must not add presenter chatter or unsupported claims.\n"
+    "- Short sources may produce 2-5 slides; do not stretch the deck by adding unsourced content.\n"
+    "- Omit conclusion or summary slides for short sources unless the source states conclusions.\n"
+    "- 5-12 slides typical length for longer source material\n"
+    "- Title slide first; use a final source-facts slide only when enough supported facts remain\n"
     "- Use markdown formatting (bullets, bold, code)\n"
     "- 3-6 bullet points per content slide\n"
     "- Add speaker_notes for details that do not fit slides\n"
@@ -73,6 +83,31 @@ DEFAULT_MAX_SOURCE_TOKENS = 50_000
 DEFAULT_MAX_SOURCE_CHARS = 200_000
 MAX_SOURCE_CHUNKS = 20
 MAX_CHUNK_SIZE_TOKENS = 4_000
+_SLIDE_PLACEHOLDER_TEXTS = {
+    "invalid",
+    "slide goes here",
+    "slides go here",
+    "content goes here",
+    "todo",
+    "tbd",
+}
+
+
+def _is_placeholder_slide_text(value: Any) -> bool:
+    if not isinstance(value, str):
+        return True
+    normalized = re.sub(r"\s+", " ", value.strip().lower())
+    return not normalized or normalized in _SLIDE_PLACEHOLDER_TEXTS
+
+
+def _has_usable_slide_content(slide: dict[str, Any]) -> bool:
+    layout = str(slide.get("layout") or "").strip().lower()
+    title_ok = not _is_placeholder_slide_text(slide.get("title"))
+    content_ok = not _is_placeholder_slide_text(slide.get("content"))
+    notes_ok = not _is_placeholder_slide_text(slide.get("speaker_notes"))
+    if layout == "title":
+        return title_ok or content_ok or notes_ok
+    return content_ok or notes_ok
 
 
 def _positive_int_setting(name: str, default: int) -> int:
@@ -157,7 +192,7 @@ class SlidesGenerator:
         *,
         llm_call: Callable[..., Any] | None = None,
     ) -> None:
-        self._llm_call = llm_call or perform_chat_api_call
+        self._llm_call = llm_call or partial(perform_chat_api_call, llm_surface="slides.generation")
 
     def generate_from_text(
         self,
@@ -381,14 +416,30 @@ class SlidesGenerator:
             {"role": "user", "content": user_prompt},
         ]
         try:
+            from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
+                ensure_app_config,
+                resolve_provider_model,
+            )
+            from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+                capture_provider_override_call_snapshot,
+            )
+
+            policy = capture_provider_override_call_snapshot(provider)
+            effective_model = model if model is not None else resolve_provider_model(policy.provider, ensure_app_config())
+            policy.enforce(effective_model, require_model=True)
             response = self._llm_call(
                 api_provider=provider,
-                model=model,
+                model=effective_model,
                 api_key=api_key,
                 messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
+            raise_if_content_filtered(response)  # a refused answer is never parsed as slides
+        except ProviderOverridePolicyError as exc:
+            raise SlidesGenerationInputError(exc.policy_code) from None
+        except LLMPolicyRefusal:
+            raise  # the endpoint answers 400, a job fails without a retry
         except Exception as exc:
             logger.error("slides generation LLM call failed: {}", exc)
             raise SlidesGenerationError("llm_call_failed") from exc
@@ -423,6 +474,8 @@ class SlidesGenerator:
             slide.setdefault("speaker_notes", None)
             slide.setdefault("metadata", {})
             slide = apply_visual_block_fallback(slide)
+            if not _has_usable_slide_content(slide):
+                raise SlidesGenerationOutputError("slide_content_missing")
             normalized_slides.append(slide)
         title = payload.get("title")
         if not isinstance(title, str) or not title.strip():

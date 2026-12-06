@@ -1,24 +1,45 @@
+import type { HistoryAdmissionV1, HistoryViewSelectionV1, LegacyHistoryProjectionConfirmV1 } from "@/types/history-selection";
 import { ChatDocuments } from '@/models/ChatTypes';
 import type { DiscoSkillComment } from '@/types/disco-skills';
 
 export type LastUsedModelType = { prompt_id?: string; prompt_content?: string }
 
+export type LegacyChatSource = {
+  history: string;
+  messages?: string;
+  files?: string;
+}
+
 export type HistoryInfo = {
   id: string;
   title: string;
   is_rag: boolean;
-  message_source?: 'copilot' | 'web-ui' | 'branch' | 'server';
+  message_source?: "copilot" | "web-ui" | "branch" | "server";
   is_pinned?: boolean;
   createdAt: number;
   doc_id?: string;
+  document_media_uuid?: string;
+  document_chat_import?: import("./document-chat-import").DocumentChatImportReservation;
   last_used_prompt?: LastUsedModelType;
   model_id?: string;
   server_chat_id?: string;
+  server_scope_key?: string;
+  /** Captured chat namespace of a verified mirror; absent on older copies. */
+  server_scope_type?: "global" | "workspace";
+  server_workspace_id?: string;
+  local_owner_key?: string;
+  tldw_history_legacy_source?: LegacyChatSource;
+  // External settings writers register before writing; abandoned tokens block fork certification.
+  local_settings_guard?: {
+    revision: string;
+    pending: string[];
+    initialized?: boolean;
+  };
   // Timeline/branching fields (server-compatible with ChaChaDB)
-  root_id?: string;                    // All forks share same root_id
-  parent_conversation_id?: string;     // Parent in fork tree
-  forked_from_message_id?: string;     // Message that spawned this fork
-  character_id?: number;               // Associated character/assistant
+  root_id?: string; // All forks share same root_id
+  parent_conversation_id?: string; // Parent in fork tree
+  forked_from_message_id?: string; // Message that spawned this fork
+  character_id?: number; // Associated character/assistant
 };
 
 export type WebSearch = {
@@ -31,6 +52,60 @@ export type WebSearch = {
   }[];
 };
 
+export type DocumentProcessingMode =
+  | 'add_to_chat'
+  | 'ocr_pages'
+  | 'ingest_to_library';
+
+export type DocumentProcessingStatus =
+  | 'preflighting'
+  | 'pending'
+  | 'processing'
+  | 'ready'
+  | 'blocked'
+  | 'failed'
+  | 'cancelled';
+
+export type DocumentProcessingCapabilityStatus =
+  | 'available'
+  | 'unavailable'
+  | 'blocked';
+
+export type DocumentProcessingCapability = {
+  available: boolean;
+  status: DocumentProcessingCapabilityStatus;
+  reason?: string | null;
+};
+
+export type DocumentProcessingRecoveryAction =
+  | 'retry'
+  | 'cancel'
+  | 'switch_to_add_to_chat'
+  | 'switch_to_ocr'
+  | 'switch_to_ingest'
+  | 'use_chat_scoped_retrieval'
+  | 'remove';
+
+export type DocumentProcessingResultRef = {
+  kind: 'chat_context' | 'draft' | 'ingest_job';
+  id: string | number;
+};
+
+export type DocumentProcessingTurnMetadata = {
+  status: DocumentProcessingStatus | 'waiting_for_files' | 'sending_prompt';
+  files: {
+    id: string;
+    filename: string;
+    mode?: DocumentProcessingMode;
+    status: DocumentProcessingStatus;
+    summary?: string;
+    error?: string;
+  }[];
+  ragMediaIds?: Array<string | number>;
+  fileRetrievalEnabled?: boolean;
+  recoveryActions?: DocumentProcessingRecoveryAction[];
+};
+
 export type UploadedFile = {
   id: string;
   filename: string;
@@ -40,10 +115,24 @@ export type UploadedFile = {
   uploadedAt: number;
   embedding?: number[];
   processed: boolean;
+  processingMode?: DocumentProcessingMode;
+  processingStatus?: DocumentProcessingStatus;
+  processingCapabilities?: Partial<Record<DocumentProcessingMode, DocumentProcessingCapability>>;
+  processingSummary?: string;
+  processingError?: string;
+  processingBlockedReason?: string;
+  processingRecoveryActions?: DocumentProcessingRecoveryAction[];
+  processingResultRef?: DocumentProcessingResultRef;
+  processingPageEstimate?: number | null;
+  processingTokenEstimate?: number | null;
+  documentDraftId?: string;
+  ingestJobId?: number | string;
+  ingestBatchId?: string;
+  ingestIdempotencyKey?: string;
 };
 
 export type SessionFiles = {
-  id?: any 
+  id?: any
   sessionId: string;
   files: UploadedFile[];
   retrievalEnabled: boolean;
@@ -51,12 +140,17 @@ export type SessionFiles = {
 };
 
 export type Message = {
+  history_admission?: HistoryAdmissionV1;
+  history_provenance?: { version: 1; owner_key: string; projection_id: string | null };
+  history_settlement?: { input_message_id: string; selection_digest: string; result_revision: string };
+  history_existing_settlement?: { selection: import("@/types/history-selection").HistorySelectionV1; intent_digest: string; result_revision: string };
   id: string;
   history_id: string;
   name: string;
   role: string;
   content: string;
   images?: string[];
+  image?: string; // Historical singular inline image; selection normalizes to images.
   sources?: string[];
   search?: WebSearch;
   createdAt: number;
@@ -83,6 +177,16 @@ export type CompareParentMeta = {
   clusterId?: string;
 };
 export type CompareContinuationMode = "winner" | "compare";
+
+/**
+ * Message-content search side-table row (WP-23 / TASK-13523): one distinct
+ * word of a history's messages. Compound primary key `[token+history_id]`
+ * makes writes idempotent; `token` is indexed for candidate lookups.
+ */
+export type SearchTokenRow = {
+  token: string;
+  history_id: string;
+};
 
 export type CompareState = {
   history_id: string;
@@ -122,7 +226,7 @@ export type FewShotExample = {
   explanation?: string | null;
 };
 
-export type PromptSyncStatus = 'local' | 'synced' | 'pending' | 'conflict';
+export type PromptSyncStatus = 'local' | 'synced' | 'pending' | 'conflict' | 'error';
 export type PromptSourceSystem = 'workspace' | 'studio' | 'copilot';
 export type PromptFormat = 'legacy' | 'structured';
 export type StructuredPromptDefinition = Record<string, any>;
@@ -133,6 +237,8 @@ export type StructuredPromptDefinition = Record<string, any>;
 
 export type Prompt = {
   // Identity - Local
+  /** Opaque server/account identity; absent only for shared, unlinked legacy data. */
+  ownerId?: string | null;
   id: string;
   title: string;
   content: string;
@@ -164,10 +270,14 @@ export type Prompt = {
   studioPromptId?: number | null;     // Prompt Studio prompt link (same as serverId usually)
 
   // Sync state
-  syncStatus?: PromptSyncStatus;      // 'local' | 'synced' | 'pending' | 'conflict'
+  syncStatus?: PromptSyncStatus;      // 'local' | 'synced' | 'pending' | 'conflict' | 'error'
   sourceSystem?: PromptSourceSystem;  // 'workspace' | 'studio' | 'copilot'
   lastSyncedAt?: number | null;       // Timestamp of last successful sync
   serverUpdatedAt?: string | null;    // Server's updated_at for conflict detection
+
+  // ─── Server prompt library link (/api/v1/prompts, not Prompt Studio) ───
+  serverLibraryId?: number | null;    // Library prompt id this local copy was made from
+  serverLibraryUuid?: string | null;  // Library prompt uuid; the stable link used for de-duplication
 
   // ─── Studio-specific Fields (progressive disclosure) ───
   promptFormat?: PromptFormat;
@@ -182,7 +292,77 @@ export type Prompt = {
   serverParentVersionId?: number | null; // Server's parent_version_id
 };
 
+export type HistoryBookmarkScope = { profile_id: string; client_session_id: string };
+export type HistoryTurnOutcome = "complete" | "interrupted" | "stopped";
+/** A retained turn is scoped data; its settlement payload has no runtime owner capability. */
+export type HistoryTurnRecovery = {
+  /**
+   * Explicit alternatives remain in review until the user opens their result.
+   * `continue` reuses the saved question like `regenerate` (CM-01).
+   */
+  action?: 'edit_resend' | 'regenerate' | 'continue';
+  operation_id: string;
+  origin_view: HistoryViewSelectionV1;
+  selection_digest: string;
+  request_context_digest: string;
+  owner_key: string;
+  conversation_id: string;
+  created_at: number;
+  input_text: string;
+  input_images: string[];
+  result_text: string;
+  /** Earlier returned replies remain copyable across an explicit original-request retry. */
+  retained_result_texts?: string[];
+  recovery_storage?: "memory";
+  state:
+    | "dispatching"
+    | "unknown"
+    | "accepted_unsent"
+    | "generated_unsaved"
+    | "refused";
+  admission?: import("@/types/history-selection").HistoryAdmissionReferenceV1;
+  roleplay_resume?: import("@/services/tldw/roleplay-resume").RoleplayResumeRecovery;
+  existing_selection?: import("@/types/history-selection").HistorySelectionV1;
+  /** Exact credential-free assistant write, retained before its first settlement. */
+  settlement_payload?: Message;
+  /**
+   * Set when the reply belongs back in the transcript rather than in review
+   * (CS-04, #3104): "complete" (it finished but its view was gone),
+   * "interrupted" (cut off: reload, dropped connection, navigation) or
+   * "stopped" (the user stopped it). Absent for failures that need review.
+   */
+  outcome?: HistoryTurnOutcome;
+  interruption_reason?: string;
+  /** Friendly failure guidance only; raw provider diagnostics are excluded. */
+  failure_reason?: string;
+  /** The recovery the failure points to, e.g. choosing another model (CC-02). */
+  failure_action?: "open-model-selector";
+  /** The user stopped the turn before any text arrived; its question is kept (CM-02). */
+  stopped_before_reply?: true;
+  /** The reply was already written to the owner; only the view must follow it. */
+  settled_message_id?: string;
+  /** Display identity of the model that wrote the reply. */
+  model_name?: string;
+  model_id?: string;
+} & (
+  | { persistence?: "client"; input_id: string; assistant_id: string }
+  | { persistence: "server"; input_id?: string; assistant_id?: string }
+);
+
+export type HistoryBookmark = HistoryBookmarkScope & {
+  pending_turns?: Record<string, HistoryTurnRecovery>
+  history_turn_outcomes?: Record<string, "completed" | "dismissed">
+  owner_key: string
+  conversation_id: string
+  view: HistoryViewSelectionV1
+  pending_view_session_id?: string
+  // Only explicit false proves no attempt started; missing legacy state is unknown.
+  pending_dispatch_started?: boolean
+  pending_confirmation?: LegacyHistoryProjectionConfirmV1
+}
+
 export type UserSettings = {
+  history_profile_id?: string;
   id: string;
   user_id: string;
 };
@@ -314,6 +494,8 @@ export type DraftSource = {
 }
 
 export type DraftAsset = {
+  /** Absent on legacy rows, which remain hidden until their owner is known. */
+  ownerScope?: string
   id: string
   draftId: string
   kind: "file"
@@ -325,6 +507,8 @@ export type DraftAsset = {
 }
 
 export type ContentDraft = {
+  /** Absent on legacy rows, which remain hidden until their owner is known. */
+  ownerScope?: string
   id: string
   batchId: string
   source: DraftSource
@@ -355,6 +539,8 @@ export type ContentDraft = {
   updatedAt: number
   reviewedAt?: number
   committedAt?: number
+  /** Canonical admission retained until local commit finalization succeeds. */
+  pendingMediaId?: string
   expiresAt?: number
   analysis?: string
   prompt?: string
@@ -363,6 +549,8 @@ export type ContentDraft = {
 }
 
 export type DraftBatch = {
+  /** Absent on legacy rows, which remain hidden until their owner is known. */
+  ownerScope?: string
   id: string
   name?: string
   source: "url_list" | "file_upload" | "quick_ingest" | "manual"
@@ -391,6 +579,9 @@ export type SerializedAudioChapter = {
   status: "pending" | "generating" | "completed" | "error"
   audioDuration?: number
   errorMessage?: string
+  requestedBackend?: string
+  actualBackend?: string
+  fallbackUsed?: boolean
 }
 
 export type AudiobookProject = {
@@ -427,6 +618,7 @@ export type AudiobookChapterAsset = {
 
 export type SttRecordingRow = {
   id: string
+  ownerKey?: string // Legacy unassigned rows remain preserved but inaccessible.
   blob: Blob
   mimeType: string
   durationMs: number
@@ -464,6 +656,8 @@ export type TtsClipSegment = {
   mimeType: string
   blob: Blob
   sizeBytes: number
+  actualBackend?: string
+  fallbackUsed?: boolean
 }
 
 export type TtsClip = {
@@ -475,6 +669,9 @@ export type TtsClip = {
   format?: string
   mimeType?: string
   playbackSpeed?: number
+  requestedBackend?: string
+  actualBackends?: string[]
+  fallbackUsed?: boolean
   utterance: string
   textPreview: string
   totalBytes: number
@@ -485,4 +682,23 @@ export type TtsClip = {
   serverChatId?: string | null
   messageId?: string | null
   serverMessageId?: string | null
+}
+
+/** Credential-free namespace of a fork; workspace is independent of authenticated owner. */
+export type ForkOperationContext = {
+  readonly kind: "local" | "native" | "temporary"
+  readonly scope: import("@/types/chat-scope").ChatScope
+}
+export type ForkOperation = {
+  readonly owner_key: string
+  readonly operation_id: string
+  readonly conversation_id: string
+  readonly source_key: string
+  readonly context: ForkOperationContext
+  readonly request: import("@/types/history-selection").ForkRequestV1
+  active_intent?: string
+  state: "prepared" | "dispatching" | "unknown" | "partial" | "completed" | "rejected"
+  candidate_child_id?: string
+  candidate_key?: string
+  result?: import("@/types/history-selection").ForkResultV1
 }

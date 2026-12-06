@@ -109,7 +109,7 @@ class _BrokenCreateProjectDb:
     def create_project(self, *_args, **_kwargs):
         raise self._create_exc
 
-    def _execute(self, *_args, **_kwargs):
+    def get_project_by_name(self, *_args, **_kwargs):
         raise self._fallback_exc
 
 
@@ -148,12 +148,9 @@ class _UnexpectedListProjectsDb:
         raise RuntimeError("unexpected list exploded /private/tmp/prompt-studio-projects.db")
 
 
-class _DeleteProjectFallbackDb:
+class _BrokenDeleteProjectDb:
     def delete_project(self, *_args, **_kwargs):
         raise _database_failure()
-
-    def update_project(self, *_args, **_kwargs):
-        return {"id": 42, "status": "archived"}
 
 
 class _BrokenGetProjectDb:
@@ -173,20 +170,17 @@ class _FakePsLogger:
 
 def _patch_prompt_studio_request_logging(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        projects_endpoint,
-        "ensure_request_id",
+        "tldw_Server_API.app.core.Logging.log_context.ensure_request_id",
         lambda _request: "req-1",
         raising=True,
     )
     monkeypatch.setattr(
-        projects_endpoint,
-        "ensure_traceparent",
+        "tldw_Server_API.app.core.Logging.log_context.ensure_traceparent",
         lambda _request: "tp-1",
         raising=True,
     )
     monkeypatch.setattr(
-        projects_endpoint,
-        "get_ps_logger",
+        "tldw_Server_API.app.core.Logging.log_context.get_ps_logger",
         lambda **_kwargs: _FakePsLogger(),
         raising=True,
     )
@@ -475,21 +469,19 @@ async def test_unarchive_project_maps_input_error_to_not_found(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_delete_project_fallback_archive_logs_are_sanitized(monkeypatch):
+async def test_delete_project_maps_database_failure(monkeypatch):
     logger_stub = _patch_endpoint_logger(monkeypatch)
 
-    response = await delete_project(
-        project_id=42,
-        permanent=False,
-        _=True,
-        db=_DeleteProjectFallbackDb(),
-        user_context={"user_id": "tester"},
-    )
+    with pytest.raises(HTTPException) as exc_info:
+        await delete_project(
+            project_id=42,
+            permanent=False,
+            _=True,
+            db=_BrokenDeleteProjectDb(),
+            user_context={"user_id": "tester"},
+        )
 
-    assert response.success is True
-    assert response.data == {"message": "Project soft deleted (fallback archive applied)"}
+    assert exc_info.value.status_code == 500
+    assert exc_info.value.detail == "Failed to delete project"
+    assert isinstance(exc_info.value.__cause__, DatabaseError)
     _assert_sanitized_error_log(logger_stub, "Database error deleting project")
-    _assert_sanitized_warning_log(logger_stub, "Fallback archive applied after project delete failure")
-
-    rendered_warnings = repr(logger_stub.warning_calls)
-    assert "42" not in rendered_warnings

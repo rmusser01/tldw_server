@@ -239,9 +239,6 @@
   "header_omniSearchStartChat": {
     "message": "Почати новий чат \"{{query}}\""
   },
-  "header_connectionCard.connectedCaption": {
-    "message": "Чат та інструменти тепер доступні в Налаштуваннях і бічній панелі."
-  },
   "header_quickIngestQueuedAria": {
     "message": "{{label}} — {{count}} елементів у черзі — натисніть, щоб переглянути та обробити"
   },
@@ -537,7 +534,7 @@
     "message": "Зберігати після перевірки"
   },
   "quickIngest_reviewBeforeStorage": {
-    "message": "Перевірити перед збереженням"
+    "message": "Переглянути витягнутий вміст перед збереженням"
   },
   "quickIngest_reviewBeforeStorageHint": {
     "message": "Створювати чернетки та перевіряти їх перед збереженням"
@@ -2734,5 +2731,14 @@
   },
   "repo2txt_status_generated": {
     "message": "Generated output for {{count}} files ({{tokenCount}} tokens)."
+  },
+  "header_connectionCard_connectedCaption": {
+    "message": "Чат та інструменти тепер доступні в Налаштуваннях і бічній панелі."
+  },
+  "notesSearch_offlineSaveUnavailable": {
+    "message": "Автономне збереження недоступне, доки не підтверджено ваш обліковий запис і локальне сховище. Ваші зміни залишаються незбереженими."
+  },
+  "quickIngest_wizard_addPurpose": {
+    "message": "Add URLs or files. Saved items appear in Media. Knowledge readiness requires confirmed indexing; analysis and chunking settings alone do not confirm it."
   }
 }

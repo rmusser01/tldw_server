@@ -37,9 +37,11 @@ import os
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.endpoints.media_embeddings import (
+from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
+from tldw_Server_API.app.core.Embeddings.media_embeddings import (
     FALLBACK_EMBEDDING_MODEL,
     _allow_zero_embeddings_for_media,
     _resolve_model_provider,
@@ -48,6 +50,7 @@ from tldw_Server_API.app.api.v1.endpoints.media_embeddings import (
 )
 from tldw_Server_API.app.api.v1.utils.rag_cache import invalidate_rag_caches
 from tldw_Server_API.app.core.Chunking.chunker import Chunker
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     get_user_media_db_path,
@@ -59,6 +62,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_REFUSAL_STATUS
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -92,6 +96,72 @@ class EmbeddingsJobError(RuntimeError):
             self.backoff_seconds = backoff_seconds
 
 
+def _policy_job_error(exc: HTTPException) -> EmbeddingsJobError:
+    """An admin denial fails the job with its code and message; only a store outage (503) is retried (ADR-086)."""
+    return EmbeddingsJobError(
+        f"{exc.detail['error_code']}: {exc.detail['message']}",
+        retryable=exc.status_code >= 500,
+    )
+
+
+_OVERRIDE_STORE_SETTINGS = (
+    "Embeddings worker cannot read the admin provider-override store and stops. Give it the API's AUTH_MODE and "
+    "DATABASE_URL, and its SINGLE_USER_API_KEY (single-user) or JWT_SECRET_KEY (multi-user)."
+)
+_MISSING_USERS_DB = " With SQLite it must also mount the API's Databases directory: the API's users.db was not found at {path}."
+
+
+def _require_authnz_sqlite_file() -> None:
+    """Stop before the store is entered when AuthNZ would open a SQLite file that is not there (it would create an empty one)."""
+    from tldw_Server_API.app.core.AuthNZ.database import _apply_single_user_fallback
+    from tldw_Server_API.app.core.AuthNZ.settings import _database_url_is_postgres, get_settings
+    from tldw_Server_API.app.core.AuthNZ.startup_integrity import _resolve_authnz_sqlite_path
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
+
+    try:
+        cfg = get_settings()
+    except ValueError as exc:  # a missing, placeholder or short key, or multi-user without JWT_SECRET_KEY
+        logger.error(_OVERRIDE_STORE_SETTINGS)
+        raise LLMProviderOverridesRefreshError() from exc
+    # Single-user mode ignores a PostgreSQL URL and opens the default SQLite file, as AuthNZ does.
+    if _database_url_is_postgres(_apply_single_user_fallback(cfg.DATABASE_URL, auth_mode=cfg.AUTH_MODE)):
+        return
+    path = _resolve_authnz_sqlite_path(database_url=cfg.DATABASE_URL, auth_mode=cfg.AUTH_MODE)
+    if path is not None and not path.exists():
+        logger.error(_OVERRIDE_STORE_SETTINGS + _MISSING_USERS_DB.format(path=path))
+        raise LLMProviderOverridesRefreshError()
+
+
+async def _enter_override_store(stack: contextlib.AsyncExitStack, store: Any) -> None:
+    """Enter the override store on ``stack``; when it cannot be read, log which settings the worker needs and re-raise."""
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverridesRefreshError
+
+    _require_authnz_sqlite_file()
+    try:
+        await stack.enter_async_context(store)
+    except LLMProviderOverridesRefreshError:
+        logger.error(_OVERRIDE_STORE_SETTINGS)
+        raise
+
+
+def _refuse_admin_denied_provider(provider: str, model: str | None) -> None:
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import _refuse_admin_denied_provider as refuse
+
+    try:
+        refuse(provider, model)
+    except HTTPException as exc:
+        raise _policy_job_error(exc) from None
+
+
+def _embedding_failure_job_error(exc: Exception) -> EmbeddingsJobError:
+    """A failed embedding call is retried, unless the admin policy refused it."""
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import _is_embeddings_credential_http_exception
+
+    if isinstance(exc, HTTPException) and _is_embeddings_credential_http_exception(exc):
+        return _policy_job_error(exc)
+    return EmbeddingsJobError(str(exc), retryable=True)
+
+
 def _jobs_manager() -> JobManager:
     db_url = (os.getenv("JOBS_DB_URL") or "").strip()
     if not db_url:
@@ -103,7 +173,11 @@ def _jobs_manager() -> JobManager:
 def _get_user_id(job: dict[str, Any], payload: dict[str, Any]) -> str:
     owner = job.get("owner_user_id") or payload.get("user_id")
     if owner is None or str(owner).strip() == "":
-        return str(DatabasePaths.get_single_user_id())
+    # Fail rather than silently substituting user 1. resolve_user_id_value
+    # still falls back to the fixed id in single-user mode, where that is
+    # correct; in multi-user mode a job with no owner raises instead of
+    # opening another account's database.
+        return str(resolve_user_id_value(None, allow_none=False))
     return str(owner)
 
 
@@ -317,10 +391,53 @@ def _artifact_dir(
 ) -> Path:
     base_dir = DatabasePaths.get_user_vector_store_dir(user_id) / "embeddings_jobs"
     base_dir.mkdir(parents=True, exist_ok=True)
-    name = root_uuid or job_uuid or f"media_{media_id}"
-    path = base_dir / str(name)
+    name = _validate_artifact_identifier(root_uuid or job_uuid or f"media_{media_id}")
+    base_resolved = base_dir.resolve()
+    path = (base_dir / name).resolve()
+    try:
+        path.relative_to(base_resolved)
+    except ValueError as exc:
+        raise EmbeddingsJobError("Invalid embeddings artifact identifier", retryable=False) from exc
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _validate_artifact_identifier(value: Any) -> str:
+    raw = str(value or "").strip()
+    if (
+        not raw
+        or raw in {".", ".."}
+        or ".." in raw
+        or "/" in raw
+        or "\\" in raw
+        or "\x00" in raw
+    ):
+        raise EmbeddingsJobError("Invalid embeddings artifact identifier", retryable=False)
+    return raw
+
+
+def _resolve_artifact_path(
+    artifact_dir: Path,
+    payload: dict[str, Any],
+    key: str,
+    default_path: Path,
+) -> Path:
+    raw_value = payload.get(key)
+    try:
+        if raw_value in (None, ""):
+            candidate = default_path
+        elif isinstance(raw_value, (str, os.PathLike)):
+            candidate = Path(raw_value)
+        else:
+            raise TypeError(f"{key} must be a filesystem path string")
+        if not candidate.is_absolute():
+            candidate = artifact_dir / candidate
+        artifact_root = artifact_dir.resolve()
+        resolved = candidate.resolve()
+        resolved.relative_to(artifact_root)
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise EmbeddingsJobError(f"Invalid embeddings artifact path for {key}", retryable=False) from exc
+    return resolved
 
 
 def _chunk_artifact_path(base_dir: Path) -> Path:
@@ -492,7 +609,7 @@ async def _handle_chunking_job(
 ) -> tuple[dict[str, Any], bool]:
     force_regenerate = _coerce_bool(payload.get("force_regenerate"))
     artifact_dir = _artifact_dir(user_id, root_uuid, media_id, str(job.get("uuid") or job.get("id")))
-    chunks_path = Path(payload.get("chunks_path") or _chunk_artifact_path(artifact_dir))
+    chunks_path = _resolve_artifact_path(artifact_dir, payload, "chunks_path", _chunk_artifact_path(artifact_dir))
 
     if chunks_path.exists() and not force_regenerate:
         chunks = _read_json(chunks_path)
@@ -560,13 +677,22 @@ async def _handle_embedding_job(
     chunk_overlap: int,
     root_uuid: str | None,
 ) -> dict[str, Any]:
+    unimplemented = unimplemented_provider_message(embedding_provider, embedding_model)
+    if unimplemented:
+        raise EmbeddingsJobError(unimplemented, retryable=False)
+    _refuse_admin_denied_provider(embedding_provider, embedding_model)
     force_regenerate = _coerce_bool(payload.get("force_regenerate"))
     artifact_dir = _artifact_dir(user_id, root_uuid, media_id, str(job.get("uuid") or job.get("id")))
-    chunks_path = Path(payload.get("chunks_path") or _chunk_artifact_path(artifact_dir))
+    chunks_path = _resolve_artifact_path(artifact_dir, payload, "chunks_path", _chunk_artifact_path(artifact_dir))
     if not chunks_path.exists():
         raise EmbeddingsJobError("Chunk artifacts missing for embedding stage", retryable=False)
 
-    embeddings_path = Path(payload.get("embeddings_path") or _embedding_artifact_path(artifact_dir))
+    embeddings_path = _resolve_artifact_path(
+        artifact_dir,
+        payload,
+        "embeddings_path",
+        _embedding_artifact_path(artifact_dir),
+    )
     if embeddings_path.exists() and not force_regenerate:
         stored = _read_json(embeddings_path)
         if isinstance(stored, dict):
@@ -605,7 +731,7 @@ async def _handle_embedding_job(
 
     request_metadata = {"user_id": str(user_id)}
     try:
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import (
             create_embeddings_batch_async,
         )
 
@@ -631,14 +757,14 @@ async def _handle_embedding_job(
                     metadata=request_metadata,
                 )
             except Exception as fallback_exc:
-                raise EmbeddingsJobError(str(fallback_exc), retryable=True) from fallback_exc
+                raise _embedding_failure_job_error(fallback_exc) from fallback_exc
             validation_error = _validate_embeddings_result(embeddings, len(chunk_texts))
             if validation_error:
                 raise EmbeddingsJobError(validation_error, retryable=False) from exc
             embedding_model = FALLBACK_EMBEDDING_MODEL
             embedding_provider = "huggingface"
         else:
-            raise EmbeddingsJobError(str(exc), retryable=True) from exc
+            raise _embedding_failure_job_error(exc) from exc
 
     embeddings_list = _normalize_embeddings(embeddings)
     payload_to_store = {
@@ -670,9 +796,14 @@ async def _handle_storage_job(
 ) -> dict[str, Any]:
     force_regenerate = _coerce_bool(payload.get("force_regenerate"))
     artifact_dir = _artifact_dir(user_id, root_uuid, media_id, str(job.get("uuid") or job.get("id")))
-    chunks_path = Path(payload.get("chunks_path") or _chunk_artifact_path(artifact_dir))
-    embeddings_path = Path(payload.get("embeddings_path") or _embedding_artifact_path(artifact_dir))
-    storage_path = Path(payload.get("storage_path") or _storage_artifact_path(artifact_dir))
+    chunks_path = _resolve_artifact_path(artifact_dir, payload, "chunks_path", _chunk_artifact_path(artifact_dir))
+    embeddings_path = _resolve_artifact_path(
+        artifact_dir,
+        payload,
+        "embeddings_path",
+        _embedding_artifact_path(artifact_dir),
+    )
+    storage_path = _resolve_artifact_path(artifact_dir, payload, "storage_path", _storage_artifact_path(artifact_dir))
 
     if storage_path.exists() and not force_regenerate:
         stored = _read_json(storage_path)
@@ -791,6 +922,10 @@ async def _handle_content_job(
     chunk_overlap: int,
     root_uuid: str | None,
 ) -> dict[str, Any]:
+    unimplemented = unimplemented_provider_message(embedding_provider, embedding_model)
+    if unimplemented:
+        raise EmbeddingsJobError(unimplemented, retryable=False)
+    _refuse_admin_denied_provider(embedding_provider, embedding_model)
     collection_name = payload.get("collection_name")
     document_id = payload.get("document_id")
     has_collection_name = bool(collection_name)
@@ -842,6 +977,10 @@ async def _handle_content_job(
     if result.get("status") != "success" and not allow_zero:
         error = result.get("error") or result.get("message") or "Embedding generation failed"
         retryable = _coerce_bool(result.get("retryable"))
+        if error in ADMIN_REFUSAL_STATUS:
+            # An admin denial in the HF fallback: its code and message, as the other paths fail it (ADR-086).
+            # ponytail: a store outage there (race-only, the head check ran first) is not retried; TASK-13950.221 note.
+            error = f"{error}: {result.get('message')}"
         backoff_seconds = result.get("backoff_seconds")
         if backoff_seconds is not None:
             backoff_seconds = _coerce_int(backoff_seconds, 0)
@@ -934,7 +1073,7 @@ async def _handle_custom_content_job(
 
     request_metadata = {"user_id": str(user_id)}
     try:
-        from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import (
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import (
             create_embeddings_batch_async,
         )
 
@@ -960,14 +1099,14 @@ async def _handle_custom_content_job(
                     metadata=request_metadata,
                 )
             except Exception as fallback_exc:
-                raise EmbeddingsJobError(str(fallback_exc), retryable=True) from fallback_exc
+                raise _embedding_failure_job_error(fallback_exc) from fallback_exc
             validation_error = _validate_embeddings_result(embeddings, 1)
             if validation_error:
                 raise EmbeddingsJobError(validation_error, retryable=False) from exc
             embedding_model = FALLBACK_EMBEDDING_MODEL
             embedding_provider = "huggingface"
         else:
-            raise EmbeddingsJobError(str(exc), retryable=True) from exc
+            raise _embedding_failure_job_error(exc) from exc
 
     embeddings_list = _normalize_embeddings(embeddings)
     metadata = dict(meta)
@@ -1183,10 +1322,17 @@ async def main() -> None:
         retry_backoff_seconds=_coerce_int(os.getenv("EMBEDDINGS_JOBS_RETRY_BACKOFF_SECONDS"), 10),
     )
 
-    jm = _jobs_manager()
-    sdk = WorkerSDK(jm, cfg)
-    logger.info(f"Embeddings Jobs worker starting (queue={queue}, worker_id={worker_id})")
-    await sdk.run(handler=_handle_job)
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
+
+    # Every embeddings call refuses until the override store is loaded (ADR-086); a store that cannot be read
+    # stops the worker before it takes a job.
+    register_moderation_gateway_hooks()
+    async with contextlib.AsyncExitStack() as stack:
+        await _enter_override_store(stack, standalone_llm_provider_overrides())
+        sdk = WorkerSDK(_jobs_manager(), cfg)
+        logger.info(f"Embeddings Jobs worker starting (queue={queue}, worker_id={worker_id})")
+        await sdk.run(handler=_handle_job)
 
 
 if __name__ == "__main__":

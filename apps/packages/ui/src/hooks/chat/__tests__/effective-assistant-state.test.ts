@@ -157,6 +157,52 @@ describe("resolveEffectiveAssistantState", () => {
     })
   })
 
+  it("keeps saved tracked identity when an unrelated global draft changes", () => {
+    expect(
+      resolveEffectiveAssistantState({
+        tracked: {
+          assistantKind: "character",
+          characterId: "char-old",
+          displayName: "Old Character",
+          avatarUrl: "https://cdn.example.test/old.png",
+          systemPromptSnapshot: "Old prompt"
+        },
+        settings: null,
+        draftSelection: {
+          kind: "character",
+          id: "char-new",
+          name: "New Character",
+          avatar_url: "https://cdn.example.test/new.png",
+          system_prompt: "New prompt",
+          metadata: {
+            selectionMode: "tracked"
+          }
+        }
+      })
+    ).toEqual({
+      mode: "tracked_character",
+      kind: "character",
+      id: "char-old",
+      displayName: "Old Character",
+      avatarUrl: "https://cdn.example.test/old.png",
+      systemPromptSnapshot: "Old prompt",
+      source: "tracked"
+    })
+  })
+
+  it("uses tracked draft identity for a fresh conversation", () => {
+    expect(resolveEffectiveAssistantState({
+      draftSelection: { kind: "character", id: "new", name: "New character", metadata: { selectionMode: "tracked" } }
+    })).toMatchObject({ mode: "tracked_character", id: "new", displayName: "New character" })
+  })
+
+  it("keeps a saved persona when a global tracked character preference changes", () => {
+    expect(resolveEffectiveAssistantState({
+      tracked: { assistantKind: "persona", assistantId: "saved-persona" },
+      draftSelection: { kind: "character", id: "other", name: "Other", metadata: { selectionMode: "tracked" } }
+    })).toMatchObject({ mode: "tracked_persona", id: "saved-persona" })
+  })
+
   it("falls back to draft metadata when overlay presentation fields are sparse", () => {
     expect(
       resolveEffectiveAssistantState({

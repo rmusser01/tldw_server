@@ -101,23 +101,29 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
-vi.mock("@tanstack/react-query", () => ({
-  useQuery: (options: Record<string, any>) => {
-    const key = Array.isArray(options.queryKey) ? options.queryKey[0] : null
-    if (key === "playground:chat-linked-research-runs") {
-      queryState.capturedOptions = options
-      return {
-        data: { runs: queryState.linkedRuns },
-        isSuccess: queryState.linkedRunsStatus === "success",
-        isError: queryState.linkedRunsStatus === "error",
-        status: queryState.linkedRunsStatus,
-        errorUpdatedAt: queryState.errorUpdatedAt,
-        dataUpdatedAt: queryState.dataUpdatedAt
+vi.mock("@tanstack/react-query", async (original) => {
+  const actual = await original<typeof import("@tanstack/react-query")>()
+  const queryClient = new actual.QueryClient()
+  return {
+    ...actual,
+    useQueryClient: () => queryClient,
+    useQuery: (options: Record<string, any>) => {
+      const key = Array.isArray(options.queryKey) ? options.queryKey[0] : null
+      if (key === "playground:chat-linked-research-runs") {
+        queryState.capturedOptions = options
+        return {
+          data: { runs: queryState.linkedRuns },
+          isSuccess: queryState.linkedRunsStatus === "success",
+          isError: queryState.linkedRunsStatus === "error",
+          status: queryState.linkedRunsStatus,
+          errorUpdatedAt: queryState.errorUpdatedAt,
+          dataUpdatedAt: queryState.dataUpdatedAt
+        }
       }
+      return { data: [], isSuccess: true, isError: false, status: "success", errorUpdatedAt: 0, dataUpdatedAt: 1 }
     }
-    return { data: [], isSuccess: true, isError: false, status: "success", errorUpdatedAt: 0, dataUpdatedAt: 1 }
   }
-}))
+})
 
 vi.mock("@plasmohq/storage/hook", () => ({
   useStorage: () => [false]
@@ -167,6 +173,16 @@ const setLinkedRunError = () => {
   queryState.linkedRunsStatus = "error"
   queryState.errorUpdatedAt += 1
 }
+
+// TanStack passes refetchInterval the query; failures are counted from its state.
+const pollInterval = (runs: unknown[]) =>
+  queryState.capturedOptions?.refetchInterval?.({
+    state: {
+      data: { runs },
+      status: queryState.linkedRunsStatus,
+      errorUpdatedAt: queryState.errorUpdatedAt
+    }
+  })
 
 const renderChat = (extraProps?: Record<string, unknown>) =>
   render(
@@ -689,11 +705,7 @@ describe("PlaygroundChat linked research status integration", () => {
     ])
 
     const { rerender } = renderChat()
-    expect(
-      queryState.capturedOptions?.refetchInterval?.({
-        state: { data: { runs: queryState.linkedRuns } }
-      })
-    ).toBe(5_000)
+    expect(pollInterval(queryState.linkedRuns)).toBe(5_000)
 
     setLinkedRuns([
       {
@@ -707,38 +719,22 @@ describe("PlaygroundChat linked research status integration", () => {
       }
     ])
     rerender(renderChatTree())
-    expect(
-      queryState.capturedOptions?.refetchInterval?.({
-        state: { data: { runs: queryState.linkedRuns } }
-      })
-    ).toBe(30_000)
+    expect(pollInterval(queryState.linkedRuns)).toBe(30_000)
 
     setLinkedRunError()
     rerender(renderChatTree())
     await waitFor(() =>
-      expect(
-        queryState.capturedOptions?.refetchInterval?.({
-          state: { data: { runs: [{ status: "completed" }] } }
-        })
-      ).toBe(30_000)
+      expect(pollInterval([{ status: "completed" }])).toBe(30_000)
     )
     setLinkedRunError()
     rerender(renderChatTree())
     await waitFor(() =>
-      expect(
-        queryState.capturedOptions?.refetchInterval?.({
-          state: { data: { runs: [{ status: "completed" }] } }
-        })
-      ).toBe(30_000)
+      expect(pollInterval([{ status: "completed" }])).toBe(30_000)
     )
     setLinkedRunError()
     rerender(renderChatTree())
     await waitFor(() =>
-      expect(
-        queryState.capturedOptions?.refetchInterval?.({
-          state: { data: { runs: [{ status: "completed" }] } }
-        })
-      ).toBe(60_000)
+      expect(pollInterval([{ status: "completed" }])).toBe(60_000)
     )
 
     setLinkedRuns([
@@ -754,11 +750,7 @@ describe("PlaygroundChat linked research status integration", () => {
     ])
     rerender(renderChatTree())
     await waitFor(() =>
-      expect(
-        queryState.capturedOptions?.refetchInterval?.({
-          state: { data: { runs: queryState.linkedRuns } }
-        })
-      ).toBe(30_000)
+      expect(pollInterval(queryState.linkedRuns)).toBe(30_000)
     )
   })
 

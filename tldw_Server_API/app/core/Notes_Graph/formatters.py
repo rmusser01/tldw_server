@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tldw_Server_API.app.api.v1.schemas.notes_graph import NoteGraphResponse
+from tldw_Server_API.app.core.Notes_Graph.graph_models import NoteGraphResponse
 
 
 def to_cytoscape(graph: NoteGraphResponse) -> dict[str, Any]:
@@ -42,6 +42,8 @@ def to_cytoscape(graph: NoteGraphResponse) -> dict[str, Any]:
             data["tag_count"] = node.tag_count
         if node.primary_source_id is not None:
             data["primary_source_id"] = node.primary_source_id
+        if node.has_note_links is not None:
+            data["has_note_links"] = node.has_note_links
         cy_nodes.append({"data": data})
 
     cy_edges = []
@@ -57,9 +59,13 @@ def to_cytoscape(graph: NoteGraphResponse) -> dict[str, Any]:
             data["weight"] = edge.weight
         if edge.label is not None:
             data["label"] = edge.label
+        if edge.evidence is not None:
+            data["evidence"] = edge.evidence.model_dump(mode="json")
+        if edge.evidence_omitted is not None:
+            data["evidence_omitted"] = edge.evidence_omitted
         cy_edges.append({"data": data})
 
-    return {
+    response = {
         "elements": {
             "nodes": cy_nodes,
             "edges": cy_edges,
@@ -70,4 +76,8 @@ def to_cytoscape(graph: NoteGraphResponse) -> dict[str, Any]:
         "cursor": graph.cursor,
         "limits": graph.limits.model_dump(),
         "radius_cap_applied": graph.radius_cap_applied,
+        "suggestions_authorized": graph.suggestions_authorized,
     }
+    if graph.semantic_status is not None:
+        response["semantic_status"] = graph.semantic_status.model_dump(mode="json")
+    return response

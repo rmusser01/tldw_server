@@ -8,13 +8,14 @@ import socket
 import subprocess  # nosec B404
 import sys
 import time
+import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 
 @dataclass(frozen=True)
@@ -41,9 +42,10 @@ def _poll_url(url: str, timeout: float = 2.0) -> int:
         raise ValueError(f"Unsupported health check URL scheme: {parsed.scheme}")
 
     request = Request(url, method="GET")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         # URL scheme is constrained to HTTP(S) above before opening.
-        with urlopen(request, timeout=timeout) as response:  # nosec B310
+        with opener.open(request, timeout=timeout) as response:
             return int(response.status)
     except HTTPError as exc:
         return int(exc.code)
@@ -88,8 +90,8 @@ def wait_for_health(
     raise TimeoutError(f"Timed out waiting for {health_url}; last error: {last_error}")
 
 
-def wait_for_readiness(base_url: str, timeout_seconds: float = 30.0) -> None:
-    """Wait for one of the supported readiness endpoints to return HTTP 2xx."""
+def wait_for_readiness(base_url: str, timeout_seconds: float = 30.0) -> str:
+    """Wait for one of the supported readiness endpoints to return HTTP 2xx and return it."""
     deadline = time.monotonic() + timeout_seconds
     readiness_urls = (
         f"{base_url.rstrip('/')}/ready",
@@ -102,7 +104,7 @@ def wait_for_readiness(base_url: str, timeout_seconds: float = 30.0) -> None:
             try:
                 status = _poll_url(readiness_url)
                 if 200 <= status < 300:
-                    return
+                    return readiness_url
                 last_error = f"{readiness_url} returned HTTP {status}"
             except Exception as exc:  # noqa: BLE001 - retain last transient startup error.
                 last_error = exc

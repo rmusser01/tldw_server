@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -8,6 +9,39 @@ from tldw_Server_API.app.api.v1.schemas.pagination import (
     OffsetPaginationMeta,
     validate_offset_pagination_aliases,
 )
+from tldw_Server_API.app.core.claims_analytics_export_contract import (
+    CLAIMS_ANALYTICS_EXPORT_EVENT_TYPE_MAX_CHARS,
+    CLAIMS_ANALYTICS_EXPORT_MODEL_MAX_CHARS,
+    CLAIMS_ANALYTICS_EXPORT_PROVIDER_MAX_CHARS,
+    CLAIMS_ANALYTICS_EXPORT_SEVERITY_MAX_CHARS,
+    CLAIMS_ANALYTICS_EXPORT_TIMESTAMP_MAX_CHARS,
+    CLAIMS_ANALYTICS_EXPORT_WORKSPACE_ID_MAX_CHARS,
+)
+
+# Core-owned since TASK-13950.15; re-exported for the API layer.
+from tldw_Server_API.app.core.Claims_Extraction.claims_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
+    FVAAdjudicationResult,
+    FVAClaimResult,
+    FVAEvidenceItem,
+)
+
+
+class ClaimsClusterRebuildAccepted(BaseModel):
+    """Immutable reference to accepted work; status remains Jobs-owned."""
+
+    job_id: int = Field(gt=0, strict=True)
+    job_uuid: UUID
+    status_url: str
+    reused: bool
+
+
+class ClaimsClusterRebuildConflict(BaseModel):
+    """An authorized identity for the work conflicting with this request."""
+
+    code: Literal["claims_cluster_active_conflict", "claims_cluster_request_conflict"]
+    job_id: int = Field(gt=0, strict=True)
+    job_uuid: UUID
+    status_url: str
 
 
 def _default_offset_pagination_aliases(response):
@@ -411,13 +445,34 @@ class ClaimsAnalyticsExportFilters(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    workspace_id: str | None = Field(default=None)
-    event_type: str | None = Field(default=None)
-    severity: str | None = Field(default=None)
-    provider: str | None = Field(default=None)
-    model: str | None = Field(default=None)
-    start_time: str | None = Field(default=None)
-    end_time: str | None = Field(default=None)
+    workspace_id: str | None = Field(
+        default=None,
+        max_length=CLAIMS_ANALYTICS_EXPORT_WORKSPACE_ID_MAX_CHARS,
+    )
+    event_type: str | None = Field(
+        default=None,
+        max_length=CLAIMS_ANALYTICS_EXPORT_EVENT_TYPE_MAX_CHARS,
+    )
+    severity: str | None = Field(
+        default=None,
+        max_length=CLAIMS_ANALYTICS_EXPORT_SEVERITY_MAX_CHARS,
+    )
+    provider: str | None = Field(
+        default=None,
+        max_length=CLAIMS_ANALYTICS_EXPORT_PROVIDER_MAX_CHARS,
+    )
+    model: str | None = Field(
+        default=None,
+        max_length=CLAIMS_ANALYTICS_EXPORT_MODEL_MAX_CHARS,
+    )
+    start_time: str | None = Field(
+        default=None,
+        max_length=CLAIMS_ANALYTICS_EXPORT_TIMESTAMP_MAX_CHARS,
+    )
+    end_time: str | None = Field(
+        default=None,
+        max_length=CLAIMS_ANALYTICS_EXPORT_TIMESTAMP_MAX_CHARS,
+    )
 
 
 class ClaimsAnalyticsExportPagination(BaseModel):
@@ -449,6 +504,10 @@ class ClaimsAnalyticsExportResponse(BaseModel):
     status: str
     download_url: str | None = None
     created_at: str | None = None
+    job_id: int | None = None
+    job_status: str | None = None
+    error_code: str | None = None
+    snapshot_at: str | None = None
 
 
 class ClaimsAnalyticsExportPaginationMeta(BaseModel):
@@ -475,6 +534,10 @@ class ClaimsAnalyticsExportListItem(BaseModel):
     filters: ClaimsAnalyticsExportFilters | None = None
     pagination: ClaimsAnalyticsExportPaginationMeta | None = None
     error_message: str | None = None
+    job_id: int | None = None
+    job_status: str | None = None
+    error_code: str | None = None
+    snapshot_at: str | None = None
 
 
 class ClaimsAnalyticsExportListResponse(BaseModel):
@@ -675,6 +738,15 @@ class ClaimsAnalyticsRebuildHealth(BaseModel):
     stale: bool
 
 
+class ClaimsJobsReadOnlySummary(BaseModel):
+    """Read-only Claims Jobs status summary for dashboards."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    domain: str
+    counts: dict[str, int] = Field(default_factory=dict)
+
+
 class ClaimsAnalyticsDashboardResponse(BaseModel):
     """Dashboard-ready claims analytics payload."""
 
@@ -694,6 +766,7 @@ class ClaimsAnalyticsDashboardResponse(BaseModel):
     unsupported_ratios: ClaimsAnalyticsUnsupportedRatios
     provider_usage: list[ClaimsAnalyticsProviderUsage] = Field(default_factory=list)
     rebuild_health: ClaimsAnalyticsRebuildHealth | None = None
+    claims_jobs: ClaimsJobsReadOnlySummary | None = None
 
 
 # =============================================================================
@@ -750,48 +823,6 @@ class FVAVerifyRequest(BaseModel):
     )
     top_k: int = Field(default=10, ge=1, le=100, description="Number of documents to retrieve.")
     fva_config: FVAConfigRequest | None = Field(default=None, description="FVA pipeline configuration.")
-
-
-class FVAEvidenceItem(BaseModel):
-    """Evidence item for FVA verification results."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    doc_id: str = Field(..., description="Document ID.")
-    snippet: str = Field(..., description="Evidence snippet text.")
-    score: float = Field(..., description="Evidence relevance score.")
-    stance: str | None = Field(default=None, description="Evidence stance: supports, contradicts, neutral.")
-    confidence: float | None = Field(default=None, description="Stance assessment confidence.")
-
-
-class FVAAdjudicationResult(BaseModel):
-    """Adjudication details from FVA pipeline."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    support_score: float = Field(..., description="Aggregate supporting evidence score.")
-    contradict_score: float = Field(..., description="Aggregate contradicting evidence score.")
-    contestation_score: float = Field(..., description="Evidence balance (0=one-sided, 1=balanced).")
-    rationale: str = Field(..., description="Adjudication rationale explaining the verdict.")
-
-
-class FVAClaimResult(BaseModel):
-    """Verification result for a single claim from FVA pipeline."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    claim_text: str = Field(..., description="Original claim text.")
-    claim_type: str | None = Field(default=None, description="Claim type classification.")
-    original_status: str = Field(..., description="Status from initial verification.")
-    final_status: str = Field(..., description="Status after FVA adjudication.")
-    confidence: float = Field(..., description="Final verification confidence.")
-    falsification_triggered: bool = Field(..., description="Whether falsification was triggered.")
-    anti_context_found: int = Field(..., description="Number of anti-context documents found.")
-    supporting_evidence: list[FVAEvidenceItem] = Field(default_factory=list)
-    contradicting_evidence: list[FVAEvidenceItem] = Field(default_factory=list)
-    adjudication: FVAAdjudicationResult | None = Field(default=None)
-    rationale: str | None = Field(default=None, description="Verification rationale.")
-    processing_time_ms: float = Field(..., description="Processing time in milliseconds.")
 
 
 class FVAVerifyResponse(BaseModel):

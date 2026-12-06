@@ -1,3 +1,5 @@
+import DOMPurify from "dompurify"
+
 import type {
   ScrapedItem,
   ScrapedItemSortMode,
@@ -5,6 +7,7 @@ import type {
   WatchlistItemSavedViewFilters,
   WatchlistSource
 } from "@/types/watchlists"
+import { safeImageUrl } from "@/utils/image-utils"
 
 export const SOURCE_LOAD_PAGE_SIZE = 200
 export const SOURCE_LOAD_MAX_ITEMS = 1000
@@ -15,6 +18,7 @@ export const ITEM_PAGE_SIZE = 25
 export const ITEM_PAGE_SIZE_OPTIONS = [20, 25, 50, 100] as const
 export const ITEMS_PAGE_SIZE_STORAGE_KEY = "watchlists:items:page-size"
 export const ITEMS_SORT_MODE_STORAGE_KEY = "watchlists:items:sort-mode"
+export const ITEMS_GROUP_STORIES_STORAGE_KEY = "watchlists:items:group-stories"
 export const ITEMS_VIEW_PRESETS_STORAGE_KEY = "watchlists:items:view-presets"
 export const DEFAULT_ITEMS_SORT_MODE = "newest"
 
@@ -88,9 +92,9 @@ export const normalizeItemsSortMode = (value: unknown): ItemsSortMode => {
 
 export const toServerItemSortMode = (value: unknown): ScrapedItemSortMode => {
   const normalized = normalizeItemsSortMode(value)
-  if (normalized === "oldest") return "created_asc"
+  if (normalized === "oldest") return "published_asc"
   if (normalized === "unreadFirst") return "unread_first"
-  return "created_desc"
+  return "published_desc"
 }
 
 const uniquePresetsById = (
@@ -458,16 +462,12 @@ const stripHtmlTagsWithoutRegex = (value: string): string => {
 
 export const stripHtmlToText = (value: string): string => {
   if (!value) return ""
-  if (typeof DOMParser !== "undefined") {
-    try {
-      const doc = new DOMParser().parseFromString(value, "text/html")
-      doc.querySelectorAll("script, style").forEach((node) => node.remove())
-      return (doc.body?.textContent || "").replace(/\s+/g, " ").trim()
-    } catch {
-      // Fall through to non-DOM fallback.
-    }
-  }
-  return decodeCommonEntities(stripHtmlTagsWithoutRegex(value))
+  if (typeof DOMPurify.sanitize !== "function") return ""
+  const sanitized = DOMPurify.sanitize(value, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ["script", "style"]
+  })
+  return decodeCommonEntities(stripHtmlTagsWithoutRegex(sanitized))
     .replace(/\s+/g, " ")
     .trim()
 }
@@ -485,11 +485,48 @@ export const shouldReloadItemsAfterReviewMutation = (
 export const extractImageUrl = (value: string | null | undefined): string | null => {
   if (!value) return null
 
-  const htmlMatch = value.match(/<img[^>]+src=["']([^"']+)["']/i)
-  if (htmlMatch?.[1]) return htmlMatch[1]
+  for (const match of value.matchAll(/<img\b[^>]*?\s+src\s*=\s*["']([^"']+)["']/gi)) {
+    const safeUrl = safeImageUrl(match[1])
+    if (safeUrl) return safeUrl
+  }
 
-  const markdownMatch = value.match(/!\[[^\]]*]\((https?:\/\/[^)\s]+)\)/i)
-  if (markdownMatch?.[1]) return markdownMatch[1]
+  for (const match of value.matchAll(/!\[[^\]]*]\(([^)\s]+)\)/gi)) {
+    const safeUrl = safeImageUrl(match[1])
+    if (safeUrl) return safeUrl
+  }
 
   return null
+}
+
+export interface ArrangedStories<T> {
+  items: T[]
+  /** How many feeds report the story that starts at this update. */
+  feedsByFirstItem: Map<number, number>
+  storyItemIds: Set<number>
+}
+
+/** Puts each story's updates together, where its first update stood. */
+export const arrangeByStory = <T extends { id: number; source_id: number }>(
+  items: T[],
+  stories: number[][]
+): ArrangedStories<T> => {
+  const byId = new Map(items.map((item) => [item.id, item]))
+  const members = new Map<number, T[]>()
+  const storyItemIds = new Set<number>()
+  const feedsByFirstItem = new Map<number, number>()
+
+  stories.forEach((ids) => {
+    const story = ids.map((id) => byId.get(id)).filter((item): item is T => item !== undefined)
+    if (story.length < 2) return
+    members.set(story[0].id, story)
+    feedsByFirstItem.set(story[0].id, new Set(story.map((item) => item.source_id)).size)
+    story.forEach((item) => storyItemIds.add(item.id))
+  })
+
+  if (members.size === 0) return { items, feedsByFirstItem, storyItemIds }
+  return {
+    items: items.flatMap((item) => members.get(item.id) ?? (storyItemIds.has(item.id) ? [] : [item])),
+    feedsByFirstItem,
+    storyItemIds
+  }
 }

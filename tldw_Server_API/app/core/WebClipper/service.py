@@ -6,24 +6,14 @@ import base64
 import hashlib
 import json
 import mimetypes
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote
 
-from tldw_Server_API.app.core.WebClipper.schemas import (
-    WebClipperAttachmentRecord,
-    WebClipperEnrichmentPayload,
-    WebClipperEnrichmentResponse,
-    WebClipperSaveRequest,
-    WebClipperSaveResponse,
-    WebClipperSavedNote,
-    WebClipperStatusResponse,
-    WebClipperWorkspacePlacement,
-    validate_capture_metadata_json_size,
-)
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
     CharactersRAGDB,
@@ -34,18 +24,51 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError as MediaConflictError,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError as MediaDatabaseError,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     InputError as MediaInputError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
+from tldw_Server_API.app.core.Notes.organization_capture import (
+    active_coordinator,
+    capture_note_upsert,
+    stable_note_id,
+)
+from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import GuardedProductMutation
+from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import NotesOrganizationPreflightError
+from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
+    SyncServerOriginBatchIdempotencyConflictError,
+    SyncServerOriginBatchMaterializationError,
+)
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Utils.Utils import sanitize_filename
+from tldw_Server_API.app.core.WebClipper.enrichment import (
+    MACHINE_LIMIT,
+    SUMMARY_LIMITS,
+    EnrichmentUpdate,
+    merge_delivery,
+    render_prior_section,
+)
+from tldw_Server_API.app.core.WebClipper.schemas import (
+    WebClipperAttachmentRecord,
+    WebClipperEnrichmentPayload,
+    WebClipperEnrichmentResponse,
+    WebClipperOutcomeState,
+    WebClipperSavedNote,
+    WebClipperSaveRequest,
+    WebClipperSaveResponse,
+    WebClipperStatusResponse,
+    WebClipperWorkspacePlacement,
+    validate_capture_metadata_json_size,
+)
 
 _NOTES_ATTACHMENTS_DIRNAME = "notes_attachments"
 _NOTES_ATTACHMENT_META_SUFFIX = ".meta.json"
 _MAX_VISIBLE_BODY_INLINE = 12_000
-_MAX_OCR_INLINE = 1_500
-_MAX_VLM_INLINE = 1_000
-_MAX_MACHINE_INLINE = 2_500
 _MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 _ALLOWED_ATTACHMENT_MEDIA_TYPES: frozenset[str] = frozenset(
     {
@@ -63,9 +86,10 @@ _ALLOWED_ATTACHMENT_MEDIA_TYPES: frozenset[str] = frozenset(
 _BLOCKED_ATTACHMENT_SUFFIXES: frozenset[str] = frozenset({".htm", ".html", ".svg"})
 _FULL_EXTRACT_SPILLOVER_THRESHOLD = 20_000
 _TRUNCATION_MARKER = "Truncated. Full extract preserved in clip metadata."
-_ENRICHMENT_SECTION_START = "<!-- web-clipper-enrichment:start -->"
-_ENRICHMENT_SECTION_END = "<!-- web-clipper-enrichment:end -->"
 _WEB_CLIPPER_SOURCE_PREFIX = "web-clipper"
+_WEB_CLIPPER_CAPTURE_ROUTING_KEY = "web_clipper_capture_v1"
+_MAX_CAPTURED_AT_LENGTH = 128
+_MAX_CLIP_ID_LENGTH = 256
 WorkspaceSourceJobEnqueuer = Callable[[str, dict[str, Any]], None]
 
 
@@ -85,6 +109,15 @@ class WebClipperService:
 
     def save_clip(self, request: WebClipperSaveRequest) -> WebClipperSaveResponse:
         """Create or update the canonical note and optional workspace placement."""
+        descriptor = request.capture_metadata.get("web_capture_v1")
+        if descriptor is not None:
+            full_extract = str(request.content.full_extract or "").strip()
+            if not full_extract:
+                raise InputError("web_capture_v1 requires non-empty full_extract.")
+            digest = hashlib.sha256(full_extract.encode("utf-8")).hexdigest()
+            if digest != descriptor["content_sha256"]:
+                raise InputError("web_capture_v1 SHA-256 does not match full_extract.")
+        existing_document = self._document_for_save(request.clip_id)
         warnings: list[str] = []
         analysis_state = self._current_analysis_state(request.clip_id)
         self._record_requested_enhancements(analysis_state, request)
@@ -95,68 +128,132 @@ class WebClipperService:
             fallback_full_extract=request.content.full_extract,
         )
         note_title = self._resolve_note_title(request)
+        note_id = self._note_id_for_clip(request.clip_id, existing_document)
+        coordinator = active_coordinator(self.db, user_id=self.user_id)
         try:
-            with self.db.transaction() as conn:
-                existing_note = self._fetch_note_row(request.clip_id, conn=conn)
-                existing_document = self.db._fetch_note_clipper_document_row(
-                    column="clip_id",
-                    value=request.clip_id,
-                    conn=conn,
+            if coordinator is not None:
+                request_fingerprint = self._active_sync_request_fingerprint(
+                    coordinator,
+                    request,
                 )
+                replay = coordinator.replay_request_plan(
+                    source="web-clipper",
+                    idempotency_key=request_fingerprint,
+                    request_fingerprint=request_fingerprint,
+                    result_domain="notes.note",
+                )
+                existing_note = self.db.get_note_by_id(note_id)
+                if replay is None and existing_note is not None and existing_document is None:
+                    raise _ClipIdCollisionError(
+                        "The canonical WebClipper note identity is already in use.",
+                        entity="notes",
+                        entity_id=note_id,
+                    )
                 capture_metadata = self._merge_capture_metadata(existing_document, request)
                 note_content = self._render_note_content(
                     request=request,
                     visible_body=visible_body,
                     analysis=analysis_state,
+                    prior_content=str(existing_note.get("content") or "") if existing_note else "",
                     capture_metadata=capture_metadata,
                 )
-                if existing_note is not None and existing_document is None:
-                    raise _ClipIdCollisionError(
-                        "A non-clipper note already exists with this clip_id.",
-                        entity="notes",
-                        entity_id=request.clip_id,
+                folder_paths: list[str] | None = None
+                if request.note.folder_id is not None:
+                    folder = next(
+                        (row for row in self.db.list_note_folders() if int(row["id"]) == int(request.note.folder_id)),
+                        None,
                     )
-                if existing_note is None:
-                    note_id = self.db.add_note(
-                        title=note_title,
-                        content=note_content,
-                        note_id=request.clip_id,
+                    if folder is None:
+                        warnings.append(f"Folder '{request.note.folder_id}' was not found.")
+                    else:
+                        folder_paths = [str(folder["path"])]
+                persisted_note = capture_note_upsert(
+                    coordinator,
+                    note_id=note_id,
+                    title=note_title,
+                    content=note_content,
+                    keywords=request.note.keywords,
+                    folder_paths=folder_paths,
+                    expected_version=(int(existing_note["version"]) if existing_note is not None else None),
+                    source="web-clipper",
+                    key=request_fingerprint,
+                    request_fingerprint=request_fingerprint,
+                    server_routing_metadata=self._capture_routing_metadata(capture_metadata),
+                )
+                if replay is not None:
+                    note_content = str(persisted_note.get("content") or "")
+                    captured_at = self._capture_date_from_replay(replay, note_id=note_id)
+                    if not captured_at:
+                        raise SyncStoreError("WebClipper replay metadata is incomplete")
+                    capture_metadata["captured_at"] = captured_at
+                    try:
+                        capture_metadata = validate_capture_metadata_json_size(capture_metadata)
+                    except ValueError as exc:
+                        raise InputError(str(exc)) from exc
+                try:
+                    with self.db.savepoint_transaction() as conn:
+                        self._save_capture_sidecar(
+                            conn, request, note_id, capture_metadata, content_budget, int(persisted_note["version"]),
+                        )
+                except CharactersRAGDBError as exc:
+                    raise SyncStoreError("WebClipper sidecar projection is incomplete") from exc
+            else:
+                with self.db.transaction() as conn:
+                    existing_document = self._document_for_save(
+                        request.clip_id,
                         conn=conn,
                     )
-                    if note_id is None:
-                        raise CharactersRAGDBError("Failed to create canonical clip note.")  # noqa: TRY003
-                else:
-                    updates: dict[str, Any] = {}
-                    if str(existing_note.get("title") or "") != note_title:
-                        updates["title"] = note_title
-                    if str(existing_note.get("content") or "") != note_content:
-                        updates["content"] = note_content
-                    if updates:
-                        self.db.update_note(
-                            note_id=request.clip_id,
-                            update_data=updates,
-                            expected_version=int(existing_note["version"]),
+                    note_id = self._note_id_for_clip(request.clip_id, existing_document)
+                    existing_note = self._fetch_note_row(note_id, conn=conn)
+                    capture_metadata = self._merge_capture_metadata(existing_document, request)
+                    if existing_document is not None:
+                        existing_note, existing_document = self._locked_clip(request.clip_id, conn)
+                        capture_metadata = self._merge_capture_metadata(existing_document, request)
+                    analysis_state = self._normalize_json_dict((existing_document or {}).get("analysis_json"))
+                    self._record_requested_enhancements(analysis_state, request)
+                    note_content = self._render_note_content(
+                        request=request,
+                        visible_body=visible_body,
+                        analysis=analysis_state,
+                        prior_content=str(existing_note.get("content") or "") if existing_note else "",
+                        capture_metadata=capture_metadata,
+                    )
+                    if existing_note is not None and existing_document is None:
+                        raise _ClipIdCollisionError(
+                            "The canonical WebClipper note identity is already in use.",
+                            entity="notes",
+                            entity_id=note_id,
+                        )
+                    if existing_note is None:
+                        created_note_id = self.db.add_note(
+                            title=note_title,
+                            content=note_content,
+                            note_id=note_id,
                             conn=conn,
                         )
+                        if created_note_id is None:
+                            raise CharactersRAGDBError("Failed to create canonical clip note.")  # noqa: TRY003
+                    else:
+                        updates: dict[str, Any] = {}
+                        if str(existing_note.get("title") or "") != note_title:
+                            updates["title"] = note_title
+                        if str(existing_note.get("content") or "") != note_content:
+                            updates["content"] = note_content
+                        if updates:
+                            self.db.update_note(
+                                note_id=note_id,
+                                update_data=updates,
+                                expected_version=int(existing_note["version"]),
+                                conn=conn,
+                            )
 
-                persisted_note = self._fetch_note_row(request.clip_id, conn=conn)
-                if persisted_note is None:
-                    raise CharactersRAGDBError("Canonical clip note could not be reloaded after save.")  # noqa: TRY003
+                    persisted_note = self._fetch_note_row(note_id, conn=conn)
+                    if persisted_note is None:
+                        raise CharactersRAGDBError("Canonical clip note could not be reloaded after save.")  # noqa: TRY003
 
-                current_analysis_state = self._current_analysis_state(request.clip_id)
-                self._record_requested_enhancements(current_analysis_state, request)
-                self.db.upsert_note_clipper_document(
-                    clip_id=request.clip_id,
-                    note_id=request.clip_id,
-                    clip_type=request.clip_type,
-                    source_url=request.source_url,
-                    source_title=request.source_title,
-                    capture_metadata=capture_metadata,
-                    enrichments=current_analysis_state,
-                    content_budget=content_budget,
-                    source_note_version=int(persisted_note["version"]),
-                    conn=conn,
-                )
+                    self._save_capture_sidecar(
+                        conn, request, note_id, capture_metadata, content_budget, int(persisted_note["version"]),
+                    )
         except _ClipIdCollisionError:
             raise
         except (CharactersRAGDBError, ConflictError) as exc:
@@ -167,18 +264,20 @@ class WebClipperService:
                 workspace_placement=None,
                 attachments=[],
                 warnings=[f"Canonical note save failed: {exc}"],
-                note_id=request.clip_id,
+                note_id=note_id,
                 workspace_placement_saved=False,
                 workspace_placement_count=0,
             )
 
-        note_summary = self._build_note_summary(self._require_note(request.clip_id))
+        note_id = str(persisted_note["id"])
+        note_summary = self._build_note_summary(self._require_note(note_id))
 
-        self._sync_keywords(request.clip_id, request.note.keywords, warnings)
-        self._sync_note_folder(request.clip_id, request.note.folder_id, warnings)
+        if coordinator is None:
+            self._sync_keywords(note_id, request.note.keywords, warnings)
+            self._sync_note_folder(note_id, request.note.folder_id, warnings)
 
         attachments = self._persist_attachments(
-            note_id=request.clip_id,
+            note_id=note_id,
             attachments=[*request.attachments, *generated_attachments],
             warnings=warnings,
         )
@@ -192,7 +291,7 @@ class WebClipperService:
                     note_summary=note_summary,
                     note_content=note_content,
                 )
-            except (CharactersRAGDBError, ConflictError, InputError) as exc:
+            except (CharactersRAGDBError, ConflictError, InputError, BackendDatabaseError) as exc:
                 warnings.append(f"Workspace placement failed: {exc}")
             else:
                 if self.promote_workspace_sources:
@@ -206,7 +305,7 @@ class WebClipperService:
                             workspace_id=request.workspace.workspace_id,
                             source=workspace_source,
                         )
-                    except (CharactersRAGDBError, ConflictError, InputError) as exc:
+                    except (CharactersRAGDBError, ConflictError, InputError, BackendDatabaseError) as exc:
                         warnings.append(f"Workspace source promotion failed: {exc}")
 
         status = self._derive_save_status(
@@ -222,19 +321,17 @@ class WebClipperService:
             "run_ocr": request.enhancements.run_ocr,
             "run_vlm": request.enhancements.run_vlm,
         }
-        latest_analysis_state = self._current_analysis_state(request.clip_id)
-        self._record_requested_enhancements(latest_analysis_state, request)
-        self.db.upsert_note_clipper_document(
-            clip_id=request.clip_id,
-            note_id=request.clip_id,
-            clip_type=request.clip_type,
-            source_url=request.source_url,
-            source_title=request.source_title,
-            capture_metadata=capture_metadata,
-            enrichments=latest_analysis_state,
-            content_budget=final_content_budget,
-            source_note_version=note_summary.version,
-        )
+        try:
+            with self.db.savepoint_transaction() as conn:
+                self._save_capture_sidecar(
+                    conn, request, note_id, capture_metadata, final_content_budget, note_summary.version, final=True,
+                )
+        except ConflictError:
+            raise
+        except CharactersRAGDBError as exc:
+            if coordinator is not None:
+                raise SyncStoreError("WebClipper sidecar projection is incomplete") from exc
+            raise
         return WebClipperSaveResponse(
             clip_id=request.clip_id,
             status=status,
@@ -249,12 +346,14 @@ class WebClipperService:
 
     def get_clip_status(self, clip_id: str) -> WebClipperStatusResponse:
         """Return the canonical note, placements, attachments, and analysis for a clip."""
+        clip_id = self._normalized_clip_id(clip_id)
         clip_document = self._require_clip_document(clip_id)
-        note = self._require_note(clip_id)
+        note_id = str(clip_document["note_id"])
+        note = self._require_note(note_id)
         placements = [
-            self._placement_response_from_row(row) for row in self.db.list_note_clipper_workspace_placements(clip_id)
+            self._placement_response_from_row(row) for row in self.db.workspace_store.list_note_clipper_workspace_placements(clip_id)
         ]
-        attachments = self._list_attachments(note_id=clip_id)
+        attachments = self._list_attachments(note_id=note_id)
         analysis = self._normalize_json_dict(clip_document.get("analysis_json"))
         content_budget = self._normalize_json_dict(clip_document.get("content_budget_json"))
         status = str(content_budget.get("last_save_status") or "saved")
@@ -262,7 +361,7 @@ class WebClipperService:
             status = "saved"
         return WebClipperStatusResponse(
             clip_id=clip_id,
-            status=status,
+            status=cast(WebClipperOutcomeState, status),
             note=self._build_note_summary(note),
             workspace_placements=placements,
             attachments=attachments,
@@ -276,71 +375,187 @@ class WebClipperService:
         payload: WebClipperEnrichmentPayload,
     ) -> WebClipperEnrichmentResponse:
         """Persist OCR/VLM structured output and append inline summaries safely."""
+        clip_id = self._normalized_clip_id(clip_id)
         if payload.clip_id != clip_id:
             raise InputError("clip_id path and payload clip_id must match.")  # noqa: TRY003
 
-        clip_document = self._require_clip_document(clip_id)
-        note = self._require_note(clip_id)
-        analysis = self._normalize_json_dict(clip_document.get("analysis_json"))
+        with self.db.savepoint_transaction() as conn:
+            note, document = self._locked_clip(clip_id, conn)
+            version = int(note["version"])
+            content = str(note.get("content") or "")
+            analysis = self._normalize_json_dict(document.get("analysis_json"))
+            update = merge_delivery(analysis, content, version, payload)
+            # An unchanged summary only updates local evidence. Re-enter Sync for
+            # an actual content edit or to finish its previously committed projection.
+            replay_sync = (
+                update.inline_applied
+                and payload.source_note_version != version
+                and update.analysis[payload.enrichment_type].get("sync_projection") is True
+            )
+            coordinator = (
+                active_coordinator(self.db, user_id=self.user_id) if update.content != content or replay_sync else None
+            )
+            if coordinator is None:
+                if update.content != content:
+                    self.db.update_note(note["id"], {"content": update.content}, expected_version=version, conn=conn)
+                    version += 1
+                if update.analysis != analysis:
+                    self._write_analysis(conn, document, update.analysis, version)
+                return self._enrichment_response(payload, update, version)
 
-        trimmed_summary = self._truncate_inline_summary(
-            payload.enrichment_type,
-            payload.inline_summary,
+        # Sync owns the canonical note and its durable envelope. Release the planning
+        # lock before entering Sync; acquire the product locks again at materialization.
+        # Only one inline edit can consume a note revision. Independent kinds
+        # use the same durable slot but have distinct immutable request fingerprints.
+        key = coordinator.request_fingerprint(
+            "web-clipper.inline", {"clip": clip_id, "source_version": payload.source_note_version}
         )
-        analysis[payload.enrichment_type] = {
-            "status": payload.status,
-            "inline_summary": trimmed_summary,
-            "structured_payload": payload.structured_payload,
-            "error": payload.error,
-            "source_note_version": payload.source_note_version,
-        }
+        fingerprint = coordinator.request_fingerprint("web-clipper.enrichment", payload.model_dump(mode="json"))
+        projected_update = update
 
-        inline_applied = False
-        conflict_reason: str | None = None
-        warnings: list[str] = []
-        current_note_version = int(note["version"])
+        def before(projection_conn: Any) -> None:
+            nonlocal projected_update
+            current_note, current_doc = self._locked_clip(clip_id, projection_conn)
+            current_version = int(current_note["version"])
+            projected_update = merge_delivery(
+                self._normalize_json_dict(current_doc.get("analysis_json")),
+                str(current_note.get("content") or ""),
+                current_version,
+                payload,
+            )
+            if (
+                current_note["id"] != note["id"]
+                or not projected_update.inline_applied
+                or projected_update.content != update.content
+            ):
+                raise ConflictError("Clip changed before its enrichment could be projected.", "notes", note["id"])
 
-        if payload.status == "complete" and trimmed_summary:
-            if current_note_version != payload.source_note_version:
-                conflict_reason = "source_note_version_mismatch"
-            else:
-                next_content = self._render_note_content(
-                    request=self._request_from_clip_state(clip_document=clip_document, note=note),
-                    visible_body=self._visible_body_from_note(note),
-                    analysis=analysis,
-                    capture_metadata=self._normalize_json_dict(clip_document.get("capture_metadata_json")),
+        def after(projection_conn: Any, note_id: str) -> None:
+            current_note, current_doc = self._locked_clip(clip_id, projection_conn)
+            if current_note["id"] != note_id:
+                raise ConflictError("Clip no longer names its canonical note.", "notes", note_id)
+            projected_update.analysis[payload.enrichment_type]["sync_projection"] = True
+            self._write_analysis(projection_conn, current_doc, projected_update.analysis, int(current_note["version"]))
+
+        try:
+            result = capture_note_upsert(
+                coordinator,
+                note_id=note["id"],
+                title=str(note.get("title") or ""),
+                content=update.content,
+                conversation_id=note.get("conversation_id"),
+                message_id=note.get("message_id"),
+                expected_version=version,
+                source="web-clipper-enrichment",
+                key=key,
+                request_fingerprint=fingerprint,
+                guarded_mutation=GuardedProductMutation("notes.note", note["id"], before, after),
+            )
+        except (
+            ConflictError,
+            NotesOrganizationPreflightError,
+            SyncServerOriginBatchMaterializationError,
+            SyncServerOriginBatchIdempotencyConflictError,
+        ) as exc:
+            with self.db.savepoint_transaction() as conn:
+                current, document = self._locked_clip(clip_id, conn)
+                current_version = int(current["version"])
+                reserved = isinstance(exc, SyncServerOriginBatchIdempotencyConflictError)
+                if current_version == version and not reserved:
+                    raise
+                analysis = self._normalize_json_dict(document.get("analysis_json"))
+                rejected = merge_delivery(
+                    analysis, str(current.get("content") or ""), current_version, payload, competing_inline=True
                 )
-                if next_content != str(note.get("content") or ""):
-                    self.db.update_note(
-                        note_id=clip_id,
-                        update_data={"content": next_content},
-                        expected_version=current_note_version,
-                    )
-                    note = self._require_note(clip_id)
-                    current_note_version = int(note["version"])
-                inline_applied = True
+                if rejected.inline_applied:
+                    # The local product committed, but the durable Sync checkpoint failed.
+                    # An identical request must replay that group before reporting success.
+                    raise
+                if rejected.analysis != analysis:
+                    self._write_analysis(conn, document, rejected.analysis, current_version)
+                return self._enrichment_response(payload, rejected, current_version)
+        return self._enrichment_response(payload, projected_update, int(result["version"]))
 
+    def _locked_clip(self, clip_id: str, conn: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        state = self.db.lock_note_clipper_state(clip_id, conn=conn)
+        if state is None:
+            raise ConflictError("Clip document not found.", entity="note_clipper_documents", entity_id=clip_id)
+        return state
+
+    def _save_capture_sidecar(
+        self,
+        conn: Any,
+        request: WebClipperSaveRequest,
+        note_id: str,
+        capture_metadata: dict[str, Any],
+        budget: dict[str, Any],
+        version: int,
+        *,
+        final: bool = False,
+    ) -> None:
+        # Finalization can run after another capture or enrichment. Re-read the current
+        # analysis under the canonical note's lock, and never restore an older header.
+        state = self.db.lock_note_clipper_state(request.clip_id, conn=conn)
+        document = state[1] if state else self._document_for_save(request.clip_id, conn=conn) or {}
+        if document and document["note_id"] != note_id:
+            raise _ClipIdCollisionError("Clip no longer maps to this note.", "notes", note_id)
+        if document and final:
+            if (
+                document.get("source_title") != request.source_title
+                or document.get("source_url") != request.source_url
+                or document.get("clip_type") != request.clip_type
+                or document.get("capture_metadata_json") != capture_metadata
+            ):
+                return
+            budget = {
+                **self._normalize_json_dict(document.get("content_budget_json")),
+                **{key: budget[key] for key in ("last_save_status", "warnings", "enhancement_requests")},
+            }
+        elif state and int(state[0]["version"]) > version:
+            return
+        analysis = self._normalize_json_dict(document.get("analysis_json"))
+        self._record_requested_enhancements(analysis, request)
         self.db.upsert_note_clipper_document(
-            clip_id=clip_id,
-            note_id=clip_id,
-            clip_type=str(clip_document.get("clip_type") or "clip"),
-            source_url=clip_document.get("source_url"),
-            source_title=clip_document.get("source_title"),
-            capture_metadata=self._normalize_json_dict(clip_document.get("capture_metadata_json")),
+            clip_id=request.clip_id,
+            note_id=note_id,
+            clip_type=request.clip_type,
+            source_url=request.source_url,
+            source_title=request.source_title,
+            capture_metadata=capture_metadata,
             enrichments=analysis,
-            content_budget=self._normalize_json_dict(clip_document.get("content_budget_json")),
-            source_note_version=current_note_version,
+            content_budget=budget,
+            source_note_version=int(state[0]["version"]) if state else version,
+            conn=conn,
         )
 
+    def _write_analysis(self, conn: Any, document: dict[str, Any], analysis: dict[str, Any], version: int) -> None:
+        self.db.upsert_note_clipper_document(
+            clip_id=document["clip_id"],
+            note_id=document["note_id"],
+            clip_type=document["clip_type"],
+            source_url=document.get("source_url"),
+            source_title=document.get("source_title"),
+            capture_metadata=document.get("capture_metadata_json"),
+            content_budget=document.get("content_budget_json"),
+            enrichments=analysis,
+            source_note_version=version,
+            conn=conn,
+        )
+
+    @staticmethod
+    def _enrichment_response(
+        payload: WebClipperEnrichmentPayload,
+        update: EnrichmentUpdate,
+        version: int,
+    ) -> WebClipperEnrichmentResponse:
         return WebClipperEnrichmentResponse(
-            clip_id=clip_id,
+            clip_id=payload.clip_id,
             enrichment_type=payload.enrichment_type,
             status=payload.status,
-            source_note_version=current_note_version,
-            inline_applied=inline_applied,
-            inline_summary=trimmed_summary,
-            conflict_reason=conflict_reason,
-            warnings=warnings,
+            source_note_version=version,
+            inline_applied=update.inline_applied,
+            inline_summary=update.summary,
+            conflict_reason=update.conflict_reason,
         )
 
     def _resolve_note_title(self, request: WebClipperSaveRequest) -> str:
@@ -348,6 +563,136 @@ class WebClipperService:
         if not title:
             raise InputError("Note title cannot be empty.")  # noqa: TRY003
         return title
+
+    @staticmethod
+    def _active_sync_request_fingerprint(coordinator: Any, request: WebClipperSaveRequest) -> str:
+        """Hash normalized client intent without generated timestamps or versions."""
+
+        def digest(value: str | None) -> str | None:
+            if value is None:
+                return None
+            return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+        workspace = request.workspace
+        fields = {
+            "clip_id": request.clip_id.strip(),
+            "clip_type": request.clip_type.strip(),
+            "source_url": request.source_url.strip(),
+            "source_title": request.source_title.strip(),
+            "destination_mode": request.destination_mode,
+            "note": {
+                "title": request.note.title.strip() if request.note.title else None,
+                "comment": request.note.comment.strip() if request.note.comment else None,
+                "folder_id": request.note.folder_id,
+                "keywords": [keyword.strip() for keyword in request.note.keywords],
+            },
+            "workspace": (
+                {
+                    "workspace_id": workspace.workspace_id.strip(),
+                    "default_review_state": workspace.default_review_state,
+                }
+                if workspace is not None
+                else None
+            ),
+            "content": {
+                "visible_body": digest(request.content.visible_body),
+                "full_extract": digest(request.content.full_extract),
+                "selected_text": digest(request.content.selected_text),
+            },
+            "attachments": [
+                {
+                    "slot": attachment.slot.strip(),
+                    "file_name": attachment.file_name.strip() if attachment.file_name else None,
+                    "media_type": attachment.media_type.strip(),
+                    "text_content": digest(attachment.text_content),
+                    "content_base64": digest(attachment.content_base64),
+                    "source_url": attachment.source_url.strip() if attachment.source_url else None,
+                }
+                for attachment in request.attachments
+            ],
+            "enhancements": {
+                "run_ocr": request.enhancements.run_ocr,
+                "run_vlm": request.enhancements.run_vlm,
+            },
+            "capture_metadata": dict(request.capture_metadata),
+        }
+        return coordinator.request_fingerprint("web-clipper.save", fields)
+
+    @staticmethod
+    def _normalized_captured_at(value: object) -> str | None:
+        if not isinstance(value, str):
+            return None
+        normalized = value.strip()
+        if (
+            not normalized
+            or normalized != value
+            or len(normalized) > _MAX_CAPTURED_AT_LENGTH
+            or any(character in normalized for character in ("\r", "\n", "\x00"))
+        ):
+            return None
+        return normalized
+
+    @staticmethod
+    def _normalized_clip_id(value: object) -> str:
+        normalized = str(value or "").strip()
+        if not normalized or len(normalized) > _MAX_CLIP_ID_LENGTH:
+            raise InputError("clip_id must contain 1 to 256 non-whitespace characters")
+        return normalized
+
+    @classmethod
+    def _capture_routing_metadata(
+        cls,
+        capture_metadata: Mapping[str, object],
+    ) -> dict[str, object]:
+        captured_at = cls._normalized_captured_at(capture_metadata.get("captured_at"))
+        if captured_at is None:
+            raise InputError("WebClipper captured_at metadata is invalid")
+        return {
+            _WEB_CLIPPER_CAPTURE_ROUTING_KEY: {"captured_at": captured_at},
+        }
+
+    @classmethod
+    def _capture_date_from_replay(cls, replay: Any, *, note_id: str) -> str | None:
+        note_steps = [step for step in replay.steps if step.domain == "notes.note" and step.object_id == note_id]
+        if len(note_steps) != 1:
+            return None
+        metadata = note_steps[0].routing_metadata.get(_WEB_CLIPPER_CAPTURE_ROUTING_KEY)
+        if not isinstance(metadata, Mapping):
+            return None
+        return cls._normalized_captured_at(metadata.get("captured_at"))
+
+    def _note_id_for_clip(
+        self,
+        clip_id: str,
+        document: dict[str, Any] | None,
+    ) -> str:
+        """Resolve the private canonical note identity for a public clip id."""
+        if document is not None:
+            return str(document["note_id"])
+        return stable_note_id(
+            "web-clipper",
+            f"{self.user_id}\0{self._normalized_clip_id(clip_id)}",
+        )
+
+    def _document_for_save(
+        self,
+        clip_id: str,
+        *,
+        conn: Any | None = None,
+    ) -> dict[str, Any] | None:
+        document = self.db._fetch_note_clipper_document_row(
+            column="clip_id",
+            value=self._normalized_clip_id(clip_id),
+            conn=conn,
+            include_deleted=True,
+        )
+        if document is not None and bool(document.get("deleted")):
+            raise _ClipIdCollisionError(
+                "The clip is deleted; restore it before saving again.",
+                entity="note_clipper_documents",
+                entity_id=self._normalized_clip_id(clip_id),
+            )
+        return document
 
     def _record_requested_enhancements(
         self,
@@ -391,6 +736,10 @@ class WebClipperService:
         )
         merged.update(request.capture_metadata)
         merged.setdefault("captured_at", datetime.now(timezone.utc).isoformat())
+        captured_at = self._normalized_captured_at(merged.get("captured_at"))
+        if captured_at is None:
+            raise InputError("WebClipper captured_at metadata is invalid")
+        merged["captured_at"] = captured_at
         try:
             return validate_capture_metadata_json_size(merged)
         except ValueError as exc:
@@ -443,9 +792,9 @@ class WebClipperService:
             "visible_body_limit": _MAX_VISIBLE_BODY_INLINE,
             "full_extract_length": len(full_extract),
             "full_extract_spillover": full_extract if len(full_extract) > _FULL_EXTRACT_SPILLOVER_THRESHOLD else None,
-            "ocr_inline_limit": _MAX_OCR_INLINE,
-            "vlm_inline_limit": _MAX_VLM_INLINE,
-            "machine_inline_limit": _MAX_MACHINE_INLINE,
+            "ocr_inline_limit": SUMMARY_LIMITS["ocr"],
+            "vlm_inline_limit": SUMMARY_LIMITS["vlm"],
+            "machine_inline_limit": MACHINE_LIMIT,
             "generated_attachment_slots": [],
         }
         return visible_body, content_budget, []
@@ -467,6 +816,7 @@ class WebClipperService:
         request: WebClipperSaveRequest,
         visible_body: str,
         analysis: dict[str, Any],
+        prior_content: str = "",
         capture_metadata: dict[str, Any],
     ) -> str:
         parts: list[str] = []
@@ -487,7 +837,7 @@ class WebClipperService:
         )
         if visible_body:
             parts.append(visible_body)
-        enrichment_section = self._build_enrichment_section(analysis)
+        enrichment_section = render_prior_section(analysis, prior_content)
         content = "\n\n".join(parts).strip()
         if enrichment_section:
             if content:
@@ -495,104 +845,23 @@ class WebClipperService:
             return enrichment_section
         return content
 
-    def _build_enrichment_section(self, analysis: dict[str, Any]) -> str:
-        remaining_budget = _MAX_MACHINE_INLINE
-        lines: list[str] = []
-        for enrichment_type, per_type_limit in (("ocr", _MAX_OCR_INLINE), ("vlm", _MAX_VLM_INLINE)):
-            entry = analysis.get(enrichment_type)
-            if not isinstance(entry, dict):
-                continue
-            summary = str(entry.get("inline_summary") or "").strip()
-            if not summary:
-                continue
-            summary = summary[: min(per_type_limit, remaining_budget)].strip()
-            if not summary:
-                continue
-            remaining_budget -= len(summary)
-            lines.extend([f"### {enrichment_type.upper()}", summary])
-            if remaining_budget <= 0:
-                break
-        if not lines:
-            return ""
-        section_body = "\n\n".join(["## Web Clipper Analysis", *lines]).strip()
-        return f"{_ENRICHMENT_SECTION_START}\n{section_body}\n{_ENRICHMENT_SECTION_END}"
-
-    def _visible_body_from_note(self, note: dict[str, Any]) -> str:
-        content = str(note.get("content") or "")
-        without_machine = self._strip_machine_section(content)
-        parts = [part.strip() for part in without_machine.split("\n\n") if part.strip()]
-        source_index = next(
-            (index for index, part in enumerate(parts) if part.startswith("Source:")),
-            None,
-        )
-        if source_index is not None:
-            body_parts = parts[source_index + 1 :]
-            if body_parts:
-                return "\n\n".join(body_parts).strip()
-            return ""
-        if parts:
-            return "\n\n".join(parts).strip()
-        return ""
-
-    def _request_from_clip_state(
-        self,
-        *,
-        clip_document: dict[str, Any],
-        note: dict[str, Any],
-    ) -> WebClipperSaveRequest:
-        content_budget = self._normalize_json_dict(clip_document.get("content_budget_json"))
-        capture_metadata = self._normalize_json_dict(clip_document.get("capture_metadata_json"))
-        return WebClipperSaveRequest(
-            clip_id=str(clip_document["clip_id"]),
-            clip_type=str(clip_document.get("clip_type") or "clip"),
-            source_url=str(clip_document.get("source_url") or ""),
-            source_title=str(clip_document.get("source_title") or note.get("title") or ""),
-            destination_mode="note",
-            note=WebClipperSaveRequest.NotePayload(
-                title=str(note.get("title") or ""),
-                comment=self._extract_comment_from_note(note),
-                keywords=[keyword["keyword"] for keyword in self.db.get_keywords_for_note(str(note["id"]))],
-            ),
-            content=WebClipperSaveRequest.ContentPayload(
-                visible_body=str(content_budget.get("visible_body") or self._visible_body_from_note(note)),
-                full_extract=None,
-                selected_text=None,
-            ),
-            capture_metadata=capture_metadata,
-        )
-
-    def _active_deleted_value(self) -> bool | int:
-        return False if self.db.backend_type == BackendType.POSTGRESQL else 0
-
-    def _extract_comment_from_note(self, note: dict[str, Any]) -> str | None:
-        content = self._strip_machine_section(str(note.get("content") or ""))
-        blocks = [block.strip() for block in content.split("\n\n") if block.strip()]
-        if len(blocks) >= 3 and not blocks[0].startswith("Source:"):
-            return blocks[0]
-        if len(blocks) >= 2 and not blocks[0].startswith("Source:") and blocks[1].startswith("Source:"):
-            return blocks[0]
-        return None
-
     def _sync_keywords(self, note_id: str, keywords: list[str], warnings: list[str]) -> None:
-        normalized_keywords: list[str] = []
-        seen_keywords: set[str] = set()
+        normalized_keywords: dict[str, str] = {}
         for keyword in keywords:
             text = str(keyword or "").strip()
-            if not text:
-                continue
-            if text in seen_keywords:
-                continue
-            seen_keywords.add(text)
-            normalized_keywords.append(text)
+            if text:
+                normalized_keywords.setdefault(normalize_keyword_identity(text), text)
 
         existing_keywords = self.db.get_keywords_for_note(note_id)
-        existing_ids_by_text = {str(row["keyword"]): int(row["id"]) for row in existing_keywords}
+        existing_ids_by_text = {
+            normalize_keyword_identity(str(row["keyword"])): int(row["id"]) for row in existing_keywords
+        }
         desired_keyword_ids: set[int] = set()
 
-        for text in normalized_keywords:
+        for identity, text in normalized_keywords.items():
             try:
-                if text in existing_ids_by_text:
-                    keyword_id = existing_ids_by_text[text]
+                if identity in existing_ids_by_text:
+                    keyword_id = existing_ids_by_text[identity]
                 else:
                     existing_keyword = self.db.get_keyword_by_text(text)
                     if existing_keyword is not None:
@@ -716,9 +985,7 @@ class WebClipperService:
                 encoding="utf-8",
             )
         except OSError as exc:
-            raise CharactersRAGDBError(
-                f"Attachment persistence failed for slot '{attachment.slot}'."
-            ) from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Attachment persistence failed for slot '{attachment.slot}'.") from exc  # noqa: TRY003
         return self._attachment_response(note_id=note_id, file_path=target_path)
 
     def _ensure_workspace_placement(
@@ -730,7 +997,7 @@ class WebClipperService:
     ) -> WebClipperWorkspacePlacement:
         if request.workspace is None:
             raise InputError("workspace payload is required for workspace saves.")  # noqa: TRY003
-        existing_rows = self.db.list_note_clipper_workspace_placements(request.clip_id)
+        existing_rows = self.db.workspace_store.list_note_clipper_workspace_placements(request.clip_id)
         for row in existing_rows:
             if str(row.get("workspace_id")) == request.workspace.workspace_id:
                 workspace_note_id = row.get("workspace_note_id")
@@ -743,24 +1010,24 @@ class WebClipperService:
                     content=note_content,
                     keywords=request.note.keywords,
                 )
-                self.db.upsert_note_clipper_workspace_placement(
+                self.db.workspace_store.upsert_note_clipper_workspace_placement(
                     clip_id=request.clip_id,
                     workspace_id=request.workspace.workspace_id,
                     workspace_note_id=workspace_note_id,
-                    source_note_id=request.clip_id,
+                    source_note_id=note_summary.id,
                     source_note_version=note_summary.version,
                 )
                 return self._placement_response_from_row(
-                    self.db.list_note_clipper_workspace_placements(request.clip_id)[0]
+                    self.db.workspace_store.list_note_clipper_workspace_placements(request.clip_id)[0]
                     if len(existing_rows) == 1
                     else next(
                         placement
-                        for placement in self.db.list_note_clipper_workspace_placements(request.clip_id)
+                        for placement in self.db.workspace_store.list_note_clipper_workspace_placements(request.clip_id)
                         if str(placement.get("workspace_id")) == request.workspace.workspace_id
                     )
                 )
 
-        workspace_note = self.db.add_workspace_note(
+        workspace_note = self.db.workspace_store.add_workspace_note(
             request.workspace.workspace_id,
             {
                 "title": note_summary.title,
@@ -768,11 +1035,11 @@ class WebClipperService:
                 "keywords": request.note.keywords,
             },
         )
-        placement_row = self.db.upsert_note_clipper_workspace_placement(
+        placement_row = self.db.workspace_store.upsert_note_clipper_workspace_placement(
             clip_id=request.clip_id,
             workspace_id=request.workspace.workspace_id,
             workspace_note_id=int(workspace_note["id"]),
-            source_note_id=request.clip_id,
+            source_note_id=note_summary.id,
             source_note_version=note_summary.version,
         )
         return self._placement_response_from_row(placement_row)
@@ -800,7 +1067,7 @@ class WebClipperService:
             workspace_id=request.workspace.workspace_id,
         )
         source_id = self._workspace_source_id(request.clip_id)
-        existing_sources = self.db.list_workspace_sources(request.workspace.workspace_id)
+        existing_sources = self.db.workspace_store.list_workspace_sources(request.workspace.workspace_id)
         source_data = {
             "id": source_id,
             "media_id": media_id,
@@ -810,7 +1077,9 @@ class WebClipperService:
             "position": len(existing_sources),
             "selected": True,
         }
-        return self.db.add_workspace_source(request.workspace.workspace_id, source_data)
+        if request.workspace.default_review_state == "needs_review":
+            source_data["review_state"] = "needs_review"
+        return self.db.workspace_store.add_workspace_source(request.workspace.workspace_id, source_data)
 
     def _upsert_workspace_clip_media(
         self,
@@ -854,6 +1123,7 @@ class WebClipperService:
                 overwrite=True,
                 chunks=chunks,
                 owner_user_id=self._coerce_owner_user_id(),
+                deduplicate_content="web_capture_v1" not in request.capture_metadata,
             )
         except (MediaConflictError, MediaDatabaseError, MediaInputError) as exc:
             raise CharactersRAGDBError("Media DB workspace clip persistence failed.") from exc  # noqa: TRY003
@@ -913,7 +1183,7 @@ class WebClipperService:
         if not updates:
             return
 
-        self.db.update_workspace_note(
+        self.db.workspace_store.update_workspace_note(
             workspace_id,
             workspace_note_id,
             updates,
@@ -926,7 +1196,7 @@ class WebClipperService:
         warnings: list[str],
         workspace_requested: bool,
         workspace_saved: bool,
-    ) -> str:
+    ) -> WebClipperOutcomeState:
         if workspace_requested and not workspace_saved:
             return "partially_saved"
         if warnings:
@@ -957,9 +1227,7 @@ class WebClipperService:
     def _require_clip_document(self, clip_id: str) -> dict[str, Any]:
         document = self.db.get_note_clipper_document_by_clip_id(clip_id)
         if document is None:
-            raise ConflictError(
-                "Clip document not found.", entity="note_clipper_documents", entity_id=clip_id
-            )  # noqa: TRY003
+            raise ConflictError("Clip document not found.", entity="note_clipper_documents", entity_id=clip_id)  # noqa: TRY003
         return document
 
     def _fetch_note_row(self, note_id: str, *, conn: Any) -> dict[str, Any] | None:
@@ -969,23 +1237,9 @@ class WebClipperService:
         ).fetchone()
         return dict(row) if row else None
 
-    def _truncate_inline_summary(self, enrichment_type: str, inline_summary: str | None) -> str | None:
-        text = str(inline_summary or "").strip()
-        if not text:
-            return None
-        per_type_limit = _MAX_OCR_INLINE if enrichment_type == "ocr" else _MAX_VLM_INLINE
-        return text[: min(per_type_limit, _MAX_MACHINE_INLINE)].strip()
+    def _active_deleted_value(self) -> bool | int:
+        return False if self.db.backend_type == BackendType.POSTGRESQL else 0
 
-    def _strip_machine_section(self, content: str) -> str:
-        start = content.find(_ENRICHMENT_SECTION_START)
-        end = content.find(_ENRICHMENT_SECTION_END)
-        if start == -1 or end == -1 or end < start:
-            return content.strip()
-        prefix = content[:start].rstrip()
-        suffix = content[end + len(_ENRICHMENT_SECTION_END) :].strip()
-        if prefix and suffix:
-            return f"{prefix}\n\n{suffix}".strip()
-        return (prefix or suffix).strip()
 
     def _get_note_attachments_dir(self, note_id: str, *, create: bool) -> Path:
         user_base_dir = DatabasePaths.get_user_base_directory(self.user_id)

@@ -1,14 +1,21 @@
 import type { AssistantSelection } from "@/types/assistant-selection"
 import type { ChatScope } from "@/types/chat-scope"
 import { normalizeConversationState } from "@/utils/conversation-state"
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 export const DEFAULT_PERSONA_MEMORY_MODE = "read_only" as const
 
 type PersonaAssistant = AssistantSelection & { kind: "persona" }
+type PersonaMemoryMode = "read_only" | "read_write"
+
+const normalizePersonaMemoryMode = (value: unknown): PersonaMemoryMode | null =>
+  value === "read_only" || value === "read_write" ? value : null
 
 type EnsurePersonaServerChatArgs = {
   assistant: PersonaAssistant
   serverChatIdOverride?: string | null
+  requestedPersonaMemoryMode?: PersonaMemoryMode | null
   serverChatId: string | null
   serverChatTitle: string | null
   serverChatAssistantKind: "character" | "persona" | null
@@ -23,16 +30,25 @@ type EnsurePersonaServerChatArgs = {
   historyId: string | null
   temporaryChat: boolean
   scope?: ChatScope
+  requestScope?: ServicePromptRequestScope
+  signal?: AbortSignal
+  scopeInvalidatedSignal?: AbortSignal
+  isCurrent?: () => boolean
   createChat: (
     payload: Record<string, unknown>,
-    options?: { scope?: ChatScope }
+    options?: {
+      scope?: ChatScope
+      requestScope?: ServicePromptRequestScope
+      signal?: AbortSignal
+    }
   ) => Promise<any>
   ensureServerChatHistoryId: (
     chatId: string,
-    title?: string
+    title?: string,
+    scopeInvalidatedSignal?: AbortSignal
   ) => Promise<string | null>
   invalidateServerChatHistory: () => void
-  setServerChatId: (value: string | null) => void
+  setServerChatId: import("@/store/option/types").State["setServerChatId"]
   setServerChatTitle: (value: string | null) => void
   setServerChatCharacterId: (value: string | number | null) => void
   setServerChatAssistantKind: (value: "character" | "persona" | null) => void
@@ -49,54 +65,63 @@ type EnsurePersonaServerChatArgs = {
   setServerChatExternalRef: (value: string | null) => void
 }
 
-export const resetAssistantServerChatState = ({
-  setServerChatId,
-  setServerChatTitle,
-  setServerChatCharacterId,
-  setServerChatAssistantKind,
-  setServerChatAssistantId,
-  setServerChatPersonaMemoryMode,
-  setServerChatMetaLoaded,
-  setServerChatState,
-  setServerChatVersion,
-  setServerChatTopic,
-  setServerChatClusterId,
-  setServerChatSource,
-  setServerChatExternalRef
-}: Pick<
-  EnsurePersonaServerChatArgs,
-  | "setServerChatId"
-  | "setServerChatTitle"
-  | "setServerChatCharacterId"
-  | "setServerChatAssistantKind"
-  | "setServerChatAssistantId"
-  | "setServerChatPersonaMemoryMode"
-  | "setServerChatMetaLoaded"
-  | "setServerChatState"
-  | "setServerChatVersion"
-  | "setServerChatTopic"
-  | "setServerChatClusterId"
-  | "setServerChatSource"
-  | "setServerChatExternalRef"
->) => {
-  setServerChatId(null)
-  setServerChatTitle(null)
-  setServerChatCharacterId(null)
-  setServerChatAssistantKind(null)
-  setServerChatAssistantId(null)
-  setServerChatPersonaMemoryMode(null)
-  setServerChatMetaLoaded(false)
-  setServerChatState("in-progress")
-  setServerChatVersion(null)
-  setServerChatTopic(null)
-  setServerChatClusterId(null)
-  setServerChatSource(null)
-  setServerChatExternalRef(null)
+export const resetAssistantServerChatState = (
+  {
+    setServerChatId,
+    setServerChatTitle,
+    setServerChatCharacterId,
+    setServerChatAssistantKind,
+    setServerChatAssistantId,
+    setServerChatPersonaMemoryMode,
+    setServerChatMetaLoaded,
+    setServerChatState,
+    setServerChatVersion,
+    setServerChatTopic,
+    setServerChatClusterId,
+    setServerChatSource,
+    setServerChatExternalRef
+  }: Pick<
+    EnsurePersonaServerChatArgs,
+    | "setServerChatId"
+    | "setServerChatTitle"
+    | "setServerChatCharacterId"
+    | "setServerChatAssistantKind"
+    | "setServerChatAssistantId"
+    | "setServerChatPersonaMemoryMode"
+    | "setServerChatMetaLoaded"
+    | "setServerChatState"
+    | "setServerChatVersion"
+    | "setServerChatTopic"
+    | "setServerChatClusterId"
+    | "setServerChatSource"
+    | "setServerChatExternalRef"
+  >,
+  assertCurrent: () => void = () => {}
+) => {
+  const publish = (update: () => void) => {
+    assertCurrent()
+    update()
+    assertCurrent()
+  }
+  publish(() => setServerChatId(null))
+  publish(() => setServerChatTitle(null))
+  publish(() => setServerChatCharacterId(null))
+  publish(() => setServerChatAssistantKind(null))
+  publish(() => setServerChatAssistantId(null))
+  publish(() => setServerChatPersonaMemoryMode(null))
+  publish(() => setServerChatMetaLoaded(false))
+  publish(() => setServerChatState("in-progress"))
+  publish(() => setServerChatVersion(null))
+  publish(() => setServerChatTopic(null))
+  publish(() => setServerChatClusterId(null))
+  publish(() => setServerChatSource(null))
+  publish(() => setServerChatExternalRef(null))
 }
 
 export const ensurePersonaServerChat = async ({
   assistant,
   serverChatIdOverride,
+  requestedPersonaMemoryMode,
   serverChatId,
   serverChatTitle,
   serverChatAssistantKind,
@@ -111,6 +136,10 @@ export const ensurePersonaServerChat = async ({
   historyId,
   temporaryChat,
   scope,
+  requestScope,
+  signal,
+  scopeInvalidatedSignal,
+  isCurrent,
   createChat,
   ensureServerChatHistoryId,
   invalidateServerChatHistory,
@@ -132,6 +161,22 @@ export const ensurePersonaServerChat = async ({
   historyId: string | null
   personaMemoryMode: "read_only" | "read_write"
 }> => {
+  const capturedScope = scope ? structuredClone(scope) : undefined
+  const capturedRequestScope = requestScope
+    ? structuredClone(requestScope)
+    : undefined
+  const throwIfScopeInvalidated = () => {
+    if (scopeInvalidatedSignal?.aborted || isCurrent?.() === false) {
+      throw createServicePromptScopeChangedError()
+    }
+    signal?.throwIfAborted()
+  }
+  const publish = (update: () => void) => {
+    throwIfScopeInvalidated()
+    update()
+    throwIfScopeInvalidated()
+  }
+  throwIfScopeInvalidated()
   const overrideChatId =
     typeof serverChatIdOverride === "string" &&
     serverChatIdOverride.trim().length > 0
@@ -139,39 +184,51 @@ export const ensurePersonaServerChat = async ({
       : null
   const resolvedServerChatId = overrideChatId || serverChatId
   const assistantId = String(assistant.id)
+  const newChatPersonaMemoryMode =
+    normalizePersonaMemoryMode(requestedPersonaMemoryMode) ??
+    DEFAULT_PERSONA_MEMORY_MODE
+  const isReusingUnhydratedChat =
+    Boolean(resolvedServerChatId) && !serverChatMetaLoaded
   const isMatchingPersonaChat =
     Boolean(resolvedServerChatId) &&
     serverChatMetaLoaded &&
     serverChatAssistantKind === "persona" &&
     Boolean(serverChatAssistantId) &&
     String(serverChatAssistantId) === assistantId
-  const personaMemoryMode = isMatchingPersonaChat
-    ? serverChatPersonaMemoryMode ?? DEFAULT_PERSONA_MEMORY_MODE
-    : DEFAULT_PERSONA_MEMORY_MODE
+  const personaMemoryMode =
+    isMatchingPersonaChat || isReusingUnhydratedChat
+      ? normalizePersonaMemoryMode(serverChatPersonaMemoryMode) ??
+        newChatPersonaMemoryMode
+      : newChatPersonaMemoryMode
   const shouldResetServerChat =
     Boolean(resolvedServerChatId) &&
     serverChatMetaLoaded &&
     !isMatchingPersonaChat
 
   if (shouldResetServerChat) {
-    resetAssistantServerChatState({
-      setServerChatId,
-      setServerChatTitle,
-      setServerChatCharacterId,
-      setServerChatAssistantKind,
-      setServerChatAssistantId,
-      setServerChatPersonaMemoryMode,
-      setServerChatMetaLoaded,
-      setServerChatState,
-      setServerChatVersion,
-      setServerChatTopic,
-      setServerChatClusterId,
-      setServerChatSource,
-      setServerChatExternalRef
-    })
+    throwIfScopeInvalidated()
+    resetAssistantServerChatState(
+      {
+        setServerChatId,
+        setServerChatTitle,
+        setServerChatCharacterId,
+        setServerChatAssistantKind,
+        setServerChatAssistantId,
+        setServerChatPersonaMemoryMode,
+        setServerChatMetaLoaded,
+        setServerChatState,
+        setServerChatVersion,
+        setServerChatTopic,
+        setServerChatClusterId,
+        setServerChatSource,
+        setServerChatExternalRef
+      },
+      throwIfScopeInvalidated
+    )
   }
 
   let chatId = shouldResetServerChat ? null : resolvedServerChatId
+  let publishServerChatState: (() => void) | null = null
   if (!chatId) {
     const created = await createChat({
       assistant_kind: "persona",
@@ -182,7 +239,11 @@ export const ensurePersonaServerChat = async ({
       cluster_id: undefined,
       source: undefined,
       external_ref: undefined
-    }, scope ? { scope } : undefined)
+    }, capturedScope || capturedRequestScope || signal
+      ? { scope: capturedScope, requestScope: capturedRequestScope, signal }
+      : undefined)
+
+    throwIfScopeInvalidated()
 
     let rawId: string | number | undefined
     const createdMeta =
@@ -200,7 +261,6 @@ export const ensurePersonaServerChat = async ({
       throw new Error("Failed to create persona-backed chat session")
     }
     chatId = normalizedId
-    setServerChatId(normalizedId)
     const createdState =
       typeof createdMeta?.state === "string"
         ? createdMeta.state
@@ -244,32 +304,44 @@ export const ensurePersonaServerChat = async ({
         ? createdMeta.persona_memory_mode
         : personaMemoryMode
 
-    setServerChatState(
-      normalizeConversationState(createdState)
-    )
-    setServerChatVersion(createdVersion)
-    setServerChatTopic(createdTopic)
-    setServerChatClusterId(createdClusterId)
-    setServerChatSource(createdSource)
-    setServerChatExternalRef(createdExternalRef)
-    setServerChatTitle(createdTitle)
-    setServerChatCharacterId(createdCharacterId)
-    setServerChatAssistantKind(createdAssistantKind)
-    setServerChatAssistantId(createdAssistantId)
-    setServerChatPersonaMemoryMode(createdPersonaMemoryMode)
-    setServerChatMetaLoaded(true)
-    invalidateServerChatHistory()
+    publishServerChatState = () => {
+      publish(() => setServerChatId(normalizedId, { preserveTemporaryChat: temporaryChat }))
+      publish(() => setServerChatState(normalizeConversationState(createdState)))
+      publish(() => setServerChatVersion(createdVersion))
+      publish(() => setServerChatTopic(createdTopic))
+      publish(() => setServerChatClusterId(createdClusterId))
+      publish(() => setServerChatSource(createdSource))
+      publish(() => setServerChatExternalRef(createdExternalRef))
+      publish(() => setServerChatTitle(createdTitle))
+      publish(() => setServerChatCharacterId(createdCharacterId))
+      publish(() => setServerChatAssistantKind(createdAssistantKind))
+      publish(() => setServerChatAssistantId(createdAssistantId))
+      publish(() => setServerChatPersonaMemoryMode(createdPersonaMemoryMode))
+      publish(() => setServerChatMetaLoaded(true))
+      publish(invalidateServerChatHistory)
+    }
   } else {
-    setServerChatAssistantKind("persona")
-    setServerChatAssistantId(assistantId)
-    setServerChatPersonaMemoryMode(personaMemoryMode)
-    setServerChatCharacterId(null)
+    throwIfScopeInvalidated()
+    publishServerChatState = () => {
+      publish(() => setServerChatAssistantKind("persona"))
+      publish(() => setServerChatAssistantId(assistantId))
+      publish(() => setServerChatPersonaMemoryMode(personaMemoryMode))
+      publish(() => setServerChatCharacterId(null))
+    }
   }
 
-  const resolvedHistoryId =
-    temporaryChat || !chatId
-      ? historyId
-      : await ensureServerChatHistoryId(chatId, serverChatTitle || undefined)
+  let resolvedHistoryId = historyId
+  if (!temporaryChat && chatId) {
+    throwIfScopeInvalidated()
+    resolvedHistoryId = await ensureServerChatHistoryId(
+      chatId,
+      serverChatTitle || undefined,
+      scopeInvalidatedSignal
+    )
+    throwIfScopeInvalidated()
+  }
+  throwIfScopeInvalidated()
+  publishServerChatState?.()
 
   return {
     chatId,

@@ -6,6 +6,7 @@ import ipaddress
 import json
 import math
 import os
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -13,7 +14,10 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qsl, quote, quote_plus, urlparse
 
+from loguru import logger
+
 from tldw_Server_API.app.core.config import load_comprehensive_config
+from tldw_Server_API.app.core.config_sections.providers import local_provider_api_key
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_config_option_names,
     custom_openai_provider_name,
@@ -22,6 +26,8 @@ from tldw_Server_API.app.core.custom_openai_providers import (
     iter_custom_openai_provider_numbers,
 )
 from tldw_Server_API.app.core.exceptions import TokenizerUnavailable
+from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
+from tldw_Server_API.app.core.LLM_Calls.payload_utils import encode_provider_model_path
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 
@@ -366,7 +372,7 @@ class AnthropicCountOnlyHTTPAdapter(_HTTPJSONAdapterBase):
 
     def count_tokens(self, text: str) -> int:
         payload = {
-            "model": self.model,
+            "model": canonical_anthropic_model_id(self.model),
             "messages": [
                 {
                     "role": "user",
@@ -397,8 +403,15 @@ class GoogleCountOnlyHTTPAdapter:
 
     def _candidate_urls(self) -> tuple[str, ...]:
         model_segment = self.model
-        if not model_segment.startswith("models/"):
-            model_segment = f"models/{model_segment}"
+        if model_segment.startswith("models/"):
+            model_segment = model_segment[len("models/") :]
+        try:
+            model_segment = encode_provider_model_path(model_segment)
+        except ValueError as exc:
+            raise TokenizerUnavailable(
+                "Invalid Google tokenizer model identifier"
+            ) from exc
+        model_segment = f"models/{model_segment}"
 
         base = self.base_url
         if "/v1beta" in base or base.endswith("/v1beta") or "/v1/" in base or base.endswith("/v1"):
@@ -415,6 +428,14 @@ class GoogleCountOnlyHTTPAdapter:
             header_auth["x-goog-api-key"] = self.api_key
         allow_query_key_fallback = _truthy(
             str(os.getenv("GOOGLE_COUNTTOKENS_ALLOW_QUERY_KEY_FALLBACK", "")).strip().lower()
+        )
+        try:
+            hostname = (urlparse(self.base_url).hostname or "").rstrip(".").casefold()
+        except (TypeError, ValueError):
+            hostname = ""
+        allow_query_key_fallback = (
+            allow_query_key_fallback
+            and hostname != "generativelanguage.googleapis.com"
         )
         payload = {
             "contents": [
@@ -650,10 +671,21 @@ def strict_token_counting_enabled(default: bool = False) -> bool:
 
 def _http_post(*, url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:
     try:
-        import requests  # type: ignore
+        from tldw_Server_API.app.core.http_client import fetch
     except Exception as exc:
         raise TokenizerUnavailable("Provider tokenizer HTTP client unavailable") from exc
-    return requests.post(url, json=payload, headers=headers, timeout=timeout)
+    # allow_redirects=False: these POSTs carry provider credentials
+    # (Authorization / x-api-key); following a cross-origin redirect would
+    # resend the secrets to the redirect target. Provider tokenizer APIs
+    # never legitimately redirect.
+    return fetch(
+        method="POST",
+        url=url,
+        json=payload,
+        headers=headers,
+        timeout=timeout,
+        allow_redirects=False,
+    )
 
 
 def normalize_provider_for_tokenizer(provider: str) -> str:
@@ -885,8 +917,10 @@ def _runtime_probe_exact_resolution(
         if original_timeout is not None:
             try:
                 setattr(encoding, "timeout_seconds", original_timeout)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    f"Failed to restore tokenizer encoding timeout_seconds={original_timeout!r}: {exc}"
+                )
 
     return resolution
 
@@ -908,6 +942,35 @@ def resolve_tiktoken_encoding(model: str) -> Any:
     if not normalized_model:
         raise TokenizerUnavailable("Model is required")
     return _resolve_tiktoken_encoding_cached(normalized_model)
+
+
+@lru_cache(maxsize=128)
+def _resolve_tiktoken_encoding_or_default_cached(model: str) -> Any:
+    import tiktoken  # type: ignore
+
+    if model:
+        try:
+            return tiktoken.encoding_for_model(model)
+        except Exception:  # noqa: BLE001 - any resolution failure degrades to the default
+            pass
+    return tiktoken.get_encoding("cl100k_base")
+
+
+def resolve_tiktoken_encoding_or_default(model: Any) -> Any:
+    """Lenient twin of :func:`resolve_tiktoken_encoding`.
+
+    The strict version raises ``TokenizerUnavailable`` deliberately, so the
+    strict-token-counting machinery can refuse an approximate count. That is exactly why
+    eleven call sites re-implemented the ``encoding_for_model`` -> ``cl100k_base``
+    fallback by hand rather than adopting it, and three of those caught only ``KeyError``
+    while tiktoken raises ``AttributeError`` for a non-string model -- so a workflow step
+    written ``model: null`` crashed instead of degrading.
+
+    This twin never raises for a bad model name: it normalizes anything falsy or
+    unresolvable to ``cl100k_base``. ``ImportError`` still propagates, because callers
+    already fall back to a character-count estimate when tiktoken is absent.
+    """
+    return _resolve_tiktoken_encoding_or_default_cached(str(model or "").strip())
 
 
 def _resolve_tiktoken_tokenizer_name(model: str) -> str | None:
@@ -1166,7 +1229,7 @@ def resolve_provider_native_tokenizer(
 
     api_key = None
     if api_key_field and parser.has_option(section, api_key_field):
-        raw_api_key = parser.get(section, api_key_field, fallback="").strip()
+        raw_api_key = _safe_config_string(parser, section, api_key_field) or ""
         if raw_api_key and not raw_api_key.startswith("<"):
             api_key = raw_api_key
 
@@ -1182,6 +1245,17 @@ def resolve_provider_native_tokenizer(
             strict_mode_effective=strict_flag,
             error=f"{provider_key} endpoint points to OpenAI-hosted API; provider-native tokenizer endpoint is unavailable",
         )
+
+    if (
+        section == "Local-API"
+        and config_parser is None
+        and (config_loader is None or config_loader is load_comprehensive_config)
+        and endpoint == parser.get(section, endpoint_field, fallback="").strip()
+    ):
+        # Environment credentials belong only to this operator-configured endpoint.
+        configured_key = local_provider_api_key(parser, api_key_field)
+        if configured_key and not configured_key.startswith("<"):
+            api_key = configured_key
 
     adapter = adapter_cls(
         base_url=base_url,

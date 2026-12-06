@@ -1,122 +1,116 @@
 name: security-required
 
+# This workflow holds the merge queue's kick and batch landing job (spec 4.6 of the 2026-10-11 merge-queue
+# redesign). The security gate it used to run is security-lane.yml, a lane of required-checks.yml
+# (TASK-15788). The kick stays here because GitHub dispatches only a workflow file that exists on
+# main, and this one does; a called workflow could not hold the kick's write permissions.
 on:
-  pull_request:
-    branches:
-      - main
-      - dev
   workflow_dispatch:
+    inputs:
+      queue_kick:
+        description: Set to 'true' only by the merge queue, on dev; runs the queue
+        required: false
+        type: string
+      wait_run:
+        description: With queue_kick, the id of a run the queue waits for before deciding
+        required: false
+        type: string
 
 permissions:
   contents: read
-  security-events: read
 
 concurrency:
-  group: security-required-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: security-required-${{ github.event_name }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number || github.ref || github.run_id }}
+  # A queue kick (spec 4.6 of the 2026-10-11 merge-queue redesign) must never cancel a running kick.
+  cancel-in-progress: ${{ github.event.inputs.queue_kick != 'true' }}
 
 jobs:
-  changes:
-    name: Detect Gate Changes
+  # The merge queue's wake-up (spec 4.6, D3). The orchestrator's queue-tick, or the queue itself,
+  # dispatches this workflow on dev with queue_kick=true. This job waits for the run named by
+  # wait_run (if any), then runs the queue. It checks out dev, never a pull request, so the code
+  # holding these write permissions is always dev's.
+  queue-kick:
+    name: Merge queue kick
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.event.inputs.queue_kick == 'true' &&
+      github.ref == 'refs/heads/dev' &&
+      (vars.MERGE_QUEUE == 'dry' || vars.MERGE_QUEUE == 'on')
     runs-on: ubuntu-latest
+    # A kick may wait for its run (a batch watch: up to 7 minutes), read the line (retrying pages after
+    # transient errors), then make one pass: re-run the required gates or hand a batch over after its
+    # tree check. test_merge_queue_batch_workflows.py adds up the worst case.
+    timeout-minutes: 25
+    permissions:
+      # write: rebase the front PR's branch, comment and disarm, approve/re-run/cancel/delete runs.
+      contents: write
+      pull-requests: write
+      actions: write
+      # read: the required check runs and the license commit status on the front PR's head.
+      checks: read
+      statuses: read
+    # A green batch candidate (TASK-15790): the commit queue-land fast-forwards dev to, or empty.
     outputs:
-      backend_changed: ${{ steps.detect.outputs.backend_changed }}
-      frontend_changed: ${{ steps.detect.outputs.frontend_changed }}
-      e2e_changed: ${{ steps.detect.outputs.e2e_changed }}
-      security_relevant_changed: ${{ steps.detect.outputs.security_relevant_changed }}
-      coverage_required: ${{ steps.detect.outputs.coverage_required }}
+      land: ${{ steps.advance.outputs.land }}
     steps:
-      - name: Checkout
+      - name: Checkout dev
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          fetch-depth: 0
-      - id: detect
-        name: Classify changed files
-        uses: ./.github/actions/detect-required-gate-changes
+          ref: dev
+          persist-credentials: false
+      - name: Advance the queue
+        id: advance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_QUEUE: ${{ vars.MERGE_QUEUE }}
+          WAIT_RUN: ${{ github.event.inputs.wait_run }}
+          MERGE_QUEUE_BATCH: ${{ vars.MERGE_QUEUE_BATCH }}
+          MERGE_QUEUE_BATCH_MAX: ${{ vars.MERGE_QUEUE_BATCH_MAX }}
+          MERGE_QUEUE_LANDER: queue-land
+        run: python3 -m Helper_Scripts.ci.merge_queue
 
-  security-required:
-    name: security-required
+  # Batch landing (TASK-15790, Docs/superpowers/specs/2026-11-30-merge-queue-batching-design.md).
+  # The only job anywhere that holds the merge queue App's token. It runs only after a kick on dev
+  # handed it a green candidate, only with batching on, and only in the merge-queue environment,
+  # whose deployment branch policy admits dev alone: no pull request run can reach the key. Its one
+  # write is a fast-forward of dev (never forced), which GitHub checks against dev's rules.
+  queue-land:
+    name: Merge queue land
+    needs: queue-kick
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/dev' &&
+      vars.MERGE_QUEUE == 'on' &&
+      vars.MERGE_QUEUE_BATCH == 'on' &&
+      needs.queue-kick.outputs.land != ''
     runs-on: ubuntu-latest
-    needs: [changes]
-    timeout-minutes: 20
+    # Its checks end in a blobless clone of the candidate's history (batch_trees.py).
+    timeout-minutes: 10
+    environment: merge-queue
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: read
+      statuses: read
     steps:
-      - name: Checkout
+      - name: Checkout dev
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-
-      - name: Setup Python
-        uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
-
-      - name: Install security tooling
-        run: |
-          python -m pip install --upgrade pip
-          pip install bandit pyyaml
-
-      - name: No-op pass (security irrelevant change set)
-        if: needs.changes.outputs.security_relevant_changed != 'true'
-        run: echo "No security-relevant paths changed; bandit scan skipped by policy."
-
-      - name: Dependency review (high/critical)
-        if: github.event_name == 'pull_request'
-        uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48
+          ref: dev
+          persist-credentials: false
+      - name: Mint the landing token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
         with:
-          fail-on-severity: high
-
-      - name: Run Bandit scan
-        if: needs.changes.outputs.security_relevant_changed == 'true'
-        run: |
-          python -m bandit -r tldw_Server_API/app -f json -o /tmp/bandit_security_required.json --exit-zero
-
-      - name: Enforce high/critical threshold with allowlist
-        if: needs.changes.outputs.security_relevant_changed == 'true'
-        run: |
-          python - <<'PY'
-          import datetime
-          import json
-          from pathlib import Path
-
-          import yaml
-
-          allowlist_path = Path(".github/security/ci-allowlist.yml")
-          allowlist_doc = yaml.safe_load(allowlist_path.read_text(encoding="utf-8")) or {}
-          allow_entries = allowlist_doc.get("allowlist", [])
-
-          today = datetime.date.today()
-          allowed_ids = set()
-          for entry in allow_entries:
-              vuln_id = (entry or {}).get("id")
-              expires = (entry or {}).get("expires")
-              if not vuln_id or not expires:
-                  continue
-              try:
-                  expiry_date = datetime.date.fromisoformat(str(expires))
-              except ValueError:
-                  continue
-              if expiry_date >= today:
-                  allowed_ids.add(vuln_id)
-
-          report = json.loads(Path("/tmp/bandit_security_required.json").read_text(encoding="utf-8"))
-          violations = []
-          for finding in report.get("results", []):
-              severity = str(finding.get("issue_severity", "")).upper()
-              test_id = finding.get("test_id")
-              if severity in {"HIGH", "CRITICAL"} and test_id not in allowed_ids:
-                  violations.append(
-                      {
-                          "test_id": test_id,
-                          "severity": severity,
-                          "filename": finding.get("filename"),
-                          "line_number": finding.get("line_number"),
-                          "issue_text": finding.get("issue_text"),
-                      }
-                  )
-
-          if violations:
-              print("Security threshold violations detected:")
-              for violation in violations:
-                  print(violation)
-              raise SystemExit(1)
-
-          print("No unallowlisted HIGH/CRITICAL findings detected.")
-          PY
+          client-id: ${{ secrets.MQ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MQ_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Fast-forward dev to the green candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MQ_LAND_TOKEN: ${{ steps.app.outputs.token }}
+          CANDIDATE: ${{ needs.queue-kick.outputs.land }}
+          MERGE_QUEUE: ${{ vars.MERGE_QUEUE }}
+          MERGE_QUEUE_BATCH: ${{ vars.MERGE_QUEUE_BATCH }}
+        run: python3 -m Helper_Scripts.ci.merge_queue_batch land

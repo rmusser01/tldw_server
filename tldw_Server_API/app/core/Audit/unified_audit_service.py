@@ -23,7 +23,8 @@ Environment Variables:
 - AUDIT_ACTION_RISK_BONUS: Dict of action names to risk score bonuses (via settings)
 - AUDIT_HIGH_RISK_OPERATIONS: Comma-separated list of high-risk operation keywords
 - AUDIT_SUSPICIOUS_THRESHOLDS: Dict of threshold overrides (failed_auth, data_export, etc.)
-- TEST_MODE/TLDW_TEST_MODE: Enable test mode (disables background tasks)
+- inline_io (constructor argument): when True, flush inline and start no background tasks;
+  defaults to UnifiedAuditService.inline_io_default (False in production, set by the test suite)
 """
 #
 # Imports
@@ -44,7 +45,7 @@ from decimal import Decimal
 from enum import Enum
 from io import StringIO
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, ClassVar, Optional, Union
 from uuid import uuid4
 
 #
@@ -55,7 +56,7 @@ from tldw_Server_API.app.core.AuthNZ.audit_integrity import compute_event_hash
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection_async,
 )
-from tldw_Server_API.app.core.testing import env_flag_enabled, is_truthy
+from tldw_Server_API.app.core.testing import is_truthy
 
 _AUDIT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -160,8 +161,12 @@ async def _fallback_queue_lock(path: Path) -> AsyncGenerator[None, None]:
 
     Uses a file lock when available; otherwise falls back to a process-wide lock.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = _fallback_lock_path(path)
+    path = path.resolve(strict=False)
+    fallback_dir = path.parent.resolve(strict=False)
+    path.relative_to(fallback_dir)
+    await asyncio.to_thread(fallback_dir.mkdir, parents=True, exist_ok=True)
+    lock_path = _fallback_lock_path(path).resolve(strict=False)
+    lock_path.relative_to(fallback_dir)
 
     if _HAS_FCNTL:
         def _open_and_lock() -> Any:
@@ -385,6 +390,10 @@ class AuditEventType(Enum):
     AUTH_TOKEN_REFRESHED = "auth.token.refreshed"  # nosec B105
     AUTH_TOKEN_REVOKED = "auth.token.revoked"  # nosec B105
     AUTH_SESSION_EXPIRED = "auth.session.expired"
+    AUTH_SESSION_EVICTED = "auth.session.evicted"
+    AUTH_ACCOUNT_LOCKED = "auth.account.locked"
+    AUTH_ACCOUNT_UNLOCKED = "auth.account.unlocked"
+    AUTH_ACCOUNT_LOCK_EMAIL_SENT = "auth.account.lock_email_sent"
 
     # User Management
     USER_CREATED = "user.created"
@@ -968,6 +977,9 @@ class UnifiedAuditService:
       centralizing shared PII utilities across the codebase.
     """
 
+    # Default for the ``inline_io`` constructor argument. The root test conftest sets it.
+    inline_io_default: ClassVar[bool] = False
+
     def __init__(
         self,
         db_path: Optional[str] = None,
@@ -980,6 +992,7 @@ class UnifiedAuditService:
         max_db_mb: Optional[int] = None,
         system_tenant_id: Optional[str] = None,
         unidentified_tenant_id: Optional[str] = None,
+        inline_io: Optional[bool] = None,
     ):
         """
         Initialize unified audit service.
@@ -1015,7 +1028,7 @@ class UnifiedAuditService:
                 db_dir.mkdir(parents=True, exist_ok=True)
                 db_path = db_dir / "unified_audit.db"
 
-        self.db_path = Path(db_path)
+        self.db_path = Path(db_path).resolve(strict=False)
         try:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
@@ -1047,17 +1060,9 @@ class UnifiedAuditService:
         self._owner_loop: Optional[asyncio.AbstractEventLoop] = None
         self._last_used_ts = time.monotonic()
 
-        # Detect test environments to avoid spawning busy background loops when
-        # tests monkeypatch asyncio.sleep globally (common in our Workflows tests).
-        # In these contexts we disable background tasks entirely and prefer
-        # direct/on-demand flushing via log_event/flush.
-        try:
-            self._test_mode = any(
-                env_flag_enabled(k)
-                for k in ("TEST_MODE", "TLDW_TEST_MODE")
-            ) or (os.getenv("PYTEST_CURRENT_TEST") is not None)
-        except _AUDIT_NONCRITICAL_EXCEPTIONS:
-            self._test_mode = False
+        # inline_io: flush directly from log_event/flush, use ephemeral connections and start
+        # no background loops. Tests that patch asyncio.sleep would otherwise spin the loops.
+        self._inline_io = type(self).inline_io_default if inline_io is None else inline_io
 
         # Components
         # Configure PII detector and scan fields
@@ -1095,6 +1100,7 @@ class UnifiedAuditService:
         # Event buffer
         self.event_buffer: list[AuditEvent] = []
         self.buffer_lock = asyncio.Lock()
+        self._flush_lock = asyncio.Lock()
 
         # Hash chain state for tamper-proofing
         self._last_chain_hash: str = ""
@@ -1128,22 +1134,22 @@ class UnifiedAuditService:
 
         Args:
             start_background_tasks: When True (default), starts the periodic flush,
-                cleanup, and fallback replay loops (unless running in test mode).
+                cleanup, and fallback replay loops (unless inline_io is set).
                 Set to False for one-off/ephemeral usage where the caller will
                 explicitly call `flush()` and `stop()`.
         """
         self._owner_loop = asyncio.get_running_loop()
         await self._init_database()
         self._last_chain_hash = await self._load_last_chain_hash()
-        # In test mode, avoid opening a persistent pooled connection to prevent
+        # With inline_io, avoid opening a persistent pooled connection to prevent
         # lingering aiosqlite worker threads that can keep the interpreter alive.
-        # Non-test mode uses a pooled connection for performance.
-        if not self._test_mode:
+        # Without inline_io the service uses a pooled connection for performance.
+        if not self._inline_io:
             await self._ensure_db_pool()
-        # Avoid starting background tasks in test environments where asyncio.sleep
-        # may be monkeypatched to return immediately, which would otherwise cause
+        # Avoid starting background tasks with inline_io (the test suite's class default),
+        # where asyncio.sleep may be monkeypatched to return immediately, which would otherwise cause
         # tight loops and starve the event loop.
-        if start_background_tasks and not self._test_mode:
+        if start_background_tasks and not self._inline_io:
             await self.start_background_tasks()
 
     async def _load_last_chain_hash(self) -> str:
@@ -2026,9 +2032,9 @@ class UnifiedAuditService:
 
     async def _ensure_db_pool(self) -> aiosqlite.Connection:
         """Ensure a persistent aiosqlite connection is available."""
-        # In test mode, prefer ephemeral connections; callers of this method are
-        # adjusted to bypass pooling when self._test_mode is True. Keep behavior
-        # here for non-test callers.
+        # With inline_io, prefer ephemeral connections; callers of this method are
+        # adjusted to bypass pooling when self._inline_io is True. Keep behavior
+        # here for callers without inline_io.
         async with self._pool_lock:
             if self._db_pool is None:
                 conn = await aiosqlite.connect(self.db_path)
@@ -2377,8 +2383,8 @@ class UnifiedAuditService:
             self.stats["events_logged"] += 1
             should_flush = len(self.event_buffer) >= self.buffer_size or event.risk_score >= HIGH_RISK_SCORE
 
-        # In test mode we avoid background tasks; flush only when needed.
-        if self._test_mode:
+        # With inline_io there are no background tasks; flush only when needed.
+        if self._inline_io:
             if should_flush:
                 await self.flush()
         elif should_flush:
@@ -2493,7 +2499,22 @@ class UnifiedAuditService:
             prev = h
         return prev
 
+    async def flush_event(self, event_id: str) -> None:
+        """Require this event in committed storage, including after bounded recovery."""
+        if not isinstance(event_id, str) or not event_id:
+            raise MandatoryAuditWriteError("Audit event identity missing")
+        await self.flush(raise_on_failure=True)
+        async with self._read_db() as db:
+            existing = await self._fetch_existing_event_ids(db, [event_id])
+        if event_id not in existing:
+            raise MandatoryAuditWriteError("Audit event was not committed")
+
     async def flush(self, *, raise_on_failure: bool = False) -> bool:
+        """Retain flush ownership until commit or complete failure recovery."""
+        async with self._flush_lock:
+            return await self._flush_buffer(raise_on_failure=raise_on_failure)
+
+    async def _flush_buffer(self, *, raise_on_failure: bool = False) -> bool:
         """Flush buffered events to database.
 
         Returns True when flush succeeds (or no events). When raise_on_failure is
@@ -2511,8 +2532,8 @@ class UnifiedAuditService:
             backoff_base = 0.05  # 50ms base
             for attempt in range(max_retries):
                 try:
-                    if self._test_mode:
-                        # Ephemeral connection per flush in tests to avoid persistent threads
+                    if self._inline_io:
+                        # Ephemeral connection per flush with inline_io to avoid persistent threads
                         async with aiosqlite.connect(self.db_path) as db:
                             try:
                                 await configure_sqlite_connection_async(db)
@@ -2592,7 +2613,7 @@ class UnifiedAuditService:
                 if dropped > 0:
                     # Persist dropped events to a fallback JSONL queue for durability
                     try:
-                        fb_path = self.db_path.parent / "audit_fallback_queue.jsonl"
+                        fb_path = self._fallback_queue_path()
                         async with _fallback_queue_lock(fb_path):
                             await asyncio.to_thread(
                                 self._append_events_to_fallback, fb_path, combined[max_buffer:]
@@ -2619,10 +2640,20 @@ class UnifiedAuditService:
             os.fsync(fb.fileno())
 
     async def _spill_events_to_fallback(self, events: list[AuditEvent]) -> Path:
-        fb_path = self.db_path.parent / "audit_fallback_queue.jsonl"
+        fb_path = self._fallback_queue_path()
         async with _fallback_queue_lock(fb_path):
             await asyncio.to_thread(self._append_events_to_fallback, fb_path, events)
         return fb_path
+
+    def _fallback_queue_path(self) -> Path:
+        """Return the fallback JSONL path under the resolved audit DB directory."""
+        fallback_dir = self.db_path.parent.resolve(strict=False)
+        path = (fallback_dir / "audit_fallback_queue.jsonl").resolve(strict=False)
+        try:
+            path.relative_to(fallback_dir)
+        except ValueError as exc:
+            raise ValueError("audit fallback queue path escapes database directory") from exc
+        return path
 
     async def _update_daily_stats(self, db: aiosqlite.Connection, events: list[AuditEvent]):
         """Update daily statistics"""
@@ -2806,7 +2837,7 @@ class UnifiedAuditService:
 
     async def replay_fallback_queue(self, max_batch: int = 5000) -> int:
         """Replay events from the fallback queue back into the main audit table."""
-        fb_path = self.db_path.parent / "audit_fallback_queue.jsonl"
+        fb_path = self._fallback_queue_path()
         async with _fallback_queue_lock(fb_path):
             if not fb_path.exists():
                 return 0
@@ -3112,7 +3143,7 @@ class UnifiedAuditService:
                 return inserted
 
             try:
-                if self._test_mode:
+                if self._inline_io:
                     async with aiosqlite.connect(self.db_path) as db:
                         db.row_factory = aiosqlite.Row
                         inserted = await _replay_stream(db, use_db_lock=False)

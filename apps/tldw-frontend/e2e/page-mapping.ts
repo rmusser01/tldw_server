@@ -112,14 +112,24 @@ export const PAGE_MAPPINGS: PageMapping[] = [
     checklistItems: CHECKLIST_TEMPLATES.chat
   },
   {
-    name: "Agent Chat",
+    name: "Agent Chat (WebUI entry)",
     category: "chat",
     webuiPath: "/chat/agent",
     extensionOptionsPath: null,
+    extensionSidepanelPath: null,
+    sharedComponent: null,
+    session: 1,
+    checklistItems: ["Open the server-backed ACP Playground", "Read where local workspace chat runs"]
+  },
+  {
+    name: "Local Agent Chat",
+    category: "chat",
+    webuiPath: null,
+    extensionOptionsPath: null,
     extensionSidepanelPath: "/agent",
     sharedComponent: "SidepanelAgent",
-    session: 1,
-    checklistItems: CHECKLIST_TEMPLATES.chat
+    session: 7,
+    checklistItems: ["Select a native workspace", "Send a message", "Resolve a pending approval by keyboard"]
   },
   {
     name: "Persona Chat",
@@ -178,12 +188,22 @@ export const PAGE_MAPPINGS: PageMapping[] = [
   // Session 2: Core Settings
   // ═══════════════════════════════════════════════════════════════════════════
   {
-    name: "General Settings",
+    name: "Setup & Recovery Settings",
     category: "settings",
     webuiPath: "/settings",
     extensionOptionsPath: "/settings",
     extensionSidepanelPath: null,
-    sharedComponent: "GeneralSettings",
+    sharedComponent: "SetupRecoverySettings",
+    session: 2,
+    checklistItems: CHECKLIST_TEMPLATES.settings
+  },
+  {
+    name: "Preferences Settings",
+    category: "settings",
+    webuiPath: "/settings/preferences",
+    extensionOptionsPath: "/settings/preferences",
+    extensionSidepanelPath: null,
+    sharedComponent: "PreferencesSettings",
     session: 2,
     checklistItems: CHECKLIST_TEMPLATES.settings
   },
@@ -629,6 +649,16 @@ export const PAGE_MAPPINGS: PageMapping[] = [
     checklistItems: CHECKLIST_TEMPLATES.settings
   },
   {
+    name: "Chat Macros Settings",
+    category: "settings",
+    webuiPath: "/settings/chat-macros",
+    extensionOptionsPath: "/settings/chat-macros",
+    extensionSidepanelPath: null,
+    sharedComponent: "ChatMacrosSettings",
+    session: 6,
+    checklistItems: CHECKLIST_TEMPLATES.settings
+  },
+  {
     name: "Characters Settings",
     category: "settings",
     webuiPath: "/settings/characters",
@@ -681,6 +711,16 @@ export const PAGE_MAPPINGS: PageMapping[] = [
       "Links work",
       "About content renders"
     ]
+  },
+  {
+    name: "Data Management Settings",
+    category: "settings",
+    webuiPath: "/settings/data",
+    extensionOptionsPath: "/settings/data",
+    extensionSidepanelPath: null,
+    sharedComponent: "DataManagementSettings",
+    session: 6,
+    checklistItems: CHECKLIST_TEMPLATES.settings
   },
   {
     name: "Moderation Review",
@@ -1073,9 +1113,9 @@ export const WEBUI_ONLY_PAGES: PageMapping[] = [
     name: "Claims Review",
     category: "workspace",
     webuiPath: "/claims-review",
-    extensionOptionsPath: null,
+    extensionOptionsPath: "/claims-review",
     extensionSidepanelPath: null,
-    sharedComponent: null,
+    sharedComponent: "ClaimsReviewShell",
     session: 4,
     checklistItems: CHECKLIST_TEMPLATES.workspace
   },

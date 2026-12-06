@@ -1,7 +1,14 @@
 import { browser } from "./wxt-browser"
-import { setRuntimeApiKey } from "@web/lib/authStorage"
+import { createRandomId, getInstallIdHeaders } from "@/services/tldw/session-identity"
+import { clearRuntimeAuth } from "@web/lib/authStorage"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { createSafeStorage } from "@/utils/safe-storage"
 import type { TldwConfig } from "@/services/tldw/TldwApiClient"
+import {
+  cancelRuntimeAuthBootstrapRecovery,
+  reportRuntimeAuthCookieNotKept,
+  setRuntimeAuthBootstrapRecovery
+} from "@/services/tldw/runtime-bootstrap-recovery"
 import { FEATURE_FLAGS } from "@/hooks/useFeatureFlags"
 import {
   DEFAULT_HEADER_SHORTCUT_SELECTION,
@@ -15,10 +22,16 @@ import {
   UI_MODE_SETTING
 } from "@/services/settings/ui-settings"
 import {
+  COOKIE_SESSION_CONFIG_KEY,
+  isExactOriginCookieSessionConfig,
   resolveWebUiQuickstartServerUrl,
   type BrowserSurface
 } from "@/services/tldw/browser-networking"
-import { setRuntimeSingleUserApiKeyOverride } from "@/services/tldw/runtime-auth-override"
+import {
+  activateCookieSessionConfig,
+  clearRuntimeAuthOverride,
+  invalidateCookieSessionConfig
+} from "@/services/tldw/runtime-auth-override"
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === "object" && value !== null
@@ -200,28 +213,26 @@ const deriveCurrentHostRecoveryServerUrl = (
 
 const DEFAULT_TLDW_SERVER_URL = "http://127.0.0.1:8000"
 const RUNTIME_CONFIG_ENDPOINT = "/api/_tldw-webui/runtime-config"
+const RUNTIME_SESSION_ENDPOINT = "/api/_tldw-webui/session"
+const RUNTIME_PROFILE_PROBE_ENDPOINT = "/api/v1/users/me/profile"
+const RUNTIME_REQUEST_TIMEOUT_MS = 8_000
+const COOKIE_NOT_KEPT_ATTEMPT_LIMIT = 2
 const RUNTIME_AUTH_METADATA_KEY = "tldwRuntimeAuthMetadata"
-const RUNTIME_AUTH_METADATA_VERSION = 1
-const PLACEHOLDER_API_KEYS = new Set([
-  "change-me",
-  "changeme",
-  "change_me",
-  "default",
-  "test-key",
-  "your-api-key",
-  "your-api-key-here",
-  "your_api_key",
-  "your_api_key_here",
-  "placeholder",
-  "replace-me",
-  "replace_me"
-])
+const MANUAL_SESSION_API_KEY = "tldwManualSessionApiKey"
+const MANUAL_SESSION_CREDENTIAL_LOCK = "tldw:manual-session-credential"
+const COOKIE_SESSION_CONFIG_LOCK = "tldw:cookie-session-config"
+type VerifiedCookieSessionConfig = TldwConfig & { verificationRevision?: string }
+const LEGACY_RUNTIME_KEYS = [
+  "apiKey",
+  "tldwRuntimeSessionSingleUserApiKey",
+  RUNTIME_AUTH_METADATA_KEY
+] as const
 
 type RuntimeConfigPayload = {
   runtimeAuth?: {
     available?: boolean
     authMode?: "single-user" | string
-    apiKey?: string
+    transport?: "cookie-session" | string
   }
   networking?: {
     deploymentMode?: string
@@ -229,40 +240,24 @@ type RuntimeConfigPayload = {
   }
 }
 
-type RuntimeAuthMetadata = {
-  source: "webui-runtime"
-  version: 1
-  authMode: "single-user"
-  keyFingerprint: string
-}
+const withRuntimeRequestTimeout = async <T>(
+  request: (signal: AbortSignal) => Promise<T>
+): Promise<T> => {
+  const controller = new AbortController()
+  let timeoutId: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timeoutId = setTimeout(() => {
+      controller.abort()
+      const error = new Error("Runtime bootstrap request timed out")
+      error.name = "TimeoutError"
+      reject(error)
+    }, RUNTIME_REQUEST_TIMEOUT_MS)
+  })
 
-const normalizeApiKey = (value?: string | null): string | null => {
-  const normalized = String(value || "").trim()
-  if (!normalized || /\s/.test(normalized)) return null
-  return normalized
-}
-
-const fingerprintRuntimeKeyFallback = (apiKey: string): string => {
-  let hash = 0x811c9dc5
-  for (let index = 0; index < apiKey.length; index += 1) {
-    hash ^= apiKey.charCodeAt(index)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return `fnv1a:${apiKey.length}:${(hash >>> 0).toString(16).padStart(8, "0")}`
-}
-
-const fingerprintRuntimeKey = async (apiKey: string): Promise<string> => {
   try {
-    const subtle = globalThis.crypto?.subtle
-    if (!subtle) return fingerprintRuntimeKeyFallback(apiKey)
-    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(apiKey))
-    const fingerprint = Array.from(new Uint8Array(digest))
-      .slice(0, 12)
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("")
-    return `sha256:${apiKey.length}:${fingerprint}`
-  } catch {
-    return fingerprintRuntimeKeyFallback(apiKey)
+    return await Promise.race([request(controller.signal), timeout])
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId)
   }
 }
 
@@ -283,162 +278,260 @@ const fetchRuntimeConfig = async (): Promise<RuntimeConfigPayload | null> => {
   if (!isRuntimeConfigFetchAllowed()) return null
 
   try {
-    const response = await fetch(RUNTIME_CONFIG_ENDPOINT, {
-      credentials: "same-origin",
-      cache: "no-store",
-      headers: {
-        "Cache-Control": "no-cache",
-        Pragma: "no-cache"
-      }
+    return await withRuntimeRequestTimeout(async (signal) => {
+      const response = await fetch(RUNTIME_CONFIG_ENDPOINT, {
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: {
+          "Cache-Control": "no-cache",
+          Pragma: "no-cache"
+        },
+        signal
+      })
+      if (!response.ok) return null
+      const payload = await response.json()
+      return isRecord(payload) ? (payload as RuntimeConfigPayload) : null
     })
-    if (!response.ok) return null
-    const payload = await response.json()
-    return isRecord(payload) ? (payload as RuntimeConfigPayload) : null
   } catch {
     return null
   }
 }
 
-const isRuntimeAuthMetadata = (
-  value: unknown
-): value is RuntimeAuthMetadata => {
-  return (
-    isRecord(value) &&
-    value.source === "webui-runtime" &&
-    value.version === RUNTIME_AUTH_METADATA_VERSION &&
-    value.authMode === "single-user" &&
-    typeof value.keyFingerprint === "string" &&
-    value.keyFingerprint.length > 0
+/**
+ * "cookie-not-kept": the session POST succeeded but the next request was not signed in, so
+ * the sign-in cookie was not kept or not accepted (e.g. Safari drops a Secure cookie over
+ * plain http, or the WebUI and API disagree on the cookie name). "refused": the WebUI or API
+ * declined runtime sign-in with a 4xx. Anything else, 503 included, may pass with time.
+ */
+type CookieSessionOutcome = "ok" | "retry" | "cookie-not-kept" | "refused"
+
+const isTransientStatus = (status: number): boolean =>
+  status === 408 || status === 429 || status >= 500
+
+// Set while a session POST succeeded but its probe has not answered yet: the next attempt
+// re-probes before POSTing, because each POST without a kept cookie mints a new session.
+let sessionPostedUnverified = false
+
+const probeCookieSession = async (): Promise<CookieSessionOutcome> => {
+  const probe = await withRuntimeRequestTimeout((signal) =>
+    fetch(RUNTIME_PROFILE_PROBE_ENDPOINT, {
+      method: "GET",
+      credentials: "same-origin",
+      cache: "no-store",
+      signal
+    })
   )
+  if (probe.ok) return "ok"
+  return probe.status === 401 || probe.status === 403 ? "cookie-not-kept" : "retry"
 }
 
-const isStoredKeyRuntimeOwned = async (
-  existingKey: string | null,
-  metadata: RuntimeAuthMetadata | null
-): Promise<boolean> => {
-  if (!existingKey || !metadata) return false
-  return metadata.keyFingerprint === (await fingerprintRuntimeKey(existingKey))
-}
-
-const isPlaceholderApiKey = (value: string): boolean => {
-  const normalized = value.trim().toLowerCase()
-  if (normalized.startsWith("change_me")) return true
-
-  return PLACEHOLDER_API_KEYS.has(normalized)
-}
-
-const shouldPersistRuntimeKey = async ({
-  existingKey,
-  runtimeKey,
-  metadata,
-  buildTimeKey,
-  existingAuthMode,
-  existingAccessToken
-}: {
-  existingKey: string | null
-  runtimeKey: string
-  metadata: RuntimeAuthMetadata | null
-  buildTimeKey: string | null
-  existingAuthMode: string | null
-  existingAccessToken: string | null
-}): Promise<boolean> => {
-  if (await isStoredKeyRuntimeOwned(existingKey, metadata)) return true
-  if (existingAuthMode === "multi-user" && existingAccessToken) return false
-  if (!existingKey) return true
-  if (buildTimeKey && existingKey === buildTimeKey) return true
-  return isPlaceholderApiKey(existingKey)
-}
-
-const seedTldwConfigFromRuntime = async (): Promise<void> => {
-  if (typeof window === "undefined") return
-
-  const payload = await fetchRuntimeConfig()
-  const runtimeKey = normalizeApiKey(payload?.runtimeAuth?.apiKey)
-  if (
-    payload?.runtimeAuth?.available !== true ||
-    payload.runtimeAuth.authMode !== "single-user" ||
-    !runtimeKey
-  ) {
-    return
+const bootstrapCookieSession = async (
+  isCurrent: () => boolean
+): Promise<CookieSessionOutcome> => {
+  try {
+    if (!isCurrent()) return "retry"
+    if (sessionPostedUnverified) {
+      const reprobe = await probeCookieSession()
+      if (reprobe !== "cookie-not-kept") {
+        if (reprobe === "ok") sessionPostedUnverified = false
+        return reprobe
+      }
+      sessionPostedUnverified = false
+      if (!isCurrent()) return "retry"
+    }
+    const response = await withRuntimeRequestTimeout((signal) =>
+      fetch(RUNTIME_SESSION_ENDPOINT, {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+        headers: getInstallIdHeaders(),
+        signal
+      })
+    )
+    if (!response.ok) {
+      if (isTransientStatus(response.status)) return "retry"
+      if (response.status === 401)
+        console.warn(
+          "tldw: the API rejected the WebUI server's SINGLE_USER_API_KEY (401), so automatic " +
+            "sign-in stopped. Give the WebUI server and the API the same SINGLE_USER_API_KEY and " +
+            "reload, or enter the API key under Settings > tldw Server."
+        )
+      return "refused"
+    }
+    if (!isCurrent()) return "retry"
+    sessionPostedUnverified = true
+    const outcome = await probeCookieSession()
+    if (outcome !== "retry") sessionPostedUnverified = false
+    return outcome
+  } catch {
+    return "retry"
   }
+}
 
-  setRuntimeApiKey(runtimeKey)
-  setRuntimeSingleUserApiKeyOverride(runtimeKey)
+const removeLegacyRuntimeSecrets = (): void => {
+  for (const key of LEGACY_RUNTIME_KEYS) {
+    try {
+      window.localStorage.removeItem(key)
+    } catch {
+      // Best-effort cleanup for upgraded profiles.
+    }
+  }
+}
+
+const normalizeHttpOrigin = (value: unknown): string | null => {
+  try {
+    const parsed = new URL(String(value || ""))
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.origin
+      : null
+  } catch {
+    return null
+  }
+}
+
+const hasCompleteManualDeviceKey = (config: TldwConfig | null): boolean =>
+  Boolean(
+    config?.credentialSource === "manual" &&
+      config.apiKeyPersistence === "device" &&
+      typeof config.apiKey === "string" &&
+      config.apiKey.trim() &&
+      normalizeHttpOrigin(config.serverUrl) === config.apiKeyServerOrigin
+  )
+
+const scrubMismatchedManualSessionKey = async (
+  quickstartServerUrl: string,
+  isCurrent: () => boolean
+): Promise<void> => {
+  if (typeof navigator === "undefined" || !navigator.locks?.request) return
 
   try {
-    const storage = createSafeStorage()
+    await navigator.locks.request(MANUAL_SESSION_CREDENTIAL_LOCK, async () => {
+      if (!isCurrent()) return
+      const rawConfig = window.localStorage.getItem("tldwConfig")
+      if (!rawConfig) return
+      const parsedConfig: unknown = JSON.parse(rawConfig)
+      if (!parsedConfig || typeof parsedConfig !== "object") return
+      const config = parsedConfig as TldwConfig
+      const raw = window.sessionStorage.getItem(MANUAL_SESSION_API_KEY)
+      if (!raw) return
+      const record = JSON.parse(raw) as Record<string, unknown>
+      const serverOrigin = normalizeHttpOrigin(config.serverUrl)
+      const quickstartOrigin = normalizeHttpOrigin(quickstartServerUrl)
+      const complete =
+        config.authMode === "single-user" &&
+        config.credentialSource === "manual" &&
+        config.apiKeyPersistence === "session" &&
+        serverOrigin !== null &&
+        serverOrigin !== quickstartOrigin &&
+        config.apiKeyServerOrigin === serverOrigin &&
+        record.credentialSource === "manual" &&
+        record.apiKeyPersistence === "session" &&
+        typeof record.apiKey === "string" &&
+        record.apiKey.trim() &&
+        record.apiKeyServerOrigin === serverOrigin
+      if (!complete && isCurrent())
+        window.sessionStorage.removeItem(MANUAL_SESSION_API_KEY)
+    })
+  } catch {
+    // Leave the record unreadable rather than racing a concurrent save.
+  }
+}
+
+type RuntimeSeedOutcome = "ready" | "retry" | "cookie-not-kept" | "unavailable"
+
+const seedTldwConfigFromRuntime = async (
+  isCurrent: () => boolean = () => true
+): Promise<RuntimeSeedOutcome> => {
+  if (typeof window === "undefined" || !isCurrent()) return "unavailable"
+
+  const storage = createSafeStorage()
+  invalidateCookieSessionConfig()
+  let verified = false
+  let previousCookieConfig: VerifiedCookieSessionConfig | undefined
+  let previousCookieConfigRead = false
+
+  try {
+    previousCookieConfig = await storage.get<VerifiedCookieSessionConfig>(
+      COOKIE_SESSION_CONFIG_KEY
+    )
+    previousCookieConfigRead = true
+    const payload = await fetchRuntimeConfig()
+    if (!isCurrent()) return "unavailable"
+    if (!payload) return "retry"
+    if (
+      payload.runtimeAuth?.available !== true ||
+      payload.runtimeAuth.authMode !== "single-user" ||
+      payload.runtimeAuth.transport !== "cookie-session"
+    ) {
+      return "unavailable"
+    }
+
+    const session = await bootstrapCookieSession(isCurrent)
+    if (!isCurrent() || session === "refused") return "unavailable"
+    if (session !== "ok") return session
+
     const existing =
       (await storage.get<TldwConfig>("tldwConfig").catch(() => null)) || null
-    const rawMetadata =
-      (await storage.get<unknown>(RUNTIME_AUTH_METADATA_KEY).catch(() => null)) ||
-      null
-    const metadata = isRuntimeAuthMetadata(rawMetadata) ? rawMetadata : null
-    const existingKey = normalizeApiKey(
-      typeof existing?.apiKey === "string" ? existing.apiKey : null
-    )
-    const existingAuthMode =
-      typeof existing?.authMode === "string"
-        ? existing.authMode.trim() || null
-        : null
-    const existingAccessToken =
-      typeof existing?.accessToken === "string"
-        ? existing.accessToken.trim() || null
-        : null
-    const buildTimeKey = normalizeApiKey(process.env.NEXT_PUBLIC_X_API_KEY)
     const quickstartWebUiServerUrl = getQuickstartWebUiServerUrl()
-    const shouldPersistKey = await shouldPersistRuntimeKey({
-      existingKey,
-      runtimeKey,
-      metadata,
-      buildTimeKey,
-      existingAuthMode,
-      existingAccessToken
-    })
-    const next: TldwConfig = {
-      ...(existing || {}),
-      serverUrl: existing?.serverUrl || ""
-    }
-    let changed = false
+    if (!quickstartWebUiServerUrl || !isCurrent()) return "unavailable"
 
-    if (quickstartWebUiServerUrl && next.serverUrl !== quickstartWebUiServerUrl) {
-      next.serverUrl = quickstartWebUiServerUrl
-      changed = true
+    const next: VerifiedCookieSessionConfig = {
+      authMode: "single-user",
+      authSource: "cookie-session",
+      serverUrl: quickstartWebUiServerUrl,
+      verificationRevision: createRandomId() ?? String(Date.now())
     }
 
-    if (shouldPersistKey) {
-      if (next.authMode !== "single-user") {
-        next.authMode = "single-user"
-        changed = true
-      }
-      if (next.apiKey !== runtimeKey) {
-        next.apiKey = runtimeKey
-        changed = true
-      }
+    if (existing?.apiKey && !hasCompleteManualDeviceKey(existing)) {
+      const { apiKey: _ambiguousSecret, ...safeExisting } = existing
+      await storage.set("tldwConfig", safeExisting)
     }
-
-    if (changed || (next.serverUrl && !existing)) {
-      await storage.set("tldwConfig", next)
+    const publish = async () => {
+      if (isCurrent()) await storage.set(COOKIE_SESSION_CONFIG_KEY, next)
     }
-    if (next.serverUrl) {
-      await storage.set("tldwServerUrl", next.serverUrl)
+    if (typeof navigator !== "undefined" && navigator.locks?.request) {
+      await navigator.locks.request(COOKIE_SESSION_CONFIG_LOCK, publish)
+    } else {
+      await publish()
     }
-
-    if (shouldPersistKey) {
-      const nextMetadata: RuntimeAuthMetadata = {
-        source: "webui-runtime",
-        version: RUNTIME_AUTH_METADATA_VERSION,
-        authMode: "single-user",
-        keyFingerprint: await fingerprintRuntimeKey(runtimeKey)
-      }
-      await storage.set(RUNTIME_AUTH_METADATA_KEY, nextMetadata)
-    }
+    if (!isCurrent()) return "unavailable"
+    activateCookieSessionConfig()
+    verified = true
+    clearRuntimeAuth()
+    clearRuntimeAuthOverride()
+    removeLegacyRuntimeSecrets()
+    await scrubMismatchedManualSessionKey(quickstartWebUiServerUrl, isCurrent)
+    return "ready"
   } catch {
-    // Runtime auth still takes request precedence through setRuntimeApiKey().
+    // Leave existing manual configuration intact if client storage is unavailable.
+    return "retry"
+  } finally {
+    // Only invalidate the verification observed before this document's probe.
+    // Without a shared lock, leave cleanup to authenticated requests/logout;
+    // this document remains locally untrusted rather than racing a peer save.
+    if (
+      !verified &&
+      previousCookieConfigRead &&
+      typeof navigator !== "undefined" &&
+      navigator.locks?.request
+    ) {
+      await navigator.locks.request(COOKIE_SESSION_CONFIG_LOCK, async () => {
+        const current = await storage.get<VerifiedCookieSessionConfig>(
+          COOKIE_SESSION_CONFIG_KEY
+        )
+        if (
+          current?.verificationRevision === previousCookieConfig?.verificationRevision
+        ) {
+          await storage.remove(COOKIE_SESSION_CONFIG_KEY)
+        }
+      }).catch(() => undefined)
+    }
   }
 }
 
 const seedTldwConfigFromEnv = async (): Promise<void> => {
   if (typeof window === "undefined") return
+  if (getQuickstartWebUiServerUrl()) return
 
   const explicitWebHost = (() => {
     try {
@@ -517,6 +610,28 @@ const seedTldwConfigFromEnv = async (): Promise<void> => {
       shouldSyncStoredServerUrl = true
     }
 
+    const existingNormalizedServerUrl = normalizeBaseUrl(existing?.serverUrl)
+    const nextNormalizedServerUrl = normalizeBaseUrl(next.serverUrl)
+    const preserveManualMultiUserTokens =
+      existing?.authMode === "multi-user" &&
+      !apiKey &&
+      !apiBearer &&
+      existingNormalizedServerUrl !== null &&
+      existingNormalizedServerUrl === nextNormalizedServerUrl
+
+    if (next.apiBearer !== undefined) {
+      delete next.apiBearer
+      changed = true
+    }
+    if (!preserveManualMultiUserTokens && next.accessToken !== undefined) {
+      delete next.accessToken
+      changed = true
+    }
+    if (!preserveManualMultiUserTokens && next.refreshToken !== undefined) {
+      delete next.refreshToken
+      changed = true
+    }
+
     if (!next.apiKey && !next.accessToken) {
       if (apiKey) {
         next.authMode = "single-user"
@@ -527,6 +642,12 @@ const seedTldwConfigFromEnv = async (): Promise<void> => {
         next.accessToken = apiBearer
         changed = true
       }
+    }
+
+    if (!existing && !apiKey && !apiBearer) {
+      // A URL hint helps setup; it does not establish an authentication configuration.
+      if (next.serverUrl && shouldSyncStoredServerUrl) await storage.set("tldwServerUrl", next.serverUrl)
+      return
     }
 
     if (changed || shouldSyncStoredServerUrl) {
@@ -540,9 +661,88 @@ const seedTldwConfigFromEnv = async (): Promise<void> => {
   }
 }
 
-export const runtimeBootstrapReady = (async () => {
-  await seedTldwConfigFromRuntime().catch(() => undefined)
-  await seedTldwConfigFromEnv().catch(() => undefined)
+export const runtimeBootstrapReady: Promise<void> = (async () => {
+  const initialIsCurrent = setRuntimeAuthBootstrapRecovery(async () => {
+    await runtimeBootstrapReady
+  })
+  const stop = watchChatAccountChanges((invalidated) => {
+    if (invalidated) {
+      cancelRuntimeAuthBootstrapRecovery()
+      stop()
+    }
+  })
+  invalidateCookieSessionConfig()
+  const outcome = await seedTldwConfigFromRuntime(initialIsCurrent).catch(
+    (): RuntimeSeedOutcome => "retry"
+  )
+  if (initialIsCurrent()) await seedTldwConfigFromEnv().catch(() => undefined)
+  const canRecoverRuntimeAuth = () => {
+    try {
+      const raw = window.localStorage.getItem("tldwConfig")
+      if (raw === null) return true
+      const config: unknown = JSON.parse(raw)
+      return (
+        config === null ||
+        (isRecord(config) &&
+          !Array.isArray(config) &&
+          typeof config.serverUrl === "string" &&
+          Object.keys(config).every((key) =>
+            ["serverUrl", "authMode", "authSource"].includes(key)
+          ) &&
+          isExactOriginCookieSessionConfig(
+            {
+              serverUrl: config.serverUrl,
+              authMode:
+                config.authMode === undefined ? "single-user" : config.authMode,
+              authSource:
+                config.authSource === undefined
+                  ? "cookie-session"
+                  : config.authSource
+            },
+            getQuickstartWebUiServerUrl()
+          ))
+      )
+    } catch {
+      return false
+    }
+  }
+  // A dropped cookie is deterministic for this page; allow one retry for a racy first probe.
+  let cookieNotKeptAttempts = 0
+  const mayRetry = (result: RuntimeSeedOutcome): boolean => {
+    if (result !== "cookie-not-kept") return result === "retry"
+    cookieNotKeptAttempts += 1
+    return cookieNotKeptAttempts < COOKIE_NOT_KEPT_ATTEMPT_LIMIT
+  }
+  if (
+    !initialIsCurrent() ||
+    !mayRetry(outcome) ||
+    !getQuickstartWebUiServerUrl() ||
+    !canRecoverRuntimeAuth()
+  ) {
+    stop()
+    if (initialIsCurrent()) cancelRuntimeAuthBootstrapRecovery()
+    return
+  }
+  setRuntimeAuthBootstrapRecovery(async (isCurrent) => {
+    const current = () => isCurrent() && canRecoverRuntimeAuth()
+    const recovered = await seedTldwConfigFromRuntime(current)
+    if (mayRetry(recovered) && current()) return
+    stop()
+    if (!isCurrent()) return
+    cancelRuntimeAuthBootstrapRecovery()
+    if (recovered === "cookie-not-kept" && canRecoverRuntimeAuth()) {
+      console.warn(
+        "tldw: the WebUI sign-in cookie was not kept or not accepted (the session was created " +
+          "but the next request was not signed in), so automatic sign-in stopped. Common causes: " +
+          "the browser refuses a Secure cookie over plain http, or the WebUI and the API use " +
+          "different SINGLE_USER_SESSION_COOKIE_NAME values. Enter your API key under Settings > " +
+          "tldw Server; or, only if you reach tldw solely over http://localhost or " +
+          "http://127.0.0.1, restart the API with SESSION_COOKIE_SECURE=0 (it applies to the " +
+          "whole server, including the CSRF cookie) and reload this page."
+      )
+      reportRuntimeAuthCookieNotKept()
+    }
+  })
 })()
 
 const WEB_DEFAULTS_MIRRORED_KEY = "tldw:web-defaults:mirrored"

@@ -38,7 +38,7 @@ The pinned optional extra currently installs:
 - `tree-sitter-typescript>=0.23,<0.24`
 - `tree-sitter-java>=0.23,<0.24`
 - `tree-sitter-kotlin>=1.1,<1.2`
-- `tree-sitter-c-sharp>=0.23,<0.24`
+- `tree-sitter-c-sharp>=0.23,<0.25`
 - `tree-sitter-c>=0.24,<0.25`
 - `tree-sitter-cpp>=0.23,<0.24`
 
@@ -131,6 +131,8 @@ curl -H "Authorization: Bearer <token>" \
 ```
 
 Foreground runs are bounded by file count, total bytes, per-file size, and wall-clock time. If the workspace is too large for foreground execution, the result status is `index_too_large_for_foreground`. If the run exceeds the wall-clock cap after starting file work, the result status is `index_timed_out_for_foreground`.
+
+A `partial` run retains the last recorded graph for paths it could not inspect and for languages with missing parsers. The counters report skipped work, and the error summary lists filesystem failures. An incomplete directory scan defers deletion until a successful scan. A binary or oversized source appears in `codegraph.files` with status `binary` or `too_large` and zero symbols. A later sync indexes it again when it becomes eligible.
 
 ## Jobs-Backed Indexing
 
@@ -234,4 +236,3 @@ curl -H "Authorization: Bearer <token>" \
 | `index_timed_out_for_foreground` | Use Jobs-backed mode or raise `max_index_seconds` after confirming the workspace size is expected. |
 | Queued jobs never run | Start `tldw_Server_API.app.core.CodeGraph.jobs_worker`, verify `CODEGRAPH_JOBS_QUEUE`, and confirm the worker `CODEGRAPH_JOBS_INDEX_BASE_DIR` matches the server's effective `index_base_dir`. |
 | Read tools return `index_present: false` | Run `codegraph.index` or `codegraph.sync` for the active workspace. `codegraph.status` and read tools do not create storage on their own. |
-

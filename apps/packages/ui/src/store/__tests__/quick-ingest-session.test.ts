@@ -2,7 +2,6 @@
 import { beforeEach, describe, expect, it } from "vitest"
 
 import {
-  createEmptyQuickIngestSession,
   createQuickIngestSessionStore,
 } from "../quick-ingest-session"
 
@@ -13,11 +12,33 @@ describe("quick ingest session store", () => {
     sessionStorage.clear()
   })
 
+  it.each([
+    [423, "account_locked", { code: "account_locked" }],
+    [423, "resource_locked", {}],
+    [401, "account_locked", {}],
+  ] as const)("retains only the confirmed account lock from an extract-only error (%i, %s)", (httpStatus, code, expected) => {
+    const store = createQuickIngestSessionStore()
+    store.getState().setAuthority("verified-test-owner")
+    store.getState().createDraftSession()
+    store.getState().upsertSession({ results: [{
+      id: "source", type: "html", status: "error", omitDataOnReload: true, httpStatus,
+      data: { code, content: "private extracted text" },
+    }] })
+
+    const restored = createQuickIngestSessionStore()
+    restored.getState().setAuthority("verified-test-owner")
+    const [item] = restored.getState().session!.results
+    expect(item.httpStatus).toBe(httpStatus)
+    expect(item.data).toEqual(expected)
+    expect(sessionStorage.getItem(STORAGE_KEY)).not.toContain("private extracted text")
+  })
+
   it("persists a hidden completed session and rehydrates it in the same tab", () => {
     const store = createQuickIngestSessionStore()
+    store.getState().setAuthority("verified-test-owner")
+    store.getState().createDraftSession()
 
     store.getState().upsertSession({
-      ...createEmptyQuickIngestSession(),
       lifecycle: "completed",
       visibility: "hidden",
       currentStep: 5,
@@ -42,6 +63,7 @@ describe("quick ingest session store", () => {
     expect(persistedRaw).toContain('"visibility":"hidden"')
 
     const rehydratedStore = createQuickIngestSessionStore()
+    rehydratedStore.getState().setAuthority("verified-test-owner")
     const rehydrated = rehydratedStore.getState().session
 
     expect(rehydrated?.lifecycle).toBe("completed")
@@ -52,9 +74,10 @@ describe("quick ingest session store", () => {
 
   it("removes completed sessions only when clearSession is called", () => {
     const store = createQuickIngestSessionStore()
+    store.getState().setAuthority("verified-test-owner")
+    store.getState().createDraftSession()
 
     store.getState().upsertSession({
-      ...createEmptyQuickIngestSession(),
       lifecycle: "completed",
       visibility: "hidden",
       currentStep: 5,
@@ -67,7 +90,8 @@ describe("quick ingest session store", () => {
     store.getState().clearSession()
 
     expect(store.getState().session).toBeNull()
-    expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull()
+    expect(JSON.parse(sessionStorage.getItem(STORAGE_KEY)!).state.recentImports
+    ).toHaveLength(1)
   })
 
   it("stores queue file stubs without raw File instances", () => {
@@ -76,6 +100,8 @@ describe("quick ingest session store", () => {
       lastModified: 1700000000000,
     })
     const store = createQuickIngestSessionStore()
+    store.getState().setAuthority("verified-test-owner")
+    store.getState().createDraftSession()
 
     store.getState().upsertSession({
       queueItems: [
@@ -105,6 +131,8 @@ describe("quick ingest session store", () => {
 
   it("merges persisted tracking metadata across direct-session updates", () => {
     const store = createQuickIngestSessionStore()
+    store.getState().setAuthority("verified-test-owner")
+    store.getState().createDraftSession()
 
     store.getState().markProcessingTracking({
       mode: "webui-direct",
@@ -139,4 +167,35 @@ describe("quick ingest session store", () => {
       startedAt: 1700000000000,
     })
   })
+
+  it("clears completed run tracking when the session returns to draft", () => {
+    const store = createQuickIngestSessionStore()
+    store.getState().setAuthority("verified-test-owner")
+    store.getState().createDraftSession()
+
+    store.getState().markProcessingTracking({
+      mode: "webui-direct",
+      sessionId: "qi-direct-completed",
+      batchId: "batch-1",
+      jobIds: [77],
+    })
+
+    store.getState().upsertSession({
+      lifecycle: "draft",
+      currentStep: 1,
+    })
+
+    expect(store.getState().session?.tracking).toBeUndefined()
+  })
+})
+
+
+it("keeps explicit duplicate repetition after owner-fenced persistence", () => {
+  sessionStorage.clear()
+  const store = createQuickIngestSessionStore()
+  store.getState().setAuthority("verified-test-owner")
+  store.getState().createDraftSession({ queueItems: [{ id: "repeat", kind: "url", url: "https://example.com", detectedType: "web", icon: "Globe", fileSize: 0, validation: { valid: true }, processAgain: true }] })
+  const restored = createQuickIngestSessionStore()
+  restored.getState().setAuthority("verified-test-owner")
+  expect(restored.getState().session?.queueItems[0].processAgain).toBe(true)
 })

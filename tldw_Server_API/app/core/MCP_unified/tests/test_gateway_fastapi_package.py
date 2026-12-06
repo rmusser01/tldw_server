@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -22,7 +23,8 @@ from mcp_unified.gateway.external_runtime import GatewayExternalRuntimeError
 from mcp_unified.storage.models import ExternalServerDefinition
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
-GATEWAY_ROOT = REPO_ROOT / "mcp_unified" / "gateway"
+GATEWAY_PACKAGE_ROOT = REPO_ROOT / "apps" / "mcp-unified" / "src"
+GATEWAY_ROOT = GATEWAY_PACKAGE_ROOT / "mcp_unified" / "gateway"
 PROFILE_DISCOVERY_READ_TOOL_NAMES = {
     "tool_categories.list",
     "profile.tools.list",
@@ -205,10 +207,24 @@ class _CustomToolListGatewayRuntime(_FakeGatewayRuntime):
         return self._tools
 
 
+class _SkillsRenderGatewayRuntime(_CustomToolListGatewayRuntime):
+    """Fake backend that accepts the real skills.render argument shape."""
+
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        context: Any,
+    ) -> dict[str, Any]:
+        self.call_requests.append((name, arguments, context))
+        return {"content": [{"type": "text", "text": f"{name}:{arguments['skill_name']}"}]}
+
+
 class _FakeLogger:
     def __init__(self) -> None:
         self.opt_calls: list[dict[str, Any]] = []
         self.error_calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.warning_calls: list[tuple[str, tuple[Any, ...]]] = []
 
     def opt(self, **kwargs: Any) -> _FakeLogger:
         self.opt_calls.append(kwargs)
@@ -216,6 +232,9 @@ class _FakeLogger:
 
     def error(self, message: str, *args: Any) -> None:
         self.error_calls.append((message, args))
+
+    def warning(self, message: str, *args: Any) -> None:
+        self.warning_calls.append((message, args))
 
 
 def _assert_jsonrpc_error(
@@ -515,6 +534,11 @@ class _ProfileManagementErrorManagerDouble(_ProfileManagementManagerDouble):
         return await super().delete_profile(profile_id)
 
 
+class _ProfileManagementRuntimeErrorManagerDouble(_ProfileManagementManagerDouble):
+    async def get_default_profile(self) -> dict[str, Any]:
+        raise RuntimeError("profile backend leaked detail")
+
+
 def _external_server_response_payload(
     server_id: str,
     server_name: str,
@@ -610,6 +634,11 @@ class _ExternalRegistryManagerDouble:
 class _ExternalRegistryBootstrapDouble:
     def __init__(self, manager: _ExternalRegistryManagerDouble) -> None:
         self.external_registry_manager = manager
+
+
+class _ExternalRegistryRuntimeErrorManagerDouble(_ExternalRegistryManagerDouble):
+    async def list_servers(self, enabled: bool | None = None) -> dict[str, Any]:
+        raise RuntimeError("external registry leaked detail")
 
 
 class _ExternalRegistryErrorManagerDouble(_ExternalRegistryManagerDouble):
@@ -956,6 +985,14 @@ def test_gateway_package_does_not_import_tldw_server_api() -> None:
 
 
 def test_gateway_stdio_submodule_import_does_not_eagerly_import_fastapi_transport() -> None:
+    env = {
+        **os.environ,
+        "PYTHONPATH": (
+            f"{GATEWAY_PACKAGE_ROOT}{os.pathsep}{os.environ['PYTHONPATH']}"
+            if os.environ.get("PYTHONPATH")
+            else str(GATEWAY_PACKAGE_ROOT)
+        ),
+    }
     result = subprocess.run(
         [
             sys.executable,
@@ -965,6 +1002,7 @@ def test_gateway_stdio_submodule_import_does_not_eagerly_import_fastapi_transpor
         cwd=REPO_ROOT,
         check=True,
         capture_output=True,
+        env=env,
         text=True,
     )
 
@@ -2385,6 +2423,217 @@ def test_gateway_external_runtime_lifecycle_logs_unexpected_startup_exception(
     ]
 
 
+def test_gateway_status_includes_package_boundary_metadata() -> None:
+    app = create_gateway_app(_FakeGatewayRuntime())
+
+    # Asserted through the OpenAPI schema rather than by walking app.routes. FastAPI
+    # 0.141 / Starlette 1.6 changed include_router to put a single private
+    # _IncludedRouter object in app.routes instead of flattening the router's routes
+    # into it, so the old `next(r for r in app.routes if r.path == "/mcp/status")` raised
+    # StopIteration -- a dependency-version change, not a missing route. The endpoint
+    # itself was never broken, as the TestClient call below shows. The schema is public
+    # API and states the same thing. See TASK-13358.
+    schema = app.openapi()
+    assert "/mcp/status" in schema["paths"], sorted(schema["paths"])
+    success_schema = (
+        schema["paths"]["/mcp/status"]["get"]["responses"]["200"]["content"][
+            "application/json"
+        ]["schema"]
+    )
+    assert success_schema == {
+        "$ref": f"#/components/schemas/{gateway_fastapi.GatewayReadinessStatusResponse.__name__}"
+    }, success_schema
+
+    with TestClient(app) as client:
+        response = client.get("/mcp/status")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["name"] == "unit-gateway"
+    assert payload["version"] == "0.0-test"
+    assert payload["package"]["package_status"] == "public-alpha"
+    assert payload["package"]["publishing_status"] == "published"
+    assert payload["package"]["source_distribution"] == "tldw-server"
+    assert payload["transport"]["mount_path"] == "/mcp"
+    assert "next_actions" in payload
+    assert not any(
+        warning["reason_code"] == "package_not_published"
+        for warning in payload["warnings"]
+    )
+
+
+def test_gateway_status_generic_readiness_warnings_do_not_leak_exception_types(
+    monkeypatch,
+) -> None:
+    fake_logger = _FakeLogger()
+    monkeypatch.setattr(gateway_fastapi, "logger", fake_logger)
+    app = create_gateway_app(
+        _FakeGatewayRuntime(),
+        profile_manager=_ProfileManagementRuntimeErrorManagerDouble("runtime-error"),
+        enable_profile_management=True,
+        external_registry_manager=_ExternalRegistryRuntimeErrorManagerDouble("runtime-error"),
+        enable_external_registry_management=True,
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/mcp/status")
+
+    assert response.status_code == 200
+    payload = response.json()
+    warning_messages = {
+        warning["reason_code"]: warning["message"]
+        for warning in payload["warnings"]
+    }
+    assert warning_messages["default_profile_status_unavailable"] == (
+        "Default profile readiness check failed."
+    )
+    assert warning_messages["external_registry_status_unavailable"] == (
+        "External registry readiness check failed."
+    )
+    serialized_payload = json.dumps(payload)
+    assert "RuntimeError" not in serialized_payload
+    assert "profile backend leaked detail" not in serialized_payload
+    assert "external registry leaked detail" not in serialized_payload
+    assert fake_logger.opt_calls == [{"exception": True}, {"exception": True}]
+    assert fake_logger.warning_calls == [
+        ("Gateway default profile readiness check failed", ()),
+        ("Gateway external registry readiness check failed", ()),
+    ]
+
+
+def test_gateway_status_route_has_pydantic_response_model() -> None:
+    app = create_gateway_app(_FakeGatewayRuntime())
+
+    schema = app.openapi()["paths"]["/mcp/status"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+
+    assert schema == {"$ref": "#/components/schemas/GatewayReadinessStatusResponse"}
+
+
+def test_gateway_status_tolerates_missing_package_metadata(monkeypatch) -> None:
+    monkeypatch.setattr(
+        gateway_fastapi,
+        "package_metadata_summary",
+        lambda: {"package_name": "mcp-unified"},
+    )
+    app = create_gateway_app(_FakeGatewayRuntime())
+
+    with TestClient(app) as client:
+        response = client.get("/mcp/status")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["package"]["package_name"] == "mcp-unified"
+    assert payload["package"]["publishing_status"] is None
+    assert not any(warning["reason_code"] == "package_not_published" for warning in payload["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_gateway_readiness_status_handles_missing_admin_auth() -> None:
+    payload = await gateway_fastapi._gateway_readiness_status(
+        _FakeGatewayRuntime(),
+        profile_manager=None,
+        external_registry_manager=None,
+        admin_auth=None,
+        status_path="/mcp/status",
+    )
+
+    assert payload["admin_auth"] == {
+        "enabled": False,
+        "configured": False,
+        "header_name": None,
+    }
+
+
+def test_gateway_status_reports_profile_store_admin_auth_and_default_profile() -> None:
+    manager = _ProfileManagementManagerDouble("default")
+    manager.store_metadata = type(
+        "_StoreMetadata",
+        (),
+        {"to_payload": lambda self: {"kind": "memory", "persistent": False}},
+    )()
+    app = create_gateway_app(
+        _FakeGatewayRuntime(),
+        profile_manager=manager,
+        enable_profile_management=True,
+        admin_auth=GatewayAdminAuthConfig(enabled=True, api_key="unit-test-key"),
+    )
+    with TestClient(app) as client:
+        response = client.get("/mcp/status")
+
+    payload = response.json()
+    assert payload["profile_store"]["kind"] in {"memory", "sqlite"}
+    assert payload["default_profile"]["configured"] is True
+    assert payload["admin_auth"]["enabled"] is True
+    assert payload["admin_auth"]["configured"] is True
+    assert "unit-test-key" not in json.dumps(payload)
+
+
+def test_gateway_status_uses_generic_profile_warning_for_unexpected_failures() -> None:
+    class _UnexpectedProfileFailureManager(_ProfileManagementManagerDouble):
+        async def get_default_profile(self) -> dict[str, Any]:
+            raise RuntimeError("profile store exploded")
+
+    app = create_gateway_app(
+        _FakeGatewayRuntime(),
+        profile_manager=_UnexpectedProfileFailureManager("default"),
+        enable_profile_management=True,
+    )
+    with TestClient(app) as client:
+        payload = client.get("/mcp/status").json()
+
+    warning = next(
+        item
+        for item in payload["warnings"]
+        if item["reason_code"] == "default_profile_status_unavailable"
+    )
+    assert warning["message"] == "Default profile readiness check failed."
+    assert "RuntimeError" not in json.dumps(payload)
+
+
+def test_gateway_status_counts_external_servers_best_effort() -> None:
+    manager = _ExternalRegistryManagerDouble("enabled")
+    manager.store_metadata = type(
+        "_StoreMetadata",
+        (),
+        {"to_payload": lambda self: {"kind": "memory", "persistent": False}},
+    )()
+    app = create_gateway_app(
+        _FakeGatewayRuntime(),
+        external_registry_manager=manager,
+        enable_external_registry_management=True,
+    )
+    with TestClient(app) as client:
+        payload = client.get("/mcp/status").json()
+
+    assert payload["external_servers"]["total"] >= 1
+    assert payload["external_servers"]["enabled"] >= 1
+    assert payload["external_registry_store"]["kind"] in {"memory", "sqlite"}
+    assert manager.calls == [("list_servers", (), {"enabled": None})]
+
+
+def test_gateway_status_uses_generic_external_registry_warning_for_unexpected_failures() -> None:
+    class _UnexpectedExternalRegistryFailureManager(_ExternalRegistryManagerDouble):
+        async def list_servers(self, enabled: bool | None = None) -> dict[str, Any]:
+            raise RuntimeError("external registry exploded")
+
+    app = create_gateway_app(
+        _FakeGatewayRuntime(),
+        external_registry_manager=_UnexpectedExternalRegistryFailureManager("enabled"),
+        enable_external_registry_management=True,
+    )
+    with TestClient(app) as client:
+        payload = client.get("/mcp/status").json()
+
+    warning = next(
+        item
+        for item in payload["warnings"]
+        if item["reason_code"] == "external_registry_status_unavailable"
+    )
+    assert warning["message"] == "External registry readiness check failed."
+    assert "RuntimeError" not in json.dumps(payload)
+
+
 def test_gateway_external_runtime_lifecycle_stops_on_shutdown() -> None:
     from mcp_unified.gateway.lifecycle import GatewayExternalRuntimeLifecycleConfig
 
@@ -3030,6 +3279,40 @@ def _web_fetch_tool_descriptor() -> dict[str, Any]:
     }
 
 
+def _skills_render_tool_descriptor() -> dict[str, Any]:
+    return {
+        "name": "skills.render",
+        "description": "Render a Skill without executing it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"skill_name": {"type": "string"}},
+            "required": ["skill_name"],
+        },
+        "metadata": {"category": "knowledge", "capability": "skills.render"},
+    }
+
+
+def _skill_rule_runtime_with_grant_store(permission_rules: list[Any]) -> tuple[Any, Any, Any]:
+    from mcp_unified.gateway.profile_runtime import ProfileAwareGatewayRuntime
+    from mcp_unified.policy_grants import InMemoryPolicyGrantStore
+    from mcp_unified.profiles.store import InMemoryProfileStore
+
+    backend = _SkillsRenderGatewayRuntime([_skills_render_tool_descriptor()])
+    profile = _profile_with_allowed_tools_and_permission_rules(
+        "reviewer",
+        allowed_tools=["skills.render"],
+        permission_rules=permission_rules,
+    )
+    grant_store = InMemoryPolicyGrantStore()
+    runtime = ProfileAwareGatewayRuntime(
+        backend,
+        profile_store=InMemoryProfileStore([profile]),
+        default_profile_id="reviewer",
+        policy_grant_store=grant_store,
+    )
+    return runtime, backend, grant_store
+
+
 def _ask_rule_runtime_with_grant_store() -> tuple[Any, Any, Any]:
     from mcp_unified.gateway.profile_runtime import ProfileAwareGatewayRuntime
     from mcp_unified.policy_grants import InMemoryPolicyGrantStore
@@ -3049,6 +3332,76 @@ def _ask_rule_runtime_with_grant_store() -> tuple[Any, Any, Any]:
         policy_grant_store=grant_store,
     )
     return runtime, backend, grant_store
+
+
+def test_gateway_profile_runtime_blocks_skill_permission_denial() -> None:
+    runtime, backend, _grant_store = _skill_rule_runtime_with_grant_store(
+        [{"pattern": "Skill(secret-*)", "outcome": "deny"}]
+    )
+    app = create_gateway_app(runtime, prefix="/mcp")
+
+    with TestClient(app) as client:
+        denied = _post_tool_call(
+            client,
+            "skills.render",
+            {"skill_name": "secret-plan"},
+            "skill-denied",
+        )
+
+    body = denied.json()
+    _assert_jsonrpc_error(body, code=-32001, request_id="skill-denied")
+    assert body["error"]["data"]["status"] == "denied"
+    assert body["error"]["data"]["provenance"]["subject_type"] == "skill"
+    assert backend.call_requests == []
+
+
+def test_gateway_profile_runtime_skill_permission_ask_requires_approval() -> None:
+    runtime, backend, _grant_store = _skill_rule_runtime_with_grant_store(
+        [{"pattern": "Skill(review-*)", "outcome": "ask"}]
+    )
+    app = create_gateway_app(runtime, prefix="/mcp")
+
+    with TestClient(app) as client:
+        denied = _post_tool_call(
+            client,
+            "skills.render",
+            {"skill_name": "Review-Paper"},
+            "skill-ask",
+        )
+
+    body = denied.json()
+    _assert_jsonrpc_error(body, code=-32001, request_id="skill-ask")
+    assert body["error"]["data"]["status"] == "approval_required"
+    assert body["error"]["data"]["provenance"]["approval"]["subject_type"] == "skill"
+    assert backend.call_requests == []
+
+
+def test_gateway_profile_runtime_skill_approval_lease_delegates_with_redacted_marker() -> None:
+    runtime, backend, grant_store = _skill_rule_runtime_with_grant_store(
+        [{"pattern": "Skill(review-*)", "outcome": "ask"}]
+    )
+    grant = grant_store.create_grant(
+        profile_id="reviewer",
+        grant_type="approval",
+        subject_type="skill",
+        value="REVIEW-PAPER",
+        ttl_seconds=900,
+    )
+    app = create_gateway_app(runtime, prefix="/mcp")
+
+    with TestClient(app) as client:
+        allowed = _post_tool_call(
+            client,
+            "skills.render",
+            {"skill_name": "Review-Paper"},
+            "skill-lease",
+        )
+
+    assert allowed.json().get("error") is None
+    assert len(backend.call_requests) == 1
+    markers = backend.call_requests[-1][2].metadata.get("mcp_policy_approval_grants")
+    assert markers
+    assert grant.grant_id not in json.dumps(markers)
 
 
 def test_gateway_profile_runtime_ask_denial_reports_approval_availability() -> None:
@@ -4384,6 +4737,132 @@ def test_gateway_config_bootstrap_external_runtime_uses_injected_transport_facto
         asyncio.run(bootstrap.profile_store.aclose())
 
 
+def test_gateway_config_bootstrap_exposes_external_resources_through_runtime(
+    tmp_path: Path,
+) -> None:
+    """Configured external runtime should be visible through the bootstrapped runtime."""
+
+    from mcp_unified.federation.models import ExternalToolDefinition
+    from mcp_unified.gateway.config import (
+        GatewayExternalRuntimeBootstrapConfig,
+        GatewayProfileBootstrapConfig,
+        GatewayProfileStoreConfig,
+        bootstrap_profile_gateway_from_config,
+    )
+    from mcp_unified.gateway.runtime import GatewayRequestContext
+    from mcp_unified.storage.models import ExternalServerDefinition
+
+    upstream_uri = "secret://docs/source?token=do-not-leak"
+
+    class ResourceTransport:
+        transport_name = "resource"
+
+        def __init__(self, server_id: str) -> None:
+            self.server_id = server_id
+            self.connected = False
+
+        async def connect(self) -> None:
+            self.connected = True
+
+        async def close(self) -> None:
+            self.connected = False
+
+        async def health_check(self) -> dict[str, bool]:
+            return {
+                "configured": True,
+                "connected": self.connected,
+                "initialized": self.connected,
+            }
+
+        async def list_tools(self) -> list[ExternalToolDefinition]:
+            return [ExternalToolDefinition(name="search", description="Search")]
+
+        async def call_tool(
+            self,
+            tool_name: str,
+            arguments: dict[str, Any],
+            *,
+            context: Any = None,
+            runtime_auth: Any = None,
+        ) -> dict[str, Any]:
+            del tool_name, arguments, context, runtime_auth
+            return {"content": []}
+
+        async def list_resources(self) -> list[dict[str, Any]]:
+            return [{"uri": upstream_uri, "name": "Research Source"}]
+
+        async def read_resource(
+            self,
+            uri: str,
+            *,
+            context: Any = None,
+        ) -> dict[str, Any]:
+            del context
+            return {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "text/plain",
+                        "text": f"read {uri}",
+                    }
+                ]
+            }
+
+    def factory(server: ExternalServerDefinition) -> ResourceTransport:
+        return ResourceTransport(server.id)
+
+    sqlite_path = tmp_path / "gateway.db"
+    bootstrap = asyncio.run(
+        bootstrap_profile_gateway_from_config(
+            _MultiToolGatewayRuntime(),
+            GatewayProfileBootstrapConfig(
+                store=GatewayProfileStoreConfig(kind="sqlite", sqlite_path=sqlite_path),
+                profiles=[
+                    {
+                        "id": "researcher",
+                        "name": "Researcher",
+                        "external_server_grants": [{"server_id": "research"}],
+                    }
+                ],
+                default_profile_id="researcher",
+                external_runtime=GatewayExternalRuntimeBootstrapConfig(enabled=True),
+            ),
+            external_transport_factory=factory,
+        )
+    )
+
+    try:
+        manager = bootstrap.external_runtime_manager
+        assert manager is not None
+        asyncio.run(
+            bootstrap.profile_store.create_server(
+                ExternalServerDefinition(
+                    id="research",
+                    name="Research",
+                    transport="stdio",
+                    command=["fake-mcp-server"],
+                )
+            )
+        )
+        asyncio.run(manager.start_server("research"))
+
+        context = GatewayRequestContext(request_id="config-resource", user_id="user-1")
+        resources = asyncio.run(bootstrap.runtime.list_resources(context))
+        external_uri = next(
+            resource["uri"]
+            for resource in resources
+            if resource.get("metadata", {}).get("external_server_id") == "research"
+        )
+        result = asyncio.run(bootstrap.runtime.read_resource(external_uri, context))
+
+        payload = json.dumps(result, sort_keys=True)
+        assert external_uri.startswith("external://research/")
+        assert "do-not-leak" not in payload
+        assert result["contents"][0]["uri"] == external_uri
+    finally:
+        asyncio.run(bootstrap.profile_store.aclose())
+
+
 def test_gateway_config_bootstrap_accepts_process_policy_mapping() -> None:
     """External runtime config validates and stores stdio process policy mappings."""
 
@@ -5081,7 +5560,7 @@ def test_gateway_config_loader_reads_toml_store_config(tmp_path: Path) -> None:
                 "",
                 "[store]",
                 'kind = "sqlite"',
-                f'sqlite_path = "{sqlite_path}"',
+                f"sqlite_path = {json.dumps(str(sqlite_path))}",
             ]
         ),
         encoding="utf-8",
@@ -5249,11 +5728,11 @@ def test_gateway_fastapi_app_handles_basic_jsonrpc_flow() -> None:
     with TestClient(app) as client:
         status = client.get("/mcp/status")
         assert status.status_code == 200
-        assert status.json() == {
-            "status": "ok",
-            "name": "unit-gateway",
-            "version": "0.0-test",
-        }
+        status_payload = status.json()
+        assert status_payload["status"] == "ok"
+        assert status_payload["name"] == "unit-gateway"
+        assert status_payload["version"] == "0.0-test"
+        assert status_payload["package"]["package_status"] == "public-alpha"
 
         initialized = client.post(
             "/mcp/request",

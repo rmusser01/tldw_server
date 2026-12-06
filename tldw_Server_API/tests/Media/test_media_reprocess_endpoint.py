@@ -222,10 +222,9 @@ def test_reprocess_chunking_returns_400_for_input_error(monkeypatch):
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
     from tldw_Server_API.app.main import app as fastapi_app
 
-    monkeypatch.setattr(reprocess_endpoint, "apply_chunking_template_if_any", lambda *args, **kwargs: {})
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options.apply_chunking_template_if_any", lambda *args, **kwargs: {})
     monkeypatch.setattr(
-        reprocess_endpoint,
-        "improved_chunking_process",
+        "tldw_Server_API.app.core.Chunking.improved_chunking_process",
         lambda _content, _options: [{"text": "Chunk one", "chunk_index": 0}],
     )
 
@@ -233,6 +232,8 @@ def test_reprocess_chunking_returns_400_for_input_error(monkeypatch):
         def get_media_by_id(self, media_id: int) -> dict:
             return {
                 "id": media_id,
+                "uuid": f"test-{media_id}",
+                "version": 1,
                 "content": "Chunk me.",
                 "type": "document",
                 "title": "Doc",
@@ -240,7 +241,7 @@ def test_reprocess_chunking_returns_400_for_input_error(monkeypatch):
                 "filename": None,
             }
 
-        def clear_unvectorized_chunks(self, media_id: int) -> int:
+        def update_media_reprocess_state(self, media_id: int, **_kwargs) -> None:
             raise InputError(f"invalid reprocess target for media {media_id}")
 
     async def _override_user() -> User:
@@ -277,10 +278,9 @@ def test_reprocess_chunking_database_error_is_sanitized(monkeypatch):
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
     from tldw_Server_API.app.main import app as fastapi_app
 
-    monkeypatch.setattr(reprocess_endpoint, "apply_chunking_template_if_any", lambda *args, **kwargs: {})
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options.apply_chunking_template_if_any", lambda *args, **kwargs: {})
     monkeypatch.setattr(
-        reprocess_endpoint,
-        "improved_chunking_process",
+        "tldw_Server_API.app.core.Chunking.improved_chunking_process",
         lambda _content, _options: [{"text": "Chunk one", "chunk_index": 0}],
     )
 
@@ -288,6 +288,8 @@ def test_reprocess_chunking_database_error_is_sanitized(monkeypatch):
         def get_media_by_id(self, media_id: int) -> dict:
             return {
                 "id": media_id,
+                "uuid": f"test-{media_id}",
+                "version": 1,
                 "content": "Chunk me.",
                 "type": "document",
                 "title": "Doc",
@@ -295,7 +297,7 @@ def test_reprocess_chunking_database_error_is_sanitized(monkeypatch):
                 "filename": None,
             }
 
-        def clear_unvectorized_chunks(self, media_id: int) -> int:
+        def update_media_reprocess_state(self, media_id: int, **_kwargs) -> None:
             _ = media_id
             raise DatabaseError("sqlite driver leaked while clearing chunks")
 
@@ -335,14 +337,13 @@ def test_reprocess_chunking_failure_sanitizes_log(monkeypatch):
 
     logger_stub = _patch_reprocess_logger(monkeypatch)
 
-    monkeypatch.setattr(reprocess_endpoint, "apply_chunking_template_if_any", lambda *args, **kwargs: {})
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options.apply_chunking_template_if_any", lambda *args, **kwargs: {})
 
     def _raise_chunking_failure(_content, _options):
         raise RuntimeError("chunker backend leaked /private/chunker/token")
 
     monkeypatch.setattr(
-        reprocess_endpoint,
-        "improved_chunking_process",
+        "tldw_Server_API.app.core.Chunking.improved_chunking_process",
         _raise_chunking_failure,
     )
 
@@ -399,6 +400,8 @@ def test_reprocess_embeddings_only_returns_400_for_input_error():
         def get_media_by_id(self, media_id: int) -> dict:
             return {
                 "id": media_id,
+                "uuid": f"test-{media_id}",
+                "version": 1,
                 "content": "Embed me.",
                 "type": "document",
                 "title": "Doc",
@@ -445,6 +448,8 @@ def test_reprocess_embeddings_state_database_error_is_sanitized():
         def get_media_by_id(self, media_id: int) -> dict:
             return {
                 "id": media_id,
+                "uuid": f"test-{media_id}",
+                "version": 1,
                 "content": "Embed me.",
                 "type": "document",
                 "title": "Doc",
@@ -505,11 +510,11 @@ def test_reprocess_force_regenerate_embeddings_delete_failure_sanitizes_log(tmp_
         _raise_delete_embeddings_for_media,
     )
     monkeypatch.setattr(
-        reprocess_endpoint.embeddings_endpoint,
+        reprocess_endpoint._media_embeddings,
         "generate_embeddings_for_media",
         _fake_generate_embeddings_for_media,
     )
-    monkeypatch.setattr(reprocess_endpoint, "invalidate_rag_caches", lambda *_, **__: None)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.rag_cache.invalidate_rag_caches", lambda *_, **__: None)
 
     db_path = tmp_path / "media.db"
     seed_db = MediaDatabase(db_path=str(db_path), client_id="test_client")
@@ -564,7 +569,7 @@ def test_generate_embeddings_sanitizes_persisted_error(monkeypatch):
         raise RuntimeError("embedding backend leaked /private/vector/token")
 
     monkeypatch.setattr(
-        reprocess_endpoint.embeddings_endpoint,
+        reprocess_endpoint._media_embeddings,
         "generate_embeddings_for_media",
         _raise_generate_embeddings_for_media,
     )
@@ -614,7 +619,7 @@ def test_generate_embeddings_sanitizes_error_status_update_failure(monkeypatch):
         raise RuntimeError("embedding backend leaked /private/vector/token")
 
     monkeypatch.setattr(
-        reprocess_endpoint.embeddings_endpoint,
+        reprocess_endpoint._media_embeddings,
         "generate_embeddings_for_media",
         _raise_generate_embeddings_for_media,
     )
@@ -682,8 +687,8 @@ def test_delete_embeddings_sanitizes_where_delete_fallback_log(monkeypatch):
         def get_or_create_collection(self, collection_name: str):
             return collection
 
-    monkeypatch.setattr(reprocess_endpoint.embeddings_endpoint, "_user_embedding_config", lambda: {})
-    monkeypatch.setattr(reprocess_endpoint.embeddings_endpoint, "ChromaDBManager", _FakeChromaDBManager)
+    monkeypatch.setattr(reprocess_endpoint._media_embeddings, "_user_embedding_config", lambda: {})
+    monkeypatch.setattr(reprocess_endpoint.ChromaDB_Library, "ChromaDBManager", _FakeChromaDBManager)
 
     reprocess_endpoint._delete_embeddings_for_media(media_id=321, user_id="1")
 
@@ -713,8 +718,8 @@ def test_delete_embeddings_sanitizes_verify_failure_log(monkeypatch):
         def get_or_create_collection(self, collection_name: str):
             return _VerifyFailureCollection()
 
-    monkeypatch.setattr(reprocess_endpoint.embeddings_endpoint, "_user_embedding_config", lambda: {})
-    monkeypatch.setattr(reprocess_endpoint.embeddings_endpoint, "ChromaDBManager", _FakeChromaDBManager)
+    monkeypatch.setattr(reprocess_endpoint._media_embeddings, "_user_embedding_config", lambda: {})
+    monkeypatch.setattr(reprocess_endpoint.ChromaDB_Library, "ChromaDBManager", _FakeChromaDBManager)
 
     reprocess_endpoint._delete_embeddings_for_media(media_id=321, user_id="1")
 
@@ -737,11 +742,11 @@ def test_reprocess_embeddings_marks_vector_processed(tmp_path, monkeypatch):
         return {"status": "success", "embedding_count": 1, "chunks_processed": 1}
 
     monkeypatch.setattr(
-        reprocess_endpoint.embeddings_endpoint,
+        reprocess_endpoint._media_embeddings,
         "generate_embeddings_for_media",
         _fake_generate_embeddings_for_media,
     )
-    monkeypatch.setattr(reprocess_endpoint, "invalidate_rag_caches", lambda *_, **__: None)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.rag_cache.invalidate_rag_caches", lambda *_, **__: None)
 
     db_path = tmp_path / "media.db"
     seed_db = MediaDatabase(db_path=str(db_path), client_id="test_client")
@@ -803,11 +808,11 @@ def test_reprocess_embeddings_retries_mark_processed_conflicts(tmp_path, monkeyp
         return {"status": "success", "embedding_count": 1, "chunks_processed": 1}
 
     monkeypatch.setattr(
-        reprocess_endpoint.embeddings_endpoint,
+        reprocess_endpoint._media_embeddings,
         "generate_embeddings_for_media",
         _fake_generate_embeddings_for_media,
     )
-    monkeypatch.setattr(reprocess_endpoint, "invalidate_rag_caches", lambda *_, **__: None)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.rag_cache.invalidate_rag_caches", lambda *_, **__: None)
 
     original_mark_media_as_processed = reprocess_endpoint.mark_media_as_processed
     attempts = {"processed": 0}
@@ -819,8 +824,7 @@ def test_reprocess_embeddings_retries_mark_processed_conflicts(tmp_path, monkeyp
         return original_mark_media_as_processed(db_instance=db_instance, media_id=media_id)
 
     monkeypatch.setattr(
-        reprocess_endpoint,
-        "mark_media_as_processed",
+        "tldw_Server_API.app.core.DB_Management.DB_Manager.mark_media_as_processed",
         _flaky_mark_media_as_processed,
     )
 
@@ -874,3 +878,97 @@ def test_reprocess_embeddings_retries_mark_processed_conflicts(tmp_path, monkeyp
     assert attempts["processed"] == 2
     assert vector_status == 1
     assert not str(chunking_status).startswith("embeddings_error: ConflictError")
+
+
+def _reprocess_recording_writes(tmp_path, monkeypatch, *, provider: str, model: str, overrides=None):
+    """POST a reprocess with chunking and forced embeddings; return the response and the writes it made.
+
+    ``overrides`` replace the provider-override store after app startup, which loads the store itself.
+    """
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        set_llm_provider_overrides_cache_for_tests,
+    )
+    from tldw_Server_API.app.main import app as fastapi_app
+    from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+
+    monkeypatch.setenv("TEST_MODE", "1")
+
+    writes: list[str] = []
+
+    def _must_not_run(*_args, **_kwargs):
+        # recorded, not raised: the route swallows exceptions around some of these writes
+        writes.append("write")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _must_not_run)
+    for name in ("clear_unvectorized_chunks", "process_unvectorized_chunks", "update_media_reprocess_state"):
+        monkeypatch.setattr(MediaDatabase, name, _must_not_run)
+    monkeypatch.setattr("fastapi.BackgroundTasks.add_task", _must_not_run)
+
+    db_path = tmp_path / "media.db"
+    seed_db = MediaDatabase(db_path=str(db_path), client_id="test_client")
+    media_id = create_test_media(seed_db, title="Embeddings Doc", content="Some content to embed.")
+    seed_db.close_connection()
+
+    async def _override_user() -> User:
+        return User(id=1, username="tester", email=None, is_active=True)
+
+    async def _override_db() -> AsyncGenerator[MediaDatabase, None]:
+        override_db = MediaDatabase(db_path=str(db_path), client_id="test_client")
+        try:
+            yield override_db
+        finally:
+            override_db.close_connection()
+
+    fastapi_app.dependency_overrides[get_request_user] = _override_user
+    fastapi_app.dependency_overrides[get_auth_principal] = _principal_override()
+    fastapi_app.dependency_overrides[get_media_db_for_user] = _override_db
+
+    try:
+        with TestClient(fastapi_app) as client:
+            if overrides is not None:
+                set_llm_provider_overrides_cache_for_tests(overrides)
+            resp = client.post(
+                f"/api/v1/media/{media_id}/reprocess",
+                json={
+                    "perform_chunking": True,
+                    "generate_embeddings": True,
+                    "force_regenerate_embeddings": True,
+                    "embedding_provider": provider,
+                    "embedding_model": model,
+                },
+            )
+    finally:
+        fastapi_app.dependency_overrides.pop(get_request_user, None)
+        fastapi_app.dependency_overrides.pop(get_auth_principal, None)
+        fastapi_app.dependency_overrides.pop(get_media_db_for_user, None)
+    return resp, writes
+
+
+def test_reprocess_refuses_an_unimplemented_provider_before_deleting(tmp_path, monkeypatch):
+    resp, writes = _reprocess_recording_writes(tmp_path, monkeypatch, provider="voyage", model="voyage-3")
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"] == "Provider 'voyage' not implemented"
+    assert writes == []
+
+
+def test_reprocess_refuses_an_admin_denied_model_before_deleting(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import LLMProviderOverride
+
+    model = "sentence-transformers/all-MiniLM-L6-v2"
+    resp, writes = _reprocess_recording_writes(
+        tmp_path,
+        monkeypatch,
+        provider="huggingface",
+        model=model,
+        overrides={"huggingface": LLMProviderOverride(provider="huggingface", denied_models=[model])},
+    )
+
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == {
+        "error_code": "model_denied",
+        "message": "The selected model is disabled by administrator policy.",
+    }
+    assert writes == []

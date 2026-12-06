@@ -12,12 +12,16 @@ const {
   lastUseChatActionsArgs,
   defaultRagSettings
 } = vi.hoisted(() => {
-  const setSelectedModelSpy = vi.fn((next: string | null) => {
+  const setSelectedModelSpy = vi.fn((next: string | null, options?: { storageHandled?: boolean }) => {
     state.selectedModel = next
+    state.selectedModelRevision++
+    state.selectedModelStorageHandled = options?.storageHandled === true
   })
 
   const state: Record<string, any> = {
     selectedModel: null,
+    selectedModelRevision: 0,
+    selectedModelStorageHandled: false,
     setSelectedModel: setSelectedModelSpy,
     webSearch: false,
     setWebSearch: vi.fn(),
@@ -144,9 +148,10 @@ const {
 
 vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({
-    invalidateQueries: vi.fn()
-  })
-}))
+    cancelQueries: vi.fn(),
+    invalidateQueries: vi.fn(),
+  }),
+}));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -264,8 +269,13 @@ vi.mock("@/store/model", () => ({
 }))
 
 vi.mock("@/store/option", () => ({
-  useStoreMessageOption: (selector?: (state: Record<string, unknown>) => unknown) =>
-    selector ? selector(storeState) : storeState
+  useStoreMessageOption: Object.assign((selector?: (state: Record<string, unknown>) => unknown) =>
+    selector ? selector(storeState) : storeState, {
+      getState: () => storeState,
+      setState: (update: Record<string, unknown> | ((state: typeof storeState) => Record<string, unknown>)) => {
+        Object.assign(storeState, typeof update === "function" ? update(storeState) : update)
+      }
+    })
 }))
 
 vi.mock("@plasmohq/storage/hook", () => ({
@@ -274,7 +284,7 @@ vi.mock("@plasmohq/storage/hook", () => ({
       ? storageBacking.get(key)
       : defaultValue
     const [value, setValue] = React.useState(initialValue)
-    const setter = (next: unknown) => {
+    const setter = async (next: unknown) => {
       const resolved =
         typeof next === "function"
           ? (next as (current: unknown) => unknown)(value)
@@ -290,11 +300,18 @@ vi.mock("@plasmohq/storage/hook", () => ({
 import { useMessageOption } from "@/hooks/useMessageOption"
 
 describe("useMessageOption selected model sync", () => {
+  it("uses the same assistant owner for Character commits and route readiness", async () => {
+    const { result } = renderHook(() => useMessageOption())
+    await result.current.setSelectedCharacter({ id: "7", name: "Owned Archivist" } as never)
+    expect(setSelectedAssistantSpy).toHaveBeenCalledWith(expect.objectContaining({ kind: "character", id: "7", name: "Owned Archivist" }))
+  })
   beforeEach(() => {
     storageBacking.clear()
     storageSetCalls.length = 0
     lastUseChatActionsArgs.value = null
     storeState.selectedModel = null
+    storeState.selectedModelRevision = 0
+    storeState.selectedModelStorageHandled = false
     storeState.serverChatId = null
     storeState.serverChatAssistantKind = null
     storeState.serverChatAssistantId = null

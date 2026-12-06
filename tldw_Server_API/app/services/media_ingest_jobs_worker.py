@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import contextlib
 import json
@@ -8,10 +9,18 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+from fastapi import HTTPException
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps.media_processing_deps import (
+    media_analysis_credentials,
+    media_analysis_provider,
+    media_analysis_requested,
+)
 from tldw_Server_API.app.api.v1.schemas.media_request_models import AddMediaForm
 from tldw_Server_API.app.core.Chunking.templates import TemplateClassifier
 from tldw_Server_API.app.core.config import settings
@@ -20,17 +29,40 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_proc
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database, get_media_by_id
 from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import (
+    PDF_SAVE_PROGRESS_PERCENT,
+    pdf_job_progress,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
     async_resolve_chunking_options_and_plan,
     apply_chunking_template_if_any,
     prepare_chunking_options_dict,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (
+    PreparedMediaBatch,
+    _enforce_and_record_media_bytes,
+    find_duplicate_document_before_analysis,
     process_batch_media,
     process_document_like_item,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
+    cleanup_cancelled_upload,
+    cleanup_worker_staging,
+    hold_staged_upload,
+)
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK
+from tldw_Server_API.app.core.Usage.llm_call_context import (
+    FRESH_ROOT,
+    bind_provider_credentials,
+    current_llm_user_id,
+    llm_call_context,
+    mark_llm_quota_prechecked,
+)
+from tldw_Server_API.app.core.Usage.llm_quota_gate import check_user_async, user_to_check
+from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
 from tldw_Server_API.app.core.Workspaces.status_projection import derive_workspace_source_media_status
 
 _MEDIA_DOMAIN = "media_ingest"
@@ -53,10 +85,24 @@ class _ProgressState:
     message: str | None = None
 
 
+class _MediaIngestStopped(Exception):
+    """The job was cancelled or reassigned before the next step."""
+
+
 class MediaIngestJobError(RuntimeError):
-    def __init__(self, message: str, *, retryable: bool = False, backoff_seconds: int | None = None) -> None:
+    """Domain error that lets WorkerSDK persist structured media-ingest failures."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = False,
+        backoff_seconds: int | None = None,
+        failure_code: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.retryable = retryable
+        self.failure_code = str(failure_code or "").strip() or None
         if backoff_seconds is not None:
             self.backoff_seconds = backoff_seconds
 
@@ -90,9 +136,9 @@ def _coerce_int(value: Any, default: int) -> int:
 def _jobs_manager() -> JobManager:
     db_url = (os.getenv("JOBS_DB_URL") or "").strip()
     if not db_url:
-        return JobManager()
+        return JobManager(enforce_leases=True)
     backend = "postgres" if db_url.startswith("postgres") else None
-    return JobManager(backend=backend, db_url=db_url)
+    return JobManager(backend=backend, db_url=db_url, enforce_leases=True)
 
 
 def _build_worker_config(*, worker_id: str, queue: str) -> WorkerConfig:
@@ -108,7 +154,7 @@ def _build_worker_config(*, worker_id: str, queue: str) -> WorkerConfig:
         renew_jitter_seconds=renew_jitter_seconds,
         renew_threshold_seconds=renew_threshold_seconds,
         backoff_base_seconds=_coerce_int(os.getenv("MEDIA_INGEST_JOBS_BACKOFF_BASE_SECONDS"), 2),
-        backoff_max_seconds=_coerce_int(os.getenv("MEDIA_INGEST_JOBS_BACKOFF_MAX_SECONDS"), 30),
+        backoff_max_seconds=_coerce_int(os.getenv("MEDIA_INGEST_JOBS_BACKOFF_MAX_SECONDS"), 2),
         retry_on_exception=True,
         retry_backoff_seconds=_coerce_int(os.getenv("MEDIA_INGEST_JOBS_RETRY_BACKOFF_SECONDS"), 10),
     )
@@ -153,7 +199,11 @@ def _workspace_source_job_fields(payload: dict[str, Any]) -> tuple[str, str, int
     source_id = str(payload.get("workspace_source_id") or payload.get("source_id") or "").strip()
     media_id = _coerce_positive_int(payload.get("media_id"))
     if not workspace_id or not source_id or media_id is None:
-        raise MediaIngestJobError("workspace source job missing required identifiers", retryable=False)
+        raise MediaIngestJobError(
+            "workspace source job missing required identifiers",
+            retryable=False,
+            failure_code="workspace_source_invalid_payload",
+        )
     return workspace_id, source_id, media_id
 
 
@@ -279,11 +329,20 @@ def _sync_collection_item_terminal_result(
     )
 
 
-def _resolve_user_id(job: dict[str, Any], payload: dict[str, Any]) -> str:
-    owner = job.get("owner_user_id") or payload.get("user_id")
-    if owner is None or str(owner).strip() == "":
-        raise MediaIngestJobError("missing owner_user_id", retryable=False)
-    return str(owner)
+def _resolve_user_id(job: dict[str, Any]) -> str:
+    owner = job.get("owner_user_id")
+    if (
+        isinstance(owner, bool)
+        or not isinstance(owner, (str, int))
+        or not re.fullmatch(r"[0-9]+", str(owner))
+        or int(owner) <= 0
+    ):
+        raise MediaIngestJobError(
+            "missing or invalid owner_user_id",
+            retryable=False,
+            failure_code="media_ingest_missing_owner",
+        )
+    return str(int(owner))
 
 
 def _should_cancel(jm: JobManager, job_id: int) -> bool:
@@ -293,6 +352,23 @@ def _should_cancel(jm: JobManager, job_id: int) -> bool:
         return status_val == "cancelled"
     except Exception:
         return False
+
+
+def _finalize_owned_cancelled(
+    jm: JobManager,
+    job: dict[str, Any],
+    *,
+    reason: str,
+) -> bool:
+    """Cancel only the acquired job incarnation represented by ``job``."""
+
+    return jm.finalize_cancelled(
+        int(job["id"]),
+        reason=reason,
+        expected_uuid=str(job.get("uuid") or ""),
+        worker_id=str(job.get("worker_id") or ""),
+        lease_id=str(job.get("lease_id") or ""),
+    )
 
 
 def _cleanup_temp_dir(temp_dir: str | None) -> None:
@@ -312,9 +388,45 @@ def _build_form_data(payload: dict[str, Any]) -> AddMediaForm:
     return AddMediaForm(**options)
 
 
+async def _admit_or_refuse_analysis(form_data: AddMediaForm) -> LLMQuotaExceededError | None:
+    """Check the owner's LLM quota once, before any work, when the job asks for analysis (TASK-13864).
+
+    Admitted, the rest of the job runs as an admitted request does (LLM usage accounting
+    spec §4a), so no refusal lands part-way through an item. Refused, the refusal is
+    returned and the job runs without analysis. The analysis runs on the owner's own key
+    when they stored one (TASK-15426); an over-limit owner whose analysis runs on it, and
+    who turned on no other LLM stage, is admitted without the mark, so each call is
+    checked where its key is known.
+    """
+    if not media_analysis_requested(form_data):
+        return None
+    handle = await media_analysis_credentials(current_llm_user_id(), form_data)
+    user_id = user_to_check()
+    if user_id is not None:
+        try:
+            await check_user_async(user_id)
+        except LLMQuotaExceededError as refusal:
+            if handle is None or media_analysis_provider(form_data) is None:
+                return refusal  # the server's key, or another LLM stage: refused as before, no key bound
+        else:
+            mark_llm_quota_prechecked()
+    bind_provider_credentials(handle)
+    return None
+
+
+def _record_analysis_refusal(job_result: dict[str, Any], refusal: LLMQuotaExceededError) -> None:
+    """Say in the job's result why the stored item has no analysis (TASK-13638 Decision 3)."""
+    message = f"Analysis skipped: LLM quota exceeded ({refusal.category})."
+    job_result["warnings"] = [*(job_result.get("warnings") or []), message]
+    job_result["analysis_error"] = {"code": refusal.failure_code, "message": message}
+    if job_result.get("status") == "Success":
+        job_result["status"] = "Warning"
+
+
 def _create_db(user_id: str):
     db_path = DatabasePaths.get_media_db_path(user_id)
-    return create_media_database(client_id=f"media_ingest_worker:{user_id}", db_path=str(db_path))
+    # Media writes derive ownership from the same user identity as API writes.
+    return create_media_database(client_id=str(user_id), db_path=str(db_path))
 
 
 async def _schedule_embeddings(
@@ -325,7 +437,7 @@ async def _schedule_embeddings(
     form_data: AddMediaForm,
 ) -> None:
     try:
-        from tldw_Server_API.app.api.v1.endpoints.media_embeddings import (
+        from tldw_Server_API.app.core.Embeddings.media_embeddings import (
             generate_embeddings_for_media,
             get_media_content,
         )
@@ -371,13 +483,13 @@ async def _schedule_embeddings(
 async def _handle_workspace_source_job(job: dict[str, Any], jm: JobManager, progress: _ProgressState) -> dict[str, Any]:
     job_id = int(job.get("id"))
     payload = _normalize_payload(job.get("payload"))
-    user_id = _resolve_user_id(job, payload)
+    user_id = _resolve_user_id(job)
     workspace_id, source_id, media_id = _workspace_source_job_fields(payload)
 
     db = None
     try:
         if _should_cancel(jm, job_id):
-            jm.finalize_cancelled(job_id, reason="cancel requested before start")
+            _finalize_owned_cancelled(jm, job, reason="cancel requested before start")
             return {}
 
         progress.percent = 10.0
@@ -392,7 +504,11 @@ async def _handle_workspace_source_job(job: dict[str, Any], jm: JobManager, prog
 
         media = get_media_by_id(db, media_id)
         if media is None:
-            raise MediaIngestJobError("workspace source media item not found", retryable=False)
+            raise MediaIngestJobError(
+                "workspace source media item not found",
+                retryable=False,
+                failure_code="workspace_source_media_not_found",
+            )
 
         progress.percent = 55.0
         progress.message = "check extraction"
@@ -429,6 +545,18 @@ async def _handle_workspace_source_job(job: dict[str, Any], jm: JobManager, prog
 
 
 async def _handle_job(job: dict[str, Any], jm: JobManager, progress: _ProgressState) -> dict[str, Any]:
+    """Authorize content work from the persisted owner, independent of dispatcher scope."""
+    if str(job.get("job_type") or "").lower() not in {_MEDIA_JOB_TYPE, _WORKSPACE_SOURCE_JOB_TYPE}:
+        return await _handle_job_in_scope(job, jm, progress)
+    user_id = _resolve_user_id(job)
+    # The job's executor hops carry its call state (owner, admission, own-key handle) whoever calls the handler.
+    ensure_llm_state_executor()
+    # llm_call_context(): an admission the job marks (TASK-13864) ends with the job, whoever calls the handler.
+    with scoped_context(user_id=int(user_id), is_admin=False), llm_call_context():
+        return await _handle_job_in_scope(job, jm, progress)
+
+
+async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _ProgressState) -> dict[str, Any]:
     job_id = int(job.get("id"))
     latest_job_id = str(job_id)
     payload = _normalize_payload(job.get("payload"))
@@ -436,18 +564,43 @@ async def _handle_job(job: dict[str, Any], jm: JobManager, progress: _ProgressSt
     if job_type == _WORKSPACE_SOURCE_JOB_TYPE:
         return await _handle_workspace_source_job(job, jm, progress)
     if job_type != _MEDIA_JOB_TYPE:
-        raise MediaIngestJobError("unsupported job_type", retryable=False)
+        raise MediaIngestJobError(
+            "unsupported job_type",
+            retryable=False,
+            failure_code="media_ingest_unsupported_job_type",
+        )
 
-    user_id = _resolve_user_id(job, payload)
+    user_id = _resolve_user_id(job)
     planned_item_id = _planned_collection_item_id(payload)
     source = payload.get("source")
     if not source:
-        raise MediaIngestJobError("missing source", retryable=False)
+        raise MediaIngestJobError(
+            "missing source",
+            retryable=False,
+            failure_code="media_ingest_missing_source",
+        )
 
     source_kind = str(payload.get("source_kind") or "").lower() or "url"
     input_ref = payload.get("input_ref") or payload.get("original_filename") or source
 
     form_data = _build_form_data(payload)
+    is_pdf = str(form_data.media_type) == "pdf"
+    lease_id = str(job.get("lease_id") or "") if is_pdf else None
+
+    def cancel_check() -> bool:
+        if not is_pdf:
+            return _should_cancel(jm, job_id)
+        return not jm.owns_live_lease(job_id, lease_id or "")
+
+    def publish_progress(percent: float, message: str) -> bool:
+        updated = jm.update_job_progress(
+            job_id, progress_percent=percent, progress_message=message, lease_id=lease_id,
+            preserve_progress_at=PDF_SAVE_PROGRESS_PERCENT if is_pdf else None,
+        )
+        if updated:
+            progress.percent = percent
+            progress.message = message
+        return updated
 
     temp_dir = payload.get("temp_dir")
     cleanup_temp_dir = bool(payload.get("cleanup_temp_dir"))
@@ -456,7 +609,14 @@ async def _handle_job(job: dict[str, Any], jm: JobManager, progress: _ProgressSt
         cleanup_temp_dir = True
 
     db = None
+    upload_handles = contextlib.ExitStack()
     try:
+        # Keep the staged input alive even if Jobs recovers this parser's lease.
+        upload_handles.enter_context(hold_staged_upload(job, payload))
+        if not publish_progress(5, "prepare") and is_pdf:
+            raise _MediaIngestStopped()
+
+
         if _should_cancel(jm, job_id):
             _mark_collection_item_status(
                 user_id=user_id,
@@ -465,7 +625,7 @@ async def _handle_job(job: dict[str, Any], jm: JobManager, progress: _ProgressSt
                 latest_job_id=latest_job_id,
                 error_summary="cancel requested before start",
             )
-            jm.finalize_cancelled(job_id, reason="cancel requested before start")
+            _finalize_owned_cancelled(jm, job, reason="cancel requested before start")
             return {}
 
         _mark_collection_item_status(
@@ -475,113 +635,135 @@ async def _handle_job(job: dict[str, Any], jm: JobManager, progress: _ProgressSt
             latest_job_id=latest_job_id,
         )
 
-        progress.percent = 5.0
-        progress.message = "prepare"
-        jm.update_job_progress(job_id, progress_percent=progress.percent, progress_message=progress.message)
+        if source_kind == "file":
+            job_uuid = str(job.get("uuid") or "").strip()
+            if not job_uuid:
+                raise MediaIngestJobError("Missing upload job identity", failure_code="media_ingest_missing_identity")
+            try:
+                await _enforce_and_record_media_bytes(
+                    user_id, Path(str(source)).stat().st_size,
+                    op_id=f"media-ingestion-job:{user_id}:{job_uuid}",
+                )
+            except HTTPException as exc:
+                if exc.status_code == 429:
+                    raise MediaIngestJobError(
+                        str(exc.detail), failure_code="media_ingest_daily_quota_exceeded",
+                    ) from exc
+                raise
 
         db = _create_db(user_id)
         db_path = getattr(db, "db_path_str", None) or getattr(db, "db_path", None) or ""
-        client_id = getattr(db, "client_id", None) or f"media_ingest_worker:{user_id}"
+        client_id = getattr(db, "client_id", None) or str(user_id)
         loop = asyncio.get_running_loop()
 
-        def cancel_check():
-            return _should_cancel(jm, job_id)
-
-        chunk_options, chunking_plan = await async_resolve_chunking_options_and_plan(
-            form_data,
-            media_type=str(form_data.media_type) if form_data.media_type else None,
-            source_name=str(input_ref or source),
+        result_item = await find_duplicate_document_before_analysis(
+            input_ref=str(input_ref),
+            processing_source=str(source),
+            is_url=(source_kind == "url"),
+            form_data=form_data,
+            temp_dir=Path(temp_dir),
+            db=db,
         )
-        if chunk_options is not None and chunking_plan is None:
-            try:
-                first_url = source if source_kind == "url" else None
-                first_filename = payload.get("original_filename")
-                chunk_options = apply_chunking_template_if_any(
+        analysis_refusal = None
+        chunking_plan = None
+
+        async def prepare_new_item() -> PreparedMediaBatch:
+            nonlocal form_data, analysis_refusal, chunking_plan
+            analysis_refusal = await _admit_or_refuse_analysis(form_data)
+            if analysis_refusal is not None:
+                form_data = form_data.model_copy(update={"perform_analysis": False})
+
+            chunk_options, chunking_plan = await async_resolve_chunking_options_and_plan(
+                form_data,
+                media_type=str(form_data.media_type) if form_data.media_type else None,
+                source_name=str(input_ref or source),
+            )
+            if chunk_options is not None and chunking_plan is None:
+                try:
+                    first_url = source if source_kind == "url" else None
+                    first_filename = payload.get("original_filename")
+                    chunk_options = apply_chunking_template_if_any(
+                        form_data=form_data,
+                        db=db,
+                        chunking_options_dict=chunk_options,
+                        owner_user_id=str(user_id),
+                        TemplateClassifier=TemplateClassifier,
+                        first_url=first_url,
+                        first_filename=first_filename,
+                    )
+                except Exception as exc:
+                    logger.debug("Chunking template auto-apply failed: {}", exc)
+
+            return form_data, chunk_options, analysis_refusal
+
+        if result_item is None:
+            if is_pdf:
+                if cancel_check():
+                    raise _MediaIngestStopped()
+            else:
+                publish_progress(20, "process")
+
+            if str(form_data.media_type) in {"video", "audio"}:
+                urls = [source] if source_kind == "url" else []
+                uploaded_paths = [source] if source_kind == "file" else []
+                source_to_ref_map = {str(source): input_ref}
+
+                results = await process_batch_media(
+                    media_type=str(form_data.media_type),
+                    urls=urls,
+                    uploaded_file_paths=uploaded_paths,
+                    source_to_ref_map=source_to_ref_map,
                     form_data=form_data,
-                    db=db,
-                    chunking_options_dict=chunk_options,
-                    TemplateClassifier=TemplateClassifier,
-                    first_url=first_url,
-                    first_filename=first_filename,
+                    chunk_options=None,
+                    loop=loop,
+                    db_path=str(db_path),
+                    client_id=str(client_id),
+                    temp_dir=Path(temp_dir),
+                    user_id=int(user_id) if user_id.isdigit() else None,
+                    cancel_check=cancel_check,
+                    prepare_new_items=prepare_new_item,
                 )
-            except Exception as exc:
-                logger.debug("Chunking template auto-apply failed: {}", exc)
+            else:
+                form_data, chunk_options, _ = await prepare_new_item()
+                progress_scope = pdf_job_progress(cancel_check, publish_progress) if is_pdf else contextlib.nullcontext()
+                with progress_scope:
+                    result = await process_document_like_item(
+                        item_input_ref=str(input_ref),
+                        processing_source=str(source),
+                        media_type=form_data.media_type,
+                        is_url=(source_kind == "url"),
+                        form_data=form_data,
+                        chunk_options=chunk_options,
+                        temp_dir=temp_dir,
+                        loop=loop,
+                        db_path=str(db_path),
+                        client_id=str(client_id),
+                        user_id=int(user_id) if user_id.isdigit() else None,
+                        cancel_check=cancel_check,
+                    )
+                results = [result]
 
-        if str(form_data.media_type) in {"video", "audio"}:
-            urls = [source] if source_kind == "url" else []
-            uploaded_paths = [source] if source_kind == "file" else []
-            source_to_ref_map = {str(source): input_ref}
+            result_item = results[0] if results else {}
 
-            progress.percent = 20.0
-            progress.message = "process"
-            jm.update_job_progress(job_id, progress_percent=progress.percent, progress_message=progress.message)
+        if cancel_check() or (not publish_progress(90, "finalize") and is_pdf):
+            raise _MediaIngestStopped()
 
-            results = await process_batch_media(
-                media_type=str(form_data.media_type),
-                urls=urls,
-                uploaded_file_paths=uploaded_paths,
-                source_to_ref_map=source_to_ref_map,
-                form_data=form_data,
-                chunk_options=chunk_options,
-                loop=loop,
-                db_path=str(db_path),
-                client_id=str(client_id),
-                temp_dir=temp_dir,
-                user_id=int(user_id) if user_id.isdigit() else None,
-                cancel_check=cancel_check,
-            )
-        else:
-            progress.percent = 20.0
-            progress.message = "process"
-            jm.update_job_progress(job_id, progress_percent=progress.percent, progress_message=progress.message)
-
-            result = await process_document_like_item(
-                item_input_ref=str(input_ref),
-                processing_source=str(source),
-                media_type=form_data.media_type,
-                is_url=(source_kind == "url"),
-                form_data=form_data,
-                chunk_options=chunk_options,
-                temp_dir=temp_dir,
-                loop=loop,
-                db_path=str(db_path),
-                client_id=str(client_id),
-                user_id=int(user_id) if user_id.isdigit() else None,
-                cancel_check=cancel_check,
-            )
-            results = [result]
-
-        if _should_cancel(jm, job_id):
-            _mark_collection_item_status(
-                user_id=user_id,
-                item_id=planned_item_id,
-                status="cancelled",
-                latest_job_id=latest_job_id,
-                error_summary="cancel requested during processing",
-            )
-            jm.finalize_cancelled(job_id, reason="cancel requested during processing")
-            return {}
-
-        progress.percent = 90.0
-        progress.message = "finalize"
-        jm.update_job_progress(job_id, progress_percent=progress.percent, progress_message=progress.message)
-
-        result_item = results[0] if results else {}
         media_id = result_item.get("db_id") if isinstance(result_item, dict) else None
 
-        if media_id and getattr(form_data, "generate_embeddings", False):
-            asyncio.create_task(
-                _schedule_embeddings(
-                    media_id=int(media_id),
-                    user_id=user_id,
-                    db=db,
-                    form_data=form_data,
-                )
-            )
+        if not publish_progress(100, "completed") and is_pdf:
+            raise _MediaIngestStopped()
 
-        progress.percent = 100.0
-        progress.message = "completed"
-        jm.update_job_progress(job_id, progress_percent=progress.percent, progress_message=progress.message)
+        if media_id and result_item.get("status") != "Skipped" and form_data.generate_embeddings:
+            # The task outlives the job: it keeps the owner, not the job's admission or key.
+            with llm_call_context(**FRESH_ROOT):
+                asyncio.create_task(
+                    _schedule_embeddings(
+                        media_id=int(media_id),
+                        user_id=user_id,
+                        db=db,
+                        form_data=form_data,
+                    )
+                )
 
         if isinstance(result_item, dict):
             final_chunking_plan = chunking_plan
@@ -601,6 +783,8 @@ async def _handle_job(job: dict[str, Any], jm: JobManager, progress: _ProgressSt
             }
             if final_chunking_plan is not None:
                 job_result["chunking_plan"] = final_chunking_plan
+            if analysis_refusal is not None and result_item.get("status") != "Skipped":
+                _record_analysis_refusal(job_result, analysis_refusal)
             _sync_collection_item_terminal_result(
                 user_id=user_id,
                 item_id=planned_item_id,
@@ -617,6 +801,34 @@ async def _handle_job(job: dict[str, Any], jm: JobManager, progress: _ProgressSt
         )
         return {"status": "Error", "error": "No result produced"}
 
+    except _MediaIngestStopped:
+        current = jm.get_job(job_id) or {}
+        if current.get("uuid") == job.get("uuid") and current.get("status") == "cancelled":
+            _mark_collection_item_status(
+                user_id=user_id,
+                item_id=planned_item_id,
+                status="cancelled",
+                latest_job_id=latest_job_id,
+                error_summary="cancel requested during processing",
+            )
+            _finalize_owned_cancelled(jm, job, reason="cancel requested during processing")
+        elif is_pdf:
+            # Let Jobs spend the expiry retry budget once, even if this worker
+            # notices the deadline before the next acquisition or recovery sweep.
+            recovered = jm.recover_expired_lease(job_id, lease_id or "")
+            current = jm.get_job(job_id) or {}
+            if recovered and current.get("uuid") == job.get("uuid") and current.get("status") == "failed":
+                _mark_collection_item_status(
+                    user_id=user_id, item_id=planned_item_id, status="failed", latest_job_id=latest_job_id,
+                    error_summary=current.get("error_message"),
+                )
+            if payload.get("temp_dir") and current.get("status") not in {
+                "completed", "cancelled", "failed", "quarantined",
+            }:
+                cleanup_temp_dir = False
+            raise WorkerLeaseLost() from None
+        return {}
+
     except Exception as exc:
         _mark_collection_item_status(
             user_id=user_id,
@@ -630,8 +842,9 @@ async def _handle_job(job: dict[str, Any], jm: JobManager, progress: _ProgressSt
         if db is not None:
             with contextlib.suppress(Exception):
                 db.close_connection()
+        upload_handles.close()
         if cleanup_temp_dir:
-            _cleanup_temp_dir(temp_dir)
+            cleanup_worker_staging(job, payload, temp_dir, _cleanup_temp_dir)
 
 
 async def run_media_ingest_jobs_worker(
@@ -640,6 +853,8 @@ async def run_media_ingest_jobs_worker(
     queue: str | None = None,
     worker_id: str | None = None,
 ) -> None:
+    if stop_event is not None and stop_event.is_set():
+        return
     if JobManager._ACQUIRE_GATE_ENABLED:
         logger.warning("Media Ingest Jobs worker starting with acquire gate enabled; clearing stale gate state")
     JobManager.set_acquire_gate(False)
@@ -654,19 +869,21 @@ async def run_media_ingest_jobs_worker(
     progress_state = _ProgressState()
 
     async def _cancel_check(job: dict[str, Any]) -> bool:
-        job_id = int(job.get("id"))
-        return _should_cancel(jm, job_id)
+        current = jm.get_job(int(job["id"])) or {}
+        if current.get("status") != "cancelled":
+            return False
+        # No attempt can consume this upload without publishing prepare, then
+        # observing a non-cancelled row. This also covers an expired original lease.
+        if (
+            job.get("uuid") == current.get("uuid")
+            and current.get("progress_percent", True) is None
+            and current.get("progress_message", True) is None
+        ):
+            cleanup_cancelled_upload(job, _normalize_payload(job.get("payload")))
+        return True
 
     async def _handler(job: dict[str, Any]) -> dict[str, Any]:
         return await _handle_job(job, jm, progress_state)
-
-    def _progress_cb() -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        if progress_state.percent is not None:
-            out["progress_percent"] = progress_state.percent
-        if progress_state.message is not None:
-            out["progress_message"] = progress_state.message
-        return out
 
     async def _watch_stop() -> None:
         if stop_event is None:
@@ -677,24 +894,49 @@ async def run_media_ingest_jobs_worker(
         except Exception:
             sdk.stop()
 
-    logger.info("Starting Media Ingest Jobs worker (queue={})", queue_name)
+    logger.info("Starting Media Ingest Jobs worker (queue={}, worker={})", queue_name, resolved_worker_id)
     watcher = asyncio.create_task(_watch_stop())
     try:
-        await sdk.run(handler=_handler, cancel_check=_cancel_check, progress_cb=_progress_cb)
+        # The trusted dispatcher crosses Job owners; content work still uses each persisted owner.
+        with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=_MEDIA_DOMAIN, owner_user_id=None):
+            await sdk.run(handler=_handler, cancel_check=_cancel_check)
     finally:
-        with contextlib.suppress(Exception):
-            watcher.cancel()
+        watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher
 
 
 async def run_media_ingest_heavy_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
     heavy_queue = (os.getenv("MEDIA_INGEST_JOBS_HEAVY_QUEUE") or "").strip() or "low"
-    await run_media_ingest_jobs_worker(
-        stop_event,
-        queue=heavy_queue,
-        worker_id=f"media-ingest-worker-{heavy_queue}",
-    )
+    concurrency = max(1, min(4, _coerce_int(os.getenv("MEDIA_INGEST_HEAVY_JOBS_CONCURRENCY"), 2)))
+    worker_prefix = f"media-ingest-worker-{heavy_queue}"
+    if concurrency == 1:
+        await run_media_ingest_jobs_worker(stop_event, queue=heavy_queue, worker_id=worker_prefix)
+        return
+
+    pool_id = uuid4().hex
+    async with asyncio.TaskGroup() as pool:
+        for slot in range(1, concurrency + 1):
+            worker_id = f"{worker_prefix}-{pool_id}-{slot}"
+            pool.create_task(
+                run_media_ingest_jobs_worker(stop_event, queue=heavy_queue, worker_id=worker_id),
+                name=worker_id,
+            )
+
+
+async def main(heavy: bool = False) -> None:
+    """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
+
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+
+    register_moderation_gateway_hooks()
+    async with standalone_llm_provider_overrides():
+        await (run_media_ingest_heavy_jobs_worker() if heavy else run_media_ingest_jobs_worker())
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Run a media ingest Jobs worker")
+    parser.add_argument("--heavy", action="store_true", help="Run the heavy ingest worker pool")
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(run_media_ingest_jobs_worker())
+        asyncio.run(main(heavy=parser.parse_args().heavy))

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 
@@ -244,6 +245,28 @@ def test_replace_data_table_contents_replaces_columns_rows_and_preserves_sources
     sources = db.list_data_table_sources(table_id)
     assert len(sources) == 1
     assert sources[0]["source_id"] == "chat_1"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("write_method", ["replace_data_table_contents", "persist_data_table_generation"])
+@pytest.mark.parametrize("duplicate", ["column", "row"])
+def test_duplicate_active_identity_at_another_position_rolls_back(write_method, duplicate):
+    db = MediaDatabase(db_path=":memory:", client_id="1")
+    table_id = db.create_data_table(name="Stable cells", prompt="p")["id"]
+    columns = [{"column_id": "a", "name": "A", "type": "text", "position": 0}]
+    rows = [{"row_id": "r", "row_index": 0, "row_json": {"a": "original"}}]
+    db.persist_data_table_generation(table_id, owner_user_id="1", columns=columns, rows=rows)
+    before = (db.get_data_table(table_id), db.list_data_table_columns(table_id), db.list_data_table_rows(table_id))
+    columns = [{"column_id": "b", "name": "B", "type": "text", "position": 0}]
+    rows = [{"row_id": "s", "row_index": 0, "row_json": {"b": "new"}}]
+    if duplicate == "column":
+        columns += [{**columns[0], "name": "Another", "position": 1}]
+    else:
+        rows += [{**rows[0], "row_json": {"b": "duplicate"}, "row_index": 1}]
+    with pytest.raises((DatabaseError, sqlite3.Error)):
+        getattr(db, write_method)(table_id, owner_user_id="1", columns=columns, rows=rows)
+    assert before == (db.get_data_table(table_id), db.list_data_table_columns(table_id, include_deleted=True),
+                      db.list_data_table_rows(table_id, include_deleted=True))
 
 
 @pytest.mark.unit

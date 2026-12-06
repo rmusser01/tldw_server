@@ -6,20 +6,19 @@ Tests the new modular chunker and strategy pattern.
 
 import asyncio
 import re
+from unittest.mock import Mock, patch
+
 import pytest
-from unittest.mock import Mock, patch, MagicMock
-from typing import List
 
 from tldw_Server_API.app.core.Chunking import (
-    Chunker,
-    create_chunker,
-    ChunkingMethod,
-    ChunkResult,
-    ChunkMetadata,
-    ChunkingError,
-    InvalidInputError,
-    InvalidChunkingMethodError,
     DEFAULT_CHUNK_OPTIONS,
+    Chunker,
+    ChunkingMethod,
+    ChunkMetadata,
+    ChunkResult,
+    InvalidChunkingMethodError,
+    InvalidInputError,
+    ProcessingError,
 )
 from tldw_Server_API.app.core.Chunking.base import ChunkerConfig
 
@@ -277,16 +276,30 @@ class TestV2Chunker:
             )
         assert any(call.args and call.args[0] == "code_ast" for call in spy.call_args_list)
 
-    def test_process_text_tokenizer_override(self):
+    @pytest.mark.unit
+    def test_process_text_tokenizer_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """tokenizer_name_or_path should use per-call strategy without mutating cached tokens."""
+        from tldw_Server_API.app.core.Chunking.strategies import tokens
+
+        tokenizer_names: list[str] = []
+
+        def tokenizer(model_name: str) -> tokens.FallbackTokenizer:
+            tokenizer_names.append(model_name)
+            return tokens.FallbackTokenizer(model_name)
+
+        monkeypatch.setattr(tokens, "TiktokenTokenizer", tokenizer)
         chunker = Chunker()
+        cached_strategy = chunker.get_strategy("tokens")
         text = "one two three four five six seven eight nine ten"
-        chunker.process_text(
+        result = chunker.process_text(
             text,
             options={"method": "tokens", "max_size": 5},
             tokenizer_name_or_path="test-tokenizer",
         )
         token_strategy = chunker.get_strategy("tokens")
+        assert result
+        assert tokenizer_names == ["test-tokenizer"]
+        assert token_strategy is cached_strategy
         assert getattr(token_strategy, "tokenizer_name", None) != "test-tokenizer"
 
     def test_process_text_rejects_non_string_input(self):
@@ -530,6 +543,16 @@ class TestV2Chunker:
         assert chunks
         reconstructed = " ".join(chunks)
         assert "café" in reconstructed
+
+    def test_clear_cache_removes_cached_chunks_and_allows_reuse(self):
+        chunker = Chunker(ChunkerConfig(enable_cache=True, min_text_length_to_cache=0))
+        source = "one two three"
+        expected = chunker.chunk_text(source, method="words", max_size=2, overlap=0)
+        assert chunker.get_cache_stats()["size"] == 1
+        chunker.clear_cache()
+        assert chunker.get_cache_stats()["size"] == 0
+        assert chunker.chunk_text(source, method="words", max_size=2, overlap=0) == expected
+        assert chunker.get_cache_stats()["size"] == 1
 
     def test_cache_put_metrics_include_reason(self, monkeypatch):
         """chunker_cache_put_total metrics must carry the required reason label."""
@@ -920,7 +943,7 @@ class TestTokensStrategy:
 
     def test_tokens_fallback_clamps_minimum_chunk_size(self):
         """Fallback tokenization should still emit chunks for very small max_size."""
-        from tldw_Server_API.app.core.Chunking.strategies.tokens import TokenChunkingStrategy, FallbackTokenizer
+        from tldw_Server_API.app.core.Chunking.strategies.tokens import FallbackTokenizer, TokenChunkingStrategy
 
         strategy = TokenChunkingStrategy()
         # Force fallback mode regardless of available libraries
@@ -1143,15 +1166,12 @@ class TestRollingSummarizeStrategy:
     """Test the rolling summarize strategy."""
 
     def test_rolling_summarize_without_llm(self):
-        """Test that rolling summarize works without LLM (returns raw chunks)."""
+        """Rolling summarize fails closed when no LLM is configured."""
         from tldw_Server_API.app.core.Chunking.strategies.rolling_summarize import RollingSummarizeStrategy
 
         strategy = RollingSummarizeStrategy()
-        # Without LLM, should return raw chunks (not summarized)
-        result = strategy.chunk("Some text to summarize", max_size=100)
-        assert isinstance(result, list)
-        # Should return the text as-is since it's shorter than max_size
-        assert len(result) >= 1
+        with pytest.raises(ProcessingError, match="unavailable"):
+            strategy.chunk("Some text to summarize", max_size=100)
 
     @patch("tldw_Server_API.app.core.Chunking.strategies.rolling_summarize.RollingSummarizeStrategy._call_llm")
     def test_rolling_summarize_with_llm(self, mock_llm):
@@ -1172,20 +1192,16 @@ class TestRollingSummarizeStrategy:
         assert len(chunks) > 0
 
     def test_rolling_summarize_chunk_with_metadata_without_llm(self):
-        """chunk_with_metadata should return source-aligned spans when no LLM is used."""
+        """Metadata mode also fails closed when no LLM is configured."""
         from tldw_Server_API.app.core.Chunking.strategies.rolling_summarize import RollingSummarizeStrategy
 
-        text = "Sentence 1. Sentence 2. Sentence 3. Sentence 4."
         strategy = RollingSummarizeStrategy()
-        results = strategy.chunk_with_metadata(text, max_size=2, overlap=1)
-
-        assert results
-        for res in results:
-            s = res.metadata.start_char
-            e = res.metadata.end_char
-            assert isinstance(s, int) and isinstance(e, int)
-            assert 0 <= s <= e <= len(text)
-            assert res.text == text[s:e]
+        with pytest.raises(ProcessingError, match="unavailable"):
+            strategy.chunk_with_metadata(
+                "Sentence 1. Sentence 2. Sentence 3. Sentence 4.",
+                max_size=2,
+                overlap=1,
+            )
 
     @patch("tldw_Server_API.app.core.Chunking.strategies.rolling_summarize.RollingSummarizeStrategy._call_llm")
     def test_rolling_summarize_chunk_with_metadata_with_llm(self, mock_llm):
@@ -1256,7 +1272,6 @@ class TestBackwardCompatibility:
 
     def test_default_options_exported(self):
         """Test that DEFAULT_CHUNK_OPTIONS is properly exported."""
-        from tldw_Server_API.app.core.Chunking import DEFAULT_CHUNK_OPTIONS
 
         assert isinstance(DEFAULT_CHUNK_OPTIONS, dict)
         assert "method" in DEFAULT_CHUNK_OPTIONS

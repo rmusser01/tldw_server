@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   coerceBooleanOrNull: vi.fn(),
   tldwInitialize: vi.fn(),
   ragSearch: vi.fn(),
+  bgRequest: vi.fn(),
+  stream: vi.fn(),
   maybeInjectActorMessage: vi.fn(),
   resolveApiProviderForModel: vi.fn(),
   runChatPipeline: vi.fn(),
@@ -34,32 +36,31 @@ vi.mock("@/utils/human-message", () => ({
     mocks.humanMessageFormatter(...args)
 }))
 
-vi.mock("@/libs/reasoning", () => ({
+vi.mock("@/libs/reasoning", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/libs/reasoning")>(),
   removeReasoning: (...args: unknown[]) => mocks.removeReasoning(...args)
+}))
+
+vi.mock("@/db/dexie/nickname", () => ({ getModelNicknameByID: vi.fn().mockResolvedValue(null) }))
+vi.mock("@/utils/mcp-disclosure", () => ({ applyMcpModuleDisclosureFromToolCalls: vi.fn() }))
+vi.mock("@/services/background-proxy", () => ({
+  bgRequest: (...args: unknown[]) => mocks.bgRequest(...args),
+  bgStream: vi.fn(),
+  bgUpload: vi.fn()
 }))
 
 vi.mock("@/utils/format-docs", () => ({
   formatDocs: (...args: unknown[]) => mocks.formatDocs(...args)
 }))
 
-vi.mock("@/services/app", () => ({
+vi.mock("@/services/app", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/services/app")>(),
   getNoOfRetrievedDocs: (...args: unknown[]) =>
     mocks.getNoOfRetrievedDocs(...args)
 }))
 
-vi.mock("@/services/rag/unified-rag", () => ({
-  DEFAULT_RAG_SETTINGS: {
-    include_note_ids: [],
-    include_media_ids: [],
-    top_k: 8,
-    search_mode: "hybrid",
-    enable_generation: true,
-    enable_citations: true,
-    enable_intent_routing: true
-  }
-}))
-
-vi.mock("@/services/settings/registry", () => ({
+vi.mock("@/services/settings/registry", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/services/settings/registry")>(),
   coerceBooleanOrNull: (...args: unknown[]) =>
     mocks.coerceBooleanOrNull(...args)
 }))
@@ -98,8 +99,14 @@ vi.mock("@/utils/resolve-api-provider", () => ({
   }
 }))
 
-vi.mock("../chatModePipeline", () => ({
-  runChatPipeline: (...args: unknown[]) => mocks.runChatPipeline(...args)
+vi.mock("../chatModePipeline", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../chatModePipeline")>(),
+  runChatPipeline: (...args: unknown[]) => mocks.runChatPipeline(...args),
+  getRequiredServicePrompt: (snapshot: any, id: string) => {
+    const resolved = snapshot?.definitions?.[id]
+    if (!resolved) throw new Error(`Service Prompt snapshot is missing ${id}.`)
+    return resolved
+  }
 }))
 
 vi.mock("@/utils/output-formatting-guide", () => ({
@@ -108,6 +115,57 @@ vi.mock("@/utils/output-formatting-guide", () => ({
 }))
 
 import { __testing__ } from "../ragMode"
+
+const servicePromptSnapshot = {
+  scopeKey: "test-scope",
+  requestScope: {
+    config: {
+      serverUrl: "https://example.test",
+      authMode: "single-user" as const
+    },
+    userId: 1
+  },
+  capability: "supported" as const,
+  scopeSignal: new AbortController().signal,
+  scopeInvalidatedSignal: new AbortController().signal,
+  release: vi.fn(),
+  definitions: {
+    "chat.rag.answer": {
+      definition: {
+        id: "chat.rag.answer",
+        parts: [
+          {
+            key: "template",
+            mode: "template" as const,
+            required_variables: ["context", "question"]
+          }
+        ]
+      },
+      parts: {
+        template: "Use context:\n{context}\nQuestion: {question}"
+      },
+      source: "packaged" as const,
+      revision: null
+    },
+    "chat.rag.question_rewrite": {
+      definition: {
+        id: "chat.rag.question_rewrite",
+        parts: [
+          {
+            key: "template",
+            mode: "template" as const,
+            required_variables: ["chat_history", "question"]
+          }
+        ]
+      },
+      parts: {
+        template: "History: {chat_history}\nQuestion: {question}"
+      },
+      source: "packaged" as const,
+      revision: null
+    }
+  }
+}
 
 const createRagContext = (overrides: Record<string, unknown> = {}) =>
   ({
@@ -147,6 +205,7 @@ const createRagContext = (overrides: Record<string, unknown> = {}) =>
     ragEnableCitations: true,
     ragSources: [],
     ragAdvancedOptions: { enable_intent_routing: true },
+    servicePromptSnapshot,
     ...overrides
   }) as any
 
@@ -189,6 +248,88 @@ describe("ragMode sanitizer", () => {
     })
 
     expect(sanitized.include_note_ids).toEqual(["101", "note-2"])
+  })
+
+  it("drops the unsupported generic filters option", () => {
+    const sanitized = __testing__.sanitizeRagAdvancedOptions({
+      filters: { url: "https://example.com/private" },
+      include_media_ids: [321]
+    })
+
+    expect(sanitized).toEqual({ include_media_ids: [321] })
+  })
+
+  it("preserves validated ground-truth document id arrays", () => {
+    const sanitized = __testing__.sanitizeRagAdvancedOptions({
+      ground_truth_doc_ids: [" doc-1 ", "doc-2"]
+    })
+
+    expect(sanitized.ground_truth_doc_ids).toEqual(["doc-1", "doc-2"])
+  })
+
+  it("preserves finite values and nulls for nullable numeric settings", () => {
+    const sanitized = __testing__.sanitizeRagAdvancedOptions({
+      collection_id: 7,
+      accumulation_time_budget_sec: null,
+      subquery_time_budget_sec: 1.5,
+      subquery_doc_budget: 4
+    })
+    const cleared = __testing__.sanitizeRagAdvancedOptions({
+      collection_id: null,
+      accumulation_time_budget_sec: 0,
+      subquery_time_budget_sec: null,
+      subquery_doc_budget: null
+    })
+
+    expect(sanitized).toEqual({
+      collection_id: 7,
+      accumulation_time_budget_sec: null,
+      subquery_time_budget_sec: 1.5,
+      subquery_doc_budget: 4
+    })
+    expect(cleared).toEqual({
+      collection_id: null,
+      accumulation_time_budget_sec: 0,
+      subquery_time_budget_sec: null,
+      subquery_doc_budget: null
+    })
+  })
+
+  it("preserves trimmed values and nulls for nullable string settings", () => {
+    const sanitized = __testing__.sanitizeRagAdvancedOptions({
+      grading_model: " grader-model ",
+      grading_provider: null,
+      fast_hallucination_provider: " fast-provider ",
+      fast_hallucination_model: null,
+      utility_grading_provider: " utility-provider ",
+      utility_grading_model: null
+    })
+
+    expect(sanitized).toEqual({
+      grading_model: "grader-model",
+      grading_provider: null,
+      fast_hallucination_provider: "fast-provider",
+      fast_hallucination_model: null,
+      utility_grading_provider: "utility-provider",
+      utility_grading_model: null
+    })
+  })
+
+  it("rejects malformed advanced settings and transport controls", () => {
+    const sanitized = __testing__.sanitizeRagAdvancedOptions({
+      ground_truth_doc_ids: ["doc-1", 2],
+      collection_id: "7",
+      accumulation_time_budget_sec: Number.NaN,
+      subquery_time_budget_sec: Number.POSITIVE_INFINITY,
+      subquery_doc_budget: "4",
+      grading_model: 1,
+      grading_provider: "  ",
+      signal: new AbortController().signal,
+      requestScope: { userId: 1 },
+      query: "do not override the submitted query"
+    })
+
+    expect(sanitized).toEqual({})
   })
 
   it("disables intent routing and reuses retrieval for selected workspace media sources", async () => {
@@ -240,7 +381,7 @@ describe("ragMode sanitizer", () => {
     )
   })
 
-  it("sends raw generation_model when the selected RAG model is provider-qualified", async () => {
+  it("retrieves selected evidence without generating a discarded answer for a provider-qualified model", async () => {
     mocks.ragSearch.mockResolvedValue({
       documents: [
         {
@@ -268,14 +409,60 @@ describe("ragMode sanitizer", () => {
     expect(mocks.ragSearch).toHaveBeenCalledWith(
       "What phrase proves the selected source was used?",
       expect.objectContaining({
-        generation_model:
-          "gemma-4-26B-A4B-it-ultra-uncensored-heretic-Q4_K_M.gguf",
-        generation_provider: "llama.cpp"
+        enable_generation: false,
+        include_media_ids: [7, 8],
+        sources: ["media_db"]
       })
     )
+    expect(mocks.ragSearch.mock.calls[0][1]).not.toHaveProperty("generation_model")
+    expect(mocks.ragSearch.mock.calls[0][1]).not.toHaveProperty("generation_provider")
   })
 
-  it("handles selected-source RAG with no evidence without continuing as general chat", async () => {
+  it("sends retrieval-only RAG on the wire then streams one grounded answer with the same selected sources", async () => {
+    const { chatRagMethods } = await import("@/services/tldw/domains/chat-rag")
+    const { runChatPipeline } = await vi.importActual<typeof import("../chatModePipeline")>("../chatModePipeline")
+    const context = createRagContext()
+    mocks.ragSearch.mockImplementation((query, options) => chatRagMethods.ragSearch.call(
+      { normalizeRagQuery: (value: string) => value } as unknown as ThisParameterType<typeof chatRagMethods.ragSearch>, query, options
+    ))
+    mocks.bgRequest.mockResolvedValue({ documents: [{
+      content: "Larch is the selected source's marker.",
+      metadata: { title: "Selected Larch source", type: "text", source: "media_db" }
+    }] })
+    mocks.stream.mockImplementation(async function* () { yield { content: "The marker is Larch." } })
+    mocks.pageAssistModel.mockResolvedValue({ stream: mocks.stream })
+
+    const result = await runChatPipeline(__testing__.ragModeDefinition, context.message, "", false,
+      [], [], context.signal, context)
+
+    expect(result).toMatchObject({ status: "submitted" })
+    expect(mocks.bgRequest).toHaveBeenCalledTimes(1)
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/rag/search",
+      method: "POST",
+      body: expect.objectContaining({
+        query: context.message,
+        enable_generation: false,
+        include_media_ids: [7, 8],
+        sources: ["media_db"],
+        top_k: 8,
+        enable_citations: true,
+        enable_intent_routing: false
+      })
+    }))
+    expect(mocks.stream).toHaveBeenCalledTimes(1)
+    expect(mocks.stream.mock.calls[0][0]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ content: expect.arrayContaining([
+        expect.objectContaining({ text: expect.stringContaining("Larch is the selected source's marker.") })
+      ]) })
+    ]))
+    expect(context.saveMessageOnSuccess).toHaveBeenCalledWith(expect.objectContaining({
+      fullText: "The marker is Larch.",
+      source: [expect.objectContaining({ name: "Selected Larch source", mode: "rag" })]
+    }))
+  })
+
+  it("does not display a stray generated answer when selected-source retrieval has no evidence", async () => {
     mocks.ragSearch.mockResolvedValue({
       documents: [],
       generated_answer:
@@ -295,9 +482,24 @@ describe("ragMode sanitizer", () => {
 
     expect(response).toMatchObject({
       handled: true,
-      fullText: expect.stringContaining("Could you clarify")
+      fullText: expect.stringContaining("couldn't find supporting evidence")
     })
     expect(response?.fullText).toContain("did not send this as general chat")
+    expect(response?.fullText).not.toContain("Could you clarify")
+  })
+
+  it("does not convert a selected-source scope rejection into a handled response", async () => {
+    const scopeError = Object.assign(new Error("scope changed"), {
+      status: 412,
+      details: {
+        detail: { code: "request_config_scope_changed" }
+      }
+    })
+    mocks.ragSearch.mockRejectedValueOnce(scopeError)
+
+    await expect(
+      __testing__.ragModeDefinition.preflight?.(createRagContext())
+    ).rejects.toBe(scopeError)
   })
 
   it("does not require an LLM query rewrite before retrieving selected workspace media sources", async () => {

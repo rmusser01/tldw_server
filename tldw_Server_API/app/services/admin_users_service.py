@@ -14,9 +14,16 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     AdminMfaRequirementRequest,
     AdminPasswordResetRequest,
     AdminUserCreateRequest,
+    SecurityUnlockRequest,
     UserUpdateRequest,
     unwrap_optional_secret,
 )
+from tldw_Server_API.app.core.Audit.unified_audit_service import (
+    AuditEventCategory,
+    AuditEventType,
+)
+from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock, write_account_audit
+from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     DuplicateUserError,
     RegistrationDisabledError,
@@ -24,24 +31,31 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     UserNotFoundError,
     WeakPasswordError,
 )
+from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.profile_version import (
+    ProfileVersionNotFound,
+    UserVersionOwnership,
+    VersionedUserWriteGateway,
+)
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_profile
-from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
+from tldw_Server_API.app.core.Usage import quota_resolver
+from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
 from tldw_Server_API.app.services import admin_scope_service
 from tldw_Server_API.app.services.admin_audit_service import (
     emit_admin_account_audit_event as _emit_admin_account_audit_event,
 )
-from tldw_Server_API.app.services.admin_guardrails_service import verify_privileged_action
 from tldw_Server_API.app.services.admin_data_ops_service import (
     build_users_csv as svc_build_users_csv,
 )
 from tldw_Server_API.app.services.admin_data_ops_service import (
     build_users_json as svc_build_users_json,
 )
-from tldw_Server_API.app.core.Audit.unified_audit_service import (
-    AuditEventCategory,
-    AuditEventType,
+from tldw_Server_API.app.services.admin_guardrails_service import verify_privileged_action
+from tldw_Server_API.app.services.storage_quota_service import (
+    STORAGE_QUOTA_KEY,
+    with_resolved_storage_quota,
 )
 
 
@@ -70,6 +84,98 @@ def _parse_user_metadata(raw_metadata: Any) -> dict[str, Any]:
         except Exception:
             return {}
     return {}
+
+
+async def _lock_user_for_role_change(db, *, user_id: int, is_pg: bool) -> None:
+    """Verify and serialize the target user before replacing role membership."""
+    if is_pg:
+        row = await db.fetchrow(
+            "SELECT id FROM users WHERE id = $1 FOR UPDATE",
+            user_id,
+        )
+    else:
+        cursor = await db.execute(
+            "SELECT id FROM users WHERE id = ?",
+            (user_id,),
+        )
+        row = await cursor.fetchone()
+    if not row:
+        raise UserNotFoundError(f"User {user_id}")
+
+
+async def _sync_system_role_membership(
+    db,
+    *,
+    user_id: int,
+    role_name: str,
+    is_pg: bool,
+) -> None:
+    """Replace system-role membership while preserving custom role grants."""
+    if is_pg:
+        role_row = await db.fetchrow(
+            "SELECT id, is_system FROM roles WHERE name = $1",
+            role_name,
+        )
+        if not role_row or not bool(role_row["is_system"]):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unknown role '{role_name}'",
+            )
+        role_id = int(role_row["id"])
+        await db.execute(
+            """
+            DELETE FROM user_roles AS ur
+            USING roles AS r
+            WHERE ur.role_id = r.id
+              AND ur.user_id = $1
+              AND r.is_system = TRUE
+              AND ur.role_id <> $2
+            """,
+            user_id,
+            role_id,
+        )
+        await db.execute(
+            """
+            INSERT INTO user_roles (user_id, role_id)
+            VALUES ($1, $2)
+            ON CONFLICT (user_id, role_id)
+            DO UPDATE SET expires_at = NULL
+            """,
+            user_id,
+            role_id,
+        )
+        return
+
+    cursor = await db.execute(
+        "SELECT id, is_system FROM roles WHERE name = ?",
+        (role_name,),
+    )
+    role_row = await cursor.fetchone()
+    if not role_row or not bool(role_row[1]):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown role '{role_name}'",
+        )
+    role_id = int(role_row[0])
+    await db.execute(
+        """
+        DELETE FROM user_roles
+        WHERE user_id = ?
+          AND role_id IN (
+              SELECT id FROM roles
+              WHERE is_system = 1 AND id <> ?
+          )
+        """,
+        (user_id, role_id),
+    )
+    await db.execute(
+        """
+        INSERT INTO user_roles (user_id, role_id)
+        VALUES (?, ?)
+        ON CONFLICT(user_id, role_id) DO UPDATE SET expires_at = NULL
+        """,
+        (user_id, role_id),
+    )
 
 
 async def create_user(
@@ -104,13 +210,13 @@ async def create_user(
                 detail="Failed to load created user",
             )
         logger.info("Admin created user {} (id={})", payload.username, user_info["user_id"])
-        return user
+        return await with_resolved_storage_quota(user)
     except DuplicateUserError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User already exists.") from exc
     except WeakPasswordError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password does not meet requirements.",
+            detail="; ".join(exc.public_requirements) or "Password does not meet requirements.",
         ) from exc
     except RegistrationDisabledError as exc:
         raise HTTPException(
@@ -122,7 +228,11 @@ async def create_user(
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error("Failed to create user")
+        logger.error(
+            "Failed to create user (principal={}, username={})",
+            created_by,
+            payload.username,
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create user",
@@ -157,9 +267,20 @@ async def list_users(
             search=search,
             org_ids=org_ids,
         )
+        # ponytail: up to ~5 resolver queries per user on a cold 60 s cache when quotas are on
+        # (free when off); batch by user ids (one user_config_overrides IN-query plus the
+        # membership queries) if exports pass a few thousand users
+        users = [await with_resolved_storage_quota(u) for u in users]
         return users, total
     except Exception as e:
-        logger.error("Failed to list users")
+        logger.error(
+            "Failed to list users (principal={}, page={}, limit={}, role={}, org_id={})",
+            getattr(principal, "user_id", None),
+            page,
+            limit,
+            role,
+            org_id,
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve users",
@@ -190,6 +311,10 @@ async def export_users(
             search=search,
             org_ids=org_ids,
         )
+        # ponytail: up to ~5 resolver queries per user on a cold 60 s cache when quotas are on
+        # (free when off); batch by user ids (one user_config_overrides IN-query plus the
+        # membership queries) if exports pass a few thousand users
+        users = [await with_resolved_storage_quota(u) for u in users]
         if format == "json":
             content = svc_build_users_json(users, total=total, limit=limit, offset=offset)
             media_type = "application/json"
@@ -223,7 +348,7 @@ async def get_user_details(
         user_dict: dict[str, Any] = dict(user)
         user_dict.pop("password_hash", None)
 
-        return user_dict
+        return await with_resolved_storage_quota(user_dict)
     except UserNotFoundError as err:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -255,7 +380,10 @@ async def update_user(
             require_hierarchy=True,
         )
         reason: str | None = None
-        if request.role is not None or request.is_active is not None:
+        own_email_change = (
+            request.email is not None and principal.user_id is not None and int(principal.user_id) == int(user_id)
+        )
+        if request.role is not None or request.is_active is not None or own_email_change:
             reason = await verify_privileged_action(
                 principal,
                 db,
@@ -266,85 +394,120 @@ async def update_user(
             )
 
         is_pg = await is_pg_fn()
+        gateway = VersionedUserWriteGateway("postgres" if is_pg else "sqlite")
         updates = []
         params = []
         param_count = 0
+        profile_visible_fields: list[str] = []
 
         if request.email is not None:
             param_count += 1
             updates.append(f"email = ${param_count}" if is_pg else "email = ?")
             params.append(request.email)
+            profile_visible_fields.append("email")
 
         if request.role is not None:
             param_count += 1
             updates.append(f"role = ${param_count}" if is_pg else "role = ?")
             params.append(request.role)
+            profile_visible_fields.append("role")
+            if request.role != "admin":
+                updates.append("is_superuser = FALSE" if is_pg else "is_superuser = 0")
+                profile_visible_fields.append("is_superuser")
 
         if request.is_active is not None:
             param_count += 1
             updates.append(f"is_active = ${param_count}" if is_pg else "is_active = ?")
             params.append(request.is_active)
+            profile_visible_fields.append("is_active")
 
         if request.is_verified is not None:
             param_count += 1
             updates.append(f"is_verified = ${param_count}" if is_pg else "is_verified = ?")
             params.append(request.is_verified)
+            profile_visible_fields.append("is_verified")
 
-        if request.is_locked is not None:
-            param_count += 1
-            updates.append(f"is_locked = ${param_count}" if is_pg else "is_locked = ?")
-            params.append(request.is_locked)
+        quota_requested = "storage_quota_mb" in request.model_fields_set
 
-            if not request.is_locked:
-                param_count += 1
-                updates.append(f"failed_login_attempts = ${param_count}" if is_pg else "failed_login_attempts = ?")
-                params.append(0)
-                updates.append("locked_until = NULL")
-
-        if request.storage_quota_mb is not None:
-            param_count += 1
-            updates.append(f"storage_quota_mb = ${param_count}" if is_pg else "storage_quota_mb = ?")
-            params.append(request.storage_quota_mb)
-
-        if not updates:
+        if not updates and not quota_requested:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="No fields to update",
             )
 
-        param_count += 1
-        if is_pg:
-            updates.append("updated_at = CURRENT_TIMESTAMP")
-            params.append(user_id)
-            set_clause = ", ".join(updates)
-            update_user_sql_template = "UPDATE users SET {set_clause} WHERE id = ${param_count}"
-            query = update_user_sql_template.format_map(locals())  # nosec B608
-        else:
-            updates.append("updated_at = datetime('now')")
-            params.append(user_id)
-            set_clause = ", ".join(updates)
-            update_user_sql_template = "UPDATE users SET {set_clause} WHERE id = ?"
-            query = update_user_sql_template.format_map(locals())  # nosec B608
+        compound_floor = None
+        if request.role is not None:
+            compound_floor = await gateway.capture_floor(
+                db,
+                user_id=user_id,
+            )
+            await _sync_system_role_membership(
+                db,
+                user_id=user_id,
+                role_name=request.role,
+                is_pg=is_pg,
+            )
 
-        if is_pg:
-            row = await db.fetchrow(query + " RETURNING id", *params)
-            if not row:
-                raise UserNotFoundError(f"User {user_id}")
-        else:
-            cursor = await db.execute(query, params)
-            affected = int(getattr(cursor, "rowcount", 0) or 0)
-            if affected == 0:
-                cursor = await db.execute("SELECT 1 FROM users WHERE id = ?", (user_id,))
-                if not await cursor.fetchone():
-                    raise UserNotFoundError(f"User {user_id}")
-            await db.commit()
+        if updates:
+            param_count += 1
+            if is_pg:
+                updates.append("updated_at = CURRENT_TIMESTAMP")
+                params.append(user_id)
+                set_clause = ", ".join(updates)
+                update_user_sql_template = "UPDATE users SET {set_clause} WHERE id = ${param_count}"
+                query = update_user_sql_template.format_map(locals())  # nosec B608
+            else:
+                updates.append("updated_at = datetime('now')")
+                params.append(user_id)
+                set_clause = ", ".join(updates)
+                update_user_sql_template = "UPDATE users SET {set_clause} WHERE id = ?"
+                query = update_user_sql_template.format_map(locals())  # nosec B608
 
-        if reason is not None:
-            metadata: dict[str, Any] = {"reason": reason}
+            ownership = (
+                UserVersionOwnership.CALLER_OWNS_ANCHOR
+                if compound_floor is not None
+                else UserVersionOwnership.GATEWAY_OWNS_ANCHOR
+            )
+            write_result = await gateway.execute_update(
+                db,
+                user_id=user_id,
+                profile_visible_fields=tuple(profile_visible_fields),
+                statement=query,
+                parameters=tuple(params),
+                ownership=ownership,
+            )
+            if compound_floor is not None:
+                await gateway.final_touch(
+                    db,
+                    user_id=user_id,
+                    version_floor=max(compound_floor, write_result.version_floor),
+                )
+
+        if quota_requested:
+            overrides = UserProfileOverridesRepo(await get_db_pool())
+            await overrides.ensure_tables(db_conn=db)
+            if request.storage_quota_mb is None:
+                quota_floor = await gateway.capture_floor(db, user_id=int(user_id))
+                await overrides.delete_override(user_id=int(user_id), key=STORAGE_QUOTA_KEY, db_conn=db)
+                await gateway.final_touch(db, user_id=int(user_id), version_floor=quota_floor)
+            else:
+                await overrides.upsert_override(
+                    user_id=int(user_id),
+                    key=STORAGE_QUOTA_KEY,
+                    value=int(request.storage_quota_mb),
+                    updated_by=int(principal.user_id) if principal.user_id is not None else None,
+                    db_conn=db,
+                )
+            quota_resolver.invalidate_user(int(user_id))
+
+        if reason is not None or quota_requested:
+            metadata: dict[str, Any] = {} if reason is None else {"reason": reason}
             if request.role is not None:
                 metadata["role"] = request.role
             if request.is_active is not None:
                 metadata["is_active"] = request.is_active
+            if quota_requested:
+                metadata["storage_quota_mb"] = request.storage_quota_mb
             await _emit_admin_account_audit_event(
                 actor_id=principal.user_id,
                 target_user_id=user_id,
@@ -360,7 +523,7 @@ async def update_user(
 
         return {"message": f"User {user_id} updated successfully"}
 
-    except UserNotFoundError as err:
+    except (ProfileVersionNotFound, UserNotFoundError) as err:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"User {user_id} not found",
@@ -373,6 +536,45 @@ async def update_user(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to update user",
         ) from e
+
+
+async def security_unlock(
+    principal: AuthPrincipal,
+    user_id: int,
+    request: SecurityUnlockRequest,
+    password_service,
+) -> dict[str, bool]:
+    """Unlock an account its owner locked; ``unlocked`` is False when it was not locked.
+
+    No write transaction may be open while ``clear_lock`` runs (SQLite would wait out its busy timeout), so the
+    step-up check reads on a short-lived connection that is released first.
+    """
+    await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
+    async with (await get_db_pool()).acquire() as conn:
+        reason = await verify_privileged_action(
+            principal,
+            conn,
+            password_service,
+            reason=request.reason,
+            admin_password=unwrap_optional_secret(request.admin_password),
+            admin_reauth_token=unwrap_optional_secret(request.admin_reauth_token),
+        )
+    unlocked_at = await clear_lock(user_id)
+    if unlocked_at is None:
+        return {"unlocked": False}
+    await write_account_audit(AuditEventType.AUTH_ACCOUNT_UNLOCKED, user_id=user_id, metadata={"via": "admin"})
+    await _emit_admin_account_audit_event(
+        actor_id=principal.user_id,
+        target_user_id=user_id,
+        event_type=AuditEventType.AUTH_ACCOUNT_UNLOCKED,
+        category=AuditEventCategory.AUTHORIZATION,
+        resource_type="user_account",
+        resource_id=str(user_id),
+        action="admin.user.security_unlock",
+        metadata={"reason": reason},
+    )
+    logger.info("Admin unlocked account user_id={}", user_id)
+    return {"unlocked": True}
 
 
 async def reset_user_password(
@@ -405,7 +607,10 @@ async def reset_user_password(
 
         is_pg = await is_pg_fn()
         if is_pg:
-            row = await db.fetchrow("SELECT metadata FROM users WHERE id = $1", user_id)
+            row = await db.fetchrow(
+                "SELECT metadata FROM public.users WHERE id = $1 FOR UPDATE",
+                user_id,
+            )
             if not row:
                 raise UserNotFoundError(f"User {user_id}")
             existing_metadata = _parse_user_metadata(row.get("metadata"))
@@ -427,9 +632,9 @@ async def reset_user_password(
         metadata_json = json.dumps(existing_metadata)
 
         if is_pg:
-            await db.execute(
+            update_result = await db.execute(
                 """
-                UPDATE users
+                UPDATE public.users
                 SET password_hash = $1,
                     metadata = $2::jsonb,
                     updated_at = CURRENT_TIMESTAMP
@@ -439,6 +644,8 @@ async def reset_user_password(
                 metadata_json,
                 user_id,
             )
+            if type(update_result) is not str or update_result != "UPDATE 1":
+                raise UserNotFoundError(f"User {user_id}")
         else:
             await db.execute(
                 """
@@ -450,7 +657,6 @@ async def reset_user_password(
                 """,
                 (password_hash, metadata_json, user_id),
             )
-            await db.commit()
 
         await _emit_admin_account_audit_event(
             actor_id=principal.user_id,
@@ -523,7 +729,10 @@ async def set_user_mfa_requirement(
         require_mfa = bool(request.require_mfa)
         is_pg = await is_pg_fn()
         if is_pg:
-            row = await db.fetchrow("SELECT metadata FROM users WHERE id = $1", user_id)
+            row = await db.fetchrow(
+                "SELECT metadata FROM public.users WHERE id = $1 FOR UPDATE",
+                user_id,
+            )
             if not row:
                 raise UserNotFoundError(f"User {user_id}")
             existing_metadata = _parse_user_metadata(row.get("metadata"))
@@ -545,9 +754,9 @@ async def set_user_mfa_requirement(
         metadata_json = json.dumps(existing_metadata)
 
         if is_pg:
-            await db.execute(
+            update_result = await db.execute(
                 """
-                UPDATE users
+                UPDATE public.users
                 SET metadata = $1::jsonb,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = $2
@@ -555,6 +764,8 @@ async def set_user_mfa_requirement(
                 metadata_json,
                 user_id,
             )
+            if type(update_result) is not str or update_result != "UPDATE 1":
+                raise UserNotFoundError(f"User {user_id}")
         else:
             await db.execute(
                 """
@@ -565,7 +776,6 @@ async def set_user_mfa_requirement(
                 """,
                 (metadata_json, user_id),
             )
-            await db.commit()
 
         await _emit_admin_account_audit_event(
             actor_id=principal.user_id,
@@ -634,17 +844,29 @@ async def delete_user(
         )
 
         is_pg = await is_pg_fn()
+        gateway = VersionedUserWriteGateway("postgres" if is_pg else "sqlite")
         if is_pg:
-            await db.execute(
-                "UPDATE users SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP WHERE id = $1",
-                user_id,
+            await gateway.execute_update(
+                db,
+                user_id=user_id,
+                profile_visible_fields=("is_active",),
+                statement=(
+                    "UPDATE users SET is_active = FALSE, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE id = $1"
+                ),
+                parameters=(user_id,),
             )
         else:
-            await db.execute(
-                "UPDATE users SET is_active = 0, updated_at = datetime('now') WHERE id = ?",
-                (user_id,),
+            await gateway.execute_update(
+                db,
+                user_id=user_id,
+                profile_visible_fields=("is_active",),
+                statement=(
+                    "UPDATE users SET is_active = 0, "
+                    "updated_at = datetime('now') WHERE id = ?"
+                ),
+                parameters=(user_id,),
             )
-            await db.commit()
 
         await _emit_admin_account_audit_event(
             actor_id=principal.user_id,

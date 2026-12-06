@@ -1,13 +1,14 @@
 import React from "react"
+import { extractFlashcardsErrorStatus, mapFlashcardsUiError, type FlashcardsGroundingDiagnostics } from "../../utils/error-taxonomy"
 import { Link } from "react-router-dom"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Button, Card, Form, Input, Select, Space, Tooltip, Typography } from "antd"
+import { Button, Card, Form, Input, Select, Space, Switch, Tooltip, Typography } from "antd"
 import { useTranslation } from "react-i18next"
 
 import { Alert, type AlertVariant } from "@/components/ui/primitives"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { getLlmProviders } from "@/services/prompt-studio"
-import type { DeckReviewPromptSide } from "@/services/flashcards"
+import type { Deck, DeckReviewPromptSide, FlashcardPlanItem } from "@/services/flashcards"
 
 import { NewDeckConfigurationFields } from "../../components/NewDeckConfigurationFields"
 import {
@@ -28,8 +29,6 @@ import {
   normalizeGeneratedCards
 } from "./shared"
 
-const { Text } = Typography
-
 type GeneratedSaveStatus = {
   variant: AlertVariant
   title: string
@@ -37,21 +36,85 @@ type GeneratedSaveStatus = {
   retryable: boolean
 }
 
+type GenerationFailure = GeneratePanelProps & {
+  message: string
+  grounding?: FlashcardsGroundingDiagnostics
+}
+
+type CardPlanDraftItem = FlashcardPlanItem & {
+  enabled: boolean
+}
+
+const DEFAULT_CARD_PLAN_DRAFT: CardPlanDraftItem[] = [
+  { card_type: "basic", count: 5, enabled: true },
+  { card_type: "basic_reverse", count: 2, enabled: true },
+  { card_type: "cloze", count: 2, enabled: true },
+  { card_type: "true_false", count: 1, enabled: true }
+]
+
+const CARD_PLAN_LABELS: Record<FlashcardPlanItem["card_type"], string> = {
+  basic: "Basic",
+  basic_reverse: "Reverse",
+  cloze: "Cloze",
+  true_false: "True/False"
+}
+
+const CARD_PLAN_COUNT_TEST_IDS: Record<FlashcardPlanItem["card_type"], string> = {
+  basic: "flashcards-generate-plan-basic-count",
+  basic_reverse: "flashcards-generate-plan-basic-reverse-count",
+  cloze: "flashcards-generate-plan-cloze-count",
+  true_false: "flashcards-generate-plan-true-false-count"
+}
+
+const ADVANCED_MIX_LABEL_ID = "flashcards-generate-advanced-label"
+const ADVANCED_MIX_ERROR_ID = "flashcards-generate-plan-error"
+
 /**
  * Generate panel for LLM-assisted card generation from free text.
  */
 export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporterProps> = ({
+  generationScope,
   initialIntent,
+  sourceReviewIntent,
   onTransferAction
 }) => {
   const { t } = useTranslation(["option", "common"])
   const message = useAntdMessage()
   const qc = useQueryClient()
-  const decksQuery = useDecksQuery()
+  const decksQuery = useDecksQuery(generationScope === undefined ? undefined : { scope: generationScope })
+  const { isError: deckListFailed, refetch: refetchDecks } = decksQuery
   const generateMutation = useGenerateFlashcardsMutation()
   const createMutation = useCreateFlashcardMutation()
   const createDeckMutation = useCreateDeckMutation()
-  const decks = decksQuery.data || []
+  const [createdDeck, setCreatedDeck] = React.useState<{ scope: typeof generationScope; deck: Deck; listUpdatedAt: number } | null>(null)
+  const decks = React.useMemo(() => {
+    const listed = decksQuery.data || []
+    const created = createdDeck && createdDeck.scope === generationScope && createdDeck.listUpdatedAt === decksQuery.dataUpdatedAt ? createdDeck.deck : null
+    return created && !listed.some(deck => deck.id === created.id) ? [...listed, created] : listed
+  }, [decksQuery.data, decksQuery.dataUpdatedAt, createdDeck, generationScope])
+  const deckListReady = generationScope === undefined
+    ? !decksQuery.isLoading && !decksQuery.isError
+    : decksQuery.isSuccess
+  // The create acknowledgment bridges only the current list revision. A later
+  // successful catalogue is authoritative, including an empty one.
+  const latestListUpdatedAt = React.useRef(decksQuery.dataUpdatedAt)
+  latestListUpdatedAt.current = decksQuery.dataUpdatedAt
+  const mounted = React.useRef(false)
+  const currentScope = React.useRef(generationScope)
+  currentScope.current = generationScope
+  React.useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const assertCurrentScope = React.useCallback(() => {
+    if (!mounted.current || currentScope.current !== generationScope || generationScope === null || generationScope?.scopeSignal.aborted) {
+      throw new DOMException("The source account changed.", "AbortError")
+    }
+  }, [generationScope])
+  const requestOptions = React.useMemo(() => generationScope ? {
+    signal: generationScope.scopeSignal,
+    requestScope: generationScope.requestScope
+  } : undefined, [generationScope])
 
   const llmProvidersQuery = useQuery({
     queryKey: ["flashcards", "llm-providers"],
@@ -72,6 +135,20 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
   }, [llmProvidersQuery.data, llmProvidersQuery.isLoading, llmProvidersQuery.isError])
 
   const sourceContext = React.useMemo<GenerateSourceContext | null>(() => {
+    const sourceReviewItem =
+      sourceReviewIntent?.source_items.length === 1
+        ? sourceReviewIntent.source_items[0]
+        : null
+    if (sourceReviewItem) {
+      return {
+        sourceType: sourceReviewItem.source_type,
+        sourceId: sourceReviewItem.source_id,
+        sourceTitle:
+          sourceReviewItem.label?.trim() ||
+          sourceReviewItem.source_title?.trim() ||
+          null
+      }
+    }
     if (!initialIntent) return null
     if (
       initialIntent.sourceType !== "manual" &&
@@ -91,11 +168,17 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
       sourceId: sourceId || (initialIntent.sourceType === "manual" ? sourceTitle : null),
       sourceTitle
     }
-  }, [initialIntent])
+  }, [initialIntent, sourceReviewIntent])
 
-  const [sourceText, setSourceText] = React.useState(() => initialIntent?.text || "")
+  const [sourceText, setSourceText] = React.useState(
+    () => sourceReviewIntent?.text || initialIntent?.text || ""
+  )
   const [numCards, setNumCards] = React.useState(10)
-  const [cardType, setCardType] = React.useState<"basic" | "basic_reverse" | "cloze">("basic")
+  const [cardType, setCardType] = React.useState<"basic" | "basic_reverse" | "cloze">(
+    () => (sourceReviewIntent?.activity_type === "cloze" ? "cloze" : "basic")
+  )
+  const [advancedMixEnabled, setAdvancedMixEnabled] = React.useState(false)
+  const [cardPlanDraft, setCardPlanDraft] = React.useState<CardPlanDraftItem[]>(DEFAULT_CARD_PLAN_DRAFT)
   const [difficulty, setDifficulty] = React.useState<"easy" | "medium" | "hard" | "mixed">("mixed")
   const [provider, setProvider] = React.useState("")
   const [model, setModel] = React.useState("")
@@ -108,7 +191,18 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
   )
   const [reviewPromptSide, setReviewPromptSide] = React.useState<DeckReviewPromptSide>("front")
   const [generatedCards, setGeneratedCards] = React.useState<GeneratedCardDraft[]>([])
-  const [generationError, setGenerationError] = React.useState<string | null>(null)
+  const [generationError, setGenerationError] = React.useState<GenerationFailure | null>(null)
+  const generationAttempt = React.useRef(0)
+  const currentGenerationContext = React.useRef({ generationScope, initialIntent, sourceReviewIntent })
+  currentGenerationContext.current = { generationScope, initialIntent, sourceReviewIntent }
+  const visibleGenerationError =
+    generationError?.generationScope === generationScope &&
+    generationError?.initialIntent === initialIntent &&
+    generationError?.sourceReviewIntent === sourceReviewIntent &&
+    generationScope !== null &&
+    !generationScope?.scopeSignal.aborted &&
+    !generationScope?.scopeInvalidatedSignal.aborted
+      ? generationError : null
   const [saveStatus, setSaveStatus] = React.useState<GeneratedSaveStatus | null>(null)
   const [isSaving, setIsSaving] = React.useState(false)
   const generatedDeckSchedulerDraft = useDeckSchedulerDraft()
@@ -131,15 +225,54 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
     ],
     [decks, t]
   )
+  const activeCardPlan = React.useMemo<FlashcardPlanItem[]>(
+    () =>
+      cardPlanDraft
+        .filter((item) => item.enabled && item.count > 0)
+        .map(({ card_type, count }) => ({ card_type, count })),
+    [cardPlanDraft]
+  )
+  const plannedCardTotal = React.useMemo(
+    () => activeCardPlan.reduce((total, item) => total + item.count, 0),
+    [activeCardPlan]
+  )
+  const advancedPlanInvalid = advancedMixEnabled && (plannedCardTotal < 1 || plannedCardTotal > 100)
+  const generationDisabled =
+    generationScope === null || Boolean(generationScope?.scopeSignal.aborted) ||
+    !sourceText.trim() ||
+    !hasLlmProviders ||
+    advancedPlanInvalid
 
   React.useEffect(() => {
-    if (targetDeckId != null) return
+    if (!sourceReviewIntent) return
+    setSourceText(sourceReviewIntent.text)
+    setCardType(sourceReviewIntent.activity_type === "cloze" ? "cloze" : "basic")
+    setAdvancedMixEnabled(false)
+    setGeneratedCards([])
+    setGenerationError(null)
+    setSaveStatus(null)
+  }, [sourceReviewIntent])
+
+  React.useEffect(() => {
+    const clearFailure = () => {
+      generationAttempt.current += 1
+      setGenerationError(null)
+    }
+    clearFailure()
+    const signals = new Set([generationScope?.scopeSignal, generationScope?.scopeInvalidatedSignal])
+    signals.forEach(signal => signal?.addEventListener("abort", clearFailure))
+    return () => signals.forEach(signal => signal?.removeEventListener("abort", clearFailure))
+  }, [generationScope, initialIntent, sourceReviewIntent])
+
+  React.useEffect(() => {
+    if (!deckListReady || targetDeckId === NEW_DECK_OPTION_VALUE) return
+    if (typeof targetDeckId === "number" && decks.some(deck => deck.id === targetDeckId)) return
     if (decks.length > 0) {
       setTargetDeckId(decks[0].id)
       return
     }
     setTargetDeckId(NEW_DECK_OPTION_VALUE)
-  }, [decks, targetDeckId])
+  }, [deckListReady, decks, targetDeckId])
 
   const clearRetryableSaveStatus = React.useCallback(() => {
     setSaveStatus((current) => (current?.retryable ? null : current))
@@ -160,14 +293,36 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
     setGeneratedCards((prev) => prev.filter((card) => card.id !== id))
   }, [clearRetryableSaveStatus])
 
+  const updateCardPlanCount = React.useCallback((cardType: FlashcardPlanItem["card_type"], value: string) => {
+    const next = Number(value)
+    if (!Number.isFinite(next)) return
+    setCardPlanDraft((current) =>
+      current.map((item) =>
+        item.card_type === cardType
+          ? { ...item, count: Math.max(0, Math.min(100, Math.round(next))) }
+          : item
+      )
+    )
+  }, [])
+
   const handleGenerate = React.useCallback(async () => {
+    const attempt = ++generationAttempt.current
     try {
+      assertCurrentScope()
       setGenerationError(null)
       setSaveStatus(null)
       const result = await generateMutation.mutateAsync({
+        requestOptions,
         text: sourceText,
-        numCards,
-        cardType,
+        ...(advancedMixEnabled
+          ? {
+              numCards: plannedCardTotal,
+              cardPlan: activeCardPlan
+            }
+          : {
+              numCards,
+              cardType
+            }),
         difficulty,
         focusTopics: focusTopicsInput
           .split(",")
@@ -176,6 +331,8 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
         provider: provider.trim() || undefined,
         model: model.trim() || undefined
       })
+      assertCurrentScope()
+      if (generationAttempt.current !== attempt) return
       const drafts = normalizeGeneratedCards(result.flashcards)
       setGeneratedCards(drafts)
       if (drafts.length === 0) {
@@ -183,7 +340,7 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
           defaultValue:
             "No cards were generated. Try reducing card count, simplifying text, or adjusting provider/model."
         })
-        setGenerationError(warningCopy)
+        setGenerationError({ generationScope, initialIntent, sourceReviewIntent, message: warningCopy })
         onTransferAction?.({
           area: "generate",
           status: "warning",
@@ -192,7 +349,7 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
         return
       }
       const successCopy = t("option:flashcards.generateSuccess", {
-        defaultValue: "Generated {{count}} cards.",
+        defaultValue: "Generated {count, plural, one {# card} other {# cards}}.",
         count: drafts.length
       })
       message.success(successCopy)
@@ -202,13 +359,16 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
         message: successCopy
       })
     } catch (e: unknown) {
-      const baseMessage = e instanceof Error ? e.message : "Generation failed"
-      const errorCopy = t("option:flashcards.generateErrorWithHelp", {
-        defaultValue:
-          "{{message}}. Check provider/model settings, then retry with shorter text or fewer cards.",
-        message: baseMessage
+      if (!mounted.current || currentScope.current !== generationScope || generationScope?.scopeSignal.aborted) return
+      const context = currentGenerationContext.current
+      if (generationAttempt.current !== attempt ||
+        context.initialIntent !== initialIntent || context.sourceReviewIntent !== sourceReviewIntent) return
+      const mapped = mapFlashcardsUiError(e, {
+        operation: "generating cards",
+        fallback: "Generation failed. Check provider/model settings and try shorter source text."
       })
-      setGenerationError(errorCopy)
+      const errorCopy = mapped.message
+      setGenerationError({ generationScope, initialIntent, sourceReviewIntent, message: errorCopy, grounding: mapped.grounding })
       onTransferAction?.({
         area: "generate",
         status: "error",
@@ -216,6 +376,13 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
       })
     }
   }, [
+    assertCurrentScope,
+    generationScope,
+    initialIntent,
+    sourceReviewIntent,
+    requestOptions,
+    activeCardPlan,
+    advancedMixEnabled,
     cardType,
     difficulty,
     focusTopicsInput,
@@ -224,15 +391,28 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
     model,
     numCards,
     onTransferAction,
+    plannedCardTotal,
     provider,
     sourceText,
     t
   ])
 
   const resolveTargetDeckId = React.useCallback(async (): Promise<number> => {
-    if (typeof targetDeckId === "number") return targetDeckId
-    if (targetDeckId === undefined && decks.length > 0) return decks[0].id
-    if (targetDeckId === NEW_DECK_OPTION_VALUE || (targetDeckId == null && decks.length === 0)) {
+    assertCurrentScope()
+    let availableDecks = decks
+    if (!deckListReady) {
+      if (!deckListFailed) throw new Error("Wait for the current account's decks to load before saving.")
+      const refreshed = await refetchDecks({ throwOnError: true })
+      assertCurrentScope()
+      if (!refreshed.isSuccess) throw new Error("Wait for the current account's decks to load before saving.")
+      availableDecks = refreshed.data
+    }
+    if (typeof targetDeckId === "number") {
+      if (availableDecks.some(deck => deck.id === targetDeckId)) return targetDeckId
+      throw new Error("Choose a deck from the current account before saving.")
+    }
+    if (targetDeckId === undefined && availableDecks.length > 0) return availableDecks[0].id
+    if (targetDeckId === NEW_DECK_OPTION_VALUE || (targetDeckId == null && availableDecks.length === 0)) {
       const name = newDeckName.trim()
       if (!name) {
         throw new Error(
@@ -250,34 +430,48 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
         )
       }
       const createdDeck = await createDeckMutation.mutateAsync({
+        requestOptions,
         name,
         review_prompt_side: reviewPromptSide,
         scheduler_type: schedulerSettings.scheduler_type,
         scheduler_settings: schedulerSettings.scheduler_settings
+      }).catch((error: unknown) => {
+        if (extractFlashcardsErrorStatus(error) === 409) {
+          throw new Error(t("option:flashcards.generateDeckNameConflict", {
+            defaultValue: "A deck with this name already exists. Choose a different name or select the existing deck."
+          }), { cause: error })
+        }
+        throw error
       })
+      assertCurrentScope()
+      setCreatedDeck({ scope: generationScope, deck: createdDeck, listUpdatedAt: latestListUpdatedAt.current })
       setTargetDeckId(createdDeck.id)
       return createdDeck.id
     }
-    if (targetDeckId == null && decks.length > 0) return decks[0].id
+    if (targetDeckId == null && availableDecks.length > 0) return availableDecks[0].id
     throw new Error(
       t("option:flashcards.newDeckNameRequired", {
         defaultValue: "Enter a deck name."
       })
     )
-  }, [createDeckMutation, decks, generatedDeckSchedulerDraft, newDeckName, reviewPromptSide, t, targetDeckId])
+  }, [assertCurrentScope, generationScope, deckListReady, deckListFailed, refetchDecks, requestOptions, createDeckMutation, decks, generatedDeckSchedulerDraft, newDeckName, reviewPromptSide, t, targetDeckId])
 
   const handleSaveGeneratedCards = React.useCallback(async () => {
     if (generatedCards.length === 0) return
     setIsSaving(true)
     setSaveStatus(null)
     try {
+      assertCurrentScope()
       const deckId = await resolveTargetDeckId()
+      assertCurrentScope()
       let created = 0
       let failed = 0
       const successfulDraftIds = new Set<string>()
       for (const card of generatedCards) {
         try {
+          assertCurrentScope()
           await createMutation.mutateAsync({
+            requestOptions,
             deck_id: deckId,
             front: card.front,
             back: card.back,
@@ -287,12 +481,18 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
             model_type: card.model_type,
             reverse: card.model_type === "basic_reverse",
             is_cloze: card.model_type === "cloze",
-            source_ref_type: sourceContext?.sourceType,
-            source_ref_id: sourceContext?.sourceId || undefined
+            ...(sourceContext?.sourceType && sourceContext.sourceId
+              ? {
+                  source_ref_type: sourceContext.sourceType,
+                  source_ref_id: sourceContext.sourceId
+                }
+              : {})
           })
+          assertCurrentScope()
           created += 1
           successfulDraftIds.add(card.id)
         } catch {
+          assertCurrentScope()
           failed += 1
         }
       }
@@ -303,10 +503,11 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
           typeof query.queryKey[0] === "string" &&
           query.queryKey[0].startsWith("flashcards:")
       })
+      assertCurrentScope()
 
       if (created > 0 && failed === 0) {
         const successCopy = t("option:flashcards.generateSaveSuccess", {
-          defaultValue: "Saved {{count}} generated cards.",
+          defaultValue: "Saved {count, plural, one {# generated card} other {# generated cards}}.",
           count: created
         })
         message.success(successCopy)
@@ -329,7 +530,7 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
 
       if (created > 0 && failed > 0) {
         const warningCopy = t("option:flashcards.generateSavePartial", {
-          defaultValue: "Saved {{created}} cards; {{failed}} failed.",
+          defaultValue: "Saved {created, plural, one {# card} other {# cards}}; {failed} failed.",
           created,
           failed
         })
@@ -373,6 +574,7 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
         message: errorCopy
       })
     } catch (e: unknown) {
+      if (!mounted.current || currentScope.current !== generationScope || generationScope?.scopeSignal.aborted) return
       const errorCopy =
         e instanceof Error && e.message
           ? e.message
@@ -395,9 +597,12 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
         message: errorCopy
       })
     } finally {
-      setIsSaving(false)
+      if (mounted.current && currentScope.current === generationScope && !generationScope?.scopeSignal.aborted) setIsSaving(false)
     }
   }, [
+    assertCurrentScope,
+    generationScope,
+    requestOptions,
     createMutation,
     generatedCards,
     message,
@@ -412,12 +617,13 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
 
   return (
     <div className="flex flex-col gap-3">
-      <Text type="secondary">
+      {initialIntent?.truncated && <Alert variant="warning" title="Source text was limited to the first 12,000 characters. Review it before generating cards." />}
+      <Typography.Text type="secondary">
         {t("option:flashcards.generateHelp", {
           defaultValue:
             "Generate cards from pasted text, review/edit them, then save to a deck."
         })}
-      </Text>
+      </Typography.Text>
       {sourceContext && (
         <Alert
           variant="info"
@@ -455,42 +661,105 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
         })}
       </Typography.Text>
       <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-        <Form.Item
-          label={t("option:flashcards.generateNumCards", {
-            defaultValue: "Number of cards"
-          })}
-          className="!mb-2"
-        >
-          <Input
-            value={String(numCards)}
-            type="number"
-            min={1}
-            max={100}
-            onChange={(event) => {
-              const next = Number(event.target.value)
-              if (!Number.isFinite(next)) return
-              setNumCards(Math.max(1, Math.min(100, Math.round(next))))
-            }}
-            data-testid="flashcards-generate-count"
+        <div className="md:col-span-2 flex flex-wrap items-center gap-2">
+          <Switch
+            checked={advancedMixEnabled}
+            onChange={setAdvancedMixEnabled}
+            aria-labelledby={ADVANCED_MIX_LABEL_ID}
+            data-testid="flashcards-generate-advanced-toggle"
           />
-        </Form.Item>
-        <Form.Item
-          label={t("option:flashcards.generateCardType", {
-            defaultValue: "Card type"
-          })}
-          className="!mb-2"
-        >
-          <Select
-            value={cardType}
-            onChange={(value) => setCardType(value)}
-            data-testid="flashcards-generate-card-type"
-            options={[
-              { value: "basic", label: "Basic" },
-              { value: "basic_reverse", label: "Basic (reverse)" },
-              { value: "cloze", label: "Cloze" }
-            ]}
-          />
-        </Form.Item>
+          <Typography.Text id={ADVANCED_MIX_LABEL_ID}>
+            {t("option:flashcards.generateAdvancedMix", {
+              defaultValue: "Advanced mix"
+            })}
+          </Typography.Text>
+        </div>
+        {advancedMixEnabled ? (
+          <div
+            className="md:col-span-2 grid grid-cols-1 gap-2 md:grid-cols-4"
+            role="group"
+            aria-labelledby={ADVANCED_MIX_LABEL_ID}
+            aria-invalid={advancedPlanInvalid ? "true" : undefined}
+            aria-describedby={advancedPlanInvalid ? ADVANCED_MIX_ERROR_ID : undefined}
+          >
+            {cardPlanDraft.map((item) => (
+              <Form.Item
+                key={item.card_type}
+                label={CARD_PLAN_LABELS[item.card_type]}
+                className="!mb-2"
+              >
+                <Input
+                  value={String(item.count)}
+                  type="number"
+                  min={0}
+                  max={100}
+                  onChange={(event) => updateCardPlanCount(item.card_type, event.target.value)}
+                  data-testid={CARD_PLAN_COUNT_TEST_IDS[item.card_type]}
+                />
+              </Form.Item>
+            ))}
+            <Typography.Text
+              type={plannedCardTotal < 1 || plannedCardTotal > 100 ? "danger" : "secondary"}
+              className="md:col-span-4 text-xs"
+              data-testid="flashcards-generate-plan-total"
+            >
+              {t("option:flashcards.generatePlanTotal", {
+                defaultValue: "Total: {{count}}",
+                count: plannedCardTotal
+              })}
+            </Typography.Text>
+            {advancedPlanInvalid && (
+              <Typography.Text
+                id={ADVANCED_MIX_ERROR_ID}
+                type="danger"
+                className="md:col-span-4 text-xs"
+              >
+                {t("option:flashcards.generatePlanTotalError", {
+                  defaultValue: "Total must be 1-100 cards."
+                })}
+              </Typography.Text>
+            )}
+          </div>
+        ) : (
+          <>
+            <Form.Item
+              label={t("option:flashcards.generateNumCards", {
+                defaultValue: "Number of cards"
+              })}
+              className="!mb-2"
+            >
+              <Input
+                value={String(numCards)}
+                type="number"
+                min={1}
+                max={100}
+                onChange={(event) => {
+                  const next = Number(event.target.value)
+                  if (!Number.isFinite(next)) return
+                  setNumCards(Math.max(1, Math.min(100, Math.round(next))))
+                }}
+                data-testid="flashcards-generate-count"
+              />
+            </Form.Item>
+            <Form.Item
+              label={t("option:flashcards.generateCardType", {
+                defaultValue: "Card type"
+              })}
+              className="!mb-2"
+            >
+              <Select
+                value={cardType}
+                onChange={(value) => setCardType(value)}
+                data-testid="flashcards-generate-card-type"
+                options={[
+                  { value: "basic", label: "Basic" },
+                  { value: "basic_reverse", label: "Basic (reverse)" },
+                  { value: "cloze", label: "Cloze" }
+                ]}
+              />
+            </Form.Item>
+          </>
+        )}
         <Form.Item
           label={t("option:flashcards.generateDifficulty", {
             defaultValue: "Difficulty"
@@ -514,7 +783,6 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
           className="!mb-2"
         >
           <Select
-            allowClear
             value={targetDeckId ?? undefined}
             onChange={(value) => setTargetDeckId((value as DeckSelectionValue) ?? null)}
             data-testid="flashcards-generate-deck"
@@ -531,13 +799,13 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
             nameTestId="flashcards-generate-new-deck-name"
           />
         ) : selectedDeck?.scheduler_settings ? (
-          <Text
+          <Typography.Text
             type="secondary"
             className="block text-xs -mt-2 mb-2"
             data-testid="flashcards-generate-selected-deck-summary"
           >
             {formatSchedulerSummary(selectedDeck.scheduler_type, selectedDeck.scheduler_settings)}
-          </Text>
+          </Typography.Text>
         ) : null}
         {!hasLlmProviders && (
           <Alert
@@ -591,11 +859,37 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
           data-testid="flashcards-generate-focus-topics"
         />
       </Form.Item>
-      {generationError && (
+      {visibleGenerationError && (
         <Alert
           variant="error"
-          title={generationError}
+          title={visibleGenerationError.message}
         >
+          {visibleGenerationError.grounding && (
+            <details className="mb-2">
+              <summary className="cursor-pointer font-medium">
+                Why these cards were not saved
+              </summary>
+              <div className="mt-2 space-y-2">
+                <p>Verification verdict: {visibleGenerationError.grounding.verdict}</p>
+                <p>Generation model: {visibleGenerationError.grounding.generationModel ?? "Not reported"}</p>
+                <p>Verification model: {visibleGenerationError.grounding.verificationModel ?? "Not reported"}</p>
+                <ol className="space-y-3">
+                  {visibleGenerationError.grounding.claims.map((claim, index) => (
+                    <li key={index}>
+                      <p className="font-medium">Card {claim.cardNumber} · {claim.field}: {claim.status}</p>
+                      <p className="whitespace-pre-wrap">{claim.claim}</p>
+                      {claim.rationale && <p className="whitespace-pre-wrap">{claim.rationale}</p>}
+                      {claim.evidence.map((snippet, evidenceIndex) => (
+                        <blockquote key={evidenceIndex} className="mt-1 border-l-2 pl-2 whitespace-pre-wrap">
+                          Source evidence: {snippet}
+                        </blockquote>
+                      ))}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            </details>
+          )}
           <span className="text-xs">
             {t("option:flashcards.generateProviderKeyHint", {
               defaultValue: "If this is a provider or API key issue, "
@@ -623,7 +917,7 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
             type="primary"
             onClick={handleGenerate}
             loading={generateMutation.isPending}
-            disabled={!sourceText.trim() || !hasLlmProviders}
+            disabled={generationDisabled}
             data-testid="flashcards-generate-button"
           >
             {t("option:flashcards.generateButton", { defaultValue: "Generate cards" })}
@@ -656,11 +950,11 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
 
       {generatedCards.length > 0 && (
         <div className="space-y-2">
-          <Text strong>
+          <Typography.Text strong>
             {t("option:flashcards.generatePreviewTitle", {
               defaultValue: "Generated cards (editable before save)"
             })}
-          </Text>
+          </Typography.Text>
           {generatedCards.map((card, index) => (
             <Card
               key={card.id}
@@ -681,6 +975,9 @@ export const GeneratePanel: React.FC<GeneratePanelProps & TransferActionReporter
               }
             >
               <Space orientation="vertical" className="w-full">
+                <Typography.Text type="secondary" className="text-xs">
+                  {CARD_PLAN_LABELS[card.generation_type || card.model_type]}
+                </Typography.Text>
                 <Input.TextArea
                   value={card.front}
                   rows={2}

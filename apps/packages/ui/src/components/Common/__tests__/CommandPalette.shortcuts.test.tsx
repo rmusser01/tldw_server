@@ -1,7 +1,7 @@
 import React from "react"
 import { describe, it, expect, vi } from "vitest"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { MemoryRouter, useLocation } from "react-router-dom"
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom"
 import { CommandPalette } from "../CommandPalette"
 import {
   formatShortcut,
@@ -10,6 +10,10 @@ import {
 } from "@/hooks/useKeyboardShortcuts"
 import type { ShortcutConfig } from "@/hooks/keyboard/useShortcutConfig"
 import { CHAT_PATH } from "@/routes/route-paths"
+import {
+  SETTINGS_NAVIGATION_REQUEST_EVENT,
+  type SettingsNavigationRequestDetail
+} from "@/utils/settings-return"
 
 const mockShortcutConfig: ShortcutConfig = {
   focusTextarea: { key: "Escape", shiftKey: true },
@@ -105,6 +109,92 @@ describe("CommandPalette shortcut hints", () => {
     expect(screen.getByTestId("current-route")).toHaveTextContent(CHAT_PATH)
   })
 
+  it("guards injected route commands and closes after declined or allowed navigation", async () => {
+    const destination = "/prompts?edit=favorite"
+    const commandAction = vi.fn()
+    const transitions = vi.fn()
+    const PromptPalette = () => {
+      const navigate = useNavigate()
+
+      return (
+        <CommandPalette
+          additionalCommands={[{
+            id: "favorite-prompt",
+            label: "Favorite prompt",
+            icon: <span aria-hidden="true" />,
+            targetPath: destination,
+            action: () => {
+              commandAction()
+              navigate(destination)
+            },
+            category: "prompt"
+          }]}
+        />
+      )
+    }
+    const RouteTransitionProbe = () => {
+      const location = useLocation()
+      const route = `${location.pathname}${location.search}`
+      React.useEffect(() => {
+        transitions(route)
+      }, [route])
+
+      return <div data-testid="guarded-route">{route}</div>
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/settings/prompt"]}>
+        <PromptPalette />
+        <RouteTransitionProbe />
+      </MemoryRouter>
+    )
+    expect(transitions).toHaveBeenLastCalledWith("/settings/prompt")
+    transitions.mockClear()
+
+    const declineNavigation = vi.fn((event: Event) => {
+      event.preventDefault()
+    })
+    window.addEventListener(
+      SETTINGS_NAVIGATION_REQUEST_EVENT,
+      declineNavigation,
+      { once: true }
+    )
+
+    window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Favorite prompt" })
+    )
+
+    expect(declineNavigation).toHaveBeenCalledOnce()
+    expect((declineNavigation.mock.calls[0][0] as CustomEvent<
+      SettingsNavigationRequestDetail
+    >).detail).toEqual({ destination })
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    )
+    expect(screen.getByTestId("guarded-route")).toHaveTextContent(
+      "/settings/prompt"
+    )
+    expect(commandAction).not.toHaveBeenCalled()
+    expect(transitions).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
+    const searchInput = await screen.findByRole("textbox", {
+      name: "Search commands"
+    })
+    fireEvent.change(searchInput, { target: { value: "Favorite prompt" } })
+    await screen.findByRole("option", { name: "Favorite prompt" })
+    fireEvent.keyDown(searchInput, { key: "Enter" })
+
+    await waitFor(() =>
+      expect(screen.getByTestId("guarded-route")).toHaveTextContent(destination)
+    )
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(commandAction).toHaveBeenCalledOnce()
+    expect(transitions).toHaveBeenCalledOnce()
+    expect(transitions).toHaveBeenCalledWith(destination)
+  })
+
   it("shows configured shortcut hints only for actions with real keyboard bindings", async () => {
     render(
       <MemoryRouter>
@@ -137,7 +227,7 @@ describe("CommandPalette shortcut hints", () => {
       )
     ).toBeInTheDocument()
 
-    const toggleWeb = screen.getByRole("option", { name: /Toggle Web Search/i })
+    const toggleWeb = screen.getByRole("option", { name: /Toggle web search/i })
     expect(
       within(toggleWeb).getByText(
         expectedShortcutLabel(mockShortcutConfig.toggleWebSearch)
@@ -152,6 +242,9 @@ describe("CommandPalette shortcut hints", () => {
         expectedShortcutLabel(mockShortcutConfig.toggleSidebar)
       )
     ).toBeInTheDocument()
+    // XP-11: off /chat the sidebar holds no chats, so it isn't "the chat sidebar".
+    expect(toggleSidebar).toHaveTextContent("Show or hide the sidebar")
+    expect(toggleSidebar).not.toHaveTextContent(/chat sidebar/i)
 
     const goToMedia = screen.getByRole("option", { name: /Go to Media/i })
     expect(goToMedia.querySelector("kbd")).toBeNull()
@@ -186,7 +279,7 @@ describe("CommandPalette shortcut hints", () => {
 
     expect(await screen.findByRole("dialog")).toBeInTheDocument()
 
-    const searchInput = screen.getByPlaceholderText(/Type a command or search/i)
+    const searchInput = screen.getByPlaceholderText(/Search commands, settings, and prompts/i)
     expect(searchInput.className).toContain("focus-visible:ring-2")
     expect(searchInput.className).toContain("focus-visible:ring-focus")
     expect(searchInput.className).toContain("focus-visible:ring-offset-2")
@@ -403,5 +496,22 @@ describe("CommandPalette shortcut hints", () => {
     fireEvent.click(goToMcpHub)
 
     expect(screen.getByTestId("current-route")).toHaveTextContent("/mcp-hub")
+  })
+  it("names the side panel's Ctrl+E mode 'chat with current page', like its menu and help sheet (XS-08)", async () => {
+    render(
+      <MemoryRouter>
+        <CommandPalette scope="sidepanel" onToggleRag={vi.fn()} />
+      </MemoryRouter>
+    )
+
+    window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+    expect(
+      screen.getByRole("option", { name: /Toggle chat with current page/i })
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("option", { name: /Toggle Search & Context/i })
+    ).not.toBeInTheDocument()
   })
 })

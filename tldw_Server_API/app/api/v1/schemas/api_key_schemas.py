@@ -1,6 +1,5 @@
 """Pydantic schemas for API key management endpoints."""
 
-from datetime import datetime
 from typing import Any, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -9,6 +8,7 @@ from tldw_Server_API.app.api.v1.schemas.pagination import (
     OffsetPaginationMeta,
     default_offset_pagination_aliases,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import UtcDatetime
 
 VALID_SCOPES = {"read", "write", "admin", "service"}
 
@@ -49,11 +49,12 @@ class APIKeyMetadata(BaseModel):
     description: Optional[str] = None
     scope: Union[str, list[str]]
     status: Optional[str] = None
-    created_at: Optional[datetime] = None
-    expires_at: Optional[datetime] = None
+    created_at: Optional[UtcDatetime] = None
+    expires_at: Optional[UtcDatetime] = None
     usage_count: Optional[int] = 0
-    last_used_at: Optional[datetime] = None
+    last_used_at: Optional[UtcDatetime] = None
     last_used_ip: Optional[str] = None
+    suspended_at: Optional[UtcDatetime] = None
 
 
 class APIKeyCreateResponse(APIKeyMetadata):
@@ -80,7 +81,7 @@ class APIKeyAuditEntry(BaseModel):
     ip_address: Optional[str] = None
     user_agent: Optional[str] = None
     details: Optional[Any] = None
-    created_at: Optional[datetime] = None
+    created_at: Optional[UtcDatetime] = None
 
 
 class APIKeyAuditListResponse(BaseModel):

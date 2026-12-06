@@ -5,15 +5,19 @@ import { ShareDialog } from "../ShareDialog"
 const {
   mockCreateToken,
   mockShareWorkspace,
+  mockUpdateShare,
   mockRevokeShare,
   mockRevokeToken,
   mockMessage,
   mockModalConfirm,
+  mockStaticMessage,
+  mockStaticModalConfirm,
   mockClipboardWriteText,
   sharingState
 } = vi.hoisted(() => ({
   mockCreateToken: vi.fn(),
   mockShareWorkspace: vi.fn(),
+  mockUpdateShare: vi.fn(),
   mockRevokeShare: vi.fn(),
   mockRevokeToken: vi.fn(),
   mockMessage: {
@@ -21,6 +25,11 @@ const {
     error: vi.fn()
   },
   mockModalConfirm: vi.fn(),
+  mockStaticMessage: {
+    success: vi.fn(),
+    error: vi.fn()
+  },
+  mockStaticModalConfirm: vi.fn(),
   mockClipboardWriteText: vi.fn(),
   sharingState: {
     shares: [] as Array<Record<string, unknown>>,
@@ -31,15 +40,23 @@ const {
 vi.mock("antd", async () => {
   const actual = await vi.importActual<typeof import("antd")>("antd")
   const Modal = Object.assign(actual.Modal, {
-    confirm: mockModalConfirm
+    confirm: mockStaticModalConfirm
+  })
+  const App = Object.assign(actual.App, {
+    useApp: () => ({
+      message: mockMessage,
+      modal: { confirm: mockModalConfirm },
+      notification: {}
+    })
   })
   return {
     ...actual,
+    App,
     Modal,
     message: {
       ...actual.message,
-      success: mockMessage.success,
-      error: mockMessage.error
+      success: mockStaticMessage.success,
+      error: mockStaticMessage.error
     }
   }
 })
@@ -54,6 +71,10 @@ vi.mock("@/hooks/useSharing", () => ({
   }),
   useShareWorkspace: () => ({
     mutateAsync: mockShareWorkspace,
+    isPending: false
+  }),
+  useUpdateShare: () => ({
+    mutateAsync: mockUpdateShare,
     isPending: false
   }),
   useRevokeShare: () => ({
@@ -128,9 +149,15 @@ describe("ShareDialog", () => {
       "http://localhost:3000/share/workspace-secret-token"
     )
 
+    let complete!: () => void
+    mockClipboardWriteText.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve }))
     fireEvent.click(
       screen.getByRole("button", { name: "Copy generated share link" })
     )
+
+    await waitFor(() => expect(mockClipboardWriteText).toHaveBeenCalledTimes(1))
+    expect(mockMessage.success).not.toHaveBeenCalledWith("Share link copied to clipboard")
+    complete()
 
     await waitFor(() => {
       expect(mockClipboardWriteText).toHaveBeenCalledWith(
@@ -179,9 +206,9 @@ describe("ShareDialog", () => {
     )
 
     expect(mockClipboardWriteText).not.toHaveBeenCalled()
-    expect(mockMessage.error).toHaveBeenCalledWith(
+    await waitFor(() => expect(mockMessage.error).toHaveBeenCalledWith(
       "Clipboard access is not supported in this browser context"
-    )
+    ))
   })
 
   it("validates an empty team or organization target inline before submitting", async () => {
@@ -244,6 +271,11 @@ describe("ShareDialog", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Active Shares" }))
 
+    expect(
+      screen.getByText(
+        "Revoking access prevents future workspace reads and questions. It does not erase content or answers recipients saved while they had access. Recipients may use their own configured model provider, which can receive selected shared passages when they ask a question."
+      )
+    ).toBeInTheDocument()
     expect(screen.getByText("Team #7")).toBeInTheDocument()
     expect(screen.getAllByText("Full access").length).toBeGreaterThan(0)
     expect(screen.getByText("Clone disabled")).toBeInTheDocument()
@@ -285,6 +317,63 @@ describe("ShareDialog", () => {
     expect(mockRevokeToken).toHaveBeenCalledWith(99)
     expect(mockMessage.success).toHaveBeenCalledWith("Share link revoked")
     expect(closeTokenConfirm).toHaveBeenCalledTimes(1)
+    expect(mockStaticModalConfirm).not.toHaveBeenCalled()
+    expect(mockStaticMessage.success).not.toHaveBeenCalled()
+    expect(mockStaticMessage.error).not.toHaveBeenCalled()
+  })
+
+  it("updates active team or org share access and clone permission", async () => {
+    sharingState.shares = [
+      {
+        id: 42,
+        workspace_id: "workspace-alpha",
+        owner_user_id: 1,
+        share_scope_type: "team",
+        share_scope_id: 7,
+        access_level: "view_chat",
+        allow_clone: false,
+        created_by: 1,
+        is_revoked: false
+      }
+    ]
+    mockUpdateShare.mockResolvedValue({
+      id: 42,
+      workspace_id: "workspace-alpha",
+      owner_user_id: 1,
+      share_scope_type: "team",
+      share_scope_id: 7,
+      access_level: "view_chat_add",
+      allow_clone: true,
+      created_by: 1,
+      is_revoked: false
+    })
+
+    render(
+      <ShareDialog
+        workspaceId="workspace-alpha"
+        open={true}
+        onClose={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("tab", { name: "Active Shares" }))
+
+    fireEvent.change(screen.getByLabelText("Access level for Team #7"), {
+      target: { value: "view_chat_add" }
+    })
+    fireEvent.click(screen.getByRole("checkbox", { name: "Allow cloning for Team #7" }))
+
+    await waitFor(() => {
+      expect(mockUpdateShare).toHaveBeenCalledWith({
+        shareId: 42,
+        access_level: "view_chat_add"
+      })
+      expect(mockUpdateShare).toHaveBeenCalledWith({
+        shareId: 42,
+        allow_clone: true
+      })
+      expect(mockMessage.success).toHaveBeenCalledWith("Share updated")
+    })
   })
 
   it("keeps revoke confirmations open and shows errors when revocation fails", async () => {

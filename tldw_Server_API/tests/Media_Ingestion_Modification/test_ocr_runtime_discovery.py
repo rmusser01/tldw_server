@@ -23,8 +23,7 @@ def test_list_ocr_backends_matches_response_schema(monkeypatch):
     from tldw_Server_API.app.api.v1.schemas.ocr_schemas import OCRBackendsResponse
 
     monkeypatch.setattr(
-        ocr_mod,
-        "_list_backends",
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry.list_backends",
         lambda: {
             "llamacpp": {"available": True},
             "mineru": {"available": False},
@@ -78,8 +77,7 @@ def test_list_ocr_backends_enriches_llamacpp_discovery(monkeypatch):
             }
 
     monkeypatch.setattr(
-        ocr_mod,
-        "_list_backends",
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry.list_backends",
         lambda: {"llamacpp": {"available": True}},
     )
     monkeypatch.setattr(
@@ -128,8 +126,7 @@ def test_list_ocr_backends_enriches_chatllm_discovery(monkeypatch):
             }
 
     monkeypatch.setattr(
-        ocr_mod,
-        "_list_backends",
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry.list_backends",
         lambda: {"chatllm": {"available": True}},
     )
     monkeypatch.setattr(
@@ -159,8 +156,7 @@ def test_list_ocr_backends_records_llamacpp_discovery_errors(monkeypatch):
             raise ValueError("llama describe failed")
 
     monkeypatch.setattr(
-        ocr_mod,
-        "_list_backends",
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry.list_backends",
         lambda: {"llamacpp": {"available": True}},
     )
     monkeypatch.setattr(
@@ -171,7 +167,8 @@ def test_list_ocr_backends_records_llamacpp_discovery_errors(monkeypatch):
     payload = ocr_mod.list_ocr_backends()
 
     assert payload["llamacpp"]["available"] is True  # nosec B101
-    assert payload["llamacpp"]["error"] == "llama describe failed"  # nosec B101
+    assert payload["llamacpp"]["error"] == "llamacpp backend discovery failed"  # nosec B101
+    assert "llama describe failed" not in payload["llamacpp"]["error"]  # nosec B101
 
 
 def test_list_ocr_backends_records_chatllm_discovery_errors(monkeypatch):
@@ -182,8 +179,7 @@ def test_list_ocr_backends_records_chatllm_discovery_errors(monkeypatch):
             raise ValueError("chatllm describe failed")
 
     monkeypatch.setattr(
-        ocr_mod,
-        "_list_backends",
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry.list_backends",
         lambda: {"chatllm": {"available": False}},
     )
     monkeypatch.setattr(
@@ -194,7 +190,8 @@ def test_list_ocr_backends_records_chatllm_discovery_errors(monkeypatch):
     payload = ocr_mod.list_ocr_backends()
 
     assert payload["chatllm"]["available"] is False  # nosec B101
-    assert payload["chatllm"]["error"] == "chatllm describe failed"  # nosec B101
+    assert payload["chatllm"]["error"] == "chatllm backend discovery failed"  # nosec B101
+    assert "chatllm describe failed" not in payload["chatllm"]["error"]  # nosec B101
 
 
 def test_record_backend_discovery_error_log_is_sanitized(monkeypatch):
@@ -204,9 +201,11 @@ def test_record_backend_discovery_error_log_is_sanitized(monkeypatch):
     out = {}
     exc = RuntimeError("ocr backend failed /tmp/source token=secret")
 
-    monkeypatch.setattr(ocr_mod, "logging", logger)
+    monkeypatch.setattr("tldw_Server_API.app.core.Utils.Utils.logging", logger)
 
     ocr_mod._record_backend_discovery_error(out, "llamacpp", exc)
 
-    assert out["llamacpp"]["error"] == "ocr backend failed /tmp/source token=secret"  # nosec B101
+    assert out["llamacpp"]["error"] == "llamacpp backend discovery failed"  # nosec B101
+    assert "/tmp/source" not in out["llamacpp"]["error"]  # nosec B101
+    assert "token=secret" not in out["llamacpp"]["error"]  # nosec B101
     _assert_error_logs_are_sanitized(logger)

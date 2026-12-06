@@ -87,15 +87,19 @@ def run_contract_block(
     cats_version: str,
     openapi_sha256: str | None = None,
     cats_bin: str = "cats",
+    env: Mapping[str, str] | None = None,
 ) -> CatsRunSummary:
     """Run contract-only CATS validation and statistics commands."""
+    timeout_seconds = get_builtin_block("contract").timeout_seconds
     validate_result = run_command(
         build_cats_validate_command(contract_path, cats_bin=cats_bin),
-        timeout_seconds=60,
+        timeout_seconds=timeout_seconds,
+        env=env,
     )
     stats_result = run_command(
         build_cats_stats_command(contract_path, cats_bin=cats_bin),
-        timeout_seconds=60,
+        timeout_seconds=timeout_seconds,
+        env=env,
     )
     result = _merge_contract_results(validate_result, stats_result)
     block_dir = output_dir / "contract"

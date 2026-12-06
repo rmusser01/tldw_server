@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
 
+import type { TtsPlaygroundSegment } from "@/hooks/useTtsPlayground"
 import React from "react"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 type QueryOptions = {
   queryKey?: readonly unknown[]
 }
+
+type VoicePickerProps = React.ComponentProps<
+  typeof import("../VoicePickerModal").VoicePickerModal
+>
 
 const updateStoredValue = (
   storageValues: Map<string, unknown>,
@@ -45,13 +50,23 @@ const {
   getElevenLabsVoicesMock,
   getElevenLabsModelsMock,
   addRenderMock,
+  generateSegmentsMock,
+  clearSegmentsMock,
+  ttsGeneratingRef,
+  streamStartMock,
+  streamAppendMock,
+  streamFinishMock,
   setTTSSettingsMock,
   inferTldwProviderFromModelMock,
+  resolveTtsProviderContextMock,
   isTimeoutLikeErrorMock,
   ttsSettingsRef,
   ttsProviderDataRef,
   ttsSegmentsRef,
   audioPresetControlPropsRef,
+  tldwConfigRef,
+  ttsAdvancedPropsRef,
+  voicePickerPropsRef,
 } =
   vi.hoisted(() => ({
     invalidateQueriesMock: vi.fn(),
@@ -62,8 +77,15 @@ const {
     getElevenLabsVoicesMock: vi.fn(),
     getElevenLabsModelsMock: vi.fn(),
     addRenderMock: vi.fn(),
+    generateSegmentsMock: vi.fn(async (): Promise<TtsPlaygroundSegment[]> => []),
+    clearSegmentsMock: vi.fn(),
+    ttsGeneratingRef: { current: false },
+    streamStartMock: vi.fn(),
+    streamAppendMock: vi.fn(),
+    streamFinishMock: vi.fn(),
     setTTSSettingsMock: vi.fn(async () => undefined),
     inferTldwProviderFromModelMock: vi.fn(() => null),
+    resolveTtsProviderContextMock: vi.fn(async (text: string) => ({ utterance: text })),
     isTimeoutLikeErrorMock: vi.fn(() => false),
     ttsSettingsRef: {
       current: {
@@ -104,6 +126,15 @@ const {
         onApply: (config: Record<string, unknown>, preset: any) => void
       },
     },
+    tldwConfigRef: {
+      current: {
+        serverUrl: "http://127.0.0.1:8000",
+        authMode: "single-user",
+        apiKey: "test-key",
+      } as Record<string, unknown>,
+    },
+    ttsAdvancedPropsRef: { current: null as any },
+    voicePickerPropsRef: { current: null as VoicePickerProps | null },
   }))
 
 const { storageValues, setSpeechModeMock, setSpeechHistoryMock, tMock } = vi.hoisted(() => ({
@@ -214,6 +245,8 @@ vi.mock("@/components/Option/Speech/TtsStickyActionBar", () => ({
   TtsStickyActionBar: ({
     onAddRender,
     onPlay,
+    onStop,
+    isStopDisabled,
     isPlayDisabled,
     playDisabledReason,
     provider,
@@ -222,6 +255,8 @@ vi.mock("@/components/Option/Speech/TtsStickyActionBar", () => ({
   }: {
     onAddRender?: () => void
     onPlay?: () => void
+    onStop?: () => void
+    isStopDisabled?: boolean
     isPlayDisabled?: boolean
     playDisabledReason?: string | null
     provider?: string
@@ -244,6 +279,9 @@ vi.mock("@/components/Option/Speech/TtsStickyActionBar", () => ({
         onClick={onPlay}
       >
         Play
+      </button>
+      <button type="button" disabled={Boolean(isStopDisabled)} onClick={onStop}>
+        Stop
       </button>
       {playDisabledReason && (
         <p data-testid="tts-play-disabled-reason">{playDisabledReason}</p>
@@ -271,7 +309,12 @@ vi.mock("@/components/Option/Speech/TtsInspectorPanel", () => ({
 }))
 
 vi.mock("@/components/Option/Speech/TtsVoiceTab", () => ({
-  TtsVoiceTab: () => <div data-testid="tts-voice-tab">tts-voice-tab</div>,
+  TtsVoiceTab: ({ previewDisabledReason }: { previewDisabledReason?: string | null }) => (
+    <div data-testid="tts-voice-tab">
+      tts-voice-tab
+      <button data-testid="tts-preview-button" disabled={Boolean(previewDisabledReason)}>Preview</button>
+    </div>
+  ),
 }))
 
 vi.mock("@/components/Option/Speech/TtsOutputTab", () => ({
@@ -279,7 +322,23 @@ vi.mock("@/components/Option/Speech/TtsOutputTab", () => ({
 }))
 
 vi.mock("@/components/Option/Speech/TtsAdvancedTab", () => ({
-  TtsAdvancedTab: () => <div data-testid="tts-advanced-tab">tts-advanced-tab</div>,
+  TtsAdvancedTab: (props: any) => {
+    ttsAdvancedPropsRef.current = props
+    return (
+      <div data-testid="tts-advanced-tab">
+        tts-advanced-tab
+        <label>
+          Allow configured fallback
+          <input
+            aria-label="Allow configured fallback"
+            type="checkbox"
+            checked={props.allowFallback}
+            onChange={(event) => props.onAllowFallbackChange(event.target.checked)}
+          />
+        </label>
+      </div>
+    )
+  },
 }))
 
 vi.mock("@/components/Option/TTS/VoiceCloningManager", () => ({
@@ -323,7 +382,10 @@ vi.mock("@/components/Option/Audio/AudioPresetControls", () => ({
 }))
 
 vi.mock("@/components/Option/Speech/VoicePickerModal", () => ({
-  VoicePickerModal: () => <div data-testid="voice-picker-modal" />,
+  VoicePickerModal: (props: VoicePickerProps) => {
+    voicePickerPropsRef.current = props
+    return <div data-testid="voice-picker-modal" />
+  },
 }))
 
 vi.mock("@/hooks/useTtsPlayground", () => ({
@@ -335,18 +397,18 @@ vi.mock("@/hooks/useTtsPlayground", () => ({
   },
   useTtsPlayground: () => ({
     segments: ttsSegmentsRef.current,
-    isGenerating: false,
-    generateSegments: vi.fn(async () => []),
-    clearSegments: vi.fn(),
+    isGenerating: ttsGeneratingRef.current,
+    generateSegments: generateSegmentsMock,
+    clearSegments: clearSegmentsMock,
     setSegments: vi.fn(),
   }),
 }))
 
 vi.mock("@/hooks/useStreamingAudioPlayer", () => ({
   useStreamingAudioPlayer: () => ({
-    start: vi.fn(),
-    append: vi.fn(),
-    finish: vi.fn(),
+    start: streamStartMock,
+    append: streamAppendMock,
+    finish: streamFinishMock,
     stop: vi.fn(),
     state: "idle",
     getBufferedBlob: vi.fn(() => null),
@@ -403,9 +465,7 @@ vi.mock("@/hooks/useMultiRenderState", () => ({
 
 vi.mock("@/services/tts-provider", () => ({
   inferTldwProviderFromModel: inferTldwProviderFromModelMock,
-  resolveTtsProviderContext: vi.fn(async (text: string) => ({
-    utterance: text,
-  })),
+  resolveTtsProviderContext: resolveTtsProviderContextMock,
 }))
 
 vi.mock("@/services/tts-providers", () => ({
@@ -436,11 +496,7 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
     getTranscriptionModels: getTranscriptionModelsMock,
     transcribeAudio: transcribeAudioMock,
     createNote: vi.fn(async () => undefined),
-    getConfig: vi.fn(async () => ({
-      serverUrl: "http://127.0.0.1:8000",
-      authMode: "single_user",
-      apiKey: "test-key",
-    })),
+    getConfig: vi.fn(async () => tldwConfigRef.current),
     createTtsJob: vi.fn(),
     streamAudioJobProgress: vi.fn(),
     getTtsJobArtifacts: vi.fn(),
@@ -481,6 +537,87 @@ vi.mock("@/services/tldw/tts-provider-keys", () => ({
 import SpeechPlaygroundPage from "../SpeechPlaygroundPage"
 
 describe("SpeechPlaygroundPage", () => {
+  it.each(["single-user", "multi-user", "cookie-session", "quickstart-manual", "auth-rejected"] as const)("handles TTS socket startup and navigation for %s", async (auth) => {
+    const sockets: TestSocket[] = []
+    class TestSocket {
+      binaryType = "arraybuffer"
+      onopen: (() => void) | null = null
+      onmessage: ((event: { data: ArrayBuffer | string }) => void) | null = null
+      onclose: (() => void) | null = null
+      onerror: (() => void) | null = null
+      close = vi.fn()
+      send = vi.fn()
+      constructor(readonly url: string) { sockets.push(this) }
+    }
+    vi.stubGlobal("WebSocket", TestSocket)
+    ttsSettingsRef.current = { ...ttsSettingsRef.current, ttsProvider: "tldw", tldwTtsStreaming: true }
+    inferTldwProviderFromModelMock.mockReturnValue("kokoro")
+    ttsProviderDataRef.current.providersInfo = { providers: { kokoro: { supports_streaming: true, formats: ["mp3"] } }, voices: { kokoro: [{ id: "Bella", name: "Bella" }] } }
+    try {
+      if (auth === "cookie-session") {
+        vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "quickstart")
+        tldwConfigRef.current = {
+          serverUrl: window.location.origin,
+          authMode: "single-user",
+          authSource: "cookie-session",
+        }
+      } else if (auth === "multi-user") {
+        tldwConfigRef.current = {
+          serverUrl: "http://127.0.0.1:8000",
+          authMode: "multi-user",
+          accessToken: "test-access-token",
+        }
+      } else if (auth === "quickstart-manual") {
+        vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "quickstart")
+        tldwConfigRef.current = {
+          serverUrl: "https://configured-api.example",
+          authMode: "single-user",
+          apiKey: "test-key",
+        }
+      }
+      const view = render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+      fireEvent.change(screen.getByLabelText("Enter some text to hear it spoken."), { target: { value: "Speech that is still streaming." } })
+      await waitFor(() => expect(screen.getByTestId("tts-play-button")).toBeEnabled())
+      fireEvent.click(screen.getByTestId("tts-play-button"))
+      await waitFor(() => expect(sockets).toHaveLength(1))
+      expect(new URL(sockets[0].url).search).toBe("")
+      if (auth === "quickstart-manual") {
+        expect(new URL(sockets[0].url).origin).toBe("wss://configured-api.example")
+      }
+      const context = createDeferred<{ utterance: string }>()
+      resolveTtsProviderContextMock.mockReturnValueOnce(context.promise)
+      await act(async () => { sockets[0].onopen?.() })
+      const sentFrames = () => sockets[0].send.mock.calls.map(([frame]) => JSON.parse(frame))
+      expect(sentFrames().map(({ type }) => type)).toEqual(auth === "cookie-session" ? [] : ["auth"])
+      if (auth !== "cookie-session") {
+        expect(sentFrames()[0]).toEqual({ type: "auth", token: auth === "multi-user" ? "test-access-token" : "test-key" })
+      }
+      if (auth === "auth-rejected") {
+        act(() => sockets[0].onmessage?.({
+          data: JSON.stringify({ type: "error", message: "Authentication failed" })
+        }))
+      }
+      await act(async () => { context.resolve({ utterance: "Prepared speech." }) })
+      if (auth === "auth-rejected") {
+        expect(sentFrames().map(({ type }) => type)).toEqual(["auth"])
+        expect(streamStartMock).not.toHaveBeenCalled()
+      } else {
+        expect(sentFrames().at(-1)).toMatchObject({ type: "prompt", text: "Prepared speech." })
+      }
+      const lateMessage = sockets[0].onmessage
+      const lateClose = sockets[0].onclose
+      view.unmount()
+      expect(sockets[0].close).toHaveBeenCalledOnce()
+      expect(sockets[0].onmessage).toBeNull()
+      act(() => { lateMessage?.({ data: new ArrayBuffer(100) }); lateClose?.() })
+      expect(streamAppendMock).not.toHaveBeenCalled()
+      expect(streamFinishMock).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+    }
+  })
+
   beforeEach((): void => {
     vi.clearAllMocks()
     invalidateQueriesMock.mockReset()
@@ -489,10 +626,17 @@ describe("SpeechPlaygroundPage", () => {
     getElevenLabsVoicesMock.mockReset()
     getElevenLabsModelsMock.mockReset()
     addRenderMock.mockReset()
+    ttsGeneratingRef.current = false
+    clearSegmentsMock.mockReset()
+    generateSegmentsMock.mockReset()
+    generateSegmentsMock.mockResolvedValue([])
     setTTSSettingsMock.mockClear()
     audioPresetControlPropsRef.current = null
+    ttsAdvancedPropsRef.current = null
+    voicePickerPropsRef.current = null
     inferTldwProviderFromModelMock.mockReset()
     inferTldwProviderFromModelMock.mockReturnValue(null)
+    resolveTtsProviderContextMock.mockReset().mockImplementation(async (text: string) => ({ utterance: text }))
     isTimeoutLikeErrorMock.mockReset()
     isTimeoutLikeErrorMock.mockReturnValue(false)
     resetTtsProviderData()
@@ -504,6 +648,11 @@ describe("SpeechPlaygroundPage", () => {
       tldwTtsStreaming: false,
       responseSplitting: "punctuation",
     }
+    tldwConfigRef.current = {
+      serverUrl: "http://127.0.0.1:8000",
+      authMode: "single-user",
+      apiKey: "test-key",
+    }
     storageValues.clear()
     localStorage.clear()
     storageValues.set("speechPlaygroundMode", "roundtrip")
@@ -513,6 +662,83 @@ describe("SpeechPlaygroundPage", () => {
     tMock.mockClear()
   })
 
+  it.each([false, true])("B04 Stop cancels pending synthesis with prior audio %s", (hasPriorAudio): void => {
+    ttsGeneratingRef.current = true
+    ttsSegmentsRef.current = hasPriorAudio
+      ? [{ id: "prior", index: 0, text: "Prior", source: "generated" }]
+      : []
+    render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+
+    const stop = screen.getByRole("button", { name: "Stop" })
+    expect(stop).toBeEnabled()
+    fireEvent.click(stop)
+    expect(clearSegmentsMock).toHaveBeenCalledOnce()
+  })
+
+  it("B04 cancelled caller cannot overwrite settings saved by a later retry", async (): Promise<void> => {
+    const cancelled = createDeferred<TtsPlaygroundSegment[]>()
+    const retried = createDeferred<TtsPlaygroundSegment[]>()
+    generateSegmentsMock.mockImplementationOnce(() => cancelled.promise)
+    generateSegmentsMock.mockImplementationOnce(() => retried.promise)
+    ttsSettingsRef.current = { ...ttsSettingsRef.current, ttsProvider: "browser", voice: "old" }
+    const view = render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+    fireEvent.change(screen.getByLabelText("Enter some text to hear it spoken."), { target: { value: "Cancelled speech" } })
+    fireEvent.click(screen.getByTestId("tts-play-button"))
+    await waitFor(() => expect(generateSegmentsMock).toHaveBeenCalledTimes(1))
+    ttsGeneratingRef.current = true
+    clearSegmentsMock.mockClear()
+    view.rerender(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+    const stop = screen.getByRole("button", { name: "Stop" })
+    expect(stop).toBeEnabled()
+    fireEvent.click(stop)
+    expect(clearSegmentsMock).toHaveBeenCalledOnce()
+
+    ttsGeneratingRef.current = false
+    ttsSettingsRef.current = { ...ttsSettingsRef.current, voice: "new" }
+    view.rerender(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+    fireEvent.click(screen.getByTestId("tts-play-button"))
+    await waitFor(() => expect(generateSegmentsMock).toHaveBeenCalledTimes(2))
+    await act(async () => { retried.resolve([{ id: "retry", index: 0, text: "Retry", source: "browser" }]) })
+    expect(setTTSSettingsMock).toHaveBeenLastCalledWith(expect.objectContaining({ voice: "new" }))
+    setTTSSettingsMock.mockClear()
+    setSpeechHistoryMock.mockClear()
+    await act(async () => { cancelled.resolve([]) })
+    expect(setTTSSettingsMock).not.toHaveBeenCalled()
+    expect(setSpeechHistoryMock).not.toHaveBeenCalled()
+  })
+
+  it("B04 Stop preserves completed audio when generation is idle", (): void => {
+    ttsSegmentsRef.current = [{ id: "completed", index: 0, text: "Completed", source: "generated" }]
+    render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }))
+    expect(clearSegmentsMock).not.toHaveBeenCalled()
+  })
+
+  it("persists only voice preference fields when a selection includes credentials", (): void => {
+    render(<SpeechPlaygroundPage />)
+    const selection = {
+      provider: "tldw",
+      backend: "kokoro",
+      voice: "af_heart",
+      model: "kokoro-v1",
+      apiKey: "fixture-secret",
+      credentials: { token: "fixture-token" },
+    }
+
+    act(() => {
+      voicePickerPropsRef.current!.onSelect(selection)
+    })
+
+    expect(JSON.parse(localStorage.getItem("tts-last-render-config")!)).toEqual({
+      provider: "tldw",
+      backend: "kokoro",
+      voice: "af_heart",
+      model: "kokoro-v1",
+      allowFallback: true,
+    })
+  })
+
   it("renders without triggering a temporal dead zone error", (): void => {
     render(<SpeechPlaygroundPage />)
 
@@ -520,6 +746,62 @@ describe("SpeechPlaygroundPage", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "Speech Playground" })
     ).toBeInTheDocument()
+  })
+
+  it("shows the missing-token recovery for a stale advanced cookie marker", async (): Promise<void> => {
+    const originalDeploymentMode = process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE
+    process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "advanced"
+    tldwConfigRef.current = {
+      serverUrl: "https://api.example.test",
+      authMode: "single-user",
+      authSource: "cookie-session",
+    }
+    ttsSettingsRef.current = {
+      ...ttsSettingsRef.current,
+      ttsProvider: "tldw",
+      tldwTtsStreaming: true,
+      tldwTtsResponseFormat: "mp3",
+    }
+    inferTldwProviderFromModelMock.mockReturnValue("kokoro")
+    ttsProviderDataRef.current = {
+      ...ttsProviderDataRef.current,
+      providersInfo: {
+        providers: {
+          kokoro: {
+            provider_name: "Kokoro",
+            supports_streaming: true,
+            formats: ["mp3"],
+          },
+        },
+        voices: {
+          kokoro: [{ id: "Bella", name: "Bella" }],
+        },
+      },
+    }
+
+    try {
+      render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+      fireEvent.change(
+        screen.getByLabelText("Enter some text to hear it spoken."),
+        { target: { value: "Speak this sentence." } }
+      )
+      await waitFor(() => {
+        expect(screen.getByTestId("tts-play-button")).toBeEnabled()
+      })
+      fireEvent.click(screen.getByTestId("tts-play-button"))
+
+      expect(
+        await screen.findByText(
+          "Open Settings -> Speech, check the selected provider credentials, and retry."
+        )
+      ).toBeInTheDocument()
+    } finally {
+      if (originalDeploymentMode === undefined) {
+        delete process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE
+      } else {
+        process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = originalDeploymentMode
+      }
+    }
   })
 
   it("passes the resolved provider to the tldw strip when the stored provider is empty", (): void => {
@@ -571,6 +853,86 @@ describe("SpeechPlaygroundPage", () => {
         voice: "Bella",
       })
     )
+  })
+
+  it("persists explicit gateway settings through renders, presets, and buffered generation", async (): Promise<void> => {
+    ttsSettingsRef.current = {
+      ...ttsSettingsRef.current,
+      ttsProvider: "tldw",
+      tldwTtsBackend: "gateway:primary",
+      tldwTtsModel: "SpeechModel",
+      tldwTtsVoice: "narrator",
+      tldwTtsResponseFormat: "mp3"
+    }
+    ttsProviderDataRef.current = {
+      ...ttsProviderDataRef.current,
+      providersInfo: {
+        supports_explicit_backend: true,
+        providers: {
+          "gateway:primary": {
+            display_name: "Primary gateway",
+            models: ["SpeechModel"],
+            supports_streaming: false
+          }
+        },
+        voices: {
+          "gateway:primary": [{ id: "narrator", name: "Narrator" }]
+        }
+      },
+      tldwTtsModels: [{ id: "SpeechModel", label: "SpeechModel" }],
+      tldwVoiceCatalog: [{ id: "narrator", name: "Narrator" }]
+    }
+
+    render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+
+    expect(screen.getByLabelText("Allow configured fallback")).toBeChecked()
+    expect(audioPresetControlPropsRef.current?.currentConfig).toMatchObject({
+      backend: "gateway:primary",
+      allow_fallback: true
+    })
+
+    fireEvent.click(screen.getByTestId("tts-add-render"))
+    expect(addRenderMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        backend: "gateway:primary",
+        allowFallback: true
+      })
+    )
+
+    fireEvent.change(screen.getByLabelText("Enter some text to hear it spoken."), {
+      target: { value: "Gateway narration" }
+    })
+    fireEvent.click(screen.getByTestId("tts-play-button"))
+
+    await waitFor(() => {
+      expect(generateSegmentsMock).toHaveBeenCalledWith(
+        "Gateway narration",
+        expect.objectContaining({
+          tldwBackend: "gateway:primary",
+          tldwAllowFallback: true
+        })
+      )
+    })
+  })
+
+  it("shows actual gateway and fallback provenance for generated audio", (): void => {
+    ttsSegmentsRef.current = [
+      {
+        id: "segment-1",
+        text: "Gateway narration",
+        url: "blob:gateway",
+        format: "mp3",
+        requestedBackend: "gateway:primary",
+        actualBackend: "gateway:backup",
+        fallbackUsed: true
+      }
+    ]
+
+    render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+
+    expect(screen.getByText("Requested gateway:primary")).toBeInTheDocument()
+    expect(screen.getByText("Actual gateway:backup")).toBeInTheDocument()
+    expect(screen.getByText("Fallback used")).toBeInTheDocument()
   })
 
   it("uses TTS-specific page copy and history controls when locked to listen mode", (): void => {
@@ -645,6 +1007,37 @@ describe("SpeechPlaygroundPage", () => {
     expect(screen.getByTestId("tts-play-button")).toBeDisabled()
     expect(container.querySelectorAll('[data-ds-component="Alert"]')).toHaveLength(0)
   })
+
+  it.each([null, undefined])(
+    "blocks server synthesis when provider data is unavailable (%s)",
+    (providersInfo) => {
+      inferTldwProviderFromModelMock.mockReturnValue("kitten_tts")
+      ttsSettingsRef.current = {
+        ...ttsSettingsRef.current,
+        ttsProvider: "tldw",
+        tldwTtsModel: "KittenML/kitten-tts-nano-0.8",
+        tldwTtsVoice: "Bella"
+      }
+      ttsProviderDataRef.current = {
+        ...ttsProviderDataRef.current,
+        hasAudio: true,
+        providersInfo
+      }
+      render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+      fireEvent.change(
+        screen.getByLabelText("Enter some text to hear it spoken."),
+        { target: { value: "Retain this narration." } }
+      )
+      expect(screen.getByTestId("tts-play-button")).toBeDisabled()
+      expect(screen.getByTestId("tts-preview-button")).toBeDisabled()
+      expect(screen.getByTestId("tts-play-disabled-reason")).toHaveTextContent(
+        /provider/i
+      )
+      expect(
+        screen.getByDisplayValue("Retain this narration.")
+      ).toBeInTheDocument()
+    }
+  )
 
   it("disables server TTS generation when the selected provider is not reported", (): void => {
     inferTldwProviderFromModelMock.mockReturnValue("kitten_tts")
@@ -1100,3 +1493,14 @@ describe("SpeechPlaygroundPage", () => {
     expect(screen.queryByText(/Request failed/)).not.toBeInTheDocument()
   })
 })
+
+vi.mock("@/hooks/useSpeechHistory", () => ({
+  useSpeechHistory: () => {
+    const key = "speechPlaygroundHistory"
+    return [storageValues.get(key) || [], (next: unknown) => {
+      setSpeechHistoryMock(next)
+      const old = storageValues.get(key) || []
+      storageValues.set(key, typeof next === "function" ? next(old) : next)
+    }] as const
+  }
+}))

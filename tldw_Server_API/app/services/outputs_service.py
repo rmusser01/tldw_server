@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
+from functools import partial
 from pathlib import Path as PathlibPath
 from typing import Any
 
@@ -20,7 +20,9 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     normalize_output_storage_filename,
 )
-from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
+from tldw_Server_API.app.core.exceptions import InvalidStoragePathError, LLMPolicyRefusal, LLMQuotaExceededError
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
+from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
 
 _OUTPUT_TEMPLATE_ENV = SandboxedEnvironment(autoescape=True, enable_async=False)
@@ -244,12 +246,18 @@ def _resolve_output_path_for_user(user_id: int, path_value: str | PathlibPath) -
         logger.warning(f"outputs: invalid characters in output filename: {candidate_name!r}")
         raise HTTPException(status_code=400, detail="invalid_path")
 
-    safe_candidate = PathlibPath(candidate_name)
     try:
-        resolved = (base_resolved / safe_candidate).resolve(strict=False)
+        resolved_str = safe_join(
+            str(base_resolved),
+            candidate_name,
+            error_factory=lambda _exc: HTTPException(status_code=400, detail="invalid_path"),
+        )
     except Exception as e:
         logger.warning(f"outputs: invalid output path {path_value}: {e}")
         raise HTTPException(status_code=400, detail="invalid_path") from e
+    if resolved_str is None:
+        raise HTTPException(status_code=400, detail="invalid_path")
+    resolved = PathlibPath(resolved_str)
 
     if not resolved.is_relative_to(base_resolved):
         logger.warning(f"outputs: output path outside base dir: {resolved}")
@@ -575,29 +583,15 @@ def find_outputs_to_purge(
     Combines retention-based and aged soft-deleted selections.
     """
     paths: dict[int, str] = {}
-    # Retention-based candidates
     if include_retention:
         try:
-            cur = cdb.backend.execute(
-                "SELECT id, storage_path FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?",
-                (cdb.user_id, now_iso),
-            )
-            for row in cur.rows:
-                rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-                paths[rid] = row["storage_path"] if isinstance(row, dict) else row[1]
-        except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as e:
-            logger.warning(f"outputs_service.purge: retention scan failed: {e}")
-    # Soft-deleted grace candidates
+            paths.update(cdb.list_due_output_paths(now_iso=now_iso))
+        except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
+            logger.bind(error_type=type(exc).__name__).warning("outputs_service.purge: retention scan failed")
     try:
-        cur2 = cdb.backend.execute(
-            "SELECT id, storage_path FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND julianday(?) - julianday(deleted_at) >= ?",
-            (cdb.user_id, now_iso, soft_deleted_grace_days),
-        )
-        for row in cur2.rows:
-            rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-            paths[rid] = row["storage_path"] if isinstance(row, dict) else row[1]
-    except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as e:
-        logger.warning(f"outputs_service.purge: soft-deleted scan failed: {e}")
+        paths.update(cdb.list_due_output_paths(now_iso=now_iso, soft_deleted_grace_days=soft_deleted_grace_days))
+    except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
+        logger.bind(error_type=type(exc).__name__).warning("outputs_service.purge: soft-deleted scan failed")
     return paths
 
 
@@ -629,31 +623,56 @@ def delete_outputs_by_ids(cdb, user_id: int, ids: list[int]) -> int:
 
 _SUMMARIZE_MAX_CHARS = 12_000
 _SUMMARIZE_DEFAULT_PROMPT = "Summarize the following article in 2-3 concise sentences:\n\n{text}"
+# analyze's own default system prompt asks for bulleted notes; these prompts say what they want.
+_OUTPUTS_SYSTEM_PROMPT = (
+    "You are a concise assistant. Follow the instructions in the message exactly and return only what they ask for."
+)
 
 
-def _content_cache_key(content: str) -> str:
-    """SHA256[:16] content hash for summary caching."""
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+def _fill_prompt(template: str, text: str) -> str:
+    """Put ``text`` at the template's ``{text}``, or after the template when it has none."""
+    if "{text}" in template:
+        return template.replace("{text}", text, 1)
+    return f"{template}\n\n{text}"
 
 
-def _get_cached_summary(metadata_json: str | None, content_hash: str) -> str | None:
-    """Return a cached summary from item metadata if the content hash matches."""
-    if not metadata_json:
-        return None
+def _llm_reply(
+    prompt: str, *, api_name: str, model_override: str | None, provider_credentials: Any = None,
+    on_provider_error: Callable[[str], None] | None = None,
+) -> str:
+    """The model's reply to ``prompt``, or "" when the call fails. A quota refusal propagates.
+
+    ``provider_credentials`` is the user's own-key handle, when the call runs on their stored key.
+
+    Provider failures raise (raise_on_error), so any text that comes back is the model's,
+    even a reply that starts with "Error:".
+    """
+    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError, analyze
+
+    if not api_name.strip() or api_name.strip().lower() == "none":
+        return ""  # analyze answers a missing provider with an "Error:" string, not a raise
     try:
-        meta = json.loads(metadata_json) if isinstance(metadata_json, str) else metadata_json
-        if not isinstance(meta, dict):
-            return None
-        # Format 1: flat keys
-        if meta.get("cached_summary_hash") == content_hash:
-            return meta.get("cached_summary")
-        # Format 2: nested dict
-        cached = meta.get("cached_summary")
-        if isinstance(cached, dict) and cached.get("content_hash") == content_hash:
-            return cached.get("text")
-    except (TypeError, ValueError, json.JSONDecodeError):
-        pass
-    return None
+        result = analyze(
+            api_name,
+            prompt,
+            None,
+            system_message=_OUTPUTS_SYSTEM_PROMPT,
+            model_override=model_override,
+            input_is_literal_text=True,
+            raise_on_error=True,
+            provider_credentials=provider_credentials,
+        )
+    except (LLMQuotaExceededError, LLMPolicyRefusal):
+        raise
+    except SummaryProviderError as exc:
+        if on_provider_error is not None:
+            on_provider_error(exc.code)
+        logger.warning("outputs_service: LLM summary failed: {}", exc)
+        return ""
+    except Exception as exc:
+        logger.warning(f"outputs_service: LLM summary failed: {exc}")
+        return ""
+    return result.strip() if isinstance(result, str) else ""
 
 
 def _summarize_single_article(
@@ -662,25 +681,13 @@ def _summarize_single_article(
     api_name: str,
     model_override: str | None = None,
     custom_prompt: str | None = None,
+    provider_credentials: Any = None,
 ) -> str:
-    """Synchronously call LLM to summarize a single article."""
-    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
-
-    truncated = text[:_SUMMARIZE_MAX_CHARS]
-    prompt = (custom_prompt or _SUMMARIZE_DEFAULT_PROMPT).format(text=truncated)
-    try:
-        result = analyze(
-            input_data=truncated,
-            custom_prompt=prompt,
-            api_name=api_name,
-            api_key=None,
-            model=model_override,
-        )
-        if isinstance(result, str) and result.strip():
-            return result.strip()
-    except Exception as exc:
-        logger.warning(f"outputs_service: LLM summarize failed: {exc}")
-    return text[:300]
+    """Synchronously summarize one article; "" when the model gives none. A quota refusal propagates."""
+    prompt = _fill_prompt(custom_prompt or _SUMMARIZE_DEFAULT_PROMPT, text[:_SUMMARIZE_MAX_CHARS])
+    return _llm_reply(
+        prompt, api_name=api_name, model_override=model_override, provider_credentials=provider_credentials
+    )
 
 
 async def summarize_items_for_output(
@@ -689,43 +696,26 @@ async def summarize_items_for_output(
     api_name: str,
     model_override: str | None = None,
     custom_prompt: str | None = None,
-    db: Any = None,
+    provider_credentials: Any = None,
 ) -> list[dict[str, Any]]:
-    """Enrich items with LLM-generated 'llm_summary' field.
+    """Give each item an ``llm_summary``: the model's summary, or "" when it gives none.
 
-    Uses SHA256-keyed caching when metadata is available.
+    Summaries are not cached: watchlist items have no metadata column to keep them in (TASK-13642).
     """
     loop = asyncio.get_running_loop()
     for item in items:
-        content = item.get("content") or item.get("summary") or item.get("title") or ""
-        if not content.strip():
+        sources = (item.get("content"), item.get("summary"), item.get("title"))
+        content = next((text for text in sources if isinstance(text, str) and text.strip()), "")
+        if not content:
             item["llm_summary"] = ""
             continue
-        content_hash = _content_cache_key(content)
-        cached = _get_cached_summary(item.get("metadata_json"), content_hash)
-        if cached:
-            item["llm_summary"] = cached
-            continue
-        summary = await loop.run_in_executor(
+        item["llm_summary"] = await loop.run_in_executor(
             None,
             lambda text=content: _summarize_single_article(
                 text, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
+                provider_credentials=provider_credentials,
             ),
         )
-        item["llm_summary"] = summary
-        if db and hasattr(db, "update_item_metadata"):
-            try:
-                item_id = item.get("id")
-                if item_id is not None:
-                    existing_meta = {}
-                    raw = item.get("metadata_json")
-                    if raw:
-                        existing_meta = json.loads(raw) if isinstance(raw, str) else dict(raw)
-                    existing_meta["cached_summary"] = summary
-                    existing_meta["cached_summary_hash"] = content_hash
-                    db.update_item_metadata(int(item_id), json.dumps(existing_meta))
-            except Exception as exc:
-                logger.debug(f"outputs_service: cache persist failed: {exc}")
     return items
 
 
@@ -784,7 +774,9 @@ def group_items(
                     values = [str(val)] if val else []
                 for val in values:
                     match = False
-                    if mode == "exact":
+                    if mode == "exact" and field == "tag":
+                        match = normalize_keyword_identity(val) == normalize_keyword_identity(pattern)
+                    elif mode == "exact":
                         match = val == pattern
                     elif mode == "contains":
                         match = pattern.lower() in val.lower()
@@ -866,25 +858,11 @@ def _summarize_text_block(
     model_override: str | None = None,
     custom_prompt: str | None = None,
     max_chars: int = 20_000,
+    on_provider_error: Callable[[str], None] | None = None,
 ) -> str:
-    """Shared helper to summarize a block of text via LLM. Synchronous."""
-    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
-
-    truncated = text[:max_chars]
-    prompt = (custom_prompt or _BRIEFING_SUMMARY_DEFAULT_PROMPT).format(text=truncated)
-    try:
-        result = analyze(
-            input_data=truncated,
-            custom_prompt=prompt,
-            api_name=api_name,
-            api_key=None,
-            model=model_override,
-        )
-        if isinstance(result, str) and result.strip():
-            return result.strip()
-    except Exception as exc:
-        logger.warning(f"outputs_service: LLM summarize_text_block failed: {exc}")
-    return ""
+    """Shared helper to summarize a block of text via LLM. Synchronous. A quota refusal propagates."""
+    prompt = _fill_prompt(custom_prompt or _BRIEFING_SUMMARY_DEFAULT_PROMPT, text[:max_chars])
+    return _llm_reply(prompt, api_name=api_name, model_override=model_override, on_provider_error=on_provider_error)
 
 
 async def generate_group_summaries(
@@ -893,6 +871,7 @@ async def generate_group_summaries(
     api_name: str,
     model_override: str | None = None,
     custom_prompt: str | None = None,
+    on_provider_error: Callable[[str], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Generate LLM summaries for each group. Sequential processing, tolerates per-group failure."""
     loop = asyncio.get_running_loop()
@@ -908,15 +887,20 @@ async def generate_group_summaries(
             if title:
                 texts.append(f"- {title}: {summary}" if summary else f"- {title}")
         combined = "\n".join(texts)
-        prompt = (custom_prompt or _GROUP_SUMMARY_DEFAULT_PROMPT).format(text=combined)
         try:
             result = await loop.run_in_executor(
                 None,
-                lambda t=combined, p=prompt: _summarize_text_block(
-                    t, api_name=api_name, model_override=model_override, custom_prompt=p,
+                lambda t=combined: _summarize_text_block(
+                    t,
+                    api_name=api_name,
+                    model_override=model_override,
+                    custom_prompt=custom_prompt or _GROUP_SUMMARY_DEFAULT_PROMPT,
+                    on_provider_error=on_provider_error,
                 ),
             )
             group["summary"] = result
+        except (LLMQuotaExceededError, LLMPolicyRefusal):
+            raise
         except Exception as exc:
             logger.warning(f"outputs_service: group summary failed for '{group.get('name')}': {exc}")
             group["summary"] = ""
@@ -931,9 +915,15 @@ async def generate_briefing_summary(
     model_override: str | None = None,
     custom_prompt: str | None = None,
     max_items_for_direct: int = 30,
+    on_provider_error: Callable[[str], None] | None = None,
 ) -> str:
     """Generate a briefing-level summary. Uses hierarchical/map-reduce for large item sets."""
     loop = asyncio.get_running_loop()
+
+    summarize = partial(
+        _summarize_text_block, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
+        on_provider_error=on_provider_error,
+    )
 
     # Check group summaries first — they may exist even when items is empty
     if groups:
@@ -942,12 +932,7 @@ async def generate_briefing_summary(
             combined = "\n\n".join(
                 f"**{g.get('name', 'Group')}**: {g['summary']}" for g in groups if g.get("summary")
             )
-            return await loop.run_in_executor(
-                None,
-                lambda: _summarize_text_block(
-                    combined, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-                ),
-            )
+            return await loop.run_in_executor(None, summarize, combined)
 
     if 0 < len(items) <= max_items_for_direct:
         # Direct: concatenate all summaries, one LLM call
@@ -958,12 +943,7 @@ async def generate_briefing_summary(
             if title:
                 texts.append(f"- {title}: {summary}" if summary else f"- {title}")
         combined = "\n".join(texts)
-        return await loop.run_in_executor(
-            None,
-            lambda: _summarize_text_block(
-                combined, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-            ),
-        )
+        return await loop.run_in_executor(None, summarize, combined)
 
     # Map-reduce: chunk items into batches, summarize each, then summarize batch summaries
     batch_size = max_items_for_direct
@@ -977,12 +957,7 @@ async def generate_briefing_summary(
             if title:
                 texts.append(f"- {title}: {summary}" if summary else f"- {title}")
         combined = "\n".join(texts)
-        result = await loop.run_in_executor(
-            None,
-            lambda t=combined: _summarize_text_block(
-                t, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-            ),
-        )
+        result = await loop.run_in_executor(None, summarize, combined)
         if result:
             batch_summaries.append(result)
 
@@ -992,12 +967,7 @@ async def generate_briefing_summary(
         return batch_summaries[0]
     # Final reduction
     combined = "\n\n".join(f"Batch {i+1}: {s}" for i, s in enumerate(batch_summaries))
-    return await loop.run_in_executor(
-        None,
-        lambda: _summarize_text_block(
-            combined, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-        ),
-    )
+    return await loop.run_in_executor(None, summarize, combined)
 
 
 async def classify_items_by_topic(
@@ -1015,7 +985,7 @@ async def classify_items_by_topic(
         summary = item.get("llm_summary") or item.get("summary", "")
         texts.append(f"[{idx}] {title}: {summary[:200]}" if summary else f"[{idx}] {title}")
     combined = "\n".join(texts)
-    prompt = _TOPIC_CLASSIFY_PROMPT.format(max_groups=max_groups, text=combined)
+    prompt = _TOPIC_CLASSIFY_PROMPT.replace("{max_groups}", str(max_groups))
 
     try:
         result = await loop.run_in_executor(
@@ -1065,6 +1035,8 @@ async def classify_items_by_topic(
                 "summary": None,
             })
         return groups if groups else None
+    except (LLMQuotaExceededError, LLMPolicyRefusal):
+        raise
     except Exception as exc:
         logger.warning(f"outputs_service: topic classification failed: {exc}")
         return None

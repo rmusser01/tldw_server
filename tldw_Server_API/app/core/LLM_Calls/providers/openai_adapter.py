@@ -4,6 +4,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
+from urllib.parse import urlparse
 
 try:
     import httpx
@@ -11,22 +12,36 @@ except ImportError:  # pragma: no cover - optional for static analysis
     httpx = None
 
 from tldw_Server_API.app.core.http_client import (
+    RetryPolicy,
+)
+from tldw_Server_API.app.core.http_client import (
     create_client as _hc_create_client,
 )
-from tldw_Server_API.app.core.LLM_Calls.capability_registry import normalize_payload, validate_payload
+from tldw_Server_API.app.core.http_client import (
+    fetch as _hc_fetch,
+)
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import _safe_cast
 from tldw_Server_API.app.core.LLM_Calls.cache_intents import (
     apply_billing_prompt_cache_intent,
     attach_cache_intent_metadata,
 )
-from tldw_Server_API.app.core.LLM_Calls.payload_utils import merge_extra_body, merge_extra_headers
-from tldw_Server_API.app.core.LLM_Calls.sse import (
-    finalize_stream,
-    is_done_line,
-    normalize_provider_line,
-    sse_done,
+from tldw_Server_API.app.core.LLM_Calls.capability_registry import (
+    ProviderCallPolicy,
+    normalize_payload,
+    validate_payload,
 )
-from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
+from tldw_Server_API.app.core.LLM_Calls.openai_credentials import (
+    openai_credential_headers,
+)
+from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
+    build_openai_chat_payload,
+    merge_extra_body,
+    merge_extra_headers,
+)
+from tldw_Server_API.app.core.LLM_Calls.streaming import (
+    iter_sse_lines_raising,
+    wrap_sync_stream,
+)
 
 from .base import ChatProvider
 
@@ -56,6 +71,7 @@ _OPENAI_ADAPTER_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
 
 class OpenAIAdapter(ChatProvider):
     name = "openai"
+    http_fetcher = staticmethod(_hc_fetch)
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -146,75 +162,31 @@ class OpenAIAdapter(ChatProvider):
         return v not in {"0", "false", "no", "off"}
 
     def _build_openai_payload(self, request: dict[str, Any]) -> dict[str, Any]:
-        messages = request.get("messages") or []
-        system_message = request.get("system_message")
-        payload_messages: list[dict[str, Any]] = []
-        if system_message:
-            payload_messages.append({"role": "system", "content": system_message})
-        # Assume messages are already OpenAI format
-        payload_messages.extend(messages)
-        payload: dict[str, Any] = {
-            "model": request.get("model"),
-            "messages": payload_messages,
-        }
-        temperature = request.get("temperature")
-        if temperature is not None:
-            payload["temperature"] = temperature
-        top_p = request.get("top_p")
-        if top_p is not None:
-            payload["top_p"] = top_p
-        max_completion = request.get("max_completion_tokens")
-        if max_completion is not None:
-            payload["max_completion_tokens"] = max_completion
-        else:
-            max_tokens = request.get("max_tokens")
-            if max_tokens is not None:
-                payload["max_tokens"] = max_tokens
-        n = request.get("n")
-        if n is not None:
-            payload["n"] = n
-        presence_penalty = request.get("presence_penalty")
-        if presence_penalty is not None:
-            payload["presence_penalty"] = presence_penalty
-        frequency_penalty = request.get("frequency_penalty")
-        if frequency_penalty is not None:
-            payload["frequency_penalty"] = frequency_penalty
-        logit_bias = request.get("logit_bias")
-        if logit_bias is not None:
-            payload["logit_bias"] = logit_bias
-        user = request.get("user")
-        if user is not None:
-            payload["user"] = user
-        # Propagate explicit stream flag for testability and parity with legacy path
-        if request.get("stream") is not None:
-            payload["stream"] = bool(request.get("stream"))
-        # Tools and tool_choice gating to mirror legacy behavior
-        tools = request.get("tools")
-        if tools is not None:
-            payload["tools"] = tools
-        tool_choice = request.get("tool_choice")
-        if tool_choice == "none":
-            payload["tool_choice"] = "none"
-        elif tool_choice is not None and tools:
-            payload["tool_choice"] = tool_choice
-        if request.get("response_format") is not None:
-            payload["response_format"] = request.get("response_format")
-        if request.get("seed") is not None:
-            payload["seed"] = request.get("seed")
-        if request.get("stop") is not None:
-            payload["stop"] = request.get("stop")
-        if request.get("logprobs") is not None:
-            payload["logprobs"] = request.get("logprobs")
-        if request.get("top_logprobs") is not None and request.get("logprobs"):
-            payload["top_logprobs"] = request.get("top_logprobs")
-        # gpt-5 models use max_completion_tokens and reject top_p
+        payload = build_openai_chat_payload(request)
+        from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import is_bundled_model_endpoint
+
         model = payload.get("model")
-        if isinstance(model, str) and model.lower().startswith("gpt-5"):
+        bundled = model == "gpt-6-luna" and is_bundled_model_endpoint(self.name, model, self._resolve_base_url(request))
+        if bundled or (isinstance(model, str) and model.lower().startswith("gpt-5")):
             if "max_tokens" in payload and "max_completion_tokens" not in payload:
                 payload["max_completion_tokens"] = payload.pop("max_tokens")
             else:
                 payload.pop("max_tokens", None)
-            payload.pop("top_p", None)
+            if model.lower().startswith("gpt-5"):
+                payload.pop("top_p", None)
+        if bundled and "reasoning_effort" not in (request.get("extra_body") or {}):
+            payload["reasoning_effort"] = request.get("reasoning_effort") or "none"
+        return payload
+
+    def _finalize_openai_payload(self, payload: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
+        from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import is_bundled_model_endpoint
+
+        payload = merge_extra_body(payload, request)
+        if payload.get("reasoning_effort") not in (None, "none") and is_bundled_model_endpoint(
+            self.name, payload.get("model"), self._resolve_base_url(request)
+        ):
+            for key in ("temperature", "top_p", "top_logprobs", "logprobs"):
+                payload.pop(key, None)
         return payload
 
     def _openai_base_url(self) -> str:
@@ -241,6 +213,8 @@ class OpenAIAdapter(ChatProvider):
                 return base.strip()
         except (AttributeError, LookupError, TypeError):
             pass
+        if request.get("credentials_resolved") is True:
+            return "https://api.openai.com/v1"
         return self._openai_base_url()
 
     def _resolve_timeout(self, request: dict[str, Any], fallback: float | None) -> float:
@@ -259,13 +233,29 @@ class OpenAIAdapter(ChatProvider):
             return float(fallback)
         return float(self.capabilities().get("default_timeout_seconds", 60))
 
-    def _openai_headers(self, api_key: str | None) -> dict[str, str]:
-        headers = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-        return headers
+    def _strict_call_policy(self, request: dict[str, Any]) -> ProviderCallPolicy | None:
+        policy = request.get("call_policy")
+        if (
+            isinstance(policy, ProviderCallPolicy)
+            and policy.maximum_timeout_seconds is not None
+            and policy.required_endpoint_scope is not None
+        ):
+            return policy
+        return None
+
+    def _openai_headers(
+        self,
+        api_key: str | None,
+        request: dict[str, Any],
+    ) -> dict[str, str]:
+        return openai_credential_headers(
+            api_key,
+            request.get("app_config"),
+            provider=self.name,
+        )
 
     def chat(self, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
+        request = self._bind_request_credentials(request)
         request = normalize_payload(self.name, request or {})
         request = self._apply_config_defaults(request)
         request = validate_payload(self.name, request)
@@ -275,21 +265,48 @@ class OpenAIAdapter(ChatProvider):
             payload["stream"] = False
             url = f"{self._resolve_base_url(request).rstrip('/')}/chat/completions"
             payload, cache_intent_diagnostic = apply_billing_prompt_cache_intent(self.name, payload, request)
-            payload = merge_extra_body(payload, request)
-            headers = merge_extra_headers(self._openai_headers(api_key), request)
+            payload = self._finalize_openai_payload(payload, request)
+            headers = merge_extra_headers(self._openai_headers(api_key, request), request)
             try:
                 resolved_timeout = self._resolve_timeout(request, timeout)
+                strict_policy = self._strict_call_policy(request)
+                if strict_policy is not None:
+                    scope = strict_policy.required_endpoint_scope
+                    if scope is None or not scope.matches(url):
+                        raise ValueError("Configured endpoint scope mismatch")
+                    resolved_timeout = min(
+                        resolved_timeout,
+                        float(strict_policy.maximum_timeout_seconds),
+                    )
+                    resp = self.http_fetcher(
+                        method="POST",
+                        url=url,
+                        headers=headers,
+                        json=payload,
+                        timeout=resolved_timeout,
+                        allow_redirects=True,
+                        retry=RetryPolicy(attempts=1),
+                        configured_endpoint=scope,
+                        sensitive_observability=True,
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    self._raise_if_in_band_provider_error(data, phase="chat_response")
+                    return attach_cache_intent_metadata(data, cache_intent_diagnostic)
                 with http_client_factory(timeout=resolved_timeout) as client:
                     resp = client.post(url, headers=headers, json=payload)
                     resp.raise_for_status()
-                    return attach_cache_intent_metadata(resp.json(), cache_intent_diagnostic)
+                    data = resp.json()
+                    self._raise_if_in_band_provider_error(data, phase="chat_response")
+                    return attach_cache_intent_metadata(data, cache_intent_diagnostic)
             except _OPENAI_ADAPTER_NONCRITICAL_EXCEPTIONS as e:
-                raise self.normalize_error(e) from e
+                self._raise_sanitized_provider_failure(e, phase="chat")
 
         # If disabled explicitly, raise clear error rather than falling back
         raise RuntimeError("OpenAIAdapter native HTTP disabled by configuration")
 
     def stream(self, request: dict[str, Any], *, timeout: float | None = None) -> Iterable[str]:
+        request = self._bind_request_credentials(request)
         request = normalize_payload(self.name, request or {})
         request = self._apply_config_defaults(request)
         request = validate_payload(self.name, request)
@@ -299,35 +316,33 @@ class OpenAIAdapter(ChatProvider):
             payload["stream"] = True
             url = f"{self._resolve_base_url(request).rstrip('/')}/chat/completions"
             payload, _cache_intent_diagnostic = apply_billing_prompt_cache_intent(self.name, payload, request)
-            payload = merge_extra_body(payload, request)
-            headers = merge_extra_headers(self._openai_headers(api_key), request)
+            payload = self._finalize_openai_payload(payload, request)
+            headers = merge_extra_headers(self._openai_headers(api_key, request), request)
             try:
+                # Inside the try: a malformed base URL (``http://[::1``) fails as a sanitized provider error.
+                host = urlparse(url).hostname or ""
+                if host == "api.openai.com" or host.endswith(".api.openai.com"):
+                    # OpenAI sends a stream's usage only when asked: a last chunk with empty choices, which the
+                    # usage record reads (TASK-13951). OpenAI's data-residency hosts (eu.api.openai.com, ...) are
+                    # asked too. The caller's own stream_options win. Another server behind this provider is not
+                    # asked, as it may reject the field.
+                    caller_options = payload.get("stream_options")
+                    payload["stream_options"] = {
+                        "include_usage": True,
+                        **(caller_options if isinstance(caller_options, dict) else {}),
+                    }
                 resolved_timeout = self._resolve_timeout(request, timeout)
                 with http_client_factory(timeout=resolved_timeout) as client:
                     with client.stream("POST", url, headers=headers, json=payload) as resp:
                         resp.raise_for_status()
-                        seen_done = False
-                        for raw in resp.iter_lines():
-                            if not raw:
-                                continue
-                            try:
-                                line = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
-                            except (AttributeError, TypeError, UnicodeError):
-                                line = str(raw)
-                            # Canonicalize provider lines to OpenAI-style SSE
-                            if is_done_line(line):
-                                if not seen_done:
-                                    seen_done = True
-                                    yield sse_done()
-                                continue
-                            normalized = normalize_provider_line(line)
-                            if normalized is not None:
-                                yield normalized
-                        # Ensure a single terminal DONE marker
-                        yield from finalize_stream(response=resp, done_already=seen_done)
+                        yield from iter_sse_lines_raising(resp, provider=self.name)
                 return
             except _OPENAI_ADAPTER_NONCRITICAL_EXCEPTIONS as e:
-                raise self.normalize_error(e) from e
+                self._raise_sanitized_provider_failure(
+                    e,
+                    phase="stream",
+                    credential_refresh_retry_safe=True,
+                )
 
         # If disabled explicitly, raise clear error rather than falling back
         raise RuntimeError("OpenAIAdapter native HTTP disabled by configuration")
@@ -340,44 +355,5 @@ class OpenAIAdapter(ChatProvider):
             yield item
 
     def normalize_error(self, exc: Exception):  # type: ignore[override]
-        from tldw_Server_API.app.core.LLM_Calls.error_utils import (
-            get_http_error_text,
-            get_http_status_from_exception,
-            is_http_status_error,
-            log_http_400_body,
-        )
-        if is_http_status_error(exc):
-            from tldw_Server_API.app.core.Chat.Chat_Deps import (
-                ChatAPIError,
-                ChatAuthenticationError,
-                ChatBadRequestError,
-                ChatProviderError,
-                ChatRateLimitError,
-            )
-            resp = getattr(exc, "response", None)
-            status = get_http_status_from_exception(exc)
-            body = None
-            try:
-                body = resp.json()
-            except (AttributeError, TypeError, ValueError):
-                body = None
-            log_http_400_body(self.name, exc, body)
-            detail = None
-            if isinstance(body, dict) and isinstance(body.get("error"), dict):
-                eobj = body["error"]
-                msg = (eobj.get("message") or "").strip()
-                typ = (eobj.get("type") or "").strip()
-                eobj.get("code")
-                detail = (f"{typ} {msg}" if typ else msg) or str(exc)
-            else:
-                detail = get_http_error_text(exc)
-            if status in (400, 404, 422):
-                return ChatBadRequestError(provider=self.name, message=str(detail))
-            if status in (401, 403):
-                return ChatAuthenticationError(provider=self.name, message=str(detail))
-            if status == 429:
-                return ChatRateLimitError(provider=self.name, message=str(detail))
-            if status and 500 <= status < 600:
-                return ChatProviderError(provider=self.name, message=str(detail), status_code=status)
-            return ChatAPIError(provider=self.name, message=str(detail), status_code=status or 500)
+        """Delegate to the shared bounded error policy."""
         return super().normalize_error(exc)

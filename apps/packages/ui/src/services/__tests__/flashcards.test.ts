@@ -103,6 +103,42 @@ describe("flashcards service", () => {
     )
   })
 
+  it("sends planned flashcard generation payloads unchanged", async () => {
+    const cardPlan = [
+      { card_type: "basic" as const, count: 2 },
+      { card_type: "true_false" as const, count: 1 }
+    ]
+
+    await generateFlashcards({
+      text: "ATP powers the cell.",
+      num_cards: 3,
+      card_plan: cardPlan
+    })
+
+    expect(mockBgRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: {
+          text: "ATP powers the cell.",
+          num_cards: 3,
+          card_plan: cardPlan
+        }
+      })
+    )
+  })
+
+  it("forwards abort signals for flashcard generation", async () => {
+    const signal = new AbortController().signal
+
+    await generateFlashcards({ text: "ATP powers the cell." }, { signal })
+
+    expect(mockBgRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: "/api/v1/flashcards/generate",
+        abortSignal: signal
+      })
+    )
+  })
+
   it("calls the global tag suggestions endpoint with q and limit", async () => {
     const signal = new AbortController().signal
 

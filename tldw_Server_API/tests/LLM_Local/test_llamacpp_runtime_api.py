@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+from tldw_Server_API.tests.LLM_Local.conftest import override_llamacpp_request_user
 from tldw_Server_API.app.api.v1.endpoints import llamacpp as lp
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.Local_LLM.llamacpp_profile_store import DEFAULT_PROFILE_ID
@@ -243,9 +244,102 @@ class _LegacyHandlerStub:
         raise AssertionError("legacy inference should not be used when supervisor default is running")
 
 
+@pytest.mark.unit
+def test_failed_managed_process_awaiting_cleanup_blocks_legacy_inference():
+    supervisor = _SupervisorStub()
+    supervisor.runtimes[DEFAULT_PROFILE_ID] = LlamaCppRuntime(
+        profile_id=DEFAULT_PROFILE_ID, state=LlamaCppRuntimeState.FAILED, pid=4321, health={"ready": False}
+    )
+    legacy = _LegacyHandlerStub()
+    app = _make_app_with_manager(_ManagerStub(supervisor, handler=legacy))
+    with TestClient(app) as client:
+        response = client.post("/api/v1/llamacpp/inference", json={"messages": [{"role": "user", "content": "hi"}]})
+    assert response.status_code == 409
+    assert legacy.inference_calls == []
+
+
 class _FreshSupervisorStub(_SupervisorStub):
     async def stop_default(self) -> LlamaCppRuntime:
         raise LlamaCppProfileNotFoundError("Llama.cpp profile 'default' was not found.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["spawn", "probe"])
+async def test_blocked_readiness_controls_public_status_chat_and_inference(tmp_path, monkeypatch, phase):
+    import asyncio
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as runner_module
+    from tldw_Server_API.tests.LLM_Local.test_llamacpp_process_runner import (
+        FakeProcess,
+        make_config,
+        make_model,
+        profile,
+    )
+
+    config = make_config(tmp_path)
+    runner = runner_module.LlamaCppProcessRunner(config, DEFAULT_PROFILE_ID)
+    child = FakeProcess(4321)
+    monkeypatch.setattr(runner, "_is_port_free", lambda *args: True)
+    monkeypatch.setattr(runner, "_signal_managed_process_group", lambda proc, sig: proc.terminate())
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def spawn(*args, **kwargs):
+        if phase == "spawn":
+            entered.set()
+            await release.wait()
+        return child
+
+    async def ready(*args, **kwargs):
+        if phase == "probe":
+            entered.set()
+            await release.wait()
+        return True
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(runner_module, "wait_for_http_ready", ready)
+    supervisor = _SupervisorStub()
+    monkeypatch.setattr(supervisor, "get_runtime", lambda profile_id: runner.status())
+    legacy = _LegacyHandlerStub()
+    app = _make_app_with_manager(_ManagerStub(supervisor, handler=legacy))
+    updates = Mock()
+    monkeypatch.setattr(lp.llamacpp_provider_service.setup_manager, "update_config", updates)
+    monkeypatch.setattr(lp.llamacpp_provider_service, "llamacpp_config_write_lock", nullcontext)
+    monkeypatch.setattr(lp.llamacpp_provider_service, "refresh_config_cache", lambda: None)
+    infer = AsyncMock(return_value={"choices": []})
+    monkeypatch.setattr(lp, "_post_supervisor_runtime_inference", infer)
+    task = asyncio.create_task(runner.start(make_model(config), profile(DEFAULT_PROFILE_ID)))
+    base = "/api/v1/llamacpp"
+    req = {"messages": [{"role": "user", "content": "hello"}]}
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            status = await client.get(f"{base}/instances/{DEFAULT_PROFILE_ID}")
+            assert status.status_code == 200, status.text
+            assert status.json()["state"] == "starting" and status.json()["health"]["ready"] is False
+            assert status.json()["pid"] == (None if phase == "spawn" else child.pid)
+            assert (await client.post(f"{base}/use-in-chat")).status_code == 409
+            assert (await client.post(f"{base}/inference", json=req)).status_code == 409
+            assert legacy.inference_calls == []
+            updates.assert_not_called()
+            infer.assert_not_awaited()
+            release.set()
+            await task
+            status = await client.get(f"{base}/instances/{DEFAULT_PROFILE_ID}")
+            assert status.json()["state"] == "running" and status.json()["health"]["ready"] is True
+            assert (await client.post(f"{base}/use-in-chat")).status_code == 200
+            assert (await client.post(f"{base}/inference", json=req)).status_code == 200
+            updates.assert_called_once()
+            infer.assert_awaited_once()
+            await runner.stop()
+            stopped = (await client.get(f"{base}/instances/{DEFAULT_PROFILE_ID}")).json()
+            assert stopped["state"] == "stopped" and stopped["health"]["ready"] is False
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await runner.stop()
 
 
 def _make_app_with_manager(manager: _ManagerStub) -> FastAPI:
@@ -254,6 +348,7 @@ def _make_app_with_manager(manager: _ManagerStub) -> FastAPI:
     app.state.llm_manager = manager
 
     async def _fake_get_auth_principal(request: Request) -> AuthPrincipal:  # type: ignore[override]
+        """Attach an admin principal and the auth context the routes expect."""
         principal = _admin_principal()
         ip = request.client.host if getattr(request, "client", None) else None
         ua = request.headers.get("User-Agent") if getattr(request, "headers", None) else None
@@ -262,11 +357,14 @@ def _make_app_with_manager(manager: _ManagerStub) -> FastAPI:
         return principal
 
     async def _fake_check_rate_limit() -> None:
+        """Stand in for the router's rate limiter."""
         return
 
     app.dependency_overrides[auth_deps.get_auth_principal] = _fake_get_auth_principal
     app.dependency_overrides[auth_deps.check_rate_limit] = _fake_check_rate_limit
     app.dependency_overrides[lp.check_rate_limit] = _fake_check_rate_limit
+    # /llamacpp/inference authenticates like the rest of this router.
+    override_llamacpp_request_user(app)
     return app
 
 

@@ -5,8 +5,9 @@
 import asyncio
 import json
 import os
-import smtplib
 import re
+import secrets
+import smtplib
 from datetime import datetime, timezone
 from email import encoders
 from email.mime.base import MIMEBase
@@ -29,77 +30,64 @@ from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 # Email Templates
 #
 
-EMAIL_TEMPLATES = {
-    "password_reset": {
-        "subject": "Password Reset Request - {{ app_name }}",
-        "html": """
-<!DOCTYPE html>
-<html>
+AUTH_ACTION_EMAIL_HTML = """
+<!doctype html>
+<html lang="en">
 <head>
-    <style>
-        body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
-        .container { max-width: 600px; margin: 0 auto; padding: 20px; }
-        .header { background-color: #007bff; color: white; padding: 20px; text-align: center; }
-        .content { background-color: #f8f9fa; padding: 30px; margin-top: 20px; }
-        .button { display: inline-block; padding: 12px 30px; background-color: #007bff;
-                  color: white; text-decoration: none; border-radius: 5px; margin: 20px 0; }
-        .footer { margin-top: 30px; padding-top: 20px; border-top: 1px solid #dee2e6;
-                  font-size: 0.9em; color: #6c757d; }
-        .warning { background-color: #fff3cd; border: 1px solid #ffc107; padding: 10px;
-                   margin: 20px 0; border-radius: 5px; }
-    </style>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ heading }}</title>
 </head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>{{ app_name }}</h1>
-        </div>
-        <div class="content">
-            <h2>Password Reset Request</h2>
-            <p>Hello {{ username }},</p>
-            <p>We received a request to reset your password. Click the button below to create a new password:</p>
-            <center>
-                <a href="{{ reset_link }}" class="button">Reset Password</a>
-            </center>
-            <p>Or copy and paste this link into your browser:</p>
-            <p style="word-break: break-all; background: #fff; padding: 10px; border: 1px solid #dee2e6;">
-                {{ reset_link }}
+<body style="margin:0;background:#f4f6fa;color:#172033;font-family:Arial,sans-serif;font-size:16px;line-height:1.5">
+    <div style="max-width:480px;margin:0 auto;padding:32px 16px">
+        <div style="background:#fff;border:1px solid #dce2eb;border-radius:12px;padding:24px">
+            <p style="margin:0 0 12px;font-weight:bold;color:#36435a">{{ app_name }}</p>
+            <h1 style="margin:0 0 12px;font-size:26px;line-height:1.2">{{ heading }}</h1>
+            <p style="margin:0 0 20px">{{ description }}</p>
+            <p style="margin:0 0 16px">
+                <a href="{{ action_url }}" style="display:inline-block;border-radius:6px;background:#1948ab;color:#fff;padding:12px 22px;font-weight:bold;text-decoration:none">{{ action }}</a>
             </p>
-            <div class="warning">
-                <strong>⚠️ Security Notice:</strong><br>
-                This link will expire in {{ expiry_hours }} hour(s).<br>
-                If you didn't request this, please ignore this email or contact support if you're concerned.
-            </div>
-        </div>
-        <div class="footer">
-            <p>This is an automated message from {{ app_name }}.</p>
-            <p>Request made from IP: {{ ip_address }}<br>
-            Time: {{ timestamp }}</p>
+            <p style="margin:0;color:#48556c">This link expires in {{ expires_in }}.</p>
+            {% if extension_token %}
+            <p style="margin:20px 0 6px">Using the browser extension? Paste this token into the extension:</p>
+            <div class="code-box" style="background:#f4f6fa;border-radius:6px;padding:12px;word-break:break-all">{{ extension_token }}</div>
+            {% endif %}
+            <p style="border-top:1px solid #dce2eb;margin:24px 0 0;padding-top:16px;color:#48556c">
+                If you didn't request this email, you can ignore it.
+            </p>
+            {% if request_ip %}
+            <p style="margin:8px 0 0;color:#48556c;font-size:14px">Requested from {{ request_ip }} on {{ timestamp }}.</p>
+            {% endif %}
         </div>
     </div>
 </body>
 </html>
-""",
-        "text": """
-Password Reset Request - {{ app_name }}
-
-Hello {{ username }},
-
-We received a request to reset your password.
-
-To reset your password, visit this link:
-{{ reset_link }}
-
-This link will expire in {{ expiry_hours }} hour(s).
-
-If you didn't request this, please ignore this email.
-
-Security Information:
-- Request from IP: {{ ip_address }}
-- Time: {{ timestamp }}
-
-This is an automated message from {{ app_name }}.
 """
+
+AUTH_ACTION_EMAIL_TEXT = """{{ heading }}
+
+{{ description }}
+
+{{ action }}:
+{{ action_url }}
+
+This link expires in {{ expires_in }}.
+{% if extension_token %}
+Copy this token into the extension:
+{{ extension_token }}
+{% endif %}
+If you didn't request this email, you can ignore it.
+{% if request_ip %}
+Requested from {{ request_ip }} on {{ timestamp }}.
+{% endif %}
+"""
+
+
+EMAIL_TEMPLATES = {
+    "password_reset": {
+        "subject": "Reset your {{ app_name }} password",
+        "html": AUTH_ACTION_EMAIL_HTML,
+        "text": AUTH_ACTION_EMAIL_TEXT,
     },
     "email_verification": {
         "subject": "Verify Your Email - {{ app_name }}",
@@ -158,7 +146,12 @@ If you didn't create an account, please ignore this email.
 """
     },
     "magic_link": {
-        "subject": "Your sign-in link - {{ app_name }}",
+        "subject": "Your sign-in link for {{ app_name }}",
+        "html": AUTH_ACTION_EMAIL_HTML,
+        "text": AUTH_ACTION_EMAIL_TEXT,
+    },
+    "account_locked": {
+        "subject": "Your account was locked - {{ app_name }}",
         "html": """
 <!DOCTYPE html>
 <html>
@@ -184,17 +177,18 @@ If you didn't create an account, please ignore this email.
             <h1>{{ app_name }}</h1>
         </div>
         <div class="content">
-            <h2>Sign in to your account</h2>
+            <h2>Your account was locked</h2>
             <p>Hello{{ user_label }},</p>
-            <p>Use the link below to sign in. This link expires in {{ expiry_minutes }} minute(s).</p>
+            <p>Your account was locked from a signed-in session. Every session was signed out and nothing can
+               sign in until you follow the link below.</p>
+            {% if locked_at %}<p>Locked at {{ locked_at }} from {{ device }}{% if ip_address %} (IP {{ ip_address }}){% endif %}.</p>{% endif %}
+            <p>This link unlocks the account and expires in {{ expiry_minutes }} minute(s).</p>
             <center>
-                <a href="{{ magic_link }}" class="button">Sign in</a>
+                <a href="{{ unlock_link }}" class="button">Unlock my account</a>
             </center>
-            <p>If you prefer, copy the token below and paste it in the extension:</p>
+            <p>If the button does not work, copy the token below into the "Magic link token" field in Settings (WebUI or extension):</p>
             <div class="code-box">{{ magic_token }}</div>
-            <div class="note">
-                <strong>Security notice:</strong> If you did not request this, you can ignore this email.
-            </div>
+            {% if restores_address %}<div class="note">Using this link makes this address the account's email again, removes the current password and turns off two-factor authentication.</div>{% else %}<p>If the account uses two-factor authentication, open the link instead: the token field cannot ask for the code.</p>{% endif %}
         </div>
         <div class="footer">
             <p>This is an automated message from {{ app_name }}.</p>
@@ -204,17 +198,24 @@ If you didn't create an account, please ignore this email.
 </html>
 """,
         "text": """
-Sign in to {{ app_name }}
+Your account was locked - {{ app_name }}
 
 Hello{{ user_label }},
 
-Use this link to sign in (expires in {{ expiry_minutes }} minute(s)):
-{{ magic_link }}
+Your account was locked from a signed-in session. Every session was signed out and nothing can sign in until you follow the link below.
+{% if locked_at %}
+Locked at {{ locked_at }} from {{ device }}{% if ip_address %} (IP {{ ip_address }}){% endif %}.
+{% endif %}
+Use this link to unlock the account (expires in {{ expiry_minutes }} minute(s)):
+{{ unlock_link }}
 
-Or copy this token into the extension:
+Or copy this token into the "Magic link token" field in Settings (WebUI or extension):
 {{ magic_token }}
-
-If you did not request this, you can ignore this email.
+{% if restores_address %}
+Using this link makes this address the account's email again, removes the current password and turns off two-factor authentication.
+{% else %}
+If the account uses two-factor authentication, open the link instead: the token field cannot ask for the code.
+{% endif %}
 """
     },
     "admin_reauth": {
@@ -397,8 +398,56 @@ These codes can be used once each if you lose access to your authenticator app.
 Enabled from IP: {{ ip_address }}
 Time: {{ timestamp }}
 """
+    },
+    "email_changed": {
+        "subject": "Your {{ app_name }} email address was changed",
+        "html": """
+<!DOCTYPE html>
+<html>
+<head>
+    <style>
+        body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+        .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+        .header { background-color: #17a2b8; color: white; padding: 20px; text-align: center; }
+        .content { background-color: #f8f9fa; padding: 30px; margin-top: 20px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>Your {{ app_name }} email address was changed</h1>
+        </div>
+        <div class="content">
+            <p>Hello {{ username }},</p>
+            <p>The email address on your {{ app_name }} account was changed to {{ new_email_masked }} at {{ timestamp }} from IP address {{ ip_address }}.</p>
+            <p>If you made this change, you do not need to do anything.</p>
+            <p>If you did not, sign in with your password, change your password, and change your email address back. If you cannot sign in, contact your administrator.</p>
+        </div>
+    </div>
+</body>
+</html>
+""",
+        "text": """
+Hello {{ username }},
+
+The email address on your {{ app_name }} account was changed to {{ new_email_masked }} at {{ timestamp }} from IP address {{ ip_address }}.
+
+If you made this change, you do not need to do anything.
+
+If you did not, sign in with your password, change your password, and change your email address back. If you cannot sign in, contact your administrator.
+"""
     }
 }
+
+
+SMTP_TIMEOUT_SECONDS = 15
+
+
+def _mask_email(address: str) -> str:
+    """Return ``a***@domain``: enough to recognise an address without logging or showing it."""
+    local, _, domain = address.partition("@")
+    return f"{local[:1] or '*'}***@{domain}"
+
 
 #######################################################################################################################
 #
@@ -460,6 +509,10 @@ class EmailService:
 
         return default
 
+    def public_web_base_url(self) -> Optional[str]:
+        """The configured PUBLIC_WEB_BASE_URL (environment first, then settings), or None."""
+        return self._read_setting_text("PUBLIC_WEB_BASE_URL")
+
     @staticmethod
     def _normalize_public_path(path: str) -> str:
         normalized = str(path or "").strip() or "/"
@@ -481,7 +534,7 @@ class EmailService:
             resolved_path = self._normalize_public_path(configured_public_path or legacy_default_path)
             return f"{resolved_base}{resolved_path}?token={token}"
 
-        public_web_base_url = self._read_setting_text("PUBLIC_WEB_BASE_URL")
+        public_web_base_url = self.public_web_base_url()
         if public_web_base_url:
             resolved_path = self._normalize_public_path(
                 configured_public_path or hosted_default_path
@@ -515,7 +568,7 @@ class EmailService:
                 error=error,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.debug("Failed to record email delivery: {}", exc)
+            logger.debug("Failed to record email delivery: {}", type(exc).__name__)
 
     async def send_email(
         self,
@@ -638,7 +691,7 @@ class EmailService:
             logger.info("📧 MOCK EMAIL SENT")
             logger.info("=" * 80)
             logger.info(f"From: {from_email}")
-            logger.info(f"To: {to_email}")
+            logger.info("To: {}", _mask_email(to_email))
             logger.info(f"Subject: {subject}")
             logger.info("-" * 80)
             if stored_text_body:
@@ -655,13 +708,13 @@ class EmailService:
 
         # Save to file
         if self.mock_output in ["file", "both"]:
-            file_path = self.mock_file_path / f"{email_id}.json"
+            file_path = self._mock_email_path(email_id, ".json")
             with open(file_path, "w") as f:
                 json.dump(email_data, f, indent=2)
 
             # Persist a stub HTML artifact instead of the rendered body so local
             # mock mailboxes do not store sensitive message content at rest.
-            html_path = self.mock_file_path / f"{email_id}.html"
+            html_path = self._mock_email_path(email_id, ".html")
             with open(html_path, "w") as f:
                 f.write(
                     "<!DOCTYPE html><html><body>"
@@ -679,30 +732,121 @@ class EmailService:
     @staticmethod
     def _safe_mock_email_file_id(timestamp: str, to_email: str) -> str:
         """Return a mock-email file stem that is valid across supported platforms."""
-        raw_id = f"{timestamp}_{to_email.replace('@', '_at_')}"
+        del to_email
+        raw_id = f"{timestamp}_{secrets.token_hex(8)}"
         safe_id = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", raw_id)
         safe_id = re.sub(r"_+", "_", safe_id).strip(" ._")
         return safe_id or "mock_email"
 
+    def _mock_email_path(self, email_id: str, suffix: str) -> Path:
+        """Resolve a mock-email artifact path under the configured mock directory."""
+        file_name = f"{email_id}{suffix}"
+        if Path(file_name).name != file_name:
+            raise ValueError("invalid mock email file name")
+        base = self.mock_file_path.resolve(strict=False)
+        path = (base / file_name).resolve(strict=False)
+        try:
+            path.relative_to(base)
+        except ValueError as exc:
+            raise ValueError("invalid mock email path") from exc
+        return path
+
     @staticmethod
     def _redact_mock_email_body(body: str) -> str:
         """Redact token-bearing content before mock transport persists it."""
-        redacted = re.sub(
-            r"([?&]token=)([^&\"'\s<]+)",
-            r"\1[REDACTED]",
-            body,
-        )
-        redacted = re.sub(
-            r"(?im)((?:manual token|copy this token(?: into the extension)?):\s*)(\S+)",
-            r"\1[REDACTED]",
-            redacted,
-        )
-        redacted = re.sub(
-            r"(?is)(<div\s+class=[\"']code-box[\"'][^>]*>)(.*?)(</div>)",
-            r"\1[REDACTED]\3",
-            redacted,
-        )
-        return redacted
+        redacted = EmailService._redact_token_query_values(body)
+        redacted = EmailService._redact_manual_token_lines(redacted)
+        return EmailService._redact_code_box_divs(redacted)
+
+    @staticmethod
+    def _redact_token_query_values(body: str) -> str:
+        output: list[str] = []
+        index = 0
+        while index < len(body):
+            token_start = body.find("token=", index)
+            if token_start == -1:
+                output.append(body[index:])
+                break
+            if token_start == 0 or body[token_start - 1] not in "?&":
+                output.append(body[index : token_start + len("token=")])
+                index = token_start + len("token=")
+                continue
+            value_start = token_start + len("token=")
+            value_end = value_start
+            while (
+                value_end < len(body)
+                and body[value_end] not in "&\"'\t\r\n <"
+            ):
+                value_end += 1
+            output.append(body[index:value_start])
+            output.append("[REDACTED]")
+            index = value_end
+        return "".join(output)
+
+    @staticmethod
+    def _redact_manual_token_lines(body: str) -> str:
+        redacted_lines: list[str] = []
+        redact_next_token_line = False
+        for line in body.splitlines(keepends=True):
+            line_ending = ""
+            content = line
+            if line.endswith("\r\n"):
+                content = line[:-2]
+                line_ending = "\r\n"
+            elif line.endswith("\n") or line.endswith("\r"):
+                content = line[:-1]
+                line_ending = line[-1]
+            prefix, separator, suffix = content.partition(":")
+            normalized_prefix = prefix.strip().lower()
+            if redact_next_token_line:
+                leading = content[: len(content) - len(content.lstrip())]
+                redacted_lines.append(f"{leading}[REDACTED]{line_ending}")
+                redact_next_token_line = False
+                continue
+            if separator and normalized_prefix in {
+                "manual token",
+                "copy this token",
+                "copy this token into the extension",
+                "or copy this token into the extension",
+            }:
+                leading = suffix[: len(suffix) - len(suffix.lstrip())]
+                if suffix.strip():
+                    redacted_lines.append(f"{prefix}:{leading}[REDACTED]{line_ending}")
+                else:
+                    redacted_lines.append(line)
+                    redact_next_token_line = True
+            else:
+                redacted_lines.append(line)
+        return "".join(redacted_lines)
+
+    @staticmethod
+    def _redact_code_box_divs(body: str) -> str:
+        lowered = body.lower()
+        output: list[str] = []
+        index = 0
+        while True:
+            div_start = lowered.find("<div", index)
+            if div_start == -1:
+                output.append(body[index:])
+                break
+            tag_end = body.find(">", div_start)
+            if tag_end == -1:
+                output.append(body[index:])
+                break
+            opening_tag = body[div_start : tag_end + 1]
+            if 'class="code-box"' not in opening_tag.lower() and "class='code-box'" not in opening_tag.lower():
+                output.append(body[index : tag_end + 1])
+                index = tag_end + 1
+                continue
+            closing_start = lowered.find("</div>", tag_end + 1)
+            if closing_start == -1:
+                output.append(body[index:])
+                break
+            output.append(body[index : tag_end + 1])
+            output.append("[REDACTED]")
+            output.append(body[closing_start : closing_start + len("</div>")])
+            index = closing_start + len("</div>")
+        return "".join(output)
 
     async def _send_smtp_email(
         self,
@@ -739,16 +883,22 @@ class EmailService:
                     msg.attach(part)
 
             await asyncio.to_thread(self._deliver_smtp_message, msg)
-            logger.info(f"Email sent successfully to {to_email}")
+            logger.info("Email sent successfully to {}", _mask_email(to_email))
             return True
 
         except Exception as e:
-            logger.error(f"Failed to send email via SMTP: {e}")
+            smtp_code = getattr(e, "smtp_code", None)
+            logger.error(
+                "Failed to send email via SMTP to {}: {}{}",
+                _mask_email(to_email),
+                type(e).__name__,
+                f" (SMTP code {smtp_code})" if smtp_code is not None else "",
+            )
             return False
 
     def _deliver_smtp_message(self, message: MIMEMultipart) -> None:
         """Blocking SMTP delivery executed in a worker thread."""
-        with smtplib.SMTP(self.smtp_host, self.smtp_port) as server:
+        with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=SMTP_TIMEOUT_SECONDS) as server:
             if self.smtp_use_tls:
                 server.starttls()
 
@@ -788,15 +938,17 @@ class EmailService:
 
         template_data = {
             "app_name": self.app_name,
-            "username": username,
-            "reset_link": reset_link,
-            "expiry_hours": 1,
-            "ip_address": ip_address,
-            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            "heading": "Reset your password",
+            "description": "We received a request to change your password.",
+            "action": "Choose a new password",
+            "action_url": reset_link,
+            "expires_in": "1 hour",
+            "request_ip": ip_address,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         }
 
         # Render templates
-        html_template = Template(EMAIL_TEMPLATES["password_reset"]["html"])
+        html_template = Template(EMAIL_TEMPLATES["password_reset"]["html"], autoescape=True)
         text_template = Template(EMAIL_TEMPLATES["password_reset"]["text"])
 
         html_body = html_template.render(**template_data)
@@ -852,6 +1004,16 @@ class EmailService:
             _template="email_verification",
         )
 
+    def _magic_link_url(self, token: str, *, base_url: Optional[str] = None, link_path: Optional[str] = None) -> str:
+        """The sign-in/unlock link for ``token``, built like every magic link (hosted path, then legacy)."""
+        return self._resolve_public_web_base_url(
+            base_url=base_url,
+            hosted_default_path="/auth/magic-link",
+            legacy_default_path="/magic-link",
+            configured_public_path=link_path or self._read_setting_text("PUBLIC_MAGIC_LINK_PATH"),
+            token=token,
+        )
+
     async def send_magic_link_email(
         self,
         *,
@@ -863,24 +1025,20 @@ class EmailService:
         link_path: Optional[str] = None,
     ) -> bool:
         """Send magic link sign-in email."""
-        magic_link = self._resolve_public_web_base_url(
-            base_url=base_url,
-            hosted_default_path="/auth/magic-link",
-            legacy_default_path="/magic-link",
-            configured_public_path=link_path or self._read_setting_text("PUBLIC_MAGIC_LINK_PATH"),
-            token=magic_token,
-        )
+        magic_link = self._magic_link_url(magic_token, base_url=base_url, link_path=link_path)
 
-        user_label = f" {username}" if username else ""
+        minutes = "minute" if expires_in_minutes == 1 else "minutes"
         template_data = {
             "app_name": self.app_name,
-            "user_label": user_label,
-            "magic_link": magic_link,
-            "magic_token": magic_token,
-            "expiry_minutes": expires_in_minutes,
+            "heading": f"Sign in to {self.app_name}",
+            "description": "Use this link to sign in to your account without a password.",
+            "action": "Sign in",
+            "action_url": magic_link,
+            "expires_in": f"{expires_in_minutes} {minutes}",
+            "extension_token": magic_token,
         }
 
-        html_template = Template(EMAIL_TEMPLATES["magic_link"]["html"])
+        html_template = Template(EMAIL_TEMPLATES["magic_link"]["html"], autoescape=True)
         text_template = Template(EMAIL_TEMPLATES["magic_link"]["text"])
 
         html_body = html_template.render(**template_data)
@@ -894,6 +1052,42 @@ class EmailService:
             text_body,
             redact_mock_tokens=True,
             _template="magic_link",
+        )
+
+    async def send_account_locked_email(
+        self,
+        *,
+        to_email: str,
+        username: Optional[str],
+        magic_token: str,
+        expires_in_minutes: int,
+        locked_at: Optional[datetime],
+        device: str,
+        ip_address: Optional[str],
+        restores_address: bool = False,
+        base_url: Optional[str] = None,
+    ) -> bool:
+        """Send the account-locked mail with the unlock link; ``locked_at`` None (a re-sent link) omits when/where."""
+        unlock_link = self._magic_link_url(magic_token, base_url=base_url)
+        template_data = {
+            "app_name": self.app_name,
+            "user_label": f" {username}" if username else "",
+            "unlock_link": unlock_link,
+            "magic_token": magic_token,
+            "expiry_minutes": expires_in_minutes,
+            "locked_at": locked_at.strftime("%Y-%m-%d %H:%M UTC") if locked_at else None,
+            "device": device,
+            "ip_address": ip_address,
+            "restores_address": restores_address,
+        }
+        template = EMAIL_TEMPLATES["account_locked"]
+        return await self.send_email(
+            to_email,
+            Template(template["subject"]).render(**template_data),
+            Template(template["html"]).render(**template_data),
+            Template(template["text"]).render(**template_data),
+            redact_mock_tokens=True,
+            _template="account_locked",
         )
 
     async def send_admin_reauth_email(
@@ -1001,6 +1195,28 @@ class EmailService:
         subject = Template(EMAIL_TEMPLATES["mfa_enabled"]["subject"]).render(**template_data)
 
         return await self.send_email(to_email, subject, html_body, text_body, _template="mfa_enabled")
+
+    async def send_email_changed_email(
+        self,
+        *,
+        to_email: str,
+        username: str,
+        new_email: str,
+        ip_address: str = "Unknown",
+    ) -> bool:
+        """Tell the previous address that the account's email changed; the new address is masked."""
+        template_data = {
+            "app_name": self.app_name,
+            "username": username,
+            "new_email_masked": _mask_email(new_email),
+            "ip_address": ip_address,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        }
+        templates = EMAIL_TEMPLATES["email_changed"]
+        html_body = Template(templates["html"]).render(**template_data)
+        text_body = Template(templates["text"]).render(**template_data)
+        subject = Template(templates["subject"]).render(**template_data)
+        return await self.send_email(to_email, subject, html_body, text_body, _template="email_changed")
 
 
 #######################################################################################################################

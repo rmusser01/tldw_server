@@ -37,6 +37,54 @@ Connector sync jobs are not only deduped at Jobs level. They also reserve a sour
 - workers renew their Jobs lease and update source sync state while running
 - file-hosting sync jobs report `processed`, `skipped`, `failed`, and `degraded` counts in the job result
 
+## Shared Workspace Clone Domain
+
+Shared Workspace cloning uses Jobs as the sole operation-status authority while
+the recipient-facing API projects a bounded Workspace operation envelope.
+
+- Domain: `sharing`
+- Queue: `workspace-clone`
+- Job type: `workspace_clone`
+- Owner: authenticated recipient user ID
+- Automatic retries: disabled (`max_retries=0`)
+- Durable replay: an owner-scoped receipt retains the accepted operation
+  correlation for 31 days across active and archived Jobs
+
+Recipients use only
+`POST /api/v1/sharing/shared-with-me/{share_id}/clone` and the returned
+`poll_href`; generic Jobs administration rows are not part of the recipient
+contract. The worker keeps staged media and the target Workspace hidden until
+fenced Job completion and final publication. A bounded reconciliation loop
+finishes publication or cleanup after a process exit. Copy success reports
+text, citation, and vector readiness independently; `needs_indexing` is a
+successful copy with incomplete vector readiness, not an indexing success.
+Each copy supports at most 10,000 unique Media records and rejects a larger
+snapshot before Media loading or target reservation.
+
+The in-process worker is enabled by default when the Sharing route is enabled,
+unless `SHARED_WORKSPACE_CLONE_JOBS_WORKER_ENABLED=false` or
+`TLDW_WORKERS_SIDECAR_MODE=true`. In sidecar mode run exactly one standalone
+consumer:
+
+```bash
+python -m tldw_Server_API.app.core.Sharing.shared_workspace_clone_jobs_worker
+```
+
+Operational tuning uses `SHARED_WORKSPACE_CLONE_JOBS_WORKER_ID`,
+`SHARED_WORKSPACE_CLONE_JOBS_LEASE_SECONDS`,
+`SHARED_WORKSPACE_CLONE_JOBS_RENEW_JITTER_SECONDS`,
+`SHARED_WORKSPACE_CLONE_JOBS_RENEW_THRESHOLD_SECONDS`,
+`SHARED_WORKSPACE_CLONE_JOBS_BACKOFF_BASE_SECONDS`,
+`SHARED_WORKSPACE_CLONE_JOBS_BACKOFF_MAX_SECONDS`,
+`SHARED_WORKSPACE_CLONE_COMPLETION_TIMEOUT_SECONDS`,
+`SHARED_WORKSPACE_CLONE_AUTHORIZATION_TIMEOUT_SECONDS`, and
+`SHARED_WORKSPACE_CLONE_RECONCILE_SECONDS`.
+`SHARED_WORKSPACE_CLONE_VECTOR_RETRIEVAL_CONFIGURED=true` tells the result
+projection that vector retrieval is expected, so a copied workspace without
+vectors reports `needs_indexing`; it does not enqueue or perform indexing. The
+queue name is fixed; do not configure a second queue or run both application
+and sidecar consumers.
+
 ## Audio Studio Domain
 
 Audio Studio uses Jobs for user-visible audio asset work.
@@ -115,7 +163,8 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - `JOBS_AUDIT_DB_PATH`: Optional override for the audit SQLite DB storing job events (`Databases/jobs_audit.db` by default).
   - `JOBS_AUDIT_RETENTION_DAYS`, `JOBS_AUDIT_BUFFER_SIZE`, `JOBS_AUDIT_FLUSH_SECONDS`: Tune retention and buffering for the audit bridge.
 - Poison quarantine (optional):
-  - `JOBS_QUARANTINE_THRESHOLD` (default 3): On repeated retryable failures with the same `error_code`, the job transitions to `quarantined` instead of re-queuing.
+  - `JOBS_QUARANTINE_THRESHOLD` (default 2): On repeated retryable failures with the same `error_code`, the job transitions to `quarantined` instead of re-queuing.
+  - A worker passes `fail_job(..., quarantine=False)` for a failure that is expected to repeat, such as a provider rate limit: that failure never quarantines the job. Retries still stop at `max_retries`, and the job then fails. The failure still counts toward the failure streak, so a later `fail_job` with the default `quarantine=True` and the same `error_code` may quarantine the job at once.
 - Integrity sweeper (optional):
   - `JOBS_INTEGRITY_SWEEP_ENABLED` (default false), `JOBS_INTEGRITY_SWEEP_INTERVAL_SEC` (default 60), `JOBS_INTEGRITY_SWEEP_FIX` (default false).
   - Periodically flags (and optionally fixes) impossible states like leases on non-processing jobs and expired processing leases.
@@ -426,7 +475,8 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 - Forward migrations (Postgres):
   - On startup, `ensure_jobs_tables_pg()` creates tables and performs safe, idempotent forward migrations for missing columns used by the Jobs module (e.g., `completion_token`, `failure_streak_code/count`, `quarantined_at`, `progress_percent/message`, `error_code/class/stack`).
   - It also creates hot-path indexes concurrently, including the acquisition-order index: `(priority, COALESCE(available_at, created_at), id) WHERE status='queued'`.
-  - This behavior is intended for dev/test and simple upgrades. For production change control, consider gating with an environment flag and running DDL as part of a managed migration process.
+  - Application-managed startup serializes installers on one PostgreSQL session per worker. The lock covers transactional DDL and concurrent indexes. Workers wait up to the configured migration lock or statement timeout, whichever expires first.
+  - For transaction-pooling deployments or externally managed schema changes, run `ensure_jobs_tables_pg()` over a direct or session-pooled connection before starting workers with `JOBS_PG_SKIP_SCHEMA_INIT=true`.
 ### Integrity Sweep (optional)
 
 - Admin endpoint (admin-only): `POST /api/v1/jobs/integrity/sweep`
@@ -446,7 +496,7 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 
 ### Quarantine Triage (Admin Runbook)
 
-- When jobs repeatedly fail with the same `error_code`, they transition to `quarantined` after `JOBS_QUARANTINE_THRESHOLD` retryable failures. Quarantine prevents automatic re-queueing to stop hot loops.
+- When jobs repeatedly fail with the same `error_code`, they transition to `quarantined` after `JOBS_QUARANTINE_THRESHOLD` (default 2) retryable failures. Quarantine prevents automatic re-queueing to stop hot loops. Failures a worker reports with `fail_job(..., quarantine=False)` (the audio analysis stage's rate limits, for one) never quarantine; they retry until `max_retries`, but still count toward the failure streak (a later quarantinable failure with the same code may quarantine at once).
 - Triage steps:
   - Inspect top failure codes and affected domains/queues in logs and metrics (`jobs.failures_by_code_total`).
   - Use `GET /api/v1/jobs/stats` to see `quarantined` counts by domain/queue/job_type.
@@ -485,6 +535,7 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
   - `JOBS_QUOTA_SUBMITS_PER_MIN` / `..._<DOMAIN>` / `..._USER_<USER_ID>` / `..._<DOMAIN>_USER_<USER_ID>`
   - `JOBS_QUOTA_MAX_INFLIGHT` / `..._<DOMAIN>` / `..._USER_<USER_ID>` / `..._<DOMAIN>_USER_<USER_ID>`
   - Precedence: domain+user > user > domain > global.
+  - `create_job(..., quota_exempt=True)` skips the queued and per-minute checks for a job that continues one its owner already submitted, such as an audio pipeline's next stage. The job still counts toward the owner's later checks.
   - Notes: If `owner_user_id` is not supplied, inflight checks are skipped; configure workers to pass `owner_user_id` when needed. Inflight counts only `processing` jobs with a live lease (`leased_until` in the future); expired leases do not count.
 
 ### Encryption & Rotation
@@ -511,6 +562,7 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 
 - Enable a background worker that posts HMAC-signed webhooks for `job.completed` and `job.failed` using the job events outbox.
 - Flags:
+  - `JOBS_EVENTS_OUTBOX=true` (required on the webhook worker and every API/worker process that can mutate Jobs; webhook startup refuses to run without it)
   - `JOBS_WEBHOOKS_ENABLED=true`
   - `JOBS_WEBHOOKS_URL=https://example.com/jobs/webhook`
   - `JOBS_WEBHOOKS_SECRET_KEYS=primary,oldkey` (rotating; first key used to sign)

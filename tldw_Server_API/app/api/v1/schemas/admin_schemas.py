@@ -67,11 +67,10 @@ def validate_admin_webhook_url(value: str) -> str:
 class UserUpdateRequest(BaseModel):
     """Request to update user information"""
     email: EmailStr | None = None
-    role: str | None = Field(None, pattern="^(user|admin|service)$")
+    role: str | None = Field(None, pattern="^(user|admin)$")
     is_active: bool | None = None
     is_verified: bool | None = None
-    is_locked: bool | None = None
-    storage_quota_mb: int | None = Field(None, ge=100)
+    storage_quota_mb: int | None = Field(None, ge=0)
     reason: str | None = Field(default=None, min_length=8, max_length=500)
     admin_password: SecretStr | None = Field(default=None, max_length=128, repr=False)
     admin_reauth_token: SecretStr | None = Field(default=None, max_length=4096, repr=False)
@@ -97,6 +96,16 @@ class AdminPrivilegedActionRequest(BaseModel):
         return _blank_string_to_none(value)
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class SecurityUnlockRequest(AdminPrivilegedActionRequest):
+    """Request payload for an admin unlocking an account the owner locked."""
+
+
+class SecurityUnlockResponse(BaseModel):
+    """False when the account was not locked."""
+
+    unlocked: bool
 
 
 class AdminPasswordResetRequest(AdminPrivilegedActionRequest):
@@ -142,10 +151,10 @@ class AdminUserCreateRequest(BaseModel):
     )
     email: EmailStr
     password: str = Field(..., min_length=10, max_length=128)
-    role: str = Field("user", pattern="^(user|admin|service)$")
+    role: str = Field("user", pattern="^(user|admin)$")
     is_active: bool = True
     is_verified: bool = True
-    storage_quota_mb: int | None = Field(None, ge=100)
+    storage_quota_mb: int | None = Field(None, ge=0)
 
     @field_validator("username")
     @classmethod
@@ -165,7 +174,9 @@ class AdminUserCreateRequest(BaseModel):
 class UserSummary(BaseModel):
     """Summary information about a user"""
     id: int
-    uuid: UUID
+    # Optional: legacy SQLite installs bootstrapped the single-user row without a
+    # uuid; one NULL row must not 500 the whole admin users list.
+    uuid: UUID | None = None
     username: str
     email: str
     role: str
@@ -174,8 +185,9 @@ class UserSummary(BaseModel):
     mfa_enabled: bool = False
     created_at: datetime
     last_login: datetime | None = None
-    storage_quota_mb: int
+    storage_quota_mb: int | None
     storage_used_mb: float
+    security_locked_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -198,6 +210,7 @@ class UserDetailResponse(BaseModel):
     storage_quota_mb: int | None = None
     storage_used_mb: float | None = None
     is_locked: bool | None = None
+    security_locked_at: datetime | None = None
     failed_login_attempts: int | None = None
     locked_until: datetime | None = None
     metadata: Any | None = None
@@ -307,7 +320,7 @@ class RegistrationCodeRequest(BaseModel):
     """Request to create a registration code"""
     max_uses: int = Field(1, ge=1, le=100)
     expiry_days: int = Field(7, ge=1, le=365)
-    role_to_grant: str = Field("user", pattern="^(user|admin|service)$")
+    role_to_grant: str = Field("user", pattern="^(user|admin)$")
     allowed_email_domain: str | None = Field(
         None,
         pattern=r"^@?[A-Za-z0-9.-]+$",
@@ -383,6 +396,8 @@ class LLMProviderOverrideRequest(BaseModel):
     """Request to upsert LLM provider overrides."""
     is_enabled: bool | None = None
     allowed_models: list[str] | None = None
+    # Refused on every key; wins over allowed_models, which only the server's key follows (TASK-15582).
+    denied_models: list[str] | None = None
     config: dict[str, Any] | None = None
     api_key: str | None = None
     credential_fields: dict[str, Any] | None = None
@@ -396,6 +411,7 @@ class LLMProviderOverrideResponse(BaseModel):
     provider: str
     is_enabled: bool | None = None
     allowed_models: list[str] | None = None
+    denied_models: list[str] | None = None
     config: dict[str, Any] | None = None
     credential_fields: dict[str, Any] | None = None
     has_api_key: bool = False
@@ -451,7 +467,7 @@ class UserStats(BaseModel):
 class StorageStats(BaseModel):
     """Storage statistics"""
     total_used_mb: float
-    total_quota_mb: float
+    total_quota_mb: float | None
     average_used_mb: float
     max_used_mb: float
 
@@ -2663,152 +2679,6 @@ class ApiKeyUsageTopItem(BaseModel):
 class ApiKeyUsageTopResponse(BaseModel):
     """Response for the top-keys-by-usage endpoint."""
     items: list[ApiKeyUsageTopItem] = Field(default_factory=list)
-
-
-#######################################################################################################################
-#
-# Admin Webhooks Schemas
-
-
-class AdminWebhookCreateRequest(BaseModel):
-    """Request to register a new admin webhook."""
-
-    url: str = Field(..., min_length=1, max_length=2048)
-    event_types: list[str] = Field(default_factory=lambda: ["*"])
-    description: str = Field(default="", max_length=500)
-    secret: str | None = Field(default=None, max_length=256)
-    active: bool = True
-    retry_count: int = Field(default=3, ge=0, le=10)
-    timeout_seconds: int = Field(default=10, ge=1, le=60)
-
-    @field_validator("secret", mode="before")
-    @classmethod
-    def normalize_secret(cls, value: Any) -> Any:
-        return _blank_string_to_none(value)
-
-    @field_validator("url")
-    @classmethod
-    def validate_url_scheme(cls, v: str) -> str:
-        """Only allow webhook URLs that pass egress safety checks."""
-        return validate_admin_webhook_url(v)
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class AdminWebhookUpdateRequest(BaseModel):
-    """Request to update an existing admin webhook."""
-
-    url: str | None = Field(default=None, min_length=1, max_length=2048)
-    event_types: list[str] | None = None
-    description: str | None = Field(default=None, max_length=500)
-    secret: str | None = Field(default=None, max_length=256)
-    active: bool | None = None
-    retry_count: int | None = Field(default=None, ge=0, le=10)
-    timeout_seconds: int | None = Field(default=None, ge=1, le=60)
-
-    @field_validator("secret", mode="before")
-    @classmethod
-    def normalize_secret(cls, value: Any) -> Any:
-        return _blank_string_to_none(value)
-
-    @field_validator("url")
-    @classmethod
-    def validate_url_scheme(cls, v: str | None) -> str | None:
-        """Only allow webhook URLs that pass egress safety checks."""
-        if v is None:
-            return v
-        return validate_admin_webhook_url(v)
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class AdminWebhookResponse(BaseModel):
-    """Single webhook record returned by the API."""
-
-    id: int
-    url: str
-    event_types: list[str]
-    description: str
-    active: bool
-    retry_count: int
-    timeout_seconds: int
-    created_by: int | None = None
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class AdminWebhookListResponse(BaseModel):
-    """Paginated list of admin webhooks."""
-
-    items: list[AdminWebhookResponse]
-    total: int
-    limit: int
-    offset: int
-    pagination: OffsetPaginationMeta
-    has_more: bool | None = Field(default=None, description="Alias for pagination.has_more")
-    next_offset: int | None = Field(default=None, ge=0, description="Alias for pagination.next_offset")
-
-    @model_validator(mode="after")
-    def _default_pagination_aliases(self):
-        return _default_offset_pagination_aliases(self)
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class AdminWebhookDeleteResponse(BaseModel):
-    """Response after deleting a webhook."""
-
-    deleted: bool
-    id: int
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class AdminWebhookDeliveryLogEntry(BaseModel):
-    """Single delivery log entry."""
-
-    id: int
-    webhook_id: int
-    event_type: str
-    status_code: int | None = None
-    latency_ms: int | None = None
-    retry_attempt: int = 0
-    error_message: str | None = None
-    delivered_at: datetime | None = None
-    created_at: datetime | None = None
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class AdminWebhookDeliveryLogListResponse(BaseModel):
-    """Paginated delivery log list."""
-
-    items: list[AdminWebhookDeliveryLogEntry]
-    total: int
-    limit: int
-    offset: int
-    pagination: OffsetPaginationMeta
-    has_more: bool | None = Field(default=None, description="Alias for pagination.has_more")
-    next_offset: int | None = Field(default=None, ge=0, description="Alias for pagination.next_offset")
-
-    @model_validator(mode="after")
-    def _default_pagination_aliases(self):
-        return _default_offset_pagination_aliases(self)
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class AdminWebhookTestResponse(BaseModel):
-    """Response from testing a webhook."""
-
-    success: bool
-    status_code: int | None = None
-    latency_ms: int | None = None
-    error: str | None = None
-
-    model_config = ConfigDict(from_attributes=True)
 
 
 #

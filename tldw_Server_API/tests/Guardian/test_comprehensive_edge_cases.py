@@ -248,12 +248,12 @@ class TestNotificationDeliveryEdgeCases:
         }
         assert expected_keys.issubset(settings.keys())
 
-    def test_generic_notify_adds_timestamp(self):
-        """notify_generic should add ts field if not present."""
+    def test_generic_notify_does_not_mutate_caller_payload(self):
+        """notify_generic should keep caller-owned payloads unchanged."""
         svc = self._make_service()
         payload = {"type": "test", "severity": "info", "user_id": "u1"}
         svc.notify_generic(payload)
-        assert "ts" in payload
+        assert "ts" not in payload
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -715,7 +715,7 @@ class _FakeModerationService:
     def __init__(self, base_policy):
         self._policy = base_policy
 
-    def get_effective_policy(self, user_id=None):
+    def get_effective_policy(self, user_id=None, surface=None):
         return self._policy
 
     def evaluate_action_with_match(self, text, policy, phase):

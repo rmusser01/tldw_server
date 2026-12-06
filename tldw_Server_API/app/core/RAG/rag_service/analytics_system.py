@@ -12,12 +12,12 @@ import asyncio
 import hashlib
 import json
 import statistics
-import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import Any, Optional
+from uuid import uuid4
 
 from loguru import logger
 
@@ -479,7 +479,7 @@ class UserFeedbackStore:
         Returns:
             Feedback ID
         """
-        feedback_id = f"fb_{int(time.time() * 1000)}_{hashlib.md5(query.encode(), usedforsecurity=False).hexdigest()[:8]}"
+        feedback_id = f"fb_{uuid4().hex}"
 
         helpful_value: Optional[bool]
         helpful_value = None if helpful is None else bool(helpful)
@@ -952,7 +952,11 @@ class UnifiedFeedbackSystem:
                     elif issues or user_notes:
                         resolved_type = "report"
 
-                # Record search quality
+                # Record search quality. Stars map to stars/5 (share of the top rating),
+                # so 1 star stores as 0.2 -- deliberately unlike Evaluations' min->0 judge
+                # scaling (TASK-13328). These events are unversioned, so changing the map
+                # would silently shift every stored trend; analytics only compares trends
+                # and never thresholds this value (TASK-13371).
                 if relevance_score:
                     await self.analytics.record_search_quality(
                         query_hash=query_hash,

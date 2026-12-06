@@ -39,6 +39,7 @@ export const AudiobookStudioPage: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false)
   const [lastSaved, setLastSaved] = useState<Date | null>(null)
   const [hasUnsaved, setHasUnsaved] = useState(false)
+  const [saveFailure, setSaveFailure] = useState<string | null>(null)
   const [saveStatusNow, setSaveStatusNow] = useState(() => Date.now())
 
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null)
@@ -75,6 +76,19 @@ export const AudiobookStudioPage: React.FC = () => {
   )
   const saveStatusLabel = useMemo(() => {
     if (isSaving) return t("audiobook:saveStatus.saving", "Saving...")
+    if (saveFailure === "QuotaExceededError") {
+      return t(
+        "audiobook:saveCapacityError",
+        "Audiobook storage is full. Free space and save again."
+      )
+    }
+    if (saveFailure === "NotReadableError") {
+      return t(
+        "audiobook:saveMissingAudio",
+        "Chapter audio is missing. Regenerate the chapter and save again."
+      )
+    }
+    if (saveFailure) return t("audiobook:saveError", "Failed to save project")
     if (!projectId && !lastSaved) {
       return t("audiobook:saveStatus.draftNotSaved", "Draft not saved")
     }
@@ -83,21 +97,34 @@ export const AudiobookStudioPage: React.FC = () => {
       return t("audiobook:saveStatus.savedJustNow", "Saved just now")
     }
     return t("audiobook:saveStatus.saved", "Saved")
-  }, [isSaving, projectId, lastSaved, hasUnsaved, isRecentlySaved, t])
+  }, [isSaving, saveFailure, projectId, lastSaved, hasUnsaved, isRecentlySaved, t])
   const saveStatusType = useMemo<"warning" | "secondary">(
     () => (!projectId && !lastSaved) || hasUnsaved ? "warning" : "secondary",
     [projectId, lastSaved, hasUnsaved]
   )
 
+  const persistProject = useCallback(async () => {
+    try {
+      await saveProject()
+    } catch (error) {
+      setSaveFailure(
+        error instanceof Error || error instanceof DOMException ? error.name : "Error"
+      )
+      setHasUnsaved(true)
+      throw error
+    }
+    const savedAt = new Date()
+    setLastSaved(savedAt)
+    setSaveStatusNow(savedAt.getTime())
+    setHasUnsaved(false)
+    setSaveFailure(null)
+  }, [saveProject])
+
   // Manual save
   const handleSave = useCallback(async () => {
     setIsSaving(true)
     try {
-      await saveProject()
-      const savedAt = new Date()
-      setLastSaved(savedAt)
-      setSaveStatusNow(savedAt.getTime())
-      setHasUnsaved(false)
+      await persistProject()
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current)
         debounceTimerRef.current = null
@@ -109,7 +136,7 @@ export const AudiobookStudioPage: React.FC = () => {
     } finally {
       setIsSaving(false)
     }
-  }, [saveProject, t])
+  }, [persistProject, t])
 
   useEffect(() => {
     if (!lastSaved) return
@@ -139,6 +166,7 @@ export const AudiobookStudioPage: React.FC = () => {
 
     previousProjectIdRef.current = projectId
     setLastSaved(null)
+    setSaveFailure(null)
     setSaveStatusNow(Date.now())
     setHasUnsaved(false)
     setIsSaving(false)
@@ -172,11 +200,7 @@ export const AudiobookStudioPage: React.FC = () => {
     if (projectId && (rawContent || chapters.length > 0)) {
       debounceTimerRef.current = setTimeout(async () => {
         try {
-          await saveProject()
-          const savedAt = new Date()
-          setLastSaved(savedAt)
-          setSaveStatusNow(savedAt.getTime())
-          setHasUnsaved(false)
+          await persistProject()
         } catch (err) {
           console.error("Auto-save failed:", err)
         }
@@ -196,7 +220,7 @@ export const AudiobookStudioPage: React.FC = () => {
     projectDescription,
     projectCoverImageUrl,
     projectId,
-    saveProject
+    persistProject
   ])
 
   // Periodic auto-save
@@ -206,11 +230,7 @@ export const AudiobookStudioPage: React.FC = () => {
     autoSaveTimerRef.current = setInterval(async () => {
       if (hasUnsaved) {
         try {
-          await saveProject()
-          const savedAt = new Date()
-          setLastSaved(savedAt)
-          setSaveStatusNow(savedAt.getTime())
-          setHasUnsaved(false)
+          await persistProject()
         } catch (err) {
           console.error("Periodic auto-save failed:", err)
         }
@@ -222,7 +242,7 @@ export const AudiobookStudioPage: React.FC = () => {
         clearInterval(autoSaveTimerRef.current)
       }
     }
-  }, [projectId, hasUnsaved, saveProject])
+  }, [projectId, hasUnsaved, persistProject])
 
   // Cleanup audio URLs on unmount
   useEffect(() => {

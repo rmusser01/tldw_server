@@ -2,7 +2,7 @@ import { createWithEqualityFn } from "zustand/traditional"
 
 import type {
   PresentationVisualStyleSnapshot,
-  PresentationStudioRecord,
+  StructuredPresentationStudioRecord,
   PresentationStudioSlide
 } from "@/services/tldw/TldwApiClient"
 import { clonePresentationVisualStyleSnapshot } from "@/services/tldw/TldwApiClient"
@@ -64,6 +64,8 @@ type SlideMoveDirection = "earlier" | "later"
 
 type PresentationStudioStore = {
   projectId: string | null
+  projectSession: symbol
+  editRevision: number
   title: string
   description: string
   theme: string
@@ -82,7 +84,7 @@ type PresentationStudioStore = {
   reset: () => void
   initializeBlankProject: () => void
   loadProject: (
-    project: PresentationStudioRecord,
+    project: StructuredPresentationStudioRecord,
     options?: { etag?: string | null; preserveDirty?: boolean }
   ) => void
   updateProjectMeta: (updates: {
@@ -107,7 +109,11 @@ type PresentationStudioStore = {
     updates: PresentationStudioSlideUpdate
   ) => void
   setAutosaveState: (state: AutosaveState, error?: string | null) => void
-  markPersisted: (etag?: string | null, project?: PresentationStudioRecord) => void
+  markPersisted: (
+    etag?: string | null,
+    project?: StructuredPresentationStudioRecord,
+    submittedRevision?: number
+  ) => void
   buildPatchPayload: () => {
     title: string
     description: string | null
@@ -369,7 +375,7 @@ const mergeSlideMetadata = (
 
 export const buildPresentationStudioPatchPayloadFromRecord = (
   project: Pick<
-    PresentationStudioRecord,
+    StructuredPresentationStudioRecord,
     | "title"
     | "description"
     | "theme"
@@ -396,9 +402,9 @@ export const buildPresentationStudioPatchPayloadFromRecord = (
   })
 
 export const mergePresentationStudioDraftWithRemote = (
-  latest: PresentationStudioRecord,
+  latest: StructuredPresentationStudioRecord,
   localDraft: PresentationStudioPatchPayload
-): PresentationStudioRecord => {
+): StructuredPresentationStudioRecord => {
   const localHasVisualStyleName = Object.prototype.hasOwnProperty.call(
     localDraft,
     "visual_style_name"
@@ -510,7 +516,16 @@ const createDuplicatedSlide = (
     order
   )
 
+const markEdited = (state: PresentationStudioStore) => ({
+  isDirty: true,
+  editRevision: state.editRevision + 1,
+  autosaveState: state.autosaveState === "error" ? "idle" : state.autosaveState,
+  autosaveError: null
+} as const)
+
 const createInitialState = () => ({
+  projectSession: Symbol(),
+  editRevision: 0,
   projectId: null,
   title: "Untitled Presentation",
   description: "",
@@ -529,6 +544,16 @@ const createInitialState = () => ({
   autosaveError: null as string | null
 })
 
+const assertStructuredPresentation = (project: StructuredPresentationStudioRecord): void => {
+  const candidate = project as unknown as Record<string, unknown>
+  if (
+    candidate.content_kind !== "structured_slides" ||
+    Object.prototype.hasOwnProperty.call(candidate, "html_document")
+  ) {
+    throw new Error("Structured presentation required")
+  }
+}
+
 export const usePresentationStudioStore = createWithEqualityFn<PresentationStudioStore>(
   (set, get) => ({
     ...createInitialState(),
@@ -544,37 +569,45 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
       })
     },
 
-    loadProject: (project, options) =>
+    loadProject: (project, options) => {
+      assertStructuredPresentation(project)
       set((state) => {
-      const slides = (project.slides || []).map((slide, index) => normalizeSlide(slide, index))
-      const previousSelected = state.selectedSlideId
-      const selectedSlideId =
-        slides.find((slide) => slide.metadata.studio.slideId === previousSelected)?.metadata.studio.slideId ||
-        slides[0]?.metadata.studio.slideId ||
-        null
-      return {
-        projectId: project.id,
-        title: project.title || "Untitled Presentation",
-        description: project.description || "",
-        theme: project.theme || "black",
-        visualStyleId: project.visual_style_id ?? null,
-        visualStyleScope: project.visual_style_scope ?? null,
-        visualStyleName:
-          project.visual_style_name ?? project.visual_style_snapshot?.name ?? null,
-        visualStyleVersion: project.visual_style_version ?? null,
-        visualStyleSnapshot: clonePresentationVisualStyleSnapshot(project.visual_style_snapshot),
-        studioData:
-          project.studio_data && typeof project.studio_data === "object"
-            ? { ...project.studio_data }
-            : null,
-        slides,
-        selectedSlideId,
-        etag: options?.etag ?? `W/"v${project.version}"`,
-        isDirty: Boolean(options?.preserveDirty),
-        autosaveState: options?.preserveDirty ? state.autosaveState : "idle",
-        autosaveError: options?.preserveDirty ? state.autosaveError : null
-      }
-    }),
+        const slides = (project.slides || []).map((slide, index) => normalizeSlide(slide, index))
+        const previousSelected = state.selectedSlideId
+        const selectedSlideId =
+          slides.find((slide) => slide.metadata.studio.slideId === previousSelected)?.metadata.studio.slideId ||
+          slides[0]?.metadata.studio.slideId ||
+          null
+        const etag = Object.prototype.hasOwnProperty.call(options ?? {}, "etag")
+          ? options?.etag ?? null
+          : `W/"v${project.version}"`
+        const sameDraft = options?.preserveDirty && state.projectId === project.id
+        return {
+          projectId: project.id,
+          projectSession: sameDraft ? state.projectSession : Symbol(),
+          editRevision: sameDraft ? state.editRevision : 0,
+          title: project.title || "Untitled Presentation",
+          description: project.description || "",
+          theme: project.theme || "black",
+          visualStyleId: project.visual_style_id ?? null,
+          visualStyleScope: project.visual_style_scope ?? null,
+          visualStyleName:
+            project.visual_style_name ?? project.visual_style_snapshot?.name ?? null,
+          visualStyleVersion: project.visual_style_version ?? null,
+          visualStyleSnapshot: clonePresentationVisualStyleSnapshot(project.visual_style_snapshot),
+          studioData:
+            project.studio_data && typeof project.studio_data === "object"
+              ? { ...project.studio_data }
+              : null,
+          slides,
+          selectedSlideId,
+          etag,
+          isDirty: Boolean(options?.preserveDirty),
+          autosaveState: options?.preserveDirty ? state.autosaveState : "idle",
+          autosaveError: options?.preserveDirty ? state.autosaveError : null
+        }
+      })
+    },
 
     updateProjectMeta: (updates) =>
       set((state) => ({
@@ -598,7 +631,7 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
             ? clonePresentationVisualStyleSnapshot(updates.visualStyleSnapshot)
             : state.visualStyleSnapshot,
         studioData: updates.studioData ?? state.studioData,
-        isDirty: true
+        ...markEdited(state)
       })),
 
     selectSlide: (slideId) => set({ selectedSlideId: slideId }),
@@ -609,7 +642,7 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
         return {
           slides: [...state.slides, slide],
           selectedSlideId: slide.metadata.studio.slideId,
-          isDirty: true
+          ...markEdited(state)
         }
       }),
 
@@ -634,7 +667,7 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
         return {
           slides,
           selectedSlideId: duplicate.metadata.studio.slideId,
-          isDirty: true
+          ...markEdited(state)
         }
       }),
 
@@ -665,7 +698,7 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
         return {
           slides,
           selectedSlideId: nextSelectedSlideId,
-          isDirty: true
+          ...markEdited(state)
         }
       }),
 
@@ -693,7 +726,7 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
             order: index
           })),
           selectedSlideId: slideId,
-          isDirty: true
+          ...markEdited(state)
         }
       }),
 
@@ -719,7 +752,7 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
             order: index
           })),
           selectedSlideId: movedSlide?.metadata.studio.slideId || state.selectedSlideId,
-          isDirty: true
+          ...markEdited(state)
         }
       }),
 
@@ -824,14 +857,19 @@ export const usePresentationStudioStore = createWithEqualityFn<PresentationStudi
         })
         return {
           slides,
-          isDirty: true
+          ...markEdited(state)
         }
       }),
 
     setAutosaveState: (autosaveState, autosaveError = null) =>
       set({ autosaveState, autosaveError }),
 
-    markPersisted: (etag, project) => {
+    markPersisted: (etag, project, submittedRevision) => {
+      if (submittedRevision !== undefined && get().editRevision !== submittedRevision) {
+        // The server accepted this version; later local edits still need their own PATCH.
+        set({ etag: etag ?? get().etag, autosaveState: "idle", autosaveError: null })
+        return
+      }
       if (project) {
         get().loadProject(project, {
           etag: etag ?? `W/"v${project.version}"`

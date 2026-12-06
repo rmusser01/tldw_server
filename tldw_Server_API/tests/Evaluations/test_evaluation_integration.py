@@ -10,16 +10,17 @@ Tests the complete evaluation pipeline including:
 """
 
 import pytest
+
 pytestmark = pytest.mark.unit
 import asyncio
 import os
-from pathlib import Path
-from unittest.mock import Mock, patch
 import sqlite3
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
 
-from tldw_Server_API.app.core.Evaluations.rag_evaluator import RAGEvaluator
-from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
 from tldw_Server_API.app.core.DB_Management.migrations import migrate_evaluations_database
+from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
+from tldw_Server_API.app.core.Evaluations.rag_evaluator import RAGEvaluator
 
 
 class TestEvaluationIntegration:
@@ -48,8 +49,11 @@ class TestEvaluationIntegration:
         evaluator.embedding_available = False  # Force LLM path for deterministic testing
 
         # Mock LLM call for predictable results
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.asyncio.to_thread') as mock_thread:
-            mock_thread.return_value = "4"  # Good score
+        with patch(
+            "tldw_Server_API.app.core.Evaluations.rag_evaluator._run_bounded_rag_analyze",
+            new_callable=AsyncMock,
+        ) as mock_analyze:
+            mock_analyze.return_value = "4"  # Good score
 
             # Run evaluation
             results = await evaluator.evaluate(
@@ -96,8 +100,11 @@ class TestEvaluationIntegration:
         evaluator.embedding_available = False  # Force LLM path
 
         # Mock LLM to fail
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.asyncio.to_thread') as mock_thread:
-            mock_thread.side_effect = RuntimeError("LLM error")
+        with patch(
+            "tldw_Server_API.app.core.Evaluations.rag_evaluator._run_bounded_rag_analyze",
+            new_callable=AsyncMock,
+        ) as mock_analyze:
+            mock_analyze.side_effect = RuntimeError("LLM error")
 
             # Should raise error instead of returning 0.0
             with pytest.raises(ValueError) as exc_info:
@@ -177,15 +184,18 @@ class TestEvaluationIntegration:
             assert evaluator.embedding_available is False
 
             # Mock LLM response
-            with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.asyncio.to_thread') as mock_thread:
-                mock_thread.return_value = "4"
+            with patch(
+                "tldw_Server_API.app.core.Evaluations.rag_evaluator._run_bounded_rag_analyze",
+                new_callable=AsyncMock,
+            ) as mock_analyze:
+                mock_analyze.return_value = "4"
 
                 _, result = await evaluator._evaluate_answer_similarity(
                     "response", "ground_truth"
                 )
 
                 assert result["method"] == "llm"
-                assert result["score"] == 0.8  # 4/5
+                assert result["score"] == 0.75  # (4-1)/4; was 0.8 under the old raw/5.0
 
     @pytest.mark.asyncio
     async def test_concurrent_evaluations(self, evaluation_manager):
@@ -194,8 +204,11 @@ class TestEvaluationIntegration:
         evaluator.embedding_available = False  # Force LLM path
 
         # Mock LLM for predictable results
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.asyncio.to_thread') as mock_thread:
-            mock_thread.return_value = "3"  # Average score
+        with patch(
+            "tldw_Server_API.app.core.Evaluations.rag_evaluator._run_circuit_bounded_rag_analyze",
+            new_callable=AsyncMock,
+            return_value="3",
+        ) as mock_analyze:
 
             # Create multiple evaluation tasks
             tasks = []
@@ -215,6 +228,7 @@ class TestEvaluationIntegration:
             assert len(results) == 5
             for result in results:
                 assert "metrics" in result
+            assert mock_analyze.await_count == 5
 
             evaluator.close()
 
@@ -291,12 +305,13 @@ class TestAuthentication:
     @pytest.mark.asyncio
     async def test_single_user_auth(self, mock_settings, setup_auth_db):
         """Test single-user authentication without hardcoded keys."""
-        from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import verify_api_key
         from fastapi import HTTPException
         from fastapi.security import HTTPAuthorizationCredentials
         from starlette.requests import Request
 
-        with patch('tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth.get_settings') as mock_get_settings:
+        from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import verify_api_key
+
+        with patch("tldw_Server_API.app.core.AuthNZ.settings.get_settings") as mock_get_settings:
             mock_get_settings.return_value = mock_settings
 
             # Test with valid API key
@@ -317,14 +332,15 @@ class TestAuthentication:
     @pytest.mark.asyncio
     async def test_multi_user_jwt_auth(self, mock_settings, setup_auth_db):
         """Test multi-user JWT authentication."""
-        from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import verify_api_key
         from fastapi.security import HTTPAuthorizationCredentials
-        from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
         from starlette.requests import Request
+
+        from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import verify_api_key
+        from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
         mock_settings.AUTH_MODE = "multi_user"
 
-        with patch('tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth.get_settings') as mock_get_settings:
+        with patch("tldw_Server_API.app.core.AuthNZ.settings.get_settings") as mock_get_settings:
             mock_get_settings.return_value = mock_settings
 
             async def _fake_verify_jwt(_request, token: str) -> User:
@@ -336,8 +352,8 @@ class TestAuthentication:
                     assert token == "valid-jwt-token"  # nosec B105
                     return {"sub": "123"}
 
-            with patch('tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth.get_jwt_service', lambda: _JwtService()):
-                with patch('tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth.verify_jwt_and_fetch_user', _fake_verify_jwt):
+            with patch("tldw_Server_API.app.core.AuthNZ.jwt_service.get_jwt_service", lambda: _JwtService()):
+                with patch("tldw_Server_API.app.api.v1.API_Deps.auth_deps.verify_jwt_and_fetch_user", _fake_verify_jwt):
                     with patch.dict(os.environ, {'TEST_MODE': 'false'}):
                         creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="valid-jwt-token")
                         request = Request({"type": "http", "client": ("127.0.0.1", 12345), "headers": []})
@@ -347,22 +363,23 @@ class TestAuthentication:
     @pytest.mark.asyncio
     async def test_multi_user_jwt_expired_token_maps_error(self, mock_settings, setup_auth_db):
         """Expired JWTs should map to token_expired in evals auth."""
-        from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import verify_api_key
-        from fastapi.security import HTTPAuthorizationCredentials
         from fastapi import HTTPException
-        from tldw_Server_API.app.core.AuthNZ.exceptions import TokenExpiredError
+        from fastapi.security import HTTPAuthorizationCredentials
         from starlette.requests import Request
+
+        from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import verify_api_key
+        from tldw_Server_API.app.core.AuthNZ.exceptions import TokenExpiredError
 
         mock_settings.AUTH_MODE = "multi_user"
 
-        with patch('tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth.get_settings') as mock_get_settings:
+        with patch("tldw_Server_API.app.core.AuthNZ.settings.get_settings") as mock_get_settings:
             mock_get_settings.return_value = mock_settings
 
             class _JwtService:
                 def decode_access_token(self, token: str):
                     raise TokenExpiredError()
 
-            with patch('tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth.get_jwt_service', lambda: _JwtService()):
+            with patch("tldw_Server_API.app.core.AuthNZ.jwt_service.get_jwt_service", lambda: _JwtService()):
                 creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="expired-token")
                 request = Request({"type": "http", "client": ("127.0.0.1", 12345), "headers": []})
                 with pytest.raises(HTTPException) as exc_info:
@@ -374,22 +391,23 @@ class TestAuthentication:
     @pytest.mark.asyncio
     async def test_multi_user_jwt_invalid_token_maps_error(self, mock_settings, setup_auth_db):
         """Invalid JWTs should map to invalid_token in evals auth."""
-        from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import verify_api_key
-        from fastapi.security import HTTPAuthorizationCredentials
         from fastapi import HTTPException
-        from tldw_Server_API.app.core.AuthNZ.exceptions import InvalidTokenError
+        from fastapi.security import HTTPAuthorizationCredentials
         from starlette.requests import Request
+
+        from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import verify_api_key
+        from tldw_Server_API.app.core.AuthNZ.exceptions import InvalidTokenError
 
         mock_settings.AUTH_MODE = "multi_user"
 
-        with patch('tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth.get_settings') as mock_get_settings:
+        with patch("tldw_Server_API.app.core.AuthNZ.settings.get_settings") as mock_get_settings:
             mock_get_settings.return_value = mock_settings
 
             class _JwtService:
                 def decode_access_token(self, token: str):
                     raise InvalidTokenError("invalid")
 
-            with patch('tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth.get_jwt_service', lambda: _JwtService()):
+            with patch("tldw_Server_API.app.core.AuthNZ.jwt_service.get_jwt_service", lambda: _JwtService()):
                 creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="invalid-token")
                 request = Request({"type": "http", "client": ("127.0.0.1", 12345), "headers": []})
                 with pytest.raises(HTTPException) as exc_info:
@@ -401,15 +419,16 @@ class TestAuthentication:
     @pytest.mark.asyncio
     async def test_multi_user_jwt_inactive_user_maps_error(self, mock_settings, setup_auth_db):
         """Inactive users should map to inactive_user in evals auth."""
-        from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import verify_api_key
-        from fastapi.security import HTTPAuthorizationCredentials
         from fastapi import HTTPException
+        from fastapi.security import HTTPAuthorizationCredentials
         from starlette.requests import Request
+
+        from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import verify_api_key
         from tldw_Server_API.app.core.exceptions import InactiveUserError
 
         mock_settings.AUTH_MODE = "multi_user"
 
-        with patch('tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth.get_settings') as mock_get_settings:
+        with patch("tldw_Server_API.app.core.AuthNZ.settings.get_settings") as mock_get_settings:
             mock_get_settings.return_value = mock_settings
 
             class _JwtService:
@@ -419,8 +438,8 @@ class TestAuthentication:
             async def _inactive_user(_request, _token: str):
                 raise InactiveUserError("Inactive user")
 
-            with patch('tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth.get_jwt_service', lambda: _JwtService()):
-                with patch('tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth.verify_jwt_and_fetch_user', _inactive_user):
+            with patch("tldw_Server_API.app.core.AuthNZ.jwt_service.get_jwt_service", lambda: _JwtService()):
+                with patch("tldw_Server_API.app.api.v1.API_Deps.auth_deps.verify_jwt_and_fetch_user", _inactive_user):
                     creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="inactive-user-token")
                     request = Request({"type": "http", "client": ("127.0.0.1", 12345), "headers": []})
                     with pytest.raises(HTTPException) as exc_info:
@@ -430,17 +449,19 @@ class TestAuthentication:
             assert exc_info.value.detail["error"]["code"] == "inactive_user"
 
     @pytest.mark.asyncio
-    async def test_single_user_auth_respects_ip_allowlist(self, mock_settings, setup_auth_db):
+    async def test_single_user_auth_respects_ip_allowlist(self, mock_settings, setup_auth_db, monkeypatch):
         """Single-user auth should enforce SINGLE_USER_ALLOWED_IPS."""
-        from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import verify_api_key
-        from starlette.requests import Request
         from fastapi import HTTPException
+        from starlette.requests import Request
+
+        from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified import verify_api_key
 
         mock_settings.AUTH_MODE = "single_user"
         mock_settings.SINGLE_USER_API_KEY = "test-api-key-abcdefghijklmnopqrstuvwxyz"
         mock_settings.SINGLE_USER_ALLOWED_IPS = ["203.0.113.10"]
+        monkeypatch.setenv("SINGLE_USER_API_KEY", mock_settings.SINGLE_USER_API_KEY)
 
-        with patch('tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth.get_settings') as mock_get_settings:
+        with patch("tldw_Server_API.app.core.AuthNZ.settings.get_settings") as mock_get_settings:
             mock_get_settings.return_value = mock_settings
 
             request_denied = Request({"type": "http", "client": ("198.51.100.5", 12345), "headers": []})

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ChatSettingsRecord } from "@/types/chat-session-settings"
 
 const state = vi.hoisted(() => ({
@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/utils/safe-storage", () => ({
   createSafeStorage: () => ({
+    hasPersistentBackend: true,
     get: vi.fn(async (key: string) => state.storage.get(key)),
     set: vi.fn(async (key: string, value: ChatSettingsRecord) => {
       state.storage.set(key, value)
@@ -39,8 +40,12 @@ import {
   getChatSettingsStorageKey,
   normalizeChatSettingsRecord,
   resolveChatSettingsKey,
-  syncChatSettingsForServerChat
+  syncChatSettingsForServerChat as syncSettings
 } from "@/services/chat-settings"
+
+import { settingsTestOwner, installSettingsLocks } from "./chat-settings-fixture"
+const syncChatSettingsForServerChat = (params: Parameters<typeof syncSettings>[0]) => syncSettings({ ...settingsTestOwner, ...params })
+afterEach(() => vi.unstubAllGlobals())
 
 const createSettings = (
   overrides: Partial<ChatSettingsRecord> = {}
@@ -61,6 +66,7 @@ const createSettings = (
 describe("syncChatSettingsForServerChat", () => {
   beforeEach(() => {
     state.storage.clear()
+    installSettingsLocks()
     state.remoteSettings = null
 
     mocks.initialize.mockReset()
@@ -68,11 +74,13 @@ describe("syncChatSettingsForServerChat", () => {
     mocks.updateChatSettings.mockReset()
 
     mocks.initialize.mockResolvedValue(undefined)
-    mocks.getChatSettings.mockImplementation(async () => ({
-      settings: state.remoteSettings
+    mocks.getChatSettings.mockImplementation(async (serverChatId: string) => ({
+      conversation_id: serverChatId,
+      settings: state.remoteSettings ?? {}
     }))
     mocks.updateChatSettings.mockImplementation(
-      async (_serverChatId: string, settings: ChatSettingsRecord) => ({
+      async (serverChatId: string, settings: ChatSettingsRecord) => ({
+        conversation_id: serverChatId,
         settings
       })
     )
@@ -112,10 +120,10 @@ describe("syncChatSettingsForServerChat", () => {
     })
 
     expect(mocks.updateChatSettings).not.toHaveBeenCalled()
-    expect(result).toEqual(localSettings)
+    expect(result).toEqual(state.remoteSettings)
   })
 
-  it("pushes chat settings only when the merged result differs from the remote copy", async () => {
+  it("loads canonical server settings without automatically replaying newer cached edits", async () => {
     const serverChatId = "chat-2"
     const localSettings = createSettings({
       updatedAt: "2026-03-08T00:10:00.000Z",
@@ -138,27 +146,35 @@ describe("syncChatSettingsForServerChat", () => {
       serverChatId
     })
 
-    expect(mocks.updateChatSettings).toHaveBeenCalledTimes(1)
-    expect(mocks.updateChatSettings).toHaveBeenCalledWith(
-      serverChatId,
-      localSettings
-    )
-    expect(result).toEqual(localSettings)
+    expect(mocks.updateChatSettings).not.toHaveBeenCalled()
+    expect(result).toEqual(state.remoteSettings)
   })
 
-  it("reconciles locally persisted assistant overlay settings once a server chat id exists", async () => {
-    const historyId = "history-overlay-sync"
-    const serverChatId = "chat-overlay-sync"
+  it("does not promote a local mirror's overlay when the authenticated server has no overrides", async () => {
+    const localSettings = createSettings({ assistantOverlay: {
+      kind: "persona", id: "persona-11", name: "Research Guide", updatedAt: "2026-05-22T18:10:00Z"
+    } })
+    const localKey = getChatSettingsStorageKey("local:history-overlay-sync")
+    state.storage.set(localKey, localSettings)
+    const result = await syncChatSettingsForServerChat({ historyId: "history-overlay-sync", serverChatId: "chat-overlay-sync" })
+    expect(result).toBeNull()
+    expect(mocks.updateChatSettings).not.toHaveBeenCalled()
+    expect(state.storage.get(localKey)).toEqual(localSettings)
+  })
+
+  it.each([404, undefined])("surfaces failed remote reads without writing, status=%s", async (status) => {
+    const error = Object.assign(new Error("Chat settings not found"), { status })
+    mocks.getChatSettings.mockRejectedValueOnce(error)
+    await expect(syncChatSettingsForServerChat({ historyId: null, serverChatId: "chat-settings-missing" })).rejects.toBe(error)
+    expect(mocks.updateChatSettings).not.toHaveBeenCalled()
+  })
+
+  it("passes workspace scope through server settings sync", async () => {
+    const historyId = "history-workspace-sync"
+    const serverChatId = "chat-workspace-sync"
+    const scope = { type: "workspace", workspaceId: "workspace-1" } as const
     const localSettings = createSettings({
-      updatedAt: "2026-05-22T18:10:00.000Z",
-      assistantOverlay: {
-        kind: "persona",
-        id: "persona-11",
-        name: "Research Guide",
-        avatar_url: "https://example.com/persona-11.png",
-        system_prompt_snapshot: "Keep answers structured and calm.",
-        updatedAt: "2026-05-22T18:10:00.000Z"
-      }
+      authorNote: "Workspace-scoped note."
     })
     state.storage.set(
       getChatSettingsStorageKey(
@@ -166,32 +182,16 @@ describe("syncChatSettingsForServerChat", () => {
       ),
       localSettings
     )
-    state.remoteSettings = null
+    state.remoteSettings = localSettings
 
     const result = await syncChatSettingsForServerChat({
       historyId,
-      serverChatId
+      serverChatId,
+      scope
     })
 
-    expect(mocks.updateChatSettings).toHaveBeenCalledTimes(1)
-    expect(mocks.updateChatSettings).toHaveBeenCalledWith(
-      serverChatId,
-      expect.objectContaining({
-        assistantOverlay: expect.objectContaining({
-          id: "persona-11",
-          system_prompt_snapshot: "Keep answers structured and calm."
-        })
-      })
-    )
-    expect(
-      state.storage.get(
-        getChatSettingsStorageKey(
-          resolveChatSettingsKey({ historyId: null, serverChatId })
-        )
-      )
-    ).toMatchObject({
-      assistantOverlay: expect.objectContaining({ id: "persona-11" })
-    })
+    expect(mocks.getChatSettings).toHaveBeenCalledWith(serverChatId, { requestScope: settingsTestOwner.requestScope, scope })
+    expect(mocks.updateChatSettings).not.toHaveBeenCalled()
     expect(result).toEqual(localSettings)
   })
 })
@@ -231,4 +231,21 @@ describe("normalizeChatSettingsRecord", () => {
     })
     expect(settings?.chat_dictionary_ids).toEqual([3, 4])
   })
+})
+
+vi.mock("@/db/dexie/schema", async () => ({
+  db: (await import("@/hooks/chat/__tests__/local-history-fixture")).memory
+}))
+beforeEach(async () => {
+  const { memory } = await import(
+    "@/hooks/chat/__tests__/local-history-fixture"
+  )
+  memory.chatHistories.rows.clear()
+  for (const id of [
+    "history-1",
+    "history-2",
+    "history-overlay-sync",
+    "history-workspace-sync"
+  ])
+    await memory.chatHistories.put({ id })
 })

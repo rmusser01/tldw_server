@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import (
     start_recipe_run_jobs_worker,
 )
 from tldw_Server_API.app.core.Evaluations.recipe_runs_service import RecipeRunsService
+from tldw_Server_API.tests.helpers.run_config_spy import spy_from_kwargs
 
 
 def _inline_dataset() -> list[dict[str, Any]]:
@@ -235,6 +236,81 @@ def test_enqueue_recipe_run_uses_jobs_contract(tmp_path) -> None:
     assert captured["idempotency_key"] == build_recipe_run_idempotency_key(run_id=record.run_id)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "row_owner", "payload_owner", "expected_owner"),
+    [
+        ("multi_user", 42, None, "42"),
+        ("multi_user", "42", "42", "42"),
+        ("multi_user", "42", "73", None),
+        ("multi_user", None, "42", None),
+        ("multi_user", None, None, None),
+        ("single_user", None, None, "17"),
+        ("single_user", None, "17", "17"),
+        ("single_user", None, "73", None),
+    ],
+)
+async def test_async_worker_binds_recipe_services_to_durable_owner(
+    monkeypatch,
+    tmp_path,
+    mode,
+    row_owner,
+    payload_owner,
+    expected_owner,
+):
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+
+    monkeypatch.setattr(get_settings(), "AUTH_MODE", mode)
+    monkeypatch.setattr(get_settings(), "SINGLE_USER_FIXED_ID", 17)
+    db = EvaluationsDatabase(str(tmp_path / "eval.db"))
+    service = RecipeRunsService(db=db, user_id=expected_owner or "42")
+    record = service.create_run("summarization_quality", dataset=_inline_dataset(), run_config=_run_config())
+    db.update_recipe_run(record.run_id, status=RunStatus.COMPLETED)
+    opened = []
+
+    def open_db(*, user_id):
+        opened.append(("db", user_id))
+        return db
+
+    def open_service(*, user_id, db):
+        opened.append(("service", user_id))
+        return service
+
+    monkeypatch.setattr(worker, "_get_db", open_db)
+    monkeypatch.setattr(worker, "_get_service", open_service)
+    job = {
+        "id": 19,
+        "owner_user_id": row_owner,
+        "payload": build_recipe_run_job_payload(
+            recipe_id=record.recipe_id,
+            run_id=record.run_id,
+            owner_user_id=payload_owner,
+        ),
+    }
+    if expected_owner:
+        assert (await worker.handle_recipe_run_job_async(job))["reused"]
+        assert opened == [("db", expected_owner), ("service", expected_owner)]
+    else:
+        with pytest.raises(RecipeRunJobError, match="owner") as failure:
+            await worker.handle_recipe_run_job_async(job)
+        assert not failure.value.retryable
+        assert opened == []
+
+
+def test_explicit_recipe_owner_must_agree_with_durable_owner():
+    job = {
+        "owner_user_id": "42",
+        "payload": build_recipe_run_job_payload(
+            recipe_id="rag_answer_quality",
+            run_id="run",
+            owner_user_id="73",
+        ),
+    }
+    with pytest.raises(RecipeRunJobError, match="owner"):
+        handle_recipe_run_job(job, user_id="73")
+
+
 def test_handle_recipe_run_job_marks_run_completed_with_normalized_report(tmp_path) -> None:
     db, service, user_id = _service(tmp_path)
     record = service.create_run(
@@ -446,7 +522,9 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_fixed_context_and_per
         system_message=None,
         temp=None,
         model_override=None,
+        llm_surface=None,
     ) -> str:
+        assert llm_surface == "evaluations"  # the candidate's output is generation, not a judge
         del prompt, user_prompt, api_key, system_message, temp
         if provider == "openai" and model_override == "gpt-4.1-mini":
             return "Paris is the capital of France. [1]"
@@ -510,11 +588,12 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_fixed_context_and_per
     assert refreshed.metadata["jobs"]["worker_state"] == "completed"
 
 
+@pytest.mark.parametrize("user_id", ["42", "73"])
 def test_handle_recipe_run_job_executes_rag_answer_quality_live_mode_with_frozen_retrieval(
-    tmp_path,
-    monkeypatch,
+    tmp_path, monkeypatch, user_id,
 ) -> None:
-    db, service, user_id = _service(tmp_path)
+    db = EvaluationsDatabase(str(tmp_path / "evaluations.db"))
+    service = RecipeRunsService(db=db, user_id=user_id)
     retrieval_record = service.create_run(
         "rag_retrieval_tuning",
         dataset=_rag_dataset(),
@@ -555,8 +634,10 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_live_mode_with_frozen
     import tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality_execution as execution
 
     captured_request: dict[str, Any] = {}
+    passed = spy_from_kwargs(monkeypatch)
 
-    async def _fake_unified_rag_pipeline(**kwargs):
+    async def _fake_unified_rag_pipeline(rcfg):
+        kwargs = rcfg.as_kwargs()
         captured_request.update(kwargs)
         return {
             "documents": [
@@ -590,7 +671,9 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_live_mode_with_frozen
         system_message=None,
         temp=None,
         model_override=None,
+        llm_surface=None,
     ) -> str:
+        assert llm_surface == "evaluations"  # the candidate's output is generation, not a judge
         del prompt, user_prompt, api_key, system_message, temp
         if provider == "openai":
             assert model_override == "gpt-4.1-mini"
@@ -610,7 +693,7 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_live_mode_with_frozen
             }
         }
 
-    monkeypatch.setattr(execution, "unified_rag_pipeline", _fake_unified_rag_pipeline)
+    monkeypatch.setattr(execution, "run_rag_pipeline", _fake_unified_rag_pipeline)
     monkeypatch.setattr(execution, "analyze", _fake_analyze)
     monkeypatch.setattr(execution, "run_geval", _fake_run_geval)
 
@@ -632,16 +715,26 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_live_mode_with_frozen
     assert result["status"] == "completed"
     assert refreshed is not None
     assert refreshed.status is RunStatus.COMPLETED
+    assert captured_request["user_id"] == user_id
+    assert captured_request["media_db_path"] == worker.get_user_media_db_path(user_id)
+    assert captured_request["notes_db_path"] == execution.get_user_chacha_db_path(user_id)
     assert captured_request["search_mode"] == "hybrid"
     assert captured_request["top_k"] == 5
     assert captured_request["enable_reranking"] is False
     assert captured_request["expand_query"] is False
+    assert passed["expand_query"] is False  # explicit: the config default is also False
     assert captured_request["enable_intent_routing"] is False
+    assert passed["enable_intent_routing"] is False  # explicit: the config default is also False
     assert captured_request["enable_prf"] is False
+    assert passed["enable_prf"] is False  # explicit: the config default is also False
     assert captured_request["enable_hyde"] is False
+    assert passed["enable_hyde"] is False  # explicit: the config default is also False
     assert captured_request["enable_post_verification"] is False
+    assert passed["enable_post_verification"] is False  # explicit: the config default is also False
     assert captured_request["adaptive_rerun_on_low_confidence"] is False
+    assert passed["adaptive_rerun_on_low_confidence"] is False  # explicit: the config default is also False
     assert captured_request["adaptive_hybrid_weights"] is False
+    assert passed["adaptive_hybrid_weights"] is False  # explicit: the config default is also False
     assert refreshed.metadata["recipe_report_inputs"]["retrieval_baseline_ref"] == retrieval_record.run_id
     assert refreshed.metadata["recipe_report_inputs"]["retrieval_preset_hash"]
     assert refreshed.metadata["candidate_results"][0]["sample_results"][0]["retrieved_contexts"] == [
@@ -656,6 +749,102 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_live_mode_with_frozen
     assert refreshed.metadata["recipe_report"]["retrieval_baseline_ref"] == retrieval_record.run_id
     assert refreshed.metadata["recipe_report"]["retrieval_preset_hash"] == sample_hash
     assert refreshed.metadata["jobs"]["worker_state"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_live_workers_keep_sql_vectors_and_warm_cache_owner_scoped(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import handle_recipe_run_job_async
+    from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution as execution
+    from tldw_Server_API.app.core.RAG.rag_service import database_retrievers, semantic_cache
+
+    monkeypatch.delenv("EVALUATIONS_TEST_DB_PATH", raising=False)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    monkeypatch.setattr(semantic_cache, "_DEFAULT_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(semantic_cache, "_SHARED_CACHES", {})
+    monkeypatch.setattr(execution, "analyze", lambda *args, **kwargs: "Answer [1].")
+    monkeypatch.setattr(execution, "run_geval", lambda **kwargs: {"metrics": {}})
+    calls = []
+    owners = ("42", "73")
+
+    class VectorStore:
+        _initialized = True
+
+        def __init__(self, settings, user_id):
+            self.owner = user_id
+
+        async def search(self, *, collection_name, **kwargs):
+            calls.append((self.owner, collection_name))
+            return [SimpleNamespace(id="v", content=f"vector corpus {self.owner}", metadata={}, score=1.0)]
+
+    monkeypatch.setattr(database_retrievers, "create_from_settings_for_user", VectorStore)
+    retrieve_vector = database_retrievers.MediaDBRetriever._retrieve_vector
+
+    async def retrieve_with_local_embedding(self, query, *args, **kwargs):
+        return await retrieve_vector(self, query, *args, query_vector=[1.0], **kwargs)
+
+    monkeypatch.setattr(database_retrievers.MediaDBRetriever, "_retrieve_vector", retrieve_with_local_embedding)
+    for owner in owners:
+        with managed_media_database(owner, db_path=execution.get_user_media_db_path(owner)) as media:
+            media.add_media_with_keywords(
+                url=f"local://{owner}",
+                title="Scopeprobe",
+                content=f"Scopeprobe SQL corpus {owner}",
+                media_type="document",
+                keywords=[],
+            )
+
+    async def run_job(owner):
+        db = EvaluationsDatabase(str(DatabasePaths.get_evaluations_db_path(owner)))
+        service = RecipeRunsService(db=db, user_id=owner)
+        baseline_config = _rag_run_config()
+        baseline_config["corpus_scope"] = {"sources": ["media_db"]}
+        baseline = service.create_run(
+            "rag_retrieval_tuning", dataset=[{"query": "Scopeprobe"}], run_config=baseline_config
+        )
+        db.update_recipe_run(
+            baseline.run_id,
+            metadata={
+                **baseline.metadata,
+                "recipe_report": {"best_overall": {"candidate_id": "baseline"}},
+            },
+        )
+        sample = {**_rag_answer_quality_dataset()[0], "query": "Scopeprobe"}
+        record = service.create_run(
+            "rag_answer_quality",
+            dataset=[sample],
+            run_config={**_rag_answer_quality_live_run_config(), "retrieval_baseline_ref": baseline.run_id},
+            force_rerun=True,
+        )
+        result = await handle_recipe_run_job_async(
+            {
+                "id": record.run_id,
+                "owner_user_id": owner,
+                "payload": build_recipe_run_job_payload(
+                    run_id=record.run_id,
+                    recipe_id=record.recipe_id,
+                ),
+            },
+        )
+        assert result["reused"] is False
+        assert result["status"] == "completed"
+        completed = db.get_recipe_run(record.run_id)
+        rows = completed.metadata["candidate_results"][0]["sample_results"][0]["retrieved_contexts"]
+        return " ".join(row["text"] for row in rows)
+
+    for _ in range(2):
+        results = await asyncio.gather(*(run_job(owner) for owner in owners))
+        for owner, texts in zip(owners, results, strict=True):
+            assert f"SQL corpus {owner}" in texts
+            assert f"vector corpus {owner}" in texts
+            assert all(f"corpus {other}" not in texts for other in owners if other != owner)
+    assert sorted(calls) == [(owner, f"user_{owner}_media_embeddings") for owner in owners]
+    caches = list(semantic_cache._SHARED_CACHES.values())
+    assert len(caches) == len(owners)
+    assert [cache.get_stats()["exact_hits"] for cache in caches] == [1, 1]
 
 
 def test_handle_recipe_run_job_fails_rag_answer_quality_live_mode_when_baseline_cannot_be_resolved(
@@ -677,10 +866,11 @@ def test_handle_recipe_run_job_fails_rag_answer_quality_live_mode_when_baseline_
     import tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker as worker
     import tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality_execution as execution
 
-    async def _unexpected_unified_rag_pipeline(**kwargs):
+    async def _unexpected_unified_rag_pipeline(rcfg):
+        kwargs = rcfg.as_kwargs()
         raise AssertionError(f"live retrieval should not execute when baseline resolution fails: {kwargs}")
 
-    monkeypatch.setattr(execution, "unified_rag_pipeline", _unexpected_unified_rag_pipeline)
+    monkeypatch.setattr(execution, "run_rag_pipeline", _unexpected_unified_rag_pipeline)
 
     with pytest.raises(RecipeRunJobError, match="retrieval_baseline_ref") as exc_info:
         worker.handle_recipe_run_job(
@@ -736,7 +926,9 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_fixed_mode_with_run_l
         system_message=None,
         temp=None,
         model_override=None,
+        llm_surface=None,
     ) -> str:
+        assert llm_surface == "evaluations"  # the candidate's output is generation, not a judge
         del prompt, user_prompt, api_key, system_message, temp
         if provider == "openai":
             assert model_override == "gpt-4.1-mini"
@@ -1215,7 +1407,8 @@ async def test_run_recipe_run_jobs_worker_stops_sdk_when_stop_event_is_set(monke
         def stop(self) -> None:
             observed["stopped"] = True
 
-        async def run(self, *, handler) -> None:
+        async def run(self, *, handler, job_type) -> None:
+            assert job_type == RECIPE_RUN_JOB_TYPE  # nosec B101 - pytest declared recipe claim assertion.
             while not observed["stopped"]:
                 await asyncio.sleep(0)
 

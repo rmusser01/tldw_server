@@ -7,9 +7,11 @@ Handles WebSocket and HTTP connections with production-ready features.
 import asyncio
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
+import threading
 from collections import deque
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -22,8 +24,13 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import is_single_user_ip_allowed
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, is_single_user_profile_mode
+from tldw_Server_API.app.core.Slides.standalone_html_validation_pool import (
+    STANDALONE_HTML_VALIDATION_POOL_METADATA_KEY,
+)
+from tldw_Server_API.app.core.Utils.app_services import app_services
 
 from .auth.rate_limiter import RateLimitExceeded
+from .auth_scope import project_authenticated_execution_scope
 from .config import get_config, get_config_warnings, validate_config
 from .interfaces.runtime import MCPRuntimeDependencies, WebSocketStream
 from .jsonrpc_transport import (
@@ -36,11 +43,12 @@ from .jsonrpc_transport import (
 )
 from .module_surface import describe_module_surface
 from .protocol import MCPError, MCPProtocol, MCPRequest, MCPResponse, RequestContext, _trusted_compat_claims_metadata
+from .protocol_types import AuthenticatedExecutionScope
 from .security.ip_filter import get_ip_access_controller
 from .security.request_guards import enforce_client_certificate_headers
+from .transport.guarded_slides_websocket import guarded_slides_websocket_metadata
 
 _MCP_SERVER_NONCRITICAL_EXCEPTIONS = (
-    asyncio.CancelledError,
     asyncio.TimeoutError,
     AssertionError,
     AttributeError,
@@ -66,6 +74,62 @@ _AUTHNZ_TOKEN_DETECTION_EXCEPTIONS = _MCP_SERVER_NONCRITICAL_EXCEPTIONS
 
 _ENV_PLACEHOLDER_RE = re.compile(r"^\$\{(?P<name>[A-Z0-9_]+)(?::-(?P<default>.*))?\}$")
 _JSONRPC_EXPLICIT_NULL_ID_PREFIX = "__tldw_ws_jsonrpc_explicit_null_id_"
+_DEFERRED_MODULE_SHUTDOWN_WAIT_SECONDS = 15.0
+
+
+class _ModuleShutdownFailure(RuntimeError):
+    """Private marker for a contained module teardown failure."""
+
+
+def _safe_exception_family(exc: BaseException) -> str:
+    """Return a bounded inert exception family for lifecycle logs."""
+
+    try:
+        name = type(exc).__name__
+        if (
+            type(name) is str
+            and 1 <= len(name) <= 64
+            and name.isascii()
+            and (name[0].isalpha() or name[0] == "_")
+            and all(character.isalnum() or character == "_" for character in name)
+        ):
+            return name
+    except BaseException:  # noqa: BLE001 - hostile exceptions cannot break teardown.
+        return "Exception"
+    return "Exception"
+
+
+async def _await_owned_shutdown_task(
+    task: asyncio.Task[None],
+    deferred_cancellation: asyncio.CancelledError | None,
+) -> tuple[asyncio.CancelledError | None, Exception | None]:
+    cancellation = deferred_cancellation
+    while True:
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            if cancellation is None:
+                cancellation = exc
+            if task.done():
+                if task.cancelled():
+                    return cancellation, None
+                try:
+                    task.result()
+                except asyncio.CancelledError:
+                    return cancellation, None
+                except Exception as task_exc:  # noqa: BLE001 - caller logs safe family only.
+                    return cancellation, task_exc
+                return cancellation, None
+        except Exception as exc:  # noqa: BLE001 - teardown errors are contained by the caller.
+            return cancellation, exc
+        else:
+            return cancellation, None
+
+
+def _websocket_transport_metadata(scope: dict[str, Any]) -> dict[str, Any]:
+    """Copy trusted guarded-protocol state from an ASGI WebSocket scope."""
+
+    return guarded_slides_websocket_metadata(scope)
 
 
 def _is_authnz_exception(exc: Exception) -> bool:
@@ -184,7 +248,13 @@ class WebSocketConnection:
         session_id: Optional[str] = None,
         workspace_id: Optional[str] = None,
         cwd: Optional[str] = None,
+        server_auth_scope: AuthenticatedExecutionScope | None = None,
     ):
+        if server_auth_scope is not None and not isinstance(
+            server_auth_scope,
+            AuthenticatedExecutionScope,
+        ):
+            raise TypeError("server_auth_scope must be an AuthenticatedExecutionScope or None")
         self.websocket = websocket
         self.connection_id = connection_id
         self.client_id = client_id
@@ -193,6 +263,7 @@ class WebSocketConnection:
         self.session_id = session_id or connection_id
         self.workspace_id = workspace_id
         self.cwd = cwd
+        self.server_auth_scope = server_auth_scope
         self.connected_at = datetime.now(timezone.utc)
         self.last_activity = self.connected_at
         self.message_count = 0
@@ -217,7 +288,9 @@ class WebSocketConnection:
             self.message_count += 1
             return data
         except _MCP_SERVER_NONCRITICAL_EXCEPTIONS as e:
-            logger.bind(connection_id=self.connection_id).error(f"Error receiving from WebSocket {self.connection_id}: {e}")
+            logger.bind(connection_id=self.connection_id).error(
+                f"Error receiving from WebSocket {self.connection_id}: {e}"
+            )
             self.error_count += 1
             raise
 
@@ -232,6 +305,7 @@ class WebSocketConnection:
 @dataclass
 class SessionData:
     """Lightweight in-memory session state for HTTP/WS MCP sessions."""
+
     session_id: str
     user_id: Optional[str] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -306,9 +380,13 @@ class MCPServer:
         self._initialize_lock = asyncio.Lock()
         self.startup_time = datetime.now(timezone.utc)
         self.shutdown_event = asyncio.Event()
+        self._configured_modules_for_status: dict[str, dict[str, Any]] = {}
 
         # Background tasks
         self.background_tasks: set[asyncio.Task] = set()
+        self._resource_shutdown_task: asyncio.Task[None] | None = None
+        self._module_shutdown_task: asyncio.Task[None] | None = None
+        self._module_shutdown_complete = False
         self.lifecycle_guard.register_shutdown_transport_family(
             "mcp.websocket",
             active_count=self.get_active_connection_count,
@@ -357,20 +435,6 @@ class MCPServer:
             )
             return False
 
-    def _is_test_mode(self) -> bool:
-        """Return whether the host reports test mode for MCP behavior gates."""
-        try:
-            return bool(self.environment_flags_provider.is_test_mode())
-        except _MCP_SERVER_NONCRITICAL_EXCEPTIONS:
-            return False
-
-    def _is_explicit_pytest_runtime(self) -> bool:
-        """Return whether the host reports an explicit pytest runtime."""
-        try:
-            return bool(self.environment_flags_provider.is_explicit_pytest_runtime())
-        except _MCP_SERVER_NONCRITICAL_EXCEPTIONS:
-            return False
-
     def _should_use_single_user_api_key_compat(self) -> bool:
         """Return whether mounted WS should accept single-user API-key compatibility."""
         flag = os.getenv("MCP_SINGLE_USER_COMPAT_SHIM", "").strip().lower()
@@ -382,31 +446,6 @@ class MCPServer:
             logger.debug("MCP WS single-user profile detection failed closed", exc_info=True)
             return False
 
-    def _single_user_test_key_compat_allowed(self) -> bool:
-        """Return True when SINGLE_USER_TEST_API_KEY may be accepted by mounted WS."""
-        if not self._is_test_mode():
-            return False
-        env = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or os.getenv("ENV") or "").lower()
-        prod_flag = self._env_flag_enabled("tldw_production")
-        is_dev_ctx = bool(getattr(self.config, "debug_mode", False))
-        if self._is_explicit_pytest_runtime():
-            is_dev_ctx = True
-        if env in {"dev", "development", "test", "ci"}:
-            is_dev_ctx = True
-        if prod_flag:
-            is_dev_ctx = False
-        if not is_dev_ctx:
-            logger.error(
-                "TEST_MODE enabled outside dev/test context; refusing SINGLE_USER_TEST_API_KEY",
-                extra={
-                    "audit": True,
-                    "env": env,
-                    "debug_mode": bool(getattr(self.config, "debug_mode", False)),
-                },
-            )
-            return False
-        return True
-
     def _single_user_compat_auth_via(self, api_key: Optional[str], *, client_ip: Optional[str]) -> Optional[str]:
         """Return mounted WS single-user compatibility auth source for an API key."""
         if not api_key or not self._should_use_single_user_api_key_compat():
@@ -414,12 +453,9 @@ class MCPServer:
         try:
             settings = get_settings()
             primary_key = getattr(settings, "SINGLE_USER_API_KEY", None)
-            test_key = os.getenv("SINGLE_USER_TEST_API_KEY")
             auth_via: Optional[str] = None
             if primary_key and secrets.compare_digest(api_key, str(primary_key)):
                 auth_via = "single_user_api_key"
-            elif test_key and self._single_user_test_key_compat_allowed() and secrets.compare_digest(api_key, test_key):
-                auth_via = "single_user_test_api_key"
             if auth_via is None:
                 return None
             if not is_single_user_ip_allowed(client_ip, settings):
@@ -465,6 +501,33 @@ class MCPServer:
         """Return True when an env flag is set to a common disabled value."""
         return os.getenv(name, "").strip().lower() in {"0", "false", "off", "no", "n"}
 
+    @staticmethod
+    def _module_status_entry(module_config: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """Return a sanitized status entry for a configured module."""
+        module_id = str(module_config.get("id") or "").strip()
+        if not module_id:
+            return None
+        enabled = bool(module_config.get("enabled", True))
+        return module_id, {
+            "enabled": enabled,
+            "status": "not_loaded" if enabled else "disabled",
+            "name": str(module_config.get("name") or module_id),
+            "department": str(module_config.get("department") or "general"),
+        }
+
+    def _remember_configured_modules_for_status(self, modules: list[Any]) -> None:
+        """Store sanitized configured-module metadata for status reporting."""
+        remembered: dict[str, dict[str, Any]] = {}
+        for module_config in modules:
+            if not isinstance(module_config, dict):
+                continue
+            entry = self._module_status_entry(module_config)
+            if entry is None:
+                continue
+            module_id, payload = entry
+            remembered[module_id] = payload
+        self._configured_modules_for_status = remembered
+
     def _default_media_db_path(self) -> str:
         """Return the host-provided default media DB path for module config."""
         try:
@@ -480,15 +543,9 @@ class MCPServer:
         """Create the host websocket stream wrapper for an accepted MCP session."""
         return self.websocket_stream_factory(
             websocket,
-            heartbeat_interval_s=(
-                float(self.config.ws_ping_interval)
-                if self.config.ws_ping_interval
-                else None
-            ),
+            heartbeat_interval_s=(float(self.config.ws_ping_interval) if self.config.ws_ping_interval else None),
             idle_timeout_s=(
-                float(self.config.ws_idle_timeout_seconds)
-                if self.config.ws_idle_timeout_seconds
-                else None
+                float(self.config.ws_idle_timeout_seconds) if self.config.ws_idle_timeout_seconds else None
             ),
             close_on_done=True,
             labels={"component": "mcp", "endpoint": "mcp_ws"},
@@ -518,6 +575,7 @@ class MCPServer:
             if not text:
                 return text
             import re as _re
+
             text = _re.sub(r"(Bearer)\s+[A-Za-z0-9._\-~+/=]+", r"\1 ****", text, flags=_re.IGNORECASE)
             patterns = [
                 r"(api[_-]?key)\s*[:=]\s*([^\s,;]+)",
@@ -540,6 +598,7 @@ class MCPServer:
         return {
             "degraded": "module_degraded",
             "inactive": "module_inactive",
+            "not_loaded": "module_not_loaded",
             "unhealthy": "module_unhealthy",
             "error": "module_error",
         }.get(normalized, "module_problem")
@@ -564,6 +623,7 @@ class MCPServer:
         for module_id, health in health_results.items():
             status_value = getattr(getattr(health, "status", ""), "value", getattr(health, "status", ""))
             status = str(status_value or "unknown")
+            seen.add(module_id)
             if status == "healthy":
                 continue
             raw_reason = str(getattr(health, "message", "") or "").strip()
@@ -599,6 +659,18 @@ class MCPServer:
                     self._mask_secrets(raw_reason),
                 )
             problems.append(self._problem_module_entry(module_id, status, source="registration"))
+            seen.add(module_id)
+
+        for module_id, payload in sorted(self._configured_modules_for_status.items()):
+            if module_id in seen or not isinstance(payload, dict):
+                continue
+            if payload.get("enabled") is not True:
+                continue
+            status = str(payload.get("status") or "not_loaded")
+            if status not in {"not_loaded", "inactive"}:
+                continue
+            problems.append(self._problem_module_entry(module_id, status, source="configuration"))
+            seen.add(module_id)
 
         return problems
 
@@ -615,7 +687,8 @@ class MCPServer:
 
             try:
                 # Fail fast on insecure production configurations
-                _test_mode = self._is_test_mode() or self._is_explicit_pytest_runtime()
+                flags = self.environment_flags_provider
+                _test_mode = flags.is_test_mode() or flags.is_explicit_pytest_runtime()
                 if not self.config.debug_mode and not _test_mode:
                     ok = validate_config()
                     if not ok:
@@ -623,7 +696,9 @@ class MCPServer:
                 # Warn if demo auth is enabled in a non-debug environment
                 try:
                     if self._env_flag_enabled("MCP_ENABLE_DEMO_AUTH") and not self.config.debug_mode:
-                        logger.warning("MCP_ENABLE_DEMO_AUTH is enabled - for development only; DO NOT USE IN PRODUCTION")
+                        logger.warning(
+                            "MCP_ENABLE_DEMO_AUTH is enabled - for development only; DO NOT USE IN PRODUCTION"
+                        )
                 except _MCP_SERVER_NONCRITICAL_EXCEPTIONS:
                     pass
                 # Start module health monitoring
@@ -659,40 +734,227 @@ class MCPServer:
         except _MCP_SERVER_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Seed default MCP permissions failed: {self._mask_secrets(str(e))}")
 
-    async def shutdown(self):
-        """Gracefully shutdown the server"""
-        logger.info("Shutting down MCP Server")
+    async def _shutdown_modules_best_effort(self) -> None:
+        failed = False
+        try:
+            await self.module_registry.shutdown_all()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - teardown is best effort.
+            logger.warning(
+                "MCP module shutdown failed error_type={error_type}",
+                error_type=_safe_exception_family(exc),
+            )
+            failed = True
+        if failed:
+            raise _ModuleShutdownFailure from None
 
-        # Signal shutdown
-        self.shutdown_event.set()
+    async def _shutdown_modules_after_protocol(self) -> None:
+        await self.protocol.wait_for_shutdown_completion()
+        await self._shutdown_modules_best_effort()
 
-        # Close all WebSocket connections
-        await self._close_all_connections()
+    def _module_shutdown_done(self, task: asyncio.Task[None]) -> None:
+        owns_task = self._module_shutdown_task is task
+        if owns_task:
+            self._module_shutdown_task = None
+        try:
+            error = task.exception()
+        except asyncio.CancelledError as exc:
+            logger.warning(
+                "MCP deferred module shutdown failed error_type={error_type}",
+                error_type=_safe_exception_family(exc),
+            )
+            return
+        if error is not None:
+            logger.warning(
+                "MCP deferred module shutdown failed error_type={error_type}",
+                error_type=_safe_exception_family(error),
+            )
+            return
+        if owns_task:
+            self._module_shutdown_complete = True
 
-        # Cancel background tasks
+    def _start_module_shutdown(self, *, deferred: bool) -> asyncio.Task[None] | None:
+        if self._module_shutdown_complete:
+            return None
+        current = self._module_shutdown_task
+        if current is not None:
+            if not current.done():
+                return current
+            if not current.cancelled() and current.exception() is None:
+                return current
+            self._module_shutdown_task = None
+        operation = (
+            self._shutdown_modules_after_protocol()
+            if deferred
+            else self._shutdown_modules_best_effort()
+        )
+        task = asyncio.create_task(operation, name="mcp-module-registry-shutdown")
+        self._module_shutdown_task = task
+        task.add_done_callback(self._module_shutdown_done)
+        return task
+
+    def _start_resource_shutdown(self) -> asyncio.Task[None]:
+        current = self._resource_shutdown_task
+        if current is not None:
+            if not current.done():
+                return current
+            if not current.cancelled() and current.exception() is None:
+                return current
+        task = asyncio.create_task(
+            self._shutdown_resources(),
+            name="mcp-server-resource-shutdown",
+        )
+        self._resource_shutdown_task = task
+        return task
+
+    async def _shutdown_resources(self) -> None:
+        try:
+            await self._close_all_connections()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - cleanup continues through ordinary failures.
+            logger.warning(
+                "MCP connection shutdown failed error_type={error_type}",
+                error_type=_safe_exception_family(exc),
+            )
+
         for task in self.background_tasks:
             task.cancel()
-
-        # Wait for tasks to complete
         if self.background_tasks:
             await asyncio.gather(*self.background_tasks, return_exceptions=True)
 
-        # Shutdown modules
-        await self.module_registry.shutdown_all()
+        try:
+            await self.protocol.shutdown()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - failure cannot skip module teardown.
+            logger.warning(
+                "MCP idempotency shutdown failed error_type={error_type}",
+                error_type=_safe_exception_family(exc),
+            )
 
+        defer_modules = self.protocol.has_pending_shutdown_work
+        module_task = self._start_module_shutdown(deferred=defer_modules)
         self.initialized = False
-        logger.info("MCP Server shutdown complete")
+        if defer_modules:
+            logger.warning(
+                "MCP module shutdown deferred pending_idempotency=true",
+            )
+        elif module_task is not None:
+            await module_task
+
+        logger.info(
+            "MCP Server shutdown complete module_cleanup={module_cleanup}",
+            module_cleanup="deferred" if defer_modules else "complete",
+        )
+
+    async def shutdown(self):
+        """Gracefully shutdown the server."""
+        logger.info("Shutting down MCP Server")
+        self.shutdown_event.set()
+
+        cleanup_task = self._start_resource_shutdown()
+        deferred_cancellation, cleanup_error = await _await_owned_shutdown_task(
+            cleanup_task,
+            None,
+        )
+        if cleanup_error is not None:
+            logger.warning(
+                "MCP resource shutdown failed error_type={error_type}",
+                error_type=_safe_exception_family(cleanup_error),
+            )
+        else:
+            defer_modules = self.protocol.has_pending_shutdown_work
+            module_task = self._start_module_shutdown(deferred=defer_modules)
+            if module_task is not None and not defer_modules:
+                deferred_cancellation, _module_error = await _await_owned_shutdown_task(
+                    module_task,
+                    deferred_cancellation,
+                )
+        if deferred_cancellation is not None:
+            raise deferred_cancellation
+
+    async def wait_for_shutdown_completion(
+        self,
+        *,
+        timeout_seconds: float = _DEFERRED_MODULE_SHUTDOWN_WAIT_SECONDS,
+    ) -> bool:
+        """Boundedly wait for any deferred module-registry teardown."""
+
+        if (
+            type(timeout_seconds) not in (int, float)
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError("timeout_seconds must be a positive finite number")
+
+        task = self._module_shutdown_task
+        if task is None:
+            return self._module_shutdown_complete
+
+        deadline = asyncio.get_running_loop().time() + float(timeout_seconds)
+        deferred_cancellation: asyncio.CancelledError | None = None
+        completed = False
+        while True:
+            if task.done():
+                completed = not task.cancelled()
+                if completed:
+                    try:
+                        task.result()
+                    except asyncio.CancelledError:
+                        completed = False
+                    except Exception as exc:  # noqa: BLE001 - teardown errors stay contained and logged.
+                        logger.debug(
+                            "MCP deferred module shutdown completion failed "
+                            "error_type={error_type}",
+                            error_type=_safe_exception_family(exc),
+                        )
+                        completed = False
+                break
+
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=remaining)
+            except TimeoutError:
+                break
+            except asyncio.CancelledError as exc:
+                if deferred_cancellation is None:
+                    deferred_cancellation = exc
+            except Exception as exc:  # noqa: BLE001 - teardown errors stay contained and logged.
+                logger.debug(
+                    "MCP deferred module shutdown completion failed "
+                    "error_type={error_type}",
+                    error_type=_safe_exception_family(exc),
+                )
+                completed = False
+                break
+            else:
+                completed = True
+                break
+
+        if not completed and not task.done():
+            logger.warning(
+                "MCP deferred module shutdown wait timed out timeout_seconds={timeout_seconds}",
+                timeout_seconds=float(timeout_seconds),
+            )
+        if deferred_cancellation is not None:
+            raise deferred_cancellation
+        return completed
 
     async def _register_default_modules(self):
         """Register default modules via config/env-driven loader"""
         # Autoload modules from YAML config and/or MCP_MODULES env var
         try:
             import importlib
+
             # Lazy import yaml to avoid hard dependency during tests if not installed
             try:
                 import yaml  # type: ignore
             except _MCP_SERVER_NONCRITICAL_EXCEPTIONS:
-                yaml = None  # type: ignore
+                yaml = None
 
             modules_to_load = []
 
@@ -712,9 +974,7 @@ class MCPServer:
                 except _MCP_SERVER_NONCRITICAL_EXCEPTIONS as e:
                     logger.error(f"Failed to read MCP modules YAML {cfg_path}: {e}")
             elif os.path.exists(cfg_path) and yaml is None:
-                logger.warning(
-                    f"MCP modules config found at {cfg_path} but PyYAML not installed; skipping"
-                )
+                logger.warning(f"MCP modules config found at {cfg_path} but PyYAML not installed; skipping")
 
             # 2) Environment variable list (comma-separated)
             # Example: MCP_MODULES="media=tldw_Server_API.app.core.MCP_unified.modules.implementations.media_module:MediaModule"
@@ -723,38 +983,23 @@ class MCPServer:
                 for item in [s for s in env_spec.split(",") if s.strip()]:
                     try:
                         mod_id, class_ref = item.split("=", 1)
-                        modules_to_load.append({
-                            "id": mod_id.strip(),
-                            "class": class_ref.strip(),
-                            "enabled": True,
-                        })
+                        modules_to_load.append(
+                            {
+                                "id": mod_id.strip(),
+                                "class": class_ref.strip(),
+                                "enabled": True,
+                            }
+                        )
                     except ValueError:
                         logger.warning(f"Invalid MCP_MODULES item format: '{item}'")
 
             # 3) Optional default: enable media module if flag is set and nothing else specified
             enable_media_flag = self._env_flag_enabled("MCP_ENABLE_MEDIA_MODULE")
-            test_mode = self._is_test_mode()
+            test_mode = self.environment_flags_provider.is_test_mode()
             if enable_media_flag and not modules_to_load:
                 default_media_path = self._default_media_db_path()
-                modules_to_load.append({
-                    "id": "media",
-                    "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.media_module:MediaModule",
-                    "enabled": True,
-                    "name": "Media",
-                    "version": "1.0.0",
-                    "department": "media",
-                    "settings": {
-                        "db_path": default_media_path,
-                        "cache_ttl": 300,
-                    },
-                })
-                logger.info("MCP_ENABLE_MEDIA_MODULE=true; queuing MediaModule for registration")
-
-            # 4) Test convenience: default-enable media module when TEST_MODE unless explicitly disabled
-            if test_mode and not any(m.get("id") == "media" for m in modules_to_load):
-                if not self._env_flag_explicitly_disabled("MCP_ENABLE_MEDIA_MODULE"):
-                    default_media_path = self._default_media_db_path()
-                    modules_to_load.append({
+                modules_to_load.append(
+                    {
                         "id": "media",
                         "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.media_module:MediaModule",
                         "enabled": True,
@@ -765,90 +1010,138 @@ class MCPServer:
                             "db_path": default_media_path,
                             "cache_ttl": 300,
                         },
-                    })
+                    }
+                )
+                logger.info("MCP_ENABLE_MEDIA_MODULE=true; queuing MediaModule for registration")
+
+            # 4) Test convenience: default-enable media module when TEST_MODE unless explicitly disabled
+            if test_mode and not any(m.get("id") == "media" for m in modules_to_load):
+                if not self._env_flag_explicitly_disabled("MCP_ENABLE_MEDIA_MODULE"):
+                    default_media_path = self._default_media_db_path()
+                    modules_to_load.append(
+                        {
+                            "id": "media",
+                            "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.media_module:MediaModule",
+                            "enabled": True,
+                            "name": "Media",
+                            "version": "1.0.0",
+                            "department": "media",
+                            "settings": {
+                                "db_path": default_media_path,
+                                "cache_ttl": 300,
+                            },
+                        }
+                    )
                     logger.info("TEST_MODE auto-enabled MediaModule for deterministic tool catalogs")
 
-            # 5) Filesystem module is enabled by default for workspace-bounded fs primitives.
-            if os.getenv("MCP_ENABLE_FILESYSTEM_MODULE", "true").strip().lower() not in {"0", "false", "off", "no", "n"}:
-                if not any(m.get("id") == "filesystem" for m in modules_to_load if isinstance(m, dict)):
-                    modules_to_load.append({
-                        "id": "filesystem",
-                        "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.filesystem_module:FilesystemModule",
-                        "enabled": True,
-                        "name": "Filesystem",
-                        "version": "1.0.0",
-                        "department": "management",
-                        "settings": {},
-                    })
-                    logger.info("MCP filesystem module enabled by default; queuing FilesystemModule for registration")
+            # 5) Filesystem module requires explicit opt-in for workspace-bounded fs primitives.
+            if not any(m.get("id") == "filesystem" for m in modules_to_load if isinstance(m, dict)):
+                if self._env_flag_enabled("MCP_ENABLE_FILESYSTEM_MODULE"):
+                    modules_to_load.append(
+                        {
+                            "id": "filesystem",
+                            "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.filesystem_module:FilesystemModule",
+                            "enabled": True,
+                            "name": "Filesystem",
+                            "version": "1.0.0",
+                            "department": "management",
+                            "settings": {},
+                        }
+                    )
+                    logger.info("MCP_ENABLE_FILESYSTEM_MODULE=true; queuing FilesystemModule for registration")
+                else:
+                    modules_to_load.append(
+                        {
+                            "id": "filesystem",
+                            "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.filesystem_module:FilesystemModule",
+                            "enabled": False,
+                            "name": "Filesystem",
+                            "version": "1.0.0",
+                            "department": "management",
+                            "settings": {},
+                        }
+                    )
+                    logger.info(
+                        "MCP filesystem module available but disabled; set MCP_ENABLE_FILESYSTEM_MODULE=true or enable it in YAML to opt in"
+                    )
 
             # 6) Optional: Git module - disabled by default
             if self._env_flag_enabled("MCP_ENABLE_GIT_MODULE"):
                 if not any(m.get("id") == "git" for m in modules_to_load if isinstance(m, dict)):
-                    modules_to_load.append({
-                        "id": "git",
-                        "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.git_module:GitModule",
-                        "enabled": True,
-                        "name": "Git",
-                        "version": "1.0.0",
-                        "department": "management",
-                        "settings": {},
-                    })
+                    modules_to_load.append(
+                        {
+                            "id": "git",
+                            "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.git_module:GitModule",
+                            "enabled": True,
+                            "name": "Git",
+                            "version": "1.0.0",
+                            "department": "management",
+                            "settings": {},
+                        }
+                    )
                     logger.info("MCP_ENABLE_GIT_MODULE=true; queuing GitModule for registration")
 
             # 6b) Optional: Web fetch module - disabled by default (external network).
             if self._env_flag_enabled("MCP_ENABLE_WEB_FETCH_MODULE"):
                 if not any(m.get("id") == "web_fetch" for m in modules_to_load if isinstance(m, dict)):
-                    modules_to_load.append({
-                        "id": "web_fetch",
-                        "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.web_fetch_module:WebFetchModule",
-                        "enabled": True,
-                        "name": "WebFetch",
-                        "version": "1.0.0",
-                        "department": "research",
-                        "settings": {},
-                    })
+                    modules_to_load.append(
+                        {
+                            "id": "web_fetch",
+                            "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.web_fetch_module:WebFetchModule",
+                            "enabled": True,
+                            "name": "WebFetch",
+                            "version": "1.0.0",
+                            "department": "research",
+                            "settings": {},
+                        }
+                    )
                     logger.info("MCP_ENABLE_WEB_FETCH_MODULE=true; queuing WebFetchModule for registration")
 
             # 6c) Optional: Web search module - disabled by default (external network).
             if self._env_flag_enabled("MCP_ENABLE_WEB_SEARCH_MODULE"):
                 if not any(m.get("id") == "web_search" for m in modules_to_load if isinstance(m, dict)):
-                    modules_to_load.append({
-                        "id": "web_search",
-                        "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.web_search_module:WebSearchModule",
-                        "enabled": True,
-                        "name": "WebSearch",
-                        "version": "1.0.0",
-                        "department": "research",
-                        "settings": {},
-                    })
+                    modules_to_load.append(
+                        {
+                            "id": "web_search",
+                            "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.web_search_module:WebSearchModule",
+                            "enabled": True,
+                            "name": "WebSearch",
+                            "version": "1.0.0",
+                            "department": "research",
+                            "settings": {},
+                        }
+                    )
                     logger.info("MCP_ENABLE_WEB_SEARCH_MODULE=true; queuing WebSearchModule for registration")
 
             # 6d) Optional: Web research module - disabled by default (composes search + fetch).
             if self._env_flag_enabled("MCP_ENABLE_WEB_RESEARCH_MODULE"):
                 if not any(m.get("id") == "web_research" for m in modules_to_load if isinstance(m, dict)):
-                    modules_to_load.append({
-                        "id": "web_research",
-                        "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.web_research_module:WebResearchModule",
-                        "enabled": True,
-                        "name": "WebResearch",
-                        "version": "1.0.0",
-                        "department": "research",
-                        "settings": {},
-                    })
+                    modules_to_load.append(
+                        {
+                            "id": "web_research",
+                            "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.web_research_module:WebResearchModule",
+                            "enabled": True,
+                            "name": "WebResearch",
+                            "version": "1.0.0",
+                            "department": "research",
+                            "settings": {},
+                        }
+                    )
                     logger.info("MCP_ENABLE_WEB_RESEARCH_MODULE=true; queuing WebResearchModule for registration")
 
             # 7) Optional: Sandbox module (code interpreter) - disabled by default
             if self._env_flag_enabled("MCP_ENABLE_SANDBOX_MODULE"):
-                modules_to_load.append({
-                    "id": "sandbox",
-                    "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.sandbox_module:SandboxModule",
-                    "enabled": True,
-                    "name": "Sandbox Engine",
-                    "version": "1.0.0",
-                    "department": "management",
-                    "settings": {},
-                })
+                modules_to_load.append(
+                    {
+                        "id": "sandbox",
+                        "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.sandbox_module:SandboxModule",
+                        "enabled": True,
+                        "name": "Sandbox Engine",
+                        "version": "1.0.0",
+                        "department": "management",
+                        "settings": {},
+                    }
+                )
                 logger.info("MCP_ENABLE_SANDBOX_MODULE=true; queuing SandboxModule for registration")
 
             # 8) Optional: Browser CDP module - enabled by explicit flag or configured CDP URL.
@@ -857,28 +1150,47 @@ class MCPServer:
             browser_cdp_enabled = self._env_flag_enabled("MCP_ENABLE_BROWSER_CDP_MODULE")
             if not browser_cdp_disabled and (browser_cdp_enabled or browser_cdp_url):
                 if not any(m.get("id") == "browser_cdp" for m in modules_to_load if isinstance(m, dict)):
-                    modules_to_load.append({
-                        "id": "browser_cdp",
-                        "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.browser_cdp_module:BrowserCDPModule",
-                        "enabled": True,
-                        "name": "Browser CDP",
-                        "version": "1.0.0",
-                        "department": "browser",
-                        "settings": {
-                            "debugger_url": "${MCP_BROWSER_CDP_URL:-}",
-                            "request_timeout_seconds": "${MCP_BROWSER_CDP_REQUEST_TIMEOUT_SECONDS:-3.0}",
-                            "observation_window_ms": "${MCP_BROWSER_CDP_OBSERVATION_WINDOW_MS:-250}",
-                            "max_observation_window_ms": "${MCP_BROWSER_CDP_MAX_OBSERVATION_WINDOW_MS:-5000}",
-                            "max_events": "${MCP_BROWSER_CDP_MAX_EVENTS:-100}",
-                            "max_snapshot_nodes": "${MCP_BROWSER_CDP_MAX_SNAPSHOT_NODES:-200}",
-                            "screenshot_max_bytes": "${MCP_BROWSER_CDP_SCREENSHOT_MAX_BYTES:-2000000}",
-                            "allow_non_loopback": "${MCP_BROWSER_CDP_ALLOW_NON_LOOPBACK:-false}",
-                        },
-                    })
+                    modules_to_load.append(
+                        {
+                            "id": "browser_cdp",
+                            "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.browser_cdp_module:BrowserCDPModule",
+                            "enabled": True,
+                            "name": "Browser CDP",
+                            "version": "1.0.0",
+                            "department": "browser",
+                            "settings": {
+                                "debugger_url": "${MCP_BROWSER_CDP_URL:-}",
+                                "request_timeout_seconds": "${MCP_BROWSER_CDP_REQUEST_TIMEOUT_SECONDS:-3.0}",
+                                "observation_window_ms": "${MCP_BROWSER_CDP_OBSERVATION_WINDOW_MS:-250}",
+                                "max_observation_window_ms": "${MCP_BROWSER_CDP_MAX_OBSERVATION_WINDOW_MS:-5000}",
+                                "max_events": "${MCP_BROWSER_CDP_MAX_EVENTS:-100}",
+                                "max_snapshot_nodes": "${MCP_BROWSER_CDP_MAX_SNAPSHOT_NODES:-200}",
+                                "screenshot_max_bytes": "${MCP_BROWSER_CDP_SCREENSHOT_MAX_BYTES:-2000000}",
+                                "allow_non_loopback": "${MCP_BROWSER_CDP_ALLOW_NON_LOOPBACK:-false}",
+                            },
+                        }
+                    )
                     logger.info("MCP browser CDP module enabled/configured; queuing BrowserCDPModule for registration")
+
+            # 9) Optional: RPG module for campaign/session orchestration tools.
+            if self._env_flag_enabled("MCP_ENABLE_RPG_MODULE"):
+                if not any(m.get("id") == "rpg" for m in modules_to_load if isinstance(m, dict)):
+                    modules_to_load.append({
+                        "id": "rpg",
+                        "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.rpg_module:RPGModule",
+                        "enabled": True,
+                        "name": "RPG",
+                        "version": "1.0.0",
+                        "department": "management",
+                        "settings": {},
+                    })
+                logger.info("MCP_ENABLE_RPG_MODULE=true; queuing RPGModule for registration")
+
+            self._remember_configured_modules_for_status(modules_to_load)
 
             # Register all specified modules
             from .modules.base import ModuleConfig  # Local import to avoid cycles
+
             for m in modules_to_load:
                 if not m or not isinstance(m, dict):
                     continue
@@ -890,13 +1202,9 @@ class MCPServer:
                     class_ref = m["class"]
                     module_path, class_name = class_ref.split(":", 1)
                     # Restrict module autoload to allowed namespace for safety
-                    allowed_prefixes = (
-                        "tldw_Server_API.app.core.MCP_unified.modules.implementations",
-                    )
+                    allowed_prefixes = ("tldw_Server_API.app.core.MCP_unified.modules.implementations",)
                     if not any(module_path.startswith(p) for p in allowed_prefixes):
-                        logger.warning(
-                            f"Blocked module autoload for '{class_ref}': outside allowed namespace"
-                        )
+                        logger.warning(f"Blocked module autoload for '{class_ref}': outside allowed namespace")
                         continue
                     cls = getattr(importlib.import_module(module_path), class_name)
 
@@ -915,6 +1223,7 @@ class MCPServer:
                         circuit_breaker_max_timeout=m.get("circuit_breaker_max_timeout", 300),
                         settings=_resolve_env_placeholders(m.get("settings", {})),
                         circuit_breaker_factory=self.dependencies.circuit_breaker_factory,
+                        tool_catalog_handler=self.protocol._handle_tools_list,
                     )
                     await self.module_registry.register_module(module_id, cls, mc)
                     logger.info(f"Registered MCP module: {module_id} ({class_ref})")
@@ -1104,6 +1413,7 @@ class MCPServer:
         mcp_session_id: Optional[str] = None,
         workspace_id: Optional[str] = None,
         cwd: Optional[str] = None,
+        runtime_metadata: Optional[dict[str, Any]] = None,
     ):
         """
         Handle a WebSocket connection.
@@ -1114,13 +1424,47 @@ class MCPServer:
             auth_token: Optional authentication token
         """
         connection_id = f"ws_{client_id or 'anonymous'}_{datetime.now().timestamp()}"
-        user_id = None
+        websocket_state = getattr(websocket, "state", None)
+        cookie_session_id = getattr(websocket_state, "single_user_session_id", None)
+        user_id = (
+            str(getattr(websocket_state, "user_id", "") or "")
+            if cookie_session_id is not None
+            else None
+        ) or None
+        server_auth_scope: AuthenticatedExecutionScope | None = None
         stable_session_id = _normalize_optional_text(mcp_session_id)
         workspace_key = _normalize_optional_text(workspace_id)
         cwd_key = _normalize_optional_text(cwd)
 
         controller = get_ip_access_controller()
-        metadata: dict[str, Any] = {}
+        scope = getattr(websocket, "scope", {})
+        metadata = _websocket_transport_metadata(
+            scope if isinstance(scope, dict) else {}
+        )
+        if isinstance(runtime_metadata, dict):
+            validation_pool = runtime_metadata.get(
+                STANDALONE_HTML_VALIDATION_POOL_METADATA_KEY
+            )
+            if validation_pool is not None:
+                metadata[
+                    STANDALONE_HTML_VALIDATION_POOL_METADATA_KEY
+                ] = validation_pool
+        if user_id is not None:
+            principal = getattr(websocket_state, "auth_principal", None)
+            try:
+                server_auth_scope = project_authenticated_execution_scope(
+                    authenticated_user_id=user_id,
+                    principal_user_id=getattr(principal, "user_id", None),
+                    principal_active_org_id=getattr(principal, "active_org_id", None),
+                    principal_active_team_id=getattr(principal, "active_team_id", None),
+                )
+            except ValueError:
+                await websocket.close(code=1008, reason="Authentication failed")
+                return
+            metadata["auth_via"] = "single_user_session"
+            metadata["single_user_session_id"] = cookie_session_id
+            metadata["roles"] = list(getattr(principal, "roles", []) or [])
+            metadata["permissions"] = list(getattr(principal, "permissions", []) or [])
         forwarded_for = websocket.headers.get("x-forwarded-for") or websocket.headers.get("X-Forwarded-For")
         real_ip = websocket.headers.get("x-real-ip") or websocket.headers.get("X-Real-IP")
         raw_remote_ip = None
@@ -1134,9 +1478,8 @@ class MCPServer:
         resolved_ip = controller.resolve_client_ip(raw_remote_ip, forwarded_for, real_ip)
         # Test harness mapping and bypass: allow WS in pytest/TEST_MODE and map 'testclient' to loopback
         try:
-            _is_test_env = bool(
-                self._is_explicit_pytest_runtime() or self._is_test_mode()
-            )
+            flags = self.environment_flags_provider
+            _is_test_env = bool(flags.is_explicit_pytest_runtime() or flags.is_test_mode())
         except _MCP_SERVER_NONCRITICAL_EXCEPTIONS:
             _is_test_env = False
         if resolved_ip == "testclient" or resolved_ip is None and _is_test_env:
@@ -1178,7 +1521,9 @@ class MCPServer:
         if (auth_token or api_key) and not self.config.ws_allow_query_auth:
             try:
                 # Emit a deprecation warning; ignore query tokens unless explicitly allowed
-                logger.warning("WS query-parameter authentication is disabled; pass Authorization bearer token or X-API-KEY header instead")
+                logger.warning(
+                    "WS query-parameter authentication is disabled; pass Authorization bearer token or X-API-KEY header instead"
+                )
             except _MCP_SERVER_NONCRITICAL_EXCEPTIONS:
                 pass
             auth_token = None
@@ -1214,14 +1559,25 @@ class MCPServer:
         if auth_token:
             ok = False
             authnz_token_failed = False
+            identity = None
             try:
                 # Try AuthNZ JWT first for consistency with HTTP endpoints
                 identity = await self.auth_provider.authenticate_authnz_websocket_token(
                     auth_token,
                     websocket=websocket,
                 )
-                if identity is not None and identity.user_id:
-                    user_id = identity.user_id
+                if identity is not None:
+                    if not identity.user_id:
+                        raise ValueError("Authenticated identity is missing a user ID")
+                    authenticated_user_id = identity.user_id
+                    authenticated_scope = project_authenticated_execution_scope(
+                        authenticated_user_id=authenticated_user_id,
+                        principal_user_id=authenticated_user_id,
+                        principal_active_org_id=identity.active_org_id,
+                        principal_active_team_id=identity.active_team_id,
+                    )
+                    user_id = authenticated_user_id
+                    server_auth_scope = authenticated_scope
                     ok = True
                     logger.info(f"WebSocket authenticated for user (AuthNZ JWT): {user_id}")
                     if identity.roles:
@@ -1235,6 +1591,9 @@ class MCPServer:
                         return
             except _MCP_SERVER_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"AuthNZ JWT auth failed: {self._mask_secrets(str(e))}")
+                if identity is not None:
+                    await websocket.close(code=1008, reason="Authentication failed")
+                    return
                 if self._is_authnz_access_token(auth_token):
                     authnz_token_failed = True
                     if not api_key:
@@ -1245,6 +1604,7 @@ class MCPServer:
                 try:
                     token_data = self.jwt_manager.verify_token(auth_token)
                     user_id = token_data.sub
+                    server_auth_scope = None
                     ok = True
                     logger.info(f"WebSocket authenticated for user (MCP JWT): {user_id}")
                     if token_data.roles:
@@ -1263,6 +1623,7 @@ class MCPServer:
             if compat_auth_via is not None:
                 settings = get_settings()
                 user_id = str(getattr(settings, "SINGLE_USER_FIXED_ID", "1"))
+                server_auth_scope = None
                 metadata.update(
                     _trusted_compat_claims_metadata(
                         auth_via=compat_auth_via,
@@ -1272,10 +1633,6 @@ class MCPServer:
                 roles = metadata.setdefault("roles", [])
                 if "admin" not in roles:
                     roles.append("admin")
-                if compat_auth_via == "single_user_test_api_key":
-                    perms = metadata.setdefault("permissions", [])
-                    if "*" not in perms:
-                        perms.append("*")
                 logger.info("WebSocket authenticated via mounted single-user compatibility key")
             else:
                 try:
@@ -1284,22 +1641,28 @@ class MCPServer:
                         api_key,
                         ip_address=client_ip,
                     )
-                    if info and info.get('user_id'):
-                        user_id = str(info['user_id'])
+                    if info and info.get("user_id"):
+                        authenticated_user_id = str(info["user_id"])
+                        authenticated_scope = project_authenticated_execution_scope(
+                            authenticated_user_id=authenticated_user_id,
+                            api_key_info=info,
+                        )
+                        user_id = authenticated_user_id
+                        server_auth_scope = authenticated_scope
                         # Attach org/team context
-                        if info.get('org_id') is not None:
-                            metadata['org_id'] = info.get('org_id')
-                        if info.get('team_id') is not None:
-                            metadata['team_id'] = info.get('team_id')
-                        roles = metadata.setdefault('roles', [])
-                        if 'api_client' not in roles:
-                            roles.append('api_client')
+                        if info.get("org_id") is not None:
+                            metadata["org_id"] = info.get("org_id")
+                        if info.get("team_id") is not None:
+                            metadata["team_id"] = info.get("team_id")
+                        roles = metadata.setdefault("roles", [])
+                        if "api_client" not in roles:
+                            roles.append("api_client")
                         try:
                             scopes = self._extract_api_key_permissions(info)
                             if scopes:
                                 metadata["api_key_scopes"] = list(scopes)
                                 metadata["auth_via"] = "api_key"
-                                perms = metadata.setdefault('permissions', [])
+                                perms = metadata.setdefault("permissions", [])
                                 for scope in scopes:
                                     if scope not in perms:
                                         perms.append(scope)
@@ -1320,6 +1683,7 @@ class MCPServer:
             if _is_test_env:
                 # Honor test env override to avoid stale cached config in pytest.
                 import os as _os
+
                 override = _os.getenv("MCP_WS_AUTH_REQUIRED")
                 if override is not None:
                     override_val = self._is_truthy(override)
@@ -1386,6 +1750,7 @@ class MCPServer:
                 session_id=stable_session_id or connection_id,
                 workspace_id=workspace_key,
                 cwd=cwd_key,
+                server_auth_scope=server_auth_scope,
             )
 
             self.connections[connection_id] = connection
@@ -1417,15 +1782,29 @@ class MCPServer:
             with suppress(_MCP_SERVER_NONCRITICAL_EXCEPTIONS):
                 self.metrics_collector.record_connection_error("websocket", "exception")
         finally:
-            # Stop WS background tasks (ping/idle loops) to avoid leaks
-            if stream is not None:
-                with suppress(_MCP_SERVER_NONCRITICAL_EXCEPTIONS):
-                    await stream.stop()
-            # Remove connection
+            # Remove the connection before stopping the background tasks. `stream.stop()`
+            # is an await, and an await inside a finally that is already unwinding a
+            # cancellation re-raises immediately -- which would abandon the rest of this
+            # block, leaving the connection in the registry and its per-IP count never
+            # decremented, so that client's connection quota leaks for the life of the
+            # process. Deregistration is the load-bearing half; stopping the ping/idle
+            # loops is best effort.
+            # Deregister before stopping the background tasks. An await inside a finally
+            # that is already unwinding a cancellation re-raises immediately, abandoning
+            # everything after it -- which here would leave a stale entry in
+            # self.connections and an undecremented per-IP count, so that client's
+            # connection quota leaks for the life of the process. An ordinary client
+            # disconnect arrives as WebSocketDisconnect rather than a cancellation, so
+            # this is hardening for the cancelled paths (shutdown, task.cancel) rather
+            # than a fix for a reproduced leak; deregistration is the load-bearing half
+            # either way and stopping the ping/idle loops is best effort.
             async with self.connection_lock:
                 removed = self.connections.pop(connection_id, None)
                 if removed is not None:
                     self._decrement_ip_connection_count(client_ip)
+            if stream is not None:
+                with suppress(_MCP_SERVER_NONCRITICAL_EXCEPTIONS):
+                    await stream.stop()
 
             logger.bind(connection_id=connection_id).info(f"WebSocket cleanup complete: {connection_id}")
             # Update connection gauge
@@ -1528,6 +1907,7 @@ class MCPServer:
                         elif isinstance(cfg, str):
                             import base64
                             import json as _json
+
                             try:
                                 decoded = base64.b64decode(cfg).decode("utf-8")
                                 safe_incoming = _json.loads(decoded)
@@ -1576,6 +1956,7 @@ class MCPServer:
                 session_id=connection.session_id,
                 metadata=context_metadata,
                 db_paths=self._resolve_user_db_paths(connection.user_id),
+                server_auth_scope=connection.server_auth_scope,
             )
 
             # Process MCP request (supports single, notification, and batch)
@@ -1606,9 +1987,7 @@ class MCPServer:
                             error=MCPError(
                                 code=-32002,
                                 message=f"Rate limit exceeded. Retry after {e.retry_after} seconds",
-                                data={
-                                    "hint": "Reduce request frequency or wait before retrying."
-                                },
+                                data={"hint": "Reduce request frequency or wait before retrying."},
                             ),
                             id=safe_jsonrpc_id(data.get("id")) if isinstance(data, dict) else None,
                         )
@@ -1646,7 +2025,8 @@ class MCPServer:
         request: MCPRequest,
         client_id: Optional[str] = None,
         user_id: Optional[str] = None,
-        metadata: Optional[dict[str, Any]] = None
+        metadata: Optional[dict[str, Any]] = None,
+        server_auth_scope: AuthenticatedExecutionScope | None = None,
     ) -> MCPResponse:
         """
         Handle an HTTP MCP request.
@@ -1700,6 +2080,7 @@ class MCPServer:
 
         # Create request context
         metadata_map = dict(metadata or {})
+        metadata_map["mcp_transport"] = "http"
         try:
             if sess and sess.safe_config:
                 metadata_map["safe_config"] = dict(sess.safe_config)
@@ -1716,6 +2097,7 @@ class MCPServer:
             session_id=session_id,
             metadata=metadata_map,
             db_paths=self._resolve_user_db_paths(user_id),
+            server_auth_scope=server_auth_scope,
         )
 
         # Process request
@@ -1737,8 +2119,8 @@ class MCPServer:
                 status_code=429,
                 detail={
                     "message": f"Rate limit exceeded. Retry after {e.retry_after} seconds",
-                    "hint": "Throttle tool calls or wait for the cooldown before retrying."
-                }
+                    "hint": "Throttle tool calls or wait for the cooldown before retrying.",
+                },
             ) from e
         except _MCP_SERVER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error processing HTTP request: {self._mask_secrets(str(e))}")
@@ -1749,7 +2131,8 @@ class MCPServer:
         requests: list[MCPRequest],
         client_id: Optional[str] = None,
         user_id: Optional[str] = None,
-        metadata: Optional[dict[str, Any]] = None
+        metadata: Optional[dict[str, Any]] = None,
+        server_auth_scope: AuthenticatedExecutionScope | None = None,
     ) -> Optional[list[MCPResponse]]:
         """
         Handle a batch of HTTP MCP requests with consistent session semantics.
@@ -1799,6 +2182,7 @@ class MCPServer:
 
         # Create request context
         metadata_map = dict(metadata or {})
+        metadata_map["mcp_transport"] = "http"
         try:
             if sess and sess.safe_config:
                 metadata_map["safe_config"] = dict(sess.safe_config)
@@ -1815,6 +2199,7 @@ class MCPServer:
             session_id=session_id,
             metadata=metadata_map,
             db_paths=self._resolve_user_db_paths(user_id),
+            server_auth_scope=server_auth_scope,
         )
 
         # Process batch request
@@ -1840,8 +2225,8 @@ class MCPServer:
                 status_code=429,
                 detail={
                     "message": f"Rate limit exceeded. Retry after {e.retry_after} seconds",
-                    "hint": "Throttle tool calls or wait for the cooldown before retrying."
-                }
+                    "hint": "Throttle tool calls or wait for the cooldown before retrying.",
+                },
             ) from e
         except _MCP_SERVER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error processing HTTP batch request: {self._mask_secrets(str(e))}")
@@ -1852,9 +2237,7 @@ class MCPServer:
         async with self.connection_lock:
             tasks = []
             for connection in self.connections.values():
-                tasks.append(
-                    connection.close(code=1001, reason="Server shutdown")
-                )
+                tasks.append(connection.close(code=1001, reason="Server shutdown"))
 
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
@@ -1867,12 +2250,17 @@ class MCPServer:
 
         # Get module health
         health_results = await self.module_registry.check_all_health()
-        module_surface = describe_module_surface(
-            {
-                module_id: {"status": health.status.value}
-                for module_id, health in health_results.items()
-            }
-        )
+        surface_modules = {
+            module_id: dict(payload)
+            for module_id, payload in self._configured_modules_for_status.items()
+            if payload.get("enabled") is False
+        }
+        for module_id, health in health_results.items():
+            entry = dict(surface_modules.get(module_id, {}))
+            entry["enabled"] = True
+            entry["status"] = health.status.value
+            surface_modules[module_id] = entry
+        module_surface = describe_module_surface(surface_modules)
         problem_modules = await self._problem_modules_from_health(health_results)
         config_warnings = get_config_warnings()
 
@@ -1880,7 +2268,7 @@ class MCPServer:
         connection_stats = {
             "total": len(self.connections),
             "authenticated": sum(1 for c in self.connections.values() if c.user_id),
-            "anonymous": sum(1 for c in self.connections.values() if not c.user_id)
+            "anonymous": sum(1 for c in self.connections.values() if not c.user_id),
         }
 
         return {
@@ -1892,7 +2280,7 @@ class MCPServer:
                 "total": len(health_results),
                 "healthy": sum(1 for h in health_results.values() if h.is_healthy),
                 "degraded": sum(1 for h in health_results.values() if h.is_operational and not h.is_healthy),
-                "unhealthy": sum(1 for h in health_results.values() if not h.is_operational)
+                "unhealthy": sum(1 for h in health_results.values() if not h.is_operational),
             },
             "surface": module_surface,
             "problem_modules": problem_modules,
@@ -1911,7 +2299,7 @@ class MCPServer:
                 "requests": metrics.total_requests,
                 "errors": metrics.failed_requests,
                 "error_rate": metrics.error_rate,
-                "avg_latency_ms": metrics.avg_latency_ms
+                "avg_latency_ms": metrics.avg_latency_ms,
             }
 
         # Connection metrics
@@ -1922,33 +2310,40 @@ class MCPServer:
             "connections": {
                 "active": len(self.connections),
                 "total_messages": total_messages,
-                "total_errors": total_errors
+                "total_errors": total_errors,
             },
-            "modules": module_metrics
+            "modules": module_metrics,
         }
 
 
-# Singleton instance management
-_server: Optional[MCPServer] = None
+# Serializes first-time creation of the container's ``mcp_server`` slot.
+_server_lock = threading.Lock()
 
 
 def get_mcp_server() -> MCPServer:
-    """Get or create MCP server singleton"""
-    global _server
-    if _server is None:
-        _server = MCPServer()
-    return _server
+    """Get the MCP server from the app-service container, creating it on first use.
+
+    Fallback for code with no request or constructor argument; request handlers take it via
+    ``Depends(get_mcp_server_dep)``.
+    """
+    services = app_services()
+    if services.mcp_server is None:
+        with _server_lock:
+            if services.mcp_server is None:
+                services.mcp_server = MCPServer()
+    return services.mcp_server
 
 
 async def reset_mcp_server() -> None:
-    """Reset MCP server singleton for test environments."""
-    global _server
-    if _server is not None:
+    """Shut down the container's MCP server, empty the slot, and reset the module registry."""
+    services = app_services()
+    taken, services.mcp_server = services.mcp_server, None
+    if taken is not None:
         with suppress(_MCP_SERVER_NONCRITICAL_EXCEPTIONS):
-            await _server.shutdown()
-    _server = None
+            await taken.shutdown()
     try:
         from .modules.registry import reset_module_registry
+
         await reset_module_registry()
     except _MCP_SERVER_NONCRITICAL_EXCEPTIONS:
         pass

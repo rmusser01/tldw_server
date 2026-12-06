@@ -1,10 +1,12 @@
 import React, { useState } from "react"
+import type { MessageInstance } from "antd/es/message/interface"
 import { useTranslation } from "react-i18next"
 import { Button, Input, Table as AntTable, message } from "antd"
 import { Plus, Save, Search } from "lucide-react"
 
 import { MermaidDiagramBlock } from "@/components/Common/MermaidDiagramBlock"
 import { MarkdownPreview } from "@/components/Common/MarkdownPreview"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { GeneratedArtifact } from "@/types/workspace"
 
 import {
@@ -22,11 +24,27 @@ import {
   WORKSPACE_UNDO_WINDOW_MS,
   scheduleWorkspaceUndoAction,
   undoWorkspaceAction,
+  finalizeWorkspaceUndoAction,
 } from "../undo-manager"
 import { buildProposalDeepResearchVerificationSections } from "./proposal-deep-research-verification"
 import { renderWorkspaceMessageActionContent } from "../workspace-message-content"
 
 const MAX_DISPLAYED_UNRESOLVED_QUESTIONS = 3
+
+const useEditorRemovalUndo = (messageApi: MessageInstance) => {
+  const pending = React.useRef(new Map<string, string>())
+  const messages = React.useRef(messageApi)
+  messages.current = messageApi
+  const finalize = React.useCallback(() => {
+    for (const [id, key] of pending.current) {
+      finalizeWorkspaceUndoAction(id)
+      messages.current.destroy(key)
+    }
+    pending.current.clear()
+  }, [])
+  React.useEffect(() => () => finalize(), [finalize])
+  return { remember: (id: string, key: string) => pending.current.set(id, key), finalize }
+}
 
 export const MindMapArtifactViewer: React.FC<{
   content: string
@@ -160,6 +178,158 @@ export const DataTableArtifactViewer: React.FC<{
   )
 }
 
+const getArtifactPreviewRef = (
+  artifact: GeneratedArtifact,
+  formats: string[]
+) => {
+  const normalizedFormats = new Set(
+    formats.map((format) => format.trim().toLowerCase()).filter(Boolean)
+  )
+  const ref = artifact.exportRefs?.find((entry) => {
+    const format = String(entry.format || "").trim().toLowerCase()
+    const status = String(entry.status || "ready").trim().toLowerCase()
+    return normalizedFormats.has(format) && status !== "failed"
+  })
+  return ref || null
+}
+
+const getPreviewOutputId = (
+  artifact: GeneratedArtifact,
+  ref: ReturnType<typeof getArtifactPreviewRef>
+) => {
+  const outputId = ref?.fileId ?? ref?.id ?? artifact.serverId
+  if (typeof outputId === "number") return String(outputId)
+  if (typeof outputId === "string" && outputId.trim()) return outputId.trim()
+  return null
+}
+
+const useArtifactPreviewObjectUrl = (
+  artifact: GeneratedArtifact,
+  formats: string[]
+) => {
+  const [previewUrl, setPreviewUrl] = React.useState<string | null>(null)
+  const [isLoading, setIsLoading] = React.useState(false)
+  const [hasError, setHasError] = React.useState(false)
+
+  React.useEffect(() => {
+    const ref = getArtifactPreviewRef(artifact, formats)
+    const outputId = getPreviewOutputId(artifact, ref)
+    const format = String(ref?.format || formats[0] || "").trim().toLowerCase()
+    if (!outputId) {
+      setPreviewUrl(null)
+      setIsLoading(false)
+      setHasError(false)
+      return
+    }
+
+    let cancelled = false
+    let objectUrl: string | null = null
+    setIsLoading(true)
+    setHasError(false)
+    setPreviewUrl(null)
+
+    tldwClient
+      .downloadOutput(outputId, format || undefined)
+      .then((blob) => {
+        if (cancelled) return
+        objectUrl = URL.createObjectURL(blob)
+        setPreviewUrl(objectUrl)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setHasError(true)
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoading(false)
+        }
+      })
+
+    return () => {
+      cancelled = true
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl)
+      }
+    }
+  }, [artifact])
+
+  return { previewUrl, isLoading, hasError }
+}
+
+export const VideoOverviewArtifactViewer: React.FC<{
+  artifact: GeneratedArtifact
+}> = ({ artifact }) => {
+  const preview = useArtifactPreviewObjectUrl(artifact, ["mp4"])
+  if (!preview.previewUrl) {
+    if (preview.isLoading) {
+      return (
+        <div className="rounded border border-border bg-surface p-4 text-sm text-text-muted">
+          Loading video preview...
+        </div>
+      )
+    }
+    return (
+      <MarkdownPreview
+        content={
+          preview.hasError
+            ? artifact.summary || artifact.previewText || "Unable to load video preview."
+            : artifact.previewText || artifact.summary || ""
+        }
+        size="sm"
+      />
+    )
+  }
+
+  return (
+    <div className="max-h-[70vh] overflow-y-auto">
+      <video
+        className="max-h-[62vh] w-full rounded border border-border bg-surface2"
+        controls
+        preload="metadata"
+      >
+        <source src={preview.previewUrl} type={artifact.contentType || "video/mp4"} />
+        Your browser does not support the video element.
+      </video>
+    </div>
+  )
+}
+
+export const InfographicArtifactViewer: React.FC<{
+  artifact: GeneratedArtifact
+}> = ({ artifact }) => {
+  const preview = useArtifactPreviewObjectUrl(artifact, ["png"])
+  if (!preview.previewUrl) {
+    if (preview.isLoading) {
+      return (
+        <div className="rounded border border-border bg-surface p-4 text-sm text-text-muted">
+          Loading infographic preview...
+        </div>
+      )
+    }
+    return (
+      <MarkdownPreview
+        content={
+          preview.hasError
+            ? artifact.summary || artifact.previewText || "Unable to load infographic preview."
+            : artifact.previewText || artifact.summary || ""
+        }
+        size="sm"
+      />
+    )
+  }
+
+  return (
+    <div className="max-h-[70vh] overflow-auto">
+      <img
+        src={preview.previewUrl}
+        alt={artifact.title || "Infographic"}
+        className="mx-auto max-h-[64vh] max-w-full rounded border border-border object-contain"
+      />
+    </div>
+  )
+}
+
 export const ProposalDeepResearchVerificationViewer: React.FC<{
   proposalArtifact: GeneratedArtifact
   verificationArtifact: GeneratedArtifact
@@ -263,11 +433,15 @@ export const ProposalDeepResearchVerificationViewer: React.FC<{
 
 export const FlashcardArtifactEditor: React.FC<{
   cards: FlashcardDraft[]
-  onSave: (cards: FlashcardDraft[]) => void
+  onSave: (cards: FlashcardDraft[]) => void | Promise<void>
 }> = ({ cards, onSave }) => {
   const { t } = useTranslation(["playground", "common"])
   const [messageApi, messageContextHolder] = message.useMessage()
   const [draftCards, setDraftCards] = useState<FlashcardDraft[]>(cards)
+  const [saving, setSaving] = useState(false)
+  const savingRef = React.useRef(false)
+  const removalUndo = useEditorRemovalUndo(messageApi)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   const updateCard = (
     index: number,
@@ -302,6 +476,7 @@ export const FlashcardArtifactEditor: React.FC<{
       })
 
       const undoMessageKey = `workspace-flashcard-remove-undo-${undoHandle.id}`
+      removalUndo.remember(undoHandle.id, undoMessageKey)
       const maybeOpen = (
         messageApi as { open?: (config: unknown) => void }
       ).open
@@ -330,7 +505,7 @@ export const FlashcardArtifactEditor: React.FC<{
               messageApi.destroy(undoMessageKey)
             }}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         )
       }
@@ -346,12 +521,13 @@ export const FlashcardArtifactEditor: React.FC<{
       }
       }
     },
-    [draftCards, messageApi, t]
+    [draftCards, messageApi, removalUndo, t]
   )
 
   return (
-    <div className="flex max-h-[70vh] flex-col gap-3">
+    <fieldset disabled={saving} className="flex min-w-0 max-h-[70vh] flex-col gap-3 border-0 p-0">
       {messageContextHolder}
+      {saveError && <p role="alert" className="text-danger">{saveError}</p>}
       <div className="flex items-center justify-between">
         <p className="text-xs text-text-muted">
           Edit generated flashcards before reusing them.
@@ -399,28 +575,47 @@ export const FlashcardArtifactEditor: React.FC<{
         <Button
           type="primary"
           icon={<Save className="h-3.5 w-3.5" />}
-          onClick={() =>
-            onSave(
+          loading={saving}
+          aria-label="Save changes"
+          onClick={async () => {
+            if (savingRef.current) return
+            savingRef.current = true
+            setSaving(true)
+            setSaveError(null)
+            try {
+              removalUndo.finalize()
+              await onSave(
               draftCards.filter(
                 (card) => card.front.trim().length > 0 && card.back.trim().length > 0
               )
             )
-          }
+            } catch (error) {
+              setSaveError(error instanceof Error ? error.message :
+                t("playground:studio.outputEditSaveFailed", "Could not save. Your edits are kept."))
+            } finally {
+              savingRef.current = false
+              setSaving(false)
+            }
+          }}
         >
           Save changes
         </Button>
       </div>
-    </div>
+    </fieldset>
   )
 }
 
 export const QuizArtifactEditor: React.FC<{
   questions: QuizQuestionDraft[]
-  onSave: (questions: QuizQuestionDraft[]) => void
+  onSave: (questions: QuizQuestionDraft[]) => void | Promise<void>
 }> = ({ questions, onSave }) => {
   const { t } = useTranslation(["playground", "common"])
   const [messageApi, messageContextHolder] = message.useMessage()
   const [draftQuestions, setDraftQuestions] = useState<QuizQuestionDraft[]>(questions)
+  const [saving, setSaving] = useState(false)
+  const savingRef = React.useRef(false)
+  const removalUndo = useEditorRemovalUndo(messageApi)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   const updateQuestion = (
     index: number,
@@ -455,6 +650,7 @@ export const QuizArtifactEditor: React.FC<{
       })
 
       const undoMessageKey = `workspace-quiz-remove-undo-${undoHandle.id}`
+      removalUndo.remember(undoHandle.id, undoMessageKey)
       const maybeOpen = (
         messageApi as { open?: (config: unknown) => void }
       ).open
@@ -483,7 +679,7 @@ export const QuizArtifactEditor: React.FC<{
               messageApi.destroy(undoMessageKey)
             }}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         )
       }
@@ -499,12 +695,13 @@ export const QuizArtifactEditor: React.FC<{
         }
       }
     },
-    [draftQuestions, messageApi, t]
+    [draftQuestions, messageApi, removalUndo, t]
   )
 
   return (
-    <div className="flex max-h-[70vh] flex-col gap-3">
+    <fieldset disabled={saving} className="flex min-w-0 max-h-[70vh] flex-col gap-3 border-0 p-0">
       {messageContextHolder}
+      {saveError && <p role="alert" className="text-danger">{saveError}</p>}
       <div className="flex items-center justify-between">
         <p className="text-xs text-text-muted">
           Edit generated quiz questions and answers.
@@ -585,19 +782,34 @@ export const QuizArtifactEditor: React.FC<{
         <Button
           type="primary"
           icon={<Save className="h-3.5 w-3.5" />}
-          onClick={() =>
-            onSave(
+          loading={saving}
+          aria-label="Save changes"
+          onClick={async () => {
+            if (savingRef.current) return
+            savingRef.current = true
+            setSaving(true)
+            setSaveError(null)
+            try {
+              removalUndo.finalize()
+              await onSave(
               draftQuestions.filter(
                 (question) =>
                   question.question.trim().length > 0 &&
                   question.answer.trim().length > 0
               )
             )
-          }
+            } catch (error) {
+              setSaveError(error instanceof Error ? error.message :
+                t("playground:studio.outputEditSaveFailed", "Could not save. Your edits are kept."))
+            } finally {
+              savingRef.current = false
+              setSaving(false)
+            }
+          }}
         >
           Save changes
         </Button>
       </div>
-    </div>
+    </fieldset>
   )
 }

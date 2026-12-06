@@ -23,6 +23,11 @@ from mcp_unified.federation.process_policy import (
     coerce_stdio_process_policy,
     validate_stdio_process_policy,
 )
+from mcp_unified.federation.resource_payloads import (
+    normalize_external_resource_list,
+    normalize_external_resource_read,
+)
+from mcp_unified.federation.transports import ExternalFederationTransport
 from mcp_unified.storage.models import ExternalServerDefinition
 
 _MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -226,6 +231,24 @@ class StdioExternalTransport:
                 )
             )
         return tools
+
+    async def list_resources(self) -> list[dict[str, Any]]:
+        """Discover and normalize upstream MCP resource descriptors."""
+        await self._ensure_connected()
+        response = await self._request("resources/list", {})
+        return normalize_external_resource_list(response.get("result"))
+
+    async def read_resource(
+        self,
+        uri: str,
+        *,
+        context: Any = None,
+    ) -> dict[str, Any]:
+        """Read one upstream MCP resource."""
+        del context
+        await self._ensure_connected()
+        response = await self._request("resources/read", {"uri": uri})
+        return normalize_external_resource_read(response.get("result"))
 
     async def call_tool(
         self,
@@ -616,10 +639,14 @@ def create_external_transport(
     server: ExternalServerDefinition,
     *,
     process_policy: StdioProcessPolicy | Mapping[str, Any] | None = None,
-) -> StdioExternalTransport:
+) -> ExternalFederationTransport:
     """Create a package-owned external transport for a supported server definition."""
     if server.transport == "stdio":
         return StdioExternalTransport(server, process_policy=process_policy)
+    if server.transport in ("streamable_http", "sse"):
+        from mcp_unified.federation.http_transport import create_http_external_transport
+
+        return create_http_external_transport(server)
     raise StdioExternalTransportError(
         "External server transport is not supported by the package factory",
         reason_code="unsupported_transport",

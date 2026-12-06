@@ -163,13 +163,6 @@ const STATUS_ICONS: Record<string, React.ReactNode> = {
   triage: <XCircle className="h-3.5 w-3.5" />,
 }
 
-const navigateOptionRoute = (path: string) => {
-  if (typeof window === "undefined") {
-    return
-  }
-  window.location.hash = path
-}
-
 const normalizeWorkspaceFilterId = (value: unknown): string | null => {
   if (typeof value !== "string") {
     return null
@@ -337,7 +330,8 @@ const ensureOrchestrationResponse = async (response: Response): Promise<void> =>
 }
 
 export const AgentTasksPage: React.FC = () => {
-  const { config: connectionConfig } = useCanonicalConnectionConfig()
+  const { config: connectionConfig, loading: configLoading, authorityLoading } = useCanonicalConnectionConfig()
+  const taskConnectionPending = configLoading && authorityLoading
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -366,6 +360,8 @@ export const AgentTasksPage: React.FC = () => {
   const [projectForm] = Form.useForm()
   const [taskForm] = Form.useForm()
   const orchestrationSupportRef = React.useRef<boolean | null>(null)
+  const taskListRequestRef = React.useRef<AbortController | null>(null)
+  const taskScopeRef = React.useRef(0)
   const taskDetailRequestRef = React.useRef<AbortController | null>(null)
   const fetchProjectsRequestIdRef = React.useRef(0)
 
@@ -423,12 +419,6 @@ export const AgentTasksPage: React.FC = () => {
     taskDetailRequestRef.current = null
     setTaskDetailLoading(false)
     setTaskDetail(null)
-  }, [])
-
-  useEffect(() => {
-    return () => {
-      taskDetailRequestRef.current?.abort()
-    }
   }, [])
 
   const hasOrchestrationSupport = useCallback(async (): Promise<boolean> => {
@@ -560,26 +550,37 @@ export const AgentTasksPage: React.FC = () => {
 
   const fetchTasks = useCallback(
     async (projectId: number) => {
-      if (!apiBase) return
+      if (!apiBase || taskConnectionPending) return
+      taskListRequestRef.current?.abort()
+      const controller = new AbortController()
+      taskListRequestRef.current = controller
       setTasksLoading(true)
+      setError(null)
       try {
         const headers = getHeaders(apiTransport)
-        const res = await fetch(`${apiBase}/projects/${projectId}/tasks`, { headers })
+        const res = await fetch(`${apiBase}/projects/${projectId}/tasks`, {
+          headers, signal: controller.signal
+        })
         await ensureOrchestrationResponse(res)
         const data = await res.json()
+        if (controller.signal.aborted) return
         setIsUnsupported(false)
         setTasks(normalizeListPayload<TaskItem>(data, "tasks"))
       } catch (err) {
+        if (controller.signal.aborted) return
         if (isUnsupportedError(err)) {
           markUnsupported()
         } else {
           setError(err instanceof Error ? err.message : "Failed to load tasks")
         }
       } finally {
-        setTasksLoading(false)
+        if (taskListRequestRef.current === controller) {
+          taskListRequestRef.current = null
+          setTasksLoading(false)
+        }
       }
     },
-    [apiBase, apiTransport, getHeaders, markUnsupported]
+    [apiBase, apiTransport, getHeaders, markUnsupported, taskConnectionPending]
   )
 
   useEffect(() => {
@@ -592,13 +593,20 @@ export const AgentTasksPage: React.FC = () => {
     void fetchACPReadiness()
   }, [connectionConfig, fetchACPReadiness])
 
-  useEffect(() => {
-    if (connectionConfig && selectedProjectId !== null) {
+  React.useLayoutEffect(() => {
+    setTasks([])
+    setTasksLoading(taskConnectionPending && selectedProjectId !== null)
+    handleCloseTaskDetail()
+    if (!taskConnectionPending && selectedProjectId !== null) {
       void fetchTasks(selectedProjectId)
-    } else {
-      setTasks([])
     }
-  }, [connectionConfig, selectedProjectId, fetchTasks])
+    return () => {
+      taskScopeRef.current += 1
+      taskListRequestRef.current?.abort()
+      taskListRequestRef.current = null
+      taskDetailRequestRef.current?.abort()
+    }
+  }, [selectedProjectId, workspaceFilterId, taskConnectionPending, fetchTasks, handleCloseTaskDetail])
 
   const handleCreateProject = async (values: { name: string; description?: string }) => {
     try {
@@ -621,86 +629,60 @@ export const AgentTasksPage: React.FC = () => {
     }
   }
 
-  const handleCreateTask = async (values: {
-    title: string
-    description?: string
-    agent_type?: string
-    dependency_id?: number
-    max_review_attempts?: number
-  }) => {
-    if (selectedProjectId === null) return
+  const postTaskAction = async (
+    path: string,
+    body: object,
+    failureMessage: string,
+    onSuccess?: () => void
+  ) => {
+    if (!apiBase || selectedProjectId === null || taskConnectionPending) return
+    const scope = taskScopeRef.current
     try {
       const headers = getHeaders(apiTransport)
-      const body = {
-        ...values,
-        dependency_id: values.dependency_id || undefined,
-        max_review_attempts: values.max_review_attempts || 3,
-      }
-      const res = await fetch(`${apiBase}/projects/${selectedProjectId}/tasks`, {
+      const res = await fetch(`${apiBase}${path}`, {
         method: "POST",
         headers,
         body: JSON.stringify(body),
       })
       await ensureOrchestrationResponse(res)
-      setShowTaskModal(false)
-      taskForm.resetFields()
+      if (scope !== taskScopeRef.current) return
+      onSuccess?.()
       void fetchTasks(selectedProjectId)
     } catch (err) {
+      if (scope !== taskScopeRef.current) return
       if (isUnsupportedError(err)) {
         markUnsupported()
       } else {
-        setError(err instanceof Error ? err.message : "Failed to create task")
+        setError(err instanceof Error ? err.message : failureMessage)
       }
     }
   }
 
-  const handleDispatchRun = async (taskId: number) => {
-    try {
-      const headers = getHeaders(apiTransport)
-      const res = await fetch(`${apiBase}/tasks/${taskId}/run`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({}),
-      })
-      if (res.status === 404) {
-        throw createUnsupportedError()
-      }
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}))
-        throw new Error(errData.detail || `HTTP ${res.status}`)
-      }
-      if (selectedProjectId !== null) {
-        void fetchTasks(selectedProjectId)
-      }
-    } catch (err) {
-      if (isUnsupportedError(err)) {
-        markUnsupported()
-      } else {
-        setError(err instanceof Error ? err.message : "Failed to dispatch run")
-      }
+  const handleCreateTask = (values: {
+    title: string
+    description?: string
+    agent_type?: string
+    dependency_id?: number
+    max_review_attempts?: number
+  }) => postTaskAction(
+    `/projects/${selectedProjectId}/tasks`,
+    {
+      ...values,
+      dependency_id: values.dependency_id || undefined,
+      max_review_attempts: values.max_review_attempts || 3,
+    },
+    "Failed to create task",
+    () => {
+      setShowTaskModal(false)
+      taskForm.resetFields()
     }
-  }
+  )
 
-  const handleSubmitReview = async (taskId: number, approved: boolean) => {
-    try {
-      const headers = getHeaders(apiTransport)
-      const res = await fetch(`${apiBase}/tasks/${taskId}/review`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ approved }),
-      })
-      await ensureOrchestrationResponse(res)
-      if (selectedProjectId !== null) {
-        void fetchTasks(selectedProjectId)
-      }
-    } catch (err) {
-      if (isUnsupportedError(err)) {
-        markUnsupported()
-      } else {
-        setError(err instanceof Error ? err.message : "Failed to submit review")
-      }
-    }
-  }
+  const handleDispatchRun = (taskId: number) =>
+    postTaskAction(`/tasks/${taskId}/run`, {}, "Failed to dispatch run")
+
+  const handleSubmitReview = (taskId: number, approved: boolean) =>
+    postTaskAction(`/tasks/${taskId}/review`, { approved }, "Failed to submit review")
 
   const handleInspectTask = async (taskId: number) => {
     if (!apiBase) return
@@ -1126,7 +1108,7 @@ export const AgentTasksPage: React.FC = () => {
             </span>
           }
           extra={
-            selectedProjectId !== null && (
+            selectedProjectId !== null && !taskConnectionPending && (
               <div className="flex gap-1">
                 <Button
                   size="small"
@@ -1280,7 +1262,9 @@ const AgentTasksSetupDescription: React.FC<{
   issues,
   showAgentRegistry = true,
   showResearchWorkspace = false
-}) => (
+}) => {
+  const navigate = useNavigate()
+  return (
   <div className="space-y-3">
     {body ? <div>{body}</div> : null}
     <ul className="m-0 space-y-2 pl-4">
@@ -1296,7 +1280,7 @@ const AgentTasksSetupDescription: React.FC<{
         <Button
           size="small"
           icon={<ExternalLink className="h-3 w-3" />}
-          onClick={() => navigateOptionRoute("/agents")}
+          onClick={() => navigate("/agents")}
         >
           Open Agent Registry
         </Button>
@@ -1305,7 +1289,7 @@ const AgentTasksSetupDescription: React.FC<{
         <Button
           size="small"
           icon={<ExternalLink className="h-3 w-3" />}
-          onClick={() => navigateOptionRoute(RESEARCH_WORKSPACE_PATH)}
+          onClick={() => navigate(RESEARCH_WORKSPACE_PATH)}
         >
           Open Research Workspace
         </Button>
@@ -1313,13 +1297,14 @@ const AgentTasksSetupDescription: React.FC<{
       <Button
         size="small"
         icon={<ExternalLink className="h-3 w-3" />}
-        onClick={() => navigateOptionRoute("/acp-playground")}
+        onClick={() => navigate("/acp-playground")}
       >
         Open ACP Playground
       </Button>
     </div>
   </div>
 )
+}
 
 const TaskDiagnostics: React.FC<{ task: TaskDetailItem }> = ({ task }) => {
   const runs = task.runs ?? []
@@ -1375,15 +1360,16 @@ const TaskDiagnostics: React.FC<{ task: TaskDetailItem }> = ({ task }) => {
   )
 }
 
-const openRunSessionRoute = (run: RunItem, view?: string) => {
+const openRunSessionRoute = (navigate: ReturnType<typeof useNavigate>, run: RunItem, view?: string) => {
   const sessionId = run.session?.session_id || run.session_id
   if (!sessionId) return
   const params = new URLSearchParams({ session: sessionId })
   if (view) params.set("view", view)
-  navigateOptionRoute(`/acp-playground?${params.toString()}`)
+  navigate(`/acp-playground?${params.toString()}`)
 }
 
 const RunDiagnostics: React.FC<{ run: RunItem }> = ({ run }) => {
+  const navigate = useNavigate()
   const sessionId = run.session?.session_id || run.session_id
   const failureContext = run.failure_context
   return (
@@ -1436,7 +1422,7 @@ const RunDiagnostics: React.FC<{ run: RunItem }> = ({ run }) => {
           <Button
             size="small"
             icon={<ExternalLink className="h-3 w-3" />}
-            onClick={() => openRunSessionRoute(run)}
+            onClick={() => openRunSessionRoute(navigate, run)}
           >
             Open session
           </Button>
@@ -1444,7 +1430,7 @@ const RunDiagnostics: React.FC<{ run: RunItem }> = ({ run }) => {
             <Button
               size="small"
               icon={<ExternalLink className="h-3 w-3" />}
-              onClick={() => openRunSessionRoute(run, "diagnostics")}
+              onClick={() => openRunSessionRoute(navigate, run, "diagnostics")}
             >
               Open diagnostics
             </Button>
@@ -1453,7 +1439,7 @@ const RunDiagnostics: React.FC<{ run: RunItem }> = ({ run }) => {
             <Button
               size="small"
               icon={<ExternalLink className="h-3 w-3" />}
-              onClick={() => openRunSessionRoute(run, "artifacts")}
+              onClick={() => openRunSessionRoute(navigate, run, "artifacts")}
             >
               Open artifacts
             </Button>
@@ -1462,7 +1448,7 @@ const RunDiagnostics: React.FC<{ run: RunItem }> = ({ run }) => {
             <Button
               size="small"
               icon={<ExternalLink className="h-3 w-3" />}
-              onClick={() => openRunSessionRoute(run, "audit")}
+              onClick={() => openRunSessionRoute(navigate, run, "audit")}
             >
               Open audit
             </Button>
@@ -1480,6 +1466,16 @@ const TaskCard: React.FC<{
   onReview: (taskId: number, approved: boolean) => Promise<void>
   onInspectTask: (taskId: number) => Promise<void>
 }> = ({ task, allTasks, onDispatchRun, onReview, onInspectTask }) => {
+  const [dispatching, setDispatching] = useState(false)
+  const dispatch = async () => {
+    if (dispatching) return
+    setDispatching(true)
+    try {
+      await onDispatchRun(task.id)
+    } finally {
+      setDispatching(false)
+    }
+  }
   const depTask = task.dependency_id
     ? allTasks.find((t) => t.id === task.dependency_id)
     : null
@@ -1523,14 +1519,16 @@ const TaskCard: React.FC<{
         >
           Inspect
         </Button>
-        {task.status === "todo" && (
+        {(task.status === "todo" || task.status === "triage") && (
           <Button
             size="small"
             type="primary"
             icon={<Play className="h-3 w-3" />}
-            onClick={() => void onDispatchRun(task.id)}
+            disabled={dispatching}
+            loading={dispatching}
+            onClick={() => void dispatch()}
           >
-            Run
+            {dispatching ? "Running..." : task.status === "triage" ? "Retry" : "Run"}
           </Button>
         )}
         {task.status === "review" && (

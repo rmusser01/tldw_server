@@ -1,9 +1,14 @@
+"""Owned conversation metadata, pagination, and mutation request schemas."""
+
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, reject_assistant_startup_input
+from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords
 
 ALLOWED_CONVERSATION_STATES = ("in-progress", "resolved", "backlog", "non-viable")
 
@@ -24,6 +29,9 @@ class ConversationScopeParams(BaseModel):
 
 
 class ConversationListItem(BaseModel):
+    """Owned conversation summary with visibility-checked local startup history."""
+
+    assistant_startup: AssistantStartup = Field(default_factory=AssistantStartup, json_schema_extra={"readOnly": True})
     id: str = Field(..., description="Conversation ID")
     scope_type: Literal["global", "workspace"] = Field(
         "global",
@@ -55,6 +63,15 @@ class ConversationListItem(BaseModel):
     source: str | None = Field(None, description="Source of the conversation")
     external_ref: str | None = Field(None, description="External reference ID")
     version: int = Field(1, description="Version number for optimistic locking")
+    matched_in: list[Literal["title", "content"]] | None = Field(
+        None,
+        description="Where the search query matched. Set only by a search that includes message content.",
+    )
+    match_snippet: str | None = Field(
+        None,
+        description="Plain-text excerpt of the earliest live message that matched the search query",
+    )
+    match_message_id: str | None = Field(None, description="ID of the message that match_snippet is taken from")
 
 
 class ConversationListPagination(BaseModel):
@@ -70,6 +87,8 @@ class ConversationListResponse(BaseModel):
 
 
 class ConversationUpdateRequest(BaseModel):
+    """Version-checked metadata update, excluding server-owned startup provenance."""
+
     version: int = Field(..., description="Expected version for optimistic locking")
     state: str | None = Field(None, description="Lifecycle state for the conversation")
     topic_label: str | None = Field(None, description="Primary topic label for the conversation")
@@ -77,6 +96,12 @@ class ConversationUpdateRequest(BaseModel):
     cluster_id: str | None = Field(None, description="Cluster/group identifier")
     source: str | None = Field(None, description="Source of the conversation")
     external_ref: str | None = Field(None, description="External reference/link")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_startup_input(cls, value: Any) -> Any:
+        """Reject reserved origin fields, including explicitly supplied nulls."""
+        return reject_assistant_startup_input(value)
 
     @field_validator("state")
     @classmethod
@@ -93,25 +118,13 @@ class ConversationUpdateRequest(BaseModel):
     @field_validator("keywords")
     @classmethod
     def _normalize_keywords(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return None
-        cleaned = []
-        seen = set()
-        for v in value:
-            if v is None:
-                continue
-            s = str(v).strip()
-            if not s:
-                continue
-            key = s.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            cleaned.append(s)
-        return cleaned
+        return None if value is None else dedupe_keywords(value)
 
 
 class ConversationMetadata(BaseModel):
+    """Conversation tree metadata without message or resume authority."""
+
+    assistant_startup: AssistantStartup = Field(default_factory=AssistantStartup, json_schema_extra={"readOnly": True})
     id: str = Field(..., description="Conversation ID")
     scope_type: Literal["global", "workspace"] = Field(
         "global",

@@ -6,16 +6,30 @@ import {
   isChatSubmitSuccess,
   normalizeChatSubmitResult
 } from "@/hooks/chat/chat-action-utils"
+import { cancelChatMacroRun } from "@/services/chat-macros"
 import type { Message } from "@/store/option"
 import { useMessageOption } from "@/hooks/useMessageOption"
+import type { AssistantSelection } from "@/types/assistant-selection"
 import type { ChatScope } from "@/types/chat-scope"
+import type {
+  EffectiveWorkspaceAssistantDefault,
+  WorkspacePersonaMemoryMode
+} from "@/types/workspace"
+import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 
 import { ContextStagingCard } from "./ContextStagingCard"
+import { MacroRunDetailDrawer } from "./MacroRunDetailDrawer"
+import {
+  MacroStatusCard,
+  isChatMacroStatusComplete,
+  type ChatMacroStatusMetadata
+} from "./MacroStatusCard"
 import {
   formatStagedSourceInsertText,
   getReadyStagedMediaIds
 } from "./staging"
 import type {
+  ChatWorkspaceAssistantSource,
   ChatWorkspaceRuntimeState,
   StagedWorkspaceSource
 } from "./types"
@@ -26,7 +40,9 @@ export type WorkspaceChatPanelProps = {
   workspaceName?: string | null
   stagedSources: StagedWorkspaceSource[]
   onClearStagedSources: () => void
+  onRemoveStagedSource?: (sourceId: string) => void
   backendAvailable: boolean
+  effectiveAssistantDefault?: EffectiveWorkspaceAssistantDefault | null
   onRuntimeStateChange?: (state: ChatWorkspaceRuntimeState) => void
 }
 
@@ -51,16 +67,91 @@ const getMessageRole = (message: WorkspacePanelMessage): "user" | "assistant" | 
   return "assistant"
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value)
+
+const optionalString = (value: unknown): string | null =>
+  typeof value === "string" && value.trim() ? value : null
+
+const optionalNumber = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null
+
+const getChatMacroMetadata = (
+  metadataExtra: unknown
+): ChatMacroStatusMetadata | null => {
+  if (!isRecord(metadataExtra) || !isRecord(metadataExtra.chat_macro)) return null
+  const raw = metadataExtra.chat_macro
+  const runId = optionalString(raw.run_id)
+  const status = optionalString(raw.status)
+  if (!runId || !status) return null
+
+  return {
+    run_id: runId,
+    name: optionalString(raw.name),
+    command: optionalString(raw.command),
+    status,
+    detail_url: optionalString(raw.detail_url),
+    output_profile: optionalString(raw.output_profile),
+    branch_count: optionalNumber(raw.branch_count)
+  }
+}
+
+type InheritedWorkspacePersonaAssistant = AssistantSelection & { kind: "persona" }
+
+const normalizePersonaMemoryMode = (
+  value: WorkspacePersonaMemoryMode | null | undefined
+): WorkspacePersonaMemoryMode => {
+  return value === "read_write" ? "read_write" : "read_only"
+}
+
+const buildInheritedWorkspaceAssistant = (
+  effectiveAssistantDefault: EffectiveWorkspaceAssistantDefault | null | undefined,
+  workspaceReady: boolean
+): InheritedWorkspacePersonaAssistant | null => {
+  if (!workspaceReady || effectiveAssistantDefault?.status !== "available") {
+    return null
+  }
+  if (
+    effectiveAssistantDefault.assistantKind !== "persona" ||
+    !effectiveAssistantDefault.assistantId
+  ) {
+    return null
+  }
+
+  const personaMemoryMode = normalizePersonaMemoryMode(
+    effectiveAssistantDefault.personaMemoryMode
+  )
+
+  return {
+    kind: "persona",
+    id: effectiveAssistantDefault.assistantId,
+    name: effectiveAssistantDefault.label ?? "Workspace Persona",
+    metadata: {
+      selectionMode: "tracked",
+      source: "workspace",
+      personaMemoryMode
+    }
+  }
+}
+
 export const WorkspaceChatPanel = ({
   workspaceId,
   workspaceName,
   stagedSources,
   onClearStagedSources,
+  onRemoveStagedSource,
   backendAvailable,
+  effectiveAssistantDefault,
   onRuntimeStateChange
 }: WorkspaceChatPanelProps) => {
   const [draft, setDraft] = React.useState("")
+  const draftRevision = React.useRef(0)
+  const pendingSend = React.useRef<{ draftRevision: number } | null>(null)
   const [sendError, setSendError] = React.useState<string | null>(null)
+  const [detailRunId, setDetailRunId] = React.useState<string | null>(null)
+  const [macroStatusOverrides, setMacroStatusOverrides] = React.useState<
+    Record<string, string>
+  >({})
   const normalizedWorkspaceId = React.useMemo(
     () => normalizeWorkspaceId(workspaceId),
     [workspaceId]
@@ -75,6 +166,26 @@ export const WorkspaceChatPanel = ({
         : { type: "global" },
     [normalizedWorkspaceId]
   )
+  const inheritedAssistant = React.useMemo(
+    () => buildInheritedWorkspaceAssistant(effectiveAssistantDefault, workspaceReady),
+    [effectiveAssistantDefault, workspaceReady]
+  )
+  const inheritedPersonaMemoryMode = inheritedAssistant
+    ? normalizePersonaMemoryMode(
+        effectiveAssistantDefault?.personaMemoryMode ?? null
+      )
+    : null
+  const messageOptionArgs = React.useMemo(
+    () =>
+      inheritedAssistant
+        ? {
+            scope,
+            inheritedAssistant,
+            inheritedPersonaMemoryMode
+          }
+        : { scope },
+    [inheritedAssistant, inheritedPersonaMemoryMode, scope]
+  )
 
   const {
     messages,
@@ -84,26 +195,75 @@ export const WorkspaceChatPanel = ({
     isProcessing,
     stopStreamingRequest,
     selectedModel,
-    selectedAssistant
-  } = useMessageOption({ scope })
+    selectedAssistant,
+    selectedAssistantSource,
+    serverChatAssistantKind,
+    serverChatAssistantId
+  } = useMessageOption({ ...messageOptionArgs, hydrateServerChat: true })
 
-  React.useEffect(() => {
+  const selectedMatchesWorkspaceAssistant =
+    selectedAssistantSource === "workspace" &&
+    selectedAssistant?.kind === "persona" &&
+    inheritedAssistant?.kind === "persona" &&
+    selectedAssistant.id === inheritedAssistant.id
+  const restoredWorkspaceAssistant =
+    !selectedAssistant &&
+    inheritedAssistant?.kind === "persona" &&
+    serverChatAssistantKind === "persona" &&
+    serverChatAssistantId === inheritedAssistant.id
+  const usingWorkspaceAssistant =
+    Boolean(inheritedAssistant) &&
+    (selectedMatchesWorkspaceAssistant ||
+      restoredWorkspaceAssistant ||
+      (selectedAssistantSource === "workspace" &&
+        !selectedAssistant &&
+        messages.length === 0))
+  const assistantSource: ChatWorkspaceAssistantSource = usingWorkspaceAssistant
+    ? "workspace"
+    : selectedAssistant || serverChatAssistantKind || serverChatAssistantId
+      ? "explicit"
+      : effectiveAssistantDefault?.status === "unavailable"
+        ? "unavailable"
+        : "none"
+  const runtimeSelectedPersonaLabel =
+    assistantSource === "workspace"
+      ? inheritedAssistant?.name ?? selectedAssistant?.name ?? null
+      : selectedAssistant?.name ??
+        (assistantSource === "explicit" && serverChatAssistantKind === "persona"
+          ? "Persona"
+          : null)
+
+  React.useLayoutEffect(() => {
     setDraft("")
     setSendError(null)
+    setMacroStatusOverrides({})
+    return () => {
+      pendingSend.current = null
+    }
   }, [normalizedWorkspaceId])
 
   React.useEffect(() => {
     onRuntimeStateChange?.({
       backendAvailable: chatBackendAvailable,
       streaming,
+      sendError,
       selectedModelLabel: selectedModel || "No model selected",
-      selectedPersonaLabel: selectedAssistant?.name ?? null
+      hasModelSelected: Boolean(selectedModel),
+      selectedPersonaLabel: runtimeSelectedPersonaLabel,
+      assistantSource,
+      workspaceAssistantDegradedReason:
+        assistantSource === "unavailable"
+          ? effectiveAssistantDefault?.degradedReason ?? null
+          : null
     })
   }, [
+    assistantSource,
     chatBackendAvailable,
+    effectiveAssistantDefault?.degradedReason,
     onRuntimeStateChange,
-    selectedAssistant?.name,
+    runtimeSelectedPersonaLabel,
     selectedModel,
+    sendError,
     streaming
   ])
 
@@ -132,6 +292,7 @@ export const WorkspaceChatPanel = ({
     const insertText = formatStagedSourceInsertText(stagedSources)
     if (!insertText) return
 
+    draftRevision.current++
     setDraft((current) => {
       if (!current) return insertText
       const separator = current.endsWith("\n") ? "" : "\n\n"
@@ -141,9 +302,10 @@ export const WorkspaceChatPanel = ({
   }, [onClearStagedSources, stagedSources])
 
   const submitMessage = React.useCallback(async () => {
-    if (sendDisabled) return
-    if (!chatBackendAvailable) return
+    if (sendDisabled || pendingSend.current) return
 
+    const attempt = { draftRevision: draftRevision.current }
+    pendingSend.current = attempt
     setSendError(null)
     const fallbackContext = formatStagedSourceInsertText(stagedSources).trim()
     const sendMessage =
@@ -159,14 +321,26 @@ export const WorkspaceChatPanel = ({
           requestOverrides: {
             ragMediaIds: readyMediaIds,
             fileRetrievalEnabled: hasReadyMedia,
-            chatMode: hasReadyMedia ? "rag" : "normal"
+            chatMode: hasReadyMedia ? "rag" : "normal",
+            ...(usingWorkspaceAssistant && inheritedAssistant
+              ? {
+                  assistant_kind: "persona",
+                  assistant_id: inheritedAssistant.id,
+                  persona_memory_mode: inheritedPersonaMemoryMode ?? "read_only"
+                }
+              : {})
           }
         })) as ChatSubmitResult | undefined
       )
 
+      if (pendingSend.current !== attempt) return
       if (isChatSubmitSuccess(result)) {
-        setDraft("")
-        onClearStagedSources()
+        if (draftRevision.current === attempt.draftRevision) setDraft("")
+        if (onRemoveStagedSource) {
+          stagedSources.forEach((source) => onRemoveStagedSource(source.sourceId))
+        } else if (hasStagedContext) {
+          onClearStagedSources()
+        }
         return
       }
 
@@ -176,18 +350,24 @@ export const WorkspaceChatPanel = ({
 
       setSendError(result.errorMessage || "Send failed")
     } catch {
-      setSendError("Send failed")
+      if (pendingSend.current === attempt) setSendError("Send failed")
+    } finally {
+      if (pendingSend.current === attempt) pendingSend.current = null
     }
   }, [
-    chatBackendAvailable,
     hasReadyMedia,
+    hasStagedContext,
     hasUncarriedStagedContext,
+    inheritedAssistant,
+    inheritedPersonaMemoryMode,
     onClearStagedSources,
+    onRemoveStagedSource,
     onSubmit,
     readyMediaIds,
     sendDisabled,
     stagedSources,
-    trimmedDraft
+    trimmedDraft,
+    usingWorkspaceAssistant
   ])
 
   const handleSubmit = React.useCallback(
@@ -200,13 +380,39 @@ export const WorkspaceChatPanel = ({
 
   const handleComposerKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
         event.preventDefault()
         void submitMessage()
       }
     },
     [submitMessage]
   )
+
+  const handleCancelMacroRun = React.useCallback(async (runId: string) => {
+    setSendError(null)
+    try {
+      const response = await cancelChatMacroRun(runId)
+      if (!response.ok || !response.data) {
+        setSendError(
+          sanitizeServerErrorMessage(
+            response.error,
+            `Unable to cancel macro run (${response.status})`
+          )
+        )
+        return
+      }
+      setMacroStatusOverrides((current) => ({
+        ...current,
+        [runId]: response.data.status
+      }))
+    } catch (error) {
+      setSendError(sanitizeServerErrorMessage(error, "Unable to cancel macro run"))
+    }
+  }, [])
+
+  const handleOpenMacroRunDetail = React.useCallback((runId: string) => {
+    setDetailRunId(runId)
+  }, [])
 
   return (
     <section
@@ -222,6 +428,26 @@ export const WorkspaceChatPanel = ({
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
         {Array.isArray(messages) && messages.length > 0 ? (
           messages.map((message: WorkspacePanelMessage, index: number) => {
+            const rawMacroMetadata = getChatMacroMetadata(message?.metadataExtra)
+            const macroMetadata = rawMacroMetadata
+              ? {
+                  ...rawMacroMetadata,
+                  status:
+                    macroStatusOverrides[rawMacroMetadata.run_id] ||
+                    rawMacroMetadata.status
+                }
+              : null
+            if (macroMetadata && !isChatMacroStatusComplete(macroMetadata.status)) {
+              return (
+                <MacroStatusCard
+                  key={macroMetadata.run_id}
+                  metadata={macroMetadata}
+                  onCancel={handleCancelMacroRun}
+                  onOpenDetail={handleOpenMacroRunDetail}
+                />
+              )
+            }
+
             const role = getMessageRole(message)
             const messageText = getMessageText(message)
             const messageId =
@@ -271,6 +497,7 @@ export const WorkspaceChatPanel = ({
             onClear={onClearStagedSources}
             onInsert={insertStagedSummary}
             onSend={submitMessage}
+            onRemoveSource={onRemoveStagedSource}
           />
         ) : null}
 
@@ -311,7 +538,10 @@ export const WorkspaceChatPanel = ({
             aria-label="Chat workspace message"
             className="min-h-[88px] resize-y rounded-md border border-border bg-background px-3 py-2 text-sm text-text outline-none transition-colors placeholder:text-text-muted focus:border-primary focus:ring-2 focus:ring-focus"
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              draftRevision.current++
+              setDraft(event.target.value)
+            }}
             onKeyDown={handleComposerKeyDown}
             placeholder="Ask about this workspace"
           />
@@ -327,6 +557,12 @@ export const WorkspaceChatPanel = ({
           </div>
         </form>
       </div>
+
+      <MacroRunDetailDrawer
+        runId={detailRunId}
+        open={Boolean(detailRunId)}
+        onClose={() => setDetailRunId(null)}
+      />
     </section>
   )
 }

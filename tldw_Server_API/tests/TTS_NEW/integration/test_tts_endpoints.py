@@ -5,6 +5,7 @@ Tests the full request/response cycle with real components,
 no mocking except for external API calls.
 """
 
+import asyncio
 import contextlib
 import json
 import base64
@@ -256,14 +257,8 @@ class TestTTSGenerateEndpoint:
             assert getattr(call_args, 'extra_params', None) is not None
 
     async def test_generate_with_invalid_provider(self, test_client, auth_headers):
-        """Test generation with invalid provider."""
-        async def mock_stream(*args, **kwargs):
-            # Simulate service emitting an error payload instead of raising
-            yield b"ERROR: No adapter"
-
+        """Unknown models fail closed before provider dispatch."""
         with patch('tldw_Server_API.app.core.TTS.tts_service_v2.TTSServiceV2.generate_speech') as mock_gen:
-            mock_gen.side_effect = lambda *args, **kwargs: mock_stream()
-
             response = test_client.post(
                 "/api/v1/audio/speech",
                 json={
@@ -276,7 +271,8 @@ class TestTTSGenerateEndpoint:
                 headers=auth_headers
             )
 
-            assert response.status_code == status.HTTP_200_OK
+            assert response.status_code == status.HTTP_404_NOT_FOUND
+            mock_gen.assert_not_called()
 
     async def test_generate_returns_alignment_metadata_header(self, test_client, auth_headers):
         """Test non-streaming speech returns alignment metadata header when available."""
@@ -1250,13 +1246,30 @@ class TestTTSJobsHistoryIntegration:
             job_id = int(submit_data["job_id"])
 
             jm = audio_jobs.get_job_manager()
-            job = jm.get_job(job_id)
+            worker_id = "tts-history-integration-worker"
+            job = jm.acquire_next_job(
+                domain="audio",
+                queue="tts",
+                job_type="tts_longform",
+                lease_seconds=60,
+                worker_id=worker_id,
+            )
             assert job is not None
+            assert int(job["id"]) == job_id
+            assert job["worker_id"] == worker_id
+            lease_id = str(job["lease_id"])
+            assert lease_id
 
             result = await _handle_tts_job(job)
             output_id = int(result["output_id"])
             assert output_id > 0
-            jm.complete_job(job_id, result=result)
+            assert jm.complete_job(
+                job_id,
+                result=result,
+                worker_id=worker_id,
+                lease_id=lease_id,
+                enforce=True,
+            )
 
             artifacts_resp = test_client.get(
                 f"/api/v1/audio/speech/jobs/{job_id}/artifacts",
@@ -1285,6 +1298,58 @@ class TestTTSJobsHistoryIntegration:
             assert int(row["output_id"]) == output_id
             assert row["status"] == "success"
             assert json.loads(row["artifact_ids"]) == [f"output:{output_id}"]
+        finally:
+            with contextlib.suppress(Exception):
+                audio_jobs._job_manager_cache.clear()
+
+    async def test_audio_jobs_worker_leaves_a_submitted_speech_job_alone(self, test_client, auth_headers, monkeypatch, tmp_path):
+        """The audio pipeline worker must not take a long-form TTS job (TASK-13641)."""
+        import tldw_Server_API.app.services.audio_jobs_worker as audio_worker
+
+        monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+        monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0.05")
+
+        async def _unlimited(user_id):
+            return {"concurrent_jobs": None}
+
+        async def _yes(user_id):
+            return True, ""
+
+        async def _noop(user_id):
+            return None
+
+        monkeypatch.setattr(audio_worker, "get_limits_for_user", _unlimited)
+        monkeypatch.setattr(audio_worker, "can_start_job", _yes)
+        monkeypatch.setattr(audio_worker, "increment_jobs_started", _noop)
+        monkeypatch.setattr(audio_worker, "finish_job", _noop)
+        with contextlib.suppress(Exception):
+            audio_jobs._job_manager_cache.clear()
+
+        try:
+            submit_resp = test_client.post(
+                "/api/v1/audio/speech/jobs",
+                json={"input": "Long-form speech", "voice": "alloy", "model": "tts-1", "response_format": "mp3"},
+                headers=auth_headers,
+            )
+            assert submit_resp.status_code == status.HTTP_200_OK
+            job_id = int(submit_resp.json()["job_id"])
+            # Positive control: a pipeline job the worker must take, proving it polled (its loop swallows errors).
+            control = audio_jobs.get_job_manager().create_job(
+                domain="audio", queue="default", job_type="audio_store", payload={}, owner_user_id="1"
+            )
+
+            stop = asyncio.Event()
+            task = asyncio.create_task(audio_worker.run_audio_jobs_worker(stop))
+            await asyncio.sleep(0.5)
+            stop.set()
+            await asyncio.wait_for(task, timeout=2.0)
+
+            jm = audio_jobs.get_job_manager()
+            job = jm.get_job(job_id) or {}
+            assert job.get("status") == "queued"
+            assert int(job.get("retry_count") or 0) == 0
+            assert job.get("error_message") in (None, "")
+            assert (jm.get_job(int(control["id"])) or {}).get("status") == "completed"
         finally:
             with contextlib.suppress(Exception):
                 audio_jobs._job_manager_cache.clear()

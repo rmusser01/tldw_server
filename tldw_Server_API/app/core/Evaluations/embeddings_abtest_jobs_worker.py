@@ -30,11 +30,12 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.schemas.embeddings_abtest_schemas import (
+from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
     ABTestChunking,
     EmbeddingsABTestConfig,
 )
 from tldw_Server_API.app.core.DB_Management.DB_Manager import get_content_backend_instance
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     get_user_media_db_path,
@@ -77,7 +78,11 @@ def _coerce_int(value: Any, default: int) -> int:
 
 def _normalize_user_id(value: Any) -> str:
     if value is None or str(value).strip() == "":
-        return str(DatabasePaths.get_single_user_id())
+        # Fail rather than silently substituting user 1. resolve_user_id_value
+        # still falls back to the fixed id in single-user mode, where that is
+        # correct; in multi-user mode a job with no owner raises instead of
+        # reading another account's evaluations.
+        value = resolve_user_id_value(None, allow_none=False)
     return canonical_evaluations_user_scope(
         value,
         fallback=DatabasePaths.get_single_user_id(),
@@ -260,12 +265,26 @@ async def run_embeddings_abtest_jobs_worker(stop_event: asyncio.Event | None = N
             sdk.stop()
         watcher = asyncio.create_task(_watch_stop())
     try:
-        await sdk.run(handler=handle_abtest_job)
+        await sdk.run(
+            handler=handle_abtest_job,
+            job_types=(ABTEST_JOBS_JOB_TYPE, ABTEST_JOBS_CLEANUP_TYPE),
+        )
     finally:
         if watcher is not None:
             with contextlib.suppress(Exception):
                 watcher.cancel()
 
 
+async def main() -> None:
+    """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
+
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+
+    register_moderation_gateway_hooks()
+    async with standalone_llm_provider_overrides():
+        await run_embeddings_abtest_jobs_worker()
+
+
 if __name__ == "__main__":
-    asyncio.run(run_embeddings_abtest_jobs_worker())
+    asyncio.run(main())

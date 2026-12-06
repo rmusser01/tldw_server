@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -32,16 +34,44 @@ pytestmark = pytest.mark.unit
 # Fixtures
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _fresh_core_scheduler(monkeypatch, tmp_path):
+    """Give every test its own process-global core Scheduler.
+
+    Each test here runs on its own event loop, but get_global_scheduler() hands
+    back one process-wide Scheduler whose SQLite backend (and that backend's
+    asyncio write lock) outlive the loop that created them. A lock left held by
+    a task on a finished loop made the next test's stop() wait on it forever,
+    which is how this file hung the platform-acp CI shard until the 60-minute
+    job timeout.
+    """
+    from tldw_Server_API.app.core.Scheduler import config as core_scheduler_config
+    from tldw_Server_API.app.core.Scheduler import scheduler as core_scheduler
+
+    monkeypatch.setattr(core_scheduler, "_GLOBAL_SCHEDULER", None)
+    # Test runs otherwise share one per-process scheduler DB file, so a scheduler
+    # an earlier test left running could hold its write lock past busy_timeout
+    # ("database is locked" in CI). Each test gets its own file.
+    monkeypatch.setattr(
+        core_scheduler_config,
+        "_config",
+        core_scheduler_config.SchedulerConfig(database_url=f"sqlite:///{tmp_path / 'scheduler.db'}"),
+    )
+
+
 @pytest.fixture()
 def scheduler():
     """Provide a started scheduler service; stop on teardown."""
     svc = get_workflows_scheduler()
-    asyncio.run(svc.start())
-    yield svc
+    # Start and stop on the same loop: the scheduler's tasks belong to the loop
+    # that started them.
+    loop = asyncio.new_event_loop()
     try:
-        asyncio.run(svc.stop())
-    except Exception:
-        pass
+        loop.run_until_complete(svc.start())
+        yield svc
+        loop.run_until_complete(svc.stop())
+    finally:
+        loop.close()
 
 
 # ---------------------------------------------------------------------------
@@ -438,13 +468,18 @@ def test_add_acp_job_applies_explicit_concurrency_metadata(monkeypatch):
     svc = workflows_scheduler_mod._WFRecurringScheduler()
     captured_jobs: list[dict[str, Any]] = []
     history_updates: list[dict[str, Any]] = []
+    next_run = datetime(2026, 1, 2, 9, tzinfo=timezone.utc)
 
     class FakeAPS:
+        def get_job(self, _job_id: str) -> None:
+            return None
+
         def remove_job(self, _job_id: str) -> None:
             return None
 
         def add_job(self, func, **kwargs):
             captured_jobs.append({"func": func, **kwargs})
+            return SimpleNamespace(next_run_time=next_run)
 
     class FakeDB:
         def set_history(self, _schedule_id: str, **kwargs):
@@ -513,7 +548,7 @@ def test_add_acp_job_applies_explicit_concurrency_metadata(monkeypatch):
     assert captured_jobs[1]["max_instances"] == 1
     assert captured_jobs[1]["coalesce"] is True
     assert captured_jobs[1]["misfire_grace_time"] == 0
-    assert history_updates
+    assert history_updates == [{"next_run_at": next_run.isoformat()}] * 2
 
 def test_create_with_message_list_prompt(scheduler):
     """ACP prompts can be a list of message dicts, not just a string."""

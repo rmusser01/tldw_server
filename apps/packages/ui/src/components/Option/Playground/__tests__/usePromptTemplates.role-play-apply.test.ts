@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import { usePromptTemplates, type UsePromptTemplatesDeps } from "../hooks"
 import { createStartupTemplateBundle } from "../startup-template-bundles"
+import type { Character } from "@/types/character"
 
 const createDeps = (
   overrides: Partial<UsePromptTemplatesDeps> = {}
@@ -21,8 +22,7 @@ const createDeps = (
   setSelectedSystemPrompt: vi.fn(),
   setSelectedQuickPrompt: vi.fn(),
   setSystemPrompt: vi.fn(),
-  setSelectedCharacter: vi.fn(),
-  setSelectedAssistant: vi.fn(async () => undefined),
+  applyAssistantSelection: vi.fn(async () => undefined),
   setRagPinnedResults: vi.fn(),
   updateChatModelSettings: vi.fn(),
   compareModeActive: false,
@@ -33,7 +33,59 @@ const createDeps = (
 })
 
 describe("usePromptTemplates role-play setup apply", () => {
-  it("preserves behavior template identity when applying a saved setup", () => {
+  it("keeps a pending quick insertion out of the toolbar system-prompt summary", () => {
+    const { result } = renderHook(() =>
+      usePromptTemplates(createDeps({ selectedQuickPrompt: "Pending command" }))
+    )
+    expect(result.current.promptSummaryLabel).toBe("No prompt")
+  })
+
+  it("preserves selected system behavior while a quick insertion is pending", () => {
+    const { result } = renderHook(() =>
+      usePromptTemplates(
+        createDeps({
+          selectedQuickPrompt: "Pending command",
+          systemPrompt: "Be curious."
+        })
+      )
+    )
+    expect(result.current.promptSummaryLabel).toBe("Custom prompt")
+  })
+
+  it("projects a saved setup before identity preflight rejects it", async () => {
+    const applyAssistantSelection = vi.fn(async () => false)
+    const deps = createDeps({ applyAssistantSelection })
+    const setup = createStartupTemplateBundle({
+      name: "Projected",
+      selectedModel: "ollama:gemma3:4b",
+      systemPrompt: "Proposed prompt",
+      presetKey: "precise",
+      character: { id: "new", name: "New" } as Character,
+      ragPinnedResults: [
+        { id: "source-1", snippet: "Pinned source excerpt" }
+      ] as Parameters<typeof createStartupTemplateBundle>[0]["ragPinnedResults"]
+    })
+    const { result } = renderHook(() => usePromptTemplates(deps))
+    await act(async () => {
+      expect(await result.current.applyStartupTemplateBundle(setup)).toBe(false)
+    })
+    expect(applyAssistantSelection).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "new" }),
+      expect.objectContaining({
+        model: "ollama:gemma3:4b",
+        settings: expect.objectContaining({
+          systemPrompt: "Proposed prompt",
+          temperature: 0.2,
+          topK: 20
+        }),
+        hasExplicitContext: true
+      })
+    )
+    expect(deps.setSelectedModel).not.toHaveBeenCalled()
+    expect(deps.updateChatModelSettings).not.toHaveBeenCalled()
+    expect(deps.setSystemPrompt).not.toHaveBeenCalled()
+  })
+  it("preserves behavior template identity when applying a saved setup", async () => {
     const deps = createDeps()
     const setup = createStartupTemplateBundle({
       name: "Detective setup",
@@ -71,8 +123,8 @@ describe("usePromptTemplates role-play setup apply", () => {
 
     const { result } = renderHook(() => usePromptTemplates(deps))
 
-    act(() => {
-      result.current.handleApplySavedRolePlaySetup(setup)
+    await act(async () => {
+      await result.current.handleApplySavedRolePlaySetup(setup)
     })
 
     expect(deps.updateChatModelSettings).toHaveBeenCalledWith(
@@ -80,21 +132,21 @@ describe("usePromptTemplates role-play setup apply", () => {
         systemPromptTemplateId: "detective-template"
       })
     )
-    expect(deps.setSelectedCharacter).toHaveBeenCalledWith(
+    expect(deps.applyAssistantSelection).toHaveBeenCalledWith(
       expect.objectContaining({
+        kind: "character",
         id: "char-mira",
         name: "Mira"
-      })
+      }),
+      expect.objectContaining({ model: "openai:gpt-4.1" })
     )
-    expect(deps.setSelectedAssistant).toHaveBeenCalledWith(null)
+    expect(deps.applyAssistantSelection).toHaveBeenCalledTimes(1)
   })
 
-  it("restores persona identity through selected assistant state", () => {
-    const setSelectedAssistant = vi.fn(async () => undefined)
-    const setSelectedCharacter = vi.fn()
+  it("restores persona identity through selected assistant state", async () => {
+    const applyAssistantSelection = vi.fn(async () => undefined)
     const deps = createDeps({
-      setSelectedAssistant,
-      setSelectedCharacter
+      applyAssistantSelection
     })
     const setup = createStartupTemplateBundle({
       name: "Persona setup",
@@ -117,17 +169,20 @@ describe("usePromptTemplates role-play setup apply", () => {
 
     const { result } = renderHook(() => usePromptTemplates(deps))
 
-    act(() => {
-      result.current.handleApplySavedRolePlaySetup(setup)
+    await act(async () => {
+      await result.current.handleApplySavedRolePlaySetup(setup)
     })
 
-    expect(setSelectedAssistant).toHaveBeenCalledWith(
+    expect(applyAssistantSelection).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "persona",
         id: "persona-guide",
         name: "Patient Guide"
+      }),
+      expect.objectContaining({
+        sceneSettings: expect.objectContaining({ isEnabled: false })
       })
     )
-    expect(setSelectedCharacter).toHaveBeenCalledWith(null)
+    expect(applyAssistantSelection).toHaveBeenCalledTimes(1)
   })
 })

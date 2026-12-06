@@ -25,9 +25,11 @@ All three commands call `Helper_Scripts/release.py`, which:
 Treat main snapshots republish as a first-class side effect of the release command.
 
 - Formal release artifacts are the `app`, `worker`, and `audio-worker` images published by the GitHub Release workflow with versioned release tags.
-- `main` snapshots are the rolling GHCR `app`, `webui`, and `admin-ui` images republished by pushes to `main`.
+- During the frontend licensing freeze, the only `main` snapshot is the rolling
+  GHCR GPL backend `app` image. WebUI and Admin UI remain build-checked but are
+  not published.
 - Pushing the release commit republishes `main` snapshots before GitHub Release publication triggers the formal Docker release artifacts.
-- `Docs/site/` is generated documentation-site output, not release source material. It remains ignored and is not staged by the release helper.
+- `Docs/_site/` is generated documentation-site output, not release source material. It remains ignored and is not staged by the release helper.
 
 ## Retry And Recovery
 
@@ -40,4 +42,4 @@ The helper is intentionally resumable for narrow failure states.
 
 ## PyPI Boundary
 
-PyPI is outside the automatic GitHub Release path in this rollout. The release command only handles the local release commit, tag push, snapshot republish, and GitHub Release publication that drives Docker release images. PyPI remains a narrow manual boundary: run `publish-pypi.yml` manually only after the release is published and you are ready to upload the matching package.
+PyPI is outside the automatic GitHub Release path in this rollout. The release command only handles the local release commit, tag push, snapshot republish, and GitHub Release publication that drives Docker release images. PyPI publishing is handled by `publish-pypi.yml`: manual dispatch remains available, and pushes to `main` that change `pyproject.toml` may publish only when the version is missing from PyPI and the workflow test gate passes.

@@ -10,29 +10,32 @@ Provides CRUD operations and query methods for:
 
 import json
 import importlib.util
+import collections.abc
 import os
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager, suppress
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Literal, NotRequired, Optional, TypedDict
 
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.schemas.evaluation_recipe_schemas import (
+from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     ConfidenceSummary,
     RecommendationSlot,
     RecipeRunRecord,
     ReviewState,
 )
-from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import RunStatus
+from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 from tldw_Server_API.app.core.config import load_comprehensive_config
 
 # Backend abstraction (optional) for PostgreSQL support
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
     DatabaseBackend,
+    DatabaseError,
     QueryResult,
 )
 from tldw_Server_API.app.core.DB_Management.backends.query_utils import (
@@ -208,6 +211,70 @@ class _EvaluationsBackendConnection:
 
     def close(self) -> None:
         return None
+
+def to_unix_timestamp(value: Any, *, fallback_now: bool = False) -> Optional[int]:
+    """Convert various timestamp representations to a Unix epoch int.
+
+    Supports:
+    - datetime instances (including tz-aware)
+    - numeric (int/float) epoch values
+    - strings in ISO8601 (with optional 'Z') or '%Y-%m-%d %H:%M:%S'
+    Returns None when unparsable unless fallback_now=True, in which case 'now'.
+    """
+    def _utc_now_epoch() -> int:
+        return int(datetime.now(timezone.utc).timestamp())
+
+    def _to_epoch(dt: datetime) -> int:
+        # A naive datetime here is UTC: SQLite writes CURRENT_TIMESTAMP as naive
+        # UTC, and datetime.strptime/fromisoformat return naive for such input.
+        # Calling .timestamp() on it would interpret it in the HOST's local zone,
+        # putting `created` out by the host UTC offset -- an ADR-014 violation
+        # invisible to UTC CI.
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+
+    if value is None:
+        return _utc_now_epoch() if fallback_now else None
+    # Already numeric
+    if isinstance(value, (int, float)):
+        try:
+            return int(value)
+        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
+            return _utc_now_epoch() if fallback_now else None
+    # datetime instance
+    if isinstance(value, datetime):
+        try:
+            return _to_epoch(value)
+        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
+            return _utc_now_epoch() if fallback_now else None
+    # string inputs
+    if isinstance(value, str):
+        s = value.strip()
+        try:
+            # Fast path: numeric string
+            if s.isdigit():
+                return int(s)
+            # Try ISO8601, tolerate trailing 'Z'
+            try:
+                dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            except ValueError:
+                # Try legacy SQLite format (naive UTC)
+                dt = datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
+            return _to_epoch(dt)
+        except _EVAL_DB_NONCRITICAL_EXCEPTIONS as e:
+            logger.debug(f"Failed to parse timestamp value: value={value!r}, error={e}")
+            return _utc_now_epoch() if fallback_now else None
+    # Unknown type
+    logger.debug(f"Unsupported timestamp type: {type(value)} value={value!r}")
+    return _utc_now_epoch() if fallback_now else None
+
+
+class ABTestCleanupResult(TypedDict):
+    collections_deleted: int
+    abtests_deleted: int
+    receipt: NotRequired[Literal["replay", "conflict"]]
+
 
 class EvaluationsDatabase:
     """Database manager for evaluations system (SQLite or PostgreSQL)."""
@@ -695,6 +762,12 @@ class EvaluationsDatabase:
         """Provision PostgreSQL tables and indexes to mirror SQLite schema."""
         if self.backend is None:
             raise RuntimeError("Evaluations backend is not configured")
+        with self.backend.transaction() as conn:
+            self.create_postgres_schema(self.backend, conn)
+
+    @staticmethod
+    def create_postgres_schema(backend: DatabaseBackend, connection: Any) -> None:
+        """Create or upgrade evaluation-owned tables in the caller's transaction."""
         ddl = """
         CREATE TABLE IF NOT EXISTS evaluations (
             id TEXT PRIMARY KEY,
@@ -798,9 +871,9 @@ class EvaluationsDatabase:
             evaluation_id TEXT UNIQUE,
             name TEXT NOT NULL,
             evaluation_type TEXT NOT NULL,
-            input_data JSONB NOT NULL,
+            input_data JSONB,
             results JSONB,
-            status TEXT NOT NULL DEFAULT 'completed',
+            status TEXT DEFAULT 'completed',
             user_id TEXT,
             metadata JSONB,
             embedding_provider TEXT,
@@ -808,6 +881,51 @@ class EvaluationsDatabase:
             created_at TIMESTAMPTZ DEFAULT NOW(),
             completed_at TIMESTAMPTZ,
             eval_spec JSONB
+        );
+        -- Upgrade existing unified tables as well as newly created ones. SQLite v5
+        -- allows null inputs/status and stores a separate internal ID for chains.
+        ALTER TABLE evaluations_unified
+            ALTER COLUMN input_data DROP NOT NULL,
+            ALTER COLUMN status DROP NOT NULL,
+            ADD COLUMN IF NOT EXISTS description TEXT,
+            ADD COLUMN IF NOT EXISTS error_message TEXT,
+            ADD COLUMN IF NOT EXISTS progress DOUBLE PRECISION DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS created_by TEXT,
+            ADD COLUMN IF NOT EXISTS api_key_hash TEXT,
+            ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW(),
+            ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS dataset_id TEXT REFERENCES datasets(id),
+            ADD COLUMN IF NOT EXISTS run_id TEXT,
+            ADD COLUMN IF NOT EXISTS parent_evaluation_id TEXT CONSTRAINT unified_parent_fk
+                REFERENCES evaluations_unified(id) DEFERRABLE INITIALLY IMMEDIATE,
+            ADD COLUMN IF NOT EXISTS target_model TEXT,
+            ADD COLUMN IF NOT EXISTS evaluator_model TEXT,
+            ADD COLUMN IF NOT EXISTS token_count INTEGER DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS estimated_cost DOUBLE PRECISION DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS processing_time_seconds DOUBLE PRECISION,
+            ADD COLUMN IF NOT EXISTS webhook_url TEXT,
+            ADD COLUMN IF NOT EXISTS webhook_secret TEXT,
+            ADD COLUMN IF NOT EXISTS webhook_events JSONB,
+            ADD COLUMN IF NOT EXISTS rate_limit_tier TEXT DEFAULT 'free',
+            ADD COLUMN IF NOT EXISTS tags JSONB,
+            ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1;
+
+        CREATE TABLE IF NOT EXISTS user_rate_limits (
+            user_id TEXT PRIMARY KEY,
+            tier TEXT NOT NULL DEFAULT 'free',
+            evaluations_per_minute INTEGER DEFAULT 10,
+            batch_evaluations_per_minute INTEGER DEFAULT 2,
+            evaluations_per_day INTEGER DEFAULT 100,
+            total_tokens_per_day INTEGER DEFAULT 100000,
+            burst_size INTEGER DEFAULT 5,
+            max_cost_per_day DOUBLE PRECISION DEFAULT 10,
+            max_cost_per_month DOUBLE PRECISION DEFAULT 100,
+            custom_limits JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            expires_at TIMESTAMPTZ,
+            notes TEXT
         );
         CREATE TABLE IF NOT EXISTS internal_evaluations (
             evaluation_id TEXT PRIMARY KEY,
@@ -855,6 +973,29 @@ class EvaluationsDatabase:
             updated_at TIMESTAMPTZ DEFAULT NOW(),
             webhook_id TEXT
         );
+        ALTER TABLE webhook_registrations ADD COLUMN IF NOT EXISTS webhook_id TEXT;
+        CREATE TABLE IF NOT EXISTS webhook_deliveries (
+            id BIGSERIAL PRIMARY KEY,
+            webhook_id BIGINT NOT NULL REFERENCES webhook_registrations(id),
+            -- The webhook manager can deliver events for runs outside the unified table.
+            evaluation_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            signature TEXT NOT NULL,
+            status_code INTEGER,
+            response_body TEXT,
+            response_time_ms INTEGER,
+            delivered BOOLEAN DEFAULT FALSE,
+            retry_count INTEGER DEFAULT 0,
+            error_message TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            delivered_at TIMESTAMPTZ,
+            next_retry_at TIMESTAMPTZ
+        );
+        CREATE INDEX IF NOT EXISTS idx_unified_eval_parent ON evaluations_unified(parent_evaluation_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_webhook ON webhook_deliveries(webhook_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_eval ON webhook_deliveries(evaluation_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_retry ON webhook_deliveries(next_retry_at);
         CREATE TABLE IF NOT EXISTS embedding_abtests (
             test_id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -945,8 +1086,7 @@ class EvaluationsDatabase:
             PRIMARY KEY(user_id, entity_type, idempotency_key)
         );
         """
-        with self.backend.transaction() as conn:
-            self.backend.create_tables(ddl, connection=conn)
+        backend.create_tables(ddl, connection=connection)
 
     def _apply_migrations(self):
         """Apply database migrations including the unified schema."""
@@ -1062,20 +1202,23 @@ class EvaluationsDatabase:
         with self.get_connection() as conn:
             cursor = conn.cursor()
 
-            query = "SELECT * FROM evaluations WHERE deleted_at IS NULL"
-            params = []
+            def apply_filters(query: str, params: list[Any]) -> tuple[str, list[Any]]:
+                if eval_type:
+                    query += " AND eval_type = ?"
+                    params.append(eval_type)
+                return self._append_user_filter(query, params, "created_by", created_by)
 
-            if eval_type:
-                query += " AND eval_type = ?"
-                params.append(eval_type)
-
-            query, params = self._append_user_filter(query, params, "created_by", created_by)
-
+            query, params = apply_filters("SELECT * FROM evaluations WHERE deleted_at IS NULL", [])
             if after:
-                query += " AND created_at < (SELECT created_at FROM evaluations WHERE id = ?)"
+                query += (
+                    " AND (created_at, id) < (SELECT created_at, id FROM evaluations"
+                    " WHERE id = ? AND deleted_at IS NULL"
+                )
                 params.append(after)
+                query, params = apply_filters(query, params)
+                query += ")"
 
-            query += " ORDER BY created_at DESC LIMIT ?"
+            query += " ORDER BY created_at DESC, id DESC LIMIT ?"
             params.append(limit + 1)
 
             cursor.execute(query, params)
@@ -1292,6 +1435,116 @@ class EvaluationsDatabase:
             conn.commit()
         return arm_id
 
+    @contextmanager
+    def _abtest_collection_transaction(self, owner: str | None):
+        """Serialize reference changes for this actor, including final Chroma deletion."""
+        with self.get_connection() as conn:
+            if self.backend_type == BackendType.SQLITE:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    yield conn
+            else:
+                with self.backend.transaction(conn._conn):
+                    # The facade accepts both the numeric and historical user_ form.
+                    scope = (owner or "").removeprefix("user_")
+                    conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtext('embedding_abtest_arms'), hashtext(?))",
+                        (scope,),
+                    )
+                    yield conn
+
+    def _other_abtest_collection_ref(self, conn, name: str, arm_id: str, owner: str | None) -> bool:
+        query = """SELECT 1 FROM embedding_abtest_arms a JOIN embedding_abtests t ON t.test_id = a.test_id
+                   WHERE a.collection_name = ? AND a.arm_id <> ?"""
+        params = [name, arm_id]
+        if owner:
+            query, params = self._append_user_filter(query, params, "t.created_by", owner)
+        else:
+            query += " AND COALESCE(t.created_by, '') = ''"
+        return conn.execute(query, params).fetchone() is not None
+
+    def _abtest_collection_owner(self, test_id: str, created_by: str | None):
+        with self.get_connection() as conn:
+            query, params = self._append_user_filter(
+                "SELECT created_by FROM embedding_abtests WHERE test_id = ?",
+                [test_id],
+                "created_by",
+                created_by,
+            )
+            return conn.execute(query, params).fetchone()
+
+    def release_abtest_collections(
+        self,
+        test_id: str,
+        *,
+        owner: str | None,
+        delete_history: bool,
+        delete_idempotency: bool,
+        remove_collection: collections.abc.Callable[[str], bool],
+        delete_key: str | None = None,
+    ) -> ABTestCleanupResult:
+        """Release live references atomically with respect to acquisition and other removals."""
+        counts: ABTestCleanupResult = {"collections_deleted": 0, "abtests_deleted": 0}
+        if delete_key and (not owner or not delete_history or not delete_idempotency):
+            raise ValueError("A delete receipt requires an owner and history deletion")
+        actor = owner
+        if actor is None:
+            test = self._abtest_collection_owner(test_id, None)
+            if not test:
+                return counts
+            actor = test["created_by"]
+        scope_query, params = self._append_user_filter(
+            "SELECT created_by FROM embedding_abtests WHERE test_id = ?", [test_id], "created_by", owner
+        )
+        # Commit a successful physical release before attempting another arm. The
+        # pending mapping binds its key across releases and survives interruption.
+        while True:
+            with self._abtest_collection_transaction(actor) as conn:
+                mapping = None
+                if delete_key:
+                    mapping = conn.execute(
+                        """SELECT entity_type, entity_id FROM idempotency_keys
+                           WHERE user_id = ? AND idempotency_key = ?
+                             AND entity_type IN ('emb_abtest_delete', 'emb_abtest_delete_pending')
+                           ORDER BY entity_type LIMIT 1""",
+                        (owner, delete_key),
+                    ).fetchone()
+                    if mapping and mapping["entity_id"] != test_id:
+                        counts["receipt"] = "conflict"
+                        return counts
+                    if mapping and mapping["entity_type"] == "emb_abtest_delete":
+                        counts["receipt"] = "replay"
+                        return counts
+                test = conn.execute(scope_query, params).fetchone()
+                if not test:
+                    return counts
+                arm = conn.execute(
+                    "SELECT arm_id, collection_name FROM embedding_abtest_arms "
+                    "WHERE test_id = ? AND collection_name IS NOT NULL ORDER BY arm_index LIMIT 1",
+                    (test_id,),
+                ).fetchone()
+                if arm is None:
+                    if delete_history:
+                        counts["abtests_deleted"] = self._delete_abtest_rows(
+                            conn, test_id, delete_idempotency, test["created_by"]
+                        )
+                        if conn.execute(scope_query, params).fetchone():
+                            raise DatabaseError("A/B test history was not deleted")
+                        if delete_key:
+                            self._insert_abtest_delete_mapping(conn, owner, delete_key, test_id, "emb_abtest_delete")
+                    return counts
+                if delete_key and not mapping:
+                    self._insert_abtest_delete_mapping(conn, owner, delete_key, test_id, "emb_abtest_delete_pending")
+                name, arm_id = arm["collection_name"], arm["arm_id"]
+                released = conn.execute(
+                    "UPDATE embedding_abtest_arms SET collection_name = NULL WHERE arm_id = ? AND collection_name = ?",
+                    (arm_id, name),
+                )
+                if released.rowcount != 1:
+                    raise DatabaseError("A/B arm reference was not released")
+                if name and not self._other_abtest_collection_ref(conn, name, arm_id, actor):
+                    counts["collections_deleted"] += int(remove_collection(name))
+
     def insert_abtest_queries(self, test_id: str, queries: list[dict[str, Any]]) -> list[str]:
         if self._abtest_store:
             return self._abtest_store.insert_abtest_queries(test_id, queries)
@@ -1478,6 +1731,35 @@ class EvaluationsDatabase:
                 cursor.execute("SELECT * FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
             return [dict(r) for r in cursor.fetchall()]
 
+    def iter_abtest_recipe_result_pages(
+        self, test_id: str, *, created_by: Optional[str] = None,
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Read a finished test's report evidence in stable, bounded pages."""
+        page_size = 1000
+        if self._abtest_store:
+            owner_ids = self._user_id_variants(created_by) if created_by is not None else None
+            yield from self._abtest_store.iter_abtest_recipe_result_pages(test_id, owner_ids, page_size)
+            return
+        query, params = self._append_user_filter(
+            "SELECT r.arm_id, r.query_id, r.ranked_ids, r.metrics_json, r.latency_ms "
+            "FROM embedding_abtest_results r JOIN embedding_abtests t ON t.test_id = r.test_id "
+            "WHERE r.test_id = ?", [test_id], "t.created_by", created_by,
+        )
+        query += " ORDER BY r.created_at, r.result_id"
+        with ExitStack() as resources:
+            if self.backend_type == BackendType.POSTGRESQL:
+                # The generic PG execution adapter buffers a full result. A named
+                # cursor fetches this one statement's snapshot in bounded batches.
+                connection = resources.enter_context(self.backend.transaction())
+                cursor = resources.enter_context(connection.cursor(name="recipe_result_evidence"))
+                query, params = self._prepare_backend_statement(query, params)
+            else:
+                connection = resources.enter_context(self.get_connection())
+                cursor = resources.enter_context(closing(connection.cursor()))
+            cursor.execute(query, params)
+            while rows := cursor.fetchmany(page_size):
+                yield [dict(row) for row in rows]
+
     def list_abtest_results(self, test_id: str, limit: int = 100, offset: int = 0, *, created_by: Optional[str] = None) -> tuple[list[dict[str, Any]], int]:
         if self._abtest_store:
             return self._abtest_store.list_abtest_results(test_id, limit, offset, created_by=created_by)
@@ -1485,7 +1767,7 @@ class EvaluationsDatabase:
             cursor = conn.cursor()
             if created_by:
                 count_query = (
-                    "SELECT COUNT(*) FROM embedding_abtest_results r "
+                    "SELECT COUNT(*) AS total FROM embedding_abtest_results r "
                     "JOIN embedding_abtests t ON t.test_id = r.test_id "
                     "WHERE r.test_id = ?"
                 )
@@ -1494,10 +1776,10 @@ class EvaluationsDatabase:
                 cursor.execute(count_query, count_params)
             else:
                 cursor.execute(
-                    "SELECT COUNT(*) FROM embedding_abtest_results WHERE test_id = ?",
+                    "SELECT COUNT(*) AS total FROM embedding_abtest_results WHERE test_id = ?",
                     (test_id,)
                 )
-            total = cursor.fetchone()[0] or 0
+            total = cursor.fetchone()["total"]
             if created_by:
                 list_query = (
                     "SELECT r.* FROM embedding_abtest_results r "
@@ -1522,99 +1804,29 @@ class EvaluationsDatabase:
 
     def delete_abtest(self, test_id: str, *, delete_idempotency: bool = True, created_by: Optional[str] = None) -> int:
         """Delete an embeddings A/B test and related rows."""
-        if self._abtest_store:
-            deleted = int(self._abtest_store.delete_abtest(test_id, created_by=created_by) or 0)
-            if delete_idempotency:
-                try:
-                    with self.get_connection() as conn:
-                        cursor = conn.cursor()
-                        cursor.execute(
-                            """
-                            DELETE FROM idempotency_keys
-                            WHERE entity_type LIKE ? AND (entity_id = ? OR entity_id LIKE ?)
-                            """,
-                            ("emb_abtest%", test_id, f"{test_id}:%"),
-                        )
-                        deleted += int(cursor.rowcount or 0)
-                        with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
-                            conn.commit()
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    pass
-            return deleted
-        deleted = 0
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            try:
-                if created_by:
-                    query = (
-                        "DELETE FROM embedding_abtest_results "
-                        "WHERE test_id = ? AND EXISTS (SELECT 1 FROM embedding_abtests t WHERE t.test_id = ?"
-                    )
-                    params: list[Any] = [test_id, test_id]
-                    query, params = self._append_user_filter(query, params, "t.created_by", created_by)
-                    query += ")"
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtest_results WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                if created_by:
-                    query = (
-                        "DELETE FROM embedding_abtest_queries "
-                        "WHERE test_id = ? AND EXISTS (SELECT 1 FROM embedding_abtests t WHERE t.test_id = ?"
-                    )
-                    params: list[Any] = [test_id, test_id]
-                    query, params = self._append_user_filter(query, params, "t.created_by", created_by)
-                    query += ")"
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                if created_by:
-                    query = (
-                        "DELETE FROM embedding_abtest_arms "
-                        "WHERE test_id = ? AND EXISTS (SELECT 1 FROM embedding_abtests t WHERE t.test_id = ?"
-                    )
-                    params: list[Any] = [test_id, test_id]
-                    query, params = self._append_user_filter(query, params, "t.created_by", created_by)
-                    query += ")"
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtest_arms WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                if created_by:
-                    query = "DELETE FROM embedding_abtests WHERE test_id = ?"
-                    params: list[Any] = [test_id]
-                    query, params = self._append_user_filter(query, params, "created_by", created_by)
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute("DELETE FROM embedding_abtests WHERE test_id = ?", (test_id,))
-                deleted += int(cursor.rowcount or 0)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                pass
-            if delete_idempotency:
-                try:
-                    cursor.execute(
-                        """
-                        DELETE FROM idempotency_keys
-                        WHERE entity_type LIKE ? AND (entity_id = ? OR entity_id LIKE ?)
-                        """,
-                        ("emb_abtest%", test_id, f"{test_id}:%"),
-                    )
-                    deleted += int(cursor.rowcount or 0)
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    pass
-            with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
-                conn.commit()
-        return int(deleted)
+        test = self._abtest_collection_owner(test_id, created_by)
+        if not test:
+            return 0
+        with self._abtest_collection_transaction(test["created_by"]) as conn:
+            return self._delete_abtest_rows(conn, test_id, delete_idempotency, test["created_by"])
+
+    def _delete_abtest_rows(self, conn, test_id: str, delete_idempotency: bool, owner: str | None) -> int:
+        """Delete children first for historic foreign keys without ON DELETE CASCADE."""
+        children = conn.execute("DELETE FROM embedding_abtest_results WHERE test_id = ?", (test_id,)).rowcount
+        children += conn.execute("DELETE FROM embedding_abtest_queries WHERE test_id = ?", (test_id,)).rowcount
+        children += conn.execute("DELETE FROM embedding_abtest_arms WHERE test_id = ?", (test_id,)).rowcount
+        deleted = conn.execute("DELETE FROM embedding_abtests WHERE test_id = ?", (test_id,)).rowcount
+        if delete_idempotency and deleted:
+            query = """DELETE FROM idempotency_keys WHERE entity_type LIKE ?
+                       AND (entity_id = ? OR substr(entity_id, 1, ?) = ?)"""
+            prefix = f"{test_id}:"
+            params = ["emb_abtest%", test_id, len(prefix), prefix]
+            if owner:
+                query, params = self._append_user_filter(query, params, "user_id", owner)
+            else:
+                query += " AND user_id = ''"
+            deleted += conn.execute(query, params).rowcount
+        return deleted if self._abtest_store else deleted + children
 
     # ============= Idempotency Helpers =============
 
@@ -1673,6 +1885,16 @@ class EvaluationsDatabase:
             except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
                 # Best-effort; safe to ignore failures
                 pass
+
+    @staticmethod
+    def _insert_abtest_delete_mapping(conn, owner: str, key: str, test_id: str, entity_type: str) -> None:
+        inserted = conn.execute(
+            """INSERT INTO idempotency_keys (user_id, entity_type, idempotency_key, entity_id)
+               VALUES (?, ?, ?, ?)""",
+            (owner, entity_type, key, test_id),
+        )
+        if inserted.rowcount != 1:
+            raise DatabaseError("A/B test delete receipt was not recorded")
 
     def update_idempotency_entity(
         self,
@@ -1768,7 +1990,7 @@ class EvaluationsDatabase:
                 )
             row = cursor.fetchone()
             if row:
-                return self._row_to_recipe_run_record(row)
+                return self._row_to_recipe_run_record(cursor, row)
         return None
 
     def cleanup_idempotency_keys(self, ttl_hours: int = 72) -> int:
@@ -2004,15 +2226,48 @@ class EvaluationsDatabase:
             conn.commit()
             return cursor.rowcount > 0
 
-    def update_run_progress(self, run_id: str, progress: dict[str, Any]) -> bool:
-        """Update run progress"""
+    def record_webhook_failure(self, run_id: str, eval_id: str) -> bool:
+        """Append a sanitized delivery warning without rewriting the terminal outcome."""
+        warning = (
+            "Webhook delivery failed. Evaluation results are unchanged. "
+            "Check the webhook URL and receiver before starting a new run."
+        )
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 UPDATE evaluation_runs
-                SET progress = ?
-                WHERE id = ?
-            """, (json.dumps(progress), run_id))
+                SET error_message = CASE
+                    WHEN error_message IS NULL OR error_message = '' THEN ?
+                    ELSE error_message || ?
+                END
+                WHERE id = ? AND eval_id = ?
+                  AND status IN ('completed', 'failed', 'cancelled')
+                  AND (error_message IS NULL OR error_message NOT LIKE ?)
+            """, (warning, "\n" + warning, run_id, eval_id, "%" + warning + "%"))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def update_run_progress(
+        self, run_id: str, progress: dict[str, Any], *,
+        results: Optional[dict[str, Any]] = None,
+        usage: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        """Update progress, atomically retaining completed batches for an active run."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            if results is not None:
+                cursor.execute("""
+                    UPDATE evaluation_runs
+                    SET progress = ?, results = ?, usage = ?
+                    WHERE id = ? AND status = 'running'
+                """, (json.dumps(progress), json.dumps(results),
+                      json.dumps(usage) if usage else None, run_id))
+            else:
+                cursor.execute("""
+                    UPDATE evaluation_runs
+                    SET progress = ?
+                    WHERE id = ?
+                """, (json.dumps(progress), run_id))
             conn.commit()
             return cursor.rowcount > 0
 
@@ -2106,16 +2361,8 @@ class EvaluationsDatabase:
         with self.get_connection() as conn:
             cursor = conn.cursor()
 
-            query = "SELECT * FROM datasets WHERE 1=1"
-            params = []
-
-            if after:
-                query += " AND created_at < (SELECT created_at FROM datasets WHERE id = ?)"
-                params.append(after)
-
-            query, params = self._append_user_filter(query, params, "created_by", created_by)
-
-            query += " ORDER BY created_at DESC LIMIT ?"
+            query, params = self._filter_dataset_catalog("SELECT * FROM datasets WHERE 1=1", after, created_by)
+            query += " ORDER BY created_at DESC, id DESC LIMIT ?"
             params.append(limit + 1)
             if offset:
                 query += " OFFSET ?"
@@ -2130,6 +2377,18 @@ class EvaluationsDatabase:
 
             return datasets, has_more
 
+    def _filter_dataset_catalog(
+        self, query: str, after: Optional[str], created_by: Optional[str]
+    ) -> tuple[str, list[Any]]:
+        """Build the same owner and cursor predicates for the page and its count."""
+        query, params = self._append_user_filter(query, [], "created_by", created_by)
+        if after:
+            query += " AND (created_at, id) < (SELECT created_at, id FROM datasets WHERE id = ?"
+            params.append(after)
+            query, params = self._append_user_filter(query, params, "created_by", created_by)
+            query += ")"
+        return query, params
+
     def count_datasets(
         self,
         *,
@@ -2140,14 +2399,9 @@ class EvaluationsDatabase:
         with self.get_connection() as conn:
             cursor = conn.cursor()
 
-            query = "SELECT COUNT(*) AS total FROM datasets WHERE 1=1"
-            params: list[Any] = []
-
-            if after:
-                query += " AND created_at < (SELECT created_at FROM datasets WHERE id = ?)"
-                params.append(after)
-
-            query, params = self._append_user_filter(query, params, "created_by", created_by)
+            query, params = self._filter_dataset_catalog(
+                "SELECT COUNT(*) AS total FROM datasets WHERE 1=1", after, created_by
+            )
             cursor.execute(query, params)
             row = cursor.fetchone()
             if not row:
@@ -2234,6 +2488,39 @@ class EvaluationsDatabase:
 
         return run_id
 
+    def get_approved_retrieval_review(
+        self, action_id: str, sample_id: str, owner: str
+    ) -> dict[str, Any] | None:
+        """Read one owner's explicit approval with its immutable judgment payload."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT a.action_id, a.reviewer_id, a.action_payload_json, d.sample_payload_json
+                FROM synthetic_eval_review_actions a
+                JOIN synthetic_eval_draft_samples d ON d.sample_id = a.sample_id
+                WHERE a.action_id = ? AND d.sample_id = ? AND d.created_by = ?
+                  AND a.reviewer_id = ? AND d.recipe_kind = 'rag_retrieval_tuning'
+                  AND d.review_state = 'approved' AND a.resulting_review_state = 'approved'
+                  AND a.action IN ('approve', 'edit_and_approve')
+                  AND a.action_id = (
+                      SELECT latest.action_id FROM synthetic_eval_review_actions latest
+                      WHERE latest.sample_id = d.sample_id
+                      ORDER BY latest.created_at DESC, latest.action_id DESC LIMIT 1
+                  )
+                """,
+                (action_id, sample_id, owner, owner),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        return {
+            "action_id": row["action_id"],
+            "reviewer_id": row["reviewer_id"],
+            "action_payload": self._json_maybe(row["action_payload_json"]),
+            "sample_payload": self._json_maybe(row["sample_payload_json"]),
+        }
+
     def get_recipe_run(self, run_id: str) -> RecipeRunRecord | None:
         """Fetch a recipe run by id."""
 
@@ -2242,7 +2529,7 @@ class EvaluationsDatabase:
             cursor.execute("SELECT * FROM evaluation_recipe_runs WHERE run_id = ?", (run_id,))
             row = cursor.fetchone()
             if row:
-                return self._row_to_recipe_run_record(row)
+                return self._row_to_recipe_run_record(cursor, row)
         return None
 
     def update_recipe_run(
@@ -2319,24 +2606,28 @@ class EvaluationsDatabase:
         """List child run ids for a parent recipe run."""
 
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT child_run_id
-                FROM evaluation_recipe_run_children
-                WHERE parent_run_id = ?
-                ORDER BY child_order ASC, created_at ASC
-                """,
-                (parent_run_id,),
-            )
-            rows = cursor.fetchall()
-            result: list[str] = []
-            for row in rows:
-                if isinstance(row, dict):
-                    result.append(str(row["child_run_id"]))
-                else:
-                    result.append(str(row[0]))
-            return result
+            return self._read_recipe_run_children(conn.cursor(), parent_run_id)
+
+    @staticmethod
+    def _read_recipe_run_children(cursor: Any, parent_run_id: str) -> list[str]:
+        """Read ordered children using the caller's checkout."""
+        cursor.execute(
+            """
+            SELECT child_run_id
+            FROM evaluation_recipe_run_children
+            WHERE parent_run_id = ?
+            ORDER BY child_order ASC, created_at ASC
+            """,
+            (parent_run_id,),
+        )
+        rows = cursor.fetchall()
+        result: list[str] = []
+        for row in rows:
+            if isinstance(row, dict):
+                result.append(str(row["child_run_id"]))
+            else:
+                result.append(str(row[0]))
+        return result
 
     def set_recipe_run_children(self, parent_run_id: str, child_run_ids: list[str]) -> None:
         """Replace the child run ids for a parent recipe run."""
@@ -2439,11 +2730,11 @@ class EvaluationsDatabase:
         except ValueError:
             return datetime.now(timezone.utc)
 
-    def _row_to_recipe_run_record(self, row: Any) -> RecipeRunRecord:
+    def _row_to_recipe_run_record(self, cursor: Any, row: Any) -> RecipeRunRecord:
         confidence_summary = self._json_maybe(row["confidence_summary_json"], default=None)
         recommendation_slots = self._json_maybe(row["recommendation_slots_json"], default={}) or {}
         metadata = self._json_maybe(row["metadata_json"], default={}) or {}
-        child_run_ids = self.list_recipe_run_children(str(row["run_id"]))
+        child_run_ids = self._read_recipe_run_children(cursor, str(row["run_id"]))
 
         payload = {
             "run_id": row["run_id"],
@@ -2462,49 +2753,24 @@ class EvaluationsDatabase:
         }
         return RecipeRunRecord.model_validate(payload)
 
-    def _ensure_unix_timestamp(self, value: Any, *, fallback_now: bool = False) -> Optional[int]:
-        """Convert various timestamp representations to a Unix epoch int.
+    @staticmethod
+    def _utc_epoch(dt: datetime) -> int:
+        """Convert a datetime to a Unix epoch int, treating naive values as UTC.
 
-        Supports:
-        - datetime instances (including tz-aware)
-        - numeric (int/float) epoch values
-        - strings in ISO8601 (with optional 'Z') or '%Y-%m-%d %H:%M:%S'
-        Returns None when unparsable unless fallback_now=True, in which case 'now'.
+        Stored timestamps in this database are UTC: SQLite's CURRENT_TIMESTAMP emits
+        'YYYY-MM-DD HH:MM:SS' with no offset, and a driver may return a naive
+        datetime for a 'timestamp without time zone' column. Calling .timestamp()
+        directly on a naive value interprets it in the *host local* zone, which made
+        every converted value wrong by the host's UTC offset on any non-UTC
+        deployment. ADR-014 preserves these as OpenAI-compatible Unix `created`
+        values, so the error was a contract violation, not only a bug.
         """
-        if value is None:
-            return int(datetime.now().timestamp()) if fallback_now else None
-        # Already numeric
-        if isinstance(value, (int, float)):
-            try:
-                return int(value)
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                return int(datetime.now().timestamp()) if fallback_now else None
-        # datetime instance
-        if isinstance(value, datetime):
-            try:
-                return int(value.timestamp())
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                return int(datetime.now().timestamp()) if fallback_now else None
-        # string inputs
-        if isinstance(value, str):
-            s = value.strip()
-            try:
-                # Fast path: numeric string
-                if s.isdigit():
-                    return int(s)
-                # Try ISO8601, tolerate trailing 'Z'
-                try:
-                    dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-                except ValueError:
-                    # Try legacy SQLite format
-                    dt = datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
-                return int(dt.timestamp())
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Failed to parse timestamp value: value={value!r}, error={e}")
-                return int(datetime.now().timestamp()) if fallback_now else None
-        # Unknown type
-        logger.debug(f"Unsupported timestamp type: {type(value)} value={value!r}")
-        return int(datetime.now().timestamp()) if fallback_now else None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+
+    def _ensure_unix_timestamp(self, value: Any, *, fallback_now: bool = False) -> Optional[int]:
+        return to_unix_timestamp(value, fallback_now=fallback_now)
 
     def _coerce_datetime_filter(self, value: Optional[Any]) -> Optional[str]:
         """Coerce date filter inputs into ISO-like strings for SQL comparisons."""
@@ -2577,7 +2843,18 @@ class EvaluationsDatabase:
     ) -> tuple[str, list[Any]]:
         variants = self._user_id_variants(user_id)
         if not variants:
-            return query, params
+            if user_id is None:
+                # Explicit opt-out: the caller asked for an unscoped read. Kept
+                # because workers and admin paths legitimately span accounts.
+                return query, params
+            # A scope was intended and could not be applied. Returning the query
+            # unchanged here is how a blank or unparseable user id silently
+            # turned a scoped read -- or a delete -- into one over every
+            # account's rows.
+            raise ValueError(
+                f"user_id {user_id!r} yielded no filter variants; refusing to run "
+                f"an unscoped query on {field}. Pass None to opt out explicitly."
+            )
         if len(variants) == 1:
             query += f" AND {field} = ?"
             params.append(variants[0])
@@ -2881,11 +3158,11 @@ class EvaluationsDatabase:
     def list_pipeline_presets(self, limit: int = 50, offset: int = 0, *, user_id: Optional[str] = None) -> tuple[list[dict[str, Any]], int]:
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            count_query = "SELECT COUNT(*) FROM pipeline_presets WHERE 1=1"
+            count_query = "SELECT COUNT(*) AS total FROM pipeline_presets WHERE 1=1"
             count_params: list[Any] = []
             count_query, count_params = self._append_user_filter(count_query, count_params, "user_id", user_id)
             cursor.execute(count_query, count_params)
-            total = cursor.fetchone()[0]
+            total = cursor.fetchone()["total"]
             list_query = (
                 "SELECT * FROM pipeline_presets WHERE 1=1"
             )

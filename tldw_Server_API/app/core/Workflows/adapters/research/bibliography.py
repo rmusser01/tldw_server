@@ -15,6 +15,8 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
+from tldw_Server_API.app.core.http_client import afetch, create_async_client
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Workflows.adapters._common import _extract_openai_content
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
@@ -24,6 +26,12 @@ from tldw_Server_API.app.core.Workflows.adapters.research._config import (
     LiteratureReviewConfig,
     ReferenceParseConfig,
 )
+
+
+async def _managed_afetch(**kwargs: Any) -> Any:
+    timeout = kwargs.get("timeout")
+    async with create_async_client(timeout=timeout) as client:
+        return await afetch(client=client, **kwargs)
 
 
 @registry.register(
@@ -43,9 +51,7 @@ async def run_doi_resolve_adapter(config: dict[str, Any], context: dict[str, Any
       - metadata: dict - Paper metadata
       - resolved: bool
     """
-    import httpx
-
-    from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string as _tmpl
+    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
 
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
@@ -91,32 +97,32 @@ async def run_doi_resolve_adapter(config: dict[str, Any], context: dict[str, Any
         }
 
     try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"https://doi.org/{doi}",
-                headers={"Accept": "application/vnd.citationstyles.csl+json"},
-                follow_redirects=True,
-                timeout=30,
-            )
-            response.raise_for_status()
-            data = response.json()
+        response = await _managed_afetch(
+            method="GET",
+            url=f"https://doi.org/{doi}",
+            headers={"Accept": "application/vnd.citationstyles.csl+json"},
+            allow_redirects=True,
+            timeout=30,
+        )
+        response.raise_for_status()
+        data = response.json()
 
-            metadata = {
-                "doi": doi,
-                "title": data.get("title", ""),
-                "authors": [
-                    f"{a.get('given', '')} {a.get('family', '')}".strip()
-                    for a in data.get("author", [])
-                ],
-                "container_title": data.get("container-title", ""),
-                "publisher": data.get("publisher", ""),
-                "issued": data.get("issued", {}).get("date-parts", [[]])[0],
-                "type": data.get("type", ""),
-                "abstract": data.get("abstract", ""),
-                "url": data.get("URL", ""),
-            }
+        metadata = {
+            "doi": doi,
+            "title": data.get("title", ""),
+            "authors": [
+                f"{a.get('given', '')} {a.get('family', '')}".strip()
+                for a in data.get("author", [])
+            ],
+            "container_title": data.get("container-title", ""),
+            "publisher": data.get("publisher", ""),
+            "issued": data.get("issued", {}).get("date-parts", [[]])[0],
+            "type": data.get("type", ""),
+            "abstract": data.get("abstract", ""),
+            "url": data.get("URL", ""),
+        }
 
-            return {"metadata": metadata, "resolved": True}
+        return {"metadata": metadata, "resolved": True}
 
     except Exception:
         logger.error("DOI resolve error")
@@ -141,7 +147,7 @@ async def run_reference_parse_adapter(config: dict[str, Any], context: dict[str,
     Output:
       - parsed: dict - Structured citation data
     """
-    from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string as _tmpl
+    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
 
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
@@ -173,6 +179,7 @@ Return JSON only."""
 
         messages = [{"role": "user", "content": prompt}]
         response = await perform_chat_api_call_async(
+            llm_surface="workflows.step",
             messages=messages,
             api_provider=config.get("provider"),
             model=config.get("model"),
@@ -193,6 +200,8 @@ Return JSON only."""
 
         return {"parsed": {}, "raw_text": result_text}
 
+    except (LLMQuotaExceededError, LLMPolicyRefusal):
+        raise
     except Exception:
         logger.error("Reference parse error")
         return {"parsed": {}, "error": "Reference parsing failed"}
@@ -291,7 +300,7 @@ async def run_literature_review_adapter(config: dict[str, Any], context: dict[st
       - review: str
       - paper_count: int
     """
-    from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string as _tmpl
+    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
 
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
@@ -340,6 +349,7 @@ async def run_literature_review_adapter(config: dict[str, Any], context: dict[st
 
         messages = [{"role": "user", "content": prompt}]
         response = await perform_chat_api_call_async(
+            llm_surface="workflows.step",
             messages=messages,
             api_provider=config.get("provider"),
             model=config.get("model"),
@@ -351,6 +361,8 @@ async def run_literature_review_adapter(config: dict[str, Any], context: dict[st
         review = _extract_openai_content(response) or ""
         return {"review": review, "text": review, "paper_count": len(papers), "style": style}
 
+    except (LLMQuotaExceededError, LLMPolicyRefusal):
+        raise
     except Exception:
         logger.error("Literature review error")
         return {"review": "", "error": "Literature review generation failed"}

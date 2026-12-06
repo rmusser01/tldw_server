@@ -1,6 +1,8 @@
 import json
 import sqlite3
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from threading import Barrier
 
 import pytest
 
@@ -121,6 +123,83 @@ def test_sqlite_append_event_releases_connection_on_serialization_error(monkeypa
 
     assert released == [db._conn]
     assert db._conn.in_transaction is False
+
+
+def test_get_run_retries_with_independent_read_after_sqlite_interface_error(monkeypatch, tmp_path):
+    db_path = tmp_path / "workflows.db"
+    db = WorkflowsDatabase(str(db_path))
+
+    run_id = "run-interface-retry"
+    db.create_run(
+        run_id=run_id,
+        tenant_id="t1",
+        user_id="1",
+        inputs={"name": "retry"},
+        workflow_id=None,
+        definition_version=1,
+        definition_snapshot={"name": "interface-retry", "version": 1, "steps": []},
+    )
+
+    class BadCursor:
+        def execute(self, *_args, **_kwargs):
+            raise sqlite3.InterfaceError("bad parameter or other API misuse")
+
+    class BadConnection:
+        def cursor(self):
+            return BadCursor()
+
+    bad_conn = BadConnection()
+    released = []
+
+    monkeypatch.setattr(db, "_acquire_sqlite", lambda: bad_conn)
+    monkeypatch.setattr(db, "_release_sqlite", released.append)
+
+    run = db.get_run(run_id)
+
+    assert run is not None
+    assert run.run_id == run_id
+    assert json.loads(run.inputs_json) == {"name": "retry"}
+    assert released == [bad_conn]
+
+
+def test_get_run_retries_with_independent_read_after_primary_miss(monkeypatch, tmp_path):
+    db_path = tmp_path / "workflows.db"
+    db = WorkflowsDatabase(str(db_path))
+
+    run_id = "run-primary-miss"
+    db.create_run(
+        run_id=run_id,
+        tenant_id="t1",
+        user_id="1",
+        inputs={"name": "visible"},
+        workflow_id=None,
+        definition_version=1,
+        definition_snapshot={"name": "primary-miss", "version": 1, "steps": []},
+    )
+
+    class EmptyCursor:
+        def execute(self, *_args, **_kwargs):
+            return self
+
+        def fetchone(self):
+            return None
+
+    class EmptyConnection:
+        def cursor(self):
+            return EmptyCursor()
+
+    empty_conn = EmptyConnection()
+    released = []
+
+    monkeypatch.setattr(db, "_acquire_sqlite", lambda: empty_conn)
+    monkeypatch.setattr(db, "_release_sqlite", released.append)
+
+    run = db.get_run(run_id)
+
+    assert run is not None
+    assert run.run_id == run_id
+    assert json.loads(run.inputs_json) == {"name": "visible"}
+    assert released == [empty_conn]
 
 
 def test_workflow_research_wait_db_tracks_links(tmp_path):
@@ -790,3 +869,60 @@ def test_workflow_step_attempt_migration_rebuilds_legacy_contract(tmp_path):
             status="running",
             metadata={"step_type": "prompt"},
         )
+
+
+@pytest.mark.parametrize("pool_size", [0, 4])
+def test_concurrent_run_reads_preserve_requested_identity(tmp_path, monkeypatch, pool_size):
+    monkeypatch.setenv("WORKFLOWS_SQLITE_POOL_SIZE", str(pool_size))
+    db = WorkflowsDatabase(str(tmp_path / "concurrent-reads.db"))
+    readers = 16
+    for index in range(readers):
+        db.create_run(
+            run_id=f"run-{index}",
+            tenant_id="tenant",
+            user_id=f"owner-{index}",
+            inputs={},
+            workflow_id=None,
+            definition_version=1,
+            definition_snapshot={"name": "concurrent-read", "version": 1, "steps": []},
+        )
+    barrier = Barrier(readers, timeout=10)
+
+    def read_identity(index):
+        mismatches = []
+        for _ in range(100):
+            barrier.wait()
+            run = db.get_run(f"run-{index}")
+            if run is None or (run.run_id, run.user_id) != (f"run-{index}", f"owner-{index}"):
+                mismatches.append(None if run is None else (run.run_id, run.user_id))
+        return mismatches
+
+    try:
+        with ThreadPoolExecutor(max_workers=readers) as executor:
+            mismatches = list(executor.map(read_identity, range(readers)))
+        assert not any(mismatches), mismatches
+    finally:
+        db.close()
+
+
+def test_run_and_step_outputs_store_datetimes_as_iso_text(tmp_path):
+    """A notes step on PostgreSQL returns datetimes; on dev storing them raised TypeError and failed the run (TASK-13897)."""
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    db.create_run(
+        run_id="run",
+        tenant_id="default",
+        user_id="1",
+        inputs={},
+        workflow_id=None,
+        definition_version=1,
+        definition_snapshot={"name": "run", "version": 1, "steps": []},
+    )
+    db.create_step_run(step_run_id="run:s:1", tenant_id="default", run_id="run", step_id="s", name="s", step_type="notes")
+    outputs = {"note": {"title": "t", "created_at": datetime(2026, 10, 22, 17, 45, tzinfo=timezone.utc)}}
+
+    db.complete_step_run(step_run_id="run:s:1", outputs=outputs)
+    db.update_run_status("run", status="succeeded", outputs=outputs)
+
+    stored = {"note": {"title": "t", "created_at": "2026-10-22T17:45:00+00:00"}}
+    assert json.loads(db.get_run("run").outputs_json) == stored
+    assert json.loads(db.list_step_runs(run_id="run")[0]["outputs_json"]) == stored

@@ -13,15 +13,23 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
+from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import (
+    get_current_session_id,
+    require_interactive_session,
+)
+from tldw_Server_API.app.core.AuthNZ import account_lock
+from tldw_Server_API.app.core.AuthNZ.interactive_session import InteractiveSession
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    RequireRole,
     get_auth_principal,
     get_db_transaction,
     get_password_service_dep,
     get_session_manager_dep,
     get_storage_service_dep,
     require_api_key_scope,
+    require_expected_user,
 )
 from tldw_Server_API.app.api.v1.schemas.api_key_schemas import (
     APIKeyCreateRequest,
@@ -40,6 +48,7 @@ from tldw_Server_API.app.api.v1.schemas.auth_schemas import (
     StorageQuotaResponse,
     UpdateProfileRequest,
 )
+from tldw_Server_API.app.api.v1.schemas.user_capabilities import UserCapabilities
 from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
     UserProfileCatalogResponse,
     UserProfileErrorDetail,
@@ -51,29 +60,49 @@ from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
 )
 from tldw_Server_API.app.api.v1.utils.cache import generate_etag, is_not_modified
 from tldw_Server_API.app.api.v1.utils.deprecation import build_deprecation_headers
-from tldw_Server_API.app.api.v1.utils.profile_errors import (
-    classify_profile_update_skips,
-)
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
-from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
-from tldw_Server_API.app.core.AuthNZ.database import (
-    get_db_pool,
-    is_postgres_backend,
-)
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     DatabaseError,
     StorageError,
     WeakPasswordError,
 )
-from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
-from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal, is_single_user_principal
+from tldw_Server_API.app.core.AuthNZ.ip_allowlist import resolve_client_ip
+from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, fetch_password_hash
+from tldw_Server_API.app.core.AuthNZ.permissions import NOTIFICATIONS_READ, SYSTEM_LOGS, TASKS_READ
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.profile_version import (
+    ProfileVersionNotFound,
+)
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
+from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
+from tldw_Server_API.app.core.exceptions import APIKeyRotationRejected, APIKeySuspendedError
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.UserProfiles.contracts import (
+    ProfileContractMode,
+    ProfileReadRequest,
+    ProfileUpdateCommand,
+)
+from tldw_Server_API.app.core.UserProfiles.query_service import ProfileQueryService
+from tldw_Server_API.app.core.UserProfiles.response_mappers import (
+    LegacyProfileCommandResult,
+)
 from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
-from tldw_Server_API.app.core.UserProfiles.update_service import UserProfileUpdateService
+from tldw_Server_API.app.core.UserProfiles.update_service import normalize_profile_email
 from tldw_Server_API.app.core.UserProfiles.user_profile_catalog import load_user_profile_catalog
-from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
+from tldw_Server_API.app.services.storage_quota_service import (
+    StorageQuotaService,
+    quota_view,
+    with_resolved_storage_quota,
+)
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.AuthNZ.email_change as _email_change
+import tldw_Server_API.app.core.AuthNZ.principal_model as _principal_model
+import tldw_Server_API.app.core.AuthNZ.repos.users_repo as _users_repo
+import tldw_Server_API.app.core.UserProfiles.command_service as _command_service
+import tldw_Server_API.app.services.storage_quota_service as _storage_quota_service
 
 _USERS_AUDIT_EXCEPTIONS = (
     AttributeError,
@@ -125,6 +154,23 @@ def _profile_error_response(
         errors=errors or [],
     )
     return JSONResponse(status_code=status_code, content=payload.model_dump())
+
+
+def _legacy_profile_command_response(
+    result: LegacyProfileCommandResult,
+) -> UserProfileUpdateResponse | JSONResponse:
+    if result.status_code != status.HTTP_200_OK:
+        return _profile_error_response(
+            status_code=result.status_code,
+            error_code=result.error_code or "profile_update_invalid",
+            detail=result.detail or "One or more updates failed validation",
+            errors=[UserProfileErrorDetail(**item) for item in result.skipped],
+        )
+    return UserProfileUpdateResponse(
+        profile_version=result.profile_version,
+        applied=list(result.applied),
+        skipped=[UserProfileUpdateError(**item) for item in result.skipped],
+    )
 
 
 def _principal_user_id(principal: AuthPrincipal) -> int:
@@ -202,28 +248,7 @@ async def _fetch_password_hash_for_user(db: Any, user_id: int) -> str | None:
     """
     Compatibility helper retained for backend-selection unit tests.
     """
-    if await is_postgres_backend():
-        value = await db.fetchval(
-            "SELECT password_hash FROM users WHERE id = $1",
-            user_id,
-        )
-        return str(value) if value else None
-
-    cursor = await db.execute(
-        "SELECT password_hash FROM users WHERE id = ?",
-        (user_id,),
-    )
-    row = await cursor.fetchone()
-    if not row:
-        return None
-    if isinstance(row, dict):
-        value = row.get("password_hash")
-        return str(value) if value else None
-    try:
-        value = row[0]
-    except (IndexError, KeyError, TypeError):
-        value = None
-    return str(value) if value else None
+    return await fetch_password_hash(db, user_id, is_postgres=await _database.is_postgres_backend())
 
 
 def _require_active_verified_user(user_context: dict[str, Any]) -> None:
@@ -252,12 +277,12 @@ async def _resolve_user_context(
         "role": _principal_primary_role(principal),
         "is_active": True,
         "is_verified": True,
-        "storage_quota_mb": 5120,
+        "storage_quota_mb": None,
         "storage_used_mb": 0.0,
         "created_at": datetime.utcnow(),
         "last_login": None,
     }
-    repo = await AuthnzUsersRepo.from_pool()
+    repo = await _users_repo.AuthnzUsersRepo.from_pool()
     user = await repo.get_user_by_id(user_id)
     if not user:
         if allow_missing:
@@ -265,7 +290,7 @@ async def _resolve_user_context(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     user_dict = dict(user)
     user_dict.pop("password_hash", None)
-    return {**fallback, **user_dict}
+    return await with_resolved_storage_quota({**fallback, **user_dict})
 
 
 async def _require_principal_active_verified(
@@ -279,10 +304,42 @@ async def _require_principal_active_verified(
     Single-user mode may operate with a synthetic principal identity that does not
     have a persisted users table row; allow fallback context only for that case.
     """
-    allow_missing = bool(allow_missing_single_user and is_single_user_principal(principal))
+    allow_missing = bool(allow_missing_single_user and _principal_model.is_single_user_principal(principal))
     user_context = await _resolve_user_context(principal, allow_missing=allow_missing)
     _require_active_verified_user(user_context)
     return user_context
+
+
+def _requested_email(payload: UserProfileUpdateRequest) -> str | None:
+    """Return the address the last ``identity.email`` value in a profile update stores, or None if invalid."""
+    values = [entry.value for entry in payload.updates if entry.key == "identity.email"]
+    if not values or values[-1] is None:
+        return None
+    try:
+        return normalize_profile_email(values[-1])
+    except ValidationError:
+        return None
+
+
+async def _notify_email_change(
+    http_request: Request | None,
+    user_context: dict[str, Any],
+    new_email: str | None,
+) -> None:
+    """Notify the previous address when ``new_email`` differs from ``user_context["email"]``.
+
+    Call before ``user_context["email"]`` is overwritten; the notice goes out after commit.
+    """
+    old_email = str(user_context.get("email") or "").strip()
+    if not old_email or not new_email or new_email.strip().lower() == old_email.lower():
+        return
+    await _email_change.notify_previous_address(
+        user_id=int(user_context["id"]),
+        old_email=old_email,
+        new_email=new_email.strip().lower(),
+        username=str(user_context["username"]),
+        ip_address=resolve_client_ip(http_request) or "unknown",
+    )
 
 
 async def _emit_user_profile_audit_event(
@@ -341,6 +398,38 @@ async def _emit_user_profile_audit_event(
 router = APIRouter(prefix="/users", tags=["users"], responses={404: {"description": "Not found"}})
 
 
+@router.get("/me/capabilities", response_model=UserCapabilities)
+async def get_current_user_capabilities(
+    response: Response,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+) -> UserCapabilities:
+    """Report this authenticated caller's effective capability decisions."""
+    decisions: dict[str, bool] = {}
+    for field, permission in (
+        ("can_read_scheduled_tasks", TASKS_READ),
+        ("can_read_notifications", NOTIFICATIONS_READ),
+        ("can_read_monitoring_alerts", SYSTEM_LOGS),
+    ):
+        try:
+            await _auth_deps.RequirePermission(permission)(principal)
+        except HTTPException as exc:
+            if exc.status_code != status.HTTP_403_FORBIDDEN:
+                raise
+            decisions[field] = False
+        else:
+            decisions[field] = True
+    try:
+        await RequireRole("admin")(principal)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_403_FORBIDDEN:
+            raise
+        decisions["can_run_audio_diagnostics"] = False
+    else:
+        decisions["can_run_audio_diagnostics"] = True
+    response.headers["Cache-Control"] = "no-store"
+    return UserCapabilities(user_id=principal.user_id, **decisions)
+
+
 #######################################################################################################################
 #
 # User Profile Endpoints
@@ -378,7 +467,12 @@ async def get_user_profile_catalog(
     return response
 
 
-@router.get("/me/profile", response_model=UserProfileResponse, response_model_exclude_none=True)
+@router.get(
+    "/me/profile",
+    response_model=UserProfileResponse,
+    response_model_exclude_none=True,
+    dependencies=[Depends(require_expected_user)],
+)
 async def get_current_user_profile_view(
     sections: Optional[str] = Query(None, description="Comma-separated list of sections to include"),
     include_sources: bool = Query(False, description="Include per-field source attribution"),
@@ -395,31 +489,41 @@ async def get_current_user_profile_view(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="admin_only_query_parameters",
         )
-    db_pool = await get_db_pool()
+    db_pool = await _database.get_db_pool()
     service = UserProfileService(db_pool)
+    query_service = ProfileQueryService(service)
     user_context = await _resolve_user_context(principal)
     _require_active_verified_user(user_context)
     user_dict: dict[str, Any] = dict(user_context)
     requested = service.parse_sections(sections)
-    api_mgr = await get_api_key_manager()
+    api_mgr = await _api_key_manager.get_api_key_manager()
     security = await service.build_security(
         user_id=int(user_context["id"]),
         session_manager=session_manager,
         api_key_manager=api_mgr,
     )
-    profile = await service.build_profile(
+    profile = await query_service.build(
+        ProfileReadRequest(
+            actor_user_id=int(user_context["id"]),
+            target_user_id=int(user_context["id"]),
+            sections=frozenset(requested) if requested is not None else None,
+            include_sources=include_sources,
+            include_raw=include_raw,
+            mask_secrets=mask_secrets,
+            contract_mode=ProfileContractMode.LEGACY_V1,
+        ),
         user=user_dict,
-        sections=requested,
         security=security,
-        include_sources=include_sources,
-        include_raw=include_raw,
-        mask_secrets=mask_secrets,
         metrics_scope="self",
     )
     return UserProfileResponse(**profile)
 
 
-@router.patch("/me/profile", response_model=UserProfileUpdateResponse)
+@router.patch(
+    "/me/profile",
+    response_model=UserProfileUpdateResponse,
+    dependencies=[Depends(require_expected_user)],
+)
 async def update_current_user_profile(
     payload: UserProfileUpdateRequest,
     http_request: Request,
@@ -440,71 +544,37 @@ async def update_current_user_profile(
     user_context = await _resolve_user_context(principal)
     _require_active_verified_user(user_context)
     user_id = int(user_context["id"])
-    db_pool = await get_db_pool()
-    profile_service = UserProfileService(db_pool)
-    current_version = await profile_service.get_profile_version(user_id=user_id)
-    if payload.profile_version is not None:
-        if not profile_service.versions_match(current_version, payload.profile_version):
-            return _profile_error_response(
-                status_code=status.HTTP_409_CONFLICT,
-                error_code="profile_version_mismatch",
-                detail="profile_version_mismatch",
-                errors=[UserProfileErrorDetail(key="profile_version", message="mismatch")],
-            )
-
-    service = UserProfileUpdateService(db_pool)
-    updates = [(entry.key, entry.value) for entry in payload.updates]
-    preflight = await service.apply_updates(
-        user_id=user_id,
-        updates=updates,
-        roles={"user"},
-        dry_run=True,
+    db_pool = await _database.get_db_pool()
+    command = ProfileUpdateCommand(
+        actor_user_id=user_id,
+        target_user_id=user_id,
+        updates=tuple((entry.key, entry.value) for entry in payload.updates),
+        roles=frozenset({"user"}),
+        dry_run=payload.dry_run,
+        expected_profile_version=payload.profile_version,
+        contract_mode=ProfileContractMode.LEGACY_V1,
+        current_password=payload.current_password.get_secret_value() if payload.current_password else None,
+    )
+    result = await _command_service.ProfileCommandService(db_pool=db_pool).apply(
+        command,
         db_conn=db,
-        updated_by=user_id,
+        scope=None,
     )
-
-    error_payload = classify_profile_update_skips(preflight.skipped)
-    if error_payload:
-        status_code, error_code, detail, errors = error_payload
-        return _profile_error_response(
-            status_code=status_code,
-            error_code=error_code,
-            detail=detail,
-            errors=errors,
-        )
-
-    if payload.dry_run:
-        return UserProfileUpdateResponse(
-            profile_version=current_version,
-            applied=preflight.applied,
-            skipped=[],
-        )
-
-    result = await service.apply_updates(
-        user_id=user_id,
-        updates=updates,
-        roles={"user"},
-        dry_run=False,
-        db_conn=db,
-        updated_by=user_id,
-    )
-
-    current_version = await profile_service.get_profile_version(user_id=user_id)
-    skipped = [UserProfileUpdateError(**item) for item in result.skipped]
-    response = UserProfileUpdateResponse(
-        profile_version=current_version,
-        applied=result.applied,
-        skipped=skipped,
-    )
+    response = _legacy_profile_command_response(result)
+    if isinstance(response, JSONResponse):
+        return response
+    if not payload.dry_run and "identity.email" in response.applied:
+        await _notify_email_change(http_request, user_context, _requested_email(payload))
     with contextlib.suppress(_USERS_AUDIT_EXCEPTIONS):
-        await _emit_user_profile_audit_event(
-            http_request,
-            user_id=user_id,
-            update_keys=[entry.key for entry in payload.updates],
-            applied_count=len(result.applied),
-            skipped_count=len(result.skipped),
-            dry_run=False,
-        )
+        if not payload.dry_run:
+            await _emit_user_profile_audit_event(
+                http_request,
+                user_id=user_id,
+                update_keys=[entry.key for entry in payload.updates],
+                applied_count=len(response.applied),
+                skipped_count=len(response.skipped),
+                dry_run=False,
+            )
     return response
 
 
@@ -536,6 +606,8 @@ async def get_current_user_profile(
         principal,
         allow_missing_single_user=True,
     )
+    storage_service = await _storage_quota_service.get_storage_service()
+    storage_status = await storage_service.user_quota_status(int(user_context['id']))
     return DeprecatedUserResponse(
         warning="deprecated_endpoint",
         successor=successor,
@@ -548,8 +620,8 @@ async def get_current_user_profile(
         is_verified=user_context.get("is_verified", False),
         created_at=user_context.get("created_at", datetime.utcnow()),
         last_login=user_context.get("last_login"),
-        storage_quota_mb=user_context.get("storage_quota_mb", 5120),
-        storage_used_mb=user_context.get("storage_used_mb", 0.0),
+        storage_quota_mb=storage_status["quota_mb"],
+        storage_used_mb=storage_status["used_mb"],
     )
 
 
@@ -559,6 +631,7 @@ async def update_user_profile(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db=Depends(get_db_transaction),
     response: Response = None,
+    http_request: Request = None,
 ) -> DeprecatedUserResponse:
     """
     Deprecated: use /api/v1/users/me/profile.
@@ -588,23 +661,41 @@ async def update_user_profile(
         _require_active_verified_user(user_context)
         user_id = int(user_context["id"])
         updates_made = False
+        is_pg = await _database.is_postgres_backend()
 
-        if request.email and request.email != user_context.get("email"):
-            # Update email
-            # Use Postgres-style placeholders; test adapters and SQLite shims
-            # normalize `$N` to `?` automatically.
-            execute_result = await db.execute(
-                "UPDATE users SET email = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2",
-                request.email.lower(),
-                user_id,
-            )
-            affected_rows = _extract_affected_rows(execute_result)
-            if affected_rows == 0:
+        if request.email and request.email.lower() != str(user_context.get("email") or "").lower():
+            try:
+                await _email_change.authorize_own_email_change(
+                    db_conn=db,
+                    is_postgres=is_pg,
+                    user_id=user_id,
+                    new_emails=(request.email,),
+                    current_password=(
+                        request.current_password.get_secret_value() if request.current_password else None
+                    ),
+                )
+            except _email_change.EmailChangeRefused as exc:
+                return _profile_error_response(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    error_code=exc.code,
+                    detail=exc.detail,
+                    errors=[UserProfileErrorDetail(key="email", message=exc.code)],
+                )
+            try:
+                write = await update_user_email(
+                    db,
+                    backend="postgres" if is_pg else "sqlite",
+                    user_id=user_id,
+                    email=request.email.lower(),
+                )
+            except ProfileVersionNotFound:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="User not found",
-                )
+                ) from None
 
+            if write.affected_user_ids:
+                await _notify_email_change(http_request, user_context, request.email)
             updates_made = True
             user_context["email"] = request.email.lower()
             logger.info(f"Updated email for user {user_context['username']} (ID: {user_id})")
@@ -613,6 +704,8 @@ async def update_user_profile(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No updates provided")
 
         # Return updated user info
+        storage_service = await _storage_quota_service.get_storage_service()
+        storage_status = await storage_service.user_quota_status(user_id)
         return DeprecatedUserResponse(
             warning="deprecated_endpoint",
             successor=successor,
@@ -625,8 +718,8 @@ async def update_user_profile(
             is_verified=user_context.get("is_verified", False),
             created_at=user_context.get("created_at", datetime.utcnow()),
             last_login=user_context.get("last_login"),
-            storage_quota_mb=user_context.get("storage_quota_mb", 5120),
-            storage_used_mb=user_context.get("storage_used_mb", 0.0),
+            storage_quota_mb=storage_status["quota_mb"],
+            storage_used_mb=storage_status["used_mb"],
         )
 
     except HTTPException:
@@ -665,12 +758,13 @@ async def change_password(
     try:
         user_context = await _require_principal_active_verified(principal)
         user_id = int(user_context["id"])
+        await account_lock.assert_identity_write_allowed(db, user_id, is_postgres=await _database.is_postgres_backend())
         # Prefer the request-scoped DB transaction for compatibility with legacy
         # tests that override get_db_transaction.
         password_hash = await _fetch_password_hash_for_user(db, user_id)
         user_row: dict[str, Any] = {}
         try:
-            users_repo = await AuthnzUsersRepo.from_pool()
+            users_repo = await _users_repo.AuthnzUsersRepo.from_pool()
             fetched_row = await users_repo.get_user_by_id(user_id)
             if isinstance(fetched_row, dict):
                 user_row = dict(fetched_row)
@@ -702,22 +796,7 @@ async def change_password(
         new_hash = password_service.hash_password(request.new_password)
 
         # Update password in database
-        await db.execute(
-            """
-            UPDATE users
-            SET password_hash = $1,
-                password_changed_at = CURRENT_TIMESTAMP,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = $2
-            """,
-            new_hash,
-            user_id,
-        )
-        await db.execute(
-            "INSERT INTO password_history (user_id, password_hash) VALUES ($1, $2)",
-            user_id,
-            new_hash,
-        )
+        await password_service.set_password(user_id, new_hash, db, is_postgres=await _database.is_postgres_backend())
 
         logger.info(f"Password changed for user {username} (ID: {user_id})")
 
@@ -746,7 +825,7 @@ async def list_api_keys(principal: AuthPrincipal = Depends(get_auth_principal)) 
     """List active API keys for the current user (metadata only)."""
     user_context = await _require_principal_active_verified(principal)
     user_id = int(user_context["id"])
-    api_mgr = await get_api_key_manager()
+    api_mgr = await _api_key_manager.get_api_key_manager()
     rows = await api_mgr.list_user_keys(user_id=user_id)
     # list_user_keys does not return the raw key; return metadata only
     return [APIKeyMetadata(**row) for row in rows]
@@ -764,7 +843,7 @@ async def create_api_key(
     """Create a new API key for the current user and return the key once."""
     user_context = await _require_principal_active_verified(principal)
     user_id = int(user_context["id"])
-    api_mgr = await get_api_key_manager()
+    api_mgr = await _api_key_manager.get_api_key_manager()
     try:
         result = await api_mgr.create_api_key(
             user_id=user_id,
@@ -814,7 +893,7 @@ async def create_virtual_api_key(
     """Create a constrained (virtual/burnable) API key for the current user."""
     user_context = await _require_principal_active_verified(principal)
     user_id = int(user_context["id"])
-    api_mgr = await get_api_key_manager()
+    api_mgr = await _api_key_manager.get_api_key_manager()
     try:
         result = await api_mgr.create_virtual_key(
             user_id=user_id,
@@ -854,7 +933,7 @@ async def rotate_api_key(
     """Rotate an API key (revoke old; create new) and return the new key once."""
     user_context = await _require_principal_active_verified(principal)
     user_id = int(user_context["id"])
-    api_mgr = await get_api_key_manager()
+    api_mgr = await _api_key_manager.get_api_key_manager()
     try:
         result = await api_mgr.rotate_api_key(
             key_id=key_id,
@@ -865,12 +944,42 @@ async def rotate_api_key(
             actor_kind=principal.kind,
             actor_roles=list(principal.roles or []),
         )
+    except APIKeySuspendedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "api_key_suspended", "message": "This API key is suspended; restore it first"},
+        ) from exc
+    except APIKeyRotationRejected as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found") from exc
     except MandatoryAuditWriteError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Mandatory audit persistence unavailable",
         ) from exc
     return APIKeyCreateResponse(**result)
+
+
+@router.post("/api-keys/{key_id}/unsuspend", response_model=APIKeyMetadata)
+async def unsuspend_api_key(
+    key_id: int,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+    interactive: InteractiveSession = Depends(require_interactive_session),
+) -> APIKeyMetadata:
+    """Restore one API key that an account lock suspended (browser session only)."""
+    user_context = await _require_principal_active_verified(principal)
+    try:
+        row = await account_lock.unsuspend_api_key(user_id=int(user_context["id"]), key_id=key_id)
+    except MandatoryAuditWriteError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Mandatory audit persistence unavailable",
+        ) from exc
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "api_key_not_suspended", "message": "API key not found or not suspended"},
+        )
+    return APIKeyMetadata(**row)
 
 
 @router.delete(
@@ -884,7 +993,7 @@ async def revoke_api_key(
     """Revoke an API key for the current user."""
     user_context = await _require_principal_active_verified(principal)
     user_id = int(user_context["id"])
-    api_mgr = await get_api_key_manager()
+    api_mgr = await _api_key_manager.get_api_key_manager()
     try:
         success = await api_mgr.revoke_api_key(
             key_id=key_id,
@@ -913,6 +1022,7 @@ async def revoke_api_key(
 async def list_user_sessions(
     principal: AuthPrincipal = Depends(get_auth_principal),
     session_manager: SessionManager = Depends(get_session_manager_dep),
+    current_session_id: Optional[int] = Depends(get_current_session_id),
 ) -> list[SessionResponse]:
     """
     List all active sessions for the current user.
@@ -931,6 +1041,7 @@ async def list_user_sessions(
     return await _auth_list_sessions(
         current_user=current_user,
         session_manager=session_manager,
+        current_session_id=current_session_id,
     )
 
 
@@ -939,6 +1050,7 @@ async def revoke_session(
     session_id: int,
     principal: AuthPrincipal = Depends(get_auth_principal),
     session_manager: SessionManager = Depends(get_session_manager_dep),
+    interactive: InteractiveSession = Depends(require_interactive_session),
 ) -> MessageResponse:
     """
     Revoke a specific session.
@@ -966,6 +1078,7 @@ async def revoke_session(
         session_id=session_id,
         current_user=current_user,
         session_manager=session_manager,
+        interactive=interactive,
     )
 
 
@@ -973,6 +1086,8 @@ async def revoke_session(
 async def revoke_all_sessions(
     principal: AuthPrincipal = Depends(get_auth_principal),
     session_manager: SessionManager = Depends(get_session_manager_dep),
+    keep_current: bool = Query(False, description="Keep the caller's own session."),
+    interactive: InteractiveSession = Depends(require_interactive_session),
 ) -> MessageResponse:
     """
     Revoke all sessions for the current user.
@@ -993,6 +1108,8 @@ async def revoke_all_sessions(
     return await _auth_revoke_all_sessions(
         current_user=current_user,
         session_manager=session_manager,
+        keep_current=keep_current,
+        interactive=interactive,
     )
 
 
@@ -1034,17 +1151,19 @@ async def get_storage_quota(
         if user_context is None:
             user_context = await _resolve_user_context(
                 principal,
-                allow_missing=is_single_user_principal(principal),
+                allow_missing=_principal_model.is_single_user_principal(principal),
             )
-        quota = float(user_context.get("storage_quota_mb", 5120))
-        used = float(user_context.get("storage_used_mb", 0.0))
+        fallback = await storage_service.user_quota_status(int(user_context['id']))
+        quota = fallback['quota_mb']
+        used = fallback['used_mb']
+        view = quota_view(used, quota)
         # Return from database values if calculation fails
         return StorageQuotaResponse(
             user_id=int(user_context["id"]),
             storage_used_mb=used,
             storage_quota_mb=quota,
-            available_mb=max(0, quota - used),
-            usage_percentage=round((used / quota * 100) if quota > 0 else 0, 1),
+            available_mb=view["available_mb"],
+            usage_percentage=view["usage_percentage"],
         )
 
 

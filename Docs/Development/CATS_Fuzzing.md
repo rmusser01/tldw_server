@@ -49,9 +49,9 @@ The default harness is local-only by design.
   flags that would make server startup unsafe.
 - Scrubs known sensitive values and provider endpoint overrides from the child
   environment.
-- Sets `PYTHON_DOTENV_DISABLED=true` in child processes; the generated env file
-  remains as an audit artifact, while the subprocess environment carries the
-  actual test settings.
+- Sets `TLDW_ENV_FILE_EXCLUSIVE=true` in child and server processes so
+  `config.py` loads only the generated `TLDW_ENV_FILE` and ignores contributor
+  `.env` files elsewhere in the repository.
 - Refuses to run when real provider or webhook credentials are detected unless
   `--allow-external` is passed.
 - Rejects non-loopback `--server-url` values for built-in local-only blocks.

@@ -1,7 +1,19 @@
+import type { TldwConfig } from "@/services/tldw/TldwApiClient"
+
 const SETTINGS_RETURN_TO_KEY = "tldw:settingsReturnTo"
-export const SETTINGS_HISTORY_ID_PARAM = "settingsHistoryId"
-export const SETTINGS_SERVER_CHAT_ID_PARAM = "settingsServerChatId"
-export const RESEARCH_RETURN_RUN_ID_PARAM = "researchReturnRunId"
+export const SETTINGS_NAVIGATION_REQUEST_EVENT =
+  "tldw:settings-navigation-request"
+import {
+  RESEARCH_RETURN_RUN_ID_PARAM,
+  SETTINGS_HISTORY_ID_PARAM,
+  SETTINGS_SERVER_CHAT_ID_PARAM
+} from "@/utils/settings-return-params"
+
+export {
+  RESEARCH_RETURN_RUN_ID_PARAM,
+  SETTINGS_HISTORY_ID_PARAM,
+  SETTINGS_SERVER_CHAT_ID_PARAM
+}
 
 const isSettingsPath = (path: string) => path.startsWith("/settings")
 const SETTINGS_RETURN_URL_BASE = "https://tldw.local"
@@ -9,6 +21,50 @@ const SETTINGS_RETURN_URL_BASE = "https://tldw.local"
 export type SettingsReturnChatContext = {
   historyId?: string | null
   serverChatId?: string | null
+}
+
+/** One mounted composer may carry fresh input through this explicit initial Save. */
+export type InitialChatSetupAttempt = {
+  token: object
+  assertCurrent: () => void
+  admit: () => void
+  afterBoundary: (config: TldwConfig) => void
+  complete: (config: TldwConfig) => Promise<boolean>
+  cancel: () => void
+}
+
+export type SettingsNavigationRequestDetail = {
+  destination: string
+  beginInitialSetup?: () => InitialChatSetupAttempt | null
+}
+
+export const requestSettingsNavigation = (destination: string): boolean => {
+  if (typeof window === "undefined") return true
+  return window.dispatchEvent(new CustomEvent<SettingsNavigationRequestDetail>(
+    SETTINGS_NAVIGATION_REQUEST_EVENT,
+    { cancelable: true, detail: { destination } }
+  ))
+}
+
+export const resolveSettingsNavigationUrl = (
+  destination: string,
+  currentUrl: string
+): string | null => {
+  try {
+    const current = new URL(currentUrl)
+    const route = new URL(destination, current)
+    if (route.protocol !== current.protocol || route.host !== current.host) {
+      return null
+    }
+    if (!current.hash.startsWith("#/")) return route.href
+    if (route.pathname === current.pathname && route.hash.startsWith("#/")) {
+      return route.href
+    }
+    current.hash = `#${route.pathname}${route.search}${route.hash}`
+    return current.href
+  } catch {
+    return null
+  }
 }
 
 const toNormalizedId = (value?: string | null): string | null => {

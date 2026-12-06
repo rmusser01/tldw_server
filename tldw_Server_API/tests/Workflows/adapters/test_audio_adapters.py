@@ -14,13 +14,17 @@ This module tests all 9 audio adapters:
 
 from __future__ import annotations
 
-import asyncio
+import json
 import subprocess
+
+from tldw_Server_API.tests.Workflows.adapters.conftest import patch_ffmpeg, setattr_ffmpeg
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+from tldw_Server_API.app.core.TTS.tts_exceptions import TTSProviderUnavailableError
 
 pytestmark = pytest.mark.unit
 
@@ -301,6 +305,16 @@ async def test_tts_adapter_merges_watchlist_and_config_artifact_metadata(monkeyp
             "single_voice_fallback": True,
             "fallback_reason": "multi_voice_tts_failed",
         },
+        "program_metadata": {
+            "program_format": "solo_update",
+            "show_name": "Tracked Daily",
+            "source_urls": [
+                "https://example.test/story",
+                "https://example.test/private?token=secret",
+            ],
+            "api_key": "must-not-persist",
+            "ai_generated_speech": False,
+        },
     }
 
     with patch(
@@ -323,6 +337,12 @@ async def test_tts_adapter_merges_watchlist_and_config_artifact_metadata(monkeyp
     assert metadata["fallback_artifact"] is True
     assert metadata["single_voice_fallback"] is True
     assert metadata["fallback_reason"] == "multi_voice_tts_failed"
+    assert metadata["program_format"] == "solo_update"
+    assert metadata["show_name"] == "Tracked Daily"
+    assert metadata["source_urls"] == ["https://example.test/story"]
+    assert metadata["ai_generated_speech"] is True
+    assert metadata["speech_disclosure"] == "Synthetic AI-generated speech"
+    assert "must-not-persist" not in json.dumps(metadata)
 
 
 # ============================================================================
@@ -526,7 +546,7 @@ async def test_audio_normalize_adapter_valid_config(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"normalized_audio_data")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"input_path": str(audio_file), "target_loudness": -23}
         context = {"user_id": "test", "step_run_id": "step_norm_1"}
 
@@ -569,7 +589,7 @@ async def test_audio_normalize_adapter_ffmpeg_timeout(monkeypatch, tmp_path):
     def mock_subprocess_run(cmd, **kwargs):
         raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 300))
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"input_path": str(audio_file)}
         context = {"user_id": "test", "step_run_id": "step_norm_timeout"}
 
@@ -616,7 +636,7 @@ async def test_audio_normalize_adapter_from_previous_step(monkeypatch, tmp_path)
         Path(output_path).write_bytes(b"normalized_audio_data")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {}  # No input_path specified
         context = {
             "user_id": "test",
@@ -654,7 +674,7 @@ async def test_audio_concat_adapter_valid_config(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"concatenated_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"input_paths": [str(audio1), str(audio2)], "format": "mp3"}
         context = {"user_id": "test", "step_run_id": "step_concat_1"}
 
@@ -744,7 +764,7 @@ async def test_audio_trim_adapter_valid_config(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"trimmed_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"input_path": str(audio_file), "start": "00:00:10", "end": "00:01:00"}
         context = {"user_id": "test", "step_run_id": "step_trim_1"}
 
@@ -772,7 +792,7 @@ async def test_audio_trim_adapter_with_duration(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"trimmed_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"input_path": str(audio_file), "start": "0", "duration": "30"}
         context = {"user_id": "test", "step_run_id": "step_trim_dur"}
 
@@ -840,7 +860,7 @@ async def test_audio_convert_adapter_valid_config(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"converted_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"input_path": str(audio_file), "format": "wav", "bitrate": "192k"}
         context = {"user_id": "test", "step_run_id": "step_convert_1"}
 
@@ -888,7 +908,7 @@ async def test_audio_convert_adapter_with_sample_rate(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"converted_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"input_path": str(audio_file), "format": "wav", "sample_rate": 44100}
         context = {"user_id": "test", "step_run_id": "step_convert_sr"}
 
@@ -936,7 +956,7 @@ async def test_audio_convert_adapter_from_previous_step(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"converted_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"format": "wav"}  # No input_path
         context = {
             "user_id": "test",
@@ -971,7 +991,7 @@ async def test_audio_extract_adapter_valid_config(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"extracted_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"input_path": str(video_file), "format": "mp3"}
         context = {"user_id": "test", "step_run_id": "step_extract_1"}
 
@@ -1036,7 +1056,7 @@ async def test_audio_extract_adapter_from_previous_step(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"extracted_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"format": "mp3"}  # No input_path
         context = {
             "user_id": "test",
@@ -1069,7 +1089,7 @@ async def test_audio_extract_adapter_aac_codec(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"extracted_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"input_path": str(video_file), "format": "aac"}
         context = {"user_id": "test", "step_run_id": "step_extract_aac"}
 
@@ -1106,7 +1126,7 @@ async def test_audio_mix_adapter_valid_config(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"mixed_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"input_paths": [str(audio1), str(audio2)]}
         context = {"user_id": "test", "step_run_id": "step_mix_1"}
 
@@ -1156,7 +1176,7 @@ async def test_audio_mix_adapter_with_volumes(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"mixed_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {
             "input_paths": [str(audio1), str(audio2)],
             "volumes": [0.8, 0.5],
@@ -1205,7 +1225,7 @@ async def test_audio_mix_adapter_ffmpeg_error(monkeypatch, tmp_path):
     def mock_subprocess_run(cmd, **kwargs):
         raise subprocess.CalledProcessError(1, cmd, stderr=b"ffmpeg error")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"input_paths": [str(audio1), str(audio2)]}
         context = {"user_id": "test", "step_run_id": "step_mix_err"}
 
@@ -1259,7 +1279,7 @@ async def test_audio_processing_adapters_sanitize_ffmpeg_errors(
     def mock_subprocess_run(cmd, **kwargs):
         raise subprocess.CalledProcessError(1, cmd, stderr=b"ffmpeg failed at /private/ffmpeg-cache")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         result = await getattr(workflow_adapters, adapter_name)(
             configs[adapter_name],
             {"user_id": "test", "step_run_id": f"step_{adapter_name}"},
@@ -1725,7 +1745,7 @@ async def test_artifact_creation_with_add_artifact_callback(monkeypatch, tmp_pat
         Path(output_path).write_bytes(b"normalized_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         config = {"input_path": str(audio_file)}
         context = {
             "user_id": "test",
@@ -1757,7 +1777,7 @@ async def test_template_resolution_in_config(monkeypatch, tmp_path):
         Path(output_path).write_bytes(b"trimmed_audio")
         return MagicMock(returncode=0, stdout=b"", stderr=b"")
 
-    with patch("subprocess.run", mock_subprocess_run):
+    with patch_ffmpeg(mock_subprocess_run):
         # Use template syntax in input_path
         config = {"input_path": "{{ inputs.audio_file }}", "start": "0", "duration": "30"}
         context = {
@@ -1778,6 +1798,77 @@ async def test_template_resolution_in_config(monkeypatch, tmp_path):
 
 class TestMultiVoiceTTSAdapter:
     """Tests for run_multi_voice_tts_adapter."""
+
+    _SYSTEM_AUDIO = (
+        b"RIFF(\x00\x00\x00WAVEfmt "
+        b"\x10\x00\x00\x00\x01\x00\x01\x00@\x1f\x00\x00\x80>\x00\x00\x02\x00\x10\x00"
+        b"data\x04\x00\x00\x00\x00\x00\x00\x00"
+    )
+
+    @staticmethod
+    async def _write_system_audio(_text, _fmt, _speed, output_path):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(TestMultiVoiceTTSAdapter._SYSTEM_AUDIO)
+        return output_path.stat().st_size
+
+    @pytest.mark.asyncio
+    async def test_system_tts_wrapper_converts_requested_format(
+        self,
+        monkeypatch,
+        tmp_path,
+    ):
+        from tldw_Server_API.app.core.Workflows import subprocess_utils
+        from tldw_Server_API.app.core.Workflows.adapters.audio import multi_voice_tts
+
+        output_path = tmp_path / "section.mp3"
+        synthesized_path = output_path.with_suffix(".system.wav")
+
+        class _CompletedProcess:
+            returncode = 0
+
+            async def communicate(self):
+                synthesized_path.write_bytes(TestMultiVoiceTTSAdapter._SYSTEM_AUDIO)
+                return b"", b""
+
+        create_process = AsyncMock(return_value=_CompletedProcess())
+
+        async def convert_audio(input_path, requested_output_path, fmt):
+            assert input_path == synthesized_path
+            assert requested_output_path == output_path
+            assert fmt == "mp3"
+            requested_output_path.write_bytes(b"converted-audio")
+            return True
+
+        converter = AsyncMock(side_effect=convert_audio)
+        monkeypatch.setattr(
+            multi_voice_tts.shutil,
+            "which",
+            lambda name: "/usr/bin/espeak-ng" if name == "espeak-ng" else None,
+        )
+        monkeypatch.setattr(
+            subprocess_utils.asyncio,
+            "create_subprocess_exec",
+            create_process,
+        )
+        monkeypatch.setattr(multi_voice_tts, "_convert_wav_to_format", converter)
+
+        size = await multi_voice_tts._synthesize_section_with_system_tts(
+            "  hello   world  ",
+            "mp3",
+            1.0,
+            output_path,
+        )
+
+        assert size == len(b"converted-audio")
+        command = create_process.await_args.args
+        assert command[:3] == (
+            "/usr/bin/espeak-ng",
+            "-w",
+            str(synthesized_path),
+        )
+        assert command[-1] == "hello world"
+        converter.assert_awaited_once_with(synthesized_path, output_path, "mp3")
+        assert not synthesized_path.exists()
 
     @pytest.fixture
     def sample_sections(self):
@@ -1811,11 +1902,11 @@ class TestMultiVoiceTTSAdapter:
 
         calls = []
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             calls.append({"text": text, "voice": voice, "model": model})
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"fake_audio_" + voice.encode())
-            return len(b"fake_audio_" + voice.encode())
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_silence(dur, path, fmt="mp3"):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1870,14 +1961,145 @@ class TestMultiVoiceTTSAdapter:
 
     @pytest.mark.asyncio
     async def test_multi_voice_tts_empty_sections_error(self, base_context):
-        """Test empty sections returns error."""
+        """Test empty sections route through adapter failure handling."""
+        from tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts import (
+            run_multi_voice_tts_adapter,
+        )
+        from tldw_Server_API.app.core.exceptions import AdapterError
+
+        config = {"sections": []}
+        with pytest.raises(AdapterError, match="missing_sections"):
+            await run_multi_voice_tts_adapter(config, base_context)
+
+    def test_multi_voice_tts_config_fallback_provider_is_optional(self):
+        """Fallback provider stays opt-in for internal per-section retries."""
+        from tldw_Server_API.app.core.Workflows.adapters.audio._config import MultiVoiceTTSConfig
+
+        assert MultiVoiceTTSConfig().fallback_provider is None
+
+    @pytest.mark.asyncio
+    async def test_multi_voice_tts_concat_failure_returns_error_without_final_artifact(
+        self, sample_voice_assignments, base_context, tmp_path, monkeypatch
+    ):
+        """Concat failure must not promote one section as the final briefing."""
+        from tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts import (
+            run_multi_voice_tts_adapter,
+        )
+        from tldw_Server_API.app.core.exceptions import AdapterError
+
+        monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+        artifacts: list[dict[str, Any]] = []
+        base_context["add_artifact"] = lambda **kwargs: artifacts.append(kwargs)
+
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(f"audio-{voice}".encode("utf-8"))
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
+
+        config = {
+            "sections": [
+                {"voice": "HOST", "text": "Welcome to the briefing."},
+                {"voice": "REPORTER", "text": "The story details go here."},
+            ],
+            "voice_assignments": sample_voice_assignments,
+            "normalize": False,
+        }
+
+        with (
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section",
+                side_effect=mock_synthesize,
+            ),
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._generate_silence",
+                return_value=False,
+            ),
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._concat_files",
+                return_value=False,
+            ),
+        ):
+            with pytest.raises(AdapterError, match="concat_failed"):
+                await run_multi_voice_tts_adapter(config, base_context)
+
+        assert artifacts == []
+        assert not (tmp_path / "artifacts" / "mvtts_test_123").exists()
+
+    @pytest.mark.asyncio
+    async def test_multi_voice_tts_silence_only_output_is_failure(self, base_context, tmp_path, monkeypatch):
+        """Silence gaps alone are not a valid generated briefing."""
+        from tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts import (
+            run_multi_voice_tts_adapter,
+        )
+        from tldw_Server_API.app.core.exceptions import AdapterError
+
+        monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+            raise RuntimeError("TTS failed")
+
+        async def mock_silence(dur, path, fmt="mp3"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"silence")
+            return True
+
+        config = {
+            "sections": [
+                {"voice": "HOST", "text": "First section."},
+                {"voice": "REPORTER", "text": "Second section."},
+            ],
+            "voice_assignments": {"HOST": "af_bella", "REPORTER": "am_adam"},
+            "normalize": False,
+        }
+
+        with (
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section",
+                side_effect=mock_synthesize,
+            ),
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._generate_silence",
+                side_effect=mock_silence,
+            ),
+        ):
+            with pytest.raises(AdapterError, match="no_sections_generated"):
+                await run_multi_voice_tts_adapter(config, base_context)
+
+        assert not (tmp_path / "artifacts" / "mvtts_test_123").exists()
+
+    @pytest.mark.asyncio
+    async def test_multi_voice_tts_passes_default_provider_to_synthesis(
+        self, base_context, tmp_path, monkeypatch
+    ):
+        """Explicit provider selection should reach the internal TTS service."""
         from tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts import (
             run_multi_voice_tts_adapter,
         )
 
-        config = {"sections": []}
-        result = await run_multi_voice_tts_adapter(config, base_context)
-        assert result.get("error") == "missing_sections"
+        monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+        providers: list[str | None] = []
+
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
+            providers.append(provider)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"audio")
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
+
+        config = {
+            "sections": [{"voice": "HOST", "text": "Welcome to the briefing."}],
+            "voice_assignments": {"HOST": "af_bella"},
+            "default_provider": "elevenlabs",
+            "normalize": False,
+        }
+
+        with patch(
+            "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section",
+            side_effect=mock_synthesize,
+        ):
+            result = await run_multi_voice_tts_adapter(config, base_context)
+
+        assert "error" not in result
+        assert providers == ["elevenlabs"]
 
     @pytest.mark.asyncio
     async def test_multi_voice_tts_sections_from_prev(
@@ -1890,10 +2112,10 @@ class TestMultiVoiceTTSAdapter:
 
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio")
-            return 5
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_concat(files, output, fmt="mp3"):
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -1944,15 +2166,15 @@ class TestMultiVoiceTTSAdapter:
 
         call_count = 0
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
-                raise RuntimeError("Primary TTS failed")
+                raise TTSProviderUnavailableError("Primary TTS failed")
             # Fallback succeeds
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"fallback_audio")
-            return len(b"fallback_audio")
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [{"voice": "HOST", "text": "Hello world"}],
@@ -1971,19 +2193,342 @@ class TestMultiVoiceTTSAdapter:
         assert result["sections_generated"] == 1
 
     @pytest.mark.asyncio
-    async def test_multi_voice_tts_sanitizes_section_warning_logs(self, base_context, tmp_path, monkeypatch):
-        """Test primary and fallback TTS warning logs hide backend details."""
-        from tldw_Server_API.app.core.Workflows.adapters.audio import multi_voice_tts
+    async def test_multi_voice_tts_system_fallback_generates_audio_when_provider_unavailable(
+        self, base_context, tmp_path, monkeypatch
+    ):
+        """Watchlist defaults should still emit audio when provider-backed TTS cannot initialize."""
         from tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts import (
             run_multi_voice_tts_adapter,
         )
 
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path):
+        async def provider_unavailable(
+            _text, _model, _voice, _fmt, _speed, _output_path, provider=None
+        ):
+            raise RuntimeError("provider unavailable")
+
+        system_tts = AsyncMock(side_effect=self._write_system_audio)
+
+        config = {
+            "sections": [{"voice": "HOST", "text": "Hello from the real briefing."}],
+            "voice_assignments": {"HOST": "af_bella"},
+            "allow_system_tts_fallback": True,
+            "response_format": "wav",
+            "normalize": False,
+        }
+
+        with (
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section",
+                side_effect=provider_unavailable,
+            ),
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section_with_system_tts",
+                new=system_tts,
+            ),
+        ):
+            result = await run_multi_voice_tts_adapter(config, base_context)
+
+        assert "error" not in result
+        assert result["sections_generated"] == 1
+        assert result["system_tts_fallback"] is True
+        assert result["format"] == "wav"
+        audio_path = Path(result["audio_path"])
+        assert audio_path.exists()
+        assert audio_path.stat().st_size > 44
+        system_tts.assert_awaited_once()
+        assert system_tts.await_args.args[1] == "wav"
+        assert system_tts.await_args.args[3].suffix == ".wav"
+
+    def test_multi_voice_tts_config_preserves_system_fallback_flag(self):
+        """The adapter contract must not drop the explicit system fallback flag."""
+        from tldw_Server_API.app.core.Workflows.adapters.audio._config import MultiVoiceTTSConfig
+
+        config = MultiVoiceTTSConfig.model_validate(
+            {
+                "sections": [{"voice": "HOST", "text": "Hello"}],
+                "allow_system_tts_fallback": True,
+            }
+        )
+
+        assert config.allow_system_tts_fallback is True
+
+    @pytest.mark.asyncio
+    async def test_multi_voice_tts_system_fallback_handles_provider_initialization_exception(
+        self, base_context, tmp_path, monkeypatch
+    ):
+        """Provider initialization exceptions should not bypass the explicit system TTS fallback."""
+        from tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts import (
+            run_multi_voice_tts_adapter,
+        )
+
+        class ProviderInitializationFailed(Exception):
+            pass
+
+        monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+
+        async def provider_initialization_failed(
+            _text, _model, _voice, _fmt, _speed, _output_path, provider=None
+        ):
+            raise ProviderInitializationFailed("provider initialization failed")
+
+        system_tts = AsyncMock(side_effect=self._write_system_audio)
+
+        config = {
+            "sections": [{"voice": "HOST", "text": "Fallback handles provider initialization failure."}],
+            "voice_assignments": {"HOST": "af_bella"},
+            "allow_system_tts_fallback": True,
+            "response_format": "wav",
+            "normalize": False,
+        }
+
+        with (
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section",
+                side_effect=provider_initialization_failed,
+            ),
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section_with_system_tts",
+                new=system_tts,
+            ),
+        ):
+            result = await run_multi_voice_tts_adapter(config, base_context)
+
+        assert "error" not in result
+        assert result["sections_generated"] == 1
+        assert result["system_tts_fallback"] is True
+        system_tts.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_multi_voice_tts_system_fallback_replaces_empty_provider_file(
+        self, base_context, tmp_path, monkeypatch
+    ):
+        """Provider failures that leave empty files should still fall through to system TTS."""
+        from tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts import (
+            run_multi_voice_tts_adapter,
+        )
+
+        monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+
+        provider_attempted = False
+
+        async def provider_writes_empty_file(
+            _text, _model, _voice, _fmt, _speed, output_path, provider=None
+        ):
+            nonlocal provider_attempted
+            provider_attempted = True
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"")
+            raise RuntimeError("provider produced empty output")
+
+        system_tts = AsyncMock(side_effect=self._write_system_audio)
+
+        config = {
+            "sections": [{"voice": "HOST", "text": "Fallback replaces empty provider output."}],
+            "voice_assignments": {"HOST": "af_bella"},
+            "allow_system_tts_fallback": True,
+            "response_format": "wav",
+            "normalize": False,
+        }
+
+        with (
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section",
+                side_effect=provider_writes_empty_file,
+            ),
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section_with_system_tts",
+                new=system_tts,
+            ),
+        ):
+            result = await run_multi_voice_tts_adapter(config, base_context)
+
+        assert "error" not in result
+        assert result["sections_generated"] == 1
+        assert result["system_tts_fallback"] is True
+        assert Path(result["audio_path"]).stat().st_size > 44
+        assert provider_attempted is True
+        system_tts.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_multi_voice_tts_final_system_fallback_when_section_fallback_yields_zero(
+        self, base_context, tmp_path, monkeypatch
+    ):
+        """A final system TTS pass should guarantee audio when section-level fallback produces no files."""
+        from tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts import (
+            run_multi_voice_tts_adapter,
+        )
+
+        monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+
+        async def provider_unavailable(
+            _text, _model, _voice, _fmt, _speed, _output_path, provider=None
+        ):
+            raise RuntimeError("provider unavailable")
+
+        system_attempts = 0
+
+        async def flaky_system_tts(_text, _fmt, _speed, output_path):
+            nonlocal system_attempts
+            system_attempts += 1
+            if system_attempts == 1:
+                return 0
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"final-system-audio")
+            return output_path.stat().st_size
+
+        config = {
+            "sections": [{"voice": "HOST", "text": "Final fallback still emits audio."}],
+            "allow_system_tts_fallback": True,
+            "response_format": "mp3",
+            "normalize": False,
+        }
+
+        with (
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section",
+                side_effect=provider_unavailable,
+            ),
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section_with_system_tts",
+                side_effect=flaky_system_tts,
+            ),
+        ):
+            result = await run_multi_voice_tts_adapter(config, base_context)
+
+        assert "error" not in result
+        assert result["sections_generated"] == 1
+        assert result["system_tts_fallback"] is True
+        assert system_attempts == 2
+
+    @pytest.mark.asyncio
+    async def test_multi_voice_tts_system_fallback_normalizes_bad_response_format(
+        self, base_context, tmp_path, monkeypatch
+    ):
+        """Workflow config should never create extensionless system fallback artifacts."""
+        from tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts import (
+            run_multi_voice_tts_adapter,
+        )
+
+        monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+
+        async def provider_unavailable(
+            _text, _model, _voice, _fmt, _speed, _output_path, provider=None
+        ):
+            raise RuntimeError("provider unavailable")
+
+        system_tts = AsyncMock(side_effect=self._write_system_audio)
+
+        config = {
+            "sections": [{"voice": "HOST", "text": "Fallback normalizes malformed format."}],
+            "allow_system_tts_fallback": True,
+            "response_format": " . ",
+            "normalize": False,
+        }
+
+        with (
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section",
+                side_effect=provider_unavailable,
+            ),
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section_with_system_tts",
+                new=system_tts,
+            ),
+        ):
+            result = await run_multi_voice_tts_adapter(config, base_context)
+
+        assert "error" not in result
+        assert result["format"] == "mp3"
+        assert result["system_tts_fallback"] is True
+        assert Path(result["audio_path"]).suffix == ".mp3"
+        system_tts.assert_awaited_once()
+        assert system_tts.await_args.args[1] == "mp3"
+        assert system_tts.await_args.args[3].suffix == ".mp3"
+
+    @pytest.mark.asyncio
+    async def test_multi_voice_tts_system_fallback_recovers_orphaned_system_wav(
+        self, base_context, tmp_path, monkeypatch
+    ):
+        """Workflow fallback should recover valid local TTS files left beside an empty provider file."""
+        from tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts import (
+            run_multi_voice_tts_adapter,
+        )
+
+        monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+
+        async def provider_unavailable(
+            _text, _model, _voice, _fmt, _speed, _output_path, provider=None
+        ):
+            raise RuntimeError("provider unavailable")
+
+        orphan_path = None
+
+        async def orphaned_system_wav(_text, _fmt, _speed, output_path):
+            nonlocal orphan_path
+            orphan_path = output_path.with_name(f"{output_path.stem}.system.")
+            orphan_path.parent.mkdir(parents=True, exist_ok=True)
+            orphan_path.write_bytes(self._SYSTEM_AUDIO)
+            output_path.write_bytes(b"")
+            return 0
+
+        conversion_calls = []
+
+        async def convert_orphan(candidate, output_path, fmt):
+            conversion_calls.append((candidate, output_path, fmt))
+            output_path.write_bytes(candidate.read_bytes())
+            return True
+
+        config = {
+            "sections": [{"voice": "HOST", "text": "Fallback recovers orphaned system audio."}],
+            "allow_system_tts_fallback": True,
+            "response_format": "wav",
+            "normalize": False,
+        }
+
+        with (
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section",
+                side_effect=provider_unavailable,
+            ),
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section_with_system_tts",
+                side_effect=orphaned_system_wav,
+            ),
+            patch(
+                "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._convert_wav_to_format",
+                side_effect=convert_orphan,
+            ),
+        ):
+            result = await run_multi_voice_tts_adapter(config, base_context)
+
+        assert "error" not in result
+        assert result["format"] == "wav"
+        assert result["system_tts_fallback"] is True
+        assert Path(result["audio_path"]).stat().st_size > 44
+        assert orphan_path is not None
+        assert len(conversion_calls) == 1
+        assert conversion_calls[0][0] == orphan_path
+        assert conversion_calls[0][1].suffix == ".wav"
+        assert conversion_calls[0][2] == "wav"
+        assert not orphan_path.exists()
+
+    @pytest.mark.asyncio
+    async def test_multi_voice_tts_sanitizes_section_warning_logs(self, base_context, tmp_path, monkeypatch):
+        """Test primary and fallback TTS warning logs hide backend details."""
+        from tldw_Server_API.app.core.Workflows.adapters.audio import multi_voice_tts
+        from tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts import (
+            run_multi_voice_tts_adapter,
+        )
+        from tldw_Server_API.app.core.exceptions import AdapterError
+
+        monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             if model == "kokoro":
-                raise RuntimeError("primary TTS token at /private/mvtts-primary-cache")
-            raise RuntimeError("fallback TTS token at /private/mvtts-fallback-cache")
+                raise TTSProviderUnavailableError("primary TTS token at /private/mvtts-primary-cache")
+            raise TTSProviderUnavailableError("fallback TTS token at /private/mvtts-fallback-cache")
 
         config = {
             "sections": [{"voice": "HOST", "text": "Hello world"}],
@@ -1999,11 +2544,11 @@ class TestMultiVoiceTTSAdapter:
                 "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts._synthesize_section",
                 side_effect=mock_synthesize,
             ):
-                result = await run_multi_voice_tts_adapter(config, base_context)
+                with pytest.raises(AdapterError, match="no_sections_generated"):
+                    await run_multi_voice_tts_adapter(config, base_context)
         finally:
             multi_voice_tts.logger.remove(sink_id)
 
-        assert result.get("error") == "no_sections_generated"
         joined = "\n".join(messages)
         assert "Section 0 TTS failed with kokoro/af_bella" in joined
         assert "Section 0 fallback TTS" in joined
@@ -2039,10 +2584,10 @@ class TestMultiVoiceTTSAdapter:
         def mock_add_artifact(**kwargs):
             artifacts.append(kwargs)
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio_data")
-            return 10
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_concat(files, output, fmt="mp3"):
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -2055,6 +2600,13 @@ class TestMultiVoiceTTSAdapter:
             "sections": sample_sections,
             "voice_assignments": sample_voice_assignments,
             "normalize": False,
+            "program_metadata": {
+                "program_format": "host_discussion",
+                "show_name": "Tracked Weekly",
+                "source_urls": ["https://example.test/story"],
+                "recipients": ["private@example.test"],
+                "ai_generated_speech": False,
+            },
         }
 
         with (
@@ -2077,6 +2629,11 @@ class TestMultiVoiceTTSAdapter:
         assert len(final_artifacts) == 1
         assert final_artifacts[0]["type"] == "tts_audio"
         assert final_artifacts[0]["metadata"]["multi_voice"] is True
+        assert final_artifacts[0]["metadata"]["program_format"] == "host_discussion"
+        assert final_artifacts[0]["metadata"]["show_name"] == "Tracked Weekly"
+        assert final_artifacts[0]["metadata"]["source_urls"] == ["https://example.test/story"]
+        assert final_artifacts[0]["metadata"]["ai_generated_speech"] is True
+        assert "private@example.test" not in json.dumps(final_artifacts[0]["metadata"])
         assert result.get("artifact_id") is not None
 
     @pytest.mark.asyncio
@@ -2104,10 +2661,10 @@ class TestMultiVoiceTTSAdapter:
             {"voice": "HOST", "text": "That wraps up the briefing."},
         ]
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(f"audio-{voice}".encode("utf-8"))
-            return output_path.stat().st_size
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_concat(files, output, fmt="mp3"):
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -2149,8 +2706,8 @@ class TestMultiVoiceTTSAdapter:
         ]
         assert speaker_artifacts[0]["metadata"]["sections_count"] == 2
         assert speaker_artifacts[0]["metadata"]["sections"] == [
-            {"section_index": 0, "voice": "af_bella", "model": "kokoro", "fallback": False},
-            {"section_index": 2, "voice": "af_bella", "model": "kokoro", "fallback": False},
+            {"section_index": 0, "voice": "af_bella", "model": "kokoro", "provider": "kokoro", "fallback": False},
+            {"section_index": 2, "voice": "af_bella", "model": "kokoro", "provider": "kokoro", "fallback": False},
         ]
         assert speaker_artifacts[1]["metadata"]["sections_count"] == 1
         assert all(Path(artifact["uri"].removeprefix("file://")).exists() for artifact in speaker_artifacts)
@@ -2173,11 +2730,11 @@ class TestMultiVoiceTTSAdapter:
 
         calls = []
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             calls.append(voice)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio")
-            return 5
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [{"voice": "UNKNOWN_VOICE", "text": "Some text"}],
@@ -2205,11 +2762,11 @@ class TestMultiVoiceTTSAdapter:
 
         observed_texts = []
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             observed_texts.append(text)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio")
-            return 5
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [
@@ -2243,10 +2800,10 @@ class TestMultiVoiceTTSAdapter:
 
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"speech_audio")
-            return len(b"speech_audio")
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_mix_background_track(**kwargs):
             output_path = kwargs["output_path"]
@@ -2290,10 +2847,10 @@ class TestMultiVoiceTTSAdapter:
 
         monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
 
-        async def mock_synthesize(text, model, voice, fmt, speed, output_path):
+        async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"speech_audio")
-            return len(b"speech_audio")
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [{"voice": "HOST", "text": "Top stories for today."}],

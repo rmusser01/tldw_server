@@ -15,8 +15,9 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("antd", () => {
-  const Input = ({ value, onChange, placeholder }: any) => (
+  const Input = ({ value, onChange, placeholder, prefix: _prefix, allowClear: _allowClear, ...rest }: any) => (
     <input
+      {...rest}
       aria-label={placeholder}
       value={value || ""}
       onChange={(event) => onChange?.(event)}
@@ -33,8 +34,8 @@ const HookProbe = ({ onCommands }: { onCommands: (commands: CommandPaletteComman
     openJobForm: vi.fn(),
     openSettings: vi.fn(),
     refreshCurrentView: vi.fn(),
-    startGuidedTour: vi.fn(),
-    createPipeline: vi.fn(),
+    startTour: vi.fn(),
+    createWatchlist: vi.fn(),
     exportSources: vi.fn(),
     exportRuns: vi.fn()
   })
@@ -45,52 +46,76 @@ const HookProbe = ({ onCommands }: { onCommands: (commands: CommandPaletteComman
 }
 
 describe("WatchlistsCommandPalette command coverage", () => {
-  it("exposes create, clone, validate, run, preview, retry, and export commands", async () => {
+  it("offers only commands that work from anywhere on the page", () => {
     let commands: CommandPaletteCommand[] = []
     render(<HookProbe onCommands={(value) => { commands = value }} />)
 
-    const commandIds = commands.map((command) => command.id)
-    expect(commandIds).toEqual(
-      expect.arrayContaining([
-        "create-pipeline",
-        "create-feed",
-        "create-monitor",
-        "action-clone-feed",
-        "action-clone-monitor",
-        "action-validate-feeds",
-        "action-run-monitor",
-        "action-preview-monitor",
-        "action-retry-run",
-        "action-export-sources",
-        "action-export-runs"
-      ])
-    )
-    expect(commands.find((command) => command.id === "action-clone-feed")?.disabledReason).toBeTruthy()
-    expect(commands.find((command) => command.id === "action-export-runs")?.disabledReason).toBeUndefined()
+    expect(commands.map((command) => command.id)).toEqual([
+      "nav-overview",
+      "nav-feeds",
+      "nav-monitors",
+      "nav-articles",
+      "nav-activity",
+      "nav-alerts",
+      "nav-reports",
+      "nav-templates",
+      "create-watchlist",
+      "create-feed",
+      "create-monitor",
+      "action-refresh",
+      "action-export-sources",
+      "action-export-runs",
+      "action-settings",
+      "action-tour"
+    ])
+    expect(commands.find((command) => command.id === "create-watchlist")?.label).toBe("Create Watchlist")
   })
 
-  it("renders unavailable command reasons inline instead of silently executing impossible actions", () => {
-    const onExecute = vi.fn()
-    render(
-      <WatchlistsCommandPalette
-        open
-        onClose={vi.fn()}
-        commands={[
-          {
-            id: "action-clone-feed",
-            label: "Clone selected feed",
-            icon: <span />,
-            category: "action",
-            disabledReason: "Choose a feed row to clone.",
-            onExecute
-          }
-        ]}
-      />
-    )
+  const command = (id: string, label: string): CommandPaletteCommand => ({
+    id,
+    label,
+    icon: <span />,
+    category: "navigate",
+    onExecute: vi.fn()
+  })
 
-    expect(screen.getByText("Clone selected feed")).toBeInTheDocument()
-    expect(screen.getByText("Choose a feed row to clone.")).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("watchlists-command-action-clone-feed"))
-    expect(onExecute).not.toHaveBeenCalled()
+  it("moves through results with the arrow keys and runs the active one with Enter", () => {
+    const commands = [command("a", "Open Feeds"), command("b", "Open Reports"), command("c", "Open Alerts")]
+    const onClose = vi.fn()
+    render(<WatchlistsCommandPalette open onClose={onClose} commands={commands} />)
+
+    const input = screen.getByRole("combobox")
+    expect(input).toHaveAttribute("aria-activedescendant", "watchlists-command-a")
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    expect(input).toHaveAttribute("aria-activedescendant", "watchlists-command-b")
+    fireEvent.keyDown(input, { key: "ArrowUp" })
+    fireEvent.keyDown(input, { key: "ArrowUp" })
+    expect(input).toHaveAttribute("aria-activedescendant", "watchlists-command-c")
+
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(commands[2].onExecute).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("runs the first match after typing", () => {
+    const commands = [command("a", "Open Feeds"), command("b", "Open Reports")]
+    render(<WatchlistsCommandPalette open onClose={vi.fn()} commands={commands} />)
+
+    const input = screen.getByRole("combobox")
+    fireEvent.change(input, { target: { value: "rep" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(commands[1].onExecute).toHaveBeenCalledTimes(1)
+    expect(commands[0].onExecute).not.toHaveBeenCalled()
+  })
+
+  it("does nothing on Enter when nothing matches", () => {
+    const onClose = vi.fn()
+    render(<WatchlistsCommandPalette open onClose={onClose} commands={[command("a", "Open Feeds")]} />)
+
+    const input = screen.getByRole("combobox")
+    fireEvent.change(input, { target: { value: "zzz" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(screen.getByText("No matching commands")).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
   })
 })

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Checkbox, Divider, InputNumber, Typography } from "antd";
 import { Download, Pause, Play, Save } from "lucide-react";
 import { useUpsertAudioStudioClip } from "@/hooks/useAudioStudioProjects";
@@ -14,6 +14,8 @@ import {
   type AudioStudioProject,
   type AudioStudioTrack,
 } from "@/store/audio-studio";
+
+import { useAudioStudioSession } from "./AudioStudioSession";
 
 const { Text } = Typography;
 
@@ -191,6 +193,7 @@ const triggerBrowserDownload = (url: string, filename?: string | null) => {
 export const TimelineEditor: React.FC<TimelineEditorProps> = ({
   artifacts = EMPTY_ARTIFACTS,
 }) => {
+  const session = useAudioStudioSession();
   const activeProject = useAudioStudioStore((state) => state.activeProject);
   const clips = activeProject?.clips ?? EMPTY_CLIPS;
   const tracks = activeProject?.tracks ?? EMPTY_TRACKS;
@@ -206,6 +209,10 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
   const [isDownloadLoading, setIsDownloadLoading] = useState(false);
   const previewStateKeyRef = useRef<string | null>(null);
   const audioElementRef = useRef<HTMLAudioElement | null>(null);
+  const setAudioElementRef = useCallback((element: HTMLAudioElement | null) => {
+    audioElementRef.current = element;
+    element?.setAttribute("referrerpolicy", "no-referrer");
+  }, []);
   const ticketRetryKeyRef = useRef<string | null>(null);
   const downloadStateKeyRef = useRef<string | null>(null);
   const upsertClip = useUpsertAudioStudioClip(
@@ -304,7 +311,9 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
       ? fetchAudioStudioArtifactBlob(
           activeProject.project_id,
           selectedArtifact,
+          session?.options,
         ).then((blob) => {
+          session?.options.assertCurrent?.();
           if (
             cancelled ||
             previewStateKeyRef.current !== selectedPreviewKey
@@ -318,10 +327,12 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
           activeProject.project_id,
           selectedArtifact.artifact_id,
           "playback",
+          session?.options,
         ).then((ticket) => ticket.ticket_url);
 
     void loadPreview
       .then((url) => {
+        session?.options.assertCurrent?.();
         if (!url || cancelled) return;
         previewStateKeyRef.current = selectedPreviewKey;
         ticketRetryKeyRef.current = null;
@@ -346,6 +357,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
       }
     };
   }, [
+    session,
     activeProject?.project_id,
     selectedArtifact,
     selectedArtifactCanUseBlob,
@@ -436,8 +448,10 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
       activeProject.project_id,
       selectedArtifact.artifact_id,
       "playback",
+      session?.options,
     )
       .then((ticket) => {
+        session?.options.assertCurrent?.();
         if (previewStateKeyRef.current !== selectedPreviewKey) return;
         const ticketUrl = ticket.ticket_url;
         setPreviewUrl(ticketUrl);
@@ -475,10 +489,12 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
         activeProject.project_id,
         selectedArtifact.artifact_id,
         "download",
+        session?.options,
       );
       if (downloadStateKeyRef.current !== downloadStateKey) {
         return;
       }
+      session?.options.assertCurrent?.();
       triggerBrowserDownload(ticket.ticket_url, downloadFilename);
     } catch {
       if (downloadStateKeyRef.current === downloadStateKey) {
@@ -539,7 +555,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
             onClick={() => setIsPreviewing((current) => !current)}
             disabled={clips.length === 0}
           >
-            {isPreviewing ? "Pause timeline preview" : "Play timeline preview"}
+            {isPreviewing ? "Pause playhead animation" : "Animate playhead"}
           </Button>
           <Text className="text-xs tabular-nums">
             {formatSeconds(playheadMs)} / {formatSeconds(timelineEndMs)}
@@ -744,11 +760,10 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
             ) : null}
             {visiblePreviewUrl ? (
               <audio
-                ref={audioElementRef}
+                ref={setAudioElementRef}
                 aria-label="Selected clip audio preview"
                 className="mt-3 w-full"
                 controls
-                referrerPolicy="no-referrer"
                 src={visiblePreviewUrl}
                 onError={handleTicketPlaybackError}
               />

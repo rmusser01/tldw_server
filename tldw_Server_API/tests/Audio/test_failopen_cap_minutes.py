@@ -1,11 +1,9 @@
 import importlib
-import os
 import types
 
 import loguru
 import pytest
-from fastapi import APIRouter
-
+from fastapi import APIRouter, HTTPException
 
 pytestmark = pytest.mark.unit
 
@@ -20,6 +18,17 @@ class _LoggerStub:
 
     def warning(self, *args, **kwargs):
         self.warning_calls.append((args, kwargs))
+
+
+class _HealthyProviderOverrideSnapshot:
+    def enforce(self, _model, **_kwargs):
+        return None
+
+    def server_fallback(self, base_fallback=None):
+        return base_fallback
+
+    def ensure_healthy(self):
+        return None
 
 
 _SENSITIVE_LOG_MARKERS = (
@@ -72,7 +81,7 @@ def _import_audio_module(monkeypatch, cfg=None):
 
     # Ensure clean import state
     import importlib
-    mod = importlib.import_module("tldw_Server_API.app.api.v1.endpoints.audio")
+    mod = importlib.import_module("tldw_Server_API.app.core.Audio.quota_helpers")
     # Patch load_comprehensive_config to return our fake cfg
     if cfg is not None:
         monkeypatch.setattr(mod, "load_comprehensive_config", lambda: cfg, raising=True)
@@ -83,11 +92,9 @@ def _import_audio_aggregate_module(monkeypatch, cfg=None):
 
 
     import importlib
-    package_mod = importlib.import_module("tldw_Server_API.app.api.v1.endpoints.audio")
     aggregate_mod = importlib.import_module("tldw_Server_API.app.api.v1.endpoints.audio.audio")
     if cfg is not None:
-        monkeypatch.setattr(package_mod, "load_comprehensive_config", lambda: cfg, raising=True)
-        monkeypatch.setattr(aggregate_mod, "load_comprehensive_config", lambda: cfg, raising=True)
+        monkeypatch.setattr("tldw_Server_API.app.core.config.load_comprehensive_config", lambda: cfg, raising=True)
     return aggregate_mod
 
 
@@ -204,64 +211,6 @@ def test_failopen_config_read_log_is_sanitized(monkeypatch):
     _assert_sanitized_debug_log(logger_stub, "Config read for failopen cap failed")
 
 
-def test_aggregate_failopen_env_parse_log_is_sanitized(monkeypatch):
-    monkeypatch.setenv("AUDIO_FAILOPEN_CAP_MINUTES", "audio config backend exploded /private/tmp/audio-failopen.ini")
-    mod = _import_audio_aggregate_module(monkeypatch, cfg=_fake_cfg({}))
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(mod, "logger", logger_stub, raising=True)
-
-    assert abs(mod._get_failopen_cap_minutes() - 5.0) < 1e-6
-
-    _assert_sanitized_debug_log(logger_stub, "AUDIO_FAILOPEN_CAP_MINUTES parse failed")
-
-
-def test_aggregate_failopen_audio_quota_parse_log_is_sanitized(monkeypatch):
-    monkeypatch.delenv("AUDIO_FAILOPEN_CAP_MINUTES", raising=False)
-    cfg = _fake_cfg({
-        "Audio-Quota": {"failopen_cap_minutes": "audio config backend exploded /private/tmp/audio-failopen.ini"}
-    })
-    mod = _import_audio_aggregate_module(monkeypatch, cfg=cfg)
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(mod, "logger", logger_stub, raising=True)
-
-    assert abs(mod._get_failopen_cap_minutes() - 5.0) < 1e-6
-
-    _assert_sanitized_debug_log(logger_stub, "[Audio-Quota].failopen_cap_minutes parse failed")
-
-
-def test_aggregate_failopen_audio_section_parse_log_is_sanitized(monkeypatch):
-    monkeypatch.delenv("AUDIO_FAILOPEN_CAP_MINUTES", raising=False)
-    cfg = _fake_cfg({
-        "Audio": {"failopen_cap_minutes": "audio config backend exploded /private/tmp/audio-failopen.ini"}
-    })
-    mod = _import_audio_aggregate_module(monkeypatch, cfg=cfg)
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(mod, "logger", logger_stub, raising=True)
-
-    assert abs(mod._get_failopen_cap_minutes() - 5.0) < 1e-6
-
-    _assert_sanitized_debug_log(logger_stub, "[Audio].failopen_cap_minutes parse failed")
-
-
-def test_aggregate_failopen_config_read_log_is_sanitized(monkeypatch):
-    monkeypatch.delenv("AUDIO_FAILOPEN_CAP_MINUTES", raising=False)
-    mod = _import_audio_aggregate_module(monkeypatch, cfg=_fake_cfg({}))
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(mod, "logger", logger_stub, raising=True)
-
-    def _raise_config_error():
-        raise RuntimeError("audio config backend exploded /private/tmp/audio-failopen.ini")
-
-    import importlib
-    package_mod = importlib.import_module("tldw_Server_API.app.api.v1.endpoints.audio")
-    monkeypatch.setattr(package_mod, "load_comprehensive_config", _raise_config_error, raising=True)
-    monkeypatch.setattr(mod, "load_comprehensive_config", _raise_config_error, raising=True)
-
-    assert abs(mod._get_failopen_cap_minutes() - 5.0) < 1e-6
-
-    _assert_sanitized_debug_log(logger_stub, "Config read for failopen cap failed")
-
-
 def test_aggregate_streaming_route_import_failure_log_is_sanitized(monkeypatch):
     mod = _import_audio_aggregate_module(monkeypatch, cfg=_fake_cfg({}))
     logger_stub = _LoggerStub()
@@ -333,6 +282,40 @@ async def test_aggregate_resolve_tts_byok_delegates_to_core(monkeypatch):
     ]
 
 
+@pytest.mark.asyncio
+async def test_aggregate_resolve_tts_byok_rejects_blank_byok_api_key(monkeypatch):
+    from tldw_Server_API.app.core.Audio import tts_service
+
+    mod = _import_audio_aggregate_module(monkeypatch, cfg=_fake_cfg({}))
+
+    async def _blank_byok_resolver(*_args, **_kwargs):
+        return tts_service.ResolvedByokCredentials(
+            provider="fish_s2",
+            api_key="   ",
+            app_config={},
+            credential_fields={},
+            source="user",
+            allowlisted=True,
+        )
+
+    monkeypatch.setattr(mod, "resolve_byok_credentials", _blank_byok_resolver, raising=True)
+    monkeypatch.setattr(
+        tts_service,
+        "capture_provider_override_call_snapshot",
+        lambda _provider: _HealthyProviderOverrideSnapshot(),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await mod._resolve_tts_byok(
+            provider_hint="fish_s2",
+            current_user=types.SimpleNamespace(id=1),
+            request=object(),
+        )
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail["error_code"] == "missing_provider_credentials"
+
+
 def test_aggregate_quota_helper_import_logs_are_sanitized(monkeypatch):
     from tldw_Server_API.app.core.Usage import audio_quota
 
@@ -341,7 +324,7 @@ def test_aggregate_quota_helper_import_logs_are_sanitized(monkeypatch):
 
     with monkeypatch.context() as ctx:
         ctx.setattr(loguru, "logger", logger_stub, raising=True)
-        ctx.delattr(audio_quota, "active_streams_count", raising=True)
+        ctx.delattr(audio_quota, "get_daily_minutes_used", raising=True)
         ctx.delattr(audio_quota, "can_start_job", raising=True)
         importlib.reload(mod)
 

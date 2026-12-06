@@ -8,7 +8,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.schemas.study_packs import StudyPackCreateJobRequest
+from tldw_Server_API.app.core.StudyPacks.study_pack_schemas import StudyPackCreateJobRequest
 
 STUDY_PACKS_DOMAIN = "study_packs"
 STUDY_PACKS_JOB_TYPE = "study_pack_generate"
@@ -160,7 +160,9 @@ def extract_study_pack_source_items(source_bundle_json: Any) -> list[dict[str, A
         if label:
             source_item["label"] = label
         locator = _compact_mapping(item.get("locator"))
-        excerpt_text = _clean_text(item.get("excerpt_text")) or _clean_text(item.get("evidence_text"))
+        excerpt_text = ""
+        if source_type != "media" or "section_indices" not in locator:
+            excerpt_text = _clean_text(item.get("excerpt_text")) or _clean_text(item.get("evidence_text"))
         if excerpt_text:
             excerpt_text, locator = _bound_regeneration_excerpt(excerpt_text, locator)
         if locator:

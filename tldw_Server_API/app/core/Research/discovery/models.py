@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from typing import Any
 
 
@@ -80,6 +81,35 @@ class DiscoveryOACandidate:
     rank: int
     confidence: float
     warnings: tuple[str, ...]
+
+
+PHASE2A_MEDIA_HANDOFF_TYPES = frozenset({"pdf"})
+
+
+def rank_oa_candidates(candidates: Iterable[DiscoveryOACandidate]) -> tuple[DiscoveryOACandidate, ...]:
+    """Number distinct candidates in their final preference order for a single result."""
+    return tuple(
+        candidate if candidate.rank == rank else replace(candidate, rank=rank)
+        for rank, candidate in enumerate(candidates, start=1)
+    )
+
+
+def is_phase2a_media_handoff_candidate(candidate: DiscoveryOACandidate) -> bool:
+    """Return whether Media can ingest this discovery candidate in Phase 2A."""
+    return (
+        candidate.candidate_type in PHASE2A_MEDIA_HANDOFF_TYPES
+        and bool(candidate.safe_url)
+        and not candidate.url_redacted
+        and not candidate.requires_reresolution
+    )
+
+
+def recommended_phase2a_media_candidate(
+    candidates: tuple[DiscoveryOACandidate, ...],
+) -> DiscoveryOACandidate | None:
+    """Return the highest-ranked stable PDF candidate, if one exists."""
+    ordered = sorted(candidates, key=lambda candidate: (candidate.rank, candidate.candidate_id))
+    return next((candidate for candidate in ordered if is_phase2a_media_handoff_candidate(candidate)), None)
 
 
 @dataclass(frozen=True)

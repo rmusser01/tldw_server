@@ -1,7 +1,11 @@
+import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
+import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
+import { HistorySelectionProvider, useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import { formatSelectedHistory } from "@/db/dexie/helpers"
 import React, { lazy, Suspense, useContext, useState } from "react"
 
-import { Drawer, Tooltip } from "antd"
-import { EraserIcon, PanelLeftOpen, XIcon } from "lucide-react"
+import { Drawer, Tooltip, message } from "antd"
+import { EraserIcon, XIcon } from "lucide-react"
 import { IconButton } from "../Common/IconButton"
 import { useLocation, useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
@@ -30,9 +34,9 @@ import { useLayoutEffectsOwner } from "@/hooks/useLayoutEffectsOwner"
 import { useChatSidebar } from "@/hooks/useFeatureFlags"
 import { useServerOnline } from "@/hooks/useServerOnline"
 import { ChatSidebar } from "@/components/Common/ChatSidebar"
-import { EventOnlyHosts } from "@/components/Common/EventHosts"
+import { isMainChatRoute } from "./header-action-policy"
 import { PageAssistLoader } from "@/components/Common/PageAssistLoader"
-import { useDesktop, useMobile } from "@/hooks/useMediaQuery"
+import { useMobile } from "@/hooks/useMediaQuery"
 import { setSettingsReturnTo } from "@/utils/settings-return"
 import { requestQuickIngestOpen } from "@/utils/quick-ingest-open"
 import { VIEWPORT_CONSTRAINED_PATHS } from "@/routes/route-paths"
@@ -41,16 +45,12 @@ import { CHAT_BACKGROUND_IMAGE_SETTING } from "@/services/settings/ui-settings"
 import { useStoreMessageOption } from "@/store/option"
 import { usePromptPaletteCommands } from "@/components/Option/Prompt/usePromptPaletteCommands"
 import { CommandPaletteHost } from "@/components/Common/CommandPaletteHost"
+import { openModelSelector } from "@/utils/model-selector-events"
+import { PageHelpModalHost } from "@/components/Common/PageHelpModalHost"
 
 // Lazy-load Timeline to reduce initial bundle size (~1.2MB cytoscape)
 const TimelineModal = lazy(() =>
   import("@/components/Timeline").then((m) => ({ default: m.TimelineModal }))
-)
-
-const PageHelpModal = lazy(() =>
-  import("@/components/Common/PageHelpModal").then((m) => ({
-    default: m.PageHelpModal
-  }))
 )
 
 const TutorialRunner = lazy(() =>
@@ -72,8 +72,6 @@ const CurrentChatModelSettings = lazy(() =>
 )
 
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
-import { useHelpModal } from "@/store/tutorials"
-import { isMac } from "@/hooks/keyboard/useKeyboardShortcuts"
 import { DemoModeProvider, useDemoMode } from "@/context/demo-mode"
 
 type OptionLayoutProps = {
@@ -120,6 +118,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   onOpenNotifications
 }) => {
   const confirmDanger = useConfirmDanger()
+  const shellSidebarEnabled = !hideHeader && !hideSidebar
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [chatSidebarOpenResetKey, setChatSidebarOpenResetKey] = useState(0)
   const signalChatSidebarOpen = React.useCallback(() => {
@@ -131,34 +130,47 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const setChatSidebarCollapsed = useLayoutUiStore(
     (state) => state.setChatSidebarCollapsed
   )
-  const leftEdgeExpandRef = React.useRef<HTMLButtonElement>(null)
   const { t } = useTranslation(["option", "common", "settings"])
   const navigate = useNavigate()
-  const [openModelSettings, setOpenModelSettings] = useState(false)
+  const modelSettingsDialog = useModelSettingsOverlayState()
+  const { open: openModelSettings, setOpen: setOpenModelSettings, retire: retireModelSettings } = modelSettingsDialog
   const { isLoading: migrationLoading } = useMigration()
   const { demoEnabled } = useDemoMode()
   const [showChatSidebar] = useChatSidebar()
   const isMobile = useMobile()
-  const isDesktop = useDesktop()
   useServerOnline()
   const location = useLocation()
   const mobileSidebarPathRef = React.useRef(location.pathname)
+  const sidebarRouteKey = JSON.stringify([
+    location.key,
+    location.pathname,
+    location.search,
+    location.hash
+  ])
+  React.useEffect(() => {
+    retireModelSettings()
+  }, [sidebarRouteKey, hideHeader, retireModelSettings])
+  const pendingSidebarOpenRef = React.useRef<string | null>(null)
   const [chatBackgroundImage] = useSetting(CHAT_BACKGROUND_IMAGE_SETTING)
   const isChatScreen = location.pathname === "/chat"
-  const useChatEdgeCollapse =
-    isChatScreen && isDesktop && showChatSidebar && !hideHeader && !hideSidebar
   const shouldRenderChatSidebar =
     showChatSidebar &&
-    !hideHeader &&
-    !hideSidebar &&
-    !isMobile &&
-    (!useChatEdgeCollapse || !chatSidebarCollapsed)
+    shellSidebarEnabled &&
+    !isMobile
+  const headerSidebarCollapsed = showChatSidebar
+    ? isMobile
+      ? !sidebarOpen
+      : chatSidebarCollapsed
+    : !sidebarOpen
   const isViewportConstrainedRoute = (
     VIEWPORT_CONSTRAINED_PATHS as readonly string[]
   ).includes(location.pathname)
+  // The drawer is named after what ChatSidebar shows on this route (XP-11).
   const mobileSidebarTitle = location.pathname.startsWith("/knowledge")
     ? t("common:knowledgeSidebar.title", "Knowledge history")
-    : t("common:chatSidebar.title", "Chats")
+    : isMainChatRoute(location.pathname)
+      ? t("common:chatSidebar.title", "Chats")
+      : t("common:chatSidebar.menuTitle", "Menu")
   const chatScreenBackgroundStyle =
     isChatScreen && chatBackgroundImage
       ? {
@@ -168,6 +180,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
           backgroundRepeat: "no-repeat"
         }
       : undefined
+  const captureSelectionFence = useHistorySelectionContext()?.fence
   const { clearChat, useOCR, chatMode, setChatMode, webSearch, setWebSearch } =
     useMessageOption()
   const queryClient = useQueryClient()
@@ -185,7 +198,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
 
   // Create toggle function for sidebar
   const toggleSidebar = () => {
-    if (hideSidebar) return
+    if (!shellSidebarEnabled) return
     if (showChatSidebar && !hideHeader) {
       if (isMobile) {
         if (!sidebarOpen) signalChatSidebarOpen()
@@ -200,7 +213,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   }
 
   React.useEffect(() => {
-    if (isMobile && !showChatSidebar) return
+    if (!showChatSidebar) return
     if (!isMobile && sidebarOpen) {
       setSidebarOpen(false)
     }
@@ -219,8 +232,9 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
 
   React.useEffect(() => {
     if (typeof window === "undefined") return
-    const handler = () => {
-      if (hideSidebar) return
+    if (pendingSidebarOpenRef.current !== sidebarRouteKey)
+      pendingSidebarOpenRef.current = null
+    const open = () => {
       if (showChatSidebar) {
         signalChatSidebarOpen()
         if (isMobile) {
@@ -232,12 +246,28 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
       }
       setSidebarOpen(true)
     }
+    if (
+      shellSidebarEnabled &&
+      pendingSidebarOpenRef.current === sidebarRouteKey
+    ) {
+      pendingSidebarOpenRef.current = null
+      open()
+    }
+    const handler = () => {
+      if (!shellSidebarEnabled) {
+        pendingSidebarOpenRef.current = sidebarRouteKey
+        return
+      }
+      pendingSidebarOpenRef.current = null
+      open()
+    }
     window.addEventListener("tldw:open-chat-sidebar", handler)
     return () => {
       window.removeEventListener("tldw:open-chat-sidebar", handler)
     }
   }, [
-    hideSidebar,
+    shellSidebarEnabled,
+    sidebarRouteKey,
     isMobile,
     setChatSidebarCollapsed,
     showChatSidebar,
@@ -255,8 +285,9 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
     onToggleRag: () => setChatMode(chatMode === "rag" ? "normal" : "rag"),
     onToggleWebSearch: () => setWebSearch(!webSearch),
     onIngestPage: handleIngestPage,
-    onSwitchModel: () => setOpenModelSettings(true),
-    onToggleSidebar: toggleSidebar,
+    // The composer's model picker when /chat is open, else chat settings (AX-01).
+    onSwitchModel: hideHeader ? undefined : () => openModelSelector() || setOpenModelSettings(true),
+    onToggleSidebar: shellSidebarEnabled ? toggleSidebar : undefined,
     additionalCommands: promptPaletteCommands
   }
 
@@ -269,47 +300,9 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
 
   // Initialize shortcuts
   useChatShortcuts(clearChat, true)
-  useSidebarShortcuts(toggleSidebar, true)
-  useQuickChatShortcuts(toggleQuickChat, true)
+  useSidebarShortcuts(toggleSidebar, shellSidebarEnabled)
+  useQuickChatShortcuts(toggleQuickChat, shellSidebarEnabled)
   useModeNavigationShortcuts(navigate, !hideHeader)
-
-  // Help modal (tutorials + shortcuts)
-  const { toggle: toggleHelpModal } = useHelpModal()
-
-  // ? key to open help modal
-  React.useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't trigger if user is typing in an input
-      const target = e.target as HTMLElement
-      const isInputField =
-        target.tagName === "INPUT" ||
-        target.tagName === "TEXTAREA" ||
-        target.isContentEditable
-
-      // ? key to open help modal (without Ctrl/Cmd to avoid double-fire)
-      if (
-        e.key === "?" &&
-        !isInputField &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey
-      ) {
-        e.preventDefault()
-        toggleHelpModal()
-        return
-      }
-
-      // Also support the legacy Ctrl/Cmd + Shift + ? shortcut
-      const modPressed = isMac ? e.metaKey : e.ctrlKey
-      if (e.key === "?" && e.shiftKey && modPressed && !isInputField) {
-        e.preventDefault()
-        toggleHelpModal()
-      }
-    }
-
-    document.addEventListener("keydown", handleKeyDown)
-    return () => document.removeEventListener("keydown", handleKeyDown)
-  }, [toggleHelpModal])
 
   React.useEffect(() => {
     if (!shortcutLoading) return
@@ -382,6 +375,14 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
         )}
         style={chatScreenBackgroundStyle}
       >
+        {/* A bypass link is only useful as the FIRST focusable element -
+            before the sidebar and header it exists to skip (#2889). */}
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-md focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-text focus:shadow"
+        >
+          Skip to main content
+        </a>
         {/* Persistent ChatSidebar when feature flag enabled */}
         {shouldRenderChatSidebar && (
           <ChatSidebar
@@ -389,137 +390,80 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
             openResetKey={chatSidebarOpenResetKey}
             onToggleCollapse={() => {
               if (chatSidebarCollapsed) signalChatSidebarOpen()
-              const collapsingFromDesktopChat =
-                useChatEdgeCollapse && !chatSidebarCollapsed
               setChatSidebarCollapsed((prev) => !prev)
-              if (collapsingFromDesktopChat) {
-                window.requestAnimationFrame(() => {
-                  leftEdgeExpandRef.current?.focus()
-                })
-              }
             }}
             className="sticky top-0 shrink-0 border-r border-border"
           />
         )}
-        {useChatEdgeCollapse && chatSidebarCollapsed && (
-          <button
-            ref={leftEdgeExpandRef}
-            type="button"
-            data-testid="chat-sidebar-edge-expand"
-            aria-label={
-              t("common:chatSidebar.expandRail", "Expand chat rail") as string
-            }
-            title={
-              t("common:chatSidebar.expandRail", "Expand chat rail") as string
-            }
-            onClick={() => {
-              signalChatSidebarOpen()
-              setChatSidebarCollapsed(false)
-              window.requestAnimationFrame(() => {
-                document
-                  .querySelector<HTMLButtonElement>(
-                    '[data-testid="chat-sidebar-toggle"]'
-                  )
-                  ?.focus()
-              })
-            }}
-            className="absolute left-0 top-[calc(50%_-_8rem)] z-40 inline-flex h-28 w-10 -translate-y-1/2 flex-col items-center justify-center gap-2 rounded-r-lg border border-l-0 border-border bg-surface/95 text-text-muted shadow-lg backdrop-blur transition hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-          >
-            <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-            <span
-              aria-hidden="true"
-              className="rotate-180 text-[10px] font-semibold uppercase tracking-[0.16em] [writing-mode:vertical-rl]"
-            >
-              {t("common:chatSidebar.title", "Chats") as string}
-            </span>
-          </button>
-        )}
         <main
+          id="main-content"
+          tabIndex={-1}
           className={classNames(
-            "relative flex min-h-0 min-w-0 flex-1 flex-col",
+            "relative flex min-h-0 min-w-0 flex-1 flex-col outline-none",
             hideHeader ? "bg-bg " : ""
           )}
           data-demo-mode={demoEnabled ? "on" : "off"}
         >
-          {hideHeader ? (
-            <div className="relative flex min-h-screen flex-1 flex-col items-center justify-center px-4 py-10 sm:px-8 overflow-auto">
+          <div
+            className={
+              hideHeader
+                ? "contents"
+                : isViewportConstrainedRoute
+                  ? "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
+                  : "relative flex min-w-0 flex-col min-h-[135vh]"
+            }
+          >
+            {!hideHeader && (
+              <div
+                key="shell-header"
+                className={classNames(
+                  "relative z-30 w-full min-w-0",
+                  isViewportConstrainedRoute ? "shrink-0" : ""
+                )}
+              >
+                <Header
+                  onToggleSidebar={shellSidebarEnabled && !shouldRenderChatSidebar ? toggleSidebar : undefined}
+                  sidebarCollapsed={headerSidebarCollapsed}
+                  notificationCount={notificationCount}
+                  onOpenNotifications={onOpenNotifications}
+                />
+              </div>
+            )}
+            <div
+              key="route-content"
+              className={
+                hideHeader
+                  ? "relative flex min-h-screen flex-1 flex-col items-center justify-center px-4 py-10 sm:px-8 overflow-auto"
+                  : "relative flex min-h-0 min-w-0 flex-1 flex-col"
+              }
+            >
               {children}
               {shortcutLoading && renderShortcutOverlay()}
             </div>
-          ) : isViewportConstrainedRoute ? (
-            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-              <div className="relative z-20 w-full min-w-0 shrink-0">
-                <Header
-                  onToggleSidebar={hideSidebar ? undefined : toggleSidebar}
-                  sidebarCollapsed={
-                    showChatSidebar && isMobile
-                      ? !sidebarOpen
-                      : chatSidebarCollapsed
-                  }
-                  notificationCount={notificationCount}
-                  onOpenNotifications={onOpenNotifications}
-                />
-              </div>
-              <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-                {children}
-                {shortcutLoading && renderShortcutOverlay()}
-              </div>
-            </div>
-          ) : (
-            <div className="relative flex min-w-0 flex-col min-h-[135vh]">
-              <div className="relative z-20 w-full min-w-0">
-                <Header
-                  onToggleSidebar={hideSidebar ? undefined : toggleSidebar}
-                  sidebarCollapsed={
-                    showChatSidebar && isMobile
-                      ? !sidebarOpen
-                      : chatSidebarCollapsed
-                  }
-                  notificationCount={notificationCount}
-                  onOpenNotifications={onOpenNotifications}
-                />
-              </div>
-              <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-                {children}
-                {shortcutLoading && renderShortcutOverlay()}
-              </div>
-            </div>
-          )}
+          </div>
           {/* Mobile Drawer for ChatSidebar when the persistent sidebar is enabled */}
-          {!hideHeader && showChatSidebar && !hideSidebar && isMobile && (
+          {shellSidebarEnabled && showChatSidebar && isMobile && (
             <Drawer
-              title={
-                <div className="flex items-center justify-between">
-                  <span>{mobileSidebarTitle}</span>
-                  <IconButton
-                    onClick={() => setSidebarOpen(false)}
-                    ariaLabel={
-                      t("common:close", { defaultValue: "Close" }) as string
-                    }
-                    title={
-                      t("common:close", { defaultValue: "Close" }) as string
-                    }
-                    className="h-10 w-10 sm:h-7 sm:w-7 sm:min-h-0 sm:min-w-0"
-                  >
-                    <XIcon className="h-5 w-5 text-text-muted" />
-                  </IconButton>
-                </div>
-              }
+              title={mobileSidebarTitle}
+              styles={{ header: { display: "none" }, body: { padding: 0, overflow: "hidden" } }}
               placement="left"
               closeIcon={null}
               onClose={() => setSidebarOpen(false)}
               open={sidebarOpen}
+              forceRender={quickChatOpen}
             >
               <ChatSidebar
+                className="!h-full !w-full"
                 collapsed={false}
                 openResetKey={chatSidebarOpenResetKey}
                 onToggleCollapse={() => setSidebarOpen(false)}
+                onConversationSelected={() => setSidebarOpen(false)}
               />
             </Drawer>
           )}
 
           {/* Legacy Drawer sidebar - only shown when new ChatSidebar feature is disabled */}
-          {!hideHeader && !showChatSidebar && !hideSidebar && (
+          {shellSidebarEnabled && !showChatSidebar && (
             <Drawer
               title={
                 <div className="flex items-center justify-between">
@@ -563,6 +507,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
                           ) as string
                         }
                         onClick={async () => {
+                          const source = captureChatDraftSource(captureSelectionFence?.())
                           const ok = await confirmDanger({
                             title: t("common:confirmTitle", {
                               defaultValue: "Please confirm"
@@ -583,14 +528,19 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
                             })
                           })
 
-                          if (!ok) return
+                          if (!ok || !source.isCurrent()) return
+                          if (clearChat({ discardTemporaryConfirmed: true }) === false) return
 
                           const db = new PageAssistDatabase()
-                          await db.deleteAllChatHistory()
+                          try {
+                            await db.deleteAllChatHistory()
+                          } catch {
+                            message.error(t("common:deleteHistoriesError"))
+                            return
+                          }
                           await queryClient.invalidateQueries({
                             queryKey: ["fetchChatHistory"]
                           })
-                          clearChat()
                         }}
                         className="text-text-muted hover:text-text h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0"
                       >
@@ -612,11 +562,12 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
             </Drawer>
           )}
 
-          {!hideHeader && openModelSettings && (
+          {!hideHeader && modelSettingsDialog.present && (
             <Suspense fallback={null}>
               <CurrentChatModelSettings
                 open={openModelSettings}
                 setOpen={setOpenModelSettings}
+                afterClose={modelSettingsDialog.afterClose}
                 useDrawer
                 isOCREnabled={useOCR}
               />
@@ -624,7 +575,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
           )}
 
           {/* Quick Chat Helper floating button (legacy layout only) */}
-          {!hideHeader && !showChatSidebar && !hideSidebar && (
+          {shellSidebarEnabled && !showChatSidebar && (
             <QuickChatHelperButton
               ariaLabel={t(
                 "option:quickChatHelper.tooltipFloating",
@@ -641,23 +592,20 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
           )}
 
           {/* Command Palette - global keyboard shortcut ⌘K */}
-          {!hideHeader && (
-            <CommandPaletteHost commandPaletteProps={commandPaletteProps} />
-          )}
+          <CommandPaletteHost commandPaletteProps={commandPaletteProps} />
 
           {/* Page Help Modal (Tutorials + Shortcuts) - triggered by ? */}
-          {!hideHeader && (
-            <Suspense fallback={null}>
-              <PageHelpModal />
-            </Suspense>
-          )}
+          <PageHelpModalHost
+            modeNavigationEnabled={!hideHeader}
+            sidebarToggleEnabled={shellSidebarEnabled}
+            quickChatEnabled={shellSidebarEnabled}
+          />
+
 
           {/* Tutorial Runner - executes active tutorials */}
-          {!hideHeader && (
-            <Suspense fallback={null}>
-              <TutorialRunner />
-            </Suspense>
-          )}
+          <Suspense fallback={null}>
+            <TutorialRunner />
+          </Suspense>
 
           {/* Tutorial Prompt - shows first-visit notification */}
           {!hideHeader && (
@@ -671,11 +619,6 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
 
           {/* Notes Dock Host - floating notes panel */}
           <NotesDockHost />
-
-          {/* Ensure event-driven modals are available even when the header is hidden */}
-          {hideHeader && (
-            <EventOnlyHosts commandPaletteProps={commandPaletteProps} />
-          )}
         </main>
       </div>
     </>
@@ -699,6 +642,11 @@ type LayoutShellGlobal = {
   setOverrides?: (overrides: LayoutShellOverrides | null) => void
 }
 
+export type OptionLayoutShellOverrideRequest = Pick<
+  LayoutShellOverrides,
+  "hideHeader" | "hideSidebar"
+>
+
 const LayoutShellContext = React.createContext<LayoutShellContextValue>({
   inShell: false
 })
@@ -714,35 +662,35 @@ const getGlobalShell = (): LayoutShellGlobal | null => {
   return scope.__tldwOptionShell
 }
 
-function NestedLayoutContent({
-  props,
-  shell,
-  globalShell
-}: {
-  props: OptionLayoutProps
-  shell: LayoutShellContextValue
-  globalShell: LayoutShellGlobal | null
-}) {
+export function useOptionLayoutShellOverrides(
+  request: OptionLayoutShellOverrideRequest | null
+) {
+  const shell = useContext(LayoutShellContext)
+  const globalShell = getGlobalShell()
   const location = useLocation()
+  const { hideHeader, hideSidebar } = request ?? {}
   const requestedOverrides = React.useMemo(() => {
     const overrides: LayoutShellOverrides = {}
-    if (props.hideHeader) overrides.hideHeader = true
-    if (props.hideSidebar) overrides.hideSidebar = true
+    if (hideHeader) overrides.hideHeader = true
+    if (hideSidebar) overrides.hideSidebar = true
     if (Object.keys(overrides).length === 0) return null
+
     overrides.sourcePath = location.pathname
     return overrides
-  }, [location.pathname, props.hideHeader, props.hideSidebar])
+  }, [hideHeader, hideSidebar, location.pathname])
 
   React.useEffect(() => {
     if (!requestedOverrides) return
 
     let timeoutId: ReturnType<typeof setTimeout> | null = null
-    let appliedOverrides = false
+    let appliedSetOverrides:
+      | ((overrides: LayoutShellOverrides | null) => void)
+      | null = null
     const applyOverrides = () => {
       const setOverrides = shell.setOverrides || globalShell?.setOverrides
       if (!setOverrides) return false
       setOverrides(requestedOverrides)
-      appliedOverrides = true
+      appliedSetOverrides = setOverrides
       return true
     }
 
@@ -754,11 +702,21 @@ function NestedLayoutContent({
 
     return () => {
       if (timeoutId) clearTimeout(timeoutId)
-      if (!appliedOverrides) return
-      const setOverrides = shell.setOverrides || globalShell?.setOverrides
-      setOverrides?.(null)
+      appliedSetOverrides?.(null)
     }
   }, [globalShell?.setOverrides, requestedOverrides, shell.setOverrides])
+}
+
+function NestedLayoutContent({ props }: { props: OptionLayoutProps }) {
+  const requestedOverrides = React.useMemo(() => {
+    const overrides: OptionLayoutShellOverrideRequest = {}
+    if (props.hideHeader) overrides.hideHeader = true
+    if (props.hideSidebar) overrides.hideSidebar = true
+    if (Object.keys(overrides).length === 0) return null
+    return overrides
+  }, [props.hideHeader, props.hideSidebar])
+
+  useOptionLayoutShellOverrides(requestedOverrides)
 
   return (
     <DemoModeProvider>
@@ -812,9 +770,16 @@ function RootLayoutShell({
     }
   }, [location.pathname, overrides?.sourcePath])
 
-  return (
+  // Memoized context value: an inline object literal here gave every shell
+  // consumer a fresh value on each shell render (C-S5).
+  const shellContextValue = React.useMemo<LayoutShellContextValue>(
+    () => ({ inShell: true, setOverrides }),
+    [setOverrides]
+  )
+
+  const content = (
     <DemoModeProvider>
-      <LayoutShellContext.Provider value={{ inShell: true, setOverrides }}>
+      <LayoutShellContext.Provider value={shellContextValue}>
         <OptionLayoutInner
           {...props}
           hideHeader={effectiveHideHeader}
@@ -822,6 +787,18 @@ function RootLayoutShell({
         />
       </LayoutShellContext.Provider>
     </DemoModeProvider>
+  )
+  return (
+    <HistorySelectionProvider
+      key={["/chat", "/model-playground"].includes(location.pathname) ? "chat" : "sidebar"}
+      storageKey="tldw-h1-playground-reference"
+      onCapture={(capture) => {
+        const display = formatSelectedHistory(capture)
+        useStoreMessageOption.setState({ history: display.history, messages: display.messages })
+      }}
+    >
+      {content}
+    </HistorySelectionProvider>
   )
 }
 
@@ -835,13 +812,7 @@ export default function OptionLayout(props: OptionLayoutProps) {
     (globalShell?.ownerId == null || globalShell.ownerId !== ownerId)
 
   if (shell.inShell || externalShell || isNextApp) {
-    return (
-      <NestedLayoutContent
-        props={props}
-        shell={shell}
-        globalShell={globalShell}
-      />
-    )
+    return <NestedLayoutContent props={props} />
   }
 
   return (

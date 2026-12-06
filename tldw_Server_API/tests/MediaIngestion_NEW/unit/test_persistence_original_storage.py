@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
@@ -15,12 +16,19 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing import (
     persistence as ingestion_persistence,
 )
 from tldw_Server_API.app.core import Storage
+from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
+from tldw_Server_API.app.core.Ingestion_Media_Processing.media_request_models import AddMediaForm
+from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorage
 from tldw_Server_API.app.services import storage_quota_service
 
 
 class _FakeStorage:
     def __init__(self) -> None:
         self.calls: List[Dict[str, Any]] = []
+        self.delete_calls: list[str] = []
+        self.delete_error: BaseException | None = None
+        self.delete_result = True
+        self.store_error: BaseException | None = None
 
     async def store(
         self,
@@ -31,6 +39,8 @@ class _FakeStorage:
         data: bytes,
         mime_type: str,
     ) -> str:
+        if self.store_error is not None:
+            raise self.store_error
         payload = data
         if hasattr(data, "read") and not isinstance(data, (bytes, bytearray)):
             payload = data.read()
@@ -49,6 +59,13 @@ class _FakeStorage:
         )
         return f"storage/{media_id}/{filename}"
 
+    async def delete(self, path: str) -> bool:
+        """Record attempted compensating deletion and simulate its configured outcome."""
+        self.delete_calls.append(path)
+        if self.delete_error is not None:
+            raise self.delete_error
+        return self.delete_result
+
 
 class _FakeDB:
     def __init__(self) -> None:
@@ -58,6 +75,24 @@ class _FakeDB:
 
     def insert_media_file(self, **kwargs: Any) -> None:
         self.insert_calls.append(kwargs)
+
+    def get_media_files(self, media_id: int, *, include_deleted: bool = False) -> list[dict[str, Any]]:
+        """Return no previous originals for this minimal registration fixture."""
+        return []
+
+
+class _FailingMediaFileDB(_FakeDB):
+    """Expose the attempted registration while simulating its database failure."""
+
+    def __init__(self, error: BaseException | None = None) -> None:
+        """Configure the registration exception used by failure-path tests."""
+        super().__init__()
+        self.error = error or RuntimeError("media file registration failed")
+
+    def insert_media_file(self, **kwargs: Any) -> None:
+        """Record registration arguments before raising the configured failure."""
+        super().insert_media_file(**kwargs)
+        raise self.error
 
 
 class _FakeQuotaService:
@@ -95,8 +130,10 @@ def fake_db() -> _FakeDB:
 
 
 @pytest.fixture(autouse=True)
-def _disable_collections_dual_write(monkeypatch: pytest.MonkeyPatch) -> None:
+def _isolate_external_services(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep collection hooks and upload quotas independent of cached external services."""
     def _noop(*_args: Any, **_kwargs: Any) -> None:
+        """Replace unrelated collection synchronization with a no-op."""
         return None
 
     monkeypatch.setattr(
@@ -104,6 +141,7 @@ def _disable_collections_dual_write(monkeypatch: pytest.MonkeyPatch) -> None:
         "sync_media_add_results_to_collections",
         _noop,
     )
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", _FakeUploadQuotaService)
 
 
 @pytest.mark.unit
@@ -236,6 +274,393 @@ async def test_original_storage_uses_processing_source(monkeypatch, fake_db, fak
     stored_payloads = {call["data"] for call in storage.calls}
     assert stored_payloads == {b"file-one", b"file-two"}
     assert len(db.insert_calls) == 2
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_original_storage_deletes_blob_when_media_file_registration_fails(monkeypatch: pytest.MonkeyPatch, fake_storage: _FakeStorage) -> None:
+    """A failed registration removes its attempted blob and reports original storage failure."""
+    storage = fake_storage
+    db = _FailingMediaFileDB()
+
+    async def fake_save_uploaded_files(_files: list[Any], temp_dir: str | Path, **_kwargs: Any) -> tuple[list[dict[str, Any]], list[Any]]:
+        """Stage one uploaded PDF and preserve its original filename."""
+        file_path = Path(temp_dir) / "stored_one.pdf"
+        file_path.write_bytes(b"file-one")
+        return [{"path": file_path, "original_filename": "source.pdf"}], []
+
+    async def fake_process_doc_item_fn(
+        *,
+        item_input_ref: str,
+        processing_source: str,
+        media_type: Any,
+        **_kwargs: Any,
+    ) -> dict[str, Any]:
+        """Report a successfully persisted document without external document processing."""
+        return {
+            "status": "Success",
+            "input_ref": item_input_ref,
+            "processing_source": str(processing_source),
+            "media_type": media_type,
+            "metadata": {},
+            "content": "content",
+            "analysis": None,
+            "summary": None,
+            "analysis_details": None,
+            "db_id": 1,
+            "db_message": "ok",
+        }
+
+    monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
+    monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
+
+    form_data = SimpleNamespace(
+        media_type="pdf",
+        urls=[],
+        keep_original_file=True,
+        perform_chunking=False,
+        perform_analysis=False,
+        generate_embeddings=False,
+    )
+
+    response = await ingestion_persistence.add_media_orchestrate(
+        background_tasks=BackgroundTasks(),
+        form_data=form_data,
+        files=[object()],
+        db=db,
+        current_user=SimpleNamespace(id=1),
+        usage_log=SimpleNamespace(log_event=lambda *_args, **_kwargs: None),
+    )
+
+    body = json.loads(response.body)
+    result = body["results"][0]
+
+    assert storage.delete_calls == [db.insert_calls[0]["storage_path"]]
+    assert result["original_file_stored"] is False
+    assert "original_file_path" not in result
+    assert len(db.insert_calls) == 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancellation_stage", [None, "store", "cleanup"])
+async def test_original_storage_preserves_registration_errors_and_cancellation(
+    monkeypatch: pytest.MonkeyPatch, fake_storage: _FakeStorage, cancellation_stage: str | None
+) -> None:
+    """Generic cleanup errors preserve registration failure while cancellation propagates."""
+    storage = fake_storage
+    storage.delete_error = (
+        asyncio.CancelledError("cleanup cancelled")
+        if cancellation_stage == "cleanup" else Exception("generic cleanup failure")
+    )
+    if cancellation_stage == "store":
+        storage.store_error = asyncio.CancelledError("storage cancelled")
+    db = _FailingMediaFileDB(error=Exception("generic registration failure"))
+
+    async def fake_save_uploaded_files(_files: list[Any], temp_dir: str | Path, **_kwargs: Any) -> tuple[list[dict[str, Any]], list[Any]]:
+        """Stage one uploaded PDF and preserve its original filename."""
+        file_path = Path(temp_dir) / "stored_one.pdf"
+        file_path.write_bytes(b"file-one")
+        return [{"path": file_path, "original_filename": "source.pdf"}], []
+
+    async def fake_process_doc_item_fn(
+        *,
+        item_input_ref: str,
+        processing_source: str,
+        media_type: Any,
+        **_kwargs: Any,
+    ) -> dict[str, Any]:
+        """Report a successfully persisted document without external document processing."""
+        return {
+            "status": "Success",
+            "input_ref": item_input_ref,
+            "processing_source": str(processing_source),
+            "media_type": media_type,
+            "metadata": {},
+            "content": "content",
+            "analysis": None,
+            "summary": None,
+            "analysis_details": None,
+            "db_id": 1,
+            "db_message": "ok",
+        }
+
+    monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
+    monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
+
+    form_data = SimpleNamespace(
+        media_type="pdf",
+        urls=[],
+        keep_original_file=True,
+        perform_chunking=False,
+        perform_analysis=False,
+        generate_embeddings=False,
+    )
+
+    expected_error = (
+        storage.store_error or storage.delete_error if cancellation_stage else db.error
+    )
+    with pytest.raises(type(expected_error)) as raised:
+        await ingestion_persistence.add_media_orchestrate(
+            background_tasks=BackgroundTasks(),
+            form_data=form_data,
+            files=[object()],
+            db=db,
+            current_user=SimpleNamespace(id=1),
+            usage_log=SimpleNamespace(log_event=lambda *_args, **_kwargs: None),
+        )
+
+    assert raised.value is expected_error
+    if cancellation_stage == "store":
+        assert storage.delete_calls == []
+        assert db.insert_calls == []
+    else:
+        assert storage.delete_calls == [db.insert_calls[0]["storage_path"]]
+        assert len(db.insert_calls) == 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("delete_error", "delete_result", "expected_log"),
+    [
+        (
+            Exception("delete failed"),
+            True,
+            "Failed to delete stored original file",
+        ),
+        (
+            None,
+            False,
+            "was not deleted after registration failure",
+        ),
+    ],
+)
+async def test_original_storage_cleanup_failure_is_logged_without_masking_registration_error(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_storage: _FakeStorage,
+    delete_error: Exception | None,
+    delete_result: bool,
+    expected_log: str,
+) -> None:
+    """Failed compensation is logged without replacing the original registration error."""
+    storage = fake_storage
+    storage.delete_error = delete_error
+    storage.delete_result = delete_result
+    db = _FailingMediaFileDB()
+    warning_messages: list[str] = []
+    sink_id = ingestion_persistence.logger.add(
+        lambda message: warning_messages.append(str(message)),
+        level="WARNING",
+    )
+
+    async def fake_save_uploaded_files(_files: list[Any], temp_dir: str | Path, **_kwargs: Any) -> tuple[list[dict[str, Any]], list[Any]]:
+        """Stage one uploaded PDF and preserve its original filename."""
+        file_path = Path(temp_dir) / "stored_one.pdf"
+        file_path.write_bytes(b"file-one")
+        return [{"path": file_path, "original_filename": "source.pdf"}], []
+
+    async def fake_process_doc_item_fn(
+        *,
+        item_input_ref: str,
+        processing_source: str,
+        media_type: Any,
+        **_kwargs: Any,
+    ) -> dict[str, Any]:
+        """Report a successfully persisted document without external document processing."""
+        return {
+            "status": "Success",
+            "input_ref": item_input_ref,
+            "processing_source": str(processing_source),
+            "media_type": media_type,
+            "metadata": {},
+            "content": "content",
+            "analysis": None,
+            "summary": None,
+            "analysis_details": None,
+            "db_id": 1,
+            "db_message": "ok",
+        }
+
+    monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
+    monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
+
+    form_data = SimpleNamespace(
+        media_type="pdf",
+        urls=[],
+        keep_original_file=True,
+        perform_chunking=False,
+        perform_analysis=False,
+        generate_embeddings=False,
+    )
+
+    try:
+        response = await ingestion_persistence.add_media_orchestrate(
+            background_tasks=BackgroundTasks(),
+            form_data=form_data,
+            files=[object()],
+            db=db,
+            current_user=SimpleNamespace(id=1),
+            usage_log=SimpleNamespace(log_event=lambda *_args, **_kwargs: None),
+        )
+    finally:
+        ingestion_persistence.logger.remove(sink_id)
+
+    body = json.loads(response.body)
+    result = body["results"][0]
+
+    assert storage.delete_calls == [db.insert_calls[0]["storage_path"]]
+    assert result["original_file_stored"] is False
+    assert any(
+        expected_log in message and db.insert_calls[0]["storage_path"] in message
+        for message in warning_messages
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_stage", [None, "registration", "cleanup", "snapshot"])
+@pytest.mark.parametrize("previous_filename", ["original.pdf", "original-previous.pdf"])
+async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure_stage: str | None, previous_filename: str
+) -> None:
+    """Replace binary content safely across failures while leaving plaintext versions unchanged."""
+    registration_fails = failure_stage == "registration"
+    storage = FileSystemStorage(base_path=tmp_path / "storage")
+    db = create_media_database(db_path=str(tmp_path / "media.db"), client_id="original-storage-test")
+    try:
+        media_id, _, _ = db.add_media_with_keywords(
+            title="Existing PDF", content="existing", media_type="pdf", url="file:///source.pdf"
+        )
+        previous_path = await storage.store("1", media_id, previous_filename, b"previous original")
+        db.insert_media_file(media_id, "original", previous_path)
+        db.create_document_version(media_id=media_id, content="updated plaintext")
+        plaintext_versions = db.get_all_document_versions(media_id, include_content=True)
+        assert len(plaintext_versions) == 2
+        upload_dirs = []
+
+        async def save_uploads(_files: list[Any], temp_dir: str | Path, **_kwargs: Any) -> tuple[list[dict[str, Any]], list[Any]]:
+            """Stage replacement bytes and record the temporary directory for cleanup checks."""
+            upload_dirs.append(Path(temp_dir))
+            source = Path(temp_dir) / "upload.pdf"
+            source.write_bytes(b"new original")
+            return [{"path": source, "original_filename": "source.pdf"}], []
+
+        async def process_document(**kwargs: Any) -> dict[str, Any]:
+            """Reuse the existing media record as a successful document-processing result."""
+            return {
+                "status": "Success",
+                "db_id": media_id,
+                "input_ref": kwargs["item_input_ref"],
+                "processing_source": kwargs["processing_source"],
+                "media_type": "pdf",
+            }
+
+        def fail_registration(**_kwargs: Any) -> None:
+            """Fail file registration after the replacement blob has been stored."""
+            raise RuntimeError("media file registration failed")
+
+        async def fail_cleanup(*_args: Any, **_kwargs: Any) -> Any:
+            """Simulate an ordinary post-registration cleanup failure."""
+            raise RuntimeError("cleanup unavailable")
+
+        monkeypatch.setattr(input_sourcing, "save_uploaded_files", save_uploads)
+        monkeypatch.setattr(ingestion_persistence, "process_document_like_item", process_document)
+        monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+        monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
+        if registration_fails:
+            monkeypatch.setattr(db, "insert_media_file", fail_registration)
+        delete = storage.delete
+        cleanup = ingestion_persistence.cleanup_superseded_original_files
+        if failure_stage == "cleanup":
+            monkeypatch.setattr(storage, "delete", fail_cleanup)
+        elif failure_stage == "snapshot":
+            monkeypatch.setattr(ingestion_persistence, "cleanup_superseded_original_files", fail_cleanup)
+
+        response = await ingestion_persistence.add_media_orchestrate(
+            background_tasks=BackgroundTasks(),
+            form_data=SimpleNamespace(
+                media_type="pdf", urls=[], keep_original_file=True,
+                perform_chunking=False, perform_analysis=False, generate_embeddings=False,
+            ),
+            files=[object()], db=db, current_user=SimpleNamespace(id=1),
+            usage_log=SimpleNamespace(log_event=lambda *_args, **_kwargs: None),
+        )
+
+        if failure_stage:
+            assert (storage.base_path / previous_path).read_bytes() == b"previous original"
+        else:
+            assert not (storage.base_path / previous_path).exists()
+        result = json.loads(response.body)["results"][0]
+        assert result["original_file_stored"] is not registration_fails
+        current = db.get_media_file(media_id, "original")
+        expected = b"previous original" if registration_fails else b"new original"
+        assert (storage.base_path / current["storage_path"]).read_bytes() == expected
+        if failure_stage in {"cleanup", "snapshot"}:
+            assert any("cleanup" in warning for warning in result["warnings"])
+            assert len(db.get_media_files(media_id, include_deleted=True)) == 2
+            monkeypatch.setattr(storage, "delete", delete)
+            assert await cleanup(db, storage, media_id) == []
+        registered_paths = {record["storage_path"] for record in db.get_media_files(media_id)}
+        actual_paths = {str(path.relative_to(storage.base_path)) for path in storage.base_path.rglob("*.pdf")}
+        assert actual_paths == registered_paths
+        assert len(registered_paths) == 1
+        assert db.get_all_document_versions(media_id, include_content=True) == plaintext_versions
+        assert all(not directory.exists() for directory in upload_dirs)
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include_new", [False, True])
+async def test_add_media_analysis_admission_follows_existing_source_check(monkeypatch, tmp_path, include_new):
+    existing_url = "https://example.com/report.pdf"
+    new_url = "https://example.com/new-report.pdf"
+    db = create_media_database(client_id="2", db_path=str(tmp_path / "media.db"))
+    try:
+        media_id, _, _ = db.add_media_with_keywords(
+            url=existing_url, title="Report", media_type="pdf", content="Saved report.", keywords=[],
+        )
+        admit = AsyncMock()
+        process_document = AsyncMock(return_value={"status": "Success", "db_id": None})
+        monkeypatch.setattr(ingestion_persistence, "process_document_like_item", process_document)
+        response = await ingestion_persistence.add_media_orchestrate(
+            background_tasks=BackgroundTasks(),
+            form_data=AddMediaForm(
+                media_type="pdf",
+                urls=[existing_url, new_url] if include_new else [existing_url],
+                perform_analysis=True,
+                api_name="deepseek",
+            ),
+            files=None,
+            db=db,
+            current_user=SimpleNamespace(id=2),
+            usage_log=None,
+            admit_after_duplicate_check=admit,
+        )
+    finally:
+        db.close_connection()
+
+    skipped, *remaining = json.loads(response.body)["results"]
+    assert skipped["status"] == "Skipped"
+    assert skipped["db_id"] == media_id
+    assert skipped["warnings"] == ["Analysis skipped because this item is already in your library."]
+    if include_new:
+        assert remaining[0]["status"] == "Success"
+        admit.assert_awaited_once()
+        process_document.assert_awaited_once()
+        assert process_document.await_args.kwargs["processing_source"] == new_url
+    else:
+        assert not remaining
+        admit.assert_not_awaited()
+        process_document.assert_not_awaited()
 
 
 @pytest.mark.unit
@@ -622,170 +1047,6 @@ async def test_add_media_orchestrate_document_concurrency_limit(monkeypatch, fak
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_add_media_orchestrate_enforces_rg_media_jobs_limit(monkeypatch, fake_db):
-    save_called = {"value": False}
-
-    async def fake_save_uploaded_files(_files, temp_dir, **_kwargs):
-        save_called["value"] = True
-        path = Path(temp_dir) / "doc.txt"
-        path.write_text("ok")
-        return [{"path": path, "original_filename": "doc.txt"}], []
-
-    monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
-
-    class _DenyJobsGov:
-        async def reserve(self, _req, op_id=None):
-            _ = op_id
-            decision = SimpleNamespace(
-                allowed=False,
-                retry_after=7,
-                details={"categories": {"jobs": {"limit": 1, "remaining": 0, "retry_after": 7}}},
-            )
-            return decision, None
-
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                rg_governor=_DenyJobsGov(),
-                rg_policy_loader=SimpleNamespace(get_policy=lambda _pid: {"jobs": {"max_concurrent": 1}}),
-            )
-        ),
-        state=SimpleNamespace(rg_policy_id="media.default"),
-        url=SimpleNamespace(path="/api/v1/media/add"),
-        headers={},
-    )
-
-    form_data = SimpleNamespace(
-        media_type="document",
-        urls=[],
-        keep_original_file=False,
-        perform_chunking=False,
-        perform_analysis=False,
-        generate_embeddings=False,
-    )
-
-    with pytest.raises(HTTPException) as exc:
-        await ingestion_persistence.add_media_orchestrate(
-            background_tasks=BackgroundTasks(),
-            form_data=form_data,
-            files=[object()],
-            db=fake_db,
-            current_user=SimpleNamespace(id=1),
-            usage_log=SimpleNamespace(log_event=lambda *_args, **_kwargs: None),
-            request=request,
-        )
-
-    assert exc.value.status_code == status.HTTP_429_TOO_MANY_REQUESTS
-    assert "concurrency limit" in str(exc.value.detail).lower()
-    assert save_called["value"] is False
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_add_media_orchestrate_enforces_rg_ingestion_bytes_limit_and_releases_slot(
-    monkeypatch,
-    fake_db,
-):
-    async def fake_save_uploaded_files(_files, temp_dir, **_kwargs):
-        path = Path(temp_dir) / "doc.txt"
-        path.write_bytes(b"0123456789ABCDEF")
-        return [{"path": path, "original_filename": "doc.txt"}], []
-
-    async def fake_process_doc_item_fn(**_kwargs: Any) -> Dict[str, Any]:
-        return {
-            "status": "Success",
-            "input_ref": "doc.txt",
-            "processing_source": "doc.txt",
-            "media_type": "document",
-            "metadata": {},
-            "content": "content",
-            "analysis": None,
-            "summary": None,
-            "analysis_details": None,
-            "db_id": 1,
-            "db_message": "ok",
-        }
-
-    monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
-    monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
-    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", lambda: _FakeUploadQuotaService())
-
-    class _Gov:
-        def __init__(self) -> None:
-            self.released: list[str] = []
-            self.checked_units: int | None = None
-
-        async def reserve(self, _req, op_id=None):
-            _ = op_id
-            decision = SimpleNamespace(allowed=True, retry_after=None, details={"categories": {"jobs": {"limit": 2, "remaining": 1}}})
-            return decision, "media-handle-1"
-
-        async def check(self, req):
-            self.checked_units = int(req.categories.get("ingestion_bytes", {}).get("units") or 0)
-            return SimpleNamespace(
-                allowed=False,
-                retry_after=30,
-                details={
-                    "categories": {
-                        "ingestion_bytes": {
-                            "daily_cap": 10,
-                            "daily_used": 10,
-                            "daily_remaining": 0,
-                            "retry_after": 30,
-                        }
-                    }
-                },
-            )
-
-        async def release(self, handle_id):
-            self.released.append(str(handle_id))
-
-    gov = _Gov()
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                rg_governor=gov,
-                rg_policy_loader=SimpleNamespace(
-                    get_policy=lambda _pid: {
-                        "jobs": {"max_concurrent": 2},
-                        "ingestion_bytes": {"daily_cap": 10},
-                    }
-                ),
-            )
-        ),
-        state=SimpleNamespace(rg_policy_id="media.default"),
-        url=SimpleNamespace(path="/api/v1/media/add"),
-        headers={},
-    )
-
-    form_data = SimpleNamespace(
-        media_type="document",
-        urls=[],
-        keep_original_file=False,
-        perform_chunking=False,
-        perform_analysis=False,
-        generate_embeddings=False,
-    )
-
-    with pytest.raises(HTTPException) as exc:
-        await ingestion_persistence.add_media_orchestrate(
-            background_tasks=BackgroundTasks(),
-            form_data=form_data,
-            files=[object()],
-            db=fake_db,
-            current_user=SimpleNamespace(id=1),
-            usage_log=SimpleNamespace(log_event=lambda *_args, **_kwargs: None),
-            request=request,
-        )
-
-    assert exc.value.status_code == status.HTTP_429_TOO_MANY_REQUESTS
-    assert "size budget" in str(exc.value.detail).lower()
-    assert gov.checked_units == 16
-    assert gov.released == ["media-handle-1"]
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
 async def test_add_media_orchestrate_records_ingestion_bytes_in_shared_ledger(monkeypatch, fake_db):
     async def fake_save_uploaded_files(_files, temp_dir, **_kwargs):
         path = Path(temp_dir) / "doc.txt"
@@ -817,29 +1078,6 @@ async def test_add_media_orchestrate_records_ingestion_bytes_in_shared_ledger(mo
     monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
     monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", lambda: _FakeUploadQuotaService())
 
-    class _AllowGov:
-        async def reserve(self, _req, op_id=None):
-            _ = op_id
-            return SimpleNamespace(allowed=True, retry_after=None, details={}), "media-handle-2"
-
-        async def check(self, _req):
-            return SimpleNamespace(
-                allowed=True,
-                retry_after=None,
-                details={
-                    "categories": {
-                        "ingestion_bytes": {
-                            "daily_cap": 1000000,
-                            "daily_used": 0,
-                            "daily_remaining": 1000000,
-                        }
-                    }
-                },
-            )
-
-        async def release(self, _handle_id):
-            return None
-
     recorded: dict[str, Any] = {}
 
     async def _fake_record(
@@ -861,23 +1099,6 @@ async def test_add_media_orchestrate_records_ingestion_bytes_in_shared_ledger(mo
         _fake_record,
     )
 
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                rg_governor=_AllowGov(),
-                rg_policy_loader=SimpleNamespace(
-                    get_policy=lambda _pid: {
-                        "jobs": {"max_concurrent": 2},
-                        "ingestion_bytes": {"daily_cap": 1000000},
-                    }
-                ),
-            )
-        ),
-        state=SimpleNamespace(rg_policy_id="media.default"),
-        url=SimpleNamespace(path="/api/v1/media/add"),
-        headers={"X-Request-ID": "req-abc"},
-    )
-
     form_data = SimpleNamespace(
         media_type="document",
         urls=[],
@@ -887,6 +1108,9 @@ async def test_add_media_orchestrate_records_ingestion_bytes_in_shared_ledger(mo
         generate_embeddings=False,
     )
 
+    # add_media_orchestrate accepts `request` but never reads it (no rg_governor /
+    # rg_policy_loader lookups remain); omit it rather than faking fields production
+    # doesn't consult.
     response = await ingestion_persistence.add_media_orchestrate(
         background_tasks=BackgroundTasks(),
         form_data=form_data,
@@ -894,14 +1118,14 @@ async def test_add_media_orchestrate_records_ingestion_bytes_in_shared_ledger(mo
         db=fake_db,
         current_user=SimpleNamespace(id=42),
         usage_log=SimpleNamespace(log_event=lambda *_args, **_kwargs: None),
-        request=request,
     )
 
     assert response.status_code == status.HTTP_200_OK
     assert recorded["entity_scope"] == "user"
     assert recorded["entity_value"] == "42"
     assert recorded["units"] == len(b"hello-world")
-    assert "req-abc" in recorded["op_id"]
+    # Server-generated: a client-repeatable X-Request-ID would dedupe away later charges.
+    assert "req-abc" not in recorded["op_id"]
 
 
 @pytest.mark.unit
@@ -944,3 +1168,17 @@ async def test_process_batch_media_test_mode_accepts_single_letter_y(
     assert captured.get("block_private_override") is False
     assert len(results) == 1
     assert "URL blocked by security policy" in str(results[0].get("error"))
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("saved_files", "expected"),
+    [(None, None), ([], None), ([{}], None), ([{"original_filename": "first.txt"}, {"original_filename": "later.txt"}], "first.txt")],
+)
+def test_first_saved_filename_preserves_upload_selection(saved_files, expected):
+    assert input_sourcing.first_saved_filename(saved_files) == expected  # nosec B101 -- Preserve first-upload selection and absence.
+
+
+@pytest.mark.unit
+def test_first_saved_filename_leaves_malformed_input_to_the_callers_error_policy():
+    with pytest.raises(AttributeError):
+        input_sourcing.first_saved_filename([None])

@@ -6,7 +6,7 @@ import {
   expect,
   assertNoCriticalErrors,
 } from "../utils/fixtures"
-import { TEST_CONFIG, dismissConnectionModals } from "../utils/helpers"
+import { TEST_CONFIG, dismissConnectionModals, seedAuth } from "../utils/helpers"
 
 type ViewportTarget = {
   label: "desktop" | "mobile"
@@ -145,6 +145,24 @@ async function json(route: Route, body: unknown, status = 200): Promise<void> {
 }
 
 async function installCompletedFirstRunApi(page: Page): Promise<void> {
+  await page.route(/\/api\/_tldw-webui\/runtime-config(?:\?.*)?$/, async (route) => {
+    if (route.request().method().toUpperCase() !== "GET") {
+      await route.fallback()
+      return
+    }
+    await json(route, {
+      runtimeAuth: {
+        available: true,
+        authMode: "single-user",
+        apiKey: TEST_CONFIG.apiKey,
+      },
+      networking: {
+        deploymentMode: "quickstart",
+        serverUrl: "",
+      },
+    })
+  })
+
   await page.route(/\/api\/v1\/setup\/first-run\/(?:state|metadata)(?:\?.*)?$/, async (route) => {
     const request = route.request()
     const method = request.method().toUpperCase()
@@ -214,6 +232,22 @@ async function installCompletedFirstRunApi(page: Page): Promise<void> {
     }
     await json(route, { items: [], total: 0, page: 1, results_per_page: 1 })
   })
+
+  await page.route(/\/api\/v1\/llm\/models\/metadata(?:\?.*)?$/, async (route) => {
+    if (route.request().method().toUpperCase() !== "GET") {
+      await route.fallback()
+      return
+    }
+    await json(route, { providers: [], models: [] })
+  })
+
+  await page.route(/\/api\/v1\/llm\/providers(?:\?.*)?$/, async (route) => {
+    if (route.request().method().toUpperCase() !== "GET") {
+      await route.fallback()
+      return
+    }
+    await json(route, { providers: [] })
+  })
 }
 
 async function closeQuickIngestIfOpen(page: Page): Promise<void> {
@@ -240,15 +274,33 @@ async function setFirstSourceSessionState(
         errorMessage?: string | null
       }
 ): Promise<void> {
+  await page.waitForFunction(
+    () => {
+      const store = (
+        window as Window & {
+          __tldw_useQuickIngestSessionStore?: {
+            getState?: () => { authorityKey?: unknown }
+          }
+        }
+      ).__tldw_useQuickIngestSessionStore
+      const authorityKey = store?.getState?.().authorityKey
+      return typeof authorityKey === "string" && authorityKey.trim().length > 0
+    },
+    undefined,
+    { timeout: 10_000 }
+  )
   await page.evaluate((nextState) => {
     type QuickIngestSessionApi = {
+      authorityKey?: string | null
       session?: {
         id: string
         resultSummary: Record<string, unknown>
+        openDetail?: Record<string, unknown> | null
       } | null
       createDraftSession: (seed: Record<string, unknown>) => {
         id: string
         resultSummary: Record<string, unknown>
+        openDetail?: Record<string, unknown> | null
       }
       upsertSession: (patch: Record<string, unknown>) => void
     }
@@ -260,17 +312,24 @@ async function setFirstSourceSessionState(
       }
     ).__tldw_useQuickIngestSessionStore
     const api = store?.getState?.()
-    if (!api) return
+    if (!api) throw new Error("Quick Ingest session store is unavailable")
+    if (!api.authorityKey?.trim()) {
+      throw new Error("Quick Ingest session authority is not verified")
+    }
+    const session = api.session || api.createDraftSession({
+      firstSourceAddMode: "paste_text",
+    })
+    const existingOpenDetail =
+      session.openDetail && typeof session.openDetail === "object"
+        ? session.openDetail
+        : {}
     const openDetail = {
+      ...existingOpenDetail,
       source: "first_source_milestone",
       preferredPreset: "quick",
       firstSource: true,
       firstSourceKind: "paste_text",
     }
-    const session = api.session || api.createDraftSession({
-      openDetail,
-      firstSourceAddMode: "paste_text",
-    })
     api.upsertSession({
       id: session.id,
       openDetail,
@@ -301,21 +360,12 @@ test.describe("Onboarding First-Source Journey", () => {
   test.beforeEach(async ({ authedPage }) => {
     ensureEvidenceDirectory()
     await installCompletedFirstRunApi(authedPage)
-    await authedPage.addInitScript((cfg) => {
-      try {
-        localStorage.setItem(
-          "tldwConfig",
-          JSON.stringify({
-            serverUrl: cfg.serverUrl,
-            authMode: "single-user",
-            apiKey: cfg.apiKey,
-          })
-        )
-      } catch {}
+    await seedAuth(authedPage)
+    await authedPage.addInitScript(() => {
       try {
         localStorage.removeItem("tldw:first-source-milestone-dismissed")
       } catch {}
-    }, TEST_CONFIG)
+    })
   })
 
   for (const viewport of VIEWPORTS) {

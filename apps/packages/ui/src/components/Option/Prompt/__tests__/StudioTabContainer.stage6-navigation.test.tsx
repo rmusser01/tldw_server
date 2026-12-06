@@ -1,7 +1,7 @@
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { MemoryRouter } from "react-router-dom"
+import { MemoryRouter, useLocation } from "react-router-dom"
 import { usePromptStudioStore } from "../../../../store/prompt-studio"
 import {
   StudioTabContainer,
@@ -16,7 +16,11 @@ const state = vi.hoisted(() => ({
 
 const useQueryMock = vi.hoisted(() => vi.fn())
 const useMutationMock = vi.hoisted(() => vi.fn())
-const invalidateQueriesMock = vi.hoisted(() => vi.fn())
+const queryClientMocks = vi.hoisted(() => ({
+  invalidateQueries: vi.fn(),
+  setQueryData: vi.fn()
+}))
+const invalidateQueriesMock = queryClientMocks.invalidateQueries
 const getConfigMock = vi.hoisted(() => vi.fn())
 const setPromptStudioDefaultsMock = vi.hoisted(() => vi.fn())
 const promptStudioServiceMocks = vi.hoisted(() => ({
@@ -27,6 +31,11 @@ const promptStudioServiceMocks = vi.hoisted(() => ({
 
 let latestSocket: MockWebSocket | null = null
 let settingsProjectsQueryOptions: any = null
+
+const LocationSearchProbe = (): React.ReactElement => {
+  const location = useLocation()
+  return <output data-testid="location-search">{location.search}</output>
+}
 
 class MockWebSocket {
   static CONNECTING = 0
@@ -83,16 +92,24 @@ vi.mock("@/hooks/useMediaQuery", () => ({
   useMobile: () => state.isMobile
 }))
 
+vi.mock("@/hooks/usePromptLocalAuthority", () => ({
+  usePromptLocalAuthority: () => ({ ready: true, ownerId: "test-owner" })
+}))
+vi.mock("@/services/query-client", () => ({ createQueryClient: () => ({ clear: vi.fn() }) }))
+// This existing navigation fixture uses imperative standalone store controls.
+// Owner/cache isolation is exercised with the real providers in owner-privacy.
+vi.mock("@/store/prompt-studio", async importOriginal => ({
+  ...await importOriginal<typeof import("@/store/prompt-studio")>(),
+  PromptStudioStoreProvider: ({ children }: React.PropsWithChildren) => <>{children}</>
+}))
+
 vi.mock("@tanstack/react-query", () => ({
+  QueryClientProvider: ({ children }: React.PropsWithChildren) => <>{children}</>,
   useQuery: (...args: unknown[]) =>
     (useQueryMock as (...args: unknown[]) => unknown)(...args),
   useMutation: (...args: unknown[]) =>
     (useMutationMock as (...args: unknown[]) => unknown)(...args),
-  useQueryClient: () => ({
-    invalidateQueries: (...args: unknown[]) =>
-      (invalidateQueriesMock as (...args: unknown[]) => unknown)(...args),
-    setQueryData: vi.fn()
-  })
+  useQueryClient: () => queryClientMocks
 }))
 
 vi.mock("antd", () => ({
@@ -197,7 +214,7 @@ vi.mock("@/services/prompt-studio", () => ({
 }))
 
 vi.mock("@/services/prompt-studio-settings", () => ({
-  getPromptStudioDefaults: vi.fn(async () => ({
+  getPromptStudioDefaultsForOwner: vi.fn(async () => ({
     defaultProjectId: null,
     autoSyncWorkspacePrompts: true
   })),
@@ -217,6 +234,7 @@ describe("StudioTabContainer stage 6 navigation and polling", () => {
     latestSocket = null
     ;(globalThis as any).WebSocket = MockWebSocket
     invalidateQueriesMock.mockReset()
+    queryClientMocks.setQueryData.mockReset()
     getConfigMock.mockReset()
     setPromptStudioDefaultsMock.mockReset()
     setPromptStudioDefaultsMock.mockImplementation(async (updates: any) => ({
@@ -243,7 +261,7 @@ describe("StudioTabContainer stage 6 navigation and polling", () => {
           queue_depth: 0,
           processing: 0,
           leases: {},
-          success_rate: 1
+          success_rate: 100
         }
       }
     })
@@ -284,7 +302,7 @@ describe("StudioTabContainer stage 6 navigation and polling", () => {
                 queue_depth: 0,
                 processing: state.processing,
                 leases: {},
-                success_rate: 1
+                success_rate: 100
               }
             }
           }
@@ -387,26 +405,49 @@ describe("StudioTabContainer stage 6 navigation and polling", () => {
     expect(usePromptStudioStore.getState().activeSubTab).toBe("projects")
   })
 
-  it("lets onboarding steps deep-link into gated tabs when no project is selected", () => {
-    render(
-      <MemoryRouter>
-        <StudioTabContainer />
-      </MemoryRouter>
-    )
+  it.each([
+    [2, "prompts"],
+    [3, "testCases"],
+    [4, "evaluations"],
+    [5, "optimizations"]
+  ] as const)(
+    "lets onboarding step %i deep-link into %s when no project is selected",
+    (step, tab) => {
+      render(
+        <React.StrictMode>
+          <MemoryRouter>
+            <StudioTabContainer />
+            <LocationSearchProbe />
+          </MemoryRouter>
+        </React.StrictMode>
+      )
 
-    const steps: Array<[number, string]> = [
-      [2, "prompts"],
-      [3, "testCases"],
-      [4, "evaluations"],
-      [5, "optimizations"]
-    ]
-
-    for (const [step, tab] of steps) {
       const stepButton = screen.getByTestId(`studio-onboarding-step-${step}`)
       expect(stepButton).not.toBeDisabled()
       fireEvent.click(stepButton)
       expect(usePromptStudioStore.getState().activeSubTab).toBe(tab)
+      expect(screen.getByTestId("location-search")).toHaveTextContent(
+        `subtab=${tab}`
+      )
     }
+  )
+
+  it("preserves an initial sub-tab deep link under React Strict Mode", async () => {
+    render(
+      <React.StrictMode>
+        <MemoryRouter initialEntries={["/?subtab=evaluations"]}>
+          <StudioTabContainer />
+          <LocationSearchProbe />
+        </MemoryRouter>
+      </React.StrictMode>
+    )
+
+    await waitFor(() => {
+      expect(usePromptStudioStore.getState().activeSubTab).toBe("evaluations")
+      expect(screen.getByTestId("location-search")).toHaveTextContent(
+        "subtab=evaluations"
+      )
+    })
   })
 
   it("guards against non-array studio project settings payloads", () => {
@@ -509,7 +550,7 @@ describe("StudioTabContainer stage 6 navigation and polling", () => {
     await waitFor(() => {
       expect(setPromptStudioDefaultsMock).toHaveBeenCalledWith({
         defaultProjectId: 12
-      })
+      }, "test-owner")
     })
   })
 
@@ -598,7 +639,7 @@ describe("StudioTabContainer stage 6 navigation and polling", () => {
     await waitFor(() => {
       expect(setPromptStudioDefaultsMock).toHaveBeenCalledWith({
         autoSyncWorkspacePrompts: false
-      })
+      }, "test-owner")
     })
   })
 

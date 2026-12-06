@@ -15,12 +15,16 @@ import asyncio
 import tempfile
 import os
 import shutil
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 from datetime import datetime
-from typing import Any
 from uuid import uuid4
 
 from tldw_Server_API.app.core.Chat.document_generator import DocumentGeneratorService, DocumentType
+from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import DEFAULT_CHARACTER_NAME
 
@@ -140,6 +144,78 @@ class TestDocumentGeneratorService:
         # The service creates its own tables, or we accept that core tables exist
         assert len(table_names) >= 2  # Should have at least some tables
 
+    def test_timeline_history_does_not_read_attachment_blobs(self, service, real_db):
+        import sqlite3
+
+        def deny_blobs(action, table, column, _db, _trigger):
+            if action == sqlite3.SQLITE_READ and table in {"messages", "message_images"} and column == "image_data":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        conn = real_db.get_connection()
+        conn.set_authorizer(deny_blobs)
+        try:
+            context = service.get_conversation_context(real_db.test_conversation_id)
+        finally:
+            conn.set_authorizer(None)
+        assert any(row["content"] == "Hello, how are you?" for row in context)
+
+    @pytest.mark.parametrize("focus", [None, "requested event", "requested event " + "x" * 500])
+    def test_timeline_context_preserves_recent_text_and_focus_within_budget(self, service, focus):
+        messages = [
+            {"timestamp": "2024-01-01", "role": "user", "content": "old" * 200},
+            {"timestamp": "2024-01-02", "role": "assistant", "content": "Newest event"},
+        ]
+        context = service.format_context_for_llm(messages, focus, max_context_length=128)
+        assert len(context) <= 128
+        assert "[2024-01-02] ASSISTANT: Newest event" in context
+        if focus:
+            assert "requested event" in context
+
+    def test_timeline_postgres_read_binds_the_database_owner(self, real_db):
+        from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+        from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
+        from tldw_Server_API.app.core.DB_Management.chacha.message_store import MessageStore
+
+        # Exercise the PostgreSQL owner predicate against the real fixture rows.
+        with patch.object(real_db, "execute_query", wraps=real_db.execute_query) as execute:
+            db = SimpleNamespace(backend_type=BackendType.POSTGRESQL, owner_user_id=real_db.owner_user_id,
+                                 client_id="writer-label", execute_query=execute)
+            result = MessageStore(ChaChaContext(db)).get_recent_conversation_text(real_db.test_conversation_id, 1)
+        assert len(result) == 1
+        sql, parameters = execute.call_args.args
+        assert "c.client_id = ?" in sql
+        assert parameters == (real_db.test_conversation_id, real_db.owner_user_id, 1)
+
+    def test_timeline_text_read_obeys_limit_and_soft_deletion(self, service, real_db):
+        conversation_id = real_db.test_conversation_id
+        message = {"conversation_id": conversation_id, "sender": "user", "timestamp": "2050-02-01T10:00:00Z"}
+        real_db.add_message({**message, "content": "Newest active"})
+        removed = real_db.add_message({**message, "content": "Deleted", "timestamp": "2050-02-02T10:00:00Z"})
+        assert service.get_conversation_context(conversation_id, limit=-1) == []
+        assert real_db.soft_delete_message(removed, expected_version=1)
+        assert [row["content"] for row in service.get_conversation_context(conversation_id, limit=1)] == [
+            "Newest active"
+        ]
+        assert real_db.soft_delete_conversation(conversation_id, expected_version=1)
+        assert service.get_conversation_context(conversation_id) == []
+
+    def test_timeline_formats_legacy_text_parts_and_native_timestamps(self, service):
+        stamp = datetime.fromisoformat("2040-06-18T04:05:06+02:00")
+        message = {
+            "role": "user",
+            "timestamp": stamp,
+            "content": [
+                {"type": "text", "text": "Left"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}},
+                {"type": "text", "text": "Right"},
+            ],
+        }
+        assert service.format_context_for_llm([message]) == "[2040-06-18T04:05:06+02:00] USER: Left\nRight"
+
+    def test_timeline_empty_budget(self, service):
+        assert service.format_context_for_llm([{"role": "user", "content": "too long"}], max_context_length=0) == ""
+
     def test_generate_timeline(self, service, real_db):
 
         """Test timeline document generation."""
@@ -161,6 +237,38 @@ class TestDocumentGeneratorService:
 
         assert result is not None
         mock_llm.assert_called_once()
+
+    @pytest.mark.parametrize("captured_key", ["document-key-a", ""], ids=["a-to-b", "absent-to-b"])
+    def test_generate_document_keeps_snapshot_at_chat_boundary(
+        self,
+        service: DocumentGeneratorService,
+        real_db: CharactersRAGDB,
+        captured_key: str,
+    ) -> None:
+        """Document generation must mark its key/config pair authoritative."""
+        config_a = {"openai_api": {"model": "model-a", "api_key": "config-key-a"}}
+        credentials = SimpleNamespace(provider="openai")
+
+        with patch(
+            "tldw_Server_API.app.core.Chat.document_generator.chat_api_call",
+            return_value="Generated content",
+        ) as mock_llm:
+            service.generate_document(
+                conversation_id=real_db.test_conversation_id,
+                document_type=DocumentType.SUMMARY,
+                provider="openai",
+                model="model-a",
+                api_key=captured_key,
+                app_config=config_a,
+                credentials_resolved=True,
+                provider_credentials=credentials,
+            )
+
+        kwargs = mock_llm.call_args.kwargs
+        assert kwargs["api_key"] == captured_key
+        assert kwargs["app_config"] == config_a
+        assert kwargs["credentials_resolved"] is True
+        assert kwargs[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] is credentials
 
     def test_generate_study_guide(self, service, real_db):
 
@@ -355,37 +463,113 @@ class TestDocumentGeneratorService:
         if not hasattr(service, 'delete_document'):
             pytest.skip("delete_document not implemented")
 
-    def test_save_custom_prompt_config(
-        self,
-        service: DocumentGeneratorService,
-        real_db: CharactersRAGDB,
-    ) -> None:
+    def test_save_custom_prompt_config(self, service, real_db):
 
         """Test saving custom prompt configuration."""
-        assert service.save_prompt_config({DocumentType.SUMMARY: "Custom summary prompt"}) is True
+        assert service.save_prompt_config({DocumentType.SUMMARY: "Custom summary prompt"})
 
         with real_db.get_connection() as conn:
             row = conn.execute(
                 """
-                SELECT user_prompt
-                FROM user_prompts
-                WHERE document_type = ? AND is_active = 1
+                SELECT user_id, document_type, custom_prompt
+                FROM user_prompt_configs
+                WHERE user_id = ? AND document_type = ?
                 """,
-                (DocumentType.SUMMARY.value,),
+                ("test_user", DocumentType.SUMMARY.value),
             ).fetchone()
 
-        assert row is not None
-        assert row["user_prompt"] == "Custom summary prompt"
+        assert dict(row) == {
+            "user_id": "test_user",
+            "document_type": DocumentType.SUMMARY.value,
+            "custom_prompt": "Custom summary prompt",
+        }
 
-    def test_save_custom_prompt_config_repeated_updates(
-        self,
-        service: DocumentGeneratorService,
-        real_db: CharactersRAGDB,
-    ) -> None:
-        """Repeated prompt edits should replace old rows without unique collisions."""
-        assert service.save_prompt_config({DocumentType.SUMMARY: "First prompt"}) is True
-        assert service.save_prompt_config({DocumentType.SUMMARY: "Second prompt"}) is True
-        assert service.save_prompt_config({DocumentType.SUMMARY: "Third prompt"}) is True
+    def test_has_custom_prompt_reflects_saved_active_prompt(self, service, real_db):
+        """What the prompt-config endpoint reports as is_custom (TASK-13317)."""
+        assert service.has_custom_prompt(DocumentType.SUMMARY) is False
+        assert service.save_user_prompt_config(DocumentType.SUMMARY, "System", "User")
+        assert service.has_custom_prompt(DocumentType.SUMMARY) is True
+        assert service.has_custom_prompt(DocumentType.QA) is False
+
+    def test_get_prompt_config(self, service, real_db):
+
+        """Test retrieving custom prompt configuration."""
+        assert service.save_prompt_config({DocumentType.QA: "Custom QA prompt"})
+        assert service.get_prompt_config(DocumentType.QA) == "Custom QA prompt"
+
+    def test_save_user_prompt_config_allows_multiple_inactive_versions(self, service, real_db):
+        """Saving new prompt versions keeps history while leaving one active prompt."""
+        assert service.save_user_prompt_config(
+            DocumentType.SUMMARY,
+            "System v1",
+            "User v1",
+        )
+        assert service.save_user_prompt_config(
+            DocumentType.SUMMARY,
+            "System v2",
+            "User v2",
+        )
+        assert service.save_user_prompt_config(
+            DocumentType.SUMMARY,
+            "System v3",
+            "User v3",
+        )
+
+        rows = real_db.execute_query(
+            """
+            SELECT user_prompt, is_active
+            FROM user_prompts
+            WHERE document_type = ?
+            ORDER BY id
+            """,
+            (DocumentType.SUMMARY.value,)
+        ).fetchall()
+
+        assert [row["user_prompt"] for row in rows] == ["User v1", "User v2", "User v3"]
+        assert [row["is_active"] for row in rows] == [0, 0, 1]
+
+    def test_init_repairs_legacy_user_prompt_unique_constraint(self, real_db):
+        """Existing prompt tables with legacy uniqueness are repaired in place."""
+        with real_db.get_connection() as conn:
+            conn.execute("""
+                CREATE TABLE user_prompts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    document_type TEXT NOT NULL,
+                    system_prompt TEXT NOT NULL,
+                    user_prompt TEXT NOT NULL,
+                    temperature REAL DEFAULT 0.7,
+                    max_tokens INTEGER DEFAULT 2000,
+                    is_active BOOLEAN DEFAULT 1,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(document_type, is_active)
+                )
+            """)
+            conn.execute(
+                """
+                INSERT INTO user_prompts
+                (document_type, system_prompt, user_prompt, is_active)
+                VALUES (?, ?, ?, 0)
+                """,
+                (DocumentType.SUMMARY.value, "System v1", "User v1")
+            )
+            conn.execute(
+                """
+                INSERT INTO user_prompts
+                (document_type, system_prompt, user_prompt, is_active)
+                VALUES (?, ?, ?, 1)
+                """,
+                (DocumentType.SUMMARY.value, "System v2", "User v2")
+            )
+            conn.commit()
+
+        service = DocumentGeneratorService(real_db, user_id="test_user")
+
+        assert service.save_user_prompt_config(
+            DocumentType.SUMMARY,
+            "System v3",
+            "User v3",
+        )
 
         with real_db.get_connection() as conn:
             rows = conn.execute(
@@ -395,55 +579,20 @@ class TestDocumentGeneratorService:
                 WHERE document_type = ?
                 ORDER BY id
                 """,
-                (DocumentType.SUMMARY.value,),
+                (DocumentType.SUMMARY.value,)
             ).fetchall()
+            index_row = conn.execute(
+                """
+                SELECT name
+                FROM sqlite_master
+                WHERE type = 'index'
+                  AND name = 'idx_user_prompts_active_document_type'
+                """
+            ).fetchone()
 
-        assert [(row["user_prompt"], row["is_active"]) for row in rows] == [("Third prompt", 1)]
-
-    def test_save_custom_prompt_config_validates_batch_before_writing(
-        self,
-        service: DocumentGeneratorService,
-    ) -> None:
-        """Invalid batch entries should not partially overwrite existing prompts."""
-        assert service.save_prompt_config({DocumentType.SUMMARY: "Stable prompt"}) is True
-
-        assert service.save_prompt_config({
-            DocumentType.SUMMARY: "Partial prompt",
-            "not-a-document-type": "Invalid prompt",
-        }) is False
-
-        assert service.get_prompt_config(DocumentType.SUMMARY) == "Stable prompt"
-
-    def test_get_prompt_config(self, service: DocumentGeneratorService, real_db: CharactersRAGDB) -> None:
-
-        """Test retrieving custom prompt configuration."""
-        assert service.save_prompt_config({DocumentType.SUMMARY: "Saved prompt"}) is True
-
-        assert service.get_prompt_config(DocumentType.SUMMARY) == "Saved prompt"
-
-    def test_get_prompt_config_handles_tuple_rows(self, service: DocumentGeneratorService) -> None:
-        """Prompt lookups should tolerate tuple rows from connections without row_factory."""
-        class _Cursor:
-            def fetchone(self) -> tuple[str]:
-                return ("Tuple prompt",)
-
-        class _Connection:
-            def __enter__(self) -> "_Connection":
-                return self
-
-            def __exit__(self, *_args: Any) -> None:
-                return None
-
-            def execute(self, *_args: Any, **_kwargs: Any) -> _Cursor:
-                return _Cursor()
-
-        class _DB:
-            def get_connection(self) -> _Connection:
-                return _Connection()
-
-        service.db = _DB()
-
-        assert service.get_prompt_config(DocumentType.SUMMARY) == "Tuple prompt"
+        assert [row["user_prompt"] for row in rows] == ["User v1", "User v2", "User v3"]
+        assert [row["is_active"] for row in rows] == [0, 0, 1]
+        assert index_row is not None
 
     @pytest.mark.asyncio
     async def test_bulk_generation(

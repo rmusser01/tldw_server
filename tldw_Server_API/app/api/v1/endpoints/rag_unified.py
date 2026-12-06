@@ -6,27 +6,45 @@ All features are accessible through explicit parameters.
 """
 
 import asyncio
-import hashlib
-import inspect
 import json
 import os
 import time
+from collections.abc import Mapping
+from contextlib import ExitStack
 from typing import Any, Optional
-from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from loguru import logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_auth_principal, get_request_user, rbac_rate_limit, RequirePermission, TokenScopeGuard, User
 
+import tldw_Server_API.app.core.AuthNZ.orgs_teams as orgs_teams
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    RequirePermission,
+    TokenScopeGuard,
+    User,
+    check_rate_limit,
+    get_auth_principal,
+    get_request_user,
+    rbac_rate_limit,
+    require_expected_user,
+)
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import require_within_limit
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
+    get_chacha_db_for_user,
+)
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
 
 # Dependencies
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import (
+    get_media_db_for_user,
+)
+from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import (
+    enforce_llm_quota,
+    enforce_rag_query_quota,
+    require_rag_query_quota,
+)
 
 # Schemas
 from tldw_Server_API.app.api.v1.schemas.rag_schemas_unified import (
@@ -39,13 +57,30 @@ from tldw_Server_API.app.api.v1.schemas.rag_schemas_unified import (
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.exceptions import raise_detached_error
+from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
+    derive_trusted_credential_scope,
+    is_trusted_base_url_principal,
+)
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    ByokResolutionError,
+)
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+    capture_provider_override_call_snapshot,
+)
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    ProviderCredentialRuntime,
+    reject_provider_call_credentials,
+)
+from tldw_Server_API.app.core.RAG.rag_service import transport as rag_transport
 from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
     AgenticConfig,
-    agentic_rag_pipeline,
 )
 from tldw_Server_API.app.core.RAG.rag_service.agentic_execution import (
     build_agentic_execution_context,
@@ -67,21 +102,21 @@ from tldw_Server_API.app.core.RAG.rag_service.retrieval_plan import (
     RetrievalPlan,
     build_retrieval_plan,
 )
-from tldw_Server_API.app.core.RAG.rag_service.response_mapping import (
-    rag_result_from_unified_search_result,
-    rag_result_to_response,
+from tldw_Server_API.app.core.RAG.rag_service.runtime_provider_call import (
+    close_provider_stream,
 )
 from tldw_Server_API.app.core.RAG.rag_service.source_health import build_source_health_entries
-from tldw_Server_API.app.core.RAG.rag_service.streaming_executor import stream_rag_events
-from tldw_Server_API.app.core.config import get_config_value, settings
+from tldw_Server_API.app.core.RAG.rag_service.streaming_executor import (
+    classify_rag_provider_error,
+    rag_internal_error_event,
+    rag_provider_error_event,
+)
 
 # Unified Pipeline
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import (
-    UnifiedSearchResult,
+    UnifiedSearchResult,  # noqa: F401 - compatibility export for endpoint adapters
     advanced_search,
     simple_search,
-    unified_batch_pipeline,
-    unified_rag_pipeline,
 )
 
 _BATCH_ROUND2_DEFAULT_FIELDS = {
@@ -93,6 +128,139 @@ _BATCH_ROUND2_DEFAULT_FIELDS = {
 
 _READY_MEDIA_COLLECTION_STATUSES = frozenset({"completed", "skipped_existing"})
 _EMPTY_MEDIA_SCOPE_SENTINEL = -1
+_RAG_STREAM_DIAGNOSTIC_KEYS = frozenset({"error", "errors", "exception", "traceback", "stack"})
+_PUBLIC_RAG_STREAM_DIAGNOSTIC = "RAG processing diagnostic omitted"
+_RAG_PROVIDER_FAILURES = (ByokResolutionError, ChatAPIError)
+
+
+_trusted_credential_runtime_scope = derive_trusted_credential_scope
+
+
+def _log_rag_search_request(
+    label: str,
+    query: object | None,
+    *,
+    user: str | None = None,
+) -> None:
+    """Log non-sensitive request metadata without retaining query text."""
+    query_text = "" if query is None else str(query)
+    if user is None:
+        logger.info("{}: query_len={}", label, len(query_text))
+    else:
+        logger.info("{}: query_len={} user={}", label, len(query_text), user)
+
+
+def _build_credential_runtime(
+    request: Request,
+    current_user: Optional[User],
+) -> ProviderCredentialRuntime:
+    """Create one request-owned provider credential runtime."""
+    user_id, team_ids, org_ids, trusted_base_url_override = _trusted_credential_runtime_scope(request, current_user)
+
+    return _build_credential_runtime_for_scope(
+        user_id=user_id,
+        team_ids=team_ids,
+        org_ids=org_ids,
+        trusted_base_url_override=trusted_base_url_override,
+    )
+
+
+def _build_credential_runtime_for_scope(
+    *,
+    user_id: int | None,
+    team_ids: list[int],
+    org_ids: list[int],
+    trusted_base_url_override: bool,
+) -> ProviderCredentialRuntime:
+    """Create a provider runtime from an already trusted execution scope."""
+
+    return _provider_credential_runtime.ProviderCredentialRuntime(
+        user_id=user_id,
+        team_ids=team_ids,
+        org_ids=org_ids,
+        trusted_base_url_override=trusted_base_url_override,
+        override_snapshot_resolver=capture_provider_override_call_snapshot,
+    )
+
+
+def _rag_provider_http_exception(exc: BaseException) -> HTTPException:
+    """Map typed provider failures to a bounded downstream HTTP response."""
+    classified = classify_rag_provider_error(exc)
+    if classified is None:
+        classified = (
+            "provider_configuration_invalid",
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "The selected provider configuration is invalid.",
+        )
+    code, status_code, message = classified
+    return HTTPException(
+        status_code=status_code,
+        detail={"error_code": code, "message": message},
+    )
+
+
+# Request settings whose stage makes an LLM call besides the answer, on a provider the boundary cannot
+# name before the pipeline runs (its own field, a config default or "openai"). TASK-13956.
+_RAG_OTHER_LLM_STAGES = (
+    "enable_query_classification", "enable_research_loop", "enable_document_grading",
+    "enable_fast_hallucination_check", "enable_utility_grading", "enable_claims", "enable_post_verification",
+    "enable_multi_turn_synthesis", "enable_suggestions", "enable_faithfulness_eval", "enable_evidence_accumulation",
+    "enable_evidence_chains",
+)
+# Every other switch of the RAG request schemas makes no LLM call of its own, or makes it only inside a listed
+# stage; test_rag_agentic_api.py's _NO_OTHER_LLM_CALL declares each one (TASK-15427).
+# Of those, the stages that run only after the answer; /search/stream's retrieval step generates nothing (TASK-15482),
+# so it never runs them. The rest run there (claims in the streamer, the others in retrieval); a test pins both sets.
+_RAG_STREAM_SKIPPED_LLM_STAGES = frozenset({
+    "enable_fast_hallucination_check", "enable_utility_grading", "enable_post_verification",
+    "enable_multi_turn_synthesis", "enable_suggestions", "enable_faithfulness_eval",
+})
+
+
+def _rag_llm_providers(settings: Mapping[str, Any], *, stream: bool = False) -> list[str | None]:
+    """The provider of each LLM call a RAG request makes, for ``enforce_llm_quota`` (TASK-13956).
+
+    The answer's provider, as the generator resolves it, and the reformulation's when a chat history
+    is reformulated, both canonical (TASK-15427). Any other LLM stage adds None, so an over-limit user
+    is refused as before. ``stream`` leaves out the stages the stream does not run (TASK-15488).
+    """
+    # ponytail: a stage this list misses is still checked at its own call (refused there, never counted).
+    from tldw_Server_API.app.core.config import load_and_log_configs
+    from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+    from tldw_Server_API.app.core.RAG.rag_service.generation_defaults import resolve_generation_defaults
+
+    named = settings.get("generation_provider")
+    providers: list[str | None] = [
+        resolve_generation_defaults(load_and_log_configs() or {}, named, settings.get("generation_model"))[0]
+    ]
+    if settings.get("chat_history") and settings.get("enable_query_reformulation", True):
+        providers.append(canonical_provider_name(settings.get("classifier_provider") or named or "openai"))
+    if (
+        str(settings.get("strategy") or "standard") != "standard"
+        or settings.get("search_depth_mode") == "quality"
+        or (settings.get("enable_reranking", True) and settings.get("reranking_strategy") in {"llm_scoring", "two_tier"})
+        or any(
+            settings.get(flag)
+            for flag in _RAG_OTHER_LLM_STAGES
+            if not (stream and flag in _RAG_STREAM_SKIPPED_LLM_STAGES)
+        )
+    ):
+        providers.append(None)
+    return providers
+
+
+def _resolved_rag_settings(request: Any, current_user: Any, allowed_fields: set[str] | None = None) -> dict[str, Any]:
+    """The request as the pipeline runs it (a ``rag_profile``'s and the server's search defaults applied).
+
+    For the quota check of a route that resolves its request only after the check (TASK-13956).
+    """
+    return resolve_rag_request(
+        request,
+        current_user=current_user,
+        single_user_id_resolver=DatabasePaths.get_single_user_id,
+        search_agent_setting_fn=_search_agent_setting,
+        search_agent_allowed_fields=allowed_fields,
+    ).payload
 
 
 def _copy_rag_request_with_updates(
@@ -104,6 +272,38 @@ def _copy_rag_request_with_updates(
     if callable(model_copy):
         return model_copy(update=updates)
     return request.copy(update=updates)
+
+
+def _sanitize_rag_stream_value(value: Any, *, diagnostic: bool = False) -> Any:
+    """Remove exception details from diagnostics before streaming to clients."""
+    if diagnostic:
+        if isinstance(value, list):
+            return [_PUBLIC_RAG_STREAM_DIAGNOSTIC for _item in value]
+        if isinstance(value, dict):
+            return {
+                key: _sanitize_rag_stream_value(item, diagnostic=True)
+                for key, item in value.items()
+            }
+        if value is None:
+            return None
+        return _PUBLIC_RAG_STREAM_DIAGNOSTIC
+
+    if isinstance(value, dict):
+        return {
+            key: _sanitize_rag_stream_value(
+                item,
+                diagnostic=str(key).lower() in _RAG_STREAM_DIAGNOSTIC_KEYS,
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_sanitize_rag_stream_value(item) for item in value]
+    return value
+
+
+def _sanitize_rag_stream_event(event: Any) -> Any:
+    """Sanitize one RAG stream event at the HTTP boundary."""
+    return _sanitize_rag_stream_value(event)
 
 
 def _ready_media_ids_from_collection(collection: Any) -> list[int]:
@@ -161,7 +361,7 @@ def _search_agent_setting(env_key: str, config_key: str) -> Optional[str]:
     if env_value is not None:
         return env_value
     try:
-        return get_config_value("Search-Agent", config_key, default=None)
+        return _config.get_config_value("Search-Agent", config_key, default=None)
     except (TypeError, ValueError):
         return None
 
@@ -177,36 +377,18 @@ def _build_unified_pipeline_kwargs(
     retrieval_plan: Optional[RetrievalPlan] = None,
 ) -> dict[str, Any]:
     """Translate a resolved standard request into core pipeline keyword arguments."""
-    if resolved_request is None:
-        resolved_request = resolve_rag_request(
-            request,
-            current_user=current_user,
-            single_user_id_resolver=DatabasePaths.get_single_user_id,
-            search_agent_setting_fn=_search_agent_setting,
-        )
-    if retrieval_plan is None:
-        retrieval_plan = build_retrieval_plan(resolved_request)
-    payload = dict(resolved_request.payload)
-    payload["sources"] = list(retrieval_plan.sources)
-    payload["media_db_path"] = db_paths.get("media_db_path")
-    payload["notes_db_path"] = db_paths.get("notes_db_path")
-    payload["character_db_path"] = db_paths.get("character_db_path")
-    payload["kanban_db_path"] = db_paths.get("kanban_db_path")
-    payload["prompts_db_path"] = db_paths.get("prompts_db_path")
-    payload["media_db"] = media_db
-    payload["chacha_db"] = chacha_db
-    if prompts_db is not None:
-        payload["prompts_db"] = prompts_db
-    payload["index_namespace"] = retrieval_plan.index_namespace
-    payload["retrieval_plan"] = retrieval_plan
-    payload["user_id"] = resolved_request.user_id
-    payload["feedback_user_id"] = resolved_request.feedback_user_id
-    signature = inspect.signature(unified_rag_pipeline)
-    params = list(signature.parameters.values())
-    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
-        return payload
-    allowed = set(signature.parameters.keys())
-    return {k: v for k, v in payload.items() if k in allowed}
+    return rag_transport.build_unified_pipeline_kwargs(
+        request=request,
+        db_paths=db_paths,
+        media_db=media_db,
+        chacha_db=chacha_db,
+        current_user=current_user,
+        prompts_db=prompts_db,
+        resolved_request=resolved_request,
+        retrieval_plan=retrieval_plan,
+        search_agent_setting_fn=_search_agent_setting,
+        single_user_id_resolver=DatabasePaths.get_single_user_id,
+    )
 
 
 def _build_batch_pipeline_kwargs(
@@ -251,23 +433,17 @@ def _build_standard_request_bundle(
     prompts_db: Optional[PromptsDatabase] = None,
 ) -> ResolvedRequestBundle:
     """Resolve a standard request once and attach endpoint-owned pipeline resources."""
-    return build_request_bundle(
+    if current_user is not None or request.strategy == "agentic":
+        request = _copy_rag_request_with_updates(request, {"user_id": _authenticated_retrieval_owner(current_user)})
+    return rag_transport.build_standard_request_bundle(
         request=request,
         current_user=current_user,
-        resolve_request_kwargs={
-            "single_user_id_resolver": DatabasePaths.get_single_user_id,
-            "search_agent_setting_fn": _search_agent_setting,
-        },
-        pipeline_kwargs_builder=lambda *, resolved_request, retrieval_plan: _build_unified_pipeline_kwargs(
-            request=request,
-            db_paths=db_paths,
-            media_db=media_db,
-            chacha_db=chacha_db,
-            prompts_db=prompts_db,
-            current_user=current_user,
-            resolved_request=resolved_request,
-            retrieval_plan=retrieval_plan,
-        ),
+        db_paths=db_paths,
+        media_db=media_db,
+        chacha_db=chacha_db,
+        prompts_db=prompts_db,
+        search_agent_setting_fn=_search_agent_setting,
+        single_user_id_resolver=DatabasePaths.get_single_user_id,
     )
 
 
@@ -338,12 +514,181 @@ def _checkpoint_safe_value(value: Any) -> Any:
 
 def _sanitize_checkpoint_config_for_persistence(config: dict[str, Any]) -> dict[str, Any]:
     """Drop runtime-only objects before persisting batch checkpoint config."""
+    reject_provider_call_credentials(config)
     sanitized: dict[str, Any] = {}
     for key, value in dict(config or {}).items():
         safe_value = _checkpoint_safe_value(value)
         if safe_value is not _CHECKPOINT_UNSUPPORTED:
             sanitized[str(key)] = safe_value
     return sanitized
+
+
+_CHECKPOINT_CREDENTIAL_SCOPE_KEY = "credential_scope"
+_CHECKPOINT_SCOPE_FIELDS = frozenset({"owner_user_id", "team_ids", "org_ids"})
+_CHECKPOINT_QUERY_FAILURE = "batch_query_failed"
+
+
+def _checkpoint_creation_metadata(
+    credential_scope: tuple[int | None, list[int], list[int], bool],
+) -> dict[str, Any]:
+    """Persist only a valid owner-bound credential identity."""
+    owner_user_id, team_ids, org_ids, _ = credential_scope
+    if owner_user_id is None:
+        if team_ids or org_ids:
+            raise ByokResolutionError("credential_scope_revoked", "credential_scope")
+        return {}
+    if type(owner_user_id) is not int or owner_user_id <= 0:
+        raise ByokResolutionError("credential_scope_revoked", "credential_scope")
+    if any(type(item) is not int or item <= 0 for item in [*team_ids, *org_ids]):
+        raise ByokResolutionError("credential_scope_revoked", "credential_scope")
+    return {
+        _CHECKPOINT_CREDENTIAL_SCOPE_KEY: {
+            "owner_user_id": owner_user_id,
+            "team_ids": list(team_ids),
+            "org_ids": list(org_ids),
+        }
+    }
+
+
+def _checkpoint_admin_authorized(principal: AuthPrincipal) -> bool:
+    """Return whether current principal has an explicit checkpoint admin claim."""
+    roles = {str(role).strip().lower() for role in principal.roles}
+    permissions = {
+        str(permission).strip().lower() for permission in principal.permissions
+    }
+    return bool(
+        principal.is_admin
+        or roles & PLATFORM_ADMIN_ROLES
+        or permissions & PLATFORM_ADMIN_PERMISSIONS
+    )
+
+
+def _checkpoint_scope_ids(value: Any) -> list[int]:
+    """Validate one persisted checkpoint scope ID list without coercion."""
+    if not isinstance(value, list):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="credential_scope_invalid",
+        )
+    if any(type(item) is not int or item <= 0 for item in value):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="credential_scope_invalid",
+        )
+    return sorted(set(value))
+
+
+async def _checkpoint_resume_credential_scope(
+    checkpoint: Any,
+    principal: AuthPrincipal,
+) -> tuple[int | None, list[int], list[int], bool]:
+    """Authorize and revalidate a checkpoint's persisted credential identity."""
+    metadata = getattr(checkpoint, "metadata", None) or {}
+    if _CHECKPOINT_CREDENTIAL_SCOPE_KEY not in metadata:
+        if not _checkpoint_admin_authorized(principal):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="checkpoint_owner_forbidden",
+            )
+        return None, [], [], False
+
+    scope = metadata[_CHECKPOINT_CREDENTIAL_SCOPE_KEY]
+    if not isinstance(scope, dict) or set(scope) != _CHECKPOINT_SCOPE_FIELDS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="credential_scope_invalid",
+        )
+
+    owner_user_id = scope.get("owner_user_id")
+    if type(owner_user_id) is not int or owner_user_id <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="credential_scope_invalid",
+        )
+    team_ids = _checkpoint_scope_ids(scope.get("team_ids"))
+    org_ids = _checkpoint_scope_ids(scope.get("org_ids"))
+
+    if principal.user_id != owner_user_id and not _checkpoint_admin_authorized(principal):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="checkpoint_owner_forbidden",
+        )
+
+    try:
+        active_team_ids: set[int] = set()
+        if team_ids:
+            team_memberships = await orgs_teams.list_active_team_memberships_for_user(
+                owner_user_id
+            )
+            active_team_ids = set()
+            for membership in team_memberships:
+                if not isinstance(membership, dict):
+                    raise ValueError("invalid team membership row")
+                team_id = membership.get("team_id")
+                if type(team_id) is not int or team_id <= 0:
+                    raise ValueError("invalid team membership row")
+                active_team_ids.add(team_id)
+
+        active_org_ids: set[int] = set()
+        if org_ids:
+            org_memberships = await orgs_teams.list_org_memberships_for_user(
+                owner_user_id
+            )
+            active_org_ids = set()
+            for membership in org_memberships:
+                if not isinstance(membership, dict):
+                    raise ValueError("invalid organization membership row")
+                org_id = membership.get("org_id")
+                if type(org_id) is not int or org_id <= 0:
+                    raise ValueError("invalid organization membership row")
+                if str(membership.get("status") or "").strip().lower() == "active":
+                    active_org_ids.add(org_id)
+    except Exception:  # noqa: BLE001 - fail closed when membership state is unavailable
+        logger.warning("Checkpoint credential scope membership lookup unavailable")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="credential_scope_unavailable",
+        ) from None
+
+    if not set(team_ids).issubset(active_team_ids) or not set(org_ids).issubset(
+        active_org_ids
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="credential_scope_revoked",
+        )
+
+    return (
+        owner_user_id,
+        team_ids,
+        org_ids,
+        is_trusted_base_url_principal(principal),
+    )
+
+
+def _checkpoint_error_codes(
+    *,
+    error: BaseException | None = None,
+    result: Any = None,
+) -> list[str]:
+    """Return bounded error codes for persisted checkpoint results."""
+    raw_errors: list[Any]
+    if error is not None:
+        raw_errors = [error]
+    else:
+        raw_errors = list(getattr(result, "errors", None) or [])
+
+    codes: list[str] = []
+    for raw_error in raw_errors:
+        classified = (
+            classify_rag_provider_error(raw_error)
+            if isinstance(raw_error, BaseException)
+            else None
+        )
+        code = classified[0] if classified is not None else _CHECKPOINT_QUERY_FAILURE
+        if code not in codes:
+            codes.append(code)
+    return codes
 
 
 def _sync_retriever_overrides_to_pipeline() -> None:
@@ -412,6 +757,14 @@ def _resolve_implicit_feedback_user_id(
     return fallback_raw or None
 
 
+def _authenticated_retrieval_owner(current_user: Optional[User]) -> str:
+    """Use the principal which supplied both per-user database handles."""
+    owner = _resolve_implicit_feedback_user_id(None, current_user)
+    if not owner:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="A retrieval owner is required")
+    return owner
+
+
 def _resolve_kanban_db_path(current_user: Optional[User], request_user_id: Optional[str] = None) -> Optional[str]:
     """Resolve the Kanban DB path for the active user context."""
     user_id: Optional[Any] = None
@@ -442,26 +795,7 @@ def _resolve_kanban_db_path(current_user: Optional[User], request_user_id: Optio
 
 def _resolve_source_health_user_id(current_user: Optional[User], request_user_id: Optional[str] = None) -> Optional[str]:
     """Resolve a filesystem-safe user directory component without creating storage."""
-    candidates: list[Any] = []
-    if current_user is not None:
-        for attr in ("id", "id_int"):
-            candidates.append(getattr(current_user, attr, None))
-    candidates.append(request_user_id)
-
-    for candidate in candidates:
-        if candidate is None:
-            continue
-        raw = str(candidate).strip()
-        if raw.isdigit() and int(raw) > 0:
-            return raw
-    try:
-        fallback = DatabasePaths.get_single_user_id()
-        fallback_raw = str(fallback).strip()
-        if fallback_raw.isdigit() and int(fallback_raw) > 0:
-            return fallback_raw
-    except (RuntimeError, ValueError, OSError, TypeError):
-        logger.debug("Failed to resolve single-user ID for source health path", exc_info=True)
-    return None
+    return rag_transport.resolve_source_health_user_id(current_user, request_user_id)
 
 
 def _resolve_existing_source_db_paths(
@@ -469,32 +803,12 @@ def _resolve_existing_source_db_paths(
     request_user_id: Optional[str] = None,
 ) -> dict[str, str]:
     """Return existing source database paths without creating source storage."""
-    user_id = _resolve_source_health_user_id(current_user, request_user_id)
-    if user_id is None:
-        return {}
-
-    user_dir = DatabasePaths.resolve_user_db_base_dir() / user_id
-    candidates = {
-        "media_db": user_dir / DatabasePaths.MEDIA_DB_NAME,
-        "chacha_db": user_dir / DatabasePaths.CHACHA_DB_NAME,
-        "prompts_db": user_dir / DatabasePaths.PROMPTS_SUBDIR / DatabasePaths.PROMPTS_DB_NAME,
-        "kanban_db": user_dir / DatabasePaths.KANBAN_DB_NAME,
-    }
-    return {
-        source_key: str(path)
-        for source_key, path in candidates.items()
-        if path.is_file()
-    }
+    return rag_transport.resolve_existing_source_db_paths(current_user, request_user_id)
 
 
 def _media_db_uses_non_file_storage() -> bool:
     """Return whether Media DB search is configured for non-file content storage."""
-    backend_mode_hint = (
-        os.getenv("CONTENT_DB_MODE")
-        or os.getenv("TLDW_CONTENT_DB_BACKEND")
-        or str(settings.get("CONTENT_DB_BACKEND", "sqlite"))
-    )
-    return backend_mode_hint.strip().lower() in {"postgres", "postgresql"}
+    return rag_transport.media_db_uses_non_file_storage()
 
 
 def _build_source_health_source_sets(
@@ -503,45 +817,25 @@ def _build_source_health_source_sets(
     media_backend_uses_non_file_storage: bool = False,
 ) -> tuple[set[Any], set[Any]]:
     """Derive ready and empty source sets without creating source storage."""
-    configured: set[Any] = set()
-    empty: set[Any] = set()
-    if "media_db" in existing_paths or media_backend_uses_non_file_storage:
-        configured.add("media_db")
-    else:
-        empty.add("media_db")
-    if "chacha_db" in existing_paths:
-        configured.update(
-            {
-                "notes",
-                "chats",
-                "characters",
-                "world_books",
-                "dictionaries",
-            }
-        )
-    else:
-        empty.update(
-            {
-                "notes",
-                "chats",
-                "characters",
-                "world_books",
-                "dictionaries",
-            }
-        )
-    if "prompts_db" in existing_paths:
-        configured.add("prompts")
-    else:
-        empty.add("prompts")
-    if "kanban_db" in existing_paths:
-        configured.add("kanban")
-    else:
-        empty.add("kanban")
-    return configured, empty
+    return rag_transport.build_source_health_source_sets(
+        existing_paths=existing_paths,
+        media_backend_uses_non_file_storage=media_backend_uses_non_file_storage,
+    )
 
 
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
-from tldw_Server_API.app.core.RAG.rag_service.analytics_system import UnifiedFeedbackSystem
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
+import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
+import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
+import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
+import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
+import tldw_Server_API.app.core.RAG.rag_service.agentic_chunker as _agentic_chunker
+import tldw_Server_API.app.core.RAG.rag_service.analytics_system as _analytics_system
+import tldw_Server_API.app.core.RAG.rag_service.response_mapping as _response_mapping
+import tldw_Server_API.app.core.RAG.rag_service.streaming_executor as _streaming_executor
+import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as _unified_pipeline
+import tldw_Server_API.app.core.config as _config
 
 router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"])
 
@@ -558,71 +852,11 @@ async def _log_rag_queries_for_org(
 
     This function never raises; failures are logged at debug level only.
     """
-    if units <= 0:
-        return
-
-    try:
-        # Resolve org_id from request state if available.
-        org_id: Optional[int] = None
-        try:
-            state = getattr(request_raw, "state", None)
-            if state is not None:
-                org_ids = getattr(state, "org_ids", None)
-                if isinstance(org_ids, (list, tuple)) and org_ids:
-                    org_id_candidate = org_ids[0]
-                    try:
-                        org_id = int(org_id_candidate)
-                    except (TypeError, ValueError):
-                        org_id = None
-        except (AttributeError, TypeError):
-            org_id = None
-
-        # Fallback: derive org_id from AuthNZ org memberships.
-        if org_id is None and current_user and current_user.id_int is not None:
-            try:
-                from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-                from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
-
-                pool = await get_db_pool()
-                repo = AuthnzOrgsTeamsRepo(db_pool=pool)
-                memberships = await repo.list_org_memberships_for_user(current_user.id_int)
-                if memberships:
-                    candidate = memberships[0].get("org_id")
-                    if candidate is not None:
-                        org_id = int(candidate)
-            except Exception:  # noqa: BLE001 - best-effort fallback for org lookup
-                org_id = None
-
-        if org_id is None:
-            return
-
-        try:
-            from datetime import datetime, timezone
-
-            from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import (
-                LedgerEntry,
-                ResourceDailyLedger,
-            )
-
-            ledger = ResourceDailyLedger()
-            await ledger.initialize()
-
-            now = datetime.now(timezone.utc)
-            entry = LedgerEntry(  # type: ignore[call-arg]
-                entity_scope="org",
-                entity_value=str(org_id),
-                category="rag_queries",
-                units=int(units),
-                op_id=f"rag:{org_id}:{uuid4()}",
-                occurred_at=now,
-            )
-            await ledger.add(entry)
-        except Exception:  # noqa: BLE001 - ledger failures must not impact requests
-            # Ledger write failures must never impact request flow.
-            logger.debug("RAG query ledger write failed; continuing without usage record", exc_info=True)
-    except Exception:  # noqa: BLE001 - guard against unexpected failures in logging helper
-        # Guard against any unexpected failure paths.
-        logger.debug("RAG query logging failed; continuing without usage record", exc_info=True)
+    await rag_transport.log_rag_queries_for_org_context(
+        request_like=request_raw,
+        current_user=current_user,
+        units=units,
+    )
 
 
 # =============== Ablation helper ===============
@@ -652,122 +886,145 @@ class AblationRequest(BaseModel):  # type: ignore[misc]
     dependencies=[Depends(check_rate_limit)]
 )
 async def rag_ablate(
+    request_raw: Request,
     request: AblationRequest,
     current_user: User = Depends(get_request_user),
     media_db: Any = Depends(get_media_db_for_user),
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user)
 ):
-    kanban_db_path = _resolve_kanban_db_path(current_user)
-    db_paths = {
-        "media_db_path": media_db.db_path if media_db else None,
-        "notes_db_path": chacha_db.db_path if chacha_db else None,
-        "character_db_path": chacha_db.db_path if chacha_db else None,
-        "kanban_db_path": kanban_db_path,
-    }
+    owner = _authenticated_retrieval_owner(current_user)
+    if request.with_answer:
+        # Usage quotas (LLM usage accounting spec §4a): answer generation is checked before any work.
+        await enforce_llm_quota(getattr(current_user, "id", None))
+    try:
+        credential_runtime = _build_credential_runtime(request_raw, current_user)
+    except _RAG_PROVIDER_FAILURES as exc:
+        raise_detached_error(_rag_provider_http_exception(exc))
 
-    common = {
-        "query": request.query,
-        "sources": ["media_db"],
-        "media_db_path": db_paths["media_db_path"],
-        "notes_db_path": db_paths["notes_db_path"],
-        "character_db_path": db_paths["character_db_path"],
-        "kanban_db_path": db_paths["kanban_db_path"],
-        "media_db": media_db,
-        "chacha_db": chacha_db,
-        "search_mode": request.search_mode,
-        "top_k": request.top_k,
-        "min_score": 0.0,
-        "enable_generation": bool(request.with_answer),
-        "generation_model": None,
-        "max_generation_tokens": 300,
-    }
+    try:
+        kanban_db_path = _resolve_kanban_db_path(current_user)
+        db_paths = {
+            "media_db_path": media_db.db_path if media_db else None,
+            "notes_db_path": chacha_db.db_path if chacha_db else None,
+            "character_db_path": chacha_db.db_path if chacha_db else None,
+            "kanban_db_path": kanban_db_path,
+        }
 
-    runs = []
+        common = {
+            "query": request.query,
+            "user_id": owner,
+            "sources": ["media_db"],
+            "media_db_path": db_paths["media_db_path"],
+            "notes_db_path": db_paths["notes_db_path"],
+            "character_db_path": db_paths["character_db_path"],
+            "kanban_db_path": db_paths["kanban_db_path"],
+            "media_db": media_db,
+            "chacha_db": chacha_db,
+            "search_mode": request.search_mode,
+            "top_k": request.top_k,
+            "min_score": 0.0,
+            "enable_generation": bool(request.with_answer),
+            "generation_model": None,
+            "max_generation_tokens": 300,
+            "credential_runtime": credential_runtime,
+        }
 
-    # 1) Baseline (no reranking)
-    r1 = await unified_rag_pipeline(
-        **common,
-        enable_reranking=False,
-    )
-    runs.append({
-        "label": "baseline",
-        "result": rag_result_to_response(rag_result_from_unified_search_result(r1))
-    })
+        runs = []
 
-    # 2) +rerank
-    r2 = await unified_rag_pipeline(
-        **common,
-        enable_reranking=True,
-        reranking_strategy=request.reranking_strategy,
-    )
-    runs.append({
-        "label": "+rerank",
-        "result": rag_result_to_response(rag_result_from_unified_search_result(r2))
-    })
-
-    # 3) agentic
-    a_cfg = AgenticConfig(
-        top_k_docs=request.agentic_top_k_docs,
-        window_chars=request.agentic_window_chars,
-        max_tokens_read=request.agentic_max_tokens_read,
-        max_tool_calls=6,
-        extractive_only=True,
-        quote_spans=True,
-        enable_tools=False,
-        debug_trace=False,
-    )
-    r3 = await agentic_rag_pipeline(
-        **common,
-        agentic=a_cfg,
-        enable_citations=False,
-    )
-    runs.append({
-        "label": "agentic",
-        "result": rag_result_to_response(rag_result_from_unified_search_result(r3))
-    })
-
-    # 4) agentic (strict): tools on, extractive only, small budget
-    a_cfg_strict = AgenticConfig(
-        top_k_docs=max(1, request.agentic_top_k_docs),
-        window_chars=max(600, int(request.agentic_window_chars / 2)),
-        max_tokens_read=max(1000, int(request.agentic_max_tokens_read / 2)),
-        max_tool_calls=4,
-        extractive_only=True,
-        quote_spans=True,
-        enable_tools=True,
-        time_budget_sec=5.0,
-        debug_trace=False,
-    )
-    r4 = await agentic_rag_pipeline(
-        **common,
-        agentic=a_cfg_strict,
-        enable_citations=False,
-    )
-    runs.append({
-        "label": "agentic_strict",
-        "result": rag_result_to_response(rag_result_from_unified_search_result(r4))
-    })
-
-    # Compact output for quick comparison
-    out = []
-    for item in runs:
-        res = item["result"]
-        first = (res.documents[0] if res.documents else None)
-        out.append({
-            "label": item["label"],
-            "total_time": res.total_time,
-            "cache_hit": res.cache_hit,
-            "doc_count": len(res.documents or []),
-            "first_doc_id": (first.get("id") if isinstance(first, dict) else getattr(first, 'id', None)) if first else None,
+        r1 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(**common, enable_reranking=False))
+        runs.append({
+            "label": "baseline",
+            "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r1)),
         })
 
-    return {"summary": out, "runs": runs}
+        r2 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
+            **common,
+            enable_reranking=True,
+            reranking_strategy=request.reranking_strategy,
+        ))
+        runs.append({
+            "label": "+rerank",
+            "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r2)),
+        })
+
+        a_cfg = AgenticConfig(
+            top_k_docs=request.agentic_top_k_docs,
+            window_chars=request.agentic_window_chars,
+            max_tokens_read=request.agentic_max_tokens_read,
+            max_tool_calls=6,
+            extractive_only=True,
+            quote_spans=True,
+            enable_tools=False,
+            debug_trace=False,
+        )
+        r3 = await _agentic_chunker.agentic_rag_pipeline(
+            **common,
+            agentic=a_cfg,
+            enable_citations=False,
+        )
+        runs.append({
+            "label": "agentic",
+            "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r3)),
+        })
+
+        a_cfg_strict = AgenticConfig(
+            top_k_docs=max(1, request.agentic_top_k_docs),
+            window_chars=max(600, int(request.agentic_window_chars / 2)),
+            max_tokens_read=max(1000, int(request.agentic_max_tokens_read / 2)),
+            max_tool_calls=4,
+            extractive_only=True,
+            quote_spans=True,
+            enable_tools=True,
+            time_budget_sec=5.0,
+            debug_trace=False,
+        )
+        r4 = await _agentic_chunker.agentic_rag_pipeline(
+            **common,
+            agentic=a_cfg_strict,
+            enable_citations=False,
+        )
+        runs.append({
+            "label": "agentic_strict",
+            "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r4)),
+        })
+
+        out = []
+        for item in runs:
+            res = item["result"]
+            first = res.documents[0] if res.documents else None
+            out.append({
+                "label": item["label"],
+                "total_time": res.total_time,
+                "cache_hit": res.cache_hit,
+                "doc_count": len(res.documents or []),
+                "first_doc_id": (
+                    first.get("id")
+                    if isinstance(first, dict)
+                    else getattr(first, "id", None)
+                ) if first else None,
+            })
+
+        return {"summary": out, "runs": runs}
+    except _RAG_PROVIDER_FAILURES as exc:
+        raise_detached_error(_rag_provider_http_exception(exc))
+    except HTTPException:
+        raise  # an LLM quota refusal keeps its 402 (LLM usage accounting spec §4b)
+    except Exception as exc:  # noqa: BLE001 - convert unexpected endpoint failures
+        logger.error("RAG ablation failed")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="RAG ablation failed due to an internal error.",
+        ) from exc
+    finally:
+        await credential_runtime.close()
 
 
 @router.get(
     "/capabilities",
     summary="Capabilities",
-    description="List RAG pipeline features and defaults available to the current user"
+    description="List RAG pipeline features and defaults available to the current user",
+    # The description says "available to the current user", so there has to be one.
+    dependencies=[Depends(get_request_user)],
 )
 async def get_capabilities(request: Request):
     """Return supported features, defaults and configuration limits for the unified RAG pipeline.
@@ -1131,7 +1388,9 @@ async def get_capabilities(request: Request):
     "/vlm/backends",
     summary="VLM Backends",
     description="List VLM (Vision-Language) backends and their availability",
-    response_description="Backend availability map"
+    response_description="Backend availability map",
+    # Capability disclosure: names the deployment's configured VLM backends.
+    dependencies=[Depends(get_request_user)],
 )
 async def list_vlm_backends():
     """
@@ -1209,11 +1468,13 @@ async def source_health_endpoint(
     """,
     response_description="Search results with all requested features applied",
     dependencies=[
+        Depends(require_expected_user),
         Depends(check_rate_limit),
         Depends(rbac_rate_limit("rag.search")),
         Depends(RequirePermission(MEDIA_READ)),
         Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="rag.search", count_as="call")),
         Depends(require_within_limit(LimitCategory.RAG_QUERIES_DAY, 1)),
+        Depends(require_rag_query_quota(1)),
     ]
 )
 async def unified_search_endpoint(
@@ -1234,8 +1495,17 @@ async def unified_search_endpoint(
     is accessible by setting the appropriate parameter.
     """
     try:
+        credential_runtime = _build_credential_runtime(request_raw, current_user)
+    except _RAG_PROVIDER_FAILURES as exc:
+        raise_detached_error(_rag_provider_http_exception(exc))
+
+    try:
         request = _apply_media_collection_scope(request, collections_db)
-        logger.info(f"Unified RAG search: query='{request.query}', user={current_user.username if current_user else 'anonymous'}")
+        _log_rag_search_request(
+            "Unified RAG search",
+            request.query,
+            user=current_user.username if current_user else "anonymous",
+        )
         # Topic monitoring (non-blocking) for query text
         try:
             from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
@@ -1280,6 +1550,12 @@ async def unified_search_endpoint(
             prompts_db=prompts_db,
         )
         strategy_value = str(standard_bundle.resolved_request.strategy).strip().lower()
+        # Usage quotas (LLM usage accounting spec §4a): a request that generates an answer is checked.
+        # The resolved payload is what the pipeline receives; the agentic branch reads the same value.
+        if bool(standard_bundle.resolved_request.payload.get("enable_generation", request.enable_generation)):
+            await enforce_llm_quota(
+                getattr(current_user, "id", None), provider=_rag_llm_providers(standard_bundle.resolved_request.payload)
+            )
 
         # Branch: agentic strategy builds a synthetic chunk at query time
         if strategy_value == 'agentic':
@@ -1292,7 +1568,7 @@ async def unified_search_endpoint(
             )
 
             try:
-                result = await agentic_rag_pipeline(
+                result = await _agentic_chunker.agentic_rag_pipeline(
                     query=resolved_request.query,
                     sources=list(retrieval_plan.sources),
                     media_db=media_db,
@@ -1335,37 +1611,22 @@ async def unified_search_endpoint(
                     low_confidence_behavior=str(effective_payload.get("low_confidence_behavior", "continue")),
                     resolved_request=resolved_request,
                     retrieval_plan=retrieval_plan,
+                    credential_runtime=credential_runtime,
                 )
-            except Exception as exc:  # noqa: BLE001 - agentic pipeline fallback must be resilient
-                logger.exception("Agentic RAG pipeline failed: {}", exc)
-                fallback_doc = {
-                    "id": f"agentic-error:{uuid4().hex[:8]}",
-                    "content": "Agentic pipeline error fallback content.",
-                    "metadata": {"strategy": "agentic", "error": str(exc)},
-                    "score": 1.0,
-                }
-                result = UnifiedSearchResult(
-                    documents=[fallback_doc],
-                    query=request.query,
-                    expanded_queries=[],
-                    metadata={"strategy": "agentic", "error": str(exc)},
-                    timings={},
-                    citations=[],
-                    feedback_id=None,
-                    generated_answer="Agentic pipeline failed; fallback response returned.",
-                    cache_hit=False,
-                    errors=[str(exc)],
-                    security_report=None,
-                    total_time=0.0,
-                )
+            except _RAG_PROVIDER_FAILURES:
+                raise
+            except Exception:  # noqa: BLE001 - unexpected failures must fail closed
+                logger.warning("Agentic RAG pipeline failed")
+                raise
         else:
             # Execute unified pipeline with all parameters from request
             kwargs = dict(standard_bundle.pipeline_kwargs)
+            kwargs["credential_runtime"] = credential_runtime
             _sync_retriever_overrides_to_pipeline()
-            result = await unified_rag_pipeline(**kwargs)
+            result = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(**kwargs))
 
         # Convert to response format
-        response = rag_result_to_response(rag_result_from_unified_search_result(result))
+        response = _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(result))
 
         # Best-effort RAG query usage logging for billing/analytics.
         await _log_rag_queries_for_org(request_raw, current_user, units=1)
@@ -1381,20 +1642,22 @@ async def unified_search_endpoint(
         if result.errors and request.debug_mode:
             logger.warning(f"Errors during processing: {result.errors}")
 
+    except _RAG_PROVIDER_FAILURES as exc:
+        raise_detached_error(_rag_provider_http_exception(exc))
     except HTTPException:
         raise
-    except Exception as e:  # noqa: BLE001 - surface as HTTP 500 with context
-        logger.exception("Unified search error: {}", e)
-        detail = "Search failed due to an internal error."
-        # Expose root cause only when explicitly requested by caller.
-        if bool(getattr(request, "debug_mode", False)):
-            detail = f"{type(e).__name__}: {e}"
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=detail,
-        ) from e
+    except Exception:  # noqa: BLE001 - expose only a detached, bounded failure
+        logger.error("Unified search failed due to an internal error")
+        raise_detached_error(
+            HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Search failed due to an internal error.",
+            )
+        )
     else:
         return response
+    finally:
+        await credential_runtime.close()
 
 
 @router.post(
@@ -1412,7 +1675,7 @@ async def rag_implicit_feedback(
         if not implicit_feedback_enabled():
             return {"ok": True, "disabled": True}
         user_id = _resolve_implicit_feedback_user_id(request.user_id, current_user)
-        collector = UnifiedFeedbackSystem()
+        collector = _analytics_system.UnifiedFeedbackSystem()
         await collector.record_implicit_interaction(
             user_id=user_id,
             query=request.query,
@@ -1467,8 +1730,19 @@ async def unified_batch_endpoint(
     Processes multiple queries concurrently with the same parameters.
     """
     try:
+        credential_scope = _trusted_credential_runtime_scope(request_raw, current_user)
+        credential_runtime = _build_credential_runtime_for_scope(
+            user_id=credential_scope[0],
+            team_ids=credential_scope[1],
+            org_ids=credential_scope[2],
+            trusted_base_url_override=credential_scope[3],
+        )
+    except _RAG_PROVIDER_FAILURES as exc:
+        raise_detached_error(_rag_provider_http_exception(exc))
+
+    try:
         requested_units = len(request.queries or [])
-        limit_checker = require_within_limit(LimitCategory.RAG_QUERIES_DAY, requested_units)
+        limit_checker = _billing_deps.require_within_limit(LimitCategory.RAG_QUERIES_DAY, requested_units)
         org_header = request_raw.headers.get("X-TLDW-Org-Id")
         org_query = request_raw.query_params.get("org_id")
         try:
@@ -1486,6 +1760,12 @@ async def unified_batch_endpoint(
             x_tldw_org_id=org_header_id,
             org_id=org_query_id,
         )
+        await enforce_rag_query_quota(getattr(current_user, "id", None), requested_units)
+        if request.enable_generation:
+            # Usage quotas (LLM usage accounting spec §4a): one flag turns generation on for every query. The
+            # providers come from the resolved request, which carries the server's search defaults (TASK-13956).
+            resolved_settings = _resolved_rag_settings(request, current_user, _BATCH_ROUND2_DEFAULT_FIELDS)
+            await enforce_llm_quota(getattr(current_user, "id", None), provider=_rag_llm_providers(resolved_settings))
 
         logger.info(
             f"Batch RAG search: {requested_units} queries, "
@@ -1509,6 +1789,7 @@ async def unified_batch_endpoint(
             current_user=current_user,
         )
         kwargs = dict(batch_bundle.pipeline_kwargs)
+        kwargs["credential_runtime"] = credential_runtime
         checkpoint_id: Optional[str] = None
         checkpoint_manager = None
         checkpoint_state = None
@@ -1519,10 +1800,12 @@ async def unified_batch_endpoint(
             checkpoint_config = _sanitize_checkpoint_config_for_persistence(kwargs)
             checkpoint_config["queries"] = list(request.queries)
             checkpoint_config["max_concurrent"] = request.max_concurrent
+            checkpoint_metadata = _checkpoint_creation_metadata(credential_scope)
             checkpoint_state = checkpoint_manager.create(
                 "rag_batch",
                 total_items=len(request.queries or []),
                 config=checkpoint_config,
+                metadata=checkpoint_metadata,
             )
             checkpoint_id = checkpoint_state.checkpoint_id
         # Process batch
@@ -1538,21 +1821,12 @@ async def unified_batch_endpoint(
                 result: Optional[Any],
                 error: Optional[BaseException],
             ) -> None:
-                status = "ok"
-                errors: list[str] = []
-                if error is not None:
-                    status = "error"
-                    errors = [str(error)]
-                else:
-                    result_errors = getattr(result, "errors", None)
-                    if result_errors:
-                        status = "error"
-                        errors = [str(e) for e in result_errors]
+                errors = _checkpoint_error_codes(error=error, result=result)
 
                 payload: dict[str, Any] = {
                     "query_index": int(query_index),
                     "query": query_text,
-                    "status": status,
+                    "status": "error" if errors else "ok",
                 }
                 if errors:
                     payload["errors"] = errors
@@ -1569,7 +1843,7 @@ async def unified_batch_endpoint(
 
             on_query_done = _on_query_done
 
-        results = await unified_batch_pipeline(
+        results = await _unified_pipeline.unified_batch_pipeline(
             queries=request.queries,
             max_concurrent=request.max_concurrent,
             media_db=media_db,
@@ -1580,7 +1854,7 @@ async def unified_batch_endpoint(
         )
 
         # Convert results
-        responses = [rag_result_to_response(rag_result_from_unified_search_result(r)) for r in results]
+        responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
 
         # Count successes and failures
         successful = sum(1 for r in results if not r.errors)
@@ -1596,13 +1870,10 @@ async def unified_batch_endpoint(
             for idx, res in enumerate(results):
                 if idx in saved_indices:
                     continue
-                errors: list[str] = []
-                if isinstance(res, BaseException):
-                    errors = [str(res)]
-                else:
-                    result_errors = getattr(res, "errors", None)
-                    if result_errors:
-                        errors = [str(e) for e in result_errors]
+                errors = _checkpoint_error_codes(
+                    error=res if isinstance(res, BaseException) else None,
+                    result=res,
+                )
                 payload: dict[str, Any] = {
                     "query_index": int(idx),
                     "query": request.queries[idx] if idx < len(request.queries) else "",
@@ -1629,12 +1900,18 @@ async def unified_batch_endpoint(
             checkpoint_id=checkpoint_id,
         )
 
+    except _RAG_PROVIDER_FAILURES as exc:
+        raise_detached_error(_rag_provider_http_exception(exc))
+    except HTTPException:
+        raise
     except Exception as e:  # noqa: BLE001 - surface as HTTP 500 with context
         logger.error(f"Batch search error: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Batch search failed due to an internal error."
         ) from e
+    finally:
+        await credential_runtime.close()
 
 
 @router.get(
@@ -1653,6 +1930,7 @@ async def unified_batch_endpoint(
         Depends(check_rate_limit),
         Depends(RequirePermission(MEDIA_READ)),
         Depends(require_within_limit(LimitCategory.RAG_QUERIES_DAY, 1)),
+        Depends(require_rag_query_quota(1)),
     ]
 )
 async def simple_search_endpoint(
@@ -1668,11 +1946,12 @@ async def simple_search_endpoint(
     Simple search for basic use cases.
     """
     try:
-        try:
-            _qh = hashlib.md5((query or "").encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
-            logger.info(f"Simple search: query_hash={_qh} len={len(query or '')}")
-        except (AttributeError, TypeError, ValueError):
-            logger.info("Simple search request received")
+        credential_runtime = _build_credential_runtime(request, current_user)
+    except _RAG_PROVIDER_FAILURES as exc:
+        raise_detached_error(_rag_provider_http_exception(exc))
+
+    try:
+        _log_rag_search_request("Simple search", query)
         # Topic monitoring (non-blocking)
         try:
             from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
@@ -1701,6 +1980,7 @@ async def simple_search_endpoint(
             character_db_path=(chacha_db.db_path if chacha_db else None),
             kanban_db_path=_resolve_kanban_db_path(current_user),
             user_id=_resolve_implicit_feedback_user_id(None, current_user),
+            credential_runtime=credential_runtime,
         )
 
         # Best-effort RAG query logging (counts as a single query).
@@ -1729,12 +2009,18 @@ async def simple_search_endpoint(
             "count": len(normalized_docs)
         }
 
+    except _RAG_PROVIDER_FAILURES as exc:
+        raise_detached_error(_rag_provider_http_exception(exc))
+    except HTTPException:
+        raise  # an LLM quota refusal keeps its 402 (LLM usage accounting spec §4b)
     except Exception as e:  # noqa: BLE001 - surface as HTTP 500 with context
-        logger.error(f"Simple search error: {e}")
+        logger.error("Simple search failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Search failed due to an internal error."
         ) from e
+    finally:
+        await credential_runtime.close()
 
 
 @router.post(
@@ -1759,11 +2045,18 @@ async def resume_batch_endpoint(
     prompts_db: PromptsDatabase = Depends(get_prompts_db_for_user),
 ):
     """Resume a batch RAG operation from a previously saved checkpoint."""
+    credential_runtime: _provider_credential_runtime.ProviderCredentialRuntime | None = None
+    owner_resource_stack = ExitStack()
+
     try:
         from tldw_Server_API.app.core.RAG.rag_service.checkpoint import CheckpointManager
 
         manager = CheckpointManager()
         checkpoint = manager.load_by_id(checkpoint_id)
+        credential_scope = await _checkpoint_resume_credential_scope(
+            checkpoint,
+            principal,
+        )
 
         if checkpoint.is_complete:
             return UnifiedBatchResponse(
@@ -1812,26 +2105,94 @@ async def resume_batch_endpoint(
                 total_time=0.0,
             )
 
+        owner_user_id = credential_scope[0]
+        execution_user = current_user
+        execution_media_db = media_db
+        execution_chacha_db = chacha_db
+        execution_prompts_db = prompts_db
+        if owner_user_id is not None:
+            execution_user = User(
+                id=owner_user_id,
+                username=f"checkpoint-owner-{owner_user_id}",
+                email=None,
+            )
+            try:
+                owner_resource_stack.enter_context(
+                    scoped_context(
+                        user_id=owner_user_id,
+                        org_ids=credential_scope[2],
+                        team_ids=credential_scope[1],
+                        active_org_id=(
+                            credential_scope[2][0]
+                            if len(credential_scope[2]) == 1
+                            else None
+                        ),
+                        active_team_id=(
+                            credential_scope[1][0]
+                            if len(credential_scope[1]) == 1
+                            else None
+                        ),
+                        is_admin=False,
+                    )
+                )
+                execution_media_db = owner_resource_stack.enter_context(
+                    _DB_Deps.managed_media_db_for_owner(owner_user_id)
+                )
+                execution_chacha_db = await _ChaCha_Notes_DB_Deps.get_chacha_db_for_owner(owner_user_id)
+                execution_prompts_db = await _Prompts_DB_Deps.get_prompts_db_for_user(
+                    request_raw,
+                    execution_user,
+                )
+            except Exception:  # noqa: BLE001 - owner resources must fail closed
+                logger.warning("Checkpoint owner resources are unavailable")
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="checkpoint_owner_resources_unavailable",
+                ) from None
+
+        credential_runtime = _build_credential_runtime_for_scope(
+            user_id=credential_scope[0],
+            team_ids=credential_scope[1],
+            org_ids=credential_scope[2],
+            trusted_base_url_override=credential_scope[3],
+        )
+
         max_concurrent = checkpoint.config.get("max_concurrent", 5)
+        resume_config = dict(checkpoint.config)
+        if owner_user_id is not None:
+            resume_config["user_id"] = str(owner_user_id)
+            resume_config["feedback_user_id"] = str(owner_user_id)
+        if bool(resume_config.get("enable_generation")):
+            # Usage quotas (LLM usage accounting spec §4a): the saved request generates answers,
+            # and the work runs for the checkpoint's owner.
+            await enforce_llm_quota(getattr(execution_user, "id", None), provider=_rag_llm_providers(resume_config))
 
         db_paths = {
-            "media_db_path": media_db.db_path if media_db else None,
-            "notes_db_path": chacha_db.db_path if chacha_db else None,
-            "character_db_path": chacha_db.db_path if chacha_db else None,
-            "kanban_db_path": _resolve_kanban_db_path(current_user, checkpoint.config.get("user_id")),
-            "prompts_db_path": getattr(prompts_db, "db_path_str", None) if prompts_db else None,
+            "media_db_path": execution_media_db.db_path if execution_media_db else None,
+            "notes_db_path": execution_chacha_db.db_path if execution_chacha_db else None,
+            "character_db_path": execution_chacha_db.db_path if execution_chacha_db else None,
+            "kanban_db_path": _resolve_kanban_db_path(
+                execution_user,
+                resume_config.get("user_id"),
+            ),
+            "prompts_db_path": (
+                getattr(execution_prompts_db, "db_path_str", None)
+                if execution_prompts_db
+                else None
+            ),
         }
         resume_request = _build_resume_batch_request(
-            checkpoint.config,
+            resume_config,
             remaining_queries=remaining_queries,
             max_concurrent=max_concurrent,
         )
         batch_bundle = _build_batch_request_bundle(
             request=resume_request,
             db_paths=db_paths,
-            current_user=current_user,
+            current_user=execution_user,
         )
         kwargs = dict(batch_bundle.pipeline_kwargs)
+        kwargs["credential_runtime"] = credential_runtime
 
         start_time = time.time()
 
@@ -1847,21 +2208,12 @@ async def resume_batch_endpoint(
             error: Optional[BaseException],
         ) -> None:
             """Save checkpoint progress incrementally per completed query."""
-            status = "ok"
-            errors: list[str] = []
-            if error is not None:
-                status = "error"
-                errors = [str(error)]
-            else:
-                result_errors = getattr(result, "errors", None)
-                if result_errors:
-                    status = "error"
-                    errors = [str(e) for e in result_errors]
+            errors = _checkpoint_error_codes(error=error, result=result)
 
             payload: dict[str, Any] = {
                 "query_index": int(query_index),
                 "query": query_text,
-                "status": status,
+                "status": "error" if errors else "ok",
             }
             if errors:
                 payload["errors"] = errors
@@ -1873,18 +2225,18 @@ async def resume_batch_endpoint(
             except Exception as _cp_err:  # noqa: BLE001 - checkpoint should not fail request
                 logger.warning(f"Checkpoint incremental save failed: {_cp_err}")
 
-        results = await unified_batch_pipeline(
+        results = await _unified_pipeline.unified_batch_pipeline(
             queries=remaining_queries,
             max_concurrent=max_concurrent,
             on_query_done=_on_query_done,
             query_indices=remaining_indices,
-            media_db=media_db,
-            chacha_db=chacha_db,
-            prompts_db=prompts_db,
+            media_db=execution_media_db,
+            chacha_db=execution_chacha_db,
+            prompts_db=execution_prompts_db,
             **kwargs,
         )
 
-        responses = [rag_result_to_response(rag_result_from_unified_search_result(r)) for r in results]
+        responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
         successful = sum(1 for r in results if not r.errors)
         failed = len(results) - successful
         total_time = time.time() - start_time
@@ -1895,13 +2247,10 @@ async def resume_batch_endpoint(
             if global_idx in _saved_indices:
                 continue
             res = results[local_idx] if local_idx < len(results) else None
-            errors: list[str] = []
-            if isinstance(res, BaseException):
-                errors = [str(res)]
-            else:
-                result_errors = getattr(res, "errors", None)
-                if result_errors:
-                    errors = [str(e) for e in result_errors]
+            errors = _checkpoint_error_codes(
+                error=res if isinstance(res, BaseException) else None,
+                result=res,
+            )
             payload: dict[str, Any] = {
                 "query_index": int(global_idx),
                 "query": remaining_queries[local_idx] if local_idx < len(remaining_queries) else "",
@@ -1920,6 +2269,10 @@ async def resume_batch_endpoint(
             failed=failed,
             total_time=total_time,
         )
+    except _RAG_PROVIDER_FAILURES as exc:
+        raise_detached_error(_rag_provider_http_exception(exc))
+    except HTTPException:
+        raise
     except FileNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1936,6 +2289,15 @@ async def resume_batch_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Batch resume failed due to an internal error.",
         ) from e
+    finally:
+        try:
+            if credential_runtime is not None:
+                await credential_runtime.close()
+        finally:
+            try:
+                owner_resource_stack.close()
+            except Exception:  # noqa: BLE001 - cleanup must not leak backend details
+                logger.warning("Checkpoint owner resource cleanup failed")
 
 
 @router.post(
@@ -1946,6 +2308,7 @@ async def resume_batch_endpoint(
         Depends(check_rate_limit),
         Depends(RequirePermission(MEDIA_READ)),
         Depends(require_within_limit(LimitCategory.RAG_QUERIES_DAY, 1)),
+        Depends(require_rag_query_quota(1)),
     ],
     response_class=StreamingResponse,
     responses={
@@ -1966,6 +2329,12 @@ async def unified_search_stream_endpoint(
 ):
     if not request.enable_generation:
         raise HTTPException(status_code=400, detail="enable_generation must be true for streaming.")
+    # Usage quotas (LLM usage accounting spec §4a), before the streaming response starts. The providers come
+    # from the resolved request, which carries a profile's switches and the server's search defaults (TASK-13956).
+    resolved_settings = _resolved_rag_settings(request, current_user)
+    await enforce_llm_quota(
+        getattr(current_user, "id", None), provider=_rag_llm_providers(resolved_settings, stream=True)
+    )
     request = _apply_media_collection_scope(request, collections_db)
 
     # Streaming search counts as a single RAG query.
@@ -2009,7 +2378,7 @@ async def unified_search_stream_endpoint(
         "max_generation_tokens": request.max_generation_tokens,
         "top_k": request.top_k,
     }
-    stream_context = {
+    base_stream_context = {
         **stream_pipeline_kwargs,
         "build_agentic_execution_context": build_agentic_execution_context,
         "generate_streaming_response": generate_streaming_response,
@@ -2018,15 +2387,54 @@ async def unified_search_stream_endpoint(
     }
 
     async def event_generator():
-        async for event in stream_rag_events(
-            resolved_request=resolved_request,
-            retrieval_plan=stream_bundle.retrieval_plan,
-            standard_pipeline=unified_rag_pipeline,
-            agentic_pipeline=agentic_rag_pipeline,
-            extra_context=stream_context,
-        ):
-            yield json.dumps(event) + "\n"
+        credential_runtime: _provider_credential_runtime.ProviderCredentialRuntime | None = None
+        rag_stream: Any = None
+        output_emitted = False
+        try:
+            credential_runtime = _build_credential_runtime(request_raw, current_user)
+            rag_stream = _streaming_executor.stream_rag_events(
+                resolved_request=resolved_request,
+                retrieval_plan=stream_bundle.retrieval_plan,
+                standard_pipeline=_unified_pipeline.unified_rag_pipeline,
+                agentic_pipeline=_agentic_chunker.agentic_rag_pipeline,
+                extra_context={
+                    **base_stream_context,
+                    "credential_runtime": credential_runtime,
+                },
+            )
+            async for event in rag_stream:
+                if event.get("type") == "delta" and bool(event.get("text")):
+                    output_emitted = True
+                yield json.dumps(_sanitize_rag_stream_event(event)) + "\n"
+        except asyncio.CancelledError:
+            raise
+        except _RAG_PROVIDER_FAILURES as exc:
+            provider_event = rag_provider_error_event(
+                exc,
+                upstream_dispatched=credential_runtime is not None,
+                output_emitted=output_emitted,
+            )
+            if provider_event is not None:
+                yield json.dumps(_sanitize_rag_stream_event(provider_event)) + "\n"
+        except Exception:  # noqa: BLE001 - stream initialization must return bounded details
+            logger.error("RAG stream initialization failed")
+            yield json.dumps(
+                _sanitize_rag_stream_event(
+                    rag_internal_error_event(
+                        upstream_dispatched=credential_runtime is not None,
+                        output_emitted=output_emitted,
+                    )
+                )
+            ) + "\n"
+        finally:
+            try:
+                if rag_stream is not None:
+                    await close_provider_stream(rag_stream)
+            finally:
+                if credential_runtime is not None:
+                    await credential_runtime.close()
 
+    # lgtm[py/stack-trace-exposure]: stream events are sanitized before serialization.
     return StreamingResponse(event_generator(), media_type="application/x-ndjson")
 
 
@@ -2058,8 +2466,18 @@ async def advanced_search_endpoint(
     """
     Advanced search with common features enabled.
     """
+    owner = _authenticated_retrieval_owner(current_user)
+    if with_answer:
+        # Usage quotas (LLM usage accounting spec §4a): answer generation is checked before any work. Its only
+        # LLM call is the answer, on the default provider (advanced_search turns on no other LLM stage).
+        await enforce_llm_quota(getattr(current_user, "id", None), provider=_rag_llm_providers({}))
     try:
-        logger.info(f"Advanced search: query='{query}'")
+        credential_runtime = _build_credential_runtime(request, current_user)
+    except _RAG_PROVIDER_FAILURES as exc:
+        raise_detached_error(_rag_provider_http_exception(exc))
+
+    try:
+        _log_rag_search_request("Advanced search", query)
         # Topic monitoring (non-blocking)
         try:
             from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
@@ -2078,6 +2496,7 @@ async def advanced_search_endpoint(
         # Set up database paths
         db_paths = {
             "media_db_path": media_db.db_path if media_db else None,
+            "notes_db_path": chacha_db.db_path if chacha_db else None,
             "character_db_path": chacha_db.db_path if chacha_db else None,
             "kanban_db_path": _resolve_kanban_db_path(current_user),
         }
@@ -2085,28 +2504,37 @@ async def advanced_search_endpoint(
         # Use the advanced_search wrapper
         result = await advanced_search(
             query=query,
+            user_id=owner,
             with_citations=with_citations,
             with_answer=with_answer,
             media_db=media_db,
             chacha_db=chacha_db,
+            credential_runtime=credential_runtime,
             **db_paths
         )
 
-        return rag_result_to_response(rag_result_from_unified_search_result(result))
+        return _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(result))
 
+    except _RAG_PROVIDER_FAILURES as exc:
+        raise_detached_error(_rag_provider_http_exception(exc))
+    except HTTPException:
+        raise  # an LLM quota refusal keeps its 402 (LLM usage accounting spec §4b)
     except Exception as e:  # noqa: BLE001 - surface as HTTP 500 with context
-        logger.error(f"Advanced search error: {e}")
+        logger.error("Advanced search failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Search failed due to an internal error."
         ) from e
+    finally:
+        await credential_runtime.close()
 
 
 @router.get(
     "/features",
     summary="List Available Features",
     description="Get a list of all available features in the unified pipeline",
-    response_description="Feature list with descriptions"
+    response_description="Feature list with descriptions",
+    dependencies=[Depends(get_request_user)],
 )
 async def list_features():
     """

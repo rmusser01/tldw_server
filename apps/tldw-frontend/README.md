@@ -42,6 +42,7 @@ Key variables:
 - `NEXT_PUBLIC_API_URL`: Backend URL (default: `http://127.0.0.1:8000`)
 - `NEXT_PUBLIC_API_BASE_URL`: Optional. Absolute base URL for static assets and WebUI links. If set, this takes precedence over deriving the base from `NEXT_PUBLIC_API_URL`. Useful when the API is mounted under `/api/vN` behind a reverse proxy.
 - `NEXT_PUBLIC_API_VERSION`: API version (default: `v1`)
+- `AUTH_MODE`: Server-side runtime auth mode used by `/api/_tldw-webui/runtime-config` (no `NEXT_PUBLIC_` prefix); set to `single_user` for local single-user setups to match the backend.
 - `NEXT_PUBLIC_X_API_KEY`: Optional. Single-user mode API key (sent as `X-API-KEY`).
 - `NEXT_PUBLIC_API_BEARER`: Optional. Bearer token for chat module when server sets `API_BEARER`.
 - `NEXT_PUBLIC_RUNS_CSV_SERVER_THRESHOLD`: Optional. Runs row-count threshold for preferring server-side CSV export (default: `2000`).
@@ -56,6 +57,53 @@ bun run dev -- -p 8080
 ```
 
 Open [http://localhost:8080](http://localhost:8080) with your browser.
+
+### Development runtime and the bottom-left diagnostics badge
+
+`bun run dev` uses Next.js Turbopack. It is the supported default because a
+clean live-backend qualification completed all 113 route checks, stayed
+responsive through a 20-minute warm idle, and passed all 7 critical routes on
+the second pass. The measured process tree peaked at 14,093,615,104 bytes RSS;
+warm-idle growth was 2,142,453,760 bytes. The UAT-host guardrails are 16 GiB
+maximum RSS and no more than 2 GiB growth after route compilation. The local
+evidence report is written to
+`test-results/dev-runtime/turbopack-20m-clean.json`.
+
+Webpack remains available as an explicit compatibility fallback:
+
+```bash
+bun run dev:webpack -- -p 8080
+```
+
+It is not the qualified default for this workload. Its clean short comparison
+exceeded 38 GB RSS and failed six of seven second-pass checks; the local report
+is `test-results/dev-runtime/webpack-short.json`.
+
+In development, a badge in the bottom-left corner belongs to **Next
+DevTools**, not to tldw's notification or backend-recovery UI. A red number is
+Next's count of captured build/runtime issues. Click it and inspect the Next
+panel, browser console, and dev-server terminal; it is actionable diagnostic
+evidence even though it is not a tldw-owned error counter. A tldw error popup
+is a separate application behavior and should be investigated independently.
+
+To repeat the runtime qualification against an already-running real backend,
+keep offline fallback disabled and use an isolated synthetic API key:
+
+```bash
+TLDW_E2E_ALLOW_OFFLINE=0 \
+TLDW_E2E_SERVER_URL=http://127.0.0.1:8000 \
+TLDW_E2E_API_KEY=your_isolated_test_key \
+bun run uat:dev-runtime -- \
+  --bundler=turbopack \
+  --port=8080 \
+  --warm-idle-ms=1200000 \
+  --output=test-results/dev-runtime/turbopack.json
+```
+
+The harness removes the candidate's `.next` output before measurement, probes
+the full descendant process tree, fails closed if the backend is unavailable,
+and stops a candidate immediately after an irreversible responsiveness or RSS
+failure.
 
 ### Quickstart networking (default Docker WebUI path)
 
@@ -75,6 +123,12 @@ Frontend artifact scripts are branch-aware by default:
 - Use `bun run build:dev` or `bun run compile:dev` when you need a development artifact explicitly.
 
 The production profile forces the quickstart WebUI path. The development profile forces the advanced/custom-host path, so local feature branches keep the browser-visible API configuration developers expect.
+
+### Standalone documentation
+
+Ship the complete `.next/standalone` directory. The documentation API reads server guides from `Docs/Published` and extension guides from `apps/extension/docs/User_Documentation` inside the bundle. It checks the runtime working directory and at most two parent levels, matching `<bundle>/apps/tldw-frontend`. The WebUI Docker builder copies both guide directories before Next traces them. Copy `public` and `.next/static` into the standalone app as usual.
+
+The all-pages smoke gate waits for `/api/documentation/manifest`, the selected document response and rendered content. A manifest or content HTTP500 fails the check, including responses that finish after the initial page shell appears.
 
 ### repo2txt Route
 
@@ -150,7 +204,7 @@ From `apps/tldw-frontend/` (scripts live in `apps/tldw-frontend/package.json`; u
 
 - `lint` – run ESLint against the codebase.
 - `test` – run Vitest unit tests (for example, auth error mapping).
-- `test:integration` – start the backend (optional) and run frontend tests + smoke checks (runs `Helper_Scripts/run-frontend-integration.sh` for flags and env).
+- `test:integration` – check backend readiness, run the backend integration tests, then run this WebUI's Vitest suite once.
 - `build` – branch-aware artifact build. On `main` it produces the production quickstart artifact; on other branches it produces the development artifact.
 - `build:prod` / `build:dev` – explicit production or development artifact overrides.
 - `compile` – branch-aware webpack validation build using the same profile contract.
@@ -166,6 +220,8 @@ bun run test:integration
 # npm fallback:
 # npm run test:integration
 ```
+
+To run the standalone admin suite through the same harness, run `bash Helper_Scripts/run-frontend-integration.sh` from the repository root.
 
 Common options:
 

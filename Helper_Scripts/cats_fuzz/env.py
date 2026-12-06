@@ -185,10 +185,14 @@ def _write_minimal_env_file(env_file: Path, runtime_dir: Path, user_db_dir: Path
         f"TLDW_CONFIG_DIR={runtime_dir}",
         "MINIMAL_TEST_APP=1",
         "MINIMAL_TEST_INCLUDE_AUDIO=1",
+        "ULTRA_MINIMAL_APP=",
+        "TLDW_PRODUCTION=false",
+        "ENVIRONMENT=test",
+        "APP_ENV=test",
         "TEST_MODE=true",
         "PYTHONWARNINGS=ignore",
         "LOGURU_LEVEL=ERROR",
-        "PYTHON_DOTENV_DISABLED=true",
+        "TLDW_ENV_FILE_EXCLUSIVE=true",
     ]
     env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -247,9 +251,13 @@ def _write_server_env_file(env_file: Path, server_env: Mapping[str, str]) -> Non
         "TLDW_CONFIG_DIR",
         "MINIMAL_TEST_APP",
         "MINIMAL_TEST_INCLUDE_AUDIO",
+        "ULTRA_MINIMAL_APP",
+        "TLDW_PRODUCTION",
+        "ENVIRONMENT",
+        "APP_ENV",
         "PYTHONWARNINGS",
         "LOGURU_LEVEL",
-        "PYTHON_DOTENV_DISABLED",
+        "TLDW_ENV_FILE_EXCLUSIVE",
     )
     lines = [f"{name}={server_env[name]}" for name in names]
     env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -275,7 +283,12 @@ def build_child_env(
     config_file = runtime_dir / "config.txt"
 
     child_env = dict(source_env)
-    for name in set(child_env).union(SENSITIVE_ENV_NAMES, SANITIZE_ONLY_ENV_NAMES, PROVIDER_RUNTIME_ENV_NAMES):
+    for name in set(child_env).union(
+        SENSITIVE_ENV_NAMES,
+        SANITIZE_ONLY_ENV_NAMES,
+        PROVIDER_RUNTIME_ENV_NAMES,
+        ROUTE_POLICY_ENV_NAMES,
+    ):
         if _should_blank_name(name) or name.upper() in ROUTE_POLICY_ENV_NAMES:
             child_env[name] = ""
 
@@ -287,15 +300,19 @@ def build_child_env(
             "DATABASE_URL": f"sqlite:///{runtime_dir / 'users.db'}",
             "USER_DB_BASE_DIR": str(user_db_dir),
             "TLDW_ENV_FILE": str(env_file),
+            "TLDW_ENV_FILE_EXCLUSIVE": "true",
             "TLDW_CONFIG_FILE": str(config_file),
             "TLDW_CONFIG_PATH": str(config_file),
             "TLDW_CONFIG_DIR": str(runtime_dir),
             "MINIMAL_TEST_APP": "1",
             "MINIMAL_TEST_INCLUDE_AUDIO": "1",
+            "ULTRA_MINIMAL_APP": "",
+            "TLDW_PRODUCTION": "false",
+            "ENVIRONMENT": "test",
+            "APP_ENV": "test",
             "TEST_MODE": "true",
             "PYTHONWARNINGS": "ignore",
             "LOGURU_LEVEL": "ERROR",
-            "PYTHON_DOTENV_DISABLED": "true",
         }
     )
     _write_minimal_config_file(config_file, runtime_dir, user_db_dir)
@@ -323,14 +340,18 @@ def build_server_env(work_dir: Path, child_env: Mapping[str, str]) -> dict[str, 
             "DATABASE_URL": child_env.get("DATABASE_URL", f"sqlite:///{runtime_dir / 'users.db'}"),
             "USER_DB_BASE_DIR": child_env.get("USER_DB_BASE_DIR", str(user_db_dir)),
             "TLDW_ENV_FILE": str(env_file),
+            "TLDW_ENV_FILE_EXCLUSIVE": "true",
             "TLDW_CONFIG_FILE": child_env["TLDW_CONFIG_FILE"],
             "TLDW_CONFIG_PATH": child_env["TLDW_CONFIG_PATH"],
             "TLDW_CONFIG_DIR": child_env["TLDW_CONFIG_DIR"],
             "MINIMAL_TEST_APP": "1",
             "MINIMAL_TEST_INCLUDE_AUDIO": "1",
+            "ULTRA_MINIMAL_APP": "",
+            "TLDW_PRODUCTION": "false",
+            "ENVIRONMENT": "test",
+            "APP_ENV": "test",
             "PYTHONWARNINGS": "ignore",
             "LOGURU_LEVEL": "ERROR",
-            "PYTHON_DOTENV_DISABLED": "true",
         }
     )
     _write_server_env_file(env_file, server_env)

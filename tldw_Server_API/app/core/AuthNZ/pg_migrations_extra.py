@@ -11,11 +11,35 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import asyncpg
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
+    ensure_postgres_session_last_activity,
+)
+from tldw_Server_API.app.core.DB_Management.backends.pg_sharing_schema import (
+    apply_postgres_sharing_schema,
+    postgres_sharing_schema_issues,
+)
+from tldw_Server_API.app.core.exceptions import (
+    PGUsageSchemaError,
+    raise_detached_error,
+)
+
 from .database import DatabasePool, get_db_pool
+from .exceptions import DatabaseError as AuthNZDatabaseError
+from .exceptions import TransactionError
+from .postgres_profile_version_schema import (
+    ensure_postgres_profile_version_on_connection,
+    ensure_postgres_user_timestamp_timezones_on_connection,
+)
+from .profile_candidate_schema import (
+    repair_postgres_profile_candidate_timestamps,
+    validate_postgres_profile_candidate_schema,
+)
 
 _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS = (
+    AuthNZDatabaseError,
     OSError,
     ValueError,
     TypeError,
@@ -27,13 +51,13 @@ _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS = (
     json.JSONDecodeError,
 )
 
+
 _BUDGET_FIELD_KEYS = {
     "budget_day_usd",
     "budget_month_usd",
     "budget_day_tokens",
     "budget_month_tokens",
 }
-
 
 _CREATE_TOOL_CATALOGS = [
     # tool_catalogs
@@ -135,6 +159,18 @@ _CREATE_MCP_HUB_TABLES = [
     (
         "ALTER TABLE mcp_external_servers "
         "ADD COLUMN IF NOT EXISTS superseded_by_server_id TEXT",
+        (),
+    ),
+    (
+        "ALTER TABLE mcp_external_servers ADD COLUMN IF NOT EXISTS last_discovery_at TIMESTAMPTZ",
+        (),
+    ),
+    (
+        "ALTER TABLE mcp_external_servers ADD COLUMN IF NOT EXISTS last_successful_discovery_at TIMESTAMPTZ",
+        (),
+    ),
+    (
+        "ALTER TABLE mcp_external_servers ADD COLUMN IF NOT EXISTS last_error_category TEXT",
         (),
     ),
     (
@@ -630,27 +666,33 @@ _CREATE_MCP_HUB_TABLES = [
     ),
     (
         """
-        DO $$
-        BEGIN
-            IF NOT EXISTS (
-                SELECT 1
-                FROM pg_indexes
-                WHERE indexname = 'uq_mcp_governance_packs_active_scope'
-                  AND schemaname = ANY (current_schemas(false))
-            ) THEN
-                UPDATE mcp_governance_packs
-                SET is_active_install = FALSE;
-
-                WITH latest AS (
-                    SELECT MAX(id) AS id
-                    FROM mcp_governance_packs
-                    GROUP BY pack_id, owner_scope_type, COALESCE(owner_scope_id, -1)
-                )
-                UPDATE mcp_governance_packs
-                SET is_active_install = TRUE
-                WHERE id IN (SELECT id FROM latest);
-            END IF;
-        END $$;
+        UPDATE mcp_governance_packs
+        SET is_active_install = FALSE
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM pg_indexes
+            WHERE indexname = 'uq_mcp_governance_packs_active_scope'
+              AND schemaname = ANY (current_schemas(false))
+        )
+        """,
+        (),
+    ),
+    (
+        """
+        WITH latest AS (
+            SELECT MAX(id) AS id
+            FROM mcp_governance_packs
+            GROUP BY pack_id, owner_scope_type, COALESCE(owner_scope_id, -1)
+        )
+        UPDATE mcp_governance_packs
+        SET is_active_install = TRUE
+        WHERE id IN (SELECT id FROM latest)
+          AND NOT EXISTS (
+              SELECT 1
+              FROM pg_indexes
+              WHERE indexname = 'uq_mcp_governance_packs_active_scope'
+                AND schemaname = ANY (current_schemas(false))
+          )
         """,
         (),
     ),
@@ -1031,61 +1073,6 @@ _CREATE_AUTHNZ_CORE_TABLES = [
         """,
         (),
     ),
-    # user profile config overrides
-    (
-        """
-        CREATE TABLE IF NOT EXISTS user_config_overrides (
-            user_id INTEGER NOT NULL,
-            key TEXT NOT NULL,
-            value_json TEXT,
-            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-            created_by INTEGER,
-            updated_by INTEGER,
-            PRIMARY KEY (user_id, key),
-            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-        )
-        """,
-        (),
-    ),
-    ("CREATE INDEX IF NOT EXISTS idx_user_config_overrides_user_id ON user_config_overrides(user_id)", ()),
-    ("CREATE INDEX IF NOT EXISTS idx_user_config_overrides_key ON user_config_overrides(key)", ()),
-    (
-        """
-        CREATE TABLE IF NOT EXISTS org_config_overrides (
-            org_id INTEGER NOT NULL,
-            key TEXT NOT NULL,
-            value_json TEXT,
-            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-            created_by INTEGER,
-            updated_by INTEGER,
-            PRIMARY KEY (org_id, key),
-            FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE
-        )
-        """,
-        (),
-    ),
-    ("CREATE INDEX IF NOT EXISTS idx_org_config_overrides_org_id ON org_config_overrides(org_id)", ()),
-    ("CREATE INDEX IF NOT EXISTS idx_org_config_overrides_key ON org_config_overrides(key)", ()),
-    (
-        """
-        CREATE TABLE IF NOT EXISTS team_config_overrides (
-            team_id INTEGER NOT NULL,
-            key TEXT NOT NULL,
-            value_json TEXT,
-            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-            created_by INTEGER,
-            updated_by INTEGER,
-            PRIMARY KEY (team_id, key),
-            FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
-        )
-        """,
-        (),
-    ),
-    ("CREATE INDEX IF NOT EXISTS idx_team_config_overrides_team_id ON team_config_overrides(team_id)", ()),
-    ("CREATE INDEX IF NOT EXISTS idx_team_config_overrides_key ON team_config_overrides(key)", ()),
     # sessions (core columns + additive columns/indexes)
     (
         """
@@ -1123,6 +1110,42 @@ _CREATE_AUTHNZ_CORE_TABLES = [
     ("CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)", ()),
     ("CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)", ()),
     ("CREATE INDEX IF NOT EXISTS idx_sessions_access_jti ON sessions(access_jti)", ()),
+    # Admin activity summaries filter sessions by a created_at time window
+    # (admin perf plan A, stage 3); keep it an index range scan.
+    ("CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at)", ()),
+    # password_history
+    (
+        """
+        CREATE TABLE IF NOT EXISTS password_history (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            password_hash TEXT NOT NULL,
+            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        (),
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_password_history_user_created_at "
+        "ON password_history(user_id, created_at DESC, id DESC)",
+        (),
+    ),
+    # password_reset_tokens (TASK-15678)
+    (
+        """
+        CREATE TABLE IF NOT EXISTS password_reset_tokens (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT UNIQUE,
+            expires_at TIMESTAMPTZ NOT NULL,
+            used_at TIMESTAMPTZ,
+            ip_address TEXT,
+            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        (),
+    ),
+    ("CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens(user_id)", ()),
     # registration_codes
     (
         """
@@ -1145,22 +1168,6 @@ _CREATE_AUTHNZ_CORE_TABLES = [
     ("ALTER TABLE registration_codes ADD COLUMN IF NOT EXISTS description TEXT", ()),
     ("ALTER TABLE registration_codes ADD COLUMN IF NOT EXISTS allowed_email_domain TEXT", ()),
     ("ALTER TABLE IF EXISTS org_invites ADD COLUMN IF NOT EXISTS allowed_email_domain TEXT", ()),
-    (
-        """
-        DO $$
-        BEGIN
-            IF EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_name = 'registration_codes' AND column_name = 'uses'
-            ) THEN
-                UPDATE registration_codes
-                SET times_used = uses
-                WHERE times_used IS NULL OR times_used = 0;
-            END IF;
-        END $$;
-        """,
-        (),
-    ),
     # RBAC core tables
     (
         """
@@ -1249,67 +1256,158 @@ _CREATE_AUTHNZ_CORE_TABLES = [
     # Organizations and teams hierarchy
     (
         """
-        CREATE TABLE IF NOT EXISTS organizations (
+        CREATE TABLE IF NOT EXISTS public.organizations (
             id SERIAL PRIMARY KEY,
             uuid VARCHAR(64) UNIQUE,
             name VARCHAR(255) UNIQUE NOT NULL,
             slug VARCHAR(255) UNIQUE,
-            owner_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            owner_user_id INTEGER REFERENCES public.users(id) ON DELETE SET NULL,
             is_active BOOLEAN DEFAULT TRUE,
             metadata JSONB,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
         """,
         (),
     ),
-    ("CREATE INDEX IF NOT EXISTS idx_orgs_owner ON organizations(owner_user_id)", ()),
+    ("CREATE INDEX IF NOT EXISTS idx_orgs_owner ON public.organizations(owner_user_id)", ()),
     (
         """
-        CREATE TABLE IF NOT EXISTS org_members (
-            org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        CREATE TABLE IF NOT EXISTS public.org_members (
+            org_id INTEGER NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
             role VARCHAR(32) DEFAULT 'member',
             status VARCHAR(32) DEFAULT 'active',
-            added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            added_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (org_id, user_id)
         )
         """,
         (),
     ),
-    ("CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members(user_id)", ()),
+    ("CREATE INDEX IF NOT EXISTS idx_org_members_user ON public.org_members(user_id)", ()),
+    # Org-scoped admin joins filter org_members by org_id and join on user_id
+    # (admin perf plan A, stage 3); the composite index covers both.
+    (
+        "CREATE INDEX IF NOT EXISTS idx_org_members_org_user "
+        "ON public.org_members(org_id, user_id)",
+        (),
+    ),
     (
         """
-        CREATE TABLE IF NOT EXISTS teams (
+        CREATE TABLE IF NOT EXISTS public.teams (
             id SERIAL PRIMARY KEY,
-            org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            org_id INTEGER NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
             name VARCHAR(255) NOT NULL,
             slug VARCHAR(255),
             description TEXT,
             is_active BOOLEAN DEFAULT TRUE,
             metadata JSONB,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE (org_id, name)
         )
         """,
         (),
     ),
-    ("CREATE INDEX IF NOT EXISTS idx_teams_org ON teams(org_id)", ()),
+    ("CREATE INDEX IF NOT EXISTS idx_teams_org ON public.teams(org_id)", ()),
+    # SQLite migration 051: shared org/team storage quotas used by upload admission.
     (
         """
-        CREATE TABLE IF NOT EXISTS team_members (
-            team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        CREATE TABLE IF NOT EXISTS public.storage_quotas (
+            id SERIAL PRIMARY KEY,
+            org_id INTEGER REFERENCES public.organizations(id) ON DELETE CASCADE,
+            team_id INTEGER REFERENCES public.teams(id) ON DELETE CASCADE,
+            quota_mb INTEGER NOT NULL DEFAULT 10240,
+            used_mb DOUBLE PRECISION DEFAULT 0,
+            soft_limit_pct INTEGER DEFAULT 80,
+            hard_limit_pct INTEGER DEFAULT 100,
+            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+            CHECK ((org_id IS NOT NULL AND team_id IS NULL) OR
+                   (org_id IS NULL AND team_id IS NOT NULL) OR
+                   (org_id IS NULL AND team_id IS NULL))
+        )
+        """,
+        (),
+    ),
+    ("CREATE INDEX IF NOT EXISTS idx_storage_quotas_org_id ON public.storage_quotas(org_id)", ()),
+    ("CREATE INDEX IF NOT EXISTS idx_storage_quotas_team_id ON public.storage_quotas(team_id)", ()),
+    (
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_storage_quotas_org_unique "
+        "ON public.storage_quotas(org_id) WHERE org_id IS NOT NULL",
+        (),
+    ),
+    (
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_storage_quotas_team_unique "
+        "ON public.storage_quotas(team_id) WHERE team_id IS NOT NULL",
+        (),
+    ),
+    (
+        """
+        CREATE TABLE IF NOT EXISTS public.team_members (
+            team_id INTEGER NOT NULL REFERENCES public.teams(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
             role VARCHAR(32) DEFAULT 'member',
             status VARCHAR(32) DEFAULT 'active',
-            added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            added_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (team_id, user_id)
         )
         """,
         (),
     ),
-    ("CREATE INDEX IF NOT EXISTS idx_team_members_user ON team_members(user_id)", ()),
+    ("CREATE INDEX IF NOT EXISTS idx_team_members_user ON public.team_members(user_id)", ()),
+    # Profile candidate overrides depend on the hierarchy above.
+    (
+        """
+        CREATE TABLE IF NOT EXISTS public.user_config_overrides (
+            user_id INTEGER NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+            key TEXT NOT NULL,
+            value_json TEXT,
+            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            created_by INTEGER,
+            updated_by INTEGER,
+            PRIMARY KEY (user_id, key)
+        )
+        """,
+        (),
+    ),
+    ("CREATE INDEX IF NOT EXISTS idx_user_config_overrides_user_id ON public.user_config_overrides(user_id)", ()),
+    ("CREATE INDEX IF NOT EXISTS idx_user_config_overrides_key ON public.user_config_overrides(key)", ()),
+    (
+        """
+        CREATE TABLE IF NOT EXISTS public.org_config_overrides (
+            org_id INTEGER NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+            key TEXT NOT NULL,
+            value_json TEXT,
+            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            created_by INTEGER,
+            updated_by INTEGER,
+            PRIMARY KEY (org_id, key)
+        )
+        """,
+        (),
+    ),
+    ("CREATE INDEX IF NOT EXISTS idx_org_config_overrides_org_id ON public.org_config_overrides(org_id)", ()),
+    ("CREATE INDEX IF NOT EXISTS idx_org_config_overrides_key ON public.org_config_overrides(key)", ()),
+    (
+        """
+        CREATE TABLE IF NOT EXISTS public.team_config_overrides (
+            team_id INTEGER NOT NULL REFERENCES public.teams(id) ON DELETE CASCADE,
+            key TEXT NOT NULL,
+            value_json TEXT,
+            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            created_by INTEGER,
+            updated_by INTEGER,
+            PRIMARY KEY (team_id, key)
+        )
+        """,
+        (),
+    ),
+    ("CREATE INDEX IF NOT EXISTS idx_team_config_overrides_team_id ON public.team_config_overrides(team_id)", ()),
+    ("CREATE INDEX IF NOT EXISTS idx_team_config_overrides_key ON public.team_config_overrides(key)", ()),
     (
         """
         CREATE TABLE IF NOT EXISTS org_invites (
@@ -1412,6 +1510,7 @@ _CREATE_API_KEYS_TABLES = [
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMP", ()),
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS revoked_by INTEGER", ()),
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS revoke_reason TEXT", ()),
+    ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ", ()),
     # Virtual key fields
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS is_virtual BOOLEAN DEFAULT FALSE", ()),
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS parent_key_id INTEGER REFERENCES api_keys(id)", ()),
@@ -1803,6 +1902,7 @@ _CREATE_LLM_PROVIDER_OVERRIDES = [
     ),
     ("ALTER TABLE llm_provider_overrides ADD COLUMN IF NOT EXISTS is_enabled BOOLEAN", ()),
     ("ALTER TABLE llm_provider_overrides ADD COLUMN IF NOT EXISTS allowed_models TEXT", ()),
+    ("ALTER TABLE llm_provider_overrides ADD COLUMN IF NOT EXISTS denied_models TEXT", ()),
     ("ALTER TABLE llm_provider_overrides ADD COLUMN IF NOT EXISTS config_json TEXT", ()),
     ("ALTER TABLE llm_provider_overrides ADD COLUMN IF NOT EXISTS secret_blob TEXT", ()),
     ("ALTER TABLE llm_provider_overrides ADD COLUMN IF NOT EXISTS api_key_hint TEXT", ()),
@@ -1893,7 +1993,8 @@ _CREATE_USAGE_TABLES = [
             prompt_fingerprint TEXT,
             prompt_fingerprint_version TEXT,
             world_book_fingerprint TEXT,
-            raw_usage_metadata_json TEXT
+            raw_usage_metadata_json TEXT,
+            credential_source TEXT
         )
         """,
         (),
@@ -1913,8 +2014,90 @@ _CREATE_USAGE_TABLES = [
     ("ALTER TABLE llm_usage_log ADD COLUMN IF NOT EXISTS prompt_fingerprint_version TEXT", ()),
     ("ALTER TABLE llm_usage_log ADD COLUMN IF NOT EXISTS world_book_fingerprint TEXT", ()),
     ("ALTER TABLE llm_usage_log ADD COLUMN IF NOT EXISTS raw_usage_metadata_json TEXT", ()),
+    ("ALTER TABLE llm_usage_log ADD COLUMN IF NOT EXISTS credential_source TEXT", ()),
+    ("ALTER TABLE llm_usage_log ADD COLUMN IF NOT EXISTS billing_org_id BIGINT", ()),
+    (
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_usage_mcp_execution "
+        "ON llm_usage_log(request_id) "
+        "WHERE operation = 'mcp_model_completion' AND request_id IS NOT NULL",
+        (),
+    ),
+    (
+        """
+        CREATE TABLE IF NOT EXISTS provider_usage_scope_locks (
+            billing_scope_type TEXT NOT NULL CHECK (billing_scope_type IN ('user', 'team', 'org')),
+            billing_scope_id BIGINT NOT NULL CHECK (billing_scope_id > 0),
+            PRIMARY KEY (billing_scope_type, billing_scope_id)
+        )
+        """,
+        (),
+    ),
+    (
+        """
+        CREATE TABLE IF NOT EXISTS provider_usage_reservations (
+            execution_id TEXT PRIMARY KEY CHECK (execution_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'),
+            insertion_owner TEXT,
+            user_id BIGINT NOT NULL CHECK (user_id > 0),
+            active_team_id BIGINT CHECK (active_team_id IS NULL OR active_team_id > 0),
+            active_organization_id BIGINT CHECK (active_organization_id IS NULL OR active_organization_id > 0),
+            billing_scope_type TEXT NOT NULL CHECK (billing_scope_type IN ('user', 'team', 'org')),
+            billing_scope_id BIGINT NOT NULL CHECK (billing_scope_id > 0),
+            provider TEXT NOT NULL CHECK (length(trim(provider)) > 0),
+            model TEXT NOT NULL CHECK (length(trim(model)) > 0),
+            credential_source TEXT CHECK (
+                credential_source IS NULL
+                OR credential_source IN ('user', 'team', 'org', 'server_default', 'user_unmetered')
+            ),
+            reserved_input_tokens BIGINT NOT NULL CHECK (reserved_input_tokens >= 0),
+            reserved_output_tokens BIGINT NOT NULL CHECK (reserved_output_tokens >= 0),
+            reserved_cost_units BIGINT NOT NULL CHECK (reserved_cost_units >= 0),
+            actual_input_tokens BIGINT CHECK (actual_input_tokens IS NULL OR actual_input_tokens BETWEEN 0 AND reserved_input_tokens),
+            actual_output_tokens BIGINT CHECK (actual_output_tokens IS NULL OR actual_output_tokens BETWEEN 0 AND reserved_output_tokens),
+            actual_cost_units BIGINT CHECK (actual_cost_units IS NULL OR actual_cost_units BETWEEN 0 AND reserved_cost_units),
+            state TEXT NOT NULL CHECK (state IN ('reserved', 'dispatched', 'ambiguous', 'reconciled', 'released')),
+            created_at TIMESTAMPTZ NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL,
+            dispatched_at TIMESTAMPTZ,
+            resolved_at TIMESTAMPTZ,
+            CHECK (reserved_input_tokens <= 9223372036854775807 - reserved_output_tokens),
+            CHECK (
+                (active_organization_id IS NOT NULL AND billing_scope_type = 'org' AND billing_scope_id = active_organization_id)
+                OR (active_organization_id IS NULL AND active_team_id IS NOT NULL AND billing_scope_type = 'team' AND billing_scope_id = active_team_id)
+                OR (active_organization_id IS NULL AND active_team_id IS NULL AND billing_scope_type = 'user' AND billing_scope_id = user_id)
+            ),
+            CHECK (
+                (state = 'reconciled' AND actual_input_tokens IS NOT NULL AND actual_output_tokens IS NOT NULL AND actual_cost_units IS NOT NULL)
+                OR (state != 'reconciled' AND actual_input_tokens IS NULL AND actual_output_tokens IS NULL AND actual_cost_units IS NULL)
+            ),
+            CHECK ((state IN ('released', 'reconciled') AND resolved_at IS NOT NULL) OR (state NOT IN ('released', 'reconciled') AND resolved_at IS NULL)),
+            CHECK ((state IN ('reserved', 'released') AND dispatched_at IS NULL) OR (state NOT IN ('reserved', 'released') AND dispatched_at IS NOT NULL))
+        )
+        """,
+        (),
+    ),
+    (
+        "ALTER TABLE provider_usage_reservations ADD COLUMN IF NOT EXISTS insertion_owner TEXT",
+        (),
+    ),
+    (
+        "ALTER TABLE provider_usage_reservations ADD COLUMN IF NOT EXISTS credential_source TEXT "
+        "CHECK (credential_source IS NULL "
+        "OR credential_source IN ('user', 'team', 'org', 'server_default', 'user_unmetered'))",
+        (),
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_provider_usage_reservations_scope "
+        "ON provider_usage_reservations(billing_scope_type, billing_scope_id, state)",
+        (),
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_provider_usage_reservations_user_state "
+        "ON provider_usage_reservations(user_id, state)",
+        (),
+    ),
     ("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_ts ON llm_usage_log(ts)", ()),
     ("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_user ON llm_usage_log(user_id)", ()),
+    ("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_user_ts ON llm_usage_log(user_id, ts)", ()),
     ("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_provider_model ON llm_usage_log(provider, model)", ()),
     ("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_op_ts ON llm_usage_log(operation, ts)", ()),
     ("CREATE INDEX IF NOT EXISTS idx_llm_usage_log_key_ts ON llm_usage_log(key_id, ts)", ()),
@@ -2532,6 +2715,786 @@ async def ensure_byok_validation_runs_table_pg(pool: DatabasePool | None = None)
         return False
 
 
+CANONICAL_ADMIN_WEBHOOK_POSTGRES_DDL = (
+    """
+    CREATE TABLE IF NOT EXISTS admin_webhook_sequences (
+        name TEXT PRIMARY KEY CHECK (char_length(name) BETWEEN 1 AND 64),
+        next_value BIGINT NOT NULL CHECK (next_value BETWEEN 1 AND 9223372036854775807)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_webhook_registrations (
+        id BIGINT PRIMARY KEY CHECK (id BETWEEN 1 AND 9223372036854775807),
+        description TEXT NOT NULL DEFAULT '' CHECK (char_length(description) <= 500),
+        target_ciphertext_json TEXT NOT NULL CHECK (
+            jsonb_typeof(target_ciphertext_json::jsonb) = 'object'
+            AND octet_length(target_ciphertext_json) <= 8192
+        ),
+        target_key_id TEXT NOT NULL CHECK (char_length(target_key_id) BETWEEN 1 AND 128),
+        target_hostname TEXT NOT NULL CHECK (char_length(target_hostname) BETWEEN 1 AND 253),
+        target_display TEXT NOT NULL CHECK (octet_length(target_display) BETWEEN 1 AND 512),
+        event_types_json TEXT NOT NULL CHECK (
+            jsonb_typeof(event_types_json::jsonb) = 'array'
+            AND octet_length(event_types_json) BETWEEN 2 AND 4096
+        ),
+        active BOOLEAN NOT NULL DEFAULT FALSE,
+        timeout_seconds INTEGER NOT NULL DEFAULT 10 CHECK (timeout_seconds BETWEEN 1 AND 30),
+        delivery_config_version BIGINT NOT NULL DEFAULT 1 CHECK (delivery_config_version >= 1),
+        target_version BIGINT NOT NULL DEFAULT 1 CHECK (target_version >= 1),
+        secret_ciphertext_json TEXT NOT NULL CHECK (
+            jsonb_typeof(secret_ciphertext_json::jsonb) = 'object'
+            AND octet_length(secret_ciphertext_json) <= 8192
+        ),
+        secret_key_id TEXT NOT NULL CHECK (char_length(secret_key_id) BETWEEN 1 AND 128),
+        secret_version BIGINT NOT NULL DEFAULT 1 CHECK (secret_version >= 1),
+        secret_rotation_required BOOLEAN NOT NULL DEFAULT FALSE,
+        revision BIGINT NOT NULL DEFAULT 1 CHECK (revision >= 1),
+        created_by_user_id BIGINT NOT NULL CHECK (created_by_user_id >= 1),
+        updated_by_user_id BIGINT NOT NULL CHECK (updated_by_user_id >= 1),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        deleted_at TIMESTAMPTZ,
+        deleted_by_user_id BIGINT CHECK (deleted_by_user_id IS NULL OR deleted_by_user_id >= 1),
+        CHECK (
+            (deleted_at IS NULL AND deleted_by_user_id IS NULL)
+            OR (deleted_at IS NOT NULL AND deleted_by_user_id IS NOT NULL)
+        )
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_webhook_events (
+        id TEXT PRIMARY KEY CHECK (char_length(id) BETWEEN 1 AND 128),
+        event_type TEXT NOT NULL CHECK (char_length(event_type) BETWEEN 1 AND 64),
+        api_version TEXT NOT NULL CHECK (char_length(api_version) BETWEEN 1 AND 32),
+        source_kind TEXT NOT NULL CHECK (source_kind IN ('aggregate', 'command')),
+        aggregate_type TEXT CHECK (aggregate_type IS NULL OR char_length(aggregate_type) BETWEEN 1 AND 64),
+        aggregate_id TEXT CHECK (aggregate_id IS NULL OR char_length(aggregate_id) BETWEEN 1 AND 255),
+        aggregate_version TEXT CHECK (aggregate_version IS NULL OR char_length(aggregate_version) BETWEEN 1 AND 255),
+        source_command_id TEXT CHECK (source_command_id IS NULL OR char_length(source_command_id) BETWEEN 1 AND 255),
+        source_component TEXT NOT NULL CHECK (char_length(source_component) BETWEEN 1 AND 64),
+        source_request_id TEXT CHECK (source_request_id IS NULL OR char_length(source_request_id) BETWEEN 1 AND 128),
+        body_ciphertext_json TEXT NOT NULL CHECK (
+            jsonb_typeof(body_ciphertext_json::jsonb) = 'object'
+            AND octet_length(body_ciphertext_json) <= 131072
+        ),
+        body_key_id TEXT NOT NULL CHECK (char_length(body_key_id) BETWEEN 1 AND 128),
+        body_size_bytes INTEGER NOT NULL CHECK (body_size_bytes BETWEEN 0 AND 65536),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (
+            (
+                source_kind = 'aggregate'
+                AND aggregate_type IS NOT NULL
+                AND aggregate_id IS NOT NULL
+                AND aggregate_version IS NOT NULL
+                AND source_command_id IS NULL
+            )
+            OR (
+                source_kind = 'command'
+                AND aggregate_type IS NULL
+                AND aggregate_id IS NULL
+                AND aggregate_version IS NULL
+                AND source_command_id IS NOT NULL
+            )
+        )
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_webhook_deliveries (
+        id TEXT PRIMARY KEY CHECK (char_length(id) BETWEEN 1 AND 128),
+        event_id TEXT NOT NULL REFERENCES admin_webhook_events(id) ON DELETE RESTRICT,
+        webhook_id BIGINT NOT NULL REFERENCES admin_webhook_registrations(id) ON DELETE RESTRICT,
+        kind TEXT NOT NULL CHECK (kind IN ('automatic', 'manual', 'test')),
+        delivery_config_version BIGINT NOT NULL CHECK (delivery_config_version >= 1),
+        secret_version BIGINT NOT NULL CHECK (secret_version >= 1),
+        jobs_job_id TEXT CHECK (jobs_job_id IS NULL OR char_length(jobs_job_id) BETWEEN 1 AND 255),
+        enqueue_claim_token TEXT CHECK (enqueue_claim_token IS NULL OR char_length(enqueue_claim_token) BETWEEN 1 AND 255),
+        enqueue_claim_expires_at TIMESTAMPTZ,
+        state TEXT NOT NULL CHECK (
+            state IN (
+                'pending', 'enqueue_claimed', 'queued', 'processing',
+                'retry_wait', 'succeeded', 'dead', 'canceled', 'superseded'
+            )
+        ),
+        attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 4),
+        current_attempt_id TEXT CHECK (current_attempt_id IS NULL OR char_length(current_attempt_id) BETWEEN 1 AND 128),
+        status_code INTEGER CHECK (status_code IS NULL OR status_code BETWEEN 100 AND 599),
+        latency_ms BIGINT CHECK (latency_ms IS NULL OR latency_ms >= 0),
+        reason_code TEXT CHECK (reason_code IS NULL OR char_length(reason_code) BETWEEN 1 AND 128),
+        pending_jobs_disposition TEXT CHECK (
+            pending_jobs_disposition IS NULL
+            OR pending_jobs_disposition IN ('complete', 'retry', 'fail', 'cancel', 'defer')
+        ),
+        pending_jobs_disposition_delay_seconds INTEGER CHECK (
+            pending_jobs_disposition_delay_seconds IS NULL
+            OR pending_jobs_disposition_delay_seconds BETWEEN 1 AND 1800
+        ),
+        jobs_disposition_applied BOOLEAN NOT NULL DEFAULT FALSE,
+        completed_after_config_change BOOLEAN NOT NULL DEFAULT FALSE,
+        terminal_at TIMESTAMPTZ,
+        expires_at TIMESTAMPTZ NOT NULL,
+        redelivery_of_id TEXT REFERENCES admin_webhook_deliveries(id) ON DELETE RESTRICT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (
+            (enqueue_claim_token IS NULL AND enqueue_claim_expires_at IS NULL)
+            OR (enqueue_claim_token IS NOT NULL AND enqueue_claim_expires_at IS NOT NULL)
+        ),
+        CHECK (
+            (pending_jobs_disposition IS NULL AND pending_jobs_disposition_delay_seconds IS NULL)
+            OR (
+                pending_jobs_disposition = 'retry'
+                AND pending_jobs_disposition_delay_seconds IS NOT NULL
+            )
+            OR (
+                pending_jobs_disposition IN ('complete', 'fail', 'cancel', 'defer')
+                AND pending_jobs_disposition_delay_seconds IS NULL
+            )
+        ),
+        CHECK (NOT jobs_disposition_applied OR pending_jobs_disposition IS NOT NULL),
+        CHECK (
+            (
+                state IN ('succeeded', 'dead', 'canceled', 'superseded')
+                AND terminal_at IS NOT NULL
+            )
+            OR (
+                state NOT IN ('succeeded', 'dead', 'canceled', 'superseded')
+                AND terminal_at IS NULL
+            )
+        ),
+        CHECK (kind != 'automatic' OR redelivery_of_id IS NULL),
+        CHECK (redelivery_of_id IS NULL OR redelivery_of_id != id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_webhook_delivery_attempts (
+        id TEXT PRIMARY KEY CHECK (char_length(id) BETWEEN 1 AND 128),
+        delivery_id TEXT NOT NULL REFERENCES admin_webhook_deliveries(id) ON DELETE CASCADE,
+        attempt_number INTEGER NOT NULL CHECK (attempt_number BETWEEN 1 AND 4),
+        jobs_job_id TEXT CHECK (jobs_job_id IS NULL OR char_length(jobs_job_id) BETWEEN 1 AND 255),
+        jobs_lease_id TEXT CHECK (jobs_lease_id IS NULL OR char_length(jobs_lease_id) BETWEEN 1 AND 255),
+        test_attempt_token TEXT CHECK (test_attempt_token IS NULL OR char_length(test_attempt_token) BETWEEN 1 AND 255),
+        started_at TIMESTAMPTZ NOT NULL,
+        finished_at TIMESTAMPTZ,
+        state TEXT NOT NULL CHECK (
+            state IN (
+                'processing', 'succeeded', 'retryable', 'failed',
+                'canceled', 'superseded', 'outcome_unknown'
+            )
+        ),
+        status_code INTEGER CHECK (status_code IS NULL OR status_code BETWEEN 100 AND 599),
+        latency_ms BIGINT CHECK (latency_ms IS NULL OR latency_ms >= 0),
+        reason_code TEXT CHECK (reason_code IS NULL OR char_length(reason_code) BETWEEN 1 AND 128),
+        requested_retry_delay_seconds INTEGER CHECK (
+            requested_retry_delay_seconds IS NULL
+            OR requested_retry_delay_seconds BETWEEN 1 AND 1800
+        ),
+        jobs_disposition_applied BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (delivery_id, attempt_number),
+        CHECK (
+            (
+                jobs_job_id IS NOT NULL
+                AND jobs_lease_id IS NOT NULL
+                AND test_attempt_token IS NULL
+            )
+            OR (
+                jobs_job_id IS NULL
+                AND jobs_lease_id IS NULL
+                AND test_attempt_token IS NOT NULL
+            )
+        ),
+        CHECK (
+            (state = 'processing' AND finished_at IS NULL)
+            OR (state != 'processing' AND finished_at IS NOT NULL)
+        ),
+        CONSTRAINT admin_webhook_attempt_retry_delay_state CHECK (
+            (state = 'retryable' AND requested_retry_delay_seconds IS NOT NULL)
+            OR (
+                state = 'outcome_unknown'
+                AND (
+                    requested_retry_delay_seconds IS NULL
+                    OR requested_retry_delay_seconds BETWEEN 1 AND 1800
+                )
+            )
+            OR (
+                state NOT IN ('retryable', 'outcome_unknown')
+                AND requested_retry_delay_seconds IS NULL
+            )
+        )
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_webhook_idempotency (
+        id BIGSERIAL PRIMARY KEY,
+        lookup_digest TEXT NOT NULL UNIQUE CHECK (lookup_digest ~ '^sha256:[0-9a-f]{64}$'),
+        actor_id TEXT NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 128),
+        operation TEXT NOT NULL CHECK (char_length(operation) BETWEEN 1 AND 64),
+        route TEXT NOT NULL CHECK (char_length(route) BETWEEN 1 AND 512),
+        webhook_id BIGINT CHECK (webhook_id IS NULL OR webhook_id >= 1),
+        delivery_id TEXT CHECK (delivery_id IS NULL OR char_length(delivery_id) BETWEEN 1 AND 128),
+        request_fingerprint TEXT NOT NULL CHECK (
+            request_fingerprint ~ '^hmac-sha256:[0-9a-f]{64}$'
+        ),
+        state TEXT NOT NULL CHECK (state IN ('in_progress', 'completed')),
+        resource_id BIGINT CHECK (resource_id IS NULL OR resource_id >= 1),
+        resource_version BIGINT CHECK (resource_version IS NULL OR resource_version >= 1),
+        secret_version BIGINT CHECK (secret_version IS NULL OR secret_version >= 1),
+        replay_secret_ciphertext_json TEXT CHECK (
+            replay_secret_ciphertext_json IS NULL
+            OR (
+                jsonb_typeof(replay_secret_ciphertext_json::jsonb) = 'object'
+                AND octet_length(replay_secret_ciphertext_json) <= 8192
+            )
+        ),
+        replay_secret_key_id TEXT CHECK (
+            replay_secret_key_id IS NULL OR char_length(replay_secret_key_id) BETWEEN 1 AND 128
+        ),
+        test_delivery_id TEXT CHECK (test_delivery_id IS NULL OR char_length(test_delivery_id) BETWEEN 1 AND 128),
+        test_attempt_id TEXT CHECK (test_attempt_id IS NULL OR char_length(test_attempt_id) BETWEEN 1 AND 128),
+        response_status INTEGER CHECK (response_status IS NULL OR response_status BETWEEN 100 AND 599),
+        response_metadata_json TEXT CHECK (
+            response_metadata_json IS NULL
+            OR (
+                jsonb_typeof(response_metadata_json::jsonb) = 'object'
+                AND octet_length(response_metadata_json) <= 16384
+            )
+        ),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        expires_at TIMESTAMPTZ NOT NULL,
+        CHECK (
+            (replay_secret_ciphertext_json IS NULL AND replay_secret_key_id IS NULL)
+            OR (replay_secret_ciphertext_json IS NOT NULL AND replay_secret_key_id IS NOT NULL)
+        ),
+        CHECK (
+            (test_delivery_id IS NULL AND test_attempt_id IS NULL)
+            OR (test_delivery_id IS NOT NULL AND test_attempt_id IS NOT NULL)
+        )
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_webhook_migration_state (
+        singleton_id SMALLINT PRIMARY KEY CHECK (singleton_id = 1),
+        schema_version INTEGER NOT NULL CHECK (schema_version = 1),
+        state_revision BIGINT NOT NULL DEFAULT 1 CHECK (state_revision >= 1),
+        phase TEXT NOT NULL CHECK (
+            phase IN (
+                'migration_pending', 'artifacts_pending', 'artifacts_ready',
+                'database_committed', 'complete'
+            )
+        ),
+        import_operation_id TEXT CHECK (import_operation_id IS NULL OR char_length(import_operation_id) BETWEEN 1 AND 128),
+        import_operator_id BIGINT CHECK (import_operator_id IS NULL OR import_operator_id >= 1),
+        import_started_at TIMESTAMPTZ,
+        import_approved_at TIMESTAMPTZ,
+        artifacts_ready_at TIMESTAMPTZ,
+        database_committed_at TIMESTAMPTZ,
+        fingerprint_key_id TEXT CHECK (fingerprint_key_id IS NULL OR char_length(fingerprint_key_id) BETWEEN 1 AND 128),
+        active_primary_key_id TEXT CHECK (active_primary_key_id IS NULL OR char_length(active_primary_key_id) BETWEEN 1 AND 128),
+        system_ops_webhook_fingerprint TEXT CHECK (
+            system_ops_webhook_fingerprint IS NULL
+            OR system_ops_webhook_fingerprint ~ '^hmac-sha256:[0-9a-f]{64}$'
+        ),
+        legacy_table_fingerprint TEXT CHECK (
+            legacy_table_fingerprint IS NULL
+            OR legacy_table_fingerprint ~ '^hmac-sha256:[0-9a-f]{64}$'
+        ),
+        source_mapping_json TEXT NOT NULL DEFAULT '{}' CHECK (
+            jsonb_typeof(source_mapping_json::jsonb) = 'object'
+            AND octet_length(source_mapping_json) <= 1048576
+        ),
+        redacted_report_digest TEXT CHECK (
+            redacted_report_digest IS NULL
+            OR redacted_report_digest ~ '^sha256:[0-9a-f]{64}$'
+        ),
+        protected_backup_ciphertext_digest TEXT CHECK (
+            protected_backup_ciphertext_digest IS NULL
+            OR protected_backup_ciphertext_digest ~ '^sha256:[0-9a-f]{64}$'
+        ),
+        source_rejections_json TEXT NOT NULL DEFAULT '[]' CHECK (
+            jsonb_typeof(source_rejections_json::jsonb) = 'array'
+            AND octet_length(source_rejections_json) <= 1048576
+        ),
+        completed_at TIMESTAMPTZ,
+        active_report_path TEXT CHECK (active_report_path IS NULL OR octet_length(active_report_path) BETWEEN 1 AND 4096),
+        active_backup_path TEXT CHECK (active_backup_path IS NULL OR octet_length(active_backup_path) BETWEEN 1 AND 4096),
+        active_key_path TEXT CHECK (active_key_path IS NULL OR octet_length(active_key_path) BETWEEN 1 AND 4096),
+        staging_report_path TEXT CHECK (staging_report_path IS NULL OR octet_length(staging_report_path) BETWEEN 1 AND 4096),
+        staging_backup_path TEXT CHECK (staging_backup_path IS NULL OR octet_length(staging_backup_path) BETWEEN 1 AND 4096),
+        staging_key_path TEXT CHECK (staging_key_path IS NULL OR octet_length(staging_key_path) BETWEEN 1 AND 4096),
+        report_owner_id BIGINT CHECK (report_owner_id IS NULL OR report_owner_id >= 0),
+        report_group_id BIGINT CHECK (report_group_id IS NULL OR report_group_id >= 0),
+        report_mode INTEGER CHECK (report_mode IS NULL OR report_mode = 384),
+        report_file_identity TEXT CHECK (report_file_identity IS NULL OR char_length(report_file_identity) BETWEEN 1 AND 255),
+        backup_owner_id BIGINT CHECK (backup_owner_id IS NULL OR backup_owner_id >= 0),
+        backup_group_id BIGINT CHECK (backup_group_id IS NULL OR backup_group_id >= 0),
+        backup_mode INTEGER CHECK (backup_mode IS NULL OR backup_mode = 384),
+        backup_file_identity TEXT CHECK (backup_file_identity IS NULL OR char_length(backup_file_identity) BETWEEN 1 AND 255),
+        rollback_key_owner_id BIGINT CHECK (rollback_key_owner_id IS NULL OR rollback_key_owner_id >= 0),
+        rollback_key_group_id BIGINT CHECK (rollback_key_group_id IS NULL OR rollback_key_group_id >= 0),
+        rollback_key_mode INTEGER CHECK (rollback_key_mode IS NULL OR rollback_key_mode = 384),
+        rollback_key_file_identity TEXT CHECK (rollback_key_file_identity IS NULL OR char_length(rollback_key_file_identity) BETWEEN 1 AND 255),
+        rollback_expires_at TIMESTAMPTZ,
+        rollback_retirement_phase TEXT NOT NULL DEFAULT 'not_applicable' CHECK (
+            rollback_retirement_phase IN (
+                'not_applicable', 'retained',
+                'rollback_retirement_in_progress', 'retired'
+            )
+        ),
+        rollback_retirement_operator_id BIGINT CHECK (
+            rollback_retirement_operator_id IS NULL OR rollback_retirement_operator_id >= 1
+        ),
+        rollback_retirement_started_at TIMESTAMPTZ,
+        rollback_retirement_completed_at TIMESTAMPTZ,
+        expected_ciphertext_digest TEXT CHECK (
+            expected_ciphertext_digest IS NULL
+            OR expected_ciphertext_digest ~ '^sha256:[0-9a-f]{64}$'
+        ),
+        first_canonical_activity_at TIMESTAMPTZ,
+        first_canonical_activity_kind TEXT CHECK (
+            first_canonical_activity_kind IS NULL
+            OR first_canonical_activity_kind IN (
+                'registration_mutation', 'event_capture', 'delivery_attempt'
+            )
+        ),
+        rotation_operation_id TEXT CHECK (rotation_operation_id IS NULL OR char_length(rotation_operation_id) BETWEEN 1 AND 128),
+        rotation_source_key_id TEXT CHECK (rotation_source_key_id IS NULL OR char_length(rotation_source_key_id) BETWEEN 1 AND 128),
+        rotation_target_key_id TEXT CHECK (rotation_target_key_id IS NULL OR char_length(rotation_target_key_id) BETWEEN 1 AND 128),
+        rotation_phase TEXT CHECK (
+            rotation_phase IS NULL
+            OR rotation_phase IN (
+                'rewriting', 'verifying', 'awaiting_primary_cutover', 'complete'
+            )
+        ),
+        rotation_table_cursor TEXT CHECK (rotation_table_cursor IS NULL OR char_length(rotation_table_cursor) BETWEEN 1 AND 128),
+        rotation_key_cursor TEXT CHECK (rotation_key_cursor IS NULL OR char_length(rotation_key_cursor) BETWEEN 1 AND 255),
+        rotation_processed_count BIGINT NOT NULL DEFAULT 0 CHECK (rotation_processed_count >= 0),
+        rotation_verified_count BIGINT NOT NULL DEFAULT 0 CHECK (rotation_verified_count >= 0),
+        rotation_started_at TIMESTAMPTZ,
+        rotation_completed_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CHECK (
+            (first_canonical_activity_at IS NULL AND first_canonical_activity_kind IS NULL)
+            OR (first_canonical_activity_at IS NOT NULL AND first_canonical_activity_kind IS NOT NULL)
+        ),
+        CHECK (
+            system_ops_webhook_fingerprint IS NULL
+            OR fingerprint_key_id IS NOT NULL
+        ),
+        CHECK (legacy_table_fingerprint IS NULL OR fingerprint_key_id IS NOT NULL),
+        CHECK (
+            (
+                phase = 'migration_pending'
+                AND import_operation_id IS NULL
+                AND import_operator_id IS NULL
+                AND import_started_at IS NULL
+                AND import_approved_at IS NULL
+                AND artifacts_ready_at IS NULL
+                AND database_committed_at IS NULL
+                AND fingerprint_key_id IS NULL
+                AND active_primary_key_id IS NULL
+                AND system_ops_webhook_fingerprint IS NULL
+                AND legacy_table_fingerprint IS NULL
+                AND redacted_report_digest IS NULL
+                AND protected_backup_ciphertext_digest IS NULL
+                AND completed_at IS NULL
+                AND active_report_path IS NULL
+                AND active_backup_path IS NULL
+                AND active_key_path IS NULL
+                AND staging_report_path IS NULL
+                AND staging_backup_path IS NULL
+                AND staging_key_path IS NULL
+                AND report_owner_id IS NULL
+                AND report_group_id IS NULL
+                AND report_mode IS NULL
+                AND report_file_identity IS NULL
+                AND backup_owner_id IS NULL
+                AND backup_group_id IS NULL
+                AND backup_mode IS NULL
+                AND backup_file_identity IS NULL
+                AND rollback_key_owner_id IS NULL
+                AND rollback_key_group_id IS NULL
+                AND rollback_key_mode IS NULL
+                AND rollback_key_file_identity IS NULL
+                AND rollback_expires_at IS NULL
+                AND rollback_retirement_phase = 'not_applicable'
+                AND expected_ciphertext_digest IS NULL
+            )
+            OR (
+                phase != 'migration_pending'
+                AND import_operation_id ~ '^whmig_[0-9a-f]{32}$'
+                AND import_operator_id IS NOT NULL
+                AND import_started_at IS NOT NULL
+                AND import_approved_at IS NOT NULL
+                AND fingerprint_key_id IS NOT NULL
+                AND active_primary_key_id IS NOT NULL
+                AND system_ops_webhook_fingerprint IS NOT NULL
+                AND legacy_table_fingerprint IS NOT NULL
+                AND redacted_report_digest IS NOT NULL
+                AND active_report_path IS NOT NULL
+                AND staging_report_path IS NOT NULL
+                AND report_owner_id IS NOT NULL
+                AND report_group_id IS NOT NULL
+                AND report_mode = 384
+                AND report_file_identity IS NOT NULL
+            )
+        ),
+        CHECK (
+            (
+                active_backup_path IS NULL
+                AND active_key_path IS NULL
+                AND staging_backup_path IS NULL
+                AND staging_key_path IS NULL
+                AND backup_owner_id IS NULL
+                AND backup_group_id IS NULL
+                AND backup_mode IS NULL
+                AND backup_file_identity IS NULL
+                AND rollback_key_owner_id IS NULL
+                AND rollback_key_group_id IS NULL
+                AND rollback_key_mode IS NULL
+                AND rollback_key_file_identity IS NULL
+                AND protected_backup_ciphertext_digest IS NULL
+                AND expected_ciphertext_digest IS NULL
+            )
+            OR (
+                active_backup_path IS NOT NULL
+                AND active_key_path IS NOT NULL
+                AND staging_backup_path IS NOT NULL
+                AND staging_key_path IS NOT NULL
+                AND backup_owner_id IS NOT NULL
+                AND backup_group_id IS NOT NULL
+                AND backup_mode = 384
+                AND backup_file_identity IS NOT NULL
+                AND rollback_key_owner_id IS NOT NULL
+                AND rollback_key_group_id IS NOT NULL
+                AND rollback_key_mode = 384
+                AND rollback_key_file_identity IS NOT NULL
+            )
+        ),
+        CHECK (
+            phase != 'artifacts_ready'
+            OR (
+                active_backup_path IS NOT NULL
+                AND artifacts_ready_at IS NOT NULL
+                AND protected_backup_ciphertext_digest IS NOT NULL
+                AND expected_ciphertext_digest IS NOT NULL
+            )
+        ),
+        CHECK (
+            artifacts_ready_at IS NULL
+            OR (
+                active_backup_path IS NOT NULL
+                AND protected_backup_ciphertext_digest IS NOT NULL
+                AND expected_ciphertext_digest IS NOT NULL
+            )
+        ),
+        CHECK (
+            (
+                phase IN ('database_committed', 'complete')
+                AND database_committed_at IS NOT NULL
+            )
+            OR (
+                phase NOT IN ('database_committed', 'complete')
+                AND database_committed_at IS NULL
+            )
+        ),
+        CHECK (
+            (phase = 'complete' AND completed_at IS NOT NULL)
+            OR (phase != 'complete' AND completed_at IS NULL)
+        ),
+        CHECK (
+            phase = 'complete'
+            OR rotation_phase IS NULL
+            OR rotation_phase = 'complete'
+        ),
+        CHECK (
+            (
+                rotation_phase IS NULL
+                AND rotation_operation_id IS NULL
+                AND rotation_source_key_id IS NULL
+                AND rotation_target_key_id IS NULL
+                AND rotation_table_cursor IS NULL
+                AND rotation_key_cursor IS NULL
+                AND rotation_processed_count = 0
+                AND rotation_verified_count = 0
+                AND rotation_started_at IS NULL
+                AND rotation_completed_at IS NULL
+            )
+            OR (
+                rotation_phase IS NOT NULL
+                AND rotation_operation_id IS NOT NULL
+                AND rotation_source_key_id IS NOT NULL
+                AND rotation_target_key_id IS NOT NULL
+                AND rotation_source_key_id != rotation_target_key_id
+                AND rotation_started_at IS NOT NULL
+                AND (
+                    (rotation_phase = 'complete' AND rotation_completed_at IS NOT NULL)
+                    OR (rotation_phase != 'complete' AND rotation_completed_at IS NULL)
+                )
+            )
+        ),
+        CHECK (
+            (
+                rollback_retirement_phase IN ('not_applicable', 'retained')
+                AND rollback_retirement_operator_id IS NULL
+                AND rollback_retirement_started_at IS NULL
+                AND rollback_retirement_completed_at IS NULL
+            )
+            OR (
+                rollback_retirement_phase = 'rollback_retirement_in_progress'
+                AND
+                rollback_retirement_operator_id IS NOT NULL
+                AND rollback_retirement_started_at IS NOT NULL
+                AND rollback_retirement_completed_at IS NULL
+            )
+            OR (
+                rollback_retirement_phase = 'retired'
+                AND rollback_retirement_operator_id IS NOT NULL
+                AND rollback_retirement_started_at IS NOT NULL
+                AND rollback_retirement_completed_at IS NOT NULL
+            )
+        ),
+        CHECK (
+            active_backup_path IS NOT NULL
+            OR rollback_retirement_phase = 'not_applicable'
+        ),
+        CHECK (
+            phase != 'complete'
+            OR active_backup_path IS NULL
+            OR (
+                rollback_expires_at IS NOT NULL
+                AND rollback_retirement_phase IN (
+                    'retained', 'rollback_retirement_in_progress', 'retired'
+                )
+            )
+        )
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_admin_webhook_registrations_active
+    ON admin_webhook_registrations(active, id DESC)
+    WHERE deleted_at IS NULL
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_admin_webhook_events_aggregate_source
+    ON admin_webhook_events(event_type, aggregate_type, aggregate_id, aggregate_version)
+    WHERE source_kind = 'aggregate'
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_admin_webhook_events_command_source
+    ON admin_webhook_events(event_type, source_command_id)
+    WHERE source_kind = 'command'
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_admin_webhook_deliveries_automatic
+    ON admin_webhook_deliveries(event_id, webhook_id)
+    WHERE kind = 'automatic'
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_admin_webhook_deliveries_state
+    ON admin_webhook_deliveries(state, expires_at, created_at)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_admin_webhook_deliveries_webhook
+    ON admin_webhook_deliveries(webhook_id, created_at DESC)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_admin_webhook_delivery_attempts_delivery
+    ON admin_webhook_delivery_attempts(delivery_id, attempt_number)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_admin_webhook_idempotency_expiry
+    ON admin_webhook_idempotency(expires_at)
+    """,
+)
+
+
+ADMIN_WEBHOOK_DELIVERY_RECOVERY_POSTGRES_DDL = (
+    """
+    ALTER TABLE admin_webhook_deliveries
+    ADD COLUMN IF NOT EXISTS pending_jobs_disposition_token TEXT
+        CHECK (
+            pending_jobs_disposition_token IS NULL
+            OR pending_jobs_disposition_token ~ '^[0-9a-f]{64}$'
+        )
+    """,
+    """
+    ALTER TABLE admin_webhook_deliveries
+    ADD COLUMN IF NOT EXISTS pending_jobs_disposition_not_before_at TIMESTAMPTZ
+    """,
+    """
+    ALTER TABLE admin_webhook_delivery_attempts
+    ADD COLUMN IF NOT EXISTS request_timeout_seconds INTEGER
+        CHECK (
+            request_timeout_seconds IS NULL
+            OR request_timeout_seconds BETWEEN 1 AND 30
+        )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_webhook_runtime_heartbeats (
+        component TEXT NOT NULL CHECK (
+            component IN ('worker', 'reconciler', 'retention')
+        ),
+        instance_id TEXT NOT NULL CHECK (char_length(instance_id) BETWEEN 1 AND 128),
+        ready BOOLEAN NOT NULL,
+        reason_code TEXT CHECK (
+            (ready AND reason_code IS NULL)
+            OR (
+                NOT ready
+                AND reason_code IS NOT NULL
+                AND reason_code IN (
+                    'mode_off',
+                    'mode_migrate',
+                    'schema_unready',
+                    'migration_pending',
+                    'key_unavailable',
+                    'key_configuration_mismatch',
+                    'jobs_unavailable',
+                    'database_unavailable',
+                    'worker_unavailable',
+                    'reconciler_unavailable',
+                    'retention_unavailable',
+                    'heartbeat_stale'
+                )
+            )
+        ),
+        heartbeat_at TIMESTAMPTZ NOT NULL,
+        last_success_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (component, instance_id)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_admin_webhook_deliveries_recovery
+    ON admin_webhook_deliveries(
+        state, enqueue_claim_expires_at, expires_at, created_at
+    )
+    WHERE state IN ('pending', 'enqueue_claimed')
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_admin_webhook_deliveries_disposition_recovery
+    ON admin_webhook_deliveries(
+        jobs_disposition_applied,
+        pending_jobs_disposition_not_before_at,
+        updated_at
+    )
+    WHERE pending_jobs_disposition IS NOT NULL
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_admin_webhook_runtime_heartbeats_freshness
+    ON admin_webhook_runtime_heartbeats(component, ready, heartbeat_at DESC)
+    """,
+)
+
+
+_ADMIN_WEBHOOK_RETRY_DELAY_STATE_CONSTRAINT = (
+    "admin_webhook_attempt_retry_delay_state"
+)
+
+_ADMIN_WEBHOOK_RETRY_DELAY_STATE_POSTGRES_DDL = """
+ALTER TABLE admin_webhook_delivery_attempts
+ADD CONSTRAINT admin_webhook_attempt_retry_delay_state CHECK (
+    (
+        state = 'retryable'
+        AND requested_retry_delay_seconds IS NOT NULL
+    )
+    OR (
+        state = 'outcome_unknown'
+        AND (
+            requested_retry_delay_seconds IS NULL
+            OR requested_retry_delay_seconds BETWEEN 1 AND 1800
+        )
+    )
+    OR (
+        state NOT IN ('retryable', 'outcome_unknown')
+        AND requested_retry_delay_seconds IS NULL
+    )
+)
+"""
+
+
+async def ensure_admin_webhook_canonical_tables_pg(
+    pool: DatabasePool | None = None,
+) -> bool:
+    """Ensure the canonical admin-webhook schema in one PostgreSQL transaction."""
+    try:
+        db_pool = pool or await get_db_pool()
+        if getattr(db_pool, "pool", None) is None:
+            return False
+        async with db_pool.transaction() as conn:
+            for statement in CANONICAL_ADMIN_WEBHOOK_POSTGRES_DDL:
+                await conn.execute(statement)
+            legacy_constraints = await conn.fetch(
+                """
+                SELECT conname
+                FROM pg_constraint
+                WHERE conrelid = 'admin_webhook_delivery_attempts'::regclass
+                  AND contype = 'c'
+                  AND conname != $1
+                  AND pg_get_constraintdef(oid) LIKE '%state%'
+                  AND pg_get_constraintdef(oid)
+                      LIKE '%requested_retry_delay_seconds%'
+                """,
+                _ADMIN_WEBHOOK_RETRY_DELAY_STATE_CONSTRAINT,
+            )
+            for constraint in legacy_constraints:
+                quoted_name = await conn.fetchval(
+                    "SELECT quote_ident($1)", constraint["conname"]
+                )
+                await conn.execute(
+                    "ALTER TABLE admin_webhook_delivery_attempts "
+                    f"DROP CONSTRAINT {quoted_name}"
+                )
+            constraint_exists = await conn.fetchval(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM pg_constraint
+                    WHERE conrelid =
+                        'admin_webhook_delivery_attempts'::regclass
+                      AND conname = $1
+                )
+                """,
+                _ADMIN_WEBHOOK_RETRY_DELAY_STATE_CONSTRAINT,
+            )
+            if not constraint_exists:
+                await conn.execute(
+                    _ADMIN_WEBHOOK_RETRY_DELAY_STATE_POSTGRES_DDL
+                )
+            for statement in ADMIN_WEBHOOK_DELIVERY_RECOVERY_POSTGRES_DDL:
+                await conn.execute(statement)
+            await conn.execute(
+                """
+                INSERT INTO admin_webhook_sequences (name, next_value)
+                VALUES ($1, $2)
+                ON CONFLICT (name) DO NOTHING
+                """,
+                "registration",
+                1,
+            )
+            await conn.execute(
+                """
+                INSERT INTO admin_webhook_migration_state (
+                    singleton_id, schema_version, state_revision, phase
+                ) VALUES ($1, $2, $3, $4)
+                ON CONFLICT (singleton_id) DO NOTHING
+                """,
+                1,
+                1,
+                1,
+                "migration_pending",
+            )
+        logger.info("Ensured PostgreSQL canonical admin webhook tables")
+        return True
+    except AuthNZDatabaseError as exc:
+        logger.warning(f"Failed to ensure PostgreSQL canonical admin webhook tables: {exc}")
+        return False
+    except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning(f"Failed to ensure PostgreSQL canonical admin webhook tables: {exc}")
+        return False
+
+
 async def ensure_mcp_hub_tables_pg(pool: DatabasePool | None = None) -> bool:
     """Ensure MCP Hub management tables exist on PostgreSQL backends."""
     try:
@@ -2620,8 +3583,146 @@ async def ensure_mcp_prompt_read_permission_pg(pool: DatabasePool | None = None)
         logger.info("Ensured PostgreSQL MCP prompts.read permission and default grants")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"Failed to ensure PostgreSQL MCP prompts.read permission: {exc}")
+        logger.bind(exception_type=type(exc).__name__).warning(
+            "Failed to ensure PostgreSQL MCP prompts.read permission"
+        )
         return False
+
+
+async def ensure_notification_permissions_pg(pool: DatabasePool | None = None) -> bool:
+    """Ensure notification grants and matching legacy role memberships on PostgreSQL."""
+    try:
+        db_pool = pool or await get_db_pool()
+        if getattr(db_pool, "pool", None) is None:
+            return False
+
+        permissions = (
+            ("notifications.read", "Read personal notifications", "notifications"),
+            ("notifications.control", "Manage personal notifications", "notifications"),
+        )
+        interactive_roles = ["admin", "user", "moderator", "reviewer", "viewer"]
+
+        async with db_pool.transaction() as conn:
+            existing_tables = await conn.fetch(
+                """
+                SELECT table_name
+                FROM information_schema.tables
+                WHERE table_schema = current_schema()
+                  AND table_name = ANY($1::text[])
+                """,
+                ["users", "roles", "permissions", "role_permissions", "user_roles"],
+            )
+            table_names = {str(row["table_name"]) for row in existing_tables}
+            if {"users", "roles", "permissions", "role_permissions", "user_roles"} - table_names:
+                logger.debug("PG notification seed skipped; AuthNZ RBAC tables are incomplete")
+                return False
+
+            for name, description, category in permissions:
+                await conn.execute(
+                    """
+                    INSERT INTO permissions (name, description, category)
+                    VALUES ($1, $2, $3)
+                    ON CONFLICT (name) DO NOTHING
+                    """,
+                    name,
+                    description,
+                    category,
+                )
+
+            await conn.execute(
+                """
+                INSERT INTO role_permissions (role_id, permission_id)
+                SELECT r.id, p.id
+                FROM roles r
+                CROSS JOIN permissions p
+                WHERE r.is_system IS TRUE
+                  AND r.name = ANY($1::text[])
+                  AND p.name = ANY($2::text[])
+                ON CONFLICT (role_id, permission_id) DO NOTHING
+                """,
+                interactive_roles,
+                [permission[0] for permission in permissions],
+            )
+            await conn.execute(
+                """
+                INSERT INTO user_roles (user_id, role_id)
+                SELECT u.id, r.id
+                FROM users u
+                JOIN roles r ON r.name = u.role
+                ON CONFLICT (user_id, role_id) DO NOTHING
+                """
+            )
+
+        logger.info("Ensured PostgreSQL notification permissions and legacy role memberships")
+        return True
+    except AuthNZDatabaseError as exc:
+        logger.warning(f"Failed to ensure PostgreSQL notification permissions: {exc}")
+        return False
+    except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning(f"Failed to ensure PostgreSQL notification permissions: {exc}")
+        return False
+
+
+async def ensure_user_timestamp_timezones_pg(pool: DatabasePool | None = None) -> bool:
+    """Ensure legacy PostgreSQL users timestamp columns accept aware UTC datetimes."""
+    db_pool = pool or await get_db_pool()
+    if getattr(db_pool, "pool", None) is None:
+        return False
+    async with db_pool.transaction() as conn:
+        await ensure_postgres_user_timestamp_timezones_on_connection(conn)
+    logger.info("Ensured PostgreSQL users timestamp columns use TIMESTAMPTZ")
+    return True
+
+
+async def ensure_user_profile_version_pg(pool: DatabasePool | None = None) -> bool:
+    """Transactionally add, backfill, and verify users.profile_version."""
+    db_pool = pool or await get_db_pool()
+    if getattr(db_pool, "pool", None) is None:
+        return False
+
+    async with db_pool.acquire() as conn:
+        async with conn.transaction():
+            await ensure_postgres_profile_version_on_connection(conn)
+
+    logger.info("Ensured PostgreSQL users.profile_version anchor")
+    return True
+
+
+_USERS_EMAIL_CHANGE_COLUMNS = (
+    ("previous_email", "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS previous_email VARCHAR(255)"),
+    ("email_changed_at", "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS email_changed_at TIMESTAMPTZ"),
+)
+
+
+async def _ensure_users_email_change_columns(conn: Any) -> None:
+    """Add the email-change columns only when missing, so a normal start never locks ``users`` (TASK-15640)."""
+    for column, alter_statement in _USERS_EMAIL_CHANGE_COLUMNS:
+        present = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'users' AND column_name = $1)",
+            column,
+        )
+        if present is not True:
+            await conn.execute(alter_statement)
+
+
+_ACCOUNT_LOCK_COLUMNS = (
+    ("users", "security_locked_at"),
+    ("users", "credentials_valid_after"),
+)
+
+
+async def _ensure_account_lock_columns(conn: Any) -> None:
+    """Add the users lock columns only when missing, so a normal start never locks ``users`` (TASK-15679)."""
+    for table, column in _ACCOUNT_LOCK_COLUMNS:
+        present = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2)",
+            table,
+            column,
+        )
+        if present is not True:
+            await conn.execute(f"ALTER TABLE public.{table} ADD COLUMN IF NOT EXISTS {column} TIMESTAMPTZ")
 
 
 async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool:
@@ -2632,24 +3733,90 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
     intended as a bootstrap guardrail for Postgres deployments that have
     not yet run dedicated migrations for these tables.
     """
+    db_pool = pool or await get_db_pool()
+    if getattr(db_pool, "pool", None) is None:
+        return False
+    try:
+        async with db_pool.transaction() as conn:
+            for sql, params in _CREATE_AUTHNZ_CORE_TABLES:
+                await conn.execute(sql, *params)
+            from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
+                native_quota_schema_statements,
+            )
+            for statement in native_quota_schema_statements(postgres=True):
+                await conn.execute(statement)
+            await ensure_postgres_session_last_activity(conn)
+            await _ensure_users_email_change_columns(conn)
+            await _ensure_account_lock_columns(conn)
+            has_legacy_uses = await conn.fetchval(
+                "SELECT EXISTS ("
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = 'public' "
+                "AND table_name = 'registration_codes' "
+                "AND column_name = 'uses'"
+                ")"
+            )
+            if has_legacy_uses is True:
+                await conn.execute(
+                    "UPDATE public.registration_codes "
+                    "SET times_used = uses "
+                    "WHERE times_used IS NULL OR times_used = 0"
+                )
+            await ensure_postgres_profile_version_on_connection(conn)
+            await repair_postgres_profile_candidate_timestamps(conn)
+            await validate_postgres_profile_candidate_schema(conn)
+    except TransactionError as exc:
+        # Sanitized at the transaction boundary; it keeps only a readiness reason.
+        logger.warning("Failed to ensure PostgreSQL AuthNZ core tables: {}", exc)
+        return False
+    except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.bind(exception_type=type(exc).__name__).warning(
+            "Failed to ensure PostgreSQL AuthNZ core tables"
+        )
+        return False
+
+    if not await ensure_mcp_prompt_read_permission_pg(db_pool):
+        return False
+
+    logger.info(
+        "Ensured PostgreSQL AuthNZ core tables "
+        "(audit_logs, sessions, registration_codes, RBAC, orgs/teams)"
+    )
+    return True
+
+
+async def ensure_sharing_tables_pg(pool: DatabasePool | None = None) -> bool:
+    """Ensure canonical sharing tables exist on PostgreSQL backends."""
     try:
         db_pool = pool or await get_db_pool()
         if getattr(db_pool, "pool", None) is None:
             return False
-        for sql, params in _CREATE_AUTHNZ_CORE_TABLES:
-            try:
-                await db_pool.execute(sql, *params)
-            except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"PG ensure authnz core tables DDL failed: {exc}")
-        await ensure_mcp_prompt_read_permission_pg(db_pool)
-        logger.info(
-            "Ensured PostgreSQL AuthNZ core tables "
-            "(audit_logs, sessions, registration_codes, RBAC, orgs/teams)"
-        )
+        await apply_postgres_sharing_schema(db_pool)
+        issues = await postgres_sharing_schema_issues(db_pool)
+        if issues:
+            logger.warning(
+                "PostgreSQL sharing schema contract mismatch: {}",
+                "; ".join(issues),
+            )
+            return False
+        logger.info("Ensured PostgreSQL sharing tables (idempotent)")
         return True
-    except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"Failed to ensure PostgreSQL AuthNZ core tables: {exc}")
+    except (
+        AuthNZDatabaseError,
+        asyncpg.PostgresError,
+        asyncpg.InterfaceError,
+        asyncpg.InternalClientError,
+    ) as exc:
+        logger.warning(f"Failed to ensure PostgreSQL sharing tables: {exc}")
         return False
+    except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning(f"Failed to ensure PostgreSQL sharing tables: {exc}")
+        return False
+
+
+async def sharing_schema_issues_pg(pool: DatabasePool) -> list[str]:
+    """Return PostgreSQL sharing schema contract violations."""
+    return await postgres_sharing_schema_issues(pool)
 
 
 def _parse_json_payload_pg(raw: Any) -> dict[str, Any]:
@@ -3118,6 +4285,53 @@ async def ensure_llm_provider_overrides_pg(pool: DatabasePool | None = None) -> 
         logger.warning(f"Failed to ensure PostgreSQL llm_provider_overrides table: {exc}")
         return False
 
+async def ensure_storage_quota_overrides_backfill_pg(pool: DatabasePool) -> bool:
+    """Copy users.storage_quota_mb into limits.storage_quota_mb overrides once (spec 2 §8).
+
+    A marker row claimed in the same transaction makes it run once, so an override an
+    admin later deletes is never re-created from the stale column.
+    """
+    from tldw_Server_API.app.core.AuthNZ.storage_quota_backfill import (
+        PG_BACKFILL_MARKER,
+        STORAGE_QUOTA_KEY,
+        skip_values,
+    )
+
+    try:
+        async with pool.transaction() as conn:
+            await conn.execute(
+                "CREATE TABLE IF NOT EXISTS authnz_data_backfills ("
+                "name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
+            )
+            claimed = await conn.fetchval(
+                "INSERT INTO authnz_data_backfills (name) VALUES ($1) "
+                "ON CONFLICT (name) DO NOTHING RETURNING name",
+                PG_BACKFILL_MARKER,
+            )
+            if claimed is None:
+                return True
+            status = await conn.execute(
+                """
+                INSERT INTO user_config_overrides (user_id, key, value_json, created_at, updated_at)
+                SELECT id, $1, storage_quota_mb::text, NOW(), NOW()
+                FROM users
+                WHERE storage_quota_mb IS NOT NULL AND NOT (storage_quota_mb = ANY($2::int[]))
+                ON CONFLICT (user_id, key) DO NOTHING
+                """,
+                STORAGE_QUOTA_KEY,
+                skip_values(),
+            )
+        logger.info("Postgres storage quota backfill copied rows ({})", status)
+        return True
+    except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error(
+            "Postgres storage quota backfill failed ({}): {}; it will retry at the next start",
+            type(exc).__name__,
+            exc,
+        )
+        return False
+
+
 async def ensure_usage_tables_pg(pool: DatabasePool | None = None) -> bool:
     """Ensure usage and LLM usage tables exist for PostgreSQL backends.
 
@@ -3125,20 +4339,43 @@ async def ensure_usage_tables_pg(pool: DatabasePool | None = None) -> bool:
     but uses Postgres types and indexes. Intended as bootstrap guardrails when running
     against Postgres without having executed dedicated migrations.
     """
+
+    transient_failure = False
     try:
         db_pool = pool or await get_db_pool()
         if getattr(db_pool, "pool", None) is None:
             return False
-        for sql, params in _CREATE_USAGE_TABLES:
+        async with db_pool.transaction() as conn:
+            body_failure: BaseException | None = None
             try:
-                await db_pool.execute(sql, *params)
-            except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"PG ensure usage tables DDL failed: {exc}")
-        logger.info("Ensured PostgreSQL usage tables (usage_log, usage_daily, llm_usage_log, llm_usage_daily)")
-        return True
-    except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"Failed to ensure PostgreSQL usage tables: {exc}")
-        return False
+                # A savepoint rolls back transient DDL before the outer lifecycle
+                # must positively finish. Opaque cleanup failures remain fatal.
+                async with conn.transaction():
+                    try:
+                        for sql, params in _CREATE_USAGE_TABLES:
+                            await conn.execute(sql, *params)
+                    except (TimeoutError, OSError) as exc:
+                        body_failure = exc
+                        raise
+            except (TimeoutError, OSError) as exc:
+                if exc is not body_failure:
+                    raise_detached_error(PGUsageSchemaError())
+                transient_failure = True
+            except Exception:  # noqa: BLE001 - no unknown schema failure may become nonfatal
+                raise_detached_error(PGUsageSchemaError())
+            finally:
+                body_failure = None
+    except PGUsageSchemaError:
+        raise
+    except Exception:  # noqa: BLE001 - acquisition, entry, commit and release are readiness boundaries
+        raise_detached_error(PGUsageSchemaError())
+    if transient_failure:
+        logger.bind(exception_type="TransactionError").warning(
+            "PG ensure usage tables DDL failed; usage schema is unavailable"
+        )
+        raise_detached_error(TransactionError("PostgreSQL usage schema"))
+    logger.info("Ensured PostgreSQL usage tables and durable provider reservations")
+    return True
 
 
 async def ensure_generated_files_table_pg(pool: DatabasePool | None = None) -> bool:
@@ -3161,6 +4398,7 @@ async def ensure_generated_files_table_pg(pool: DatabasePool | None = None) -> b
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(f"Failed to ensure PostgreSQL generated_files table: {exc}")
         return False
+
 
 async def ensure_data_subject_requests_table_pg(pool: DatabasePool | None = None) -> bool:
     """Ensure data_subject_requests table exists for PostgreSQL backends."""
@@ -3227,3 +4465,27 @@ async def ensure_virtual_key_counters_pg(pool: DatabasePool | None = None) -> bo
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(f"Failed to ensure PostgreSQL virtual-key counters tables: {exc}")
         return False
+
+
+async def ensure_authnz_lockout_tables_pg(db_pool: DatabasePool) -> bool:
+    """Provision login protection as owner or validate it read-only when serving."""
+    from .repos.rate_limits_repo import AuthnzRateLimitsRepo
+
+    await AuthnzRateLimitsRepo(db_pool).ensure_schema()
+    return True
+
+
+async def ensure_authnz_token_blacklist_pg(db_pool: DatabasePool) -> bool:
+    """Provision revocation storage as owner or validate it read-only when serving."""
+    from .repos.token_blacklist_repo import AuthnzTokenBlacklistRepo
+
+    await AuthnzTokenBlacklistRepo(db_pool).ensure_schema()
+    return True
+
+
+async def ensure_resource_daily_ledger_pg(db_pool: DatabasePool) -> bool:
+    """Provision accounting as owner or validate its runtime schema read-only."""
+    from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import ResourceDailyLedger
+
+    await ResourceDailyLedger(db_pool=db_pool).initialize()
+    return True

@@ -10,23 +10,22 @@ from loguru import logger
 from starlette.responses import JSONResponse
 
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import propagate_billing_headers, require_within_limit
-from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
-from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.media_code_deps import get_process_code_form
+from tldw_Server_API.app.api.v1.API_Deps.media_route_deps import (
+    media_create_dependencies,
+)
+from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
 from tldw_Server_API.app.api.v1.endpoints import media as media_mod
 from tldw_Server_API.app.api.v1.schemas.media_request_models import ProcessCodeForm
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.Ingestion_Media_Processing.code_utils import (
     chunk_code_lines,
     detect_code_language,
-    read_text_safe,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import (
     TempDirManager,
     save_uploaded_files,
-)
-from tldw_Server_API.app.core.Ingestion_Media_Processing.download_utils import (
-    download_url_async,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.pipeline import (
     ProcessItem,
@@ -36,6 +35,8 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
     CODE_FILE_EXTENSIONS,
 )
 from tldw_Server_API.app.core.testing import is_test_mode
+import tldw_Server_API.app.core.Ingestion_Media_Processing.code_utils as _code_utils
+import tldw_Server_API.app.core.Ingestion_Media_Processing.download_utils as _download_utils
 
 router = APIRouter()
 
@@ -45,6 +46,7 @@ router = APIRouter()
     summary="Process code files (NO DB Persistence)",
     tags=["Media Processing (No DB)"],
     dependencies=[
+        *media_create_dependencies(),
         Depends(guard_storage_quota),
         Depends(require_within_limit(LimitCategory.STORAGE_MB, 1)),
         Depends(require_within_limit(LimitCategory.API_CALLS_DAY, 1)),
@@ -151,7 +153,7 @@ async def process_code_endpoint(
         # Handle URLs
         if urls:
             tasks = [
-                download_url_async(
+                _download_utils.download_url_async(
                     client=None,
                     url=u,
                     target_dir=temp_dir,
@@ -221,7 +223,7 @@ async def process_code_endpoint(
                 filename = local_path.name
                 language = detect_code_language(filename)
                 try:
-                    text = read_text_safe(local_path)
+                    text = _code_utils.read_text_safe(local_path)
                 except Exception as exc:
                     # TEST_MODE diagnostics for read errors after successful save
                     try:

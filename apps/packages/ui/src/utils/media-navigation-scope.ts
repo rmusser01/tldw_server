@@ -62,7 +62,8 @@ const normalizeServerIdentity = (serverUrl?: string | null): string | null => {
   }
 }
 
-const decodeJwtPayload = (token: string): Record<string, unknown> | null => {
+/** A JWT's payload claims, unverified: for display, never for a decision. */
+export const decodeJwtPayload = (token: string): Record<string, unknown> | null => {
   const trimmed = String(token || "").trim()
   if (!trimmed) return null
   const parts = trimmed.split(".")
@@ -72,7 +73,10 @@ const decodeJwtPayload = (token: string): Record<string, unknown> | null => {
   try {
     const normalized = payloadPart.replace(/-/g, "+").replace(/_/g, "/")
     const padding = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4))
-    const decoded = atob(`${normalized}${padding}`)
+    // atob yields one char per byte; the payload is UTF-8.
+    const decoded = new TextDecoder().decode(
+      Uint8Array.from(atob(`${normalized}${padding}`), (c) => c.charCodeAt(0))
+    )
     const parsed = JSON.parse(decoded)
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
@@ -92,6 +96,25 @@ const resolveTokenUserClaim = (token?: string | null): string | null => {
     if (typeof value === "number" && Number.isFinite(value)) return String(value)
   }
   return null
+}
+
+/** Read workspace hints from server-issued claims; authorization remains server-side. */
+export const deriveTokenOrgId = (token: string): number | undefined => {
+  const payload = decodeJwtPayload(token)
+  if (!payload) return undefined
+  const isOrgId = (value: unknown): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value > 0
+  const orgIds = Array.isArray(payload.org_ids)
+    ? payload.org_ids.filter(isOrgId)
+    : []
+  if (isOrgId(payload.active_org_id) &&
+      (!Array.isArray(payload.org_ids) || orgIds.includes(payload.active_org_id))) {
+    return payload.active_org_id
+  }
+  // The former organization list preferred newest records. Use newest ID when
+  // multiple memberships have no active selection in the token.
+  return orgIds.reduce<number | undefined>((latest, id) =>
+    latest === undefined || id > latest ? id : latest, undefined)
 }
 
 export const coerceMediaNavigationFormat = (

@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter } from "react-router-dom"
 
+import { encodeChatErrorPayload } from "@/utils/chat-error-message"
 import { PlaygroundForm } from "../PlaygroundForm"
 
 const onSubmitMock = vi.hoisted(() => vi.fn(async (_payload: unknown) => null))
@@ -55,6 +56,7 @@ const playgroundFormConnectionState = vi.hoisted(() => ({
 
 const createMessageOptionState = () => ({
   onSubmit: onSubmitMock,
+  regenerateLastMessage: vi.fn(async () => undefined),
   messages: [],
   selectedModel: "deepseek-chat",
   selectedModelIsLoading: false,
@@ -144,9 +146,12 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
+vi.mock("@/hooks/useHomeMilestoneScope", () => ({ useHomeMilestoneScope: () => null }))
+vi.mock("@/components/Chat/composer/PromptAssistComposerAction", () => ({ PromptAssistComposerAction: () => null }))
+
 vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ data: [] }),
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  useQueryClient: () => ({ invalidateQueries: vi.fn(), getQueryState: vi.fn(() => undefined) }),
   useMutation: ({
     mutationFn,
     onSuccess,
@@ -345,13 +350,15 @@ vi.mock("~/hooks/useMessageOption", () => ({
   useMessageOption: () => playgroundFormMessageOptionState.value
 }))
 
-vi.mock("@/store/option", () => ({
-  useStoreMessageOption: (selector: (state: any) => unknown) =>
-    selector({
-      setRagMediaIds: vi.fn(),
-      setRagPinnedResults: vi.fn()
-    })
-}))
+vi.mock("@/store/option", async () => {
+  const actual = await vi.importActual<typeof import("@/store/option")>("@/store/option")
+  return { ...actual, useStoreMessageOption: Object.assign(
+    (selector: (state: any) => unknown, equality?: (left: unknown, right: unknown) => boolean) =>
+      actual.useStoreMessageOption(state => selector({ ...state, ...playgroundFormMessageOptionState.value }), equality),
+    actual.useStoreMessageOption,
+    { getState: () => ({ ...actual.useStoreMessageOption.getState(), ...playgroundFormMessageOptionState.value }) }
+  ) }
+})
 
 vi.mock("@/store/model", () => ({
   useStoreChatModelSettings: (selector: (state: any) => unknown) =>
@@ -389,7 +396,8 @@ vi.mock("~/store/webui", () => ({
 }))
 
 vi.mock("@/hooks/useConnectionState", () => ({
-  useConnectionState: () => playgroundFormConnectionState
+  useConnectionState: (select?: (state: typeof playgroundFormConnectionState) => unknown) =>
+    select ? select(playgroundFormConnectionState) : playgroundFormConnectionState
 }))
 
 vi.mock("@/types/connection", () => ({
@@ -487,7 +495,8 @@ vi.mock("~/hooks/keyboard", () => ({
   useFocusShortcuts: vi.fn()
 }))
 
-vi.mock("@/hooks/useKeyboardShortcuts", () => ({
+vi.mock("@/hooks/useKeyboardShortcuts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useKeyboardShortcuts")>()),
   isMac: false
 }))
 
@@ -690,41 +699,6 @@ vi.mock("@/components/Common/Button", () => ({
   )
 }))
 
-vi.mock("@/hooks/useSimpleForm", () => ({
-  useSimpleForm: ({ initialValues }: { initialValues: Record<string, string> }) => {
-    const [values, setValues] = React.useState(initialValues)
-    const [errors, setErrors] = React.useState<Record<string, string>>({})
-    const setFieldValue = (field: string, value: string) =>
-      setValues((prev) => ({ ...prev, [field]: value }))
-    const reset = () => setValues(initialValues)
-    return {
-      values,
-      errors,
-      setFieldValue,
-      setFieldError: (field: string, value: string) =>
-        setErrors((prev) => ({ ...prev, [field]: value })),
-      clearFieldError: (field: string) =>
-        setErrors((prev) => {
-          const next = { ...prev }
-          delete next[field]
-          return next
-        }),
-      reset,
-      onSubmit:
-        (handler: (values: Record<string, string>) => void | Promise<void>) =>
-        async (event?: React.FormEvent) => {
-          event?.preventDefault?.()
-          await handler(values)
-        },
-      getInputProps: (field: string) => ({
-        value: values[field] ?? "",
-        onChange: (event: React.ChangeEvent<HTMLTextAreaElement | HTMLInputElement>) =>
-          setFieldValue(field, event.target.value)
-      })
-    }
-  }
-}))
-
 vi.mock("@/hooks/useAntdNotification", () => ({
   useAntdNotification: () => ({
     success: vi.fn(),
@@ -738,7 +712,8 @@ vi.mock("@/utils/onboarding-ingestion-telemetry", () => ({
   trackOnboardingChatSubmitSuccess: vi.fn(async () => undefined)
 }))
 
-vi.mock("@/utils/resolve-api-provider", () => ({
+vi.mock("@/utils/resolve-api-provider", async () => ({
+  ...await vi.importActual<typeof import("@/utils/resolve-api-provider")>("@/utils/resolve-api-provider"),
   resolveApiProviderForModel: vi.fn(async () => "custom")
 }))
 
@@ -785,6 +760,7 @@ vi.mock("@/hooks/playground", () => ({
     imageBackendBadgeLabel: "Mock Backend"
   }),
   useActionBarVisibility: () => ({
+    composerTextareaExpanded: false,
     actionBarVisible: true,
     actionBarVisibilityClass: "",
     handlers: {
@@ -891,6 +867,19 @@ beforeEach(() => {
 })
 
 describe("PlaygroundForm pinned fallback", () => {
+  it("Retry chat regenerates the failed turn instead of appending its user again", async () => {
+    const user = userEvent.setup()
+    const state = playgroundFormMessageOptionState.value
+    state.messages = [
+      { id: "question", isBot: false, message: "Failed question" },
+      { id: "failure", isBot: true, message: encodeChatErrorPayload({ summary: "Provider failed", hint: "Retry", detail: "Upstream failed" }) }
+    ]
+    render(<MemoryRouter><PlaygroundForm droppedFiles={[]} /></MemoryRouter>)
+    await user.click(screen.getByRole("button", { name: "Retry chat" }))
+    expect(state.regenerateLastMessage).toHaveBeenCalledTimes(1)
+    expect(onSubmitMock).not.toHaveBeenCalled()
+  })
+
   it("uses one shared disconnected recovery notice without duplicate composer copy", async () => {
     const user = userEvent.setup()
     playgroundFormConnectionState.phase = "disconnected"
@@ -906,7 +895,7 @@ describe("PlaygroundForm pinned fallback", () => {
 
     expect(textarea).toHaveAttribute(
       "placeholder",
-      "Type a message... (/ commands, @ mentions)"
+      "Write a message…"
     )
     expect(
       screen.getByTestId("playground-composer-disconnected-notice")

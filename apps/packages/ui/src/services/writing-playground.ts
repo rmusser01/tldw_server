@@ -1,6 +1,12 @@
 import { bgRequest } from "@/services/background-proxy"
 import { buildQuery, createResourceClient } from "@/services/resource-client"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
+import { requestScopeFields, type ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+
+type ManuscriptReadOptions = {
+  signal?: AbortSignal
+  requestScope?: ServicePromptRequestScope
+}
 
 export type ManuscriptProjectResponse = {
   id: string
@@ -847,17 +853,19 @@ export async function createWritingSession(
   return await sessionsClient.create<WritingSessionResponse>(input)
 }
 
-export async function getWritingSession(id: string): Promise<WritingSessionResponse> {
-  return await sessionsClient.get<WritingSessionResponse>(id)
+export async function getWritingSession(id: string, signal?: AbortSignal): Promise<WritingSessionResponse> {
+  return await sessionsClient.get<WritingSessionResponse>(id, undefined, { abortSignal: signal })
 }
 
 export async function updateWritingSession(
   id: string,
   input: WritingSessionUpdate,
-  expectedVersion: number
+  expectedVersion: number,
+  signal?: AbortSignal
 ): Promise<WritingSessionResponse> {
   return await sessionsClient.update<WritingSessionResponse>(id, input, {
-    headers: buildExpectedVersionHeaders(expectedVersion)
+    headers: buildExpectedVersionHeaders(expectedVersion),
+    abortSignal: signal
   })
 }
 
@@ -1114,10 +1122,12 @@ export async function createManuscriptScene(
   })
 }
 
-export async function getManuscriptScene(sceneId: string): Promise<ManuscriptSceneResponse> {
+export async function getManuscriptScene(sceneId: string, options?: ManuscriptReadOptions): Promise<ManuscriptSceneResponse> {
   return await bgRequest<ManuscriptSceneResponse>({
     path: `/api/v1/writing/manuscripts/scenes/${encodeURIComponent(sceneId)}` as AllowedPath,
     method: "GET",
+    abortSignal: options?.signal,
+    ...requestScopeFields(options?.requestScope),
   })
 }
 
@@ -1142,16 +1152,20 @@ export async function updateManuscriptScene(
 export async function listManuscriptCharacters(
   projectId: string,
   params?: { role?: string; cast_group?: string },
+  options?: ManuscriptReadOptions,
 ): Promise<ManuscriptCharacterListResponse> {
   const query = new URLSearchParams()
   if (params?.role) query.set("role", params.role)
   if (params?.cast_group) query.set("cast_group", params.cast_group)
   const qs = query.toString()
   const path = `/api/v1/writing/manuscripts/projects/${encodeURIComponent(projectId)}/characters${qs ? `?${qs}` : ""}`
-  return await bgRequest<ManuscriptCharacterListResponse>({
+  const response = await bgRequest<ManuscriptCharacter[] | ManuscriptCharacterListResponse>({
     path: path as AllowedPath,
     method: "GET",
+    abortSignal: options?.signal,
+    ...requestScopeFields(options?.requestScope),
   })
+  return Array.isArray(response) ? { characters: response, total: response.length } : response
 }
 
 export async function createManuscriptCharacter(
@@ -1178,11 +1192,15 @@ export async function deleteManuscriptCharacter(characterId: string, version: nu
 
 export async function listManuscriptRelationships(
   projectId: string,
+  options?: ManuscriptReadOptions,
 ): Promise<ManuscriptRelationshipListResponse> {
-  return await bgRequest<ManuscriptRelationshipListResponse>({
+  const response = await bgRequest<ManuscriptRelationship[] | ManuscriptRelationshipListResponse>({
     path: `/api/v1/writing/manuscripts/projects/${encodeURIComponent(projectId)}/characters/relationships` as AllowedPath,
     method: "GET",
+    abortSignal: options?.signal,
+    ...requestScopeFields(options?.requestScope),
   })
+  return Array.isArray(response) ? { relationships: response, total: response.length } : response
 }
 
 export async function createManuscriptRelationship(
@@ -1202,15 +1220,19 @@ export async function createManuscriptRelationship(
 export async function listManuscriptWorldInfo(
   projectId: string,
   params?: { kind?: string },
+  options?: ManuscriptReadOptions,
 ): Promise<ManuscriptWorldInfoListResponse> {
   const query = new URLSearchParams()
   if (params?.kind) query.set("kind", params.kind)
   const qs = query.toString()
   const path = `/api/v1/writing/manuscripts/projects/${encodeURIComponent(projectId)}/world-info${qs ? `?${qs}` : ""}`
-  return await bgRequest<ManuscriptWorldInfoListResponse>({
+  const response = await bgRequest<ManuscriptWorldInfoItem[] | ManuscriptWorldInfoListResponse>({
     path: path as AllowedPath,
     method: "GET",
+    abortSignal: options?.signal,
+    ...requestScopeFields(options?.requestScope),
   })
+  return Array.isArray(response) ? { items: response, total: response.length } : response
 }
 
 export async function createManuscriptWorldInfo(
@@ -1230,10 +1252,11 @@ export async function createManuscriptWorldInfo(
 export async function listManuscriptPlotLines(
   projectId: string,
 ): Promise<ManuscriptPlotLineListResponse> {
-  return await bgRequest<ManuscriptPlotLineListResponse>({
+  const response = await bgRequest<ManuscriptPlotLine[] | ManuscriptPlotLineListResponse>({
     path: `/api/v1/writing/manuscripts/projects/${encodeURIComponent(projectId)}/plot-lines` as AllowedPath,
     method: "GET",
   })
+  return Array.isArray(response) ? { plot_lines: response, total: response.length } : response
 }
 
 export async function createManuscriptPlotLine(
@@ -1253,10 +1276,11 @@ export async function createManuscriptPlotLine(
 export async function listManuscriptPlotHoles(
   projectId: string,
 ): Promise<ManuscriptPlotHoleListResponse> {
-  return await bgRequest<ManuscriptPlotHoleListResponse>({
+  const response = await bgRequest<ManuscriptPlotHole[] | ManuscriptPlotHoleListResponse>({
     path: `/api/v1/writing/manuscripts/projects/${encodeURIComponent(projectId)}/plot-holes` as AllowedPath,
     method: "GET",
   })
+  return Array.isArray(response) ? { plot_holes: response, total: response.length } : response
 }
 
 // ── Scene Linking ───────────────────────────────────────

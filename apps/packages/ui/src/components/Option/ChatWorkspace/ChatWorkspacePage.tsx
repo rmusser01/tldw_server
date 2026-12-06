@@ -6,12 +6,13 @@ import { useWorkspaceStore } from "@/store/workspace"
 import { ConnectionPhase } from "@/types/connection"
 
 import { ChatWorkspaceConsole } from "./ChatWorkspaceConsole"
-import { stageWorkspaceSources } from "./staging"
+import { stageWorkspaceSources, unstageWorkspaceSource } from "./staging"
 import type {
   ChatWorkspaceRuntimeState,
   StagedWorkspaceSource
 } from "./types"
 import { normalizeWorkspaceId } from "./workspaceIdentity"
+import type { EffectiveWorkspaceAssistantDefault } from "@/types/workspace"
 
 type WorkspaceContextState = {
   workspaceId: string | null
@@ -20,18 +21,34 @@ type WorkspaceContextState = {
 }
 
 const createInitialRuntimeState = (
-  backendAvailable: boolean
+  backendAvailable: boolean,
+  effectiveAssistantDefault?: EffectiveWorkspaceAssistantDefault | null
 ): ChatWorkspaceRuntimeState => ({
   backendAvailable,
   streaming: false,
+  sendError: null,
   selectedModelLabel: "No model selected",
-  selectedPersonaLabel: null
+  hasModelSelected: false,
+  selectedPersonaLabel: null,
+  assistantSource:
+    effectiveAssistantDefault?.status === "unavailable" ? "unavailable" : "none",
+  workspaceAssistantDegradedReason:
+    effectiveAssistantDefault?.status === "unavailable"
+      ? effectiveAssistantDefault.degradedReason
+      : null
 })
 
 export const ChatWorkspacePage = () => {
   const rawWorkspaceId = useWorkspaceStore((state) => state.workspaceId)
+  const storeHydrated = useWorkspaceStore((state) => state.storeHydrated)
   const workspaceName = useWorkspaceStore((state) => state.workspaceName)
   const sources = useWorkspaceStore((state) => state.sources)
+  const effectiveAssistantDefault = useWorkspaceStore(
+    (state) => state.effectiveAssistantDefault
+  )
+  const sourcesLoading = useWorkspaceStore((state) => state.sourcesLoading)
+  const sourcesError = useWorkspaceStore((state) => state.sourcesError)
+  const focusSourceById = useWorkspaceStore((state) => state.focusSourceById)
   const setRouteContext = useChatSurfaceCoordinatorStore(
     (state) => state.setRouteContext
   )
@@ -43,7 +60,7 @@ export const ChatWorkspacePage = () => {
     () => normalizeWorkspaceId(rawWorkspaceId),
     [rawWorkspaceId]
   )
-  const workspaceReady = workspaceId !== null
+  const workspaceReady = storeHydrated && workspaceId !== null
 
   const [workspaceContext, setWorkspaceContext] =
     React.useState<WorkspaceContextState>(() => ({
@@ -53,7 +70,7 @@ export const ChatWorkspacePage = () => {
     }))
   const [runtimeState, setRuntimeState] =
     React.useState<ChatWorkspaceRuntimeState>(() =>
-      createInitialRuntimeState(backendAvailable)
+      createInitialRuntimeState(backendAvailable, effectiveAssistantDefault)
     )
 
   const scopeLabel = workspaceName || "Workspace"
@@ -83,6 +100,7 @@ export const ChatWorkspacePage = () => {
 
   const handleBrowseSource = React.useCallback(
     (sourceId: string) => {
+      focusSourceById(sourceId)
       setWorkspaceContext((current) => ({
         workspaceId,
         browsedSourceId: sourceId,
@@ -90,7 +108,7 @@ export const ChatWorkspacePage = () => {
           current.workspaceId === workspaceId ? current.stagedSources : []
       }))
     },
-    [workspaceId]
+    [focusSourceById, workspaceId]
   )
 
   const handleStageSources = React.useCallback(
@@ -122,6 +140,24 @@ export const ChatWorkspacePage = () => {
     )
   }, [workspaceId])
 
+  const handleUnstageSource = React.useCallback(
+    (sourceId: string) => {
+      setWorkspaceContext((current) =>
+        current.workspaceId === workspaceId
+          ? {
+              workspaceId,
+              browsedSourceId: current.browsedSourceId,
+              stagedSources: unstageWorkspaceSource(
+                current.stagedSources,
+                sourceId
+              )
+            }
+          : current
+      )
+    },
+    [workspaceId]
+  )
+
   const handleRuntimeStateChange = React.useCallback(
     (state: ChatWorkspaceRuntimeState) => {
       setRuntimeState((current) => ({ ...current, ...state }))
@@ -134,17 +170,28 @@ export const ChatWorkspacePage = () => {
       <h1 className="sr-only">Chat Workspace</h1>
       <ChatWorkspaceConsole
         workspaceId={workspaceId}
+        workspaceReady={workspaceReady}
         workspaceName={scopeLabel}
         sources={sources}
+        sourcesLoading={sourcesLoading}
+        sourcesError={sourcesError}
         browsedSourceId={browsedSourceId}
         stagedSources={stagedSources}
         selectedModelLabel={runtimeState.selectedModelLabel}
+        hasModelSelected={runtimeState.hasModelSelected}
         selectedPersonaLabel={runtimeState.selectedPersonaLabel}
+        assistantSource={runtimeState.assistantSource}
+        workspaceAssistantDegradedReason={
+          runtimeState.workspaceAssistantDegradedReason
+        }
+        sendError={runtimeState.sendError}
+        effectiveAssistantDefault={effectiveAssistantDefault}
         backendAvailable={backendAvailable}
         chatBackendAvailable={backendAvailable && workspaceReady}
         streaming={runtimeState.streaming}
         onBrowseSource={handleBrowseSource}
         onStageSources={handleStageSources}
+        onUnstageSource={handleUnstageSource}
         onClearStagedSources={handleClearStagedSources}
         onRuntimeStateChange={handleRuntimeStateChange}
       />

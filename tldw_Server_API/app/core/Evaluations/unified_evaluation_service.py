@@ -18,12 +18,17 @@ import uuid
 from contextlib import suppress
 from datetime import datetime
 from enum import Enum
+from functools import partial
 from typing import Any, Optional
 
 from loguru import logger
 
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    ProviderCallCredentials,
+)
+
 _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS = (
-    asyncio.CancelledError,
     asyncio.TimeoutError,
     AssertionError,
     AttributeError,
@@ -42,7 +47,12 @@ _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS = (
     UnicodeDecodeError,
 )
 
-# Import database components
+# Import core components
+from tldw_Server_API.app.core.Chat.bounded_daemon import (
+    SYNC_ADAPTER_CALL_POOL,
+    await_bounded_sync_call,
+    await_owned_worker,
+)
 from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_evaluations_database as _create_evals_db,
 )
@@ -71,21 +81,18 @@ from tldw_Server_API.app.core.Evaluations.metrics_advanced import advanced_metri
 from tldw_Server_API.app.core.Evaluations.persona_telemetry_metrics import (
     get_persona_telemetry_metrics_summary,
 )
-from tldw_Server_API.app.core.Evaluations.run_state import (
-    can_transition_run_status,
-    normalize_run_status,
-)
 
 # Import evaluation engines
 from tldw_Server_API.app.core.Evaluations.rag_evaluator import RAGEvaluator
 from tldw_Server_API.app.core.Evaluations.response_quality_evaluator import ResponseQualityEvaluator
+from tldw_Server_API.app.core.Evaluations.run_state import (
+    can_transition_run_status,
+    normalize_run_status,
+)
 from tldw_Server_API.app.core.Evaluations.webhook_identity import webhook_user_id_from_value
 from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookEvent
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.testing import is_test_mode
-
-
-def _await_webhook_inline_in_test_mode() -> bool:
-    return is_test_mode()
 
 
 class EvaluationType(str, Enum):
@@ -155,6 +162,8 @@ class UnifiedEvaluationService:
         self.circuit_breaker = CircuitBreaker(
             name="evaluation_service",
             config=CircuitBreakerConfig(
+                # The runner bounds each example; a batch is not a single provider call.
+                timeout=None,
                 failure_threshold=5,
                 recovery_timeout=60.0,
                 expected_exception=Exception
@@ -306,7 +315,8 @@ class UnifiedEvaluationService:
                     "rag": "rag",
                     "response_quality": "response_quality",
                 }
-                eval_spec_payload.setdefault("sub_type", sub_type_map[eval_type_value])
+                if eval_spec_payload.get("sub_type") is None:
+                    eval_spec_payload["sub_type"] = sub_type_map[eval_type_value]
                 eval_type_value = "model_graded"
 
             # If inline dataset provided, create it first
@@ -449,9 +459,13 @@ class UnifiedEvaluationService:
         webhook_url: Optional[str] = None,
         created_by: str = "system",
         webhook_user_id: Optional[str] = None,
+        provider_credentials: Any = None,
     ) -> dict[str, Any]:
         """
         Create and start an evaluation run.
+
+        ``provider_credentials``, a runtime-issued handle for the run's judge provider, runs every
+        judge call on its key (the user's own, TASK-15426); it is never stored.
 
         Args:
             eval_id: ID of evaluation to run
@@ -512,6 +526,7 @@ class UnifiedEvaluationService:
                 "config": config or {},
                 "webhook_url": webhook_url,
                 "created_by": created_by,
+                "provider_credentials": provider_credentials,
             }
 
             # Start async evaluation only after the mandatory audit and row persistence succeed
@@ -576,7 +591,7 @@ class UnifiedEvaluationService:
             run = self.db.get_run(run_id, created_by=created_by)
             current_status = normalize_run_status(run.get("status") if run else None)
             transitioned_to_cancelled = can_transition_run_status(current_status, "cancelled")
-            if transitioned_to_cancelled:
+            if transitioned_to_cancelled and current_status != "cancelled":
                 self.db.update_run_status(run_id, "cancelled")
             if (
                 transitioned_to_cancelled
@@ -596,11 +611,14 @@ class UnifiedEvaluationService:
         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Evaluation run {run_id} failed: {e}")
 
-            # Update run status
-            self.db.update_run_status(run_id, "failed", error_message=str(e))
+            run = self.db.get_run(run_id, created_by=created_by)
+            current_status = normalize_run_status(run.get("status") if run else None)
+            transitioned_to_failed = can_transition_run_status(current_status, "failed")
+            if transitioned_to_failed and current_status != "failed":
+                self.db.update_run_status(run_id, "failed", error_message=str(e))
 
             # Send failure webhook
-            if eval_config.get("webhook_url") and self.enable_webhooks and getattr(self, "webhook_manager", None):
+            if transitioned_to_failed and eval_config.get("webhook_url") and self.enable_webhooks and getattr(self, "webhook_manager", None):
                 effective_webhook_user = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(created_by) or created_by
                 await self.webhook_manager.send_webhook(
                     user_id=effective_webhook_user,
@@ -683,8 +701,12 @@ class UnifiedEvaluationService:
         metrics: Optional[list[str]] = None,
         api_name: str = "openai",
         api_key: Optional[str] = None,
+        model: Optional[str] = None,
         user_id: str = "system",
         webhook_user_id: Optional[str] = None,
+        app_config: Optional[dict[str, Any]] = None,
+        credentials_resolved: bool = False,
+        provider_credentials: ProviderCallCredentials | None = None,
     ) -> dict[str, Any]:
         """
         Run G-Eval summarization evaluation.
@@ -707,24 +729,34 @@ class UnifiedEvaluationService:
             # Lazy import to avoid heavy chat stack at module import time
             from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 
+            geval_call = partial(
+                run_geval,
+                transcript=source_text,
+                summary=summary,
+                api_key=api_key,
+                api_name=api_name,
+                model=model,
+                save=False,
+                app_config=app_config,
+                credentials_resolved=credentials_resolved,
+                provider_credentials=provider_credentials,
+            )
             if advanced_metrics.enabled:
                 with advanced_metrics.track_sli_request("/evaluations/geval"):
-                    result = await asyncio.to_thread(
-                        run_geval,
-                        transcript=source_text,
-                        summary=summary,
-                        api_key=api_key,
-                        api_name=api_name,
-                        save=False
+                    result = await await_owned_worker(
+                        await_bounded_sync_call(
+                            geval_call,
+                            pool=SYNC_ADAPTER_CALL_POOL,
+                            exhaustion_message="G-Eval adapter capacity is exhausted",
+                        )
                     )
             else:
-                result = await asyncio.to_thread(
-                    run_geval,
-                    transcript=source_text,
-                    summary=summary,
-                    api_key=api_key,
-                    api_name=api_name,
-                    save=False
+                result = await await_owned_worker(
+                    await_bounded_sync_call(
+                        geval_call,
+                        pool=SYNC_ADAPTER_CALL_POOL,
+                        exhaustion_message="G-Eval adapter capacity is exhausted",
+                    )
                 )
 
             # Parse and structure results
@@ -756,7 +788,7 @@ class UnifiedEvaluationService:
                             effective_user_id = f"user_{_app_settings.get('SINGLE_USER_FIXED_ID', '1')}"
                         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
                             effective_user_id = "user_1"
-                    if self.webhook_manager and _await_webhook_inline_in_test_mode():
+                    if self.webhook_manager and is_test_mode():
                         await self.webhook_manager.send_webhook(
                             user_id=effective_user_id,
                             event=WebhookEvent.EVALUATION_COMPLETED,
@@ -789,7 +821,7 @@ class UnifiedEvaluationService:
             }
 
         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"G-Eval evaluation failed: {e}")
+            logger.error("G-Eval evaluation failed error_type={}", type(e).__name__)
             raise
 
     async def evaluate_rag(
@@ -801,8 +833,12 @@ class UnifiedEvaluationService:
         metrics: Optional[list[str]] = None,
         api_name: str = "openai",
         api_key: Optional[str] = None,
+        model: Optional[str] = None,
         user_id: str = "system",
         webhook_user_id: Optional[str] = None,
+        app_config: Optional[dict[str, Any]] = None,
+        credentials_resolved: bool = False,
+        provider_credentials: ProviderCallCredentials | None = None,
     ) -> dict[str, Any]:
         """
         Run RAG system evaluation.
@@ -823,14 +859,42 @@ class UnifiedEvaluationService:
             start_time = time.time()
 
             # Run evaluation
-            evaluator = self.get_rag_evaluator() if not api_key else RAGEvaluator(api_key=api_key)
-            results = await evaluator.evaluate(
-                query=query,
-                contexts=contexts,
-                response=response,
-                ground_truth=ground_truth,
-                metrics=metrics,
-                api_name=api_name
+            provider_norm = canonical_provider_name(api_name)
+            # LLM credentials are not embedding credentials, even when both
+            # deployments identify as OpenAI. Until embeddings have their own
+            # authoritatively resolved runtime handle, resolved LLM secrets
+            # must use the existing LLM answer-similarity fallback.
+            runtime_credentials = (
+                provider_credentials is not None
+                or credentials_resolved
+            )
+            embedding_kwargs = (
+                {"embedding_provider": None, "embedding_model": None}
+                if runtime_credentials or provider_norm != "openai"
+                else {}
+            )
+            if runtime_credentials:
+                evaluator = RAGEvaluator(
+                    api_key=api_key,
+                    app_config=app_config,
+                    credentials_resolved=True,
+                    provider_credentials=provider_credentials,
+                    **embedding_kwargs,
+                )
+            elif not api_key and provider_norm == "openai":
+                evaluator = self.get_rag_evaluator()
+            else:
+                evaluator = RAGEvaluator(api_key=api_key, **embedding_kwargs)
+            results = await await_owned_worker(
+                evaluator.evaluate(
+                    query=query,
+                    contexts=contexts,
+                    response=response,
+                    ground_truth=ground_truth,
+                    metrics=metrics,
+                    api_name=api_name,
+                    model=model,
+                )
             )
 
             evaluation_time = time.time() - start_time
@@ -862,7 +926,7 @@ class UnifiedEvaluationService:
                             effective_user_id = f"user_{_app_settings.get('SINGLE_USER_FIXED_ID', '1')}"
                         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
                             effective_user_id = "user_1"
-                    if self.webhook_manager and _await_webhook_inline_in_test_mode():
+                    if self.webhook_manager and is_test_mode():
                         await self.webhook_manager.send_webhook(
                             user_id=effective_user_id,
                             event=WebhookEvent.EVALUATION_COMPLETED,
@@ -894,7 +958,7 @@ class UnifiedEvaluationService:
             }
 
         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"RAG evaluation failed: {e}")
+            logger.error("RAG evaluation failed error_type={}", type(e).__name__)
             raise
 
     async def evaluate_response_quality(
@@ -905,8 +969,12 @@ class UnifiedEvaluationService:
         custom_criteria: Optional[dict] = None,
         api_name: str = "openai",
         api_key: Optional[str] = None,
+        model: Optional[str] = None,
         user_id: str = "system",
         webhook_user_id: Optional[str] = None,
+        app_config: Optional[dict[str, Any]] = None,
+        credentials_resolved: bool = False,
+        provider_credentials: ProviderCallCredentials | None = None,
     ) -> dict[str, Any]:
         """
         Evaluate response quality.
@@ -926,13 +994,19 @@ class UnifiedEvaluationService:
             start_time = time.time()
 
             # Run evaluation
-            results = await self.get_quality_evaluator().evaluate(
-                prompt=prompt,
-                response=response,
-                expected_format=expected_format,
-                custom_criteria=custom_criteria,
-                api_name=api_name,
-                api_key=api_key,
+            results = await await_owned_worker(
+                self.get_quality_evaluator().evaluate(
+                    prompt=prompt,
+                    response=response,
+                    expected_format=expected_format,
+                    custom_criteria=custom_criteria,
+                    api_name=api_name,
+                    api_key=api_key,
+                    model=model,
+                    app_config=app_config,
+                    credentials_resolved=credentials_resolved,
+                    provider_credentials=provider_credentials,
+                )
             )
 
             evaluation_time = time.time() - start_time
@@ -964,7 +1038,7 @@ class UnifiedEvaluationService:
                             effective_user_id = f"user_{_app_settings.get('SINGLE_USER_FIXED_ID', '1')}"
                         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
                             effective_user_id = "user_1"
-                    if self.webhook_manager and _await_webhook_inline_in_test_mode():
+                    if self.webhook_manager and is_test_mode():
                         await self.webhook_manager.send_webhook(
                             user_id=effective_user_id,
                             event=WebhookEvent.EVALUATION_COMPLETED,
@@ -996,7 +1070,10 @@ class UnifiedEvaluationService:
             }
 
         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Response quality evaluation failed: {e}")
+            logger.error(
+                "Response quality evaluation failed error_type={}",
+                type(e).__name__,
+            )
             raise
 
     async def evaluate_ocr(
@@ -1110,7 +1187,7 @@ class UnifiedEvaluationService:
         def call_llm(prompt: str) -> str:
             try:
                 # use analyze(api_name, input_data, custom_prompt_arg, api_key, system_message, temp, streaming=False, recursive_summarization=False, chunked_summarization=False)
-                result = sgl.analyze(api_name, prompt, None, api_key, "You output one token only.", temperature, False, False, False, None)
+                result = sgl.analyze(api_name, prompt, None, api_key, "You output one token only.", temperature, False, False, False, None, llm_surface="evaluations")
                 if isinstance(result, tuple) and result:
                     return str(result[0])
                 return str(result)
@@ -1118,7 +1195,7 @@ class UnifiedEvaluationService:
                 logger.error(f"LLM call failed in QA3: {e}")
                 return ""
 
-        async def call_llm_async(prompt: str) -> str:
+        async def call_llm_async(prompt: str) -> str | None:
             try:
                 return await asyncio.wait_for(
                     asyncio.to_thread(call_llm, prompt),
@@ -1127,6 +1204,8 @@ class UnifiedEvaluationService:
             except asyncio.TimeoutError:
                 logger.error(f"LLM call timed out in QA3 after {qa3_timeout}s")
                 return ""
+            except LLMPolicyRefusal:
+                return None  # a refused prediction is a sample error below, never a label
 
         # Compute predictions
         results = []
@@ -1137,6 +1216,9 @@ class UnifiedEvaluationService:
             if generate_predictions or not pred:
                 prompt = build_prompt(q, ", ".join(allowed), it.get("context"))
                 raw = await call_llm_async(prompt)
+                if raw is None:
+                    results.append({"id": it.get("id"), "question": q, "gold": gold, "error": "llm_policy_refused"})
+                    continue  # unscored: in no metric
                 parsed = parse_prediction(raw) or "NEI"
                 pred = parsed
                 results.append({"id": it.get("id"), "question": q, "gold": gold, "pred": pred, "raw": raw})
@@ -1148,6 +1230,8 @@ class UnifiedEvaluationService:
         total = 0
         correct = 0
         for r in results:
+            if r.get("error"):
+                continue  # a sample error is in no matrix, accuracy or F1
             g = r.get("gold") or "NEI"
             p = r.get("pred") or "NEI"
             if g not in cm:
@@ -1422,21 +1506,6 @@ class UnifiedEvaluationService:
         elif raw.isdigit():
             variants.add(f"user_{raw}")
         return variants
-
-    @staticmethod
-    def _extract_created_ts(record: dict[str, Any]) -> Optional[int]:
-        value = record.get("created_at")
-        if value is None:
-            value = record.get("created")
-        if isinstance(value, (int, float)):
-            return int(value)
-        if isinstance(value, str):
-            try:
-                ts = value.replace("Z", "+00:00")
-                return int(datetime.fromisoformat(ts).timestamp())
-            except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
-                return None
-        return None
 
     async def _store_evaluation_result(
         self,

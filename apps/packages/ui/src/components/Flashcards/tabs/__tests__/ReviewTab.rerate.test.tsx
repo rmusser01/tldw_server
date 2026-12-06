@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ReviewTab } from "../ReviewTab"
+import { useFlashcardShortcuts as useRealShortcuts } from "../../hooks/useFlashcardShortcuts"
 import {
   useDecksQuery,
   useCramQueueQuery,
@@ -33,6 +34,11 @@ const messageSpies = {
   open: vi.fn(),
   destroy: vi.fn()
 }
+
+vi.mock("@/services/service-prompts", async importOriginal => ({
+  ...await importOriginal<typeof import("@/services/service-prompts")>(),
+  ...await import("./review-scope-fixture")
+}))
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -93,7 +99,7 @@ vi.mock("../../hooks", () => ({
   useCramQueueQuery: vi.fn(),
   useReviewQuery: vi.fn(),
   useReviewFlashcardMutation: vi.fn(),
-  useEndFlashcardReviewSessionMutation: vi.fn(),
+  useEndFlashcardReviewSessionMutation: vi.fn(() => ({ mutateAsync: vi.fn().mockResolvedValue({ id: 77 }), isPending: false })),
   useRecentFlashcardReviewSessionsQuery: vi.fn(() => ({
     data: [],
     isLoading: false,
@@ -169,7 +175,8 @@ describe("ReviewTab re-rate action", () => {
   const firstCard = makeCard({
     uuid: "review-card-1",
     front: "Question one",
-    back: "Answer one"
+    back: "Answer one",
+    next_intervals: { again: "< 1 min", hard: "6 days", good: "10 days", easy: "13 days" }
   })
   const secondCard = makeCard({
     uuid: "review-card-2",
@@ -195,22 +202,26 @@ describe("ReviewTab re-rate action", () => {
     )
     vi.mocked(useCramQueueQuery).mockReturnValue({ data: [] } as any)
     vi.mocked(useReviewFlashcardMutation).mockReturnValue({
-      mutateAsync: vi.fn().mockImplementation(async () => {
+      mutateAsync: vi.fn().mockImplementation(async ({ rating }) => {
         currentCard = secondCard
         return {
+          review_session_id: 77,
           uuid: firstCard.uuid,
           ef: 2.6,
           interval_days: 2,
           repetitions: 2,
           lapses: 0,
           due_at: "2026-02-20T09:30:00.000Z",
-          version: 2
+          version: 2,
+          next_intervals: rating === 2
+            ? { again: "< 1 min", hard: "20 days", good: "35 days", easy: "2 mo" }
+            : { again: "< 1 min", hard: "14 days", good: "25 days", easy: "1 mo" }
         }
       }),
       isPending: false
     } as any)
     vi.mocked(useEndFlashcardReviewSessionMutation).mockReturnValue({
-      mutateAsync: vi.fn(),
+      mutateAsync: vi.fn().mockResolvedValue({ id: 77 }),
       isPending: false
     } as any)
     vi.mocked(useRecentFlashcardReviewSessionsQuery).mockReturnValue({
@@ -293,5 +304,78 @@ describe("ReviewTab re-rate action", () => {
       expect(screen.getByText("Question one")).toBeInTheDocument()
       expect(screen.getByText("Answer one")).toBeInTheDocument()
     })
+    fireEvent.click(screen.getByTestId("flashcards-review-rate-4"))
+    const mutation = vi.mocked(useReviewFlashcardMutation).mock.results[0].value.mutateAsync
+    await waitFor(() => expect(mutation).toHaveBeenCalledTimes(2))
+    expect(mutation.mock.calls[1][0]).toEqual(expect.objectContaining({
+      cardUuid: firstCard.uuid, rating: 5, reviewSessionId: 77,
+      reviewContext: { review_mode: "due", deck_id: 1, tag_filter: null }
+    }))
+    expect(vi.mocked(useEndFlashcardReviewSessionMutation).mock.results[0].value.mutateAsync).not.toHaveBeenCalled()
+  })
+
+  it("uses each saved schedule for the next re-rate preview while retaining card content", async () => {
+    render(<ReviewTab onNavigateToCreate={vi.fn()} onNavigateToImport={vi.fn()}
+      reviewDeckId={1} onReviewDeckChange={vi.fn()} isActive />)
+    fireEvent.click(screen.getByTestId("flashcards-review-show-answer"))
+    expect(screen.getByTestId("flashcards-review-rate-2")).toHaveTextContent("6 days")
+    fireEvent.click(screen.getByTestId("flashcards-review-rate-3"))
+    await screen.findByText("Question two")
+    fireEvent.click(screen.getByTestId("flashcards-review-undo-rating"))
+    expect(await screen.findByText("Answer one")).toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-review-rate-2")).toHaveTextContent("14 days")
+    expect(screen.getByTestId("flashcards-review-rate-3")).toHaveTextContent("25 days")
+    expect(screen.getByTestId("flashcards-review-rate-4")).toHaveTextContent("1 mo")
+    fireEvent.click(screen.getByTestId("flashcards-review-rate-2"))
+    await screen.findByText("Question two")
+    fireEvent.click(screen.getByTestId("flashcards-review-undo-rating"))
+    expect(await screen.findByText("Question one")).toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-review-rate-2")).toHaveTextContent("20 days")
+    expect(screen.getByTestId("flashcards-review-rate-3")).toHaveTextContent("35 days")
+    expect(screen.getByTestId("flashcards-review-rate-4")).toHaveTextContent("2 mo")
+  })
+
+  it("keeps the current preview on failure and retries the original rating", async () => {
+    const mutation = vi.mocked(useReviewFlashcardMutation)().mutateAsync
+    vi.mocked(mutation).mockRejectedValueOnce(new Error("Controlled review failure"))
+    render(<ReviewTab onNavigateToCreate={vi.fn()} onNavigateToImport={vi.fn()}
+      reviewDeckId={1} onReviewDeckChange={vi.fn()} isActive />)
+    fireEvent.click(screen.getByTestId("flashcards-review-show-answer"))
+    fireEvent.click(screen.getByTestId("flashcards-review-rate-3"))
+    await screen.findByText("Review not saved")
+    expect(screen.getByText("Answer one")).toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-review-rate-2")).toHaveTextContent("6 days")
+    expect(screen.queryByTestId("flashcards-review-undo-rating")).not.toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-review-rate-3")).toBeEnabled()
+    fireEvent.click(screen.getByTestId("flashcards-review-retry-button"))
+    await screen.findByText("Question two")
+    expect(mutation).toHaveBeenCalledTimes(2)
+    expect(mutation).toHaveBeenLastCalledWith(expect.objectContaining({ cardUuid: firstCard.uuid, rating: 3 }))
+  })
+
+  it("records one rating across mouse and keyboard while a displayed card is pending", async () => {
+    vi.mocked(useFlashcardShortcuts).mockImplementation(useRealShortcuts)
+    const mutation = vi.mocked(useReviewFlashcardMutation)().mutateAsync
+    const save = vi.mocked(mutation).getMockImplementation()!
+    let finish!: () => void
+    const held = new Promise<void>(resolve => { finish = resolve })
+    vi.mocked(mutation).mockImplementationOnce(async (...args) => { await held; return save(...args) })
+    render(<ReviewTab onNavigateToCreate={vi.fn()} onNavigateToImport={vi.fn()}
+      reviewDeckId={1} onReviewDeckChange={vi.fn()} isActive />)
+    fireEvent.click(screen.getByTestId("flashcards-review-show-answer"))
+    fireEvent.click(screen.getByTestId("flashcards-review-rate-3"))
+    await waitFor(() => expect(mutation).toHaveBeenCalledOnce())
+    const ratings = screen.getByRole("group", { name: "Rating options" })
+    expect(ratings).toHaveAttribute("aria-busy", "true")
+    for (const button of within(ratings).getAllByRole("button")) expect(button).toBeDisabled()
+    fireEvent.click(screen.getByTestId("flashcards-review-rate-2"))
+    fireEvent.keyDown(window, { key: "4" })
+    expect(mutation).toHaveBeenCalledOnce()
+    expect(screen.getByText("Question one")).toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-review-progress")).toHaveTextContent("0 reviewed")
+    await act(async () => finish())
+    expect(await screen.findByText("Question two")).toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-review-progress")).toHaveTextContent("1 reviewed")
+    expect(mutation).toHaveBeenCalledOnce()
   })
 })

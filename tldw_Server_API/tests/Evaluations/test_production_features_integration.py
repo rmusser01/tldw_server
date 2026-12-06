@@ -37,9 +37,21 @@ from tldw_Server_API.app.core.Evaluations.user_rate_limiter import (
 from tldw_Server_API.app.core.Evaluations.webhook_manager import (
     WebhookManager, WebhookEvent, WebhookPayload
 )
+from tldw_Server_API.app.core.Evaluations.webhook_security import WebhookSecurityValidator
 from tldw_Server_API.app.core.Evaluations.metrics_advanced import (
     AdvancedEvaluationMetrics
 )
+
+
+@pytest.fixture
+def offline_webhook_validation():
+    """example.com resolves to a public address and answers the reachability probe; nothing leaves the machine."""
+    with patch("socket.getaddrinfo", return_value=[(None, None, None, None, ("93.184.216.34", 0))]), patch.object(
+        WebhookSecurityValidator,
+        "_test_connectivity",
+        AsyncMock(return_value={"reachable": True, "response_time_ms": 1, "ssl_valid": True, "error": None}),
+    ):
+        yield
 
 
 class TestDatabaseMigration:
@@ -206,7 +218,7 @@ class TestUserRateLimiter:
 
     @pytest.mark.asyncio
     async def test_rate_limit_enforcement(self, rate_limiter):
-        """Test current Phase-2 behavior for CUSTOM tier (legacy cost-only path)."""
+        """Test current Phase-2 behavior for CUSTOM tier (legacy local path)."""
         user_id = "test_user"
         endpoint = "/api/v1/evaluations"
 
@@ -218,13 +230,13 @@ class TestUserRateLimiter:
             custom_limits={"evaluations_per_minute": 2}
         )
 
-        # All requests should be allowed in legacy_cost_only mode.
+        # All requests should be allowed in legacy_local mode.
         for i in range(3):
             allowed, metadata = await rate_limiter.check_rate_limit(
                 user_id, endpoint
             )
             assert allowed is True
-            assert metadata.get("rate_limit_source") == "legacy_cost_only"
+            assert metadata.get("rate_limit_source") == "legacy_local"
 
     @pytest.mark.asyncio
     async def test_tier_upgrade(self, rate_limiter):
@@ -256,8 +268,7 @@ class TestUserRateLimiter:
         for _ in range(3):
             await rate_limiter.check_rate_limit(
                 user_id, "/api/v1/evaluations",
-                tokens_requested=100,
-                estimated_cost=0.01
+                tokens_requested=100
             )
 
         # Get usage summary
@@ -266,7 +277,6 @@ class TestUserRateLimiter:
         assert summary["user_id"] == user_id
         assert summary["usage"]["today"]["evaluations"] == 3
         assert summary["usage"]["today"]["tokens"] == 300
-        assert summary["usage"]["today"]["cost"] == pytest.approx(0.03)
 
     @pytest.mark.asyncio
     async def test_burst_allowance(self, rate_limiter):
@@ -289,7 +299,7 @@ class TestUserRateLimiter:
                 user_id, "/api/v1/evaluations"
             )
             assert allowed is True
-            assert metadata.get("rate_limit_source") == "legacy_cost_only"
+            assert metadata.get("rate_limit_source") == "legacy_local"
 
 
 @pytest_asyncio.fixture
@@ -303,7 +313,7 @@ class TestWebhookManager:
     """Test webhook management and delivery."""
 
     @pytest.mark.asyncio
-    async def test_webhook_registration(self, webhook_manager):
+    async def test_webhook_registration(self, webhook_manager, offline_webhook_validation):
         """Test webhook registration."""
         user_id = "webhook_user"
         url = "https://example.com/webhook"
@@ -319,7 +329,7 @@ class TestWebhookManager:
         assert "secret" in result
 
     @pytest.mark.asyncio
-    async def test_webhook_unregistration(self, webhook_manager):
+    async def test_webhook_unregistration(self, webhook_manager, offline_webhook_validation):
         """Test webhook unregistration."""
         user_id = "webhook_user"
         url = "https://example.com/webhook"
@@ -732,7 +742,7 @@ class TestIntegration:
     """Integration tests combining all features."""
 
     @pytest.mark.asyncio
-    async def test_full_evaluation_flow_with_features(self, tmp_path):
+    async def test_full_evaluation_flow_with_features(self, tmp_path, offline_webhook_validation):
         """Test complete evaluation flow with all new features."""
         # Setup temporary environment
         db_path = tmp_path / "integration_test.db"
@@ -749,8 +759,7 @@ class TestIntegration:
         allowed, rate_metadata = await rate_limiter.check_rate_limit(
             user_id,
             "/api/v1/evaluations",
-            tokens_requested=1000,
-            estimated_cost=0.10
+            tokens_requested=1000
         )
         assert allowed is True
 
@@ -797,7 +806,7 @@ class TestIntegration:
         # 5. Check usage
         usage = await rate_limiter.get_usage_summary(user_id)
         assert usage["usage"]["today"]["evaluations"] == 1
-        assert usage["usage"]["today"]["cost"] == pytest.approx(0.10)
+        assert usage["usage"]["today"]["tokens"] == 1000
 
 
 # Run tests with pytest

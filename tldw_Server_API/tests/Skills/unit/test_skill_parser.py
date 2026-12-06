@@ -99,6 +99,15 @@ Execute the task with $ARGUMENTS detail level.
         assert "Execute the task" in parsed.content
         assert "$ARGUMENTS" in parsed.content
 
+    def test_parse_content_with_crlf_frontmatter(self, parser):
+        """Test parsing YAML frontmatter with Windows line endings."""
+        content = "---\r\nname: crlf-skill\r\n---\r\nBody\r\n"
+
+        parsed = parser.parse_content(content)
+
+        assert parsed.frontmatter.name == "crlf-skill"
+        assert parsed.content == "Body"
+
     def test_parse_content_frontmatter_overrides_default_name(self, parser):
         """Test that frontmatter name overrides default name."""
         content = """---
@@ -264,6 +273,36 @@ Skill instructions here.
         assert "model: gpt-4" in result
         assert "context: fork" in result
         assert "Full skill content" in result
+
+    def test_rewrite_frontmatter_name_preserves_unknown_fields(self, parser):
+        content = """---
+name: original-name
+custom-review-key: preserve-me
+context: fork
+---
+
+Body content.
+"""
+
+        result = parser.rewrite_frontmatter_name(content, "override-name")
+
+        assert "name: override-name" in result
+        assert "custom-review-key: preserve-me" in result
+        assert "context: fork" in result
+        assert result.endswith("\nBody content.\n")
+
+    def test_rewrite_frontmatter_name_preserves_matching_source(self, parser):
+        content = """---
+name: canonical-name # preserve this comment
+custom-review-key: preserve-me
+---
+
+Body content.
+"""
+
+        result = parser.rewrite_frontmatter_name(content, "canonical-name")
+
+        assert result == content
 
     def test_serialize_skill_omits_defaults(self, parser):
         """Test that default values are omitted from serialization."""

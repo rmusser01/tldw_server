@@ -1,10 +1,16 @@
+import type { QuickIngestOperation } from "@/services/tldw/quick-ingest-authority"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import React from 'react'
+import i18n from 'i18next'
 import type { MessageInstance } from 'antd/es/message/interface'
 import { useNavigate } from "react-router-dom"
 import { browser } from "wxt/browser"
 import type { ResultOutcome } from "../QuickIngest/types"
 import {
   DRAFT_STORAGE_CAP_BYTES,
+  getDraftBatchById,
+  getDraftsByBatch,
+  withDraftTransaction,
   storeDraftAsset,
   upsertContentDraft,
   upsertDraftBatch
@@ -12,10 +18,16 @@ import {
 import type { ContentDraft, DraftBatch } from "@/db/dexie/types"
 import { setSetting } from "@/services/settings/registry"
 import {
-  DISCUSS_MEDIA_PROMPT_SETTING,
   LAST_MEDIA_ID_SETTING
 } from "@/services/settings/ui-settings"
+import { useHomeMilestoneScope } from "@/hooks/useHomeMilestoneScope"
+import { isExtensionRuntime } from "@/utils/browser-runtime"
+import { createMediaChatHandoff, buildMediaChatHandoffRoute, removeMediaChatHandoff } from "@/services/tldw/media-chat-handoff"
 import { resolvePerformChunking } from "@/services/tldw/ingest-defaults"
+import { extractCompletedIngestJobTerminalData } from "@/services/tldw/ingest-job-results"
+import { extractProcessingItems, getExtractedSourceText, isProcessingItem, resolveContent } from "../QuickIngest/processing-results"
+import type { ProcessingItem, ProcessingResultPayload } from "../QuickIngest/processing-results"
+export type { ProcessingItem, ProcessingResultPayload } from "../QuickIngest/processing-results"
 import { useQuickIngestStore } from "@/store/quick-ingest"
 import { detectSections } from "@/utils/content-review"
 import {
@@ -28,42 +40,6 @@ import { getFileInstanceId, snapshotTypeDefaults, buildQueuedFileStub } from './
 // Processing / result types (mirrored from QuickIngestModal)
 // ---------------------------------------------------------------------------
 
-export type ProcessingItem = {
-  id?: string | number
-  media_id?: string | number
-  pk?: string | number
-  uuid?: string | number
-  media?: ProcessingItem
-  status?: string
-  url?: string
-  input_ref?: string
-  media_type?: string
-  content?: string | Array<string | number>
-  text?: string
-  transcript?: string
-  transcription?: string
-  summary?: string
-  analysis_content?: string
-  analysis?: string
-  prompt?: string
-  custom_prompt?: string
-  title?: string
-  metadata?: Record<string, any>
-  keywords?: string[] | string
-  segments?: Record<string, any>[]
-}
-
-export type ProcessingResultPayload =
-  | ProcessingItem[]
-  | ProcessingItem
-  | {
-      results?: ProcessingItem[]
-      articles?: ProcessingItem[]
-      result?: ProcessingItem | ProcessingItem[]
-    }
-  | null
-  | undefined
-
 export type ResultItem = {
   id: string
   status: 'ok' | 'error'
@@ -73,6 +49,7 @@ export type ResultItem = {
   type: string
   data?: ProcessingResultPayload
   error?: string
+  warning?: string
 }
 
 type ProcessingOptions = {
@@ -166,28 +143,14 @@ const normalizeKeywords = (value: ProcessingItem['keywords']): string[] => {
   return []
 }
 
-const resolveContent = (item: ProcessingItem): string => {
-  if (Array.isArray(item?.content)) {
-    return item.content
-      .filter((v: unknown) => typeof v === "string" || typeof v === "number")
-      .map((v: string | number) => String(v))
-      .join("\n")
-  }
-  const candidates = [item?.content, item?.text, item?.transcript, item?.transcription, item?.summary, item?.analysis_content]
-  for (const candidate of candidates) {
-    if (typeof candidate === "string" && candidate.trim()) return candidate
-  }
-  return ""
-}
-
 const resolveTitle = (item: ProcessingItem, fallback: string): string => {
   const title = item?.title || item?.metadata?.title || item?.input_ref || fallback
   return String(title || "").trim() || fallback
 }
 
 const resolveAnalysis = (item: ProcessingItem): string | undefined => {
-  if (typeof item?.analysis === "string") return item.analysis
-  if (typeof item?.analysis_content === "string") return item.analysis_content
+  if (typeof item?.analysis === "string" && !analysisWarningFromText(item.analysis)) return item.analysis
+  if (typeof item?.analysis_content === "string" && !analysisWarningFromText(item.analysis_content)) return item.analysis_content
   return undefined
 }
 
@@ -205,44 +168,44 @@ const inferContentFormat = (content: string): "plain" | "markdown" => {
   return "plain"
 }
 
-const isResultsWrapper = (value: unknown): value is { results: ProcessingItem[] } => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false
-  return Array.isArray((value as { results?: unknown }).results)
-}
-
-const isArticlesWrapper = (value: unknown): value is { articles: ProcessingItem[] } => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false
-  return Array.isArray((value as { articles?: unknown }).articles)
-}
-
-const isResultWrapper = (value: unknown): value is { result: ProcessingItem | ProcessingItem[] } => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false
-  const result = (value as { result?: unknown }).result
-  return Array.isArray(result) || (typeof result === "object" && result !== null)
-}
-
-const isProcessingItem = (value: unknown): value is ProcessingItem => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false
-  if (isResultsWrapper(value) || isArticlesWrapper(value) || isResultWrapper(value)) return false
-  return (
-    "id" in value || "media_id" in value || "pk" in value || "uuid" in value ||
-    "content" in value || "text" in value || "transcript" in value ||
-    "analysis" in value || "analysis_content" in value
-  )
-}
-
-const extractProcessingItems = (data: ProcessingResultPayload): ProcessingItem[] => {
-  if (!data) return []
-  if (Array.isArray(data)) return data
-  if (isResultsWrapper(data)) return data.results
-  if (isArticlesWrapper(data)) return data.articles
-  if (isResultWrapper(data)) return Array.isArray(data.result) ? data.result : [data.result]
-  if (isProcessingItem(data)) return [data]
-  return []
-}
-
 const getProcessingStatusLabels = (data: ProcessingResultPayload): string[] =>
   extractProcessingItems(data).map((item) => normalizeStatusLabel(item.status)).filter(Boolean)
+
+const analysisWarningFromText = (value: unknown): string | null => {
+  const text = String(value || "").trim()
+  if (!text) return null
+  const normalized = text.toLowerCase()
+  const reason = text.replace(/^error:\s*/i, "").replace(/^\[|\]$/g, "").trim()
+  if (
+    normalized.includes("analysis api provider is required") ||
+    normalized.includes("no api specified") ||
+    normalized.includes("choose an analysis provider")
+  ) {
+    return "Analysis skipped: choose an analysis provider, then retry analysis."
+  }
+  if (normalized.startsWith("error:")) return `Analysis failed: ${reason || "API error"}`
+  if (normalized.startsWith("[analysis failed")) return `Analysis failed: ${reason || "API error"}`
+  if (normalized.startsWith("[analysis skipped")) return `Analysis skipped: ${reason || "not available"}`
+  return null
+}
+
+export const analysisWarningFromPayload = (data: ProcessingResultPayload): string | undefined => {
+  for (const item of extractProcessingItems(data)) {
+    const status = normalizeStatusLabel(item.analysis_status)
+    const detail = item.analysis_error || item.warnings?.find((warning) => analysisWarningFromText(warning))
+    if (status === "skipped") {
+      return analysisWarningFromText(detail) || `Analysis skipped: ${String(detail || "not available").trim()}`
+    }
+    if (status === "failed") {
+      return analysisWarningFromText(detail) || `Analysis failed: ${String(detail || "API error").trim()}`
+    }
+    const analysisWarning =
+      analysisWarningFromText(item.analysis) ||
+      analysisWarningFromText(item.analysis_content)
+    if (analysisWarning) return analysisWarning
+  }
+  return undefined
+}
 
 export const normalizeResultItem = (
   item: Partial<ResultItem> | null | undefined
@@ -258,7 +221,8 @@ export const normalizeResultItem = (
     fileName: item.fileName,
     type: String(item.type || "item"),
     data: item.data as ProcessingResultPayload,
-    error: item.error
+    error: item.error,
+    warning: item.warning || analysisWarningFromPayload(item.data as ProcessingResultPayload)
   }
 }
 
@@ -282,6 +246,100 @@ type ResultsFilter = (typeof RESULT_FILTERS)[keyof typeof RESULT_FILTERS]
 // ---------------------------------------------------------------------------
 // Deps interface
 // ---------------------------------------------------------------------------
+
+/** Use the same source text as the WebUI reader, including segment-only transcripts. */
+function reviewableProcessingItems(data: unknown): ProcessingItem[] {
+  const payload = extractCompletedIngestJobTerminalData(data)
+  const items = typeof payload === "string" ? [{ content: payload }] : extractProcessingItems(payload)
+  return items.flatMap(item => {
+    const content = getExtractedSourceText(item)
+    return content ? [{ ...item, content }] : []
+  })
+}
+
+/** Shared by the shipped wizard and legacy modal. Existing batch IDs make
+ * completion replay/reload idempotent without overwriting a user's edits. */
+export async function createReviewDraftsFromResults({ results, files, rows = [], processingOptions, operation, batchId = crypto.randomUUID(), requireReviewableContent = false }: {
+  results: Array<Omit<ResultItem, "data"> & { data?: unknown }>
+  files: Map<string, File>
+  rows?: Array<Pick<Entry, "id" | "url" | "type">>
+  processingOptions: ProcessingOptions
+  operation: QuickIngestOperation
+  batchId?: string
+  requireReviewableContent?: boolean
+}): Promise<{ batchId: string; draftIds: string[]; skippedAssets: number } | null> {
+  return withDraftTransaction(operation, async () => {
+    const priorBatch = await getDraftBatchById(batchId, operation)
+    const priorDrafts = priorBatch ? await getDraftsByBatch(batchId, operation) : []
+    const draftIds = priorDrafts.map(draft => draft.id)
+    let skippedAssets = priorDrafts.filter(draft => draft.source.kind === "file" && !draft.sourceAssetId).length
+    const okResults = results.filter(item => item.status === "ok")
+    const previousIds: string[] | undefined = priorBatch?.sourceDetails?.processedResultIds
+    if (priorBatch && !previousIds) {
+      // A legacy receipt has no per-source identity. Preserve its edited drafts and
+      // remember the current results so later successful retries can be appended.
+      await upsertDraftBatch({ ...priorBatch, sourceDetails: { ...priorBatch.sourceDetails, processedResultIds: okResults.map(item => item.id) } }, operation)
+      return { batchId, draftIds, skippedAssets }
+    }
+    const processedIds = new Set(previousIds)
+    const newResults = okResults.filter(item => !processedIds.has(item.id)).map(item => {
+      const items = requireReviewableContent ? reviewableProcessingItems(item.data) : extractProcessingItems(item.data)
+      const processedItems = items.filter(processed => {
+        const status = normalizeStatusLabel(processed.status)
+        return !RESULT_FAILURE_STATUS_TOKENS.includes(status) && !isSkippedStatus(status)
+      })
+      return { item, processedItems }
+    }).filter(({ processedItems }) => !requireReviewableContent || processedItems.length > 0)
+    if (!newResults.length) return priorBatch ? { batchId, draftIds, skippedAssets } : null
+    const now = Date.now()
+    newResults.forEach(({ item }) => processedIds.add(item.id))
+    const batch: DraftBatch = {
+      id: batchId, source: "quick_ingest", ...priorBatch,
+      sourceDetails: { ...priorBatch?.sourceDetails, total: processedIds.size, processedResultIds: [...processedIds] },
+      createdAt: priorBatch?.createdAt ?? now, updatedAt: now,
+    }
+    await upsertDraftBatch(batch, operation)
+    for (const { item, processedItems } of newResults) {
+      const sourceRow = rows.find(row => row.id === item.id)
+      const localFile = files.get(item.id)
+      for (const processed of processedItems) {
+        const id = crypto.randomUUID()
+        const content = resolveContent(processed)
+        const title = resolveTitle(processed, sourceRow?.url || item.url || localFile?.name || item.fileName || i18n.t("playground:sharedWorkspace.untitled", "Untitled source"))
+        const metadata = processed.metadata || {}
+        const contentFormat = inferContentFormat(content)
+        const { sections, strategy } = detectSections(content, processed.segments)
+        const analysis = resolveAnalysis(processed)
+        const prompt = resolvePrompt(processed)
+        const source: ContentDraft["source"] = localFile
+          ? { kind: "file", fileName: localFile.name, mimeType: localFile.type, sizeBytes: localFile.size, lastModified: localFile.lastModified }
+          : item.fileName ? { kind: "file", fileName: item.fileName }
+          : { kind: "url", url: sourceRow?.url || item.url || processed.url || processed.input_ref }
+        let sourceAssetId: string | undefined
+        if (localFile) {
+          const stored = await storeDraftAsset(id, localFile, operation)
+          sourceAssetId = stored.asset?.id
+          if (!stored.stored) skippedAssets += 1
+        }
+        const draft: ContentDraft = {
+          id, batchId, source, sourceAssetId, title, originalTitle: title,
+          mediaType: coerceDraftMediaType(String(processed.media_type || item.type || sourceRow?.type || "document")),
+          content, originalContent: content, contentFormat, originalContentFormat: contentFormat,
+          metadata: cloneObject(metadata) ?? {}, originalMetadata: cloneObject(metadata) ?? {},
+          keywords: normalizeKeywords(processed.keywords || metadata.keywords),
+          sections: sections.length ? sections : undefined, sectionStrategy: strategy || undefined,
+          excludedSectionIds: [], revisions: [], processingOptions: { ...processingOptions, advancedValues: { ...processingOptions.advancedValues } },
+          status: "pending", createdAt: now, updatedAt: now, expiresAt: now + 30 * 24 * 60 * 60 * 1000,
+          analysis, prompt, originalAnalysis: analysis, originalPrompt: prompt
+        }
+        await upsertContentDraft(draft, operation)
+        draftIds.push(id)
+      }
+    }
+    if (draftIds.length === priorDrafts.length) throw new Error("No processed content was returned for review.")
+    return { batchId, draftIds, skippedAssets }
+  })
+}
 
 export interface UseIngestResultsDeps {
   open: boolean
@@ -316,6 +374,17 @@ export interface UseIngestResultsDeps {
 // ---------------------------------------------------------------------------
 
 export function useIngestResults(deps: UseIngestResultsDeps) {
+  const ownerScope = useHomeMilestoneScope()
+  const handoffBoundaryRevision = React.useRef(0)
+  React.useLayoutEffect(() => watchChatAccountChanges(invalidated => {
+    if (invalidated) handoffBoundaryRevision.current += 1
+  }), [])
+  const handoffLifetime = React.useRef<AbortController | null>(null)
+  React.useLayoutEffect(() => {
+    const lifetime = new AbortController()
+    handoffLifetime.current = lifetime
+    return () => lifetime.abort()
+  }, [ownerScope])
   const {
     open,
     running: runningProp,
@@ -554,145 +623,17 @@ export function useIngestResults(deps: UseIngestResultsDeps) {
   )
 
   // ---- draft creation ----
-  const createDraftBatchMetadata = React.useCallback(
-    (okResults: ResultItem[]) => {
-      const now = Date.now()
-      const batchId = crypto.randomUUID()
-      const batch: DraftBatch = {
-        id: batchId,
-        source: "quick_ingest",
-        sourceDetails: { total: okResults.length },
-        createdAt: now,
-        updatedAt: now
-      }
-      const processingOptions: ProcessingOptions = {
-        perform_analysis: Boolean(common.perform_analysis),
-        perform_chunking: resolvePerformChunking(common.perform_chunking),
-        overwrite_existing: Boolean(common.overwrite_existing),
-        advancedValues: { ...(advancedValues || {}) }
-      }
-      const expiresAt = now + 30 * 24 * 60 * 60 * 1000
-      const rowMap = new Map(rows.map((row) => [row.id, row]))
-      return { now, batchId, batch, processingOptions, expiresAt, rowMap }
+  const reviewDraftOperationRef = React.useRef<QuickIngestOperation | null>(null)
+  const createDraftsFromResults = React.useCallback(
+    (out: ResultItem[], fileLookup: Map<string, File>, operation = reviewDraftOperationRef.current) => {
+      if (!operation) throw new Error("Verify the original ingest account before retrying review drafts.")
+      reviewDraftOperationRef.current = operation
+      return createReviewDraftsFromResults({ results: out, files: fileLookup, rows, operation,
+        processingOptions: { perform_analysis: Boolean(common.perform_analysis),
+          perform_chunking: resolvePerformChunking(common.perform_chunking),
+          overwrite_existing: Boolean(common.overwrite_existing), advancedValues: { ...advancedValues } } })
     },
     [advancedValues, common, rows]
-  )
-
-  const extractMetadataForDraft = React.useCallback((processed: ProcessingItem) => {
-    const metadata = processed?.metadata && typeof processed.metadata === "object" ? processed.metadata : {}
-    const metadataCopy = cloneObject(metadata)
-    const originalMetadata = cloneObject(metadata)
-    if (!metadataCopy || !originalMetadata) {
-      console.warn("[createDraftsFromResults] Unable to clone metadata, using empty metadata", metadata)
-    }
-    const keywords = normalizeKeywords(processed?.keywords || metadata?.keywords)
-    return { metadataCopy: metadataCopy ?? {}, originalMetadata: originalMetadata ?? {}, keywords }
-  }, [])
-
-  const storeDraftAssetIfPresent = React.useCallback(
-    async ({ draftId, localFile, item, sourceRow, processed }: {
-      draftId: string; localFile?: File; item: ResultItem; sourceRow?: Entry; processed: ProcessingItem
-    }) => {
-      let sourceAssetId: string | undefined
-      let source: ContentDraft["source"] = {
-        kind: "url",
-        url: sourceRow?.url || item.url || processed?.url || processed?.input_ref
-      }
-      let skippedAssetsDelta = 0
-      if (localFile) {
-        const stored = await storeDraftAsset(draftId, localFile)
-        const fileSource: ContentDraft["source"] = {
-          kind: "file",
-          fileName: localFile.name,
-          mimeType: localFile.type,
-          sizeBytes: localFile.size,
-          lastModified: localFile.lastModified
-        }
-        if (stored.asset) sourceAssetId = stored.asset.id
-        else skippedAssetsDelta += 1
-        source = fileSource
-      } else if (item.fileName) {
-        source = { kind: "file", fileName: item.fileName }
-      }
-      return { source, sourceAssetId, skippedAssetsDelta }
-    },
-    []
-  )
-
-  const buildDraftFromProcessedItem = React.useCallback(
-    async ({ item, processed, sourceRow, localFile, batchId, now, expiresAt, processingOptions }: {
-      item: ResultItem; processed: ProcessingItem; sourceRow?: Entry; localFile?: File;
-      batchId: string; now: number; expiresAt: number; processingOptions: ProcessingOptions
-    }): Promise<{ draftId: string; skippedAssetsDelta: number } | null> => {
-      const statusLabel = String(processed?.status || "").toLowerCase()
-      if (statusLabel === "error" || statusLabel === "failed") return null
-
-      const draftId = crypto.randomUUID()
-      const content = resolveContent(processed)
-      const { metadataCopy, originalMetadata, keywords } = extractMetadataForDraft(processed)
-      const mediaTypeRaw = String(processed?.media_type || item.type || sourceRow?.type || "document").toLowerCase()
-      const mediaType: ContentDraft["mediaType"] = coerceDraftMediaType(mediaTypeRaw)
-      const sourceLabel = sourceRow?.url || item.url || localFile?.name || item.fileName || processed?.input_ref || "Untitled source"
-      const title = resolveTitle(processed, sourceLabel)
-      const contentFormat = inferContentFormat(content)
-      const { sections, strategy } = detectSections(content, processed?.segments)
-      const processingSnapshot = { ...processingOptions, advancedValues: { ...(processingOptions.advancedValues || {}) } }
-      const analysis = resolveAnalysis(processed)
-      const prompt = resolvePrompt(processed)
-
-      const { source, sourceAssetId, skippedAssetsDelta } =
-        await storeDraftAssetIfPresent({ draftId, localFile, item, sourceRow, processed })
-
-      const draft: ContentDraft = {
-        id: draftId, batchId, source, sourceAssetId, mediaType, title,
-        originalTitle: title, content, originalContent: content,
-        contentFormat, originalContentFormat: contentFormat,
-        metadata: metadataCopy, originalMetadata, keywords,
-        sections: sections.length > 0 ? sections : undefined,
-        excludedSectionIds: [],
-        sectionStrategy: strategy || undefined,
-        revisions: [],
-        processingOptions: processingSnapshot,
-        status: "pending",
-        createdAt: now, updatedAt: now, expiresAt,
-        analysis, prompt, originalAnalysis: analysis, originalPrompt: prompt
-      }
-      await upsertContentDraft(draft)
-      return { draftId, skippedAssetsDelta }
-    },
-    [extractMetadataForDraft, storeDraftAssetIfPresent]
-  )
-
-  const createDraftsFromResults = React.useCallback(
-    async (out: ResultItem[], fileLookup: Map<string, File>): Promise<{
-      batchId: string; draftIds: string[]; skippedAssets: number
-    } | null> => {
-      const okResults = out.filter((item) => item.status === "ok")
-      if (okResults.length === 0) return null
-      const { now, batchId, batch, processingOptions, expiresAt, rowMap } = createDraftBatchMetadata(okResults)
-      const draftIds: string[] = []
-      let skippedAssets = 0
-      await upsertDraftBatch(batch)
-      const draftPromises = okResults.map(async (item) => {
-        const sourceRow = rowMap.get(item.id)
-        const localFile = fileLookup.get(item.id)
-        const processingItems = extractProcessingItems(item.data)
-        if (processingItems.length === 0) return []
-        const itemDrafts = await Promise.all(
-          processingItems.map(async (processed) =>
-            buildDraftFromProcessedItem({ item, processed, sourceRow, localFile, batchId, now, expiresAt, processingOptions })
-          )
-        )
-        return itemDrafts.filter((draft): draft is { draftId: string; skippedAssetsDelta: number } => Boolean(draft))
-      })
-      const allDrafts = (await Promise.all(draftPromises)).flat()
-      for (const draft of allDrafts) {
-        skippedAssets += draft.skippedAssetsDelta
-        draftIds.push(draft.draftId)
-      }
-      return { batchId, draftIds, skippedAssets }
-    },
-    [buildDraftFromProcessedItem, createDraftBatchMetadata]
   )
 
   // ---- navigation helpers ----
@@ -722,7 +663,7 @@ export function useIngestResults(deps: UseIngestResultsDeps) {
     async (batchId: string): Promise<boolean> => {
       const hash = `#/content-review?batch=${batchId}`
       const isOptionsContext = window.location.pathname.includes("options.html")
-      if (isOptionsContext) {
+      if (!isExtensionRuntime() || isOptionsContext) {
         try { navigate(`/content-review?batch=${batchId}`); return true } catch {
           messageApi.error(qi("reviewNavigationFailed", "Couldn't open Content Review. Please try again."))
           return false
@@ -812,7 +753,11 @@ export function useIngestResults(deps: UseIngestResultsDeps) {
     } catch {}
   }, [openOptionsRoute])
 
-  const discussInChat = React.useCallback((item: ResultItem) => {
+  const discussInChat = React.useCallback(async (item: ResultItem) => {
+    const boundaryRevision = handoffBoundaryRevision.current
+    const lifetime = handoffLifetime.current
+    if (!ownerScope || !lifetime || lifetime.signal.aborted) return
+    let token: string | undefined
     try {
       const id = mediaIdFromPayload(item.data)
       if (id == null) return
@@ -821,12 +766,18 @@ export function useIngestResults(deps: UseIngestResultsDeps) {
         const payload = item.data as Record<string, unknown>
         sourceUrl = typeof payload.url === "string" ? payload.url : typeof payload.source_url === "string" ? payload.source_url : undefined
       }
-      const payload = { mediaId: String(id), url: item.url || sourceUrl, mode: "rag_media" as const }
-      void setSetting(DISCUSS_MEDIA_PROMPT_SETTING, payload)
-      try { window.dispatchEvent(new CustomEvent("tldw:discuss-media", { detail: payload })) } catch {}
-      openOptionsRoute("#/")
-    } catch {}
-  }, [openOptionsRoute])
+      const payload = { mediaId: String(id), url: item.url || sourceUrl, mode: "rag_media" as const, ownerScope }
+      const newTab = isExtensionRuntime() && !window.location.pathname.includes("options.html")
+      token = await createMediaChatHandoff(payload, { newTab })
+      if (boundaryRevision !== handoffBoundaryRevision.current || lifetime.signal.aborted) { await removeMediaChatHandoff(token); return }
+      const route = buildMediaChatHandoffRoute(token)
+      if (newTab) await browser.tabs.create({ url: browser.runtime.getURL(`/options.html#${route}`) })
+      else navigate(route)
+    } catch {
+      if (token) await removeMediaChatHandoff(token).catch(() => undefined)
+      messageApi.error(qi("chatPrepareFailed", "Could not prepare this source for Chat. Please try again."))
+    }
+  }, [ownerScope, navigate, messageApi, qi])
 
   // ---- retry / requeue ----
   const retryFailedUrls = React.useCallback(

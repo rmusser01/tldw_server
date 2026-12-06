@@ -14,7 +14,8 @@ import { MediaPage } from "../utils/page-objects"
 import {
   seedAuth,
   generateTestId,
-  waitForConnection
+  waitForConnection,
+  TEST_CONFIG
 } from "../utils/helpers"
 import { expectApiCall } from "../utils/api-assertions"
 import {
@@ -26,8 +27,7 @@ import {
   assertQuickIngestCompletedResults,
   openQuickIngestDialog,
   queueFileForQuickIngest,
-  advanceQuickIngestToConfigureStep,
-  reachQuickIngestOptionInConstrainedViewport
+  queueUrlForQuickIngest
 } from "../utils/journey-helpers"
 import * as path from "path"
 import * as fs from "fs"
@@ -459,11 +459,19 @@ test.describe("Media Ingestion Workflow", () => {
   })
 
   test.describe("Quick Ingest", () => {
+    test.describe.configure({ mode: "serial" })
+
     const quickIngestFixtureFile = path.resolve(
       process.cwd(),
       "e2e/fixtures/media/quick-ingest-sample.mkv"
     )
-    const quickIngestFixtureUrl = "https://example.com/e2e/quick-ingest-source.html"
+    const quickIngestFixtureUrl = new URL(
+      "/e2e/quick-ingest-source.html",
+      TEST_CONFIG.webUrl
+    ).toString()
+    const mockedQuickIngestJobUrl =
+      "https://www.youtube.com/watch?v=tldw-quick-ingest-e2e"
+    let mockedQuickIngestLifecycleSequence = 0
     const bulkConferencePlaylistUrl =
       "https://www.youtube.com/watch?v=PrNmmN6qBiw&list=PL0065D9B288E6804B"
     const bulkConferenceCollectionId = 700
@@ -785,10 +793,13 @@ test.describe("Media Ingestion Workflow", () => {
         }
       } = {}
     ) => {
-      const sourceUrl = options.sourceUrl ?? quickIngestFixtureUrl
-      const mediaId = options.mediaId ?? "qi-media-e2e-101"
-      const jobId = options.jobId ?? 101
-      const batchId = options.batchId ?? "batch-e2e-quick-ingest"
+      mockedQuickIngestLifecycleSequence += 1
+      const mockSequence = mockedQuickIngestLifecycleSequence
+      const sourceUrl =
+        options.sourceUrl ?? `${mockedQuickIngestJobUrl}&mock=${mockSequence}`
+      const mediaId = options.mediaId ?? `qi-media-e2e-${mockSequence}`
+      const jobId = options.jobId ?? 1000 + mockSequence
+      const batchId = options.batchId ?? `batch-e2e-quick-ingest-${mockSequence}`
       const title = "Quick ingest source"
       let remainingProcessingResponses = Math.max(0, options.processingResponses ?? 0)
 
@@ -919,12 +930,29 @@ test.describe("Media Ingestion Workflow", () => {
           .first()
       }
       await expect(emptyStateTrigger).toBeVisible({ timeout: 15_000 })
-      await emptyStateTrigger.click()
+      await expect
+        .poll(
+          async () => {
+            const trigger = authedPage
+              .getByTestId("first-ingest-tutorial")
+              .getByRole("button", { name: /^ingest$/i })
+              .or(authedPage.getByRole("button", { name: /open quick ingest/i }))
+              .first()
+            if (!(await trigger.isVisible().catch(() => false))) {
+              return false
+            }
+            await trigger.click({ timeout: 2_000 }).catch(() => undefined)
+            return await dialog.isVisible().catch(() => false)
+          },
+          {
+            timeout: 15_000,
+            message: "Timed out opening Quick Ingest from the visible media page trigger",
+          }
+        )
+        .toBe(true)
       await expect(dialog).toBeVisible({ timeout: 15_000 })
-      await expect(dialog).toContainText(
-        /Add URLs or files\. Stored items appear in Media/i
-      )
-      await expect(dialog).toContainText(/Max file size: 50 MB/i)
+      await expect(dialog.getByRole("button", { name: "Files", pressed: true })).toBeVisible()
+      await expect(dialog).toContainText(/Documents up to 250 MB · Audio and video up to 1 GB/i)
 
       await assertNoCriticalErrors(diagnostics)
     })
@@ -937,6 +965,7 @@ test.describe("Media Ingestion Workflow", () => {
       await waitForConnection(authedPage)
 
       const dialog = await openQuickIngestDialog(authedPage)
+      await dialog.getByRole("button", { name: "Links", exact: true }).click()
       const urlInput = dialog
         .getByLabel(/url input area|paste urls input/i)
         .or(dialog.getByPlaceholder(/https:\/\/example\.com/i))
@@ -944,8 +973,9 @@ test.describe("Media Ingestion Workflow", () => {
       await urlInput.fill("https://example.com/valid\nnot-a-url")
       await dialog.getByRole("button", { name: /add urls/i }).first().click()
 
-      await expect(dialog).toContainText(/1 valid \/ 1 invalid/i)
-      await expect(dialog).toContainText(/Invalid URL format/i)
+      await expect(dialog.getByRole("status", { name: "Source counts" })).toHaveText("1 ready · 1 invalid")
+      await dialog.getByRole("button", { name: "Edit link" }).click()
+      await expect(dialog.getByRole("textbox", { name: "Correct link" })).toHaveValue("not-a-url")
 
       await assertNoCriticalErrors(diagnostics)
     })
@@ -990,18 +1020,24 @@ test.describe("Media Ingestion Workflow", () => {
       test.setTimeout(180_000)
       skipIfServerUnavailable(serverInfo)
 
-      const {
-        sourceUrl: ingestUrl,
-        mediaId: expectedMediaId,
-        title,
-      } = await mockQuickIngestLifecycle(
-        authedPage,
-        {
-          mediaId: "qi-media-url-complete"
-        }
-      )
-      const mediaId = await ingestAndWaitForReady(authedPage, { url: ingestUrl })
-      expect(mediaId).toBe(expectedMediaId)
+      const ingestUrl = quickIngestFixtureUrl
+      const title = "quick-ingest-source.html"
+      const processRequestPromise = authedPage.waitForRequest((request) => {
+        if (request.method().toUpperCase() !== "POST") return false
+        const url = new URL(request.url())
+        return url.pathname.replace(/\/+$/, "") === "/api/v1/media/process-web-scraping"
+      })
+
+      const mediaIdPromise = ingestAndWaitForReady(authedPage, { url: ingestUrl })
+      const processRequest = await processRequestPromise
+      const processBody = processRequest.postDataJSON() as Record<string, unknown>
+      expect(processBody).toMatchObject({
+        url_input: ingestUrl,
+        summarize_checkbox: false,
+        perform_chunking: false,
+      })
+      const mediaId = await mediaIdPromise
+      expect(mediaId).not.toBe("unknown")
 
       await dismissQuickIngest(authedPage)
       const dialog = await reopenQuickIngest(authedPage)
@@ -1019,7 +1055,7 @@ test.describe("Media Ingestion Workflow", () => {
       await authedPage.waitForURL(
         (url) =>
           url.pathname === "/media" &&
-          url.searchParams.get("id") === expectedMediaId,
+          url.searchParams.get("id") === mediaId,
         { timeout: 15_000 }
       )
       await expect(dialog).toBeHidden({ timeout: 15_000 })
@@ -1081,7 +1117,7 @@ test.describe("Media Ingestion Workflow", () => {
               {
                 status: "Success",
                 media_id: "qi-media-url-fallback",
-                source_url: quickIngestFixtureUrl,
+                source_url: mockedQuickIngestJobUrl,
                 title: "Quick ingest source"
               }
             ]
@@ -1116,16 +1152,11 @@ test.describe("Media Ingestion Workflow", () => {
 
       await authedPage.setViewportSize({ width: 390, height: 720 })
       const dialog = await openQuickIngestDialog(authedPage)
-      await advanceQuickIngestToConfigureStep(dialog, quickIngestFixtureUrl)
-
-      await expect(dialog).toContainText(
-        "Presets are starting points. Adjust any settings below or in Advanced options to fit this run."
-      )
-
-      const overwriteToggle = await reachQuickIngestOptionInConstrainedViewport(
-        dialog,
-        /overwrite existing/i
-      )
+      await queueUrlForQuickIngest(dialog, quickIngestFixtureUrl)
+      await dialog.getByRole("button", { name: "Change settings" }).click()
+      await expect(dialog.getByRole("combobox", { name: "Processing preset" })).toHaveValue("standard")
+      const overwriteToggle = dialog.getByRole("switch", { name: /overwrite existing/i })
+      await overwriteToggle.scrollIntoViewIfNeeded()
       await expect(overwriteToggle).toBeEnabled()
       const initialChecked = await overwriteToggle.getAttribute("aria-checked")
       await overwriteToggle.click()
@@ -1147,7 +1178,7 @@ test.describe("Media Ingestion Workflow", () => {
 
       const { sourceUrl: ingestUrl } = await mockQuickIngestLifecycle(authedPage, {
         mediaId: "qi-media-url-resume",
-        processingResponses: 1
+        processingResponses: 5
       })
       const dialog = await queueUrlAndStartProcessing(authedPage, ingestUrl, {
         waitForState: "processing"
@@ -1171,17 +1202,19 @@ test.describe("Media Ingestion Workflow", () => {
       skipIfServerUnavailable(serverInfo)
 
       const { sourceUrl: ingestUrl, title } = await mockQuickIngestLifecycle(authedPage, {
-        mediaId: "qi-media-url-refresh"
+        mediaId: "qi-media-url-refresh",
+        processingResponses: 1
       })
 
       let dialog = await openQuickIngestDialog(authedPage)
-      await advanceQuickIngestToConfigureStep(dialog, ingestUrl, { proceedToConfigure: false })
+      await queueUrlForQuickIngest(dialog, ingestUrl)
       await authedPage.reload({ waitUntil: "domcontentloaded" })
       dialog = await reopenQuickIngest(authedPage)
       await expect(dialog).toContainText(ingestUrl)
 
       dialog = await startQueuedQuickIngestProcessing(dialog, {
-        waitForState: "processing"
+        waitForState: "processing",
+        requireJobSubmit: true,
       })
       await authedPage.reload({ waitUntil: "domcontentloaded" })
       dialog = await reopenQuickIngest(authedPage)
@@ -1215,8 +1248,8 @@ test.describe("Media Ingestion Workflow", () => {
       await authedPage.reload({ waitUntil: "domcontentloaded" })
       const reopened = await reopenQuickIngest(authedPage)
       await expect(reopened).toContainText(/reattach this file after refresh/i)
-      await expect(reopened.getByRole("button", { name: /use defaults & process/i })).toBeDisabled()
-      await expect(reopened.getByRole("button", { name: /configure 0 items/i })).toBeDisabled()
+      await expect(reopened.getByRole("status", { name: "Source counts" })).toContainText("0 ready")
+      await expect(reopened.getByRole("button", { name: "Save 0 sources" })).toBeDisabled()
 
       await assertNoCriticalErrors(diagnostics)
     })
@@ -1236,10 +1269,10 @@ test.describe("Media Ingestion Workflow", () => {
 
       const { sourceUrl: ingestUrl } = await mockQuickIngestLifecycle(authedPage, {
         mediaId: "qi-media-url-draft",
-        processingResponses: 1
+        processingResponses: 5
       })
       let dialog = await openQuickIngestDialog(authedPage)
-      await advanceQuickIngestToConfigureStep(dialog, ingestUrl, { proceedToConfigure: false })
+      await queueUrlForQuickIngest(dialog, ingestUrl)
       await dismissQuickIngest(authedPage)
 
       dialog = await reopenQuickIngest(authedPage)
@@ -1272,6 +1305,7 @@ test.describe("Media Ingestion Workflow", () => {
       await authedPage.goto("/media", { waitUntil: "domcontentloaded" })
       await waitForConnection(authedPage)
       const dialog = await openQuickIngestDialog(authedPage)
+      await dialog.getByRole("button", { name: "Links", exact: true }).click()
       const urlInput = dialog.locator("textarea").first()
 
       await urlInput.fill(bulkConferencePlaylistUrl)
@@ -1295,23 +1329,32 @@ test.describe("Media Ingestion Workflow", () => {
       await metadataPanel.getByLabel("Event year").fill("2010")
       await metadataPanel.getByLabel("Shared tags").fill("conference, talks")
 
-      await dialog.getByRole("button", { name: /configure 33 items/i }).click()
-      await dialog.getByRole("button", { name: "Next" }).click()
-      await expect(dialog).toContainText("Ready to Process")
-      await dialog.getByRole("button", { name: /start processing/i }).click()
+      await dialog.getByRole("button", { name: "Change settings" }).click()
+      for (const option of ["analysis", "chunking"]) {
+        const toggle = dialog
+          .getByRole("switch", {
+            name: new RegExp(`^Ingestion options\\s*[–-]\\s*${option}$`, "i")
+          })
+          .first()
+        await expect(toggle).toBeVisible()
+        if ((await toggle.getAttribute("aria-checked")) === "true") {
+          await toggle.click()
+          await expect(toggle).toHaveAttribute("aria-checked", "false")
+        }
+      }
+      await dialog.getByRole("button", { name: "Save 33 sources", exact: true }).click()
 
       await expect(dialog.getByTestId("wizard-results-step")).toBeVisible({
         timeout: 120_000,
       })
-      await expect(dialog).toContainText("Succeeded (30)")
-      await expect(dialog).toContainText("Skipped existing (2)")
-      await expect(dialog).toContainText("Failed during processing (1)")
-      await expect(dialog).toContainText(
-        "Total: 30 succeeded, 2 skipped, 0 not submitted, 1 failed, 0 cancelled"
-      )
+      const receipt = dialog.getByTestId("wizard-results-step").getByRole("status").first()
+      await expect(receipt).toContainText("30 saved to Media")
+      await expect(receipt).toContainText("2 skipped")
+      await expect(receipt).toContainText("1 failed")
       expect(bulkApis.getSubmittedJobCount()).toBe(31)
 
-      await dialog.getByRole("button", { name: "Open collection" }).click()
+      await dialog.getByText("More actions", { exact: true }).click()
+      await dialog.getByRole("button", { name: /open.*collection/i }).click()
       await expect(authedPage).toHaveURL(/\/media-collections\/700/, {
         timeout: 20_000,
       })

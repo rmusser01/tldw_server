@@ -16,6 +16,7 @@ import json
 import os
 import sqlite3
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -30,8 +31,15 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     resolve_trusted_database_path,
 )
 from tldw_Server_API.app.core.DB_Management.migrations import migrate_evaluations_database
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.Evaluations.identity import canonical_evaluations_user_scope
+from tldw_Server_API.app.core.Evaluations.scoring import normalize_judge_score
+from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+from tldw_Server_API.app.core.testing import is_production_like_env
+
+# Evaluations SQLite connections wait this long for a lock before failing.
+_SQLITE_BUSY_TIMEOUT_MS = 10_000
 
 
 class EvaluationManager:
@@ -54,6 +62,45 @@ class EvaluationManager:
         self._session_id = uuid.uuid4().hex
         # Track evaluations created since last listing (for property tests)
         self._recent_created_ids: list[str] = []
+
+    def _connect(self, *, row_factory: bool = False) -> sqlite3.Connection:
+        """Open a policy-configured connection to the evaluations database.
+
+        Applies the shared pragma policy (WAL, ``synchronous=NORMAL``, a busy
+        timeout). Without a busy timeout SQLite fails a contended statement
+        immediately with "database is locked" rather than waiting.
+        """
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        configure_sqlite_connection(conn, busy_timeout_ms=_SQLITE_BUSY_TIMEOUT_MS)
+        if row_factory:
+            conn.row_factory = sqlite3.Row
+        return conn
+
+    async def _run_db(
+        self,
+        work: Callable[[sqlite3.Connection], Any],
+        *,
+        row_factory: bool = False,
+    ) -> Any:
+        """Run a synchronous database callable off the event loop.
+
+        These methods are awaited on the request path; running SQLite inline
+        would stall every other request in the worker while it waits on a lock.
+        ``work`` receives an open connection; the surrounding context manager
+        commits on success and rolls back on error, and the connection is
+        always closed.
+        """
+
+        def _invoke() -> Any:
+            """Open a configured connection, run the callable, always close."""
+            conn = self._connect(row_factory=row_factory)
+            try:
+                with conn:
+                    return work(conn)
+            finally:
+                conn.close()
+
+        return await asyncio.to_thread(_invoke)
 
     def _get_db_path(self, explicit_path: Optional[Union[str, Path]] = None) -> Path:
         """Resolve a safe evaluations database path.
@@ -135,10 +182,10 @@ class EvaluationManager:
             error_msg = f"CRITICAL: Failed to apply database migrations to {self.db_path}: {e}"
             logger.critical(error_msg)
 
-            # Check if we're in a production environment
-            env = os.getenv('ENVIRONMENT', 'development').lower()
+            # Production (runtime_environment) or an ENVIRONMENT=staging tier
+            staging = os.getenv("ENVIRONMENT", "").strip().lower() == "staging"
 
-            if env in ['production', 'staging']:
+            if is_production_like_env() or staging:
                 # Fail loudly in production/staging
                 raise RuntimeError(error_msg) from e
             else:
@@ -281,7 +328,7 @@ class EvaluationManager:
         created_at = datetime.now(timezone.utc)
 
         # Store main evaluation record
-        with sqlite3.connect(self.db_path) as conn:
+        def _work(conn: sqlite3.Connection):
             conn.execute("""
                 INSERT INTO internal_evaluations (
                     evaluation_id, evaluation_type, created_at,
@@ -307,6 +354,8 @@ class EvaluationManager:
                     """, (evaluation_id, metric_name, score, created_at))
 
             conn.commit()
+
+        await self._run_db(_work)
 
         logger.info(f"Stored evaluation {evaluation_id} of type {evaluation_type}")
         # Track recent creations for this manager instance
@@ -343,7 +392,7 @@ class EvaluationManager:
         query = f"SELECT * {query_clauses} ORDER BY created_at DESC LIMIT ? OFFSET ?"
         params = [*filter_params, limit, offset]
 
-        with sqlite3.connect(self.db_path) as conn:
+        def _work(conn: sqlite3.Connection):
             conn.row_factory = sqlite3.Row
 
             # Get total count
@@ -388,6 +437,9 @@ class EvaluationManager:
 
             avg_cursor = conn.execute(avg_query, avg_params)
             average_scores = {row[0]: row[1] for row in avg_cursor}
+            return total_count, items, average_scores
+
+        total_count, items, average_scores = await self._run_db(_work, row_factory=True)
 
         # Calculate trends if we have enough data
         trends = None
@@ -407,7 +459,7 @@ class EvaluationManager:
         metrics_to_compare: Optional[list[str]] = None
     ) -> dict[str, Any]:
         """Compare multiple evaluations"""
-        with sqlite3.connect(self.db_path) as conn:
+        def _work(conn: sqlite3.Connection):
             conn.row_factory = sqlite3.Row
 
             # Get evaluations
@@ -452,6 +504,9 @@ class EvaluationManager:
                 if metric_name not in metric_data:
                     metric_data[metric_name] = {}
                 metric_data[metric_name][eval_id] = score
+            return evaluations, metric_data
+
+        evaluations, metric_data = await self._run_db(_work, row_factory=True)
 
         # Filter metrics if specified
         if metrics_to_compare:
@@ -498,20 +553,38 @@ class EvaluationManager:
         scoring_criteria: dict[str, Any],
         api_name: str = "openai",
         api_key: Optional[str] = None,
+        provider_credentials: Any = None,
+        *,
+        model: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Evaluate using custom metric definition"""
+        """Evaluate using custom metric definition.
+
+        Both LLM calls, the model's response (when an input value is ``{model_response}``) and the judge's score,
+        run on the key of ``provider_credentials`` when it is given (the user's own key; TASK-15426), else on
+        ``api_key`` or the server's. ``score`` is None when the item has no score (its model or judge call failed,
+        or the reply held none): the callers count it unscored, in no average (TASK-15485).
+        """
         runtime_input_data = dict(input_data)
         if self._contains_model_response_placeholder(runtime_input_data):
-            model_response = await self._generate_model_response(
+            model_call = self._generate_model_response(
                 input_data=runtime_input_data,
                 api_name=api_name,
                 api_key=api_key,
+                provider_credentials=provider_credentials,
+                model=model,
             )
+            try:
+                model_response = await model_call
+            except LLMQuotaExceededError:
+                raise  # the user's limit is not an unscored item
+            except Exception as e:  # a model call that raised (provider error, timeout, rate limit) is unscored too
+                model_response = f"Error: {e}"
             if isinstance(model_response, str) and model_response.startswith("Error:"):
-                logger.error(f"Model response generation failed for metric '{metric_name}': {model_response}")
+                logger.error("Custom metric model returned an error")
+                # score None is "no score": the callers count the item unscored, in no average (owner, 2026-11-10)
                 return {
                     "metric_name": metric_name,
-                    "score": 0.0,
+                    "score": None,
                     "explanation": model_response,
                     "raw_output": None,
                 }
@@ -538,48 +611,77 @@ class EvaluationManager:
                 full_prompt,
                 api_key,
                 temp=0.3,
-                system_message="You are an expert evaluator. Provide scores and detailed explanations."
+                system_message="You are an expert evaluator. Provide scores and detailed explanations.",
+                input_is_literal_text=True,
+                provider_credentials=provider_credentials,
+                model_override=model,
+                llm_surface="internal.eval_judge",  # exempt: moderating the judge would change the scores
             )
+
+            # A failed judge call (provider error, timeout, rate limit, truncated or empty reply)
+            # is unscored with the error, as for the model's own answer above; not a silent 0.5.
+            if isinstance(response, str) and response.startswith("Error:"):
+                logger.error("Custom metric judge returned an error")
+                return {"metric_name": metric_name, "score": None, "explanation": response, "raw_output": None}
 
             # Parse response with strict validation
             import json as json_module
             import re
 
-            # Try to parse as JSON first (most reliable)
+            # A JSON object is the most reliable; anything else (prose, a bare number) is read by the patterns below
             score = None
             explanation = response
 
             try:
-                # Attempt to parse JSON response
                 parsed = json_module.loads(response)
-                if isinstance(parsed, dict):
-                    if 'score' in parsed:
-                        raw_score = parsed['score']
-                        # Validate score is a number between 0 and 10
-                        if isinstance(raw_score, (int, float)) and 0 <= raw_score <= 10:
-                            score = float(raw_score) / 10.0
-                    if 'explanation' in parsed:
-                        explanation = str(parsed['explanation'])
             except (json_module.JSONDecodeError, ValueError):
+                parsed = None
+            if isinstance(parsed, dict):
+                raw_score = parsed.get('score')
+                if isinstance(raw_score, str):  # {"score": "8"}: a numeric string is a score a human would read; "1_0" is not
+                    raw_score = float(raw_score) if re.fullmatch(r'\d+(?:\.\d+)?', raw_score.strip()) else None
+                # The prompt asks for 1-10, so 1 is the worst rating (-> 0.0). A value
+                # in [0, 1) is a judge that already normalized; it passes through
+                # rather than being rescaled (0.8 must not become 0.08).
+                if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) and 0 <= raw_score <= 10:
+                    score = normalize_judge_score(raw_score, scale_min=1.0, scale_max=10.0)
+                if 'explanation' in parsed:
+                    explanation = str(parsed['explanation'])
+            else:
                 # Fallback to regex parsing with strict validation
-                # Only accept scores that are clearly delimited (e.g., "Score: 8")
+                # Only accept scores that are clearly delimited (e.g., "Score: 8"); a number in exponent
+                # form ("1e308", "15e3", "3.0e2") is not a 1-10 score, so no part of it is read as one: the
+                # digits are an atomic group, so the lookahead cannot be dodged by giving back a digit
+                number = r'((?>\d+(?:\.\d+)?))(?![eE][-+]?\d)'
                 score_patterns = [
-                    r'[Ss]core[:\s]+(\d+(?:\.\d+)?)\s*(?:/\s*10)?',  # Score: 8 or Score: 8/10
-                    r'(\d+(?:\.\d+)?)\s*(?:/\s*10)\s+points?',  # 8/10 points
-                    r'^(\d+(?:\.\d+)?)\s*$'  # Just a number on its own line
+                    # the labelled "SCORE: 8" (also "**SCORE:** 8") wins over prose such as "Score 10 for a correct answer"
+                    rf'(?:score|rating)[*_\s]*:[*_\s]*{number}\s*(?:/\s*10)?',
+                    # a separator is required: a restated rubric ("Score 10 for a correct answer") is not the score
+                    rf'score\s*(?:=|is)\s*{number}\s*(?:/\s*10)?',
+                    rf'{number}\s*(?:/\s*10)\s+points?',  # 8/10 points
+                    rf'^{number}\s*$'  # Just a number on its own line
                 ]
 
                 for pattern in score_patterns:
-                    match = re.search(pattern, response, re.MULTILINE)
+                    match = re.search(pattern, response, re.MULTILINE | re.IGNORECASE)  # benchmarks ask "SCORE:"
                     if match:
                         try:
                             raw_score = float(match.group(1))
-                            # Validate range
+                            # Same 1-10 contract as the JSON branch above.
                             if 0 <= raw_score <= 10:
-                                score = raw_score / 10.0 if raw_score > 1 else raw_score
+                                score = normalize_judge_score(raw_score, scale_min=1.0, scale_max=10.0)
                                 break
                         except (ValueError, IndexError):
                             continue
+
+                # SimpleQA's grader answers with a grade (simpleqa_eval.parse_grading_response); it decides.
+                # Only a prompt that asks for a GRADE reads one ("Grade: ..." elsewhere is prose), and a restated
+                # format line "GRADE: [correct/incorrect/not_attempted]" is not a grade (no "/" may follow the word).
+                grade = re.search(
+                    r'GRADE[*_\s]*:[*_\s\[]*(correct|incorrect|not[_ ]attempted)\b(?!/)', response, re.IGNORECASE
+                )
+                if grade and "GRADE:" in evaluation_prompt:
+                    score = 1.0 if grade.group(1).lower() == "correct" else 0.0
 
                 # Extract explanation (everything after first score mention or first newline)
                 if '\n' in response:
@@ -588,10 +690,9 @@ class EvaluationManager:
                     explanation_lines = [l for l in lines if not re.match(r'^\s*\d+(?:\.\d+)?\s*(?:/\s*10)?\s*$', l)]
                     explanation = '\n'.join(explanation_lines).strip()
 
-            # Default to 0.5 if no valid score found
+            # No valid score found: the item is unscored (None), not a 0.5 placeholder
             if score is None:
-                logger.warning(f"Could not parse valid score from response: {response[:100]}...")
-                score = 0.5
+                logger.warning("Custom metric judge returned an unscored response")
 
             return {
                 "metric_name": metric_name,
@@ -600,11 +701,13 @@ class EvaluationManager:
                 "raw_output": response
             }
 
+        except LLMQuotaExceededError:
+            raise  # the user's limit is not a 0.0 score
         except Exception as e:
-            logger.error(f"Custom metric evaluation failed: {e}")
+            logger.error("Custom metric evaluation failed ({})", type(e).__name__)
             return {
                 "metric_name": metric_name,
-                "score": 0.0,
+                "score": None,
                 "explanation": f"Evaluation failed: {str(e)}",
                 "raw_output": None
             }
@@ -680,6 +783,8 @@ class EvaluationManager:
         input_data: dict[str, Any],
         api_name: str,
         api_key: Optional[str],
+        provider_credentials: Any = None,
+        model: Optional[str] = None,
     ) -> str:
         prompt = self._build_model_response_prompt(input_data)
         response = await asyncio.to_thread(
@@ -692,6 +797,9 @@ class EvaluationManager:
             system_message=(
                 "You are a helpful assistant. Respond directly to the task."
             ),
+            provider_credentials=provider_credentials,
+            model_override=model,
+            llm_surface="evaluations",  # the evaluated model's answer; a refusal is an unscored item, never a score
         )
         if isinstance(response, str):
             return response.strip()
@@ -760,15 +868,16 @@ class EvaluationManager:
         Returns a dict with columns from internal_evaluations or None if not found.
         """
         try:
-            with sqlite3.connect(self.db_path) as conn:
-                conn.row_factory = sqlite3.Row
-                row = conn.execute(
+            row = await self._run_db(
+                lambda conn: conn.execute(
                     "SELECT * FROM internal_evaluations WHERE evaluation_id = ?",
                     (evaluation_id,)
-                ).fetchone()
-                if not row:
-                    return None
-                return dict(row)
+                ).fetchone(),
+                row_factory=True,
+            )
+            if not row:
+                return None
+            return dict(row)
         except Exception as e:
             logger.error(f"get_evaluation failed: {e}")
             return None
@@ -793,18 +902,16 @@ class EvaluationManager:
 
             placeholders = ",".join(["?"] * len(sliced_ids))
             sliced_ids_clause = f"({placeholders})"
-            with sqlite3.connect(self.db_path) as conn:
-                conn.row_factory = sqlite3.Row
-                list_evaluations_sql_template = (
-                    "SELECT * FROM internal_evaluations WHERE evaluation_id IN {sliced_ids_clause} "
-                    "ORDER BY created_at DESC"
-                )
-                list_evaluations_sql = list_evaluations_sql_template.format_map(locals())  # nosec B608
-                rows = conn.execute(
-                    list_evaluations_sql,
-                    sliced_ids
-                ).fetchall()
-                results = [dict(r) for r in rows]
+            # sliced_ids_clause is built solely from "?" placeholders above.
+            list_evaluations_sql = (  # nosec B608
+                f"SELECT * FROM internal_evaluations WHERE evaluation_id IN {sliced_ids_clause} "
+                "ORDER BY created_at DESC"
+            )
+            rows = await self._run_db(
+                lambda conn: conn.execute(list_evaluations_sql, sliced_ids).fetchall(),
+                row_factory=True,
+            )
+            results = [dict(r) for r in rows]
             # Clear after listing to avoid cross-example accumulation
             self._recent_created_ids.clear()
             return results

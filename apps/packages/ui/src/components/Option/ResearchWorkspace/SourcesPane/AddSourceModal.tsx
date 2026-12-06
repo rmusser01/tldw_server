@@ -44,6 +44,12 @@ import {
   getMediaLibraryItemKey,
   normalizeMediaLibraryResponse
 } from "./media-library-normalization"
+import {
+  getCapability,
+  getCapabilityCopy,
+  type ResearchWorkspaceCapability,
+  type ResearchWorkspaceCapabilitiesResponse
+} from "../research-workspace-capabilities"
 
 const { TextArea } = Input
 const { Dragger } = Upload
@@ -115,14 +121,19 @@ type ExistingMediaFilters = {
 }
 
 type MediaLibraryItem = Record<string, unknown>
-type ExistingMediaCache = {
-  items: MediaLibraryItem[]
-  totalCount: number
-  cachedAt: number
-}
+type SearchResultImportState =
+  | {
+      status: "imported"
+      mediaId: number
+    }
+  | {
+      status: "failed"
+      reason: string
+    }
 
-const EXISTING_MEDIA_CACHE_TTL_MS = 60_000
-let existingMediaCache: ExistingMediaCache | null = null
+export type AddSourceModalProps = {
+  researchWorkspaceCapabilities?: ResearchWorkspaceCapabilitiesResponse
+}
 
 const DEFAULT_EXISTING_MEDIA_FILTERS: ExistingMediaFilters = {
   query: "",
@@ -379,9 +390,14 @@ const extractMediaFromAddResponse = (
   }
   const root = response as Record<string, unknown>
   const rootTitle =
-    typeof root.title === "string" && root.title.trim()
-      ? root.title
-      : undefined
+    typeof root.title === "string" && root.title.trim() ? root.title : undefined
+  const failed = (candidate: Record<string, unknown>) =>
+    Boolean(candidate.error) ||
+    (typeof candidate.status === "string" &&
+      ["error", "failed", "cancelled"].includes(
+        candidate.status.trim().toLowerCase()
+      ))
+  if (failed(root)) return { mediaId: null, title: rootTitle }
   const candidates: Array<Record<string, unknown>> = []
   if (Array.isArray(root.results)) {
     for (const item of root.results) {
@@ -393,9 +409,10 @@ const extractMediaFromAddResponse = (
   if (root.result && typeof root.result === "object") {
     candidates.push(root.result as Record<string, unknown>)
   }
-  candidates.push(root)
+  if (!candidates.some(failed)) candidates.push(root)
 
   for (const candidate of candidates) {
+    if (failed(candidate)) continue
     const mediaId = toMediaId(
       candidate.media_id ?? candidate.db_id ?? candidate.id
     )
@@ -411,13 +428,50 @@ const extractMediaFromAddResponse = (
       mediaId,
       title,
       ...metadata,
-      mediaType: toOptionalString(candidate.type) || toOptionalString(candidate.media_type)
+      mediaType:
+        toOptionalString(candidate.type) ||
+        toOptionalString(candidate.media_type)
     }
   }
   return {
     mediaId: null,
     title: rootTitle
   }
+}
+
+/**
+ * SourceImportExpectations - Clarifies current source import scope
+ */
+const SourceImportExpectations: React.FC = () => {
+  const { t } = useTranslation(["playground", "common"])
+
+  return (
+    <div className="rounded-md border border-border bg-surface2/40 p-3 text-xs text-text-muted">
+      <p className="font-semibold text-text">
+        {t("playground:sources.importExpectationsTitle", "Supported now")}
+      </p>
+      <ul className="mt-1 list-disc space-y-1 pl-4">
+        <li>
+          {t(
+            "playground:sources.importExpectationsFiles",
+            "Files: PDF, DOCX, TXT/Markdown, ePub, HTML, XML, JSON, audio and video files."
+          )}
+        </li>
+        <li>
+          {t(
+            "playground:sources.importExpectationsUrls",
+            "URLs: URL imports use server extraction; YouTube/direct media links depend on server support and may import extracted text or transcripts."
+          )}
+        </li>
+        <li>
+          {t(
+            "playground:sources.importExpectationsSkips",
+            "Not included here: Google Drive sync, Google Docs/Slides/Sheets autosync, images, CSV, and PPTX."
+          )}
+        </li>
+      </ul>
+    </div>
+  )
 }
 
 /**
@@ -655,6 +709,7 @@ const UploadTab: React.FC<{
           </p>
         </Dragger>
       </div>
+      <SourceImportExpectations />
       {isMobile && (
         <Button
           type="default"
@@ -1205,14 +1260,25 @@ const SearchTab: React.FC<{
   onAddSources: AddSourceHandler
   setProcessing: (p: boolean) => void
   setError: (e: string | null) => void
-}> = ({ onAddSources, setProcessing, setError }) => {
+  sourceBrowseCapability?: ResearchWorkspaceCapability
+}> = ({ onAddSources, setProcessing, setError, sourceBrowseCapability }) => {
   const { t } = useTranslation(["playground", "common"])
   const [query, setQuery] = React.useState("")
   const [results, setResults] = React.useState<any[]>([])
   const [selectedResults, setSelectedResults] = React.useState<Set<number>>(
     new Set()
   )
+  const [importStates, setImportStates] = React.useState<
+    Record<number, SearchResultImportState>
+  >({})
   const [isSearching, setIsSearching] = React.useState(false)
+  const searchBlocked = sourceBrowseCapability?.mode === "block"
+  const capabilityCopy = sourceBrowseCapability
+    ? getCapabilityCopy(
+        sourceBrowseCapability,
+        t("playground:sources.searchServerAction", "Search Server")
+      )
+    : null
 
   const getResultUrl = React.useCallback(
     (item: Record<string, unknown>) =>
@@ -1242,12 +1308,13 @@ const SearchTab: React.FC<{
   }, [])
 
   const handleSearch = async () => {
-    if (!query.trim()) return
+    if (!query.trim() || searchBlocked) return
 
     setIsSearching(true)
     setError(null)
     setResults([])
     setSelectedResults(new Set())
+    setImportStates({})
 
     try {
       const response = await tldwClient.webSearch({
@@ -1276,85 +1343,113 @@ const SearchTab: React.FC<{
     if (selectedResults.size === 0) return
 
     setProcessing(true)
-      const selectedUrls = results.filter((_, idx) => selectedResults.has(idx))
-    const addedSources: AddSourceCandidate[] = []
-    const failures: Array<{ url: string; reason: string }> = []
+    try {
+      const selectedUrls = results
+        .map((result, idx) => ({ result, idx }))
+        .filter(({ idx }) => selectedResults.has(idx))
+      const addedSources: AddSourceCandidate[] = []
+      const failures: Array<{ idx: number; url: string; reason: string }> = []
+      const nextImportStates: Record<number, SearchResultImportState> = {}
 
-    for (const result of selectedUrls) {
-      const resultUrl = getResultUrl(result as Record<string, unknown>) || "unknown url"
-      try {
-        const response = await tldwClient.addMedia(resultUrl, {
-          ...WORKSPACE_RAG_INGEST_FIELDS
-        })
-        const added = extractMediaFromAddResponse(response)
-        if (added.mediaId != null) {
-          addedSources.push({
-            mediaId: added.mediaId,
-            title: added.title || result.title || resultUrl,
-            type: "website",
-            status: "processing",
-            url: added.url || resultUrl,
-            fileSize: added.fileSize,
-            duration: added.duration,
-            pageCount: added.pageCount,
-            sourceCreatedAt: added.sourceCreatedAt,
-            thumbnailUrl: added.thumbnailUrl
+      for (const { result, idx } of selectedUrls) {
+        const resultUrl =
+          getResultUrl(result as Record<string, unknown>) || "unknown url"
+        try {
+          const response = await tldwClient.addMedia(resultUrl, {
+            ...WORKSPACE_RAG_INGEST_FIELDS
           })
-        } else {
-          failures.push({
-            url: resultUrl,
-            reason: t(
+          const added = extractMediaFromAddResponse(response)
+          if (added.mediaId != null) {
+            addedSources.push({
+              mediaId: added.mediaId,
+              title: added.title || result.title || resultUrl,
+              type: "website",
+              status: "processing",
+              url: added.url || resultUrl,
+              fileSize: added.fileSize,
+              duration: added.duration,
+              pageCount: added.pageCount,
+              sourceCreatedAt: added.sourceCreatedAt,
+              thumbnailUrl: added.thumbnailUrl
+            })
+            nextImportStates[idx] = {
+              status: "imported",
+              mediaId: added.mediaId
+            }
+          } else {
+            const reason = t(
               "playground:sources.batchResultInvalid",
               "No media ID returned"
             )
+            nextImportStates[idx] = {
+              status: "failed",
+              reason
+            }
+            failures.push({
+              idx,
+              url: resultUrl,
+              reason
+            })
+          }
+        } catch (error) {
+          const reason = mapSourceIngestionError(error)
+          nextImportStates[idx] = {
+            status: "failed",
+            reason
+          }
+          failures.push({
+            idx,
+            url: resultUrl,
+            reason
           })
         }
-      } catch (error) {
-        failures.push({
-          url: resultUrl,
-          reason: mapSourceIngestionError(error)
-        })
       }
-    }
 
-    if (addedSources.length > 0) {
-      await onAddSources(addedSources)
-    }
+      setImportStates((previous) => ({
+        ...previous,
+        ...nextImportStates
+      }))
+      setSelectedResults(new Set(failures.map((failure) => failure.idx)))
 
-    if (failures.length > 0) {
-      const totalCount = selectedUrls.length
-      const addedCount = addedSources.length
-      const details = failures
-        .slice(0, 2)
-        .map((failure) => `${failure.url}: ${failure.reason}`)
-        .join("; ")
-      const overflowCount = failures.length - 2
-      const detailSuffix =
-        overflowCount > 0
-          ? `${details}; +${overflowCount} more`
-          : details
+      if (addedSources.length > 0) {
+        await onAddSources(addedSources, { closeModal: false })
+      }
 
-      const summary = t(
-        "playground:sources.batchResultSummary",
-        "Added {{added}} of {{total}} sources. {{failed}} failed: {{details}}",
-        {
-          added: addedCount,
-          total: totalCount,
-          failed: failures.length,
-          details: detailSuffix
+      if (failures.length > 0) {
+        const totalCount = selectedUrls.length
+        const addedCount = addedSources.length
+        const details = failures
+          .slice(0, 2)
+          .map((failure) => `${failure.url}: ${failure.reason}`)
+          .join("; ")
+        const overflowCount = failures.length - 2
+        const detailSuffix =
+          overflowCount > 0
+            ? `${details}; +${overflowCount} more`
+            : details
+
+        const summary = t(
+          "playground:sources.batchResultSummary",
+          "Added {{added}} of {{total}} sources. {{failed}} failed: {{details}}",
+          {
+            added: addedCount,
+            total: totalCount,
+            failed: failures.length,
+            details: detailSuffix
+          }
+        )
+
+        if (addedCount === 0) {
+          setError(summary)
         }
-      )
-
-      if (addedCount > 0) {
-        message.warning(summary)
-      } else {
-        setError(summary)
       }
+    } finally {
+      setProcessing(false)
     }
-    setProcessing(false)
   }
 
   const toggleResult = (idx: number) => {
+    if (importStates[idx]?.status === "imported") return
     const newSelected = new Set(selectedResults)
     if (newSelected.has(idx)) {
       newSelected.delete(idx)
@@ -1366,6 +1461,12 @@ const SearchTab: React.FC<{
 
   return (
     <div className="space-y-4">
+      {capabilityCopy ? (
+        <Alert
+          type={searchBlocked ? "warning" : "info"}
+          title={capabilityCopy}
+        />
+      ) : null}
       <div className="flex gap-2">
         <Input
           prefix={<Search className="h-4 w-4 text-text-muted" />}
@@ -1381,7 +1482,7 @@ const SearchTab: React.FC<{
           type="primary"
           onClick={handleSearch}
           loading={isSearching}
-          disabled={!query.trim()}
+          disabled={!query.trim() || searchBlocked}
         >
           {t("common:search", "Search")}
         </Button>
@@ -1399,12 +1500,16 @@ const SearchTab: React.FC<{
               const resultSnippet = getResultSnippet(record)
               const faviconUrl = getFaviconUrl(resultUrl)
               const resultTitle = item.title || resultUrl || `Result ${idx + 1}`
+              const importState = importStates[idx]
+              const isImported = importState?.status === "imported"
 
               return (
                 <div
                   key={`${resultUrl || resultTitle}-${idx}`}
                   role="listitem"
-                  className={`cursor-pointer p-3 transition hover:bg-surface2 ${
+                  className={`p-3 transition hover:bg-surface2 ${
+                    isImported ? "cursor-default" : "cursor-pointer"
+                  } ${
                     selectedResults.has(idx) ? "bg-primary/10" : ""
                   }`}
                   tabIndex={0}
@@ -1420,6 +1525,7 @@ const SearchTab: React.FC<{
                   <div className="flex items-start gap-2">
                     <Checkbox
                       checked={selectedResults.has(idx)}
+                      disabled={isImported}
                       onClick={(event) => event.stopPropagation()}
                       onChange={() => toggleResult(idx)}
                     />
@@ -1444,6 +1550,39 @@ const SearchTab: React.FC<{
                             <p className="mt-0.5 line-clamp-2 text-xs text-text-subtle">
                               {resultSnippet}
                             </p>
+                          ) : null}
+                          {importState ? (
+                            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                              {importState.status === "imported" ? (
+                                <>
+                                  <span className="rounded border border-success/30 bg-success/10 px-2 py-0.5 font-medium text-success">
+                                    {t(
+                                      "playground:sources.searchResultQueued",
+                                      "Queued as workspace source"
+                                    )}
+                                  </span>
+                                  <span className="text-text-muted">
+                                    {t(
+                                      "playground:sources.searchResultMediaId",
+                                      "Media #{{mediaId}}",
+                                      { mediaId: importState.mediaId }
+                                    )}
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="rounded border border-danger/30 bg-danger/10 px-2 py-0.5 font-medium text-danger">
+                                    {t(
+                                      "playground:sources.searchResultFailed",
+                                      "Failed to import"
+                                    )}
+                                  </span>
+                                  <span className="text-danger">
+                                    {importState.reason}
+                                  </span>
+                                </>
+                              )}
+                            </div>
                           ) : null}
                         </div>
                       </div>
@@ -1574,13 +1713,6 @@ const ExistingTab: React.FC<{
         setCurrentPage(page)
         setHasMore(dedupedItems.length < normalizedTotal)
 
-        if (!hasActiveExistingMediaFilters(filters) && page === 1) {
-          existingMediaCache = {
-            items: dedupedItems,
-            totalCount: normalizedTotal,
-            cachedAt: Date.now()
-          }
-        }
       } catch (err) {
         setLoadError(
           isAuthRecoveryError(err)
@@ -1604,23 +1736,11 @@ const ExistingTab: React.FC<{
 
   const loadMedia = React.useCallback(
     async (filters: ExistingMediaFilters = DEFAULT_EXISTING_MEDIA_FILTERS) => {
-      if (!hasActiveExistingMediaFilters(filters) && existingMediaCache) {
-        const cacheIsFresh =
-          Date.now() - existingMediaCache.cachedAt < EXISTING_MEDIA_CACHE_TTL_MS
-        if (cacheIsFresh) {
-          setLoadError(null)
-          setMediaList(existingMediaCache.items)
-          setTotalCount(existingMediaCache.totalCount)
-          setCurrentPage(1)
-          setHasMore(existingMediaCache.items.length < existingMediaCache.totalCount)
-          return
-        }
-      }
       setCurrentPage(1)
       setSelectedMediaKeys(new Set())
       await fetchMediaFromServer(filters, { page: 1 })
     },
-    [fetchMediaFromServer, setMediaList]
+    [fetchMediaFromServer]
   )
 
   React.useEffect(() => {
@@ -1929,7 +2049,7 @@ function getSourceTypeFromFile(file: File): WorkspaceSourceType {
   const mimeType = file.type.toLowerCase()
 
   if (ext === "pdf" || mimeType === "application/pdf") return "pdf"
-  if (["mp4", "webm", "mkv", "avi", "mov"].includes(ext) || mimeType.startsWith("video/"))
+  if (["mp4", "webm", "mkv", "ogm", "avi", "mov"].includes(ext) || mimeType.startsWith("video/"))
     return "video"
   if (["mp3", "wav", "m4a", "ogg", "flac"].includes(ext) || mimeType.startsWith("audio/"))
     return "audio"
@@ -1957,7 +2077,7 @@ function getSourceTypeFromUrl(url: string): WorkspaceSourceType {
   const pathname = parsed.pathname.toLowerCase()
   if (pathname.endsWith(".pdf")) return "pdf"
   if (pathname.match(/\.(mp3|wav|m4a|ogg|flac)$/)) return "audio"
-  if (pathname.match(/\.(mp4|webm|mkv|avi|mov)$/)) return "video"
+  if (pathname.match(/\.(mp4|webm|mkv|ogm|avi|mov)$/)) return "video"
 
   return "website"
 }
@@ -1976,7 +2096,9 @@ function getSourceTypeFromMediaType(mediaType: string): WorkspaceSourceType {
 /**
  * AddSourceModal - Modal for adding sources to workspace
  */
-export const AddSourceModal: React.FC = () => {
+export const AddSourceModal: React.FC<AddSourceModalProps> = ({
+  researchWorkspaceCapabilities
+}) => {
   const { t } = useTranslation(["playground", "common"])
   const isMobile = useMobile()
 
@@ -1994,12 +2116,21 @@ export const AddSourceModal: React.FC = () => {
   const addSource = useWorkspaceStore((s) => s.addSource)
   const sources = useWorkspaceStore((s) => s.sources)
   const workspaceTag = useWorkspaceStore((s) => s.workspaceTag)
+  const [addToNeedsReview, setAddToNeedsReview] = React.useState(false)
   const [tabUsage, setTabUsage] = React.useState<AddSourceTabUsage>(() =>
     readAddSourceTabUsage()
+  )
+  const sourceBrowseCapability = React.useMemo(
+    () =>
+      researchWorkspaceCapabilities
+        ? getCapability(researchWorkspaceCapabilities, "source_browse")
+        : undefined,
+    [researchWorkspaceCapabilities]
   )
 
   React.useEffect(() => {
     if (!isOpen) return
+    setAddToNeedsReview(false)
     setTabUsage(readAddSourceTabUsage())
   }, [isOpen])
 
@@ -2043,7 +2174,11 @@ export const AddSourceModal: React.FC = () => {
 
     // Add only new sources to workspace
     for (const source of newSources) {
-      addSource(source)
+      addSource(
+        addToNeedsReview
+          ? { ...source, reviewState: "needs_review" as const }
+          : source
+      )
 
       // Tag media with workspace tag
       if (workspaceTag) {
@@ -2149,6 +2284,7 @@ export const AddSourceModal: React.FC = () => {
           onAddSources={handleAddSources}
           setProcessing={setProcessing}
           setError={setError}
+          sourceBrowseCapability={sourceBrowseCapability}
         />
       )
     }
@@ -2208,6 +2344,14 @@ export const AddSourceModal: React.FC = () => {
             className="mb-4"
           />
         )}
+        <label className="mb-3 flex cursor-pointer items-center gap-2 text-sm font-medium text-text">
+          <input
+            type="checkbox"
+            checked={addToNeedsReview}
+            onChange={(event) => setAddToNeedsReview(event.target.checked)}
+          />
+          <span>{t("playground:sources.addToNeedsReview", "Add to Needs Review")}</span>
+        </label>
         <Tabs
           activeKey={activeTab}
           onChange={handleTabChange}

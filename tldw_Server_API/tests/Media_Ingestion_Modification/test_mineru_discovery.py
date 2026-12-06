@@ -5,8 +5,7 @@ def test_list_ocr_backends_includes_mineru_capabilities(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import ocr as ocr_mod
 
     monkeypatch.setattr(
-        ocr_mod,
-        "_list_backends",
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry.list_backends",
         lambda: {"tesseract": {"available": True}},
     )
     monkeypatch.setattr(
@@ -40,8 +39,7 @@ def test_list_ocr_backends_returns_safe_mineru_stub_on_describe_error(monkeypatc
         raise ValueError("bad MinerU command")
 
     monkeypatch.setattr(
-        ocr_mod,
-        "_list_backends",
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry.list_backends",
         lambda: {"tesseract": {"available": True}},
     )
     monkeypatch.setattr(
@@ -59,4 +57,5 @@ def test_list_ocr_backends_returns_safe_mineru_stub_on_describe_error(monkeypatc
     assert payload["mineru"]["document_level"] is True
     assert payload["mineru"]["opt_in_only"] is True
     assert payload["mineru"]["mode"] == "cli"
-    assert payload["mineru"]["error"] == "bad MinerU command"
+    assert payload["mineru"]["error"] == "MinerU backend discovery failed"
+    assert "bad MinerU command" not in payload["mineru"]["error"]

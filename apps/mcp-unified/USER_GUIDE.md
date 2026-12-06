@@ -4,14 +4,19 @@ This guide is for users and operators working with the package-local MCP
 Unified standalone gateway boundary. It focuses on profiles, external servers,
 credential grants, configuration snapshots, and remote runtime commands.
 
-The package is currently internal/experimental and distributed with the
-`tldw-server` source tree. It is not a separately published standalone package.
+The package status is `public-alpha`, and its publishing status is `published`.
+Released versions are published on PyPI; repository versions remain release
+candidates until their protected publish succeeds. The former
+internal/experimental phase applies only to earlier
+releases. The package CLI does not launch a supported end-user gateway server;
+remote runtime commands require an already running package-local gateway
+mounted by a host application.
 
 ## Publishing Readiness
 
-The standalone package has publish-ready metadata and package-local artifacts,
-but it remains `not-published`. New users should install it from the repository
-until maintainers complete a deliberate TestPyPI and PyPI promotion.
+The standalone package has publishing status `published` and package status
+`public-alpha`. New users can install released versions from PyPI; developers
+testing an unpublished repository version should install from the repository.
 
 Run the full internal release candidate gate from the repository root:
 
@@ -19,31 +24,59 @@ Run the full internal release candidate gate from the repository root:
 make mcp-unified-rc
 ```
 
+The RC installs the exact official Tier 1 Python SDK pin `mcp==2.0.0`
+separately with the wheel and sdist, then verifies automatic `2026-07-28`
+stdio negotiation, tool discovery, and one tool call. The pin is the official
+Python SDK
+[`v2.0.0`](https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.0.0)
+release at tag commit `6f69a37`. These are the package's explicit official-SDK
+stdio scenarios. The URL-oriented official conformance server harness is not
+applicable to this stdio-only strict surface, so the evidence does not claim
+full transport or modern HTTP conformance.
+
 Generate a TestPyPI publish plan without uploading artifacts:
 
 ```bash
 make mcp-unified-publish-dry-run
 ```
 
-Live upload is intentionally gated. A maintainer-owned TestPyPI or PyPI token
-must be configured in the manual publish workflow, the workflow confirmation
-must be set to `MCP_UNIFIED_PUBLISH`, and the RC helper refuses execution unless
-`MCP_UNIFIED_ALLOW_PUBLISH=1` is present in the environment. Do not use public
-PyPI install guidance while package metadata reports `not-published`.
+Live upload is intentionally gated. The workflow confirmation must be set to
+`MCP_UNIFIED_PUBLISH`, and the RC helper refuses execution unless
+`MCP_UNIFIED_ALLOW_PUBLISH=1` is present in the environment. Production PyPI
+uploads use the repository's configured trusted publishing environment rather
+than a long-lived PyPI token.
 
 ## 1. Install The Package Boundary
 
-From the repository root:
+From PyPI:
+
+```bash
+python -m pip install "mcp-unified[gateway]"
+```
+
+Downstream applications should use a compatible-minor pin:
+
+```bash
+python -m pip install "mcp-unified[gateway]~=0.3.0"
+```
+
+From the repository root, when testing unpublished changes:
 
 ```bash
 python -m pip install -e "apps/mcp-unified[gateway]"
 ```
 
-For development and artifact checks, install both the gateway runtime and
-development tools:
+For development and artifact checks from the repository, install both the
+gateway runtime and development tools:
 
 ```bash
 python -m pip install -e "apps/mcp-unified[gateway,dev]"
+```
+
+For development extras from PyPI:
+
+```bash
+python -m pip install "mcp-unified[gateway,dev]"
 ```
 
 Confirm the CLI is available:
@@ -52,6 +85,12 @@ Confirm the CLI is available:
 mcp-unified-gateway package-info
 ```
 
+When a host application mounts the package gateway, use `GET /mcp/status` for
+package-local readiness. The response reports static package boundary metadata,
+profile/external registry store persistence, default profile state, admin-auth
+configured state, external server counts, warnings, and next actions. For the
+embedded TLDW Server product, use `/api/v1/mcp/status` instead.
+
 For a quick standalone JSON-RPC smoke check, confirm the smoke client is also
 available and run the deterministic in-process fixture:
 
@@ -59,6 +98,82 @@ available and run the deterministic in-process fixture:
 mcp-unified-smoke --help
 mcp-unified-smoke inprocess --json-report -
 ```
+
+### Embed The Strict Stdio Server
+
+The public `mcp_unified.gateway` API supports these exact protocol profiles:
+
+| Revision | Lifecycle | Batch requests |
+| --- | --- | --- |
+| `2026-07-28` | Per-request `_meta`; no initialize session | Rejected |
+| `2025-11-25` | `initialize`, then operations | Rejected |
+| `2025-06-18` | `initialize`, then operations | Rejected |
+| `2025-03-26` | Standalone `initialize`, then operations | Accepted only after initialization |
+| `2024-11-05` | `initialize`, then operations | Rejected |
+
+Strict stdio owns negotiation, validation, profile projection, pagination,
+cancellation, limits, and newline-delimited binary framing. Existing
+HTTP/WebSocket routes retain their compatibility contracts; this package does
+not claim modern MCP conformance for HTTP.
+
+Pass a `GatewayCoreRuntime` implementation to the public entrypoint. Inject
+caller-owned asynchronous binary streams for an embedded transport, or omit
+them to use process stdin/stdout:
+
+```python
+import asyncio
+
+from mcp_unified.gateway import GatewayLimits, serve_stdio
+
+raise SystemExit(
+    asyncio.run(
+        serve_stdio(runtime, limits=GatewayLimits(max_in_flight=1))
+    )
+)
+```
+
+The runtime and host application own catalog contents, authorization, policy,
+audit, local files and databases, application errors, and privacy decisions.
+The protocol layer neither exposes nor duplicates application-local data, and
+self-reported client identity is never an authorization input.
+
+The exact `GatewayLimits` defaults are:
+
+| Limit | Default | Limit | Default |
+| --- | ---: | --- | ---: |
+| `max_input_line_bytes` | 1,048,576 | `max_output_line_bytes` | 1,048,576 |
+| `max_result_bytes` | 786,432 | `max_json_depth` | 64 |
+| `max_in_flight` | 16 | `default_catalog_page_size` | 50 |
+| `max_catalog_page_size` | 100 | `max_catalog_items` | 10,000 |
+| `max_batch_items` | 100 | `max_requests_per_minute` | 600 |
+| `request_burst` | 32 | `max_schema_bytes` | 262,144 |
+| `max_schema_depth` | 32 | `max_schema_subschemas` | 1,024 |
+| `max_schema_refs` | 256 | `max_schema_pattern_chars` | 4,096 |
+| `max_schema_validation_processes` | 4 | `schema_validation_timeout_seconds` | 5.0 |
+| `graceful_shutdown_timeout_seconds` | 5.0 | | |
+
+Schema compilation and instance validation run in disposable bounded child
+processes. On native Windows, the preflighted schema and complete validation
+instance are briefly stored in an owner-only file in the operating-system
+temporary directory so the nested stdio server can launch the child reliably.
+The file is never logged, is removed during the same bounded child cleanup,
+and is not retained after success, failure, timeout, cancellation, or shutdown.
+Applications handling data that must never touch temporary storage should
+account for this Windows behavior before enabling strict tool calls.
+
+The modern profile emits private, zero-TTL cache hints:
+`{"ttlMs": 0, "cacheScope": "private"}`. Legacy profiles omit those modern
+fields. Public errors are typed and bounded; they allowlist stable reason,
+kind, and safe limit metadata rather than leaking payloads, paths, credentials,
+schemas, exception strings, or private result sizes. The smallest generic
+overflow response is exactly 79 bytes including its newline: an output limit
+of 79 emits it, while 78 fails closed with no truncated line.
+
+Cancellation propagates to pending asynchronous runtime work. Shutdown uses
+the configured 5.0-second grace period and reports residual input, output, or
+cleanup work to stderr only. Python cannot forcibly stop a non-returning worker
+thread, so hosts must bound synchronous work; clients supervising a stuck child
+must escalate from closing streams to process termination and finally a kill.
 
 ## 2. Choose A Store
 
@@ -129,6 +244,120 @@ mcp-unified-gateway get-default-profile \
   --config ./gateway.json
 ```
 
+### Know Which Tools Are Available
+
+The standalone gateway does not have one static global tool list. The effective
+tool surface depends on the installed backend tools, registered external MCP
+servers, profile policy, credentials, workspace/path grants, approvals, and any
+session-scoped grants. Use discovery in this order:
+
+1. Start with presets to understand the intended role shape:
+
+   ```bash
+   mcp-unified-gateway list-presets
+   mcp-unified-gateway show-preset project-researcher
+   ```
+
+2. Create or duplicate a profile into the configured store.
+
+3. Preview that stored profile's effective tool surface:
+
+   ```bash
+   mcp-unified-gateway preview-profile-tools --profile <profile-id> \
+     --config ./gateway.json
+
+   mcp-unified-gateway preview-profile-tools --profile <profile-id> \
+     --category filesystem --exclude-denied --config ./gateway.json
+   ```
+
+4. For a running gateway, the final model-facing discovery surface is still the
+   MCP `tools/list` response for that authenticated session/profile. Profiles
+   can also expose bridge tools such as `tool_categories.list`, `tool_search`,
+   `tool_describe`, and `profile.tools.list` so clients can discover deferred
+   or recommended tools without expanding the direct executable surface.
+
+### Create A Custom Profile
+
+For most operators, duplicating a bundled preset is the safest starting point.
+When a preset is not close enough, create a profile JSON document and store it
+with `create-profile`.
+
+Minimal read-oriented profile:
+
+```json
+{
+  "id": "docs-researcher",
+  "name": "Docs Researcher",
+  "description": "Read-only documentation and workspace research profile.",
+  "policy_document": {
+    "allowed_tools": [
+      "tool_categories.list",
+      "tool_search",
+      "tool_describe",
+      "profile.tools.list",
+      "fs.list",
+      "fs.read",
+      "fs.stat",
+      "fs.glob",
+      "fs.grep"
+    ],
+    "capabilities": [
+      "filesystem.read"
+    ],
+    "path_scope_mode": "workspace_root",
+    "path_grants": [
+      {
+        "path": "docs",
+        "actions": ["read"]
+      },
+      {
+        "path": "src",
+        "actions": ["read"]
+      }
+    ]
+  },
+  "metadata": {
+    "agent_metadata": {
+      "ui_label": "Docs Researcher"
+    }
+  }
+}
+```
+
+Save the document as `docs-researcher.json`, then create and inspect it:
+
+```bash
+mcp-unified-gateway create-profile --profile-file ./docs-researcher.json \
+  --config ./gateway.json
+
+mcp-unified-gateway show-profile docs-researcher --config ./gateway.json
+```
+
+Validate the profile's tool surface before assigning it:
+
+```bash
+mcp-unified-gateway preview-profile-tools --profile docs-researcher \
+  --config ./gateway.json
+```
+
+Use `explain-policy` to inspect tool-level allow/ask/deny decisions,
+`permission_rules`, and runtime TTL grants for a hypothetical call:
+
+```bash
+echo '{"path":"docs/README.md"}' | mcp-unified-gateway explain-policy \
+  --profile docs-researcher --tool fs.read --args-stdin --config ./gateway.json
+```
+
+`explain-policy` does not execute filesystem tools and should not be treated as
+a full validation of authored `policy_document.path_grants`. Validate path
+grants with safe runtime tool calls against representative allowed and denied
+paths in the intended workspace/session before assigning the profile.
+
+If a tool is missing, first check whether the backend tool is installed or only
+recommended, then check `policy_document.allowed_tools`, path grants, external
+server registration, credential grants, and approval/session state. Use
+`patch-profile` for small policy updates after creation.
+
 ### Profile Tooling Discovery
 
 `list-presets` includes compact tooling discovery metadata for role presets.
@@ -176,6 +405,14 @@ content plus file size, newline style, SHA-256 when available, truncation state,
 and a short-lived read receipt for complete hashed reads when the filesystem
 module has a stable `read_receipt_secret` configured.
 
+For Jupyter notebooks, use `notebook.read` instead of `fs.read` when the caller
+needs notebook structure rather than raw JSON. It returns notebook metadata,
+cell ids, cell types, execution counts, output counts, byte size, SHA-256, and
+an optional read receipt. Source is omitted by default. Callers can pass
+`include_source=true` for bounded source previews, narrow the response with
+`cell_ids`, and tune `max_source_chars` or `max_total_source_chars` within the
+module limits.
+
 For existing-file edits, prefer `fs.patch` over whole-file replacement. It
 accepts unified diff text, derives affected paths before execution for path
 policy checks, validates context in memory, and only writes after preimage
@@ -187,6 +424,15 @@ and it also requires either `expected_sha256` or a valid `read_receipt` from
 `fs.write` `mode="create"` fails if the file already exists. `mode="replace"`
 requires either `expected_sha256` or a valid `read_receipt` from `fs.read`.
 
+For notebook edits, use `notebook.edit_cell` instead of `fs.write`. It performs
+one cell-scoped operation by stable cell id: `mode="replace"` updates the target
+cell source, `mode="insert"` adds a `code`, `markdown`, or `raw` cell before or
+after the target, and `mode="delete"` removes the target cell. Replacing a code
+cell clears stored outputs and execution count so stale execution artifacts are
+not preserved. Like file edits, notebook edits require either
+`expected_sha256` or a valid read receipt from `notebook.read`, and they can use
+`dry_run=true` before writing.
+
 This read-before-mutate flow protects against stale edits: if a file changes
 after the model read it, the expected hash or receipt no longer matches and the
 write is rejected instead of silently overwriting newer content.
@@ -194,11 +440,12 @@ write is rejected instead of silently overwriting newer content.
 For concurrent editing workflows, `fs.lock_acquire` and `fs.lock_release`
 provide advisory leases for workspace-relative file paths. A successful acquire
 returns a `lease_id` that callers can pass to `fs.edit` and `fs.write` as
-`lock_lease_id`, or to `fs.patch` as `lock_lease_id_by_path`. Leases do not
-replace hashes or read receipts; mutation tools still run their normal preimage
-checks. Operators can set `require_lock_for_mutation=true` on the filesystem
-module when they want mutations to fail with `lock_required` unless the caller
-supplies a matching active lease.
+`lock_lease_id`, to `notebook.edit_cell` as `lock_lease_id`, or to `fs.patch` as
+`lock_lease_id_by_path`. Leases do not replace hashes or read receipts;
+mutation tools still run their normal preimage checks. Operators can set
+`require_lock_for_mutation=true` on the filesystem module when they want
+mutations to fail with `lock_required` unless the caller supplies a matching
+active lease.
 
 The packaged lock manager supports `lock_manager_backend` values of `memory`,
 `in_memory`, or `sqlite`. The memory and in-memory backends are process-local
@@ -232,12 +479,19 @@ profile with `write` can use `fs.write` and patch-created files when policy also
 allows creation. Deny grants take precedence over broader allow grants, so a
 private subtree can remain read-only or blocked under a writable parent.
 
+Tool allow lists and path grants are separate checks. A profile must allow
+`notebook.read` or `notebook.edit_cell` as tools, and the target path must also
+have the matching `read` or `edit` path action. The shorthand mental model is
+`NotebookRead(path)` for a read action and `NotebookEdit(path)` for an edit
+action; these are policy concepts, not extra executable tool names.
+
 The file-policy action vocabulary is broader than the tools currently shipped.
 The executable filesystem actions today are:
 
 - `read`: inspect file content, directory listings, search results, and path
-  metadata.
-- `edit`: bounded existing-file edits through `fs.patch` or `fs.edit`.
+  metadata, including notebook structure through `notebook.read`.
+- `edit`: bounded existing-file edits through `fs.patch`, `fs.edit`, or
+  `notebook.edit_cell`.
 - `write`: deliberate whole-file create or replace through `fs.write`.
 - `lock`: acquire or release advisory path locks through `fs.lock_acquire` and
   `fs.lock_release`.
@@ -371,10 +625,10 @@ approval grants.
 Local CLI examples:
 
 ```bash
-mcp-unified-gateway explain-policy --profile researcher --tool fs.patch \
+mcp-unified-gateway explain-policy --profile <profile-id> --tool fs.patch \
   --args-json-file ./patch-args.json --config ./gateway.json
 
-mcp-unified-gateway preview-profile-tools --profile researcher \
+mcp-unified-gateway preview-profile-tools --profile <profile-id> \
   --category filesystem --config ./gateway.json
 ```
 
@@ -384,10 +638,10 @@ Remote CLI example:
 export MCP_UNIFIED_GATEWAY_URL=http://127.0.0.1:8000/mcp
 export MCP_UNIFIED_GATEWAY_ADMIN_KEY=replace-with-admin-key
 
-printf '{"path":"src/app.py"}' | mcp-unified-gateway explain-policy \
-  --remote --profile researcher --tool fs.read --args-stdin
+echo '{"path":"src/app.py"}' | mcp-unified-gateway explain-policy \
+  --remote --profile <profile-id> --tool fs.read --args-stdin
 
-mcp-unified-gateway preview-profile-tools --remote --profile researcher \
+mcp-unified-gateway preview-profile-tools --remote --profile <profile-id> \
   --category filesystem --session-id "$MCP_SESSION_ID" --exclude-denied
 ```
 
@@ -397,9 +651,9 @@ Direct admin API examples:
 curl -sS -X POST "$MCP_UNIFIED_GATEWAY_URL/policy/explain" \
   -H "X-MCP-Gateway-Admin-Key: $MCP_UNIFIED_GATEWAY_ADMIN_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"profile_id":"researcher","tool_name":"fs.read","arguments":{"path":"src/app.py"}}'
+  -d '{"profile_id":"<profile-id>","tool_name":"fs.read","arguments":{"path":"src/app.py"}}'
 
-curl -sS -X POST "$MCP_UNIFIED_GATEWAY_URL/profiles/researcher/tool-preview" \
+curl -sS -X POST "$MCP_UNIFIED_GATEWAY_URL/profiles/<profile-id>/tool-preview" \
   -H "X-MCP-Gateway-Admin-Key: $MCP_UNIFIED_GATEWAY_ADMIN_KEY" \
   -H "Content-Type: application/json" \
   -d '{"category":"filesystem","include_denied":true,"session_id":"session-1"}'
@@ -521,6 +775,38 @@ mcp-unified-gateway list-external-servers \
 
 The registry alone does not grant execution authority. A profile must also
 allow the server/tool path, and any required credentials must be granted.
+
+### Remote (URL-based) external servers
+
+Hosted MCP servers are registered the same way with a URL-based transport
+instead of a command. `streamable_http` targets a Streamable HTTP endpoint
+(one URL, JSON or SSE-framed responses, `mcp-session-id` session handling);
+`sse` targets the legacy HTTP+SSE pairing (persistent event stream plus a
+POST message endpoint).
+
+```json
+{
+  "id": "linear",
+  "name": "Linear MCP",
+  "transport": "streamable_http",
+  "url": "https://mcp.linear.app/mcp",
+  "headers": {"Authorization": "Bearer <token>"},
+  "enabled": true
+}
+```
+
+`headers` are static headers sent on every request (typically authorization).
+Per-call brokered credentials merge their `headers` into each tool call;
+brokered `env` values have no HTTP equivalent and are ignored. Connection
+failures map to distinct reason codes (`auth_required`, `tls_failed`,
+`connect_failed`, `request_timeout`, `connection_closed`) so downstream
+clients can surface honest readiness states.
+
+Notes: URL transports are currently registry-only — the YAML/JSON config-file
+registry (`ExternalServerRegistryConfig`) still declares only `stdio` and
+`websocket`. Management responses redact `headers` values (`"***"`); rotate a
+token by patching `headers` with the new value. Credential headers over plain
+`http://` are refused for non-loopback hosts.
 
 ## 5. Add Credential Grants
 

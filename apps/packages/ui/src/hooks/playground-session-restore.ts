@@ -1,7 +1,12 @@
 export type PlaygroundRestoreDecisionInput = {
   hasPersistedSession: boolean
+  hasPersistedDraftHandle?: boolean
   persistedHistoryId: string | null
   persistedServerChatId: string | null
+  initialHistoryId?: string | null
+  initialServerChatId?: string | null
+  initialMessagesLength?: number
+  initialHistoryLength?: number
   currentHistoryId: string | null
   currentServerChatId: string | null
   currentMessagesLength: number
@@ -14,14 +19,32 @@ export type PlaygroundRestoreDecisionInput = {
  */
 export const shouldRestorePersistedPlaygroundSession = ({
   hasPersistedSession,
+  hasPersistedDraftHandle,
   persistedHistoryId,
   persistedServerChatId,
+  initialHistoryId,
+  initialServerChatId,
+  initialMessagesLength,
+  initialHistoryLength,
   currentHistoryId,
   currentServerChatId,
   currentMessagesLength,
   currentHistoryLength
 }: PlaygroundRestoreDecisionInput): boolean => {
   if (!hasPersistedSession) return false
+
+  const conversationChangedAfterMount =
+    (initialHistoryId !== undefined &&
+      initialHistoryId !== currentHistoryId) ||
+    (initialServerChatId !== undefined &&
+      initialServerChatId !== currentServerChatId) ||
+    (initialMessagesLength !== undefined &&
+      initialMessagesLength !== currentMessagesLength) ||
+    (initialHistoryLength !== undefined &&
+      initialHistoryLength !== currentHistoryLength)
+
+  if (conversationChangedAfterMount) return false
+  if (hasPersistedDraftHandle) return true
 
   const hasCurrentConversation =
     currentMessagesLength > 0 ||

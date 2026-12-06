@@ -115,7 +115,7 @@ class _FakeUserSecretRepo:
 
 
 async def _make_registry_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     from tldw_Server_API.app.core.AuthNZ.repos import get_workspace_provider_installations_repo
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
@@ -125,7 +125,6 @@ async def _make_registry_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
 
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(str(db_path)))
@@ -148,7 +147,7 @@ def _extract_state_from_auth_url(auth_url: str) -> str:
 
 
 @pytest.fixture()
-async def slack_oauth_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, _FakeOAuthStateRepo, _FakeUserSecretRepo, Any]:
+async def slack_oauth_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_services) -> tuple[TestClient, _FakeOAuthStateRepo, _FakeUserSecretRepo, Any]:
     state_repo = _FakeOAuthStateRepo()
     user_repo = _FakeUserSecretRepo()
     registry_repo = await _make_registry_repo(tmp_path, monkeypatch)
@@ -213,15 +212,14 @@ async def slack_oauth_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
             {"org_id": selected_org_id, "status": "active"},
         ]
 
-    monkeypatch.setattr(slack_endpoint, "_get_oauth_state_repo", _get_state_repo)
-    monkeypatch.setattr(slack_endpoint, "_get_user_secret_repo", _get_user_repo)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.chatops.slack_support._get_oauth_state_repo", _get_state_repo)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.chatops.slack_support._get_user_secret_repo", _get_user_repo)
     monkeypatch.setattr(slack_endpoint, "_get_workspace_provider_installations_repo", _get_registry_repo, raising=False)
-    monkeypatch.setattr(slack_endpoint, "_slack_oauth_token_exchange", _token_exchange)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.chatops.slack_support._slack_oauth_token_exchange", _token_exchange)
     monkeypatch.setattr(slack_endpoint, "list_org_memberships_for_user", _list_org_memberships_for_user, raising=False)
-    monkeypatch.setattr(slack_endpoint, "_encrypt_slack_payload", lambda payload: json.dumps(payload))
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.chatops.slack_support._encrypt_slack_payload", lambda payload: json.dumps(payload))
     monkeypatch.setattr(
-        slack_endpoint,
-        "_decrypt_slack_payload",
+        "tldw_Server_API.app.api.v1.utils.chatops.slack_support._decrypt_slack_payload",
         lambda encrypted_blob: json.loads(encrypted_blob) if encrypted_blob else None,
     )
 
@@ -233,7 +231,7 @@ async def slack_oauth_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.fixture()
-async def discord_oauth_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, _FakeOAuthStateRepo, _FakeUserSecretRepo, Any]:
+async def discord_oauth_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_services) -> tuple[TestClient, _FakeOAuthStateRepo, _FakeUserSecretRepo, Any]:
     state_repo = _FakeOAuthStateRepo()
     user_repo = _FakeUserSecretRepo()
     registry_repo = await _make_registry_repo(tmp_path, monkeypatch)
@@ -296,15 +294,14 @@ async def discord_oauth_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             {"org_id": selected_org_id, "status": "active"},
         ]
 
-    monkeypatch.setattr(discord_endpoint, "_get_oauth_state_repo", _get_state_repo)
-    monkeypatch.setattr(discord_endpoint, "_get_user_secret_repo", _get_user_repo)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.chatops.discord_support._get_oauth_state_repo", _get_state_repo)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.chatops.discord_support._get_user_secret_repo", _get_user_repo)
     monkeypatch.setattr(discord_endpoint, "_get_workspace_provider_installations_repo", _get_registry_repo, raising=False)
-    monkeypatch.setattr(discord_endpoint, "_discord_oauth_token_exchange", _token_exchange)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.chatops.discord_support._discord_oauth_token_exchange", _token_exchange)
     monkeypatch.setattr(discord_endpoint, "list_org_memberships_for_user", _list_org_memberships_for_user, raising=False)
-    monkeypatch.setattr(discord_endpoint, "_encrypt_discord_payload", lambda payload: json.dumps(payload))
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.chatops.discord_support._encrypt_discord_payload", lambda payload: json.dumps(payload))
     monkeypatch.setattr(
-        discord_endpoint,
-        "_decrypt_discord_payload",
+        "tldw_Server_API.app.api.v1.utils.chatops.discord_support._decrypt_discord_payload",
         lambda encrypted_blob: json.loads(encrypted_blob) if encrypted_blob else None,
     )
 

@@ -1,7 +1,7 @@
 <!doctype html>
 <html>
   <head>
-    <title>tldw Assistant</title>
+    <title>tldw</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="manifest.type" content="browser_action" />
     <meta name="manifest.open_at_install" content="false" />
@@ -9,17 +9,7 @@
     <meta name="manifest.default_icon" content="'/icon.png'" />
     <link href="~/assets/tailwind.css" rel="stylesheet" />
     <meta charset="utf-8" />
-    <script>
-      // Set theme class synchronously to prevent flash of white background
-      (function() {
-        try {
-          var theme = localStorage.getItem('theme');
-          if (theme === 'dark' || (!theme && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-            document.documentElement.classList.add('dark');
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <script src="/theme-bootstrap.js"></script>
   </head>
   <body class="bg-bg">
     <div id="root"></div>

@@ -150,6 +150,35 @@ async def test_notifications_email_rejects_too_many_recipients(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_notifications_email_recipient_validation_rejects_malformed_addresses(monkeypatch):
+    fake_email = _FakeEmailService()
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Notifications.service.get_email_service",
+        lambda: fake_email,
+    )
+
+    svc = NotificationsService(user_id=1, user_email=None)
+    result = await svc.deliver_email(
+        subject="Bad recipients",
+        html_body="<p>Bad</p>",
+        text_body="Bad",
+        recipients=[
+            "valid@example.com",
+            "missing-domain@",
+            "missing-dot@example",
+            "extra@example.com@example.org",
+            "white space@example.org",
+        ],
+    )
+
+    assert result.status == "failed"
+    assert result.details["reason"] == "invalid_recipients"
+    assert result.details["invalid_recipient_count"] == 4
+    assert fake_email.calls == []
+
+
+@pytest.mark.asyncio
 async def test_notifications_email_rejects_oversized_attachments(monkeypatch):
     fake_email = _FakeEmailService()
 
@@ -320,3 +349,32 @@ def test_notifications_chatbook_delivery(monkeypatch):
     call = fake_doc.calls[0]
     assert call["metadata"]["source"] == "watchlist"
     assert call["metadata"]["description"] == "Daily brief"
+
+
+def test_notifications_chatbook_failure_redacts_logged_and_returned_error(monkeypatch):
+    class FailingDocService:
+        def create_manual_document(self, **_kwargs):
+            raise RuntimeError("secret@example.com private briefing content")
+
+    fake_logger = _FakeLogger()
+    monkeypatch.setattr(notifications_service, "logger", fake_logger)
+    monkeypatch.setattr(
+        NotificationsService,
+        "_ensure_doc_service",
+        lambda self: FailingDocService(),
+    )
+
+    result = NotificationsService(user_id=2).deliver_chatbook(
+        title="Secret title",
+        content="Private body",
+    )
+
+    assert result.status == "failed"
+    assert result.details == {"error_type": "RuntimeError"}
+    assert fake_logger.bound_calls[0] == {
+        "operation": "notifications.deliver_chatbook",
+        "user_id": 2,
+        "exception_type": "RuntimeError",
+    }
+    assert "secret@example.com" not in str(fake_logger.opt_calls[0]["exception"])
+    assert "private briefing" not in str(fake_logger.opt_calls[0]["exception"])

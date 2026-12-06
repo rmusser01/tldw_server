@@ -5,28 +5,45 @@ import os
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
 
-from tldw_Server_API.app.core.http_client import (
-    create_client as _hc_create_client,
-)
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_endpoint_env_keys,
     custom_openai_provider_name,
     custom_openai_section_name,
 )
+from tldw_Server_API.app.core.exceptions import ChatConfigurationError, EgressPolicyError, raise_detached_error
+from tldw_Server_API.app.core.http_client import fetch as _hc_fetch, stream_response as _hc_stream_response
 from tldw_Server_API.app.core.LLM_Calls.capability_registry import validate_payload
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import merge_extra_body, merge_extra_headers
+from tldw_Server_API.app.core.LLM_Calls.provider_config_resolution import (
+    TrustedProviderEndpoint,
+    resolve_trusted_provider_endpoint,
+)
 from tldw_Server_API.app.core.LLM_Calls.sse import (
-    finalize_stream,
     is_done_line,
     normalize_provider_line,
     sse_done,
 )
-from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
+from tldw_Server_API.app.core.LLM_Calls.streaming import (
+    provider_stream_error_frame,
+    wrap_sync_stream,
+)
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+    ProviderCallCredentials,
+)
 from tldw_Server_API.app.core.testing import is_truthy
 
 from .base import ChatProvider
 
-http_client_factory = _hc_create_client
+
+def _provider_response_has_error(value: Any) -> bool:
+    """Detect a protocol-owned provider error without retaining its detail."""
+
+    from tldw_Server_API.app.core.LLM_Calls.provider_results import (
+        normalize_provider_stream_error,
+    )
+
+    return normalize_provider_stream_error(value) is not None
 
 
 class CustomOpenAIAdapter(ChatProvider):
@@ -34,6 +51,31 @@ class CustomOpenAIAdapter(ChatProvider):
     config_section = "custom_openai_api"
     default_base_url = "http://127.0.0.1:11434/v1"
     default_base_url_env: tuple[str, ...] = custom_openai_endpoint_env_keys(1)
+    http_fetcher = staticmethod(_hc_fetch)
+    http_streamer = staticmethod(_hc_stream_response)
+
+    _GENERIC_ENDPOINT_KEYS = (
+        "base_url",
+        "api_base_url",
+        "api_base",
+        "api_url",
+        "api_ip",
+    )
+
+    _RESERVED_CONTEXT_KEYS = frozenset(
+        {
+            "app_config",
+            "configured_endpoint",
+            "configured_endpoint_base_url",
+            "configured_endpoint_scope",
+            "endpoint_provenance",
+            "http_client_factory",
+            "http_fetcher",
+            "http_streamer",
+            "trusted_base_url_override",
+            PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+        }
+    )
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -60,7 +102,7 @@ class CustomOpenAIAdapter(ChatProvider):
             "topp": request.get("top_p"),
             "minp": request.get("min_p"),
             "topk": request.get("top_k"),
-            "max_tokens": request.get("max_tokens"),
+            "max_tokens": request.get("max_completion_tokens") or request.get("max_tokens"),
             "seed": request.get("seed"),
             "stop": request.get("stop"),
             "response_format": request.get("response_format"),
@@ -78,8 +120,6 @@ class CustomOpenAIAdapter(ChatProvider):
 
     def _use_native_http(self) -> bool:
         import os
-        if os.getenv("PYTEST_CURRENT_TEST"):
-            return True
         v = (os.getenv("LLM_ADAPTERS_NATIVE_HTTP_CUSTOM_OPENAI") or "").strip().lower()
         if v in {"0", "false", "no", "off"}:
             return False
@@ -95,14 +135,15 @@ class CustomOpenAIAdapter(ChatProvider):
 
     def _resolve_base(self, request: dict[str, Any]) -> str:
         """Resolve the endpoint base URL from request, app config, env, or defaults."""
-        override = (request or {}).get("base_url")
-        if isinstance(override, str) and override.strip():
-            return override.strip().rstrip("/")
+        for key in self._request_endpoint_keys():
+            override = (request or {}).get(key)
+            if isinstance(override, str) and override.strip():
+                return override.strip().rstrip("/")
 
         cfg = request.get("app_config") or {}
         section = cfg.get(self.config_section) or {}
         base = section.get("api_ip") or section.get("api_base_url")
-        if not base:
+        if not base and request.get("credentials_resolved") is not True:
             for env_key in self.default_base_url_env:
                 env_val = os.getenv(env_key)
                 if isinstance(env_val, str) and env_val.strip():
@@ -112,8 +153,78 @@ class CustomOpenAIAdapter(ChatProvider):
             if self.default_base_url:
                 base = self.default_base_url
             else:
-                raise RuntimeError(f"{self.name} requires an explicit base URL")
+                raise ChatConfigurationError(
+                    provider=self.name,
+                    message=f"{self.name} requires an explicit base URL",
+                )
         return str(base).rstrip("/")
+
+    def _is_configured_custom(self) -> bool:
+        """Return whether this adapter is a configured custom slot, not a public service."""
+        from tldw_Server_API.app.core.custom_openai_providers import custom_openai_provider_number
+
+        return custom_openai_provider_number(self.name) is not None
+
+    def _request_endpoint_keys(self) -> tuple[str, ...]:
+        """Return supported raw endpoint fields in compatibility precedence order."""
+        if not self._is_configured_custom():
+            return ("base_url",)
+        return tuple(
+            dict.fromkeys(
+                (*self._GENERIC_ENDPOINT_KEYS, *(key.lower() for key in self.default_base_url_env))
+            )
+        )
+
+    def _sanitize_request(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Strip request-owned authorization and transport context before validation."""
+        sanitized = dict(request or {})
+        for key in (*self._RESERVED_CONTEXT_KEYS, *self._request_endpoint_keys()):
+            sanitized.pop(key, None)
+        sanitized.pop("_endpoint_provenance", None)
+        return sanitized
+
+    def _resolve_transport_context(
+        self,
+        request: dict[str, Any],
+        credentials: ProviderCallCredentials | None = None,
+    ) -> tuple[str, TrustedProviderEndpoint | None]:
+        """Resolve a scoped server endpoint or an explicit ordinary-egress endpoint."""
+        if credentials is not None:
+            endpoint = credentials.trusted_endpoint
+            if self._is_configured_custom():
+                if endpoint is None:
+                    raise ChatConfigurationError(
+                        provider=self.name,
+                        message=f"{self.name} endpoint is not configured.",
+                    )
+                return endpoint.base_url, endpoint
+            return self._resolve_base(request), endpoint
+
+        if not self._is_configured_custom():
+            return self._resolve_base(request), None
+
+        provenance = request.get("_endpoint_provenance")
+        if provenance in {"byok", "request_override"}:
+            return self._resolve_base(request), None
+
+        endpoint = resolve_trusted_provider_endpoint(self.name)
+        if endpoint is None:
+            raise ChatConfigurationError(
+                provider=self.name,
+                message=f"{self.name} requires an explicit configured base URL",
+            )
+        return endpoint.base_url, endpoint
+
+    def _consume_runtime_credentials(
+        self,
+        request: dict[str, Any],
+    ) -> ProviderCallCredentials | None:
+        """Replace loose credential fields with one authentic runtime snapshot."""
+
+        bound, credentials = self._bind_request_credentials_with_handle(request)
+        request.clear()
+        request.update(bound)
+        return credentials
 
     @staticmethod
     def _build_chat_completions_url(base: str) -> str:
@@ -151,6 +262,9 @@ class CustomOpenAIAdapter(ChatProvider):
         ):
             if request.get(k) is not None:
                 payload[k] = request.get(k)
+        if request.get("max_completion_tokens") is not None:
+            payload.pop("max_tokens", None)
+            payload["max_completion_tokens"] = request["max_completion_tokens"]
         if request.get("tools") is not None:
             payload["tools"] = request.get("tools")
         if request.get("tool_choice") is not None:
@@ -168,60 +282,99 @@ class CustomOpenAIAdapter(ChatProvider):
         return data
 
     def chat(self, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
-        request = validate_payload(self.name, request or {})
+        raw_request = dict(request or {})
+        credentials = self._consume_runtime_credentials(raw_request)
+        base, endpoint = self._resolve_transport_context(raw_request, credentials)
+        request = validate_payload(self.name, self._sanitize_request(raw_request))
         if self._use_native_http():
             api_key = request.get("api_key")
             headers = self._headers(api_key)
-            base = self._resolve_base(request)
             url = self._build_chat_completions_url(base)
             payload = self._build_payload(request)
             payload["stream"] = False
             payload = merge_extra_body(payload, request)
             headers = merge_extra_headers(headers, request)
             try:
-                with http_client_factory(timeout=timeout or 120.0) as client:
-                    resp = client.post(url, headers=headers, json=payload)
+                redirect_options = (
+                    {} if self._is_configured_custom() else {"allow_redirects": False}
+                )
+                resp = self.http_fetcher(
+                    method="POST",
+                    url=url,
+                    configured_endpoint=endpoint.scope if endpoint else None,
+                    headers=headers,
+                    json=payload,
+                    timeout=timeout or 120.0,
+                    **redirect_options,
+                )
+                try:
                     resp.raise_for_status()
-                    return self._normalize_response(resp.json())
+                    data = resp.json()
+                    if _provider_response_has_error(data):
+                        raise RuntimeError("Provider returned an error response")
+                    return self._normalize_response(data)
+                finally:
+                    resp.close()
+            except EgressPolicyError:
+                raise
             except Exception as e:
-                raise self.normalize_error(e) from e
+                raise_detached_error(super().normalize_error(e))
         raise RuntimeError("CustomOpenAIAdapter native HTTP disabled by configuration")
 
     def stream(self, request: dict[str, Any], *, timeout: float | None = None) -> Iterable[str]:
-        request = validate_payload(self.name, request or {})
+        raw_request = dict(request or {})
+        credentials = self._consume_runtime_credentials(raw_request)
+        base, endpoint = self._resolve_transport_context(raw_request, credentials)
+        request = validate_payload(self.name, self._sanitize_request(raw_request))
         if self._use_native_http():
             api_key = request.get("api_key")
             headers = self._headers(api_key)
-            base = self._resolve_base(request)
             url = self._build_chat_completions_url(base)
             payload = self._build_payload(request)
             payload["stream"] = True
             payload = merge_extra_body(payload, request)
             headers = merge_extra_headers(headers, request)
             try:
-                with http_client_factory(timeout=timeout or 120.0) as client:
-                    with client.stream("POST", url, headers=headers, json=payload) as resp:
-                        resp.raise_for_status()
-                        seen_done = False
-                        for raw in resp.iter_lines():
-                            if not raw:
-                                continue
-                            try:
-                                line = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
-                            except Exception:
-                                line = str(raw)
-                            if is_done_line(line):
-                                if not seen_done:
-                                    seen_done = True
-                                    yield sse_done()
-                                continue
-                            normalized = normalize_provider_line(line)
-                            if normalized is not None:
-                                yield normalized
-                        yield from finalize_stream(response=resp, done_already=seen_done)
+                provider_error = False
+                stream_completed = False
+                with self.http_streamer(
+                    method="POST",
+                    url=url,
+                    configured_endpoint=endpoint.scope if endpoint else None,
+                    headers=headers,
+                    json=payload,
+                    timeout=timeout or 120.0,
+                ) as resp:
+                    resp.raise_for_status()
+                    # Own loop (TASK-13373): stops reading at DONE or an error event and emits
+                    # the error frame only after the response context exits cleanly; the
+                    # shared SSE helpers keep reading and emit the frame inline.
+                    for raw in resp.iter_lines():
+                        if not raw:
+                            continue
+                        try:
+                            line = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+                        except Exception:
+                            line = str(raw)
+                        if is_done_line(line):
+                            break
+                        if _provider_response_has_error(line):
+                            provider_error = True
+                            break
+                        normalized = normalize_provider_line(line)
+                        if normalized is not None:
+                            yield normalized
+                    stream_completed = True
+                if not stream_completed:
+                    raise RuntimeError("Provider stream did not complete")
+                if provider_error:
+                    yield provider_stream_error_frame(self.name)
+                yield sse_done()
                 return
+            except EgressPolicyError:
+                raise
             except Exception as e:
-                raise self.normalize_error(e) from e
+                raise_detached_error(super().normalize_error(e))
         raise RuntimeError("CustomOpenAIAdapter native HTTP disabled by configuration")
 
     async def achat(self, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
@@ -230,49 +383,6 @@ class CustomOpenAIAdapter(ChatProvider):
     async def astream(self, request: dict[str, Any], *, timeout: float | None = None) -> AsyncIterator[str]:
         async for item in wrap_sync_stream(self.stream(request, timeout=timeout)):
             yield item
-
-    def normalize_error(self, exc: Exception):  # type: ignore[override]
-        from tldw_Server_API.app.core.LLM_Calls.error_utils import (
-            get_http_error_text,
-            get_http_status_from_exception,
-            is_http_status_error,
-            log_http_400_body,
-        )
-        if is_http_status_error(exc):
-            from tldw_Server_API.app.core.Chat.Chat_Deps import (
-                ChatAPIError,
-                ChatAuthenticationError,
-                ChatBadRequestError,
-                ChatProviderError,
-                ChatRateLimitError,
-            )
-            resp = getattr(exc, "response", None)
-            status = get_http_status_from_exception(exc)
-            detail = None
-            try:
-                body = resp.json() if resp is not None else None
-            except Exception:
-                body = None
-            log_http_400_body(self.name, exc, body)
-            if isinstance(body, dict):
-                err = body.get("error")
-                if isinstance(err, dict):
-                    msg = (err.get("message") or "").strip()
-                    typ = (err.get("type") or "").strip()
-                    detail = (f"{typ} {msg}" if typ else msg) or None
-            if not detail:
-                detail = get_http_error_text(exc)
-            if status in (400, 404, 422):
-                return ChatBadRequestError(provider=self.name, message=str(detail))
-            if status in (401, 403):
-                return ChatAuthenticationError(provider=self.name, message=str(detail))
-            if status == 429:
-                return ChatRateLimitError(provider=self.name, message=str(detail))
-            if status and 500 <= status < 600:
-                return ChatProviderError(provider=self.name, message=str(detail), status_code=status)
-            return ChatAPIError(provider=self.name, message=str(detail), status_code=status or 500)
-        return super().normalize_error(exc)
-
 
 class CustomOpenAIAdapter2(CustomOpenAIAdapter):
     name = "custom-openai-api-2"

@@ -133,6 +133,9 @@ def reset_db_mock_calls():
     mock_chacha_db_instance.list_notes.side_effect = None
     mock_chacha_db_instance.search_notes.side_effect = None
     mock_chacha_db_instance.search_notes_with_keywords.side_effect = None
+    # note_store is an instance attribute, so the class spec does not provide it.
+    mock_chacha_db_instance.note_store = MagicMock()
+    mock_chacha_db_instance.note_store.note_search_snippets.return_value = {}
     mock_chacha_db_instance.count_notes_matching.side_effect = None
     mock_chacha_db_instance.count_notes_matching.return_value = 0
     mock_chacha_db_instance.count_notes_matching_keywords.side_effect = None
@@ -195,6 +198,15 @@ def create_timestamped_data(base_data: Dict[str, Any], client_id: str) -> Dict[s
     # For NoteResponse specifically
     if 'title' in base_data and 'content' not in base_data:  # Heuristic: if it looks like a note
         base_data.setdefault('content', 'Default test content')
+    if "id" in base_data and "sync_id" not in base_data:
+        if "keyword" in base_data:
+            base_data["sync_id"] = str(
+                uuid.uuid5(uuid.NAMESPACE_URL, f"test-keyword:{base_data['id']}")
+            )
+        elif "name" in base_data and "path" not in base_data:
+            base_data["sync_id"] = str(
+                uuid.uuid5(uuid.NAMESPACE_URL, f"test-collection:{base_data['id']}")
+            )
 
     return {**default_data, **base_data}
 
@@ -228,6 +240,7 @@ def test_create_note(client: TestClient):
 
 def test_get_note_includes_folders(client: TestClient):
     note_id_val = str(uuid.uuid4())
+    folder_sync_id = str(uuid.uuid4())
     expected_db_client_id = "test_api_client_for_user_db"
     mock_chacha_db_instance.get_note_by_id.return_value = create_timestamped_data(
         {"id": note_id_val, "title": "Note", "content": "Body"},
@@ -235,14 +248,28 @@ def test_get_note_includes_folders(client: TestClient):
     )
     mock_chacha_db_instance.get_keywords_for_note.return_value = []
     mock_chacha_db_instance.get_note_folders_for_note.return_value = [
-        {"id": 1, "name": "docs", "path": "docs", "parent_id": None}
+        {
+            "id": 1,
+            "sync_id": folder_sync_id,
+            "name": "docs",
+            "path": "docs",
+            "parent_id": None,
+        }
     ]
 
     response = client.get(f"/api/v1/notes/{note_id_val}")
 
     assert response.status_code == status.HTTP_200_OK
     data = response.json()
-    assert data["folders"] == [{"id": 1, "name": "docs", "path": "docs", "parent_id": None}]
+    assert data["folders"] == [
+        {
+            "id": 1,
+            "sync_id": folder_sync_id,
+            "name": "docs",
+            "path": "docs",
+            "parent_id": None,
+        }
+    ]
 
 
 def test_create_note_keyword_conflict_refetch(client: TestClient):
@@ -481,6 +508,21 @@ def test_note_attachment_upload_rejects_unsupported_extension(client: TestClient
     assert "Unsupported attachment type" in response.json()["detail"]
 
 
+def test_note_attachment_endpoint_wrapper_uses_canonical_filename_policy():
+    assert (
+        notes_router_module._sanitize_attachment_file_name("Résumé Draft?.PDF")
+        == "Résumé_Draft.pdf"
+    )
+
+
+def test_note_attachment_endpoint_wrapper_preserves_unsupported_extension_error():
+    with pytest.raises(HTTPException) as exc_info:
+        notes_router_module._sanitize_attachment_file_name("payload.exe")
+
+    assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
+    assert "Unsupported attachment type" in str(exc_info.value.detail)
+
+
 def test_note_attachment_upload_rejects_oversized_files(client: TestClient, tmp_path):
     note_id_val = str(uuid.uuid4())
     expected_db_client_id = "test_api_client_for_user_db"
@@ -549,7 +591,9 @@ def test_list_notes(client: TestClient):
         assert count == 2
     assert items[0]["id"] == note1_id
     assert items[0]["content"] == "Content for Note 1"
-    mock_chacha_db_instance.list_notes.assert_called_once_with(limit=10, offset=0)
+    mock_chacha_db_instance.list_notes.assert_called_once_with(
+        limit=10, offset=0, sort_by="last_modified", sort_order="desc"
+    )
 
 
 def test_update_note(client: TestClient):
@@ -682,7 +726,7 @@ def test_create_note_auto_title_clamped_to_255(client: TestClient, monkeypatch):
         max_len = captured["max_len"] or 0
         return "x" * max_len
 
-    monkeypatch.setattr(notes_router_module, "generate_note_title", _fake_generate_note_title)
+    monkeypatch.setattr("tldw_Server_API.app.core.Writing.note_title.generate_note_title", _fake_generate_note_title)
 
     mock_chacha_db_instance.add_note.return_value = note_id_val
     mock_chacha_db_instance.get_note_by_id.return_value = create_timestamped_data(
@@ -794,7 +838,9 @@ def test_search_notes(client: TestClient):
     assert data["pagination"]["total"] == 1
     assert data["notes"][0]["title"] == "Important Note"
     assert data["notes"][0]["content"] == "This content is important."
-    mock_chacha_db_instance.search_notes.assert_called_once_with(search_term=query_term, limit=5, offset=0)
+    mock_chacha_db_instance.search_notes.assert_called_once_with(
+        search_term=query_term, limit=5, offset=0, sort_by=None, sort_order="desc"
+    )
     mock_chacha_db_instance.count_notes_matching.assert_called_once_with(query_term)
 
 
@@ -815,7 +861,9 @@ def test_search_notes_without_trailing_slash(client: TestClient):
     assert data["total"] == 1
     assert data["pagination"]["total"] == 1
     assert data["notes"][0]["id"] == note_id_val
-    mock_chacha_db_instance.search_notes.assert_called_once_with(search_term=query_term, limit=5, offset=0)
+    mock_chacha_db_instance.search_notes.assert_called_once_with(
+        search_term=query_term, limit=5, offset=0, sort_by=None, sort_order="desc"
+    )
     mock_chacha_db_instance.count_notes_matching.assert_called_once_with(query_term)
 
 
@@ -842,11 +890,17 @@ def test_search_notes_with_keyword_tokens(client: TestClient):
         search_term=query_term,
         keyword_tokens=["mindmap", "project"],
         limit=5,
-        offset=0
+        offset=0,
+        match="all",
+        sort_by=None,
+        sort_order="desc",
+        required_tokens=[],
     )
     mock_chacha_db_instance.count_notes_matching_keywords.assert_called_once_with(
         search_term=query_term,
         keyword_tokens=["mindmap", "project"],
+        match="all",
+        required_tokens=[],
     )
 
 

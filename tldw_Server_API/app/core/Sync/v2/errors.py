@@ -1,37 +1,8 @@
-from __future__ import annotations
+"""Moved to tldw_Server_API.app.core.Sync_Contracts.errors (TASK-13950.16); this path is the same module."""
 
-"""Sync v2 core exceptions."""
+import sys
 
+from tldw_Server_API.app.core.Sync_Contracts import errors as _moved
+from tldw_Server_API.app.core.Sync_Contracts.errors import *  # noqa: F403 - names for type checkers; runtime is the alias below
 
-class SyncV2Error(Exception):
-    """Base exception for Sync v2 failures."""
-
-
-class SyncStoreError(SyncV2Error):
-    """Raised when the Sync v2 store cannot complete an operation."""
-
-
-class SyncIdempotencyConflictError(SyncStoreError):
-    """Raised when an idempotent retry reuses an ID with different content."""
-
-
-class SyncDatasetNotFoundError(SyncStoreError):
-    """Raised when a requested dataset does not exist."""
-
-
-class SyncInvalidDomainError(SyncStoreError):
-    """Raised when an operation targets a domain not enrolled in a dataset."""
-
-
-class SyncConflictNotFoundError(SyncStoreError):
-    """Raised when a requested conflict record does not exist."""
-
-
-__all__ = [
-    "SyncConflictNotFoundError",
-    "SyncDatasetNotFoundError",
-    "SyncIdempotencyConflictError",
-    "SyncInvalidDomainError",
-    "SyncStoreError",
-    "SyncV2Error",
-]
+sys.modules[__name__] = _moved

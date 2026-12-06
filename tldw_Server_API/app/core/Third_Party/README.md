@@ -6,7 +6,8 @@ Provider adapters for external scholarly/metadata services used by the Paper Sea
 
 - Purpose: Unified access to paper/preprint providers (search + DOI/ID lookups) with consistent return signatures and resilient HTTP behavior.
 - Capabilities (adapters):
-  - arXiv: query + XML convert helpers — `Arxiv.py`
+  - `Arxiv.py` builds compound searches and reads each paper's metadata and PDF link from one Atom response. Single and batch PDF ingestion use the standard arXiv PDF URL when metadata or a link is unavailable.
+  - arXiv export API attempts use one connection at a time and start at least three seconds apart. Workers coordinate through `.provider-locks` in the shared `USER_DB_BASE_DIR`. Deployments using multiple workers must share this directory to coordinate their requests. [arXiv API terms](https://info.arxiv.org/help/api/tou.html)
   - BioRxiv/MedRxiv: multiple report feeds, raw passthroughs — `BioRxiv.py`
   - PubMed + PMC (OAI-PMH, OA service): search and ingest helpers — `PubMed.py`, `PMC_OAI.py`, `PMC_OA.py`
   - Semantic Scholar: search + details — `Semantic_Scholar.py`
@@ -19,6 +20,9 @@ Provider adapters for external scholarly/metadata services used by the Paper Sea
 - Inputs/Outputs:
   - Inputs: query strings, pagination/filters, optional provider API keys.
   - Outputs: lists of normalized paper dicts or single‑record lookups; on error: `(None, ..., error_message)`.
+  - Figshare accepts article arrays and wrappers with `items` or `results`. The search endpoint checks at most one following page when an array fills the requested page. Use `pagination.has_more` to navigate. `total_results` and `total_pages` are null until a count or a page boundary establishes the exact total.
+  - Zenodo search accepts integer hit counts and objects with a numeric `value`, including zero. For legacy envelopes without a count, the adapter retains its page-length fallback.
+  - Normalized Crossref, OpenAlex, Scopus, Figshare and Zenodo lookups distinguish missing records from upstream HTTP failures. ACM and Wiley venue searches log upstream failures and return an empty result page.
 - Related Endpoints (primary):
   - Paper Search router: tldw_Server_API/app/api/v1/endpoints/paper_search.py:64
   - arXiv search: tldw_Server_API/app/api/v1/endpoints/paper_search.py:67

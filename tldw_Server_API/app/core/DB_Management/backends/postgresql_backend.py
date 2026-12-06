@@ -5,16 +5,17 @@ This module provides a concrete implementation of the DatabaseBackend
 interface for PostgreSQL databases, enabling the application to use
 PostgreSQL as an alternative to SQLite.
 
-Note: This implementation requires psycopg (v3) to be installed:
-    pip install "psycopg[binary]"
-    # optional pooling extras:
-    pip install psycopg-pool
+Note: This implementation requires psycopg (v3) and psycopg-pool, both
+core dependencies:
+    pip install "psycopg[binary]" psycopg-pool
 """
 
+import contextlib
 import os
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager, suppress
+from types import ModuleType
 from typing import Any, Optional, Union
 
 from loguru import logger
@@ -24,14 +25,19 @@ from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statement
 from tldw_Server_API.app.core.testing import is_truthy
 
 from .base import (
+    AuthorizationDeniedError,
     BackendFeatures,
     BackendType,
     ConnectionPool,
+    ConstraintViolationError,
     DatabaseBackend,
     DatabaseConfig,
     DatabaseError,
     FTSQuery,
     QueryResult,
+    SavedViewNameUniqueConstraintError,
+    TransientContentionError,
+    UniqueConstraintError,
 )
 from .fts_translator import FTSQueryTranslator
 from .query_utils import (
@@ -41,12 +47,13 @@ from .query_utils import (
 
 # Try to import psycopg v3. Keep the legacy flag name for test compatibility.
 try:
-    import psycopg  # type: ignore
-    from psycopg.rows import dict_row  # type: ignore
+    import psycopg
+    from psycopg.rows import dict_row
     try:
-        import psycopg_pool  # type: ignore
-    except ImportError:  # pool is optional
-        psycopg_pool = None  # type: ignore
+        import psycopg_pool as _psycopg_pool
+        psycopg_pool: ModuleType | None = _psycopg_pool
+    except ImportError:  # core dependency; PostgreSQLConnectionPool refuses to start without it
+        psycopg_pool = None
     PSYCOPG2_AVAILABLE = True  # Legacy name used by tests to simulate missing driver
 except ImportError:
     PSYCOPG2_AVAILABLE = False
@@ -64,7 +71,11 @@ if PSYCOPG2_AVAILABLE:
 else:
     _PSYCOPG_DRIVER_EXCEPTIONS = ()
 
-_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS = (
+# SQLSTATEs a retry of the whole transaction can clear: serialization_failure,
+# deadlock_detected, lock_not_available.
+_CONTENTION_SQLSTATES = frozenset({"40001", "40P01", "55P03"})
+
+_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AssertionError,
     AttributeError,
     ConnectionError,
@@ -108,127 +119,171 @@ _WRITE_COMMANDS = {
 }
 
 
-class PostgreSQLConnectionPool(ConnectionPool):
-    """PostgreSQL connection pool using psycopg (v3).
+def _reset_pooled_connection(conn: Any) -> None:
+    """Scrub per-request session state before a connection returns to the pool.
 
-    Uses psycopg_pool when available; otherwise falls back to a simple
-    on-demand pool creating connections up to pool_size.
+    The tenant GUCs are written with ``set_config(..., false)``, which is
+    session-scoped: it outlives the transaction and rides the connection back
+    into the pool. A rollback does not clear it. Without this hook the next
+    borrower can inherit the previous request's ``app.current_user_id`` or, worse,
+    its ``app.is_admin``, whenever re-applying scope at checkout fails.
+
+    A connection that cannot be fully scrubbed must not be reused, so any
+    failure is raised rather than swallowed: return_connection discards a
+    connection whose cleanup raises, which is exactly the outcome wanted. Returning
+    quietly would put a connection still carrying another account's identity
+    back into rotation.
     """
+    failures: list[str] = []
+    for statement in ("RESET ROLE", "RESET SESSION AUTHORIZATION", "RESET ALL"):
+        try:
+            with conn.cursor() as cur:
+                cur.execute(statement)
+        except Exception as exc:  # noqa: BLE001 - recorded, then raised below
+            failures.append(f"{statement}: {exc}")
+
+    # psycopg_pool requires check-in to hand back a connection that is NOT
+    # in a transaction. The statements above open an implicit one, so it has to
+    # be closed here, and with a commit: SET and RESET are transactional in
+    # PostgreSQL, so a rollback would undo the very reset just performed.
+    try:
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001 - recorded, then raised below
+        failures.append(f"COMMIT: {exc}")
+        # Leave no open transaction behind either way; the connection is being
+        # discarded, and the rollback cannot make the session state any staler
+        # than the failed commit already left it.
+        with contextlib.suppress(Exception):
+            conn.rollback()
+
+    if failures:
+        raise RuntimeError(
+            "Could not clear session state from a pooled PostgreSQL connection, "
+            "so it may still carry another account's tenant settings. Discarding "
+            "it rather than reusing it. Failures: " + "; ".join(failures)
+        )
+
+
+class PostgreSQLConnectionPool(ConnectionPool):
+    """PostgreSQL connection pool backed by psycopg_pool.
+
+    Every checkout is re-scoped to the current tenant, and a checkout whose
+    scope cannot be set is discarded rather than handed out. Check-in runs
+    ``_reset_pooled_connection`` so no session state outlives its borrower.
+    """
+
+    _apply_scope_settings: Callable[[Any], None]
 
     def __init__(self, config: DatabaseConfig):
         if not PSYCOPG2_AVAILABLE:
             # Keep message for backward-compatible tests
             raise DatabaseError("psycopg2 is not installed. Install with: pip install psycopg[binary]")
+        if psycopg_pool is None:
+            raise DatabaseError("psycopg-pool is not installed. Install with: pip install psycopg-pool")
 
         self.config = config
         self._closed = False
-        self._connections: list[Any] = []
-        self._free: list[Any] = []
-        self._max = max(1, int(config.pool_size or 10))
-
-        # Prefer an explicit connection string when provided (e.g. DATABASE_URL)
-        # Fall back to composing a DSN from individual pg_* fields
-        if getattr(config, "connection_string", None):
-            self._dsn = str(config.connection_string)
-        else:
-            dsn = (
-                f"host={config.pg_host or 'localhost'} "
-                f"port={config.pg_port or 5432} "
-                f"dbname={config.pg_database or 'tldw'} "
-                f"user={config.pg_user or 'tldw_user'} "
-                f"password={config.pg_password or ''} "
-                f"sslmode={config.pg_sslmode or 'prefer'} "
-                f"connect_timeout={config.connect_timeout or 10}"
+        self._dsn = config.postgres_connection_string()
+        # Create a psycopg_pool.ConnectionPool with sane production defaults
+        max_size = max(1, int(self.config.pool_size or 10))
+        timeout = float(self.config.pool_timeout or 30.0)
+        recycle = int(self.config.pool_recycle or 3600)
+        self._pool: _psycopg_pool.ConnectionPool[psycopg.Connection[Any]]
+        try:
+            self._pool = psycopg_pool.ConnectionPool(
+                self._dsn,
+                min_size=1,
+                max_size=max_size,
+                timeout=timeout,
+                max_lifetime=recycle,
+                max_idle=recycle,
+                open=True,
+                # Ensure JSON is parsed into Python objects consistently
+                configure=lambda conn: setattr(conn, 'row_factory', dict_row),
             )
-            self._dsn = dsn
-        self._use_psycopg_pool = psycopg_pool is not None
-        if self._use_psycopg_pool:
-            # Create a psycopg_pool.ConnectionPool with sane production defaults
-            max_size = max(1, int(self.config.pool_size or 10))
-            timeout = float(self.config.pool_timeout or 30.0)
-            recycle = int(self.config.pool_recycle or 3600)
-            try:
-                self._pool = psycopg_pool.ConnectionPool(
-                    self._dsn,
-                    min_size=1,
-                    max_size=max_size,
-                    timeout=timeout,
-                    max_lifetime=recycle,
-                    max_idle=recycle,
-                    # Ensure JSON is parsed into Python objects consistently
-                    configure=lambda conn: setattr(conn, 'row_factory', dict_row),
-                )
-            except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
-                # Fallback to defaults if parameters unsupported
-                self._pool = psycopg_pool.ConnectionPool(self._dsn)
-        else:
-            self._pool = None
-
-    def _new_connection(self) -> Any:
-        conn = psycopg.connect(self._dsn)
-        # Ensure rows are dicts by default
-        conn.row_factory = dict_row
-        return conn
+        except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
+            # Session cleanup is owned by return_connection on both paths.
+            self._pool = psycopg_pool.ConnectionPool(
+                self._dsn, open=True
+            )
+        pool_class = type(self._pool)
+        logger.info(
+            "PostgreSQL connection pool active: {}.{}",
+            pool_class.__module__,
+            pool_class.__qualname__,
+        )
 
     def get_connection(self) -> Any:
         if self._closed:
             raise DatabaseError("Connection pool is closed")
-        if self._use_psycopg_pool:
-            # Standardize on getconn/putconn for clarity
-            conn = self._pool.getconn()
-            if hasattr(conn, 'row_factory'):
-                conn.row_factory = dict_row
-            try:
-                self._apply_scope_settings(conn)
-            except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as scope_exc:
-                logger.debug(f"Scope config failed for pooled connection: {scope_exc}")
-            return conn
-        # Fallback minimal pool
-        if self._free:
-            conn = self._free.pop()
-            try:
-                self._apply_scope_settings(conn)
-            except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as scope_exc:
-                logger.debug(f"Scope config failed for pooled connection: {scope_exc}")
-            return conn
-        if len(self._connections) < self._max:
-            conn = self._new_connection()
-            self._connections.append(conn)
-            try:
-                self._apply_scope_settings(conn)
-            except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as scope_exc:
-                logger.debug(f"Scope config failed for new connection: {scope_exc}")
-            return conn
-        # As a last resort, create a new connection (no hard block)
-        conn = self._new_connection()
+        conn = self._pool.getconn()
+        if hasattr(conn, 'row_factory'):
+            conn.row_factory = dict_row
         try:
             self._apply_scope_settings(conn)
-        except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as scope_exc:
-            logger.debug(f"Scope config failed for fallback connection: {scope_exc}")
+        except BaseException:
+            # The checkout may still carry the previous borrower's tenant GUCs.
+            self.discard_connection(conn)
+            raise
         return conn
 
     def return_connection(self, connection: Any) -> None:
         if self._closed or connection is None:
-            with suppress(_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 connection.close()
             return
-        if self._use_psycopg_pool:
-            # Always return via putconn
-            try:
+        # Queued psycopg reset tasks can be discarded at shutdown; finish the
+        # return here so close_all() owns every checked-in connection.
+        try:
+            connection.rollback()
+            _reset_pooled_connection(connection)
+        except BaseException as exc:
+            self.discard_connection(connection)
+            if not isinstance(exc, _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+                raise
+            logger.bind(exception_type=type(exc).__name__).warning(
+                "Discarding PostgreSQL checkout after return cleanup failed"
+            )
+            return
+        try:
+            self._pool.putconn(connection)
+        except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
+            with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+                connection.close()
+
+    def invalidate_connection(self, connection: Any) -> None:
+        """Discard a failed checkout while preserving pool capacity bookkeeping.
+
+        Delegates to ``discard_connection()``: psycopg receives the closed
+        checkout through ``putconn``.
+
+        Args:
+            connection: Checkout owned by the caller from this pool, or None
+                for a no-op. The caller must not reuse or return it afterward.
+
+        Returns:
+            None.
+
+        Raises:
+            Exception: Unexpected close or pool errors outside the backend's
+                noncritical exception set propagate. Known driver and cleanup
+                errors are suppressed by ``discard_connection()``.
+        """
+        self.discard_connection(connection)
+
+    def discard_connection(self, connection: Any) -> None:
+        """Remove a poisoned checkout without making it reusable."""
+
+        if connection is None:
+            return
+        # psycopg_pool must receive every checkout back for bookkeeping.
+        # A closed connection is recognized as broken and replaced.
+        try:
+            with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+                connection.close()
+        finally:
+            with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 self._pool.putconn(connection)
-            except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
-                with suppress(_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
-                    connection.close()
-            return
-        # Minimal pool:
-        # - keep only managed connections in the reusable free list
-        # - close overflow/fallback connections immediately to avoid growth
-        is_managed = connection in self._connections
-        if is_managed and len(self._free) < self._max:
-            self._free.append(connection)
-            return
-        with suppress(_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
-            connection.close()
 
     @contextmanager
     def connection(self) -> Generator[Any, None, None]:
@@ -240,21 +295,8 @@ class PostgreSQLConnectionPool(ConnectionPool):
 
     def close_all(self) -> None:
         self._closed = True
-        if self._use_psycopg_pool:
-            with suppress(_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
-                self._pool.close()
-            return
-        # Close all tracked connections (both managed and currently free).
-        seen_ids: set[int] = set()
-        for conn in [*self._connections, *self._free]:
-            conn_id = id(conn)
-            if conn_id in seen_ids:
-                continue
-            seen_ids.add(conn_id)
-            with suppress(_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
-                conn.close()
-        self._connections.clear()
-        self._free.clear()
+        with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+            self._pool.close()
 
     def get_stats(self) -> dict[str, Any]:
         return {"closed": self._closed, "backend": "postgresql"}
@@ -291,17 +333,132 @@ class PostgreSQLBackend(DatabaseBackend):
 
     # Public API for callers to reapply scope safely
     def apply_scope(self, connection: Optional[Any] = None) -> None:
+        """Re-apply the current scope; on failure discard the connection and raise.
+
+        The caller must not reuse or return a connection this raised for.
+        """
+        if connection is None:
+            return
         try:
-            if connection is not None:
-                self._apply_scope_settings(connection)
-        except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"apply_scope: unable to apply scope settings: {exc}")
+            self._apply_scope_settings(connection)
+        except BaseException:
+            if self._pool is not None:
+                self._pool.invalidate_connection(connection)
+            else:
+                with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+                    connection.close()
+            raise
+
+    def apply_and_verify_scope(
+        self,
+        connection: Any,
+        *,
+        fallback_user_id: str | int | None = None,
+    ) -> None:
+        """Strictly establish and verify snapshot RLS scope on one connection."""
+        try:
+            scope = get_scope()
+            user_id = fallback_user_id
+            org_ids: list[Any] = []
+            team_ids: list[Any] = []
+            is_admin = False
+            session_role: str | None = None
+            if scope is not None:
+                if scope.user_id is not None:
+                    user_id = scope.user_id
+                org_ids = list(scope.org_ids or [])
+                team_ids = list(scope.team_ids or [])
+                is_admin = bool(scope.is_admin)
+                session_role = getattr(scope, "session_role", None) or None
+
+            expected = {
+                "current_user_id": "" if user_id is None else str(user_id),
+                "user_id": "" if user_id is None else str(user_id),
+                "org_ids": ",".join(str(value) for value in org_ids),
+                "team_ids": ",".join(str(value) for value in team_ids),
+                "is_admin": "1" if is_admin else "0",
+                "row_security": "on",
+            }
+
+            role_switch = os.getenv("TLDW_CONTENT_PG_ROLE_SWITCH", "").strip().lower()
+            allowed_roles = {
+                role.strip()
+                for role in os.getenv("TLDW_CONTENT_PG_ROLE_WHITELIST", "").split(",")
+                if role.strip()
+            }
+            if not (
+                session_role
+                and role_switch
+                and is_truthy(role_switch)
+                and (not allowed_roles or session_role in allowed_roles)
+            ):
+                session_role = None
+
+            with connection.cursor() as cursor:
+                if session_role is not None:
+                    escaped_role = session_role.replace('"', '""')
+                    cursor.execute(f'SET ROLE "{escaped_role}"')
+                else:
+                    cursor.execute("RESET ROLE")
+                    cursor.execute("RESET SESSION AUTHORIZATION")
+                cursor.execute("SET row_security = on")
+                cursor.execute(
+                    "SELECT set_config('app.current_user_id', %s, false)",
+                    (expected["current_user_id"],),
+                )
+                cursor.execute(
+                    "SELECT set_config('app.user_id', %s, false)",
+                    (expected["user_id"],),
+                )
+                cursor.execute(
+                    "SELECT set_config('app.org_ids', %s, false)",
+                    (expected["org_ids"],),
+                )
+                cursor.execute(
+                    "SELECT set_config('app.team_ids', %s, false)",
+                    (expected["team_ids"],),
+                )
+                cursor.execute(
+                    "SELECT set_config('app.is_admin', %s, false)",
+                    (expected["is_admin"],),
+                )
+
+            rows = self.execute(
+                "SELECT current_setting('app.current_user_id', true) AS current_user_id, "
+                "current_setting('app.user_id', true) AS user_id, "
+                "current_setting('app.org_ids', true) AS org_ids, "
+                "current_setting('app.team_ids', true) AS team_ids, "
+                "current_setting('app.is_admin', true) AS is_admin, "
+                "current_setting('row_security', true) AS row_security, "
+                "current_role::text AS current_role, session_user::text AS session_user",
+                connection=connection,
+                log_errors=False,
+            ).rows
+            if len(rows) != 1:
+                raise DatabaseError("PostgreSQL scope verification failed")
+            observed = rows[0]
+            if any(str(observed.get(key, "")) != value for key, value in expected.items()):
+                raise DatabaseError("PostgreSQL scope verification failed")
+            expected_role = session_role or str(observed.get("session_user", ""))
+            if str(observed.get("current_role", "")) != expected_role:
+                raise DatabaseError("PostgreSQL scope verification failed")
+            connection.commit()
+        except BaseException as exc:  # noqa: BLE001 - preserve non-Exception signals
+            if not isinstance(exc, Exception):
+                raise
+            logger.bind(
+                exception_type=type(exc).__name__,
+                context="clone_snapshot_scope",
+            ).warning("PostgreSQL snapshot scope setup failed")
+            raise DatabaseError("PostgreSQL scope verification failed") from None
 
     def _apply_scope_settings(self, connection: Any) -> None:
         """Apply scope-related GUC settings for row-level security.
 
         Avoid rolling back active transactions unless necessary; if setting
         parameters fails due to a bad transaction state, rollback and retry once.
+        A second failure raises ``DatabaseError``: the connection may still hold
+        another account's session GUCs, so the caller must discard it.
         """
         try:
             scope = get_scope()
@@ -348,11 +505,14 @@ class PostgreSQLBackend(DatabaseBackend):
 
         statements = [
             # Maintain both keys for compatibility across modules/tests
-            ("SELECT set_config('app.current_user_id', %s, false)", (user_id,)),
-            ("SELECT set_config('app.user_id', %s, false)", (user_id,)),
-            ("SELECT set_config('app.org_ids', %s, false)", (org_ids,)),
-            ("SELECT set_config('app.team_ids', %s, false)", (team_ids,)),
-            ("SELECT set_config('app.is_admin', %s, false)", (is_admin,)),
+            (
+                "SELECT set_config('app.current_user_id', %s, false), "
+                "set_config('app.user_id', %s, false), "
+                "set_config('app.org_ids', %s, false), "
+                "set_config('app.team_ids', %s, false), "
+                "set_config('app.is_admin', %s, false)",
+                (user_id, user_id, org_ids, team_ids, is_admin),
+            ),
         ]
 
         def _run_with_cursor(cur) -> None:
@@ -368,70 +528,41 @@ class PostgreSQLBackend(DatabaseBackend):
                 except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
                     cur.execute("RESET ROLE")
 
-            with suppress(_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 cur.execute("SET row_security = on")
 
             for sql_stmt, params in statements:
                 cur.execute(sql_stmt, params)
 
-        cursor_factory = getattr(connection, "cursor", None)
-
-        # First attempt: try to set configs without touching transaction state
-        try:
+        def _apply_once() -> None:
+            cursor_factory = getattr(connection, "cursor", None)
             if cursor_factory:
                 with cursor_factory() as cur:
                     _run_with_cursor(cur)
             else:
-                # Fallback if connection supports execute directly
-                if session_role:
-                    escaped_role = session_role.replace('"', '""')
-                    try:
-                        connection.execute(f'SET SESSION AUTHORIZATION "{escaped_role}"')
-                    except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
-                        connection.execute(f'SET ROLE "{escaped_role}"')
-                else:
-                    try:
-                        connection.execute("RESET SESSION AUTHORIZATION")
-                    except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
-                        connection.execute("RESET ROLE")
-                with suppress(_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
-                    connection.execute("SET row_security = on")
-                for sql_stmt, params in statements:
-                    try:
-                        connection.execute(sql_stmt, params)
-                    except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as cfg_exc:
-                        logger.debug(f"Unable to apply scope settings via execute: {cfg_exc}")
+                # Connections without cursors expose the same execute() API.
+                _run_with_cursor(connection)
+
+        # First attempt: try to set configs without touching transaction state
+        try:
+            _apply_once()
         except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
             # If we failed (e.g., transaction aborted), rollback and try once more
             try:
                 connection.rollback()
             except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as rollback_exc:
-                logger.debug("Rollback while configuring scope failed: {}", rollback_exc)
+                logger.bind(exception_type=type(rollback_exc).__name__).debug(
+                    "Rollback while configuring scope failed"
+                )
             try:
-                if cursor_factory:
-                    with cursor_factory() as cur:
-                        _run_with_cursor(cur)
-                else:
-                    if session_role:
-                        escaped_role = session_role.replace('"', '""')
-                        try:
-                            connection.execute(f'SET SESSION AUTHORIZATION "{escaped_role}"')
-                        except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
-                            connection.execute(f'SET ROLE "{escaped_role}"')
-                    else:
-                        try:
-                            connection.execute("RESET SESSION AUTHORIZATION")
-                        except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
-                            connection.execute("RESET ROLE")
-                    with suppress(_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
-                        connection.execute("SET row_security = on")
-                    for sql_stmt, params in statements:
-                        try:
-                            connection.execute(sql_stmt, params)
-                        except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as cfg_exc:
-                            logger.debug(f"Unable to apply scope settings via execute (after rollback): {cfg_exc}")
+                _apply_once()
             except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as final_exc:
-                logger.debug(f"Failed to configure session scope settings: {final_exc}")
+                # Session GUCs outlive transactions, so this connection may still
+                # carry the previous borrower's tenant. Callers must discard it.
+                logger.bind(exception_type=type(final_exc).__name__).warning(
+                    "Failed to configure PostgreSQL session scope settings"
+                )
+                raise DatabaseError("PostgreSQL session scope could not be applied") from final_exc
 
     def _tx_depth(self, connection: Any) -> int:
         return self._managed_tx_depths.get(id(connection), 0)
@@ -647,25 +778,14 @@ class PostgreSQLBackend(DatabaseBackend):
             # Keep message for compatibility with existing tests
             raise DatabaseError("psycopg2 is not installed")
 
-        # Match pool initialization precedence: prefer explicit connection_string when present.
-        if getattr(self.config, "connection_string", None):
-            dsn = str(self.config.connection_string)
-        else:
-            dsn = (
-                f"host={self.config.pg_host or 'localhost'} "
-                f"port={self.config.pg_port or 5432} "
-                f"dbname={self.config.pg_database or 'tldw'} "
-                f"user={self.config.pg_user or 'tldw_user'} "
-                f"password={self.config.pg_password or ''} "
-                f"sslmode={self.config.pg_sslmode or 'prefer'} "
-                f"connect_timeout={self.config.connect_timeout or 10}"
-            )
-        conn = psycopg.connect(dsn)
-        conn.row_factory = dict_row
+        dsn = self.config.postgres_connection_string()
+        conn = psycopg.connect(dsn, row_factory=dict_row)
         try:
             self._apply_scope_settings(conn)
-        except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as scope_exc:
-            logger.debug(f"Scope config failed for direct connection: {scope_exc}")
+        except BaseException:
+            with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+                conn.close()
+            raise
         return conn
 
     def disconnect(self, connection: Any) -> None:
@@ -684,37 +804,59 @@ class PostgreSQLBackend(DatabaseBackend):
             conn = self.get_pool().get_connection()
             owns_connection = True
 
+        primary_failure: BaseException | None = None
+
+        def _rollback() -> None:
+            try:
+                conn.rollback()
+            except BaseException as rollback_exc:  # noqa: BLE001
+                logger.bind(exception_type=type(rollback_exc).__name__).warning(
+                    "PostgreSQL transaction rollback failed"
+                )
+
+        self._tx_depth_inc(conn)
+        is_outermost = self._tx_depth(conn) == 1
         try:
-            # Track managed transaction depth per-connection so we can
-            # reliably commit/rollback only at the outermost boundary,
-            # regardless of whether we own the connection or it was
-            # supplied by the caller.
-            self._tx_depth_inc(conn)
-            is_outermost = self._tx_depth(conn) == 1
-            # PostgreSQL uses implicit transactions
-            yield conn
-            # Commit only when we're at the outermost depth for this connection.
+            try:
+                yield conn
+            except BaseException as exc:  # noqa: BLE001
+                primary_failure = exc
+                if is_outermost:
+                    _rollback()
+                raise
             if is_outermost:
                 try:
                     conn.commit()
-                except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as e:
-                    # Surface commit failures consistently
-                    logger.error(f"Transaction commit failed: {e}")
-                    raise
-        except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as e:
-            # Roll back only when we're at the outermost depth for this connection.
-            try:
-                if self._tx_depth(conn) == 1:
-                    conn.rollback()
-            except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
-                # Swallow rollback errors to avoid masking the original
-                pass
-            logger.error(f"Transaction failed: {e}")
-            raise
+                except BaseException as exc:  # noqa: BLE001
+                    primary_failure = exc
+                    _rollback()
+                    if not isinstance(exc, Exception):
+                        raise
+                    logger.bind(exception_type=type(exc).__name__).error(
+                        "PostgreSQL transaction commit failed"
+                    )
+                    raise DatabaseError(
+                        "PostgreSQL transaction commit failed"
+                    ) from None
         finally:
             self._tx_depth_dec(conn)
             if owns_connection:
-                self.get_pool().return_connection(conn)
+                try:
+                    self.get_pool().return_connection(conn)
+                except BaseException as cleanup_exc:  # noqa: BLE001
+                    if primary_failure is not None:
+                        logger.bind(
+                            exception_type=type(cleanup_exc).__name__
+                        ).warning("PostgreSQL transaction connection return failed")
+                    elif not isinstance(cleanup_exc, Exception):
+                        raise
+                    else:
+                        logger.bind(
+                            exception_type=type(cleanup_exc).__name__
+                        ).error("PostgreSQL transaction connection return failed")
+                        raise DatabaseError(
+                            "PostgreSQL transaction connection return failed"
+                        ) from None
 
     def get_pool(self) -> ConnectionPool:
         """Get or create the connection pool."""
@@ -728,7 +870,7 @@ class PostgreSQLBackend(DatabaseBackend):
     def _prepare_query(
         self,
         query: str,
-        params: Optional[Union[tuple, dict]]
+        params: Optional[Union[tuple, list, dict]]
     ) -> tuple[str, Optional[Union[tuple, dict]]]:
         """Prepare SQL and params for psycopg with robust placeholder handling.
 
@@ -748,13 +890,23 @@ class PostgreSQLBackend(DatabaseBackend):
     def execute(
         self,
         query: str,
-        params: Optional[Union[tuple, dict]] = None,
-        connection: Optional[Any] = None
+        params: Optional[Union[tuple, list, dict]] = None,
+        connection: Optional[Any] = None,
+        *,
+        log_errors: bool = True,
     ) -> QueryResult:
-        """Execute a query and return results."""
+        """Execute a query and return results.
+
+        ``log_errors`` remains accepted for backend-interface compatibility;
+        driver and rollback details are always redacted.
+        """
         start_time = time.time()
         query, params = self._prepare_query(query, params)
-
+        unique_failure = False
+        saved_view_name_failure = False
+        constraint_failure = False
+        contention_failure = False
+        authorization_failure = False
         if connection:
             conn = connection
             external_conn = True
@@ -802,7 +954,9 @@ class PostgreSQLBackend(DatabaseBackend):
                     try:
                         conn.rollback()
                     except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as rollback_exc:  # noqa: BLE001
-                        logger.debug(f"Rollback after read-only execute() failed: {rollback_exc}")
+                        logger.bind(
+                            exception_type=type(rollback_exc).__name__,
+                        ).debug("Rollback after read-only execute() failed")
 
             execution_time = time.time() - start_time
 
@@ -820,21 +974,63 @@ class PostgreSQLBackend(DatabaseBackend):
             )
 
         except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as e:
+            _sqlstate = (
+                getattr(e, "sqlstate", None)
+                if isinstance(e, _PSYCOPG_DRIVER_EXCEPTIONS)
+                else None
+            )
+            unique_failure = _sqlstate == "23505"
+            saved_view_name_failure = unique_failure and (
+                getattr(getattr(e, "diag", None), "constraint_name", None)
+                == "uq_workspace_source_saved_views_owner_name"
+            )
+            # SQLSTATE class 23 is integrity_constraint_violation: NOT NULL (23502),
+            # FOREIGN KEY (23503), UNIQUE (23505), CHECK (23514) and friends. The CLASS
+            # of failure only -- the driver exception is still never chained and the
+            # message is unchanged.
+            constraint_failure = bool(_sqlstate) and str(_sqlstate).startswith("23")
+            contention_failure = _sqlstate in _CONTENTION_SQLSTATES
+            # 42501 is how a row-level security denial surfaces. Without this the
+            # caller cannot tell a tenant boundary from a syntax error, because
+            # the driver message is redacted and the cause is not chained.
+            authorization_failure = _sqlstate == "42501"
             if not external_conn:
                 try:
                     conn.rollback()
                 except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as rollback_exc:  # noqa: BLE001
-                    logger.debug(f"Rollback after failed execute() also failed: {rollback_exc}")
-            logger.error(f"Query execution failed: {e}")
-            raise DatabaseError(f"PostgreSQL error: {e}") from e
+                    logger.bind(
+                        exception_type=type(rollback_exc).__name__,
+                    ).debug("Rollback after failed execute() also failed")
+            # SQLSTATE is a fixed five-character class code -- it carries no
+            # query text, parameters or row values, so it can be logged where
+            # the driver message cannot, and it is the difference between
+            # "a tenant boundary held" and "the schema is wrong".
+            logger.bind(exception_type=type(e).__name__, sqlstate=_sqlstate).error(
+                "PostgreSQL query execution failed"
+            )
         finally:
             if not external_conn:
                 self.get_pool().return_connection(conn)
 
+        if saved_view_name_failure:
+            raise SavedViewNameUniqueConstraintError("PostgreSQL query execution failed")
+        if unique_failure:
+            raise UniqueConstraintError("PostgreSQL query execution failed")
+        if authorization_failure:
+            raise AuthorizationDeniedError(
+                "PostgreSQL denied the statement: row-level security policy "
+                "or insufficient privilege (SQLSTATE 42501)"
+            )
+        if constraint_failure:
+            raise ConstraintViolationError("PostgreSQL query execution failed")
+        if contention_failure:
+            raise TransientContentionError("PostgreSQL query execution failed")
+        raise DatabaseError("PostgreSQL query execution failed")
+
     def execute_many(
         self,
         query: str,
-        params_list: list[Union[tuple, dict]],
+        params_list: Sequence[Union[tuple, list, dict]],
         connection: Optional[Any] = None
     ) -> QueryResult:
         """Execute a query multiple times with different parameters."""
@@ -873,7 +1069,9 @@ class PostgreSQLBackend(DatabaseBackend):
                     try:
                         conn.rollback()
                     except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as rollback_exc:  # noqa: BLE001
-                        logger.debug(f"Rollback after read-only execute_many() failed: {rollback_exc}")
+                        logger.bind(
+                            exception_type=type(rollback_exc).__name__,
+                        ).debug("Rollback after read-only execute_many() failed")
 
             execution_time = time.time() - start_time
 
@@ -890,9 +1088,13 @@ class PostgreSQLBackend(DatabaseBackend):
                 try:
                     conn.rollback()
                 except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as rollback_exc:  # noqa: BLE001
-                    logger.debug(f"Rollback after failed execute_many() also failed: {rollback_exc}")
-            logger.error(f"Batch execution failed: {e}")
-            raise DatabaseError(f"PostgreSQL error: {e}") from e
+                    logger.bind(
+                        exception_type=type(rollback_exc).__name__,
+                    ).debug("Rollback after failed execute_many() also failed")
+            logger.bind(exception_type=type(e).__name__).error(
+                "PostgreSQL batch execution failed"
+            )
+            raise DatabaseError("PostgreSQL batch execution failed") from None
         finally:
             if not external_conn:
                 self.get_pool().return_connection(conn)
@@ -1017,6 +1219,8 @@ class PostgreSQLBackend(DatabaseBackend):
                 UPDATE {source_table_ident}
                 SET {fts_column_ident} =
                     to_tsvector('english', {columns_concat_set})
+                WHERE {fts_column_ident} IS DISTINCT FROM
+                    to_tsvector('english', {columns_concat_set})
             """  # nosec B608
             cursor.execute(refresh_tsv_sql)
 
@@ -1055,11 +1259,7 @@ class PostgreSQLBackend(DatabaseBackend):
             """)
 
             # Record the mapping for fts_search when table_name != source_table.
-            with suppress(_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
-                self._fts_table_map[table_name] = {
-                    "source_table": source_table,
-                    "fts_column": fts_column,
-                }
+            self.register_fts_table(table_name, source_table)
 
             if not external_conn:
                 conn.commit()
@@ -1072,6 +1272,13 @@ class PostgreSQLBackend(DatabaseBackend):
         finally:
             if not external_conn:
                 self.get_pool().return_connection(conn)
+
+    def register_fts_table(self, table_name: str, source_table: str) -> None:
+        """Bind an existing FTS alias on this backend without rebuilding its schema."""
+        self._fts_table_map[table_name] = {
+            "source_table": source_table,
+            "fts_column": f"{table_name}_tsv",
+        }
 
     def fts_search(
         self,
@@ -1225,11 +1432,11 @@ class PostgreSQLBackend(DatabaseBackend):
         try:
             # Use autocommit for VACUUM
             old_autocommit = getattr(conn, 'autocommit', False)
-            with suppress(_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 conn.autocommit = True
             cursor = conn.cursor()
             cursor.execute("VACUUM ANALYZE")
-            with suppress(_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 conn.autocommit = old_autocommit
         finally:
             if not external_conn:

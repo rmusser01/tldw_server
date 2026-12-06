@@ -1,25 +1,22 @@
-import React from "react"
-import { useTranslation } from "react-i18next"
-import { useSidepanelInit } from "~/hooks/useSidepanelInit"
-import { platformConfig } from "@/config/platform"
+import { PageHelpModalHost } from "@/components/Common/PageHelpModalHost"
 import {
   BuddyShellHost,
   BuddyShellRenderContextProvider
 } from "@/components/Common/PersonaBuddy"
+import { IndependentBuddyHost } from "@/components/Common/PersonaBuddy/IndependentBuddyHost"
 import { QuickChatHelperButton } from "@/components/Common/QuickChatHelper"
-import { patchStaticAntdNotificationCompat } from "@/utils/antd-notification-compat"
-import { AppShell } from "./AppShell"
+import { QuickIngestModalHost } from "@/components/Layouts/QuickIngestButton"
+import { platformConfig } from "@/config/platform"
 import { SidepanelRouteShell } from "@/routes/sidepanel-route-shell"
+import { patchStaticAntdNotificationCompat } from "@/utils/antd-notification-compat"
+import React from "react"
+import { useTranslation } from "react-i18next"
+import { useSidepanelInit } from "~/hooks/useSidepanelInit"
+import { AppShell } from "./AppShell"
 import {
   HashRouterWithFuture,
   SidepanelMemoryRouter
 } from "./router-utils"
-
-const PageHelpModal = React.lazy(() =>
-  import("@/components/Common/PageHelpModal").then((m) => ({
-    default: m.PageHelpModal
-  }))
-)
 
 const WorkflowIntegrationHost = React.lazy(() =>
   import("@/components/Common/Workflow/WorkflowIntegrationHost").then((module) => ({
@@ -31,7 +28,7 @@ patchStaticAntdNotificationCompat()
 
 export const SidepanelApp: React.FC = () => {
   const { direction, t } = useSidepanelInit({
-    titleDefaultValue: "tldw Assistant — Sidebar"
+    titleDefaultValue: "Sidebar | tldw"
   })
   const Router =
     platformConfig.routers.sidepanel === "hash"
@@ -41,9 +38,7 @@ export const SidepanelApp: React.FC = () => {
     <>
       {platformConfig.features.showQuickChatHelper && <QuickChatHelperButton />}
       {platformConfig.features.showKeyboardShortcutsModal && (
-        <React.Suspense fallback={null}>
-          <PageHelpModal />
-        </React.Suspense>
+        <PageHelpModalHost scope="sidepanel" />
       )}
     </>
   )
@@ -59,7 +54,9 @@ export const SidepanelApp: React.FC = () => {
         extras={
           <>
             {extras}
+            <QuickIngestModalHost />
             <BuddyShellHost root="sidepanel" />
+            <IndependentBuddyHost root="sidepanel" />
           </>
         }
       >

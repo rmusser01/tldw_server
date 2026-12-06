@@ -2,24 +2,37 @@
 # Metrics endpoint for Prometheus and health monitoring
 
 import asyncio
-from datetime import datetime, timezone
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole
 import tldw_Server_API.app.core.Chat.chat_metrics as chat_metrics
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, RequireRole
+from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
 from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics
-from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
+import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 
 try:
     from redis.exceptions import RedisError
 except ImportError:  # pragma: no cover - redis is an optional deployment dependency
     RedisError = None
 
-router = APIRouter(tags=["metrics"])
+
+async def _set_no_store_header(response: Response) -> None:
+    """Prevent caching for dictionary-based diagnostic responses."""
+    response.headers["Cache-Control"] = "no-store"
+
+
+router = APIRouter(
+    tags=["metrics"],
+    dependencies=[
+        Depends(RequirePermission(SYSTEM_LOGS)),
+        Depends(_set_no_store_header),
+    ],
+)
 
 _METRICS_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
@@ -71,7 +84,7 @@ async def _refresh_embeddings_stage_flags_inner() -> None:
     _last_stage_flag_refresh = now
 
     try:
-        import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as _emb
+        import tldw_Server_API.app.api.v1.utils.embeddings_requests as _emb
     except _METRICS_NONCRITICAL_EXCEPTIONS:
         logger.debug("metrics: embeddings modules not available for import")
         return
@@ -118,7 +131,7 @@ async def _refresh_embeddings_stage_flags() -> None:
 
 async def build_prometheus_metrics_response() -> Response:
     """Build the canonical text-format metrics response used by all surface routes."""
-    registry = get_metrics_registry()
+    registry = _metrics_manager.get_metrics_registry()
     _ensure_embeddings_worker_metrics_registered()
     await _refresh_embeddings_stage_flags()
     prometheus_text = registry.export_prometheus_format() or ""
@@ -126,9 +139,7 @@ async def build_prometheus_metrics_response() -> Response:
         from prometheus_client import REGISTRY as PC_REGISTRY
         from prometheus_client import generate_latest as pc_generate_latest
 
-        prometheus_text = (
-            prometheus_text + "\n" + pc_generate_latest(PC_REGISTRY).decode("utf-8")
-        ).strip() + "\n"
+        prometheus_text = (prometheus_text + "\n" + pc_generate_latest(PC_REGISTRY).decode("utf-8")).strip() + "\n"
     except _METRICS_NONCRITICAL_EXCEPTIONS:
         logger.debug("metrics: failed to augment with prometheus_client registry")
 
@@ -169,9 +180,7 @@ async def get_prometheus_metrics() -> Response:
     return await build_prometheus_metrics_response()
 
 
-@router.get("/metrics/json",
-            summary="Get metrics in JSON format",
-            response_model=dict[str, Any])
+@router.get("/metrics/json", summary="Get metrics in JSON format", response_model=dict[str, Any])
 async def get_json_metrics() -> dict[str, Any]:
     """
     Get all metrics in JSON format.
@@ -180,7 +189,7 @@ async def get_json_metrics() -> dict[str, Any]:
     useful for debugging and custom monitoring solutions.
     """
     try:
-        registry = get_metrics_registry()
+        registry = _metrics_manager.get_metrics_registry()
         chat_metrics = get_chat_metrics()
 
         all_metrics = registry.get_all_metrics()
@@ -189,19 +198,16 @@ async def get_json_metrics() -> dict[str, Any]:
         return {
             "metrics": all_metrics,
             "active_operations": active_operations,
-            "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
     except _METRICS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error getting metrics")
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to retrieve metrics"
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to retrieve metrics"
         ) from e
 
 
-@router.get("/metrics/health",
-            summary="Health check with metrics",
-            response_model=dict[str, Any])
+@router.get("/metrics/health", summary="Health check with metrics", response_model=dict[str, Any])
 async def health_check_with_metrics() -> dict[str, Any]:
     """
     Health check endpoint with basic metrics.
@@ -226,7 +232,7 @@ async def health_check_with_metrics() -> dict[str, Any]:
             "active_requests": active["active_requests"],
             "active_streams": active["active_streams"],
             "active_transactions": active["active_transactions"],
-            "message": "Service is operational"
+            "message": "Service is operational",
         }
     except _METRICS_NONCRITICAL_EXCEPTIONS:
         logger.error("Metrics Health check failed")
@@ -235,13 +241,11 @@ async def health_check_with_metrics() -> dict[str, Any]:
             "message": "Metrics Health check failed: ERROR - SEE LOGS",
             "active_requests": -1,
             "active_streams": -1,
-            "active_transactions": -1
+            "active_transactions": -1,
         }
 
 
-@router.get("/metrics/chat",
-            summary="Get chat-specific metrics",
-            response_model=dict[str, Any])
+@router.get("/metrics/chat", summary="Get chat-specific metrics", response_model=dict[str, Any])
 async def get_chat_metrics_endpoint() -> dict[str, Any]:
     """
     Get detailed chat-specific metrics.
@@ -262,13 +266,12 @@ async def get_chat_metrics_endpoint() -> dict[str, Any]:
         return {
             "active_operations": active,
             "metrics": chat_stats,
-            "token_costs": collector.token_costs  # Model pricing info
+            "token_costs": collector.token_costs,  # Model pricing info
         }
     except _METRICS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error getting chat metrics")
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to retrieve chat metrics"
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to retrieve chat metrics"
         ) from e
 
 
@@ -289,7 +292,7 @@ async def reset_metrics() -> dict[str, str]:
     """
     try:
         # Reinitialize metrics
-        registry = get_metrics_registry()
+        registry = _metrics_manager.get_metrics_registry()
         collector = get_chat_metrics()
 
         # Clear values
@@ -301,13 +304,7 @@ async def reset_metrics() -> dict[str, str]:
 
         logger.info("Metrics reset by admin")
 
-        return {
-            "status": "success",
-            "message": "Registry metrics have been reset"
-        }
+        return {"status": "success", "message": "Registry metrics have been reset"}
     except _METRICS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error resetting metrics")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to reset metrics"
-        ) from e
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to reset metrics") from e

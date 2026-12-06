@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
-from datetime import datetime, timezone
-from difflib import SequenceMatcher
 import json
-from pathlib import Path
+import os
 import re
 import shutil
+
 # Bandit B404 is expected here because the helper shells out to fixed git/gh commands.
 import subprocess  # nosec B404
-from typing import Any, Mapping, Protocol, Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Any, Protocol
 
 try:  # Python 3.11+
     import tomllib
@@ -258,7 +261,10 @@ def promote_changelog_unreleased_section(
     if prefix:
         prefix += "\n\n"
 
-    reset_unreleased = _render_changelog_section("Unreleased", {section: () for section in ALLOWED_CHANGELOG_SECTIONS})
+    reset_unreleased = _render_changelog_section(
+        "Unreleased",
+        dict.fromkeys(ALLOWED_CHANGELOG_SECTIONS, ()),
+    )
     promoted_section = _render_changelog_section(version, subsections, date=release_date)
     suffix = "\n".join(lines[section_end:]).lstrip("\n")
 
@@ -290,16 +296,6 @@ def update_readme_release_references(readme_text: str, version: str) -> str:
             rf"\g<1>{version}\g<2>",
             "current release line",
         ),
-        (
-            rf"(?m)^(- The `dev` branch currently contains additional unreleased work beyond `){_SEMVER_PATTERN}(`; see \[CHANGELOG\.md\]\(CHANGELOG\.md\) for branch-level detail and \[Docs/Published/RELEASE_NOTES\.md\]\(Docs/Published/RELEASE_NOTES\.md\) for the published release entry point\.)$",
-            rf"\g<1>{version}\g<2>",
-            "beyond-release reference",
-        ),
-        (
-            rf"(?m)^(Currently landing on `dev` \(post-`){_SEMVER_PATTERN}(` branch work\):)$",
-            rf"\g<1>{version}\g<2>",
-            "post-release reference",
-        ),
     ]
 
     updated_text = readme_text
@@ -307,6 +303,28 @@ def update_readme_release_references(readme_text: str, version: str) -> str:
         updated_text, count = re.subn(pattern, replacement, updated_text)
         if count == 0:
             raise ValueError(f"Missing README anchor for {anchor_name}")
+
+    branch_line_pattern = rf"(?m)^- The `dev` branch .*beyond `{_SEMVER_PATTERN}`.*$"
+
+    def _replace_branch_line(match: re.Match[str]) -> str:
+        return re.sub(_SEMVER_PATTERN, version, match.group(0))
+
+    updated_text, count = re.subn(
+        branch_line_pattern,
+        _replace_branch_line,
+        updated_text,
+        count=1,
+    )
+    if count == 0:
+        raise ValueError("Missing README anchor for beyond-release reference")
+
+    updated_text, _post_count = re.subn(
+        rf"(?m)^(Currently landing on `dev` \(post-`){_SEMVER_PATTERN}(` branch work\):)$",
+        rf"\g<1>{version}\g<2>",
+        updated_text,
+    )
+    if f"post-`{version}` branch work" not in updated_text:
+        raise ValueError("Missing README anchor for post-release reference")
 
     return updated_text
 
@@ -664,6 +682,7 @@ class ShellReleaseRunner:
         *,
         check: bool = True,
         capture_output: bool = True,
+        env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         if not args:
             raise ValueError("Command arguments must not be empty")
@@ -683,6 +702,7 @@ class ShellReleaseRunner:
             text=True,
             capture_output=capture_output,
             check=False,
+            env=env,
         )  # nosec B603
         if check and completed.returncode != 0:
             stderr = (completed.stderr or "").strip()
@@ -801,10 +821,13 @@ class ShellReleaseRunner:
         }
 
         missing = [name for name in required_checks if name not in status_by_name]
+        # GitHub counts a skipped required check as passing, and `E2E Critical (Tier 1 +
+        # Journeys)` is skipped by design when a change touches nothing E2E-relevant.
+        passing = {("completed", "success"), ("completed", "skipped")}
         failing = [
             name
             for name in required_checks
-            if name in status_by_name and status_by_name[name] != ("completed", "success")
+            if name in status_by_name and status_by_name[name] not in passing
         ]
         if missing or failing:
             details = []
@@ -821,7 +844,8 @@ class ShellReleaseRunner:
         changelog_path = self.repo_root / "CHANGELOG.md"
         readme_path = self.repo_root / "README.md"
         mkdocs_path = self.repo_root / "Docs" / "mkdocs.yml"
-        release_notes_path = self.repo_root / "Docs" / "Published" / "RELEASE_NOTES.md"
+        release_notes_path = self.repo_root / "Docs" / "Site" / "RELEASE_NOTES.md"
+        published_docs_path = self.repo_root / "Docs" / "Published"
         release_process_doc = "Docs/Development/Release_Process.md"
 
         pyproject_text = pyproject_path.read_text(encoding="utf-8")
@@ -852,6 +876,7 @@ class ShellReleaseRunner:
             readme_path,
             mkdocs_path,
             release_notes_path,
+            published_docs_path,
         ]
 
         if self.dry_run:
@@ -876,10 +901,29 @@ class ShellReleaseRunner:
         if not self._prepared_paths:
             raise RuntimeError("Release metadata has not been prepared")
 
-        rel_paths = [str(path.relative_to(self.repo_root)) for path in self._prepared_paths]
+        rel_paths = [
+            path.relative_to(self.repo_root).as_posix()
+            for path in self._prepared_paths
+        ]
         if self.dry_run:
             return f"dry-run-release-{next_version}"
 
+        refresh_env = os.environ.copy()
+        for name in (
+            "TLDW_DOCS_SOURCE_DIR",
+            "TLDW_DOCS_PUBLISHED_DIR",
+            "TLDW_DOCS_TEST_FAIL_AFTER_BACKUP",
+            "TLDW_DOCS_TEST_FAIL_DURING_BACKUP_CLEANUP",
+            "TLDW_DOCS_TEST_MODE",
+        ):
+            refresh_env.pop(name, None)
+        self._run_command(
+            [
+                "bash",
+                str(self.repo_root / "Helper_Scripts" / "refresh_docs_published.sh"),
+            ],
+            env=refresh_env,
+        )
         self._run_command(["git", "add", *rel_paths])
         self._run_command(["git", "commit", "-m", release_commit_message(next_version)])
         return self.get_head_sha()

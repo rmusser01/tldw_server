@@ -3,17 +3,18 @@
 These routers are force-included under MINIMAL_TEST_APP to keep lightweight
 integration tests working without importing the broader endpoint surface.
 """
+
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.router_groups.admin import iter_admin_router_specs
 from tldw_Server_API.app.api.v1.router_groups.conditional import (
     ImportedRouterSpec,
     append_imported_router_spec,
 )
-from tldw_Server_API.app.api.v1.router_groups.admin import iter_admin_router_specs
 from tldw_Server_API.app.api.v1.router_groups.content import iter_content_router_specs
 from tldw_Server_API.app.api.v1.router_groups.core import iter_core_router_specs
 from tldw_Server_API.app.api.v1.router_groups.factories import evaluations_router_factory
@@ -24,7 +25,11 @@ from tldw_Server_API.app.api.v1.router_groups.selection import (
 from tldw_Server_API.app.api.v1.router_groups.spec import RouterSpec
 from tldw_Server_API.app.core.testing import (
     audio_imports_enabled_for_runtime,
+)
+from tldw_Server_API.app.core.testing import (
     env_flag_enabled as _env_flag_enabled,
+)
+from tldw_Server_API.app.core.testing import (
     is_explicit_pytest_runtime as _is_explicit_pytest_runtime,
 )
 
@@ -40,6 +45,7 @@ MINIMAL_REQUIRED_ROUTER_NAMES = (
     "paper_search",
     "chat",
     "chat_loop",
+    "chat_macros",
     "conversations_alias",
     "characters",
     "character_memory",
@@ -48,12 +54,14 @@ MINIMAL_REQUIRED_ROUTER_NAMES = (
     "workspace_migrations",
     "workspaces",
     "workspace_memberships",
+    "service_prompts",
+    "rpg",
     "admin",
+    "billing",
     "workspace_eligibility",
 )
 MINIMAL_REQUIRED_ROUTER_OVERRIDES = {
-    name: RouterSpecOverride(skip_exceptions=REQUIRED_ROUTER_SKIP_EXCEPTIONS)
-    for name in MINIMAL_REQUIRED_ROUTER_NAMES
+    name: RouterSpecOverride(skip_exceptions=REQUIRED_ROUTER_SKIP_EXCEPTIONS) for name in MINIMAL_REQUIRED_ROUTER_NAMES
 }
 
 
@@ -97,11 +105,8 @@ def _append_first_available_imported_router_spec(
         return
 
 
-def iter_minimal_optional_router_specs() -> Iterable[RouterSpec]:
-    """Yield optional minimal-test router specs, skipping unavailable imports."""
-    specs: list[RouterSpec] = []
-    minimal_skip_context = "in minimal test app"
-
+def _append_minimal_llm_router_specs(specs: list[RouterSpec]) -> None:
+    """Append optional LLM providers and compatibility routers in registration order."""
     append_imported_router_spec(
         specs,
         ImportedRouterSpec(
@@ -155,6 +160,14 @@ def iter_minimal_optional_router_specs() -> Iterable[RouterSpec]:
     ):
         append_imported_router_spec(specs, llm_spec)
 
+
+def iter_minimal_optional_router_specs() -> Iterable[RouterSpec]:
+    """Yield optional minimal-test router specs, skipping unavailable imports."""
+    specs: list[RouterSpec] = []
+    minimal_skip_context = "in minimal test app"
+
+    _append_minimal_llm_router_specs(specs)
+
     for embedding_spec in (
         ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.vector_stores_openai",
@@ -198,6 +211,31 @@ def iter_minimal_optional_router_specs() -> Iterable[RouterSpec]:
                 tags=("audio-ws",),
                 route_key="audio-websocket",
                 attr_name="ws_router",
+                skip_context=minimal_skip_context,
+            ),
+            ImportedRouterSpec(
+                import_path="tldw_Server_API.app.api.v1.endpoints.audio.audio_realtime",
+                log_name="audio_realtime",
+                prefix=f"{API_V1_PREFIX}/audio",
+                tags=("audio-realtime",),
+                route_key="audio-realtime",
+                skip_context=minimal_skip_context,
+            ),
+            ImportedRouterSpec(
+                import_path="tldw_Server_API.app.api.v1.endpoints.audio.audio_realtime",
+                log_name="audio_realtime_websocket",
+                prefix=f"{API_V1_PREFIX}/audio",
+                tags=("audio-realtime",),
+                route_key="audio-realtime",
+                attr_name="ws_router",
+                skip_context=minimal_skip_context,
+            ),
+            ImportedRouterSpec(
+                import_path="tldw_Server_API.app.api.v1.endpoints.realtime_compat",
+                log_name="realtime_compat",
+                prefix="/v1",
+                tags=("audio-realtime",),
+                route_key="audio-realtime",
                 skip_context=minimal_skip_context,
             ),
         ):
@@ -263,6 +301,12 @@ def iter_minimal_optional_router_specs() -> Iterable[RouterSpec]:
             log_name="claims",
             prefix=f"{API_V1_PREFIX}",
             tags=("claims",),
+            skip_context="in minimal test app",
+        ),
+        ImportedRouterSpec(
+            import_path=("tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_websocket"),
+            log_name="prompt_studio_websocket",
+            tags=("prompt-studio",),
             skip_context="in minimal test app",
         ),
     ):
@@ -485,12 +529,14 @@ def iter_minimal_optional_router_specs() -> Iterable[RouterSpec]:
     ):
         append_imported_router_spec(specs, workflow_spec)
 
-    specs.append(RouterSpec(
-        router=evaluations_router_factory,
-        prefix=f"{API_V1_PREFIX}",
-        tags=("evaluations",),
-        route_key="evaluations",
-    ))
+    specs.append(
+        RouterSpec(
+            router=evaluations_router_factory,
+            prefix=f"{API_V1_PREFIX}",
+            tags=("evaluations",),
+            route_key="evaluations",
+        )
+    )
 
     for experience_spec in (
         ImportedRouterSpec(
@@ -512,6 +558,14 @@ def iter_minimal_optional_router_specs() -> Iterable[RouterSpec]:
             log_name="personalization",
             prefix=f"{API_V1_PREFIX}/personalization",
             tags=("personalization",),
+            skip_context=minimal_skip_context,
+        ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.personal_context",
+            log_name="personal-context",
+            prefix=f"{API_V1_PREFIX}/personal-context",
+            tags=("personal-context",),
+            route_key="personal-context",
             skip_context=minimal_skip_context,
         ),
         ImportedRouterSpec(
@@ -551,6 +605,13 @@ def iter_minimal_optional_router_specs() -> Iterable[RouterSpec]:
 
     for persona_notes_spec in (
         ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.buddies",
+            log_name="buddies",
+            prefix=f"{API_V1_PREFIX}/buddies",
+            tags=("buddies",),
+            skip_context=minimal_skip_context,
+        ),
+        ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.persona",
             log_name="persona",
             prefix=f"{API_V1_PREFIX}/persona",
@@ -562,6 +623,13 @@ def iter_minimal_optional_router_specs() -> Iterable[RouterSpec]:
             log_name="archetype",
             prefix=f"{API_V1_PREFIX}/persona/archetypes",
             tags=("persona-archetypes",),
+            skip_context=minimal_skip_context,
+        ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+            log_name="notes_semantic_index",
+            prefix=f"{API_V1_PREFIX}/notes",
+            tags=("notes",),
             skip_context=minimal_skip_context,
         ),
         ImportedRouterSpec(
@@ -680,6 +748,15 @@ def iter_minimal_optional_router_specs() -> Iterable[RouterSpec]:
         append_imported_router_spec(specs, writing_email_spec)
 
     for ops_spec in (
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.jobs_owned",
+            log_name="jobs_owned",
+            prefix=f"{API_V1_PREFIX}",
+            tags=("jobs",),
+            route_key="jobs-owned",
+            default_stable=True,
+            skip_context=minimal_skip_context,
+        ),
         ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.jobs_admin",
             log_name="jobs_admin",

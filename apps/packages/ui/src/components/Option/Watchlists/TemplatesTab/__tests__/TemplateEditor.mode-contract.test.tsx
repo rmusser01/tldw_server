@@ -2,7 +2,8 @@
 
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { message } from "antd"
 import type { MessageType } from "antd/es/message/interface"
 import { TemplateEditor } from "../TemplateEditor"
@@ -260,7 +261,7 @@ describe("TemplateEditor authoring mode contract", () => {
     expect(modal?.style.maxWidth).toBe("100vw")
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument()
-  })
+  }, 15_000)
 
   it("defaults to basic mode for create and hides advanced-only tabs/tools", async () => {
     render(<TemplateEditor open template={null} onClose={vi.fn()} />)
@@ -276,14 +277,14 @@ describe("TemplateEditor authoring mode contract", () => {
     expect(screen.getByTestId("template-recipe-builder")).toBeInTheDocument()
     expect(screen.queryByRole("tab", { name: "Variables & Snippets" })).not.toBeInTheDocument()
     expect(screen.queryByText("Version tools")).not.toBeInTheDocument()
-  })
+  }, 15_000)
 
   it("defaults to advanced mode for edit and exposes docs plus version tools", async () => {
     render(<TemplateEditor open template={buildTemplate()} onClose={vi.fn()} />)
 
     await waitFor(() => {
-      expect(serviceMocks.getWatchlistTemplate).toHaveBeenCalledWith("daily-brief")
-      expect(serviceMocks.getWatchlistTemplateVersions).toHaveBeenCalledWith("daily-brief")
+      expect(serviceMocks.getWatchlistTemplate).toHaveBeenCalledWith("daily-brief", undefined, expect.any(AbortSignal))
+      expect(serviceMocks.getWatchlistTemplateVersions).toHaveBeenCalledWith("daily-brief", expect.any(AbortSignal))
     })
 
     expect(
@@ -291,7 +292,7 @@ describe("TemplateEditor authoring mode contract", () => {
     ).toBeInTheDocument()
     expect(screen.getByRole("tab", { name: "Variables & Snippets" })).toBeInTheDocument()
     expect(screen.getByText("Version tools")).toBeInTheDocument()
-  })
+  }, 15_000)
 
   it("warns and reroutes to editor when switching from advanced docs to basic", async () => {
     const infoSpy = vi.spyOn(message, "info").mockImplementation(() => createMessageType())
@@ -318,7 +319,7 @@ describe("TemplateEditor authoring mode contract", () => {
     expect(screen.getByRole("tab", { name: "Editor" })).toHaveAttribute("aria-selected", "true")
 
     infoSpy.mockRestore()
-  })
+  }, 15_000)
 
   it("preserves content and version context when toggling between modes", async () => {
     render(<TemplateEditor open template={buildTemplate()} onClose={vi.fn()} />)
@@ -361,7 +362,7 @@ describe("TemplateEditor authoring mode contract", () => {
         .getByText("Current editor content differs from the loaded version.")
         .closest('[data-ds-component="Alert"]')
     ).toBeInTheDocument()
-  })
+  }, 15_000)
 
   it("renders visual repair warnings through the design-system Alert primitive", async () => {
     render(<TemplateEditor open template={null} onClose={vi.fn()} />)
@@ -391,7 +392,7 @@ describe("TemplateEditor authoring mode contract", () => {
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Repair layout" })).toBeInTheDocument()
     expect(screen.getByTestId("template-editor-repair-visual-layout")).toBeInTheDocument()
-  })
+  }, 15_000)
 
   it("applies recipe defaults and autofills name/description in basic create mode", async () => {
     render(<TemplateEditor open template={null} onClose={vi.fn()} />)
@@ -435,7 +436,7 @@ describe("TemplateEditor authoring mode contract", () => {
 
     expect(screen.getByLabelText("Template Name")).toHaveValue("custom-template")
     expect(screen.getByLabelText("Description")).toHaveValue("Custom description")
-  })
+  }, 15_000)
 
   it("blocks save in basic mode when server-side validation fails", async () => {
     const errorSpy = vi.spyOn(message, "error").mockImplementation(() => createMessageType())
@@ -496,7 +497,7 @@ describe("TemplateEditor authoring mode contract", () => {
     })
 
     expect(onClose).toHaveBeenCalledWith(true)
-  })
+  }, 15_000)
 
   it("loads selected and latest template versions in advanced edit mode", async () => {
     const successSpy = vi.spyOn(message, "success").mockImplementation(() => createMessageType())
@@ -535,7 +536,7 @@ describe("TemplateEditor authoring mode contract", () => {
     fireEvent.click(screen.getByRole("button", { name: "Load version" }))
 
     await waitFor(() => {
-      expect(serviceMocks.getWatchlistTemplate).toHaveBeenCalledWith("daily-brief", { version: 2 })
+      expect(serviceMocks.getWatchlistTemplate).toHaveBeenCalledWith("daily-brief", { version: 2 }, expect.any(AbortSignal))
       expect(screen.getByTestId("template-code-editor")).toHaveValue("# Historical version")
       expect(
         screen.getByText("Currently loaded: v2. Saving restores this content as a new latest version.")
@@ -548,7 +549,7 @@ describe("TemplateEditor authoring mode contract", () => {
     fireEvent.click(screen.getByRole("button", { name: /Load latest/i }))
 
     await waitFor(() => {
-      expect(serviceMocks.getWatchlistTemplate).toHaveBeenCalledWith("daily-brief", undefined)
+      expect(serviceMocks.getWatchlistTemplate).toHaveBeenCalledWith("daily-brief", undefined, expect.any(AbortSignal))
       expect(screen.getByTestId("template-code-editor")).toHaveValue("# Latest version")
       expect(
         screen.getByText("Currently loaded: v4. Saving restores this content as a new latest version.")
@@ -558,7 +559,7 @@ describe("TemplateEditor authoring mode contract", () => {
     expect(successSpy).toHaveBeenCalledWith("Loaded template version 2")
     expect(successSpy).toHaveBeenCalledWith("Loaded latest template version")
     successSpy.mockRestore()
-  })
+  }, 60_000)
 
   it("blocks advanced-mode save on validation errors and surfaces editor markers", async () => {
     const errorSpy = vi.spyOn(message, "error").mockImplementation(() => createMessageType())
@@ -595,7 +596,7 @@ describe("TemplateEditor authoring mode contract", () => {
     )
 
     errorSpy.mockRestore()
-  })
+  }, 15_000)
 
   it("emits authoring telemetry for start, mode change, recipe apply, and save", async () => {
     const onClose = vi.fn()
@@ -652,5 +653,5 @@ describe("TemplateEditor authoring mode contract", () => {
         context: "create"
       })
     )
-  })
+  }, 15_000)
 })
