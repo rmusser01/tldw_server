@@ -3,7 +3,7 @@ import { Button, Input, Tag, message } from 'antd'
 import { Check, Cpu, MessageSquare, Pencil, RefreshCw, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
-import { bgRequest } from '@/services/background-proxy'
+import { fetchLinkedDocumentChats } from '@/services/tldw/media-paths'
 import type { MediaResultItem } from './types'
 
 interface ContentViewerMetadataEditorProps {
@@ -116,11 +116,8 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
     if (mediaUuid) {
       setChatsLoading(true)
       try {
-        const page = await bgRequest<{ items?: LinkedChatItem[] }>({
-          path: `/api/v1/media/${encodeURIComponent(String(mediaId))}/chat-conversations?media_uuid=${encodeURIComponent(mediaUuid)}&limit=10&offset=0` as any,
-          method: 'GET'
-        })
-        setLinkedChats(Array.isArray(page?.items) ? page.items : [])
+        const items = await fetchLinkedDocumentChats(mediaId, mediaUuid, { limit: 10, offset: 0 })
+        setLinkedChats(items)
       } catch {
         setLinkedChats([])
       } finally {

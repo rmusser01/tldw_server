@@ -43,6 +43,7 @@ import {
 // estimateReadingTimeMinutes moved to useContentMetadata hook
 import type { MediaNavigationTargetLike } from '@/utils/media-navigation-target'
 import { smoothScrollBehavior } from '@/utils/reduced-motion'
+import { mediaAnnotatedFilePath } from '@/services/tldw/media-paths'
 
 // Hooks
 import {
@@ -471,7 +472,7 @@ export function ContentViewer({
 
   const handleDownloadAnnotatedPdf = useCallback(() => {
     if (!numericMediaId || typeof window === 'undefined') return
-    window.open(`/api/v1/media/${encodeURIComponent(String(numericMediaId))}/annotated-file`, '_blank', 'noopener,noreferrer')
+    window.open(mediaAnnotatedFilePath(numericMediaId), '_blank', 'noopener,noreferrer')
   }, [numericMediaId])
 
   const handleStopReadAlong = useCallback(() => {

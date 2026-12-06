@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next'
 import { Dropdown, message, Checkbox } from 'antd'
 import type { MenuProps } from 'antd'
 import { bgRequest } from '@/services/background-proxy'
+import { mediaVersionDetailPath } from '@/services/tldw/media-paths'
 import type { AllowedPath } from '@/services/tldw/openapi-guard'
 import { useConfirmDanger } from '@/components/Common/confirm-danger'
 
@@ -498,12 +499,12 @@ export function VersionHistoryPanel({
       try {
         const [leftDetail, rightDetail] = await Promise.all([
           bgRequest<any>({
-            path: `/api/v1/media/${mediaId}/versions/${leftNum}?include_content=true` as any,
-            method: 'GET' as any
+            path: mediaVersionDetailPath(mediaId, leftNum, true),
+            method: 'GET'
           }),
           bgRequest<any>({
-            path: `/api/v1/media/${mediaId}/versions/${rightNum}?include_content=true` as any,
-            method: 'GET' as any
+            path: mediaVersionDetailPath(mediaId, rightNum, true),
+            method: 'GET'
           })
         ])
         leftText = String(leftDetail?.content ?? '')

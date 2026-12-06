@@ -4,6 +4,7 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { watchChatAccountChanges } from '@/services/chat-account-boundary'
 import { bgRequest } from '@/services/background-proxy'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
+import { MEDIA_EMBEDDINGS_SEARCH_PATH } from '@/services/tldw/media-paths'
 import { classifyBackendUnreachableError } from '@/services/backend-unreachable'
 import { useDebounce } from '@/hooks/useDebounce'
 import {
@@ -416,8 +417,8 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
           const availableMediaTypesSet = new Set(availableMediaTypes)
           if (searchMode === 'semantic' && hasTextQuery) {
             const semanticResp = await request<any>({
-              path: '/api/v1/media/embeddings/search' as any,
-              method: 'POST' as any,
+              path: MEDIA_EMBEDDINGS_SEARCH_PATH,
+              method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: {
                 query: query.trim(),

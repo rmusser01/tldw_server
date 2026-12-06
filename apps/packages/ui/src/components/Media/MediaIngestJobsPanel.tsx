@@ -8,6 +8,7 @@ import {
   extractCompletedIngestJobMediaId,
   extractCompletedIngestJobPayload
 } from "@/services/tldw/ingest-job-results"
+import { MEDIA_INGEST_JOBS_EVENTS_STREAM_PATH } from '@/services/tldw/media-paths'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import {
   quickIngestAuthority,
@@ -233,7 +234,7 @@ export function MediaIngestJobsPanel() {
     let eventSource: EventSource | null = null
     if (typeof window !== 'undefined' && typeof window.EventSource === 'function') {
       try {
-        eventSource = new window.EventSource('/api/v1/media/ingest/jobs/events/stream')
+        eventSource = new window.EventSource(MEDIA_INGEST_JOBS_EVENTS_STREAM_PATH)
         eventSource.onmessage = () => {
           void loadJobs()
         }

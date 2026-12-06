@@ -5,6 +5,13 @@ import { mediaResultKey } from '@/components/Media/types'
 import { useNavigate } from 'react-router-dom'
 import { useStorage } from '@plasmohq/storage/hook'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
+import {
+  MEDIA_COLLECTIONS_PATH,
+  mediaCollectionItemPath,
+  mediaCollectionItemsPath,
+  mediaCollectionPath,
+  mediaCollectionsListPath
+} from '@/services/tldw/media-paths'
 import { clearSetting, setSetting } from '@/services/settings/registry'
 import { bgRequest } from '@/services/background-proxy'
 import {
@@ -277,8 +284,8 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     if (!isCurrent()) return
     try {
       const response = await request<any>({
-        path: '/api/v1/media/collections?page=1&size=100' as any,
-        method: 'GET' as any
+        path: mediaCollectionsListPath(1, 100),
+        method: 'GET'
       })
       if (!isCurrent()) return
       const rawItems = Array.isArray(response)
@@ -934,14 +941,14 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       try {
         const saved = id
           ? await request<any>({
-              path: `/api/v1/media/collections/${encodeURIComponent(id)}` as any,
-              method: 'PATCH' as any,
+              path: mediaCollectionPath(id),
+              method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
               body: { name, description }
             })
           : await request<any>({
-              path: '/api/v1/media/collections' as any,
-              method: 'POST' as any,
+              path: MEDIA_COLLECTIONS_PATH,
+              method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: { name, description, kind: 'media' }
             })
@@ -990,8 +997,8 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       }
       try {
         await request({
-          path: `/api/v1/media/collections/${encodeURIComponent(id)}/items/${encodeURIComponent(String(serverItemId))}` as any,
-          method: 'DELETE' as any
+          path: mediaCollectionItemPath(id, serverItemId),
+          method: 'DELETE'
         })
         if (!isCurrent()) return false
         setServerMediaCollections((rows) =>
@@ -1025,8 +1032,8 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       if (!isCurrent()) return false
       try {
         await request({
-          path: `/api/v1/media/collections/${encodeURIComponent(id)}` as any,
-          method: 'DELETE' as any
+          path: mediaCollectionPath(id),
+          method: 'DELETE'
         })
         if (!isCurrent()) return false
         setServerMediaCollections((rows) => (rows || []).filter((row) => row.id !== id))
@@ -1061,8 +1068,8 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
         let targetId = existing?.id
         if (!targetId) {
           const created = await request<any>({
-            path: '/api/v1/media/collections' as any,
-            method: 'POST' as any,
+            path: MEDIA_COLLECTIONS_PATH,
+            method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: {
               name: localCol.name,
@@ -1083,8 +1090,8 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
           if (!isCurrent()) return importedCount
           try {
             await request({
-              path: `/api/v1/media/collections/${encodeURIComponent(targetId)}/items` as any,
-              method: 'POST' as any,
+              path: mediaCollectionItemsPath(targetId),
+              method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: { media_id: Math.trunc(mediaId), status: 'ready' }
             })
@@ -1177,8 +1184,8 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       let targetId = existing?.id
       if (!targetId) {
         const created = await request<any>({
-          path: '/api/v1/media/collections' as any,
-          method: 'POST' as any,
+          path: MEDIA_COLLECTIONS_PATH,
+          method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: { name, description: '', kind: 'media' }
         })
@@ -1193,8 +1200,8 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
         if (!Number.isFinite(mediaId) || mediaId <= 0) continue
         try {
           await request({
-            path: `/api/v1/media/collections/${encodeURIComponent(targetId)}/items` as any,
-            method: 'POST' as any,
+            path: mediaCollectionItemsPath(targetId),
+            method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: { media_id: Math.trunc(mediaId), status: 'ready' }
           })

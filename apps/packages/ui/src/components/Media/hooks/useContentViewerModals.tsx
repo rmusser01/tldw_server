@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { message } from 'antd'
 import { bgRequest } from '@/services/background-proxy'
+import {
+  mediaFilePath,
+  mediaFileTokenPath,
+  watchlistSourcePath
+} from '@/services/tldw/media-paths'
 import { downloadBlob } from '@/utils/download-blob'
 import type { MediaResultItem } from '../types'
 
@@ -967,8 +972,8 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     } catch (error) {
       if (createdSourceId != null) {
         void bgRequest({
-          path: `/api/v1/watchlists/sources/${createdSourceId}` as any,
-          method: 'DELETE' as any
+          path: watchlistSourcePath(createdSourceId),
+          method: 'DELETE'
         }).catch(() => undefined)
       }
       console.error('Failed to schedule source refresh:', error)
@@ -1083,8 +1088,8 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
             url?: string
             token?: string
           }>({
-            path: `/api/v1/media/${selectedMediaId}/file-token` as any,
-            method: 'POST' as any,
+            path: mediaFileTokenPath(selectedMediaId),
+            method: 'POST',
             abortSignal: controller.signal
           })
           if (controller.signal.aborted) return true
@@ -1172,8 +1177,8 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     }
     try {
       const tokenResp = await bgRequest<{ stream_url?: string; url?: string }>({
-        path: `/api/v1/media/${selectedMediaId}/file-token` as any,
-        method: 'POST' as any
+        path: mediaFileTokenPath(selectedMediaId),
+        method: 'POST'
       })
       const streamUrl = tokenResp?.stream_url || tokenResp?.url
       if (streamUrl && typeof window !== 'undefined') {
@@ -1184,7 +1189,7 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
       // Fall back to direct file path download
     }
     if (typeof window !== 'undefined') {
-      window.open(`/api/v1/media/${encodeURIComponent(selectedMediaId)}/file`, '_blank', 'noopener,noreferrer')
+      window.open(mediaFilePath(selectedMediaId), '_blank', 'noopener,noreferrer')
     }
   }, [embeddedMediaStreamUrl, isNote, selectedMediaId])
 
