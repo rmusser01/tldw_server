@@ -6,11 +6,15 @@ API endpoints for managing chunking templates.
 import contextlib
 import json
 import os
+from collections.abc import Iterator
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 from loguru import logger
 from pydantic import BaseModel
+
+import tldw_Server_API.app.core.Chunking.templates as _templates
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 
 # Dependencies for user-specific database access
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
@@ -25,7 +29,6 @@ from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import (
     TemplateValidationError,
     TemplateValidationResponse,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.Chunking.chunker import Chunker
 from tldw_Server_API.app.core.Chunking.regex_safety import check_pattern as _rx_check
 from tldw_Server_API.app.core.Chunking.regex_safety import compile_flags as _rx_flags
@@ -36,8 +39,18 @@ from tldw_Server_API.app.core.Chunking.templates import (
     TemplateLearner,
     TemplateStage,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError, TemplateNameConflict
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunking_templates import (
+    CREATE,
+    DELETE,
+    GET,
+    LIST,
+    METHODS,
+    UPDATE,
+    BuiltinTemplate,
+    ChunkingTemplateStore,
+)
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
-import tldw_Server_API.app.core.Chunking.templates as _templates
 
 router = APIRouter(prefix="/chunking/templates", tags=["chunking-templates"])
 
@@ -46,6 +59,7 @@ router = APIRouter(prefix="/chunking/templates", tags=["chunking-templates"])
 _FALLBACK_TEMPLATES: dict[str, dict[str, dict[str, Any]]] = {}
 
 _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS = (
+    DatabaseError,
     OSError,
     ValueError,
     TypeError,
@@ -54,13 +68,6 @@ _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
     json.JSONDecodeError,
 )
-
-def _now_iso() -> str:
-    try:
-        from datetime import datetime, timezone
-        return datetime.now(timezone.utc).isoformat()
-    except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-        return ""
 
 def _resolve_owner(requested_user_id: Any, current_user: Any) -> str:
     """Return the owner id to use, refusing to act for another user.
@@ -84,38 +91,17 @@ def _resolve_owner(requested_user_id: Any, current_user: Any) -> str:
     return caller
 
 
-def _fb_bucket(user_id: Optional[str]) -> dict[str, dict[str, Any]]:
-    uid = str(user_id or "default")
-    if uid not in _FALLBACK_TEMPLATES:
-        _FALLBACK_TEMPLATES[uid] = {}
-    return _FALLBACK_TEMPLATES[uid]
-
-def _fb_visible_buckets(owner_user_id: str):
-    """Expose only active owned customs and the public built-in catalog."""
-    for bucket in _FALLBACK_TEMPLATES.values():
-        yield {
-            name: rec for name, rec in bucket.items()
-            if not rec.get("deleted") and (
-                rec.get("is_builtin") or str(rec.get("user_id") or "") == owner_user_id
-            )
-        }
-
-
-def _supports(obj: Any, method: str) -> bool:
-    return hasattr(obj, method) and callable(getattr(obj, method, None))
-
 def _db_class_str(db: Any) -> str:
     try:
         return f"{db.__class__.__module__}.{db.__class__.__name__}"
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
         return str(type(db))
 
-def _emit_db_capability_headers(response: Response, db: Any, required: list[str]) -> None:
+def _emit_db_capability_headers(response: Response, db: Any, missing: list[str]) -> None:
     if not isinstance(response, Response):
         return
     try:
         response.headers["X-Template-DB-Class"] = _db_class_str(db)
-        missing = [m for m in required if not _supports(db, m)]
         if missing:
             response.headers["X-Template-DB-Capability"] = "fallback"
             response.headers["X-Template-DB-Missing"] = ",".join(missing)
@@ -139,17 +125,10 @@ async def diagnostics(
     response: Response = None,
 ):
     """Diagnostics for chunking templates backend capabilities."""
-    required = [
-        "list_chunking_templates",
-        "get_chunking_template",
-        "create_chunking_template",
-        "update_chunking_template",
-        "delete_chunking_template",
-    ]
+    missing = [method for method in METHODS if not callable(getattr(db, method, None))]
     if response is not None:
-        _emit_db_capability_headers(response, db, required)
+        _emit_db_capability_headers(response, db, missing)
         _set_db_capability_gauge(response)
-    missing = [m for m in required if not _supports(db, m)]
     return {
         "db_class": _db_class_str(db),
         "capability": "native" if not missing else "fallback",
@@ -171,10 +150,23 @@ def _fallback_allowed() -> bool:
     val = str(os.getenv("CHUNKING_TEMPLATES_FALLBACK_ENABLED", "1")).lower()
     return val in ("1", "true", "yes")
 
-def _ensure_fallback_policy(db: Any, required: list[str]) -> None:
-    """If DB lacks required methods and fallback is disabled, raise a 500 with a hint."""
-    missing = [m for m in required if not _supports(db, m)]
-    if missing and not _fallback_allowed():
+def _set_db_capability_gauge(response: Response) -> None:
+    try:
+        cap = (response.headers.get("X-Template-DB-Capability") or "native").lower()
+        set_gauge("chunking_templates_db_capability", 1.0 if cap == "native" else 0.0, labels={"capability": cap})
+    except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
+        pass
+
+
+@contextlib.contextmanager
+def _store(
+    db: Any, owner: str, required: list[str], response: Response | None = None,
+) -> Iterator[ChunkingTemplateStore]:
+    """Enforce capability policy before work and report the backend that served it."""
+    allowed = _fallback_allowed()
+    store = ChunkingTemplateStore(db, owner, _FALLBACK_TEMPLATES if allowed else None)
+    missing = [method for method in required if method in store.missing]
+    if missing and not allowed:
         detail = {
             "success": False,
             "error": "Templates fallback store is disabled",
@@ -184,12 +176,25 @@ def _ensure_fallback_policy(db: Any, required: list[str]) -> None:
         }
         raise HTTPException(status_code=500, detail=detail)
 
-def _set_db_capability_gauge(response: Response) -> None:
     try:
-        cap = (response.headers.get("X-Template-DB-Capability") or "native").lower()
-        set_gauge("chunking_templates_db_capability", 1.0 if cap == "native" else 0.0, labels={"capability": cap})
-    except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-        pass
+        yield store
+    finally:
+        if response is not None:
+            missing = missing or (sorted(store.missing) if store.used_fallback else [])
+            _emit_db_capability_headers(response, db, missing)
+            _set_db_capability_gauge(response)
+
+
+def _not_found(name: str) -> HTTPException:
+    return HTTPException(status_code=404, detail={
+        "success": False, "error": f"Template '{name}' not found", "error_code": "NOT_FOUND",
+    })
+
+
+def _name_conflict(name: str) -> HTTPException:
+    return HTTPException(status_code=409, detail={
+        "success": False, "error": f"Template with name '{name}' already exists", "error_code": "CONFLICT",
+    })
 
 
 @router.get("", response_model=ChunkingTemplateListResponse)
@@ -210,61 +215,13 @@ async def list_templates(
     """
     try:
         owner_user_id = _resolve_owner(user_id, current_user)
-        if response is not None:
-            _emit_db_capability_headers(response, db, ["list_chunking_templates"])
-            _set_db_capability_gauge(response)
-        _ensure_fallback_policy(db, ["list_chunking_templates"])  # Enforce prod safeguard
-        # `user_id` arrives from the query string. It used to be passed straight
-        # through, so ?user_id=<someone else> read their templates and omitting
-        # it read everyone's -- the in-memory fallback below is a process-global
-        # dict keyed by user id, so that held on SQLite too, not just on a
-        # shared PostgreSQL content backend.
-        scoped_user_id = owner_user_id
-        if _supports(db, 'list_chunking_templates'):
-            templates = db.list_chunking_templates(
-                include_builtin=include_builtin,
-                include_custom=include_custom,
-                tags=tags,
-                user_id=scoped_user_id,
-                include_deleted=False
-            )
-        else:
+        with _store(db, owner_user_id, [LIST], response) as store:
+            templates = store.list(include_builtin, include_custom, tags)
+        if store.used_fallback:
             increment_counter("chunking_templates_fallback_list_total", labels={"mode": "fallback"})
-            # Fallback: aggregate from in-memory store
-            templates = []
-            buckets = _fb_visible_buckets(owner_user_id)
-            for bucket in buckets:
-                for _, rec in bucket.items():
-                    if rec.get("is_builtin") and not include_builtin:
-                        continue
-                    if not rec.get("is_builtin") and not include_custom:
-                        continue
-                    if tags and not any(t in (rec.get('tags') or []) for t in tags):
-                        continue
-                    templates.append(rec)
-
-        # Convert to response format
-        template_responses = []
-        for template in templates:
-            template_responses.append(ChunkingTemplateResponse(
-                id=template['id'],
-                uuid=template['uuid'],
-                name=template['name'],
-                description=template['description'],
-                template_json=template['template_json'],
-                is_builtin=template['is_builtin'],
-                tags=template['tags'],
-                created_at=template['created_at'],
-                updated_at=template['updated_at'],
-                version=template['version'],
-                user_id=template['user_id']
-            ))
-
-        resp = ChunkingTemplateListResponse(
-            templates=template_responses,
-            total=len(template_responses)
+        return ChunkingTemplateListResponse(
+            templates=[ChunkingTemplateResponse.model_validate(row) for row in templates], total=len(templates),
         )
-        return resp
 
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error listing templates")
@@ -275,7 +232,8 @@ async def list_templates(
 async def get_template(
     template_name: str,
     current_user: User = Depends(get_request_user),
-    db: Any = Depends(get_media_db_for_user)
+    db: Any = Depends(get_media_db_for_user),
+    response: Response = None,
 ) -> ChunkingTemplateResponse:
     """
     Get a specific chunking template by name.
@@ -291,32 +249,11 @@ async def get_template(
     """
     try:
         owner_user_id = _resolve_owner(None, current_user)
-        template = None
-        if _supports(db, 'get_chunking_template'):
-            template = db.get_chunking_template(name=template_name, owner_user_id=owner_user_id)
-        if not template:
-            # Fallback search across in-memory buckets
-            for bucket in _fb_visible_buckets(owner_user_id):
-                if template_name in bucket:
-                    template = bucket[template_name]
-                    break
-
-        if not template:
+        with _store(db, owner_user_id, [GET], response) as store:
+            template = store.get(template_name)
+        if template is None:
             raise HTTPException(status_code=404, detail=f"Template '{template_name}' not found")
-
-        return ChunkingTemplateResponse(
-            id=template['id'],
-            uuid=template['uuid'],
-            name=template['name'],
-            description=template['description'],
-            template_json=template['template_json'],
-            is_builtin=template['is_builtin'],
-            tags=template['tags'],
-            created_at=template['created_at'],
-            updated_at=template['updated_at'],
-            version=template['version'],
-            user_id=template['user_id']
-        )
+        return ChunkingTemplateResponse.model_validate(template)
 
     except HTTPException:
         raise
@@ -347,75 +284,19 @@ async def create_template(
     """
     try:
         owner_user_id = _resolve_owner(template_data.user_id, current_user)
-        # Convert template config to JSON string
-        tmpl_dict = model_dump_compat(template_data.template)
-        template_json = json.dumps(tmpl_dict)
-
-        # Emit DB capability headers for diagnostics
-        if response is not None:
-            _emit_db_capability_headers(response, db, ["create_chunking_template", "get_chunking_template"])
-            _set_db_capability_gauge(response)
-        _ensure_fallback_policy(db, ["create_chunking_template", "get_chunking_template"])  # Enforce prod safeguard
-        # Ownership comes from the authenticated caller, never from the body.
-        # Listing is scoped to the owner, so a row stored with a null or foreign
-        # owner would be invisible to the client that just created it.
-        # Create template in database (or fallback)
-        if _supports(db, 'create_chunking_template'):
-            created = db.create_chunking_template(
-                name=template_data.name,
-                template_json=template_json,
-                description=template_data.description,
-                is_builtin=False,
-                tags=template_data.tags,
-                user_id=owner_user_id
+        with _store(db, owner_user_id, [CREATE, GET], response) as store:
+            stored = store.create(
+                template_data.name, json.dumps(model_dump_compat(template_data.template)),
+                template_data.description, template_data.tags,
             )
-            stored = db.get_chunking_template(name=created['name'], owner_user_id=owner_user_id)
-        else:
-            increment_counter("chunking_templates_create_total", labels={"mode": "fallback"})
-            # In-memory fallback
-            from uuid import uuid4
-            uid = owner_user_id
-            bucket = _fb_bucket(uid)
-            if template_data.name in bucket:
-                raise HTTPException(status_code=409, detail={
-                    "success": False,
-                    "error": f"Template with name '{template_data.name}' already exists",
-                    "error_code": "CONFLICT",
-                })
-            stored = {
-                'id': len(bucket) + 1,
-                'uuid': str(uuid4()),
-                'name': template_data.name,
-                'description': template_data.description,
-                'template_json': template_json,
-                'is_builtin': False,
-                'tags': template_data.tags or [],
-                'created_at': _now_iso(),
-                'updated_at': _now_iso(),
-                'version': 1,
-                'user_id': uid
-            }
-            bucket[template_data.name] = stored
-        increment_counter("chunking_templates_create_total", labels={"mode": "native" if _supports(db, 'create_chunking_template') else 'fallback'})
-        return ChunkingTemplateResponse(
-            id=stored['id'],
-            uuid=stored['uuid'],
-            name=stored['name'],
-            description=stored['description'],
-            template_json=stored['template_json'],
-            is_builtin=stored['is_builtin'],
-            tags=stored['tags'],
-            created_at=stored['created_at'],
-            updated_at=stored['updated_at'],
-            version=stored['version'],
-            user_id=stored['user_id']
-        )
-
+        mode = "fallback" if store.used_fallback else "native"
+        increment_counter("chunking_templates_create_total", labels={"mode": mode})
+        return ChunkingTemplateResponse.model_validate(stored)
+    except TemplateNameConflict as exc:
+        raise _name_conflict(template_data.name) from exc
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         msg = str(e)
-        if "already exists" in msg:
-            raise HTTPException(status_code=409, detail={"success": False, "error": msg, "error_code": "CONFLICT"}) from e
-        elif "Invalid template JSON" in msg:
+        if "Invalid template JSON" in msg:
             raise HTTPException(status_code=400, detail={"success": False, "error": msg, "error_code": "BAD_REQUEST"}) from e
         else:
             logger.error("Error creating template")
@@ -449,153 +330,30 @@ async def update_template(
     """
     try:
         owner_user_id = _resolve_owner(None, current_user)
-        # Emit DB capability headers for diagnostics
-        if response is not None:
-            _emit_db_capability_headers(response, db, [
-                "get_chunking_template",
-                "list_chunking_templates",
-                "update_chunking_template",
-            ])
-            _set_db_capability_gauge(response)
-        _ensure_fallback_policy(db, ["get_chunking_template", "list_chunking_templates", "update_chunking_template"])  # Enforce prod safeguard
-        # Heuristic: protect conventional built-in names eagerly
-        if template_name.lower().startswith('builtin_'):
-            raise HTTPException(status_code=400, detail={"success": False, "error": "Cannot modify built-in templates", "error_code": "BUILTIN"})
-        # Fast path: use list() to detect built-ins deterministically when available
-        if _supports(db, 'list_chunking_templates'):
-            try:
-                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == template_name]
-                if matches:
-                    ex0 = matches[0]
-                    if ex0.get('is_builtin'):
-                        raise HTTPException(status_code=400, detail={"success": False, "error": "Cannot modify built-in templates", "error_code": "BUILTIN"})
-            except HTTPException:
-                raise
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                pass
-        # Find existing first to handle built-ins deterministically
-        existing = None
-        if _supports(db, 'get_chunking_template'):
-            try:
-                existing = db.get_chunking_template(name=template_name, owner_user_id=owner_user_id)
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                existing = None
-        if not existing and _supports(db, 'list_chunking_templates'):
-            try:
-                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == template_name]
-                existing = matches[0] if matches else None
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                existing = None
-        if not existing:
-            # Fallback store (best-effort). If still missing, continue; disambiguate later.
-            for bucket in _fb_visible_buckets(owner_user_id):
-                if template_name in bucket:
-                    existing = bucket[template_name]
-                    break
-        if not existing:
-            raise HTTPException(status_code=404, detail={"success": False, "error": f"Template '{template_name}' not found", "error_code": "NOT_FOUND"})
-        if existing and existing.get('is_builtin'):
-            raise HTTPException(status_code=400, detail="Cannot modify built-in templates")
-
-        # Prepare update data
-        template_json = None
-        if template_update.template:
-            try:
-                tmpl_dict = model_dump_compat(template_update.template)
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as exc:
-                logger.exception("Failed to serialise chunking template update payload")
-                raise HTTPException(
-                    status_code=400,
-                    detail={"success": False, "error": "Invalid template payload", "error_code": "BAD_TEMPLATE"},
-                ) from exc
-            template_json = json.dumps(tmpl_dict)
-
-        # Update template
-        if _supports(db, 'update_chunking_template'):
-            try:
-                success = db.update_chunking_template(
-                    name=template_name,
-                    template_json=template_json,
-                    description=template_update.description,
-                    tags=template_update.tags,
-                    owner_user_id=owner_user_id,
-                )
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                # Conservatively treat DB-layer exceptions as a protected/bad update
-                raise HTTPException(status_code=400, detail={"success": False, "error": "Cannot modify built-in templates or invalid update", "error_code": "BAD_REQUEST"}) from None
-        else:
-            # In-memory update
-            success = False
-            for bucket in _fb_visible_buckets(owner_user_id):
-                if template_name in bucket:
-                    rec = bucket[template_name]
-                    if rec.get('is_builtin'):
-                        raise HTTPException(status_code=400, detail="Cannot modify built-in templates")
-                    if template_json is not None:
-                        rec['template_json'] = template_json
-                    if template_update.description is not None:
-                        rec['description'] = template_update.description
-                    if template_update.tags is not None:
-                        rec['tags'] = template_update.tags
-                    rec['updated_at'] = _now_iso()
-                    success = True
-                    break
-
-        if not success:
-            # Attempt to disambiguate failure: not found vs built-in
-            existing = None
-            try:
-                if hasattr(db, 'get_chunking_template'):
-                    existing = db.get_chunking_template(name=template_name, owner_user_id=owner_user_id)
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                existing = None
-            if existing is None and hasattr(db, 'list_chunking_templates'):
-                try:
-                    matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == template_name]
-                    existing = matches[0] if matches else None
-                except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                    existing = None
-            if not existing:
-                raise HTTPException(status_code=404, detail={"success": False, "error": f"Template '{template_name}' not found", "error_code": "NOT_FOUND"})
-            if existing.get('is_builtin'):
-                raise HTTPException(status_code=400, detail={"success": False, "error": "Cannot modify built-in templates", "error_code": "BUILTIN"})
-            raise HTTPException(status_code=500, detail={"success": False, "error": "Failed to update template", "error_code": "SERVER_ERROR"})
-
-        # Get updated template
-        updated = None
-        try:
-            if hasattr(db, 'get_chunking_template'):
-                updated = db.get_chunking_template(name=template_name, owner_user_id=owner_user_id)
-        except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-            updated = None
-        if updated is None and hasattr(db, 'list_chunking_templates'):
-            try:
-                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == template_name]
-                updated = matches[0] if matches else None
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                updated = None
+        fields: dict[str, Any] = {}
+        if template_update.template is not None:
+            fields["template_json"] = json.dumps(model_dump_compat(template_update.template))
+        if template_update.description is not None:
+            fields["description"] = template_update.description
+        if template_update.tags is not None:
+            fields["tags"] = template_update.tags
+        with _store(db, owner_user_id, [GET, UPDATE], response) as store:
+            updated = store.update(template_name, fields)
         if updated is None:
-            for bucket in _fb_visible_buckets(owner_user_id):
-                if template_name in bucket:
-                    updated = bucket[template_name]
-                    break
-
+            raise _not_found(template_name)
         with contextlib.suppress(_CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS):
-            increment_counter("chunking_templates_update_total", labels={"mode": "native" if _supports(db, 'update_chunking_template') else 'fallback', "success": str(bool(updated)).lower()})
-        return ChunkingTemplateResponse(
-            id=updated['id'],
-            uuid=updated['uuid'],
-            name=updated['name'],
-            description=updated['description'],
-            template_json=updated['template_json'],
-            is_builtin=updated['is_builtin'],
-            tags=updated['tags'],
-            created_at=updated['created_at'],
-            updated_at=updated['updated_at'],
-            version=updated['version'],
-            user_id=updated['user_id']
-        )
-
+            increment_counter("chunking_templates_update_total", labels={
+                "mode": "fallback" if store.used_fallback else "native", "success": "true",
+            })
+        return ChunkingTemplateResponse.model_validate(updated)
+    except BuiltinTemplate as exc:
+        raise HTTPException(status_code=400, detail={
+            "success": False, "error": "Cannot modify built-in templates", "error_code": "BUILTIN",
+        }) from exc
+    except InputError as exc:
+        raise HTTPException(status_code=400, detail={
+            "success": False, "error": "Invalid template update", "error_code": "BAD_REQUEST",
+        }) from exc
     except HTTPException:
         raise
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
@@ -624,87 +382,18 @@ async def delete_template(
     """
     try:
         owner_user_id = _resolve_owner(None, current_user)
-        # Emit DB capability headers for diagnostics
-        if response is not None:
-            _emit_db_capability_headers(response, db, [
-                "get_chunking_template",
-                "list_chunking_templates",
-                "delete_chunking_template",
-            ])
-            _set_db_capability_gauge(response)
-        _ensure_fallback_policy(db, ["get_chunking_template", "list_chunking_templates", "delete_chunking_template"])  # Enforce prod safeguard
-        # Heuristic: protect conventional built-in names eagerly
-        if template_name.lower().startswith('builtin_'):
-            raise HTTPException(status_code=400, detail={"success": False, "error": "Cannot delete built-in templates", "error_code": "BUILTIN"})
-        # Check existing and built-in first
-        existing = None
-        if _supports(db, 'get_chunking_template'):
-            try:
-                existing = db.get_chunking_template(name=template_name, owner_user_id=owner_user_id)
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                existing = None
-        if not existing and _supports(db, 'list_chunking_templates'):
-            try:
-                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == template_name]
-                existing = matches[0] if matches else None
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                existing = None
-        if not existing:
-            for bucket in _fb_visible_buckets(owner_user_id):
-                if template_name in bucket:
-                    existing = bucket[template_name]
-                    break
-        if not existing:
-            raise HTTPException(status_code=404, detail={"success": False, "error": f"Template '{template_name}' not found", "error_code": "NOT_FOUND"})
-        if existing.get('is_builtin'):
-            raise HTTPException(status_code=400, detail={"success": False, "error": "Cannot delete built-in templates", "error_code": "BUILTIN"})
-
-        # Delete template
-        if _supports(db, 'delete_chunking_template'):
-            try:
-                success = db.delete_chunking_template(
-                    name=template_name,
-                    hard_delete=hard_delete,
-                    owner_user_id=owner_user_id,
-                )
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                raise HTTPException(status_code=400, detail={"success": False, "error": "Cannot delete built-in templates or invalid delete", "error_code": "BAD_REQUEST"}) from None
-        else:
-            success = False
-            for bucket in _fb_visible_buckets(owner_user_id):
-                if template_name in bucket:
-                    del _fb_bucket(owner_user_id)[template_name]
-                    success = True
-                    break
-
-        if not success:
-            # Attempt to disambiguate failure: not found vs built-in
-            existing = None
-            try:
-                if hasattr(db, 'get_chunking_template'):
-                    existing = db.get_chunking_template(name=template_name, owner_user_id=owner_user_id)
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                existing = None
-            if existing is None and hasattr(db, 'list_chunking_templates'):
-                try:
-                    matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == template_name]
-                    existing = matches[0] if matches else None
-                except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                    existing = None
-            if not existing:
-                # Probe fallback store
-                for bucket in _fb_visible_buckets(owner_user_id):
-                    if template_name in bucket:
-                        existing = bucket[template_name]
-                        break
-            if not existing:
-                raise HTTPException(status_code=404, detail={"success": False, "error": f"Template '{template_name}' not found", "error_code": "NOT_FOUND"})
-            if existing.get('is_builtin'):
-                raise HTTPException(status_code=400, detail={"success": False, "error": "Cannot delete built-in templates", "error_code": "BUILTIN"})
-            raise HTTPException(status_code=500, detail={"success": False, "error": "Failed to delete template", "error_code": "SERVER_ERROR"})
+        with _store(db, owner_user_id, [GET, DELETE], response) as store:
+            if not store.delete(template_name, hard_delete):
+                raise _not_found(template_name)
         with contextlib.suppress(_CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS):
-            increment_counter("chunking_templates_delete_total", labels={"mode": "native" if _supports(db, 'delete_chunking_template') else 'fallback', "hard": str(bool(hard_delete)).lower(), "success": str(bool(success)).lower()})
-
+            increment_counter("chunking_templates_delete_total", labels={
+                "mode": "fallback" if store.used_fallback else "native",
+                "hard": str(bool(hard_delete)).lower(), "success": "true",
+            })
+    except BuiltinTemplate as exc:
+        raise HTTPException(status_code=400, detail={
+            "success": False, "error": "Cannot delete built-in templates", "error_code": "BUILTIN",
+        }) from exc
     except HTTPException:
         raise
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
@@ -735,31 +424,14 @@ async def apply_template(
     """
     try:
         owner_user_id = _resolve_owner(None, current_user)
-        # Emit DB capability headers for diagnostics
-        if response is not None:
-            _emit_db_capability_headers(response, db, ["get_chunking_template", "list_chunking_templates"])
-            _set_db_capability_gauge(response)
-        _ensure_fallback_policy(db, ["get_chunking_template", "list_chunking_templates"])  # Enforce prod safeguard
-        # Get template from database or fallback
-        template_data = None
-        if _supports(db, 'get_chunking_template'):
-            try:
-                template_data = db.get_chunking_template(name=request.template_name, owner_user_id=owner_user_id)
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                template_data = None
-        if template_data is None and _supports(db, 'list_chunking_templates'):
-            try:
-                matches = [t for t in db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False) if t.get('name') == request.template_name]
-                template_data = matches[0] if matches else None
-            except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                template_data = None
+        try:
+            with _store(db, owner_user_id, [GET], response) as store:
+                template_data = store.get(request.template_name)
+        except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Failed to load chunking template for application")
+            raise HTTPException(status_code=500, detail="Failed to get chunking template") from exc
         if template_data is None:
-            for bucket in _fb_visible_buckets(owner_user_id):
-                if request.template_name in bucket:
-                    template_data = bucket[request.template_name]
-                    break
-        if not template_data:
-            raise HTTPException(status_code=404, detail={"success": False, "error": f"Template '{request.template_name}' not found", "error_code": "NOT_FOUND"})
+            raise _not_found(request.template_name)
 
         # Parse template JSON
         template_config = json.loads(template_data['template_json'])
@@ -1056,12 +728,14 @@ async def match_templates(
     url: Optional[str] = Query(None),
     filename: Optional[str] = Query(None),
     current_user: User = Depends(get_request_user),
-    db: Any = Depends(get_media_db_for_user)
+    db: Any = Depends(get_media_db_for_user),
+    response: Response = None,
 ):
     """Return templates ranked by a simple metadata-based score for auto-apply."""
     try:
         owner_user_id = _resolve_owner(None, current_user)
-        templates = db.list_chunking_templates(include_builtin=True, include_custom=True, tags=None, user_id=owner_user_id, include_deleted=False)
+        with _store(db, owner_user_id, [LIST], response) as store:
+            templates = store.list(True, True, None)
         ranked = []
         for t in templates:
             try:
@@ -1090,7 +764,8 @@ class LearnTemplateRequest(BaseModel):
 async def learn_template(
     req: LearnTemplateRequest,
     current_user: User = Depends(get_request_user),
-    db: Any = Depends(get_media_db_for_user)
+    db: Any = Depends(get_media_db_for_user),
+    response: Response = None,
 ):
     """Learn a basic hierarchical boundary template from an example text and optionally save it."""
     try:
@@ -1109,25 +784,10 @@ async def learn_template(
             }
         }
         if req.save:
-            uid = owner_user_id
-            if _supports(db, 'create_chunking_template'):
-                db.create_chunking_template(name=req.name, template_json=json.dumps(tmpl), description=req.description or "Learned", is_builtin=False, tags=["learned"], user_id=uid)
-            else:
-                bucket = _fb_bucket(uid)
-                from uuid import uuid4
-                bucket[req.name] = {
-                    'id': len(bucket) + 1,
-                    'uuid': str(uuid4()),
-                    'name': req.name,
-                    'description': req.description or "Learned",
-                    'template_json': json.dumps(tmpl),
-                    'is_builtin': False,
-                    'tags': ["learned"],
-                    'created_at': _now_iso(),
-                    'updated_at': _now_iso(),
-                    'version': 1,
-                    'user_id': uid,
-                }
+            with _store(db, owner_user_id, [CREATE, GET], response) as store:
+                store.create(req.name, json.dumps(tmpl), req.description or "Learned", ["learned"])
         return {"template": tmpl, "saved": req.save}
+    except TemplateNameConflict as exc:
+        raise _name_conflict(req.name) from exc
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         raise HTTPException(status_code=500, detail="Failed to learn chunking template") from e
