@@ -36,7 +36,7 @@ import zipfile
 
 #
 # Local Imports (adjust path as per your project structure)
-from tldw_Server_API.app.core.config import MAGIC_FILE_PATH, loaded_config_data
+from tldw_Server_API.app.core.config import MAGIC_FILE_PATH, MAX_STANDARD_MEDIA_UPLOAD_MIB, loaded_config_data
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
 from tldw_Server_API.app.core.Utils.Utils import logging
@@ -150,6 +150,7 @@ class ValidationResult:
 
 # Get configuration values or use defaults
 media_config = loaded_config_data.get('media_processing', {}) if loaded_config_data else {}
+_STANDARD_MEDIA_UPLOAD_TYPES = frozenset({"audio", "video", "pdf", "ebook", "document"})
 
 # Additional extension sets for specialized categories
 CODE_FILE_EXTENSIONS: set[str] = {
@@ -180,13 +181,13 @@ DEFAULT_MEDIA_TYPE_CONFIG = {
         "allowed_extensions": {'.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a'},
         "allowed_mimetypes": {'audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/flac', 'audio/aac', 'audio/ogg',
                               'audio/mp4', 'audio/x-m4a', 'audio/mp4a-latm', 'application/ogg'},
-        "max_size_mb": media_config.get('max_audio_file_size_mb', 500),
+        "max_size_mb": media_config.get('max_audio_file_size_mb', MAX_STANDARD_MEDIA_UPLOAD_MIB),
     },
     "video": {
-        "allowed_extensions": {'.mp4', '.avi', '.mov', '.mkv', '.webm', '.flv'},
+        "allowed_extensions": {'.mp4', '.avi', '.mov', '.mkv', '.ogm', '.webm', '.flv'},
         "allowed_mimetypes": {'video/mp4', 'video/x-msvideo', 'video/quicktime', 'video/x-matroska', 'video/webm',
-                              'video/x-flv', 'video/avi'},
-        "max_size_mb": media_config.get('max_video_file_size_mb', 1000),
+                              'video/x-flv', 'video/avi', 'video/x-ogm+ogg'},
+        "max_size_mb": media_config.get('max_video_file_size_mb', MAX_STANDARD_MEDIA_UPLOAD_MIB),
     },
     "image": {
         "allowed_extensions": {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp'},
@@ -212,17 +213,17 @@ DEFAULT_MEDIA_TYPE_CONFIG = {
             'application/rtf', 'application/x-rtf', 'application/json',
             'text/vtt', 'application/x-subrip', 'text/x-ssa', 'text/x-ass', 'application/x-ass',
         },
-        "max_size_mb": media_config.get('max_document_file_size_mb', 50),
+        "max_size_mb": media_config.get('max_document_file_size_mb', MAX_STANDARD_MEDIA_UPLOAD_MIB),
     },
     "ebook": {
         "allowed_extensions": {'.epub', '.mobi', '.azw'},
         "allowed_mimetypes": {'application/epub+zip', 'application/x-mobipocket-ebook'},
-        "max_size_mb": media_config.get('max_epub_file_size_mb', 100),
+        "max_size_mb": media_config.get('max_epub_file_size_mb', MAX_STANDARD_MEDIA_UPLOAD_MIB),
     },
     "pdf": {
         "allowed_extensions": {'.pdf'},
         "allowed_mimetypes": {'application/pdf'},
-        "max_size_mb": media_config.get('max_pdf_file_size_mb', 50),
+        "max_size_mb": media_config.get('max_pdf_file_size_mb', MAX_STANDARD_MEDIA_UPLOAD_MIB),
     },
     "email": {
         "allowed_extensions": {'.eml', '.mbox', '.pst', '.ost'},
@@ -231,7 +232,7 @@ DEFAULT_MEDIA_TYPE_CONFIG = {
             'message/rfc822', 'text/plain', 'application/mbox',
             'application/vnd.ms-outlook', 'application/vnd.ms-office',
         },
-        "max_size_mb": media_config.get('max_document_file_size_mb', 50),
+        "max_size_mb": media_config.get('max_email_file_size_mb', 50),
     },
     "html": {
         "allowed_extensions": {'.html', '.htm', '.xhtml'},
@@ -266,7 +267,7 @@ DEFAULT_MEDIA_TYPE_CONFIG = {
     "code": {
         "allowed_extensions": CODE_FILE_EXTENSIONS,
         "allowed_mimetypes": CODE_MIME_TYPES,
-        "max_size_mb": media_config.get('max_code_file_size_mb', media_config.get('max_document_file_size_mb', 50)),
+        "max_size_mb": media_config.get('max_code_file_size_mb', 50),
     },
 }
 
@@ -278,7 +279,7 @@ DEFAULT_MEDIA_TYPE_CONFIG = {
 # This can be auto-generated or manually maintained for clarity.
 EXT_TO_MEDIA_TYPE_KEY = {
     '.mp3': 'audio', '.wav': 'audio', '.flac': 'audio', '.aac': 'audio', '.ogg': 'audio', '.m4a': 'audio',
-    '.mp4': 'video', '.avi': 'video', '.mov': 'video', '.mkv': 'video', '.webm': 'video', '.flv': 'video',
+    '.mp4': 'video', '.avi': 'video', '.mov': 'video', '.mkv': 'video', '.ogm': 'video', '.webm': 'video', '.flv': 'video',
     '.jpg': 'image', '.jpeg': 'image', '.png': 'image', '.gif': 'image', '.webp': 'image', '.bmp': 'image',
     # Route SVG to XML pipeline so sanitizer applies
     '.svg': 'xml',
@@ -536,6 +537,13 @@ class FileValidator:
         custom_cfg = self._custom_media_configs.get(key)
         if custom_cfg:
             merged.update(custom_cfg)
+        if key in _STANDARD_MEDIA_UPLOAD_TYPES:
+            configured_size = merged.get("max_size_mb")
+            merged["max_size_mb"] = (
+                min(configured_size, MAX_STANDARD_MEDIA_UPLOAD_MIB)
+                if isinstance(configured_size, (int, float))
+                else MAX_STANDARD_MEDIA_UPLOAD_MIB
+            )
         return merged or None
 
     def validate_file(
@@ -703,6 +711,14 @@ class FileValidator:
                 mime_detection_source = "fallback"
 
         if normalized_allowed_mimetypes:
+            if (
+                media_type_key == "video"
+                and ".ogm" in claimed_candidates
+                and allowed_mimetypes_override is None
+                and "video/x-ogm+ogg" in normalized_allowed_mimetypes
+            ):
+                # OGM shares the Ogg signature and a valid video can lead with an audio stream.
+                normalized_allowed_mimetypes.update({"application/ogg", "audio/ogg", "video/ogg"})
             fallback_lower = (fallback_mime_type or '').lower() or None
             if detected_mime_type:
                 detected_lower = detected_mime_type.lower()
@@ -1130,6 +1146,23 @@ class FileValidator:
                     preprocessed = html_content
 
             import bleach
+            from bleach.html5lib_shim import Filter as _BleachTokenFilter
+
+            class _AnchorTargetRelFilter(_BleachTokenFilter):
+                """Enforce rel="noopener noreferrer" on <a ... target=...> in a single pass."""
+
+                def __iter__(self):
+                    for token in super().__iter__():
+                        if token.get("type") in ("StartTag", "EmptyTag") and token.get("name") == "a":
+                            attrs = token.get("data") or {}
+                            if (None, "target") in attrs:
+                                existing = attrs.get((None, "rel"), "")
+                                rel_tokens = set(str(existing).split())
+                                rel_tokens.update({"noopener", "noreferrer"})
+                                attrs[(None, "rel")] = " ".join(sorted(rel_tokens))
+                                token["data"] = attrs
+                        yield token
+
             allowed_tags = (config or {}).get("allowed_tags") or [
                 'p', 'br', 'ul', 'ol', 'li', 'strong', 'em', 'b', 'i', 'u', 'a',
                 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'code', 'pre'
@@ -1139,23 +1172,14 @@ class FileValidator:
             }
             strip = bool((config or {}).get("strip", True))
             allowed_protocols = (config or {}).get("allowed_protocols") or ['http', 'https', 'mailto']
-            cleaner = bleach.Cleaner(tags=allowed_tags, attributes=allowed_attrs, protocols=allowed_protocols, strip=strip)
-            cleaned_html: str = cleaner.clean(preprocessed)
-            # Enforce rel="noopener noreferrer" on anchors with target attribute to prevent tab-nabbing
-            try:
-                from bs4 import BeautifulSoup
-                soup2 = BeautifulSoup(cleaned_html, 'html.parser')
-                for a in soup2.find_all('a'):
-                    if a.has_attr('target'):
-                        raw_rel: str | list[str] | None = a.get("rel")
-                        rel_vals: list[str] = raw_rel.split() if isinstance(raw_rel, str) else list(raw_rel or [])
-                        rel_set = set(rel_vals)
-                        rel_set.update({'noopener', 'noreferrer'})
-                        a['rel'] = ' '.join(sorted(rel_set))
-                cleaned_html = str(soup2)
-            except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS:
-                # If BeautifulSoup is unavailable, keep cleaned_html as-is.
-                pass
+            cleaner = bleach.Cleaner(
+                tags=allowed_tags,
+                attributes=allowed_attrs,
+                protocols=allowed_protocols,
+                strip=strip,
+                filters=[_AnchorTargetRelFilter],
+            )
+            cleaned_html = cleaner.clean(preprocessed)
             logging.info("HTML content sanitized")
             return cleaned_html
         except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS as e:

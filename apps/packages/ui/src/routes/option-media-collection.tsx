@@ -2,6 +2,7 @@ import React from "react"
 import OptionLayout from "~/components/Layouts/Layout"
 import { useNavigate, useParams } from "react-router-dom"
 import { RouteErrorBoundary } from "@/components/Common/RouteErrorBoundary"
+import { buildMediaPermalinkSearch } from "@/components/Review/mediaPermalink"
 import { ConferenceCollectionReview } from "@/components/Review/ConferenceCollectionReview"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { MediaCollection } from "@/services/tldw/conference-collections"
@@ -78,7 +79,7 @@ const OptionMediaCollectionInner = () => {
   return (
     <ConferenceCollectionReview
       collection={collection}
-      onOpenMedia={(mediaId) => navigate(`/media/${mediaId}/view`)}
+      onOpenMedia={(mediaId) => navigate(`/media${buildMediaPermalinkSearch("", String(mediaId))}`)}
       onAskCollection={({ collectionId: scopedCollectionId }) =>
         navigate(`/knowledge?collection_id=${encodeURIComponent(String(scopedCollectionId))}`)
       }

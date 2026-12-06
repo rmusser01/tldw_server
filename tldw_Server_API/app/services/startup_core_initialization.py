@@ -14,8 +14,6 @@ from typing import Any, Callable
 class StartupCoreInitializationHandles:
     """Handles returned from the core startup initialization block."""
 
-    db_pool: Any | None = None
-    session_manager: Any | None = None
     heavy_startup_handles: Any | None = None
     startup_sandbox_orchestrator: Any | None = None
 
@@ -34,7 +32,7 @@ async def initialize_startup_core_components(
     await _run_startup_validations()
 
     logger.info("App Startup: Initializing authentication services...")
-    auth_runtime_handles = await _initialize_auth_runtime_services(
+    await _initialize_auth_runtime_services(
         app=app,
         logger=logger,
         startup_guard_exceptions=startup_guard_exceptions,
@@ -58,6 +56,8 @@ async def initialize_startup_core_components(
         import_exceptions=import_exceptions,
     )
 
+    _register_moderation_hooks(app)
+
     logger.info("App Startup: Initializing Chat module components...")
     heavy_startup_handles = await _start_heavy_initializations(
         app,
@@ -72,8 +72,6 @@ async def initialize_startup_core_components(
         )
 
     return StartupCoreInitializationHandles(
-        db_pool=auth_runtime_handles.db_pool,
-        session_manager=auth_runtime_handles.session_manager,
         heavy_startup_handles=heavy_startup_handles,
         startup_sandbox_orchestrator=startup_sandbox_orchestrator,
     )
@@ -113,6 +111,13 @@ def _load_startup_catalogs(**kwargs) -> None:
     from tldw_Server_API.app.services.startup_catalog_loading import load_startup_catalogs
 
     load_startup_catalogs(**kwargs)
+
+
+def _register_moderation_hooks(app: Any) -> None:
+    """Register the Moderation gateway hooks; the remover on app.state is called at shutdown."""
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+
+    app.state.moderation_gateway_hooks_remover = register_moderation_gateway_hooks()
 
 
 async def _start_heavy_initializations(app_arg, **kwargs):

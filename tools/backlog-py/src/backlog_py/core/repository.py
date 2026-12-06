@@ -11,6 +11,7 @@ from pathlib import Path
 import yaml
 
 from backlog_py.core.models import BacklogProject, ParsedTaskMarkdown
+from backlog_py.core.remote_ids import RemoteIdState, collect_remote_ids
 from backlog_py.markdown.task_parser import SECTION_HEADINGS, normalize_task_markdown, parse_task_markdown
 from backlog_py.search.simple import contains_query
 from backlog_py.security.paths import PathContainmentError, assert_path_within_base
@@ -88,6 +89,32 @@ class TaskMutationError(ValueError):
 
 
 class MutableRepository(ReadOnlyRepository):
+    def __init__(self, project: BacklogProject) -> None:
+        super().__init__(project)
+        self._remote_ids: RemoteIdState | None = None
+
+    def _reject_remote_id(self, task_id: str) -> None:
+        """Refuse a top-level id that origin/dev or an open PR already holds."""
+        numeric_match = re.fullmatch(r"TASK-(\d+)", task_id.upper())
+        if not numeric_match:
+            return  # child ids (TASK-N.m) are not checked remotely
+        remote_state = self._remote_id_state()
+        if not remote_state.any_source_reachable:
+            return
+        source = remote_state.source_of(int(numeric_match.group(1)))
+        if source is not None:
+            raise TaskMutationError(
+                f"Task id already exists on {source}: {task_id} "
+                "(concurrent-session collision guard; pick an id above the "
+                "max across origin/dev and open PRs)"
+            )
+
+    def _remote_id_state(self) -> RemoteIdState:
+        """Remote task ids (origin/dev + open PRs), collected once per run."""
+        if self._remote_ids is None:
+            self._remote_ids = collect_remote_ids(self.project.root)
+        return self._remote_ids
+
     @classmethod
     def from_path(cls, cwd: Path) -> MutableRepository:
         return cls(discover_project(Path.cwd(), explicit_cwd=cwd))
@@ -113,6 +140,7 @@ class MutableRepository(ReadOnlyRepository):
         tasks = self.list_tasks()
         if normalized_id in self._all_task_ids():
             raise TaskMutationError(f"Task id already exists: {normalized_id}")
+        self._reject_remote_id(normalized_id)
         normalized_dependencies = [_normalize_task_id(dependency) for dependency in dependencies or ()]
         _reject_missing_dependencies(normalized_dependencies, self._all_task_ids())
         _reject_circular_dependencies(normalized_id, normalized_dependencies, tasks)
@@ -160,13 +188,17 @@ class MutableRepository(ReadOnlyRepository):
         uncheck_dod: Sequence[int] | None = None,
         dependencies: Sequence[str] | None = None,
         labels: Sequence[str] | None = None,
+        references: Sequence[str] | None = None,
         status: str | None = None,
         on_status_change: bool | None = None,
+        remove_preamble: bool = False,
     ) -> TaskRecord:
         """Edit a task in place, normalizing the file first.
 
         ``append_notes`` may be one text or several, appended in order. Indexes in
-        check/uncheck refer to criteria after removals and additions.
+        check/uncheck refer to criteria after removals and additions. ``references``
+        replaces the references list. ``remove_preamble`` drops the body text above
+        the first ``## `` heading, and refuses when that text holds a section.
         """
         _reject_on_status_change(on_status_change)
         if title is not None and not title.strip():
@@ -184,6 +216,11 @@ class MutableRepository(ReadOnlyRepository):
         except ValueError as exc:
             raise TaskMutationError(f"{task.path.name}: {exc}") from exc
         parsed = parse_task_markdown(source)
+        if remove_preamble:
+            if parsed.raw_frontmatter is None and title is None:  # the preamble is the task's only record
+                raise TaskMutationError("Cannot remove the preamble: the task has no frontmatter; give its title (-t)")
+            source = _remove_preamble(source, parsed)
+            parsed = parse_task_markdown(source)
         if description is not None:
             source = _replace_section(source, parsed, "DESCRIPTION", _normalize_block(description))
             parsed = parse_task_markdown(source)
@@ -219,6 +256,8 @@ class MutableRepository(ReadOnlyRepository):
             updates["dependencies"] = normalized_dependencies
         if labels is not None:
             updates["labels"] = list(labels)
+        if references is not None:
+            updates["references"] = list(references)
         if title is not None:
             updates["title"] = title
         if updates:
@@ -235,12 +274,23 @@ class MutableRepository(ReadOnlyRepository):
             current_path.unlink()
         return _load_task(target)
 
-    def renumber_task(self, path: Path, new_id: str, *, note: str | None = None) -> TaskRecord:
+    def renumber_task(
+        self,
+        path: Path,
+        new_id: str,
+        *,
+        note: str | Sequence[str] | None = None,
+        check_remote: bool = True,
+    ) -> TaskRecord:
         """Give the task file at ``path`` (relative to the project root) a new id, in place.
 
         Takes a path because two files can share an id, which ``edit_task`` cannot tell apart. The
         file keeps its directory and its file-name tail, and is normalized like every edit. Refuses
-        an id that any task file in backlog/tasks, backlog/completed or backlog/archive/tasks holds.
+        an id that any task file in backlog/tasks, backlog/completed or backlog/archive/tasks holds,
+        and, like ``create_task``, a top-level id that origin/dev or an open PR holds, unless
+        ``check_remote`` is False.
+        A subtask id (``P.n``) also sets ``parent_task_id`` to ``P``.
+        ``note`` may be one text or several, each appended as its own block, like ``append_notes``.
         """
         candidate = self.project.root / Path(path)
         if candidate.parent.resolve() not in {d.resolve() for d in self._task_dirs()} or not candidate.is_file():
@@ -251,6 +301,8 @@ class MutableRepository(ReadOnlyRepository):
         normalized_id = _normalize_task_id(new_id)
         if normalized_id in self._all_task_ids():
             raise TaskMutationError(f"Task id already exists: {normalized_id}")
+        if check_remote:
+            self._reject_remote_id(normalized_id)
         with current_path.open("r", encoding="utf-8", newline="") as task_file:
             raw = task_file.read()
         try:
@@ -258,9 +310,13 @@ class MutableRepository(ReadOnlyRepository):
         except ValueError as exc:
             raise TaskMutationError(f"{current_path.name}: {exc}") from exc
         parsed = parse_task_markdown(source)
-        if note:
-            source, parsed = _append_notes(source, parsed, note)
-        source = _replace_frontmatter_values(source, parsed, {"id": normalized_id})
+        for text in [note] if isinstance(note, str) else note or ():
+            source, parsed = _append_notes(source, parsed, text)
+        updates: dict[str, object] = {"id": normalized_id}
+        parent = normalized_id.rpartition(".")[0]
+        if parent:  # a subtask id names its parent; keep parent_task_id in step (TASK-13962)
+            updates["parent_task_id"] = parent
+        source = _replace_frontmatter_values(source, parsed, updates)
         parse_task_markdown(source)
         tail = current_path.name.split(" - ", 1)[1] if " - " in current_path.name else "Task.md"
         target = _mutation_path(current_path.parent, current_path.parent / f"{normalized_id.lower()} - {tail}")
@@ -312,6 +368,10 @@ class MutableRepository(ReadOnlyRepository):
             match = re.fullmatch(r"TASK-(\d+)", task_id)
             if match is not None:
                 max_id = max(max_id, int(match.group(1)))
+        # Concurrent sessions allocate ids independently; the remote max
+        # (origin/dev + open PRs) keeps this checkout from reusing an id
+        # that already exists elsewhere (AGENTS.md collision recipe).
+        max_id = max(max_id, self._remote_id_state().max_id)
         return f"TASK-{max_id + 1}"
 
     def _task_path(self, task_id: str, title: str) -> Path:
@@ -419,6 +479,18 @@ def _append_notes(source: str, parsed: ParsedTaskMarkdown, text: str) -> tuple[s
     notes_content = appended if not existing_content else f"{existing_content}\n{appended}"
     source = _replace_section(source, parsed, "IMPLEMENTATION_NOTES", notes_content)
     return source, parse_task_markdown(source)
+
+
+def _remove_preamble(source: str, parsed: ParsedTaskMarkdown) -> str:
+    """Drop the body text above the first ``## `` heading; one blank line then separates it from the frontmatter."""
+    match = re.search(r"^## ", parsed.body, re.MULTILINE)
+    if match is None:
+        raise TaskMutationError("Cannot remove the preamble: the task has no section heading")
+    if re.search(r"^<!-- [A-Z0-9_ :-]+:(?:BEGIN|END) -->", parsed.body[: match.start()], re.MULTILINE):
+        raise TaskMutationError("Cannot remove the preamble: it holds a section marker")
+    head = source[: len(source) - len(parsed.body)]
+    newline = head[len(head.rstrip("\r\n")):] or "\n"
+    return f"{head}{newline}{parsed.body[match.start():]}"
 
 
 def _replace_section(source: str, parsed: ParsedTaskMarkdown, name: str, content: str) -> str:

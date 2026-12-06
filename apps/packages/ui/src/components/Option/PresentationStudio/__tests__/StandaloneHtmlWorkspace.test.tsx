@@ -158,6 +158,12 @@ const SECOND_EDIT_DIGEST = "71777a47ce4d4473a7c68a686b27278eddc0c8c4ae21d1bcd82c
 const THIRD_EDIT = "<!doctype html><title>Third pending local edit</title>"
 const EMPTY_DIGEST = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
+const findMonacoSource = () => waitFor(() => {
+  const input = screen.getByLabelText("HTML source")
+  expect(input).toHaveAttribute("data-workspace-monaco")
+  return input
+})
+
 const installSourceDigestSentinel = (sentinel: string) => {
   const observed: string[] = []
   const realDigest = crypto.subtle.digest.bind(crypto.subtle)
@@ -1382,17 +1388,25 @@ describe("StandaloneHtmlWorkspace", () => {
       .mockReturnValueOnce(new Promise((resolve) => { resolveFresh = resolve }))
 
     render(<StandaloneHtmlWorkspace presentationId="html-1" />)
-    const editor = await screen.findByLabelText("HTML source")
+    const editor = await waitFor(() => {
+      const sourceEditor = screen.getByLabelText("HTML source")
+      expect(sourceEditor).toHaveAttribute("data-workspace-monaco")
+      return sourceEditor
+    })
     fireEvent.change(editor, { target: { value: EDITED } })
     await waitFor(() => expect(screen.getByText("Not saved")).toBeVisible())
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
     await waitFor(() => expect(screen.getByTestId("standalone-html-save-status")).toHaveTextContent("Conflict"))
-    fireEvent.click(screen.getByRole("button", { name: "Overwrite server with my draft" }))
+    const prepareOverwrite = screen.getByRole("button", { name: "Overwrite server with my draft" })
+    fireEvent.click(prepareOverwrite)
     await waitFor(() => expect(mocks.getPresentation).toHaveBeenCalledTimes(2))
     expect(screen.queryByRole("button", { name: "Confirm overwrite" })).not.toBeInTheDocument()
 
     fireEvent.change(editor, { target: { value: SECOND_EDIT } })
-    await waitFor(() => expect(editor).toHaveValue(SECOND_EDIT))
+    await waitFor(() => {
+      expect(editor).toHaveValue(SECOND_EDIT)
+      expect(prepareOverwrite).toBeEnabled()
+    })
     resolveFresh?.({ ...detail({ version: 8 }), etag: '"v8"' })
     fireEvent.click(await screen.findByRole("button", { name: "Confirm overwrite" }))
 
@@ -2407,28 +2421,97 @@ describe("StandaloneHtmlWorkspace", () => {
     }
   )
 
-  it("preserves a pending empty draft through same-scope reauthentication", async () => {
-    const { StandaloneHtmlWorkspace } = await loadWorkspace()
-    render(<StandaloneHtmlWorkspace presentationId="html-1" />)
-    const editor = await screen.findByLabelText("HTML source")
-    let resolveDigest: ((value: ArrayBuffer) => void) | null = null
-    vi.spyOn(crypto.subtle, "digest").mockReturnValueOnce(
-      new Promise<ArrayBuffer>((resolve) => { resolveDigest = resolve })
-    )
+  it.each(["Not saved", "Saved"] as const)(
+    "shows %s for a pending empty edit through same-scope reauthentication",
+    async (expectedStatus) => {
+      const emptyBase = expectedStatus === "Saved"
+      if (emptyBase) {
+        mocks.getPresentation.mockResolvedValueOnce(detail({
+          html_document: "",
+          html_sha256: EMPTY_DIGEST,
+          html_bytes: 0
+        }))
+      }
+      const { StandaloneHtmlWorkspace } = await loadWorkspace()
+      render(<StandaloneHtmlWorkspace presentationId="html-1" />)
+      const editor = await findMonacoSource()
+      if (emptyBase) {
+        fireEvent.change(editor, { target: { value: EDITED } })
+        await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled())
+      }
+      const emptyDigest = await crypto.subtle.digest("SHA-256", new Uint8Array())
+      let finishOriginal!: (digest: ArrayBuffer) => void
+      let finishResumed!: (digest: ArrayBuffer) => void
+      const digest = vi.spyOn(crypto.subtle, "digest")
+        .mockReturnValueOnce(new Promise<ArrayBuffer>((resolve) => { finishOriginal = resolve }))
+        .mockReturnValueOnce(new Promise<ArrayBuffer>((resolve) => { finishResumed = resolve }))
 
-    act(() => mocks.editorProps?.onChange?.(""))
-    expect(editor).toHaveValue("")
-    const scopeCalls = mocks.getCurrentUser.mock.calls.length
-    act(() => window.dispatchEvent(new Event("focus")))
+      fireEvent.change(editor, { target: { value: "" } })
+      expect(editor).toHaveValue("")
+      const scopeCalls = mocks.getCurrentUser.mock.calls.length
+      act(() => window.dispatchEvent(new Event("focus")))
 
-    expect(screen.queryByLabelText("HTML source")).not.toBeInTheDocument()
-    await waitFor(() => expect(mocks.getCurrentUser.mock.calls.length).toBeGreaterThan(scopeCalls))
-    expect(await screen.findByLabelText("HTML source")).toHaveValue("")
-    expect(screen.getByTestId("standalone-html-save-status")).toHaveTextContent("Not saved")
+      expect(screen.queryByLabelText("HTML source")).not.toBeInTheDocument()
+      await waitFor(() => expect(mocks.getCurrentUser.mock.calls.length).toBeGreaterThan(scopeCalls))
+      expect(await screen.findByLabelText("HTML source")).toHaveValue("")
+      await waitFor(() => expect(digest).toHaveBeenCalledTimes(2))
+      const status = screen.getByTestId("standalone-html-save-status")
+      const save = screen.getByRole("button", { name: "Save" })
+      expect(status.textContent).toBe(expectedStatus)
+      expect(save).toBeDisabled()
 
-    resolveDigest?.(new ArrayBuffer(32))
-    await act(async () => Promise.resolve())
-  })
+      await act(async () => finishOriginal(emptyDigest))
+      expect(save).toBeDisabled()
+      await act(async () => finishResumed(emptyDigest))
+      expect(status.textContent).toBe(expectedStatus)
+      expect(screen.getByLabelText("HTML source")).toHaveValue("")
+      if (emptyBase) {
+        expect(sessionStorage.length).toBe(0)
+        expect(save).toBeDisabled()
+      } else {
+        const stored = JSON.parse(sessionStorage.getItem(sessionStorage.key(0)!)!)
+        expect(stored.source).toBe("")
+        expect(save).toBeEnabled()
+      }
+      expect(mocks.saveStandaloneHtmlSource).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(["immediately", "after remount"] as const)(
+    "restores the last validated edit when its replacement fails validation %s after sign-in",
+    async (timing) => {
+      const { StandaloneHtmlWorkspace } = await loadWorkspace()
+      render(<StandaloneHtmlWorkspace presentationId="html-1" />)
+      const editor = await findMonacoSource()
+      fireEvent.change(editor, { target: { value: EDITED } })
+      await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled())
+
+      let rejectResumed!: (error: Error) => void
+      const digest = vi.spyOn(crypto.subtle, "digest")
+        .mockReturnValueOnce(new Promise<ArrayBuffer>(() => undefined))
+        .mockImplementationOnce(() => timing === "immediately"
+          ? Promise.reject(new Error("Digest failed"))
+          : new Promise<ArrayBuffer>((_, reject) => { rejectResumed = reject }))
+      fireEvent.change(editor, { target: { value: "" } })
+      act(() => window.dispatchEvent(new Event("focus")))
+      await waitFor(() => expect(digest).toHaveBeenCalledTimes(2))
+      if (timing === "after remount") {
+        expect(await screen.findByLabelText("HTML source")).toHaveValue("")
+        await act(async () => rejectResumed(new Error("Digest failed")))
+      }
+
+      expect(await screen.findByLabelText("HTML source")).toHaveValue(EDITED)
+      expect(screen.getByRole("alert")).toHaveTextContent("HTML source digest is unavailable")
+      expect(screen.getByTestId("standalone-html-save-status").textContent).toBe("Not saved")
+      const savedDraft = JSON.parse(sessionStorage.getItem(sessionStorage.key(0)!)!)
+      expect(savedDraft.source).toBe(EDITED)
+      expect(mocks.saveStandaloneHtmlSource).not.toHaveBeenCalled()
+
+      mocks.saveStandaloneHtmlSource.mockReturnValueOnce(new Promise(() => undefined))
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+      expect(mocks.saveStandaloneHtmlSource).toHaveBeenCalledWith("html-1", EDITED, expect.anything())
+    }
+  )
 
   it("persists a divergent pending empty draft synchronously on pagehide", async () => {
     const { StandaloneHtmlWorkspace } = await loadWorkspace()
@@ -2792,8 +2875,18 @@ describe("StandaloneHtmlWorkspace", () => {
     })
     const { StandaloneHtmlWorkspace } = await loadWorkspace()
     const view = render(<StandaloneHtmlWorkspace presentationId="html-1" />)
-    fireEvent.change(await screen.findByLabelText("HTML source"), { target: { value: EDITED } })
+    await waitFor(() => {
+      const editor = screen.getByLabelText("HTML source")
+      expect(editor.isConnected).toBe(true)
+      expect(editor).toHaveAttribute("data-workspace-monaco")
+      expect(editor).toHaveValue(SOURCE)
+      expect(mocks.editorProps?.value).toBe(SOURCE)
+      expect(mocks.editorProps?.options?.readOnly).toBe(false)
+    })
+    fireEvent.change(screen.getByLabelText("HTML source"), { target: { value: EDITED } })
     await waitFor(() => expect(sessionStorage.length).toBe(1))
+    const draftKey = sessionStorage.key(0)!
+    await waitFor(() => expect(sessionStorage.getItem(draftKey)).toContain(EDITED))
     const storagePrototype = Object.getPrototypeOf(sessionStorage)
     const blockedRemove = vi.spyOn(storagePrototype, "removeItem").mockImplementation(() => {
       throw new DOMException("cleanup blocked", "SecurityError")
@@ -2806,6 +2899,7 @@ describe("StandaloneHtmlWorkspace", () => {
     expect(screen.getByText(/Recovery unavailable/i)).toBeVisible()
     fireEvent.change(screen.getByLabelText("HTML source"), { target: { value: SECOND_EDIT } })
     await waitFor(() => expect(screen.getByLabelText("HTML source")).toHaveValue(SECOND_EDIT))
+    await waitFor(() => expect(sessionStorage.getItem(draftKey)).toContain(SECOND_EDIT))
     const beforeReload = Array.from({ length: sessionStorage.length }, (_, index) =>
       sessionStorage.getItem(sessionStorage.key(index)!)
     ).join("\n")
@@ -2829,6 +2923,145 @@ describe("StandaloneHtmlWorkspace", () => {
       sessionStorage.getItem(sessionStorage.key(index)!)
     ).join("\n")
     expect(afterReload).toContain(SECOND_EDIT)
+  })
+
+  it("replaces old same-key recovery after a delayed real hash without a stale cleanup deleting the new draft", async () => {
+    mocks.saveStandaloneHtmlSource.mockResolvedValueOnce({
+      record: detail({
+        title: "Edited",
+        version: 8,
+        html_document: EDITED,
+        html_sha256: EDITED_DIGEST,
+        html_bytes: 36
+      }).record,
+      etag: '"v8"'
+    })
+    const { StandaloneHtmlWorkspace } = await loadWorkspace()
+    const view = render(<StandaloneHtmlWorkspace presentationId="html-1" />)
+    await waitFor(() => {
+      const editor = screen.getByLabelText("HTML source")
+      expect(editor.isConnected).toBe(true)
+      expect(editor).toHaveAttribute("data-workspace-monaco")
+      expect(editor).toHaveValue(SOURCE)
+      expect(mocks.editorProps?.value).toBe(SOURCE)
+      expect(mocks.editorProps?.options?.readOnly).toBe(false)
+    })
+    fireEvent.change(screen.getByLabelText("HTML source"), { target: { value: EDITED } })
+    await waitFor(() => expect(sessionStorage.length).toBe(1))
+    const draftKey = sessionStorage.key(0)!
+    await waitFor(() => expect(sessionStorage.getItem(draftKey)).toContain(EDITED))
+    const oldRecovery = sessionStorage.getItem(draftKey)
+    expect(JSON.parse(oldRecovery!)).toMatchObject({
+      principalScope: "https://tldw.example|42",
+      presentationId: "html-1",
+      source: EDITED,
+      baseEtag: '"v7"',
+      baseDigest: SOURCE_DIGEST
+    })
+    const blockedRemove = vi.spyOn(Object.getPrototypeOf(sessionStorage), "removeItem")
+      .mockImplementation(() => {
+        throw new DOMException("cleanup blocked", "SecurityError")
+      })
+    const realDigest = crypto.subtle.digest.bind(crypto.subtle)
+    let releaseHash!: () => void
+    const hashGate = new Promise<void>((resolve) => { releaseHash = resolve })
+    let targetEntered = false
+    let realHashCompleted = false
+    const heldDigests: Promise<ArrayBuffer>[] = []
+    let digestSpy: ReturnType<typeof vi.spyOn> | undefined
+
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+      await waitFor(() =>
+        expect(screen.getByTestId("standalone-html-save-status")).toHaveTextContent("Saved")
+      )
+      expect(mocks.saveStandaloneHtmlSource).toHaveBeenCalledWith(
+        "html-1", EDITED, expect.objectContaining({ ifMatch: '"v7"' })
+      )
+      expect(screen.getByText(/Recovery unavailable/i)).toBeVisible()
+      const cleanupAttemptsAfterSave = blockedRemove.mock.calls
+        .filter(([key]) => key === draftKey).length
+      expect(cleanupAttemptsAfterSave).toBeGreaterThanOrEqual(1)
+
+      // Every target call hashes real bytes, but acceptance waits for the explicit gate.
+      digestSpy = vi.spyOn(crypto.subtle, "digest").mockImplementation((algorithm, data) => {
+        const hashed = realDigest(algorithm, data)
+        if (new TextDecoder().decode(data) !== SECOND_EDIT) return hashed
+        targetEntered = true
+        const held = hashed.then(async (result) => {
+          realHashCompleted = true
+          await hashGate
+          return result
+        })
+        heldDigests.push(held)
+        return held
+      })
+      fireEvent.change(screen.getByLabelText("HTML source"), { target: { value: SECOND_EDIT } })
+      await waitFor(() => {
+        expect(targetEntered).toBe(true)
+        expect(realHashCompleted).toBe(true)
+      })
+      expect(screen.getByLabelText("HTML source")).toHaveValue(SECOND_EDIT)
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+      expect(screen.getByRole("button", { name: "Download current draft" })).toBeDisabled()
+      expect(mocks.promptActive).toBe(true)
+      const unload = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent
+      act(() => window.dispatchEvent(unload))
+      expect(unload.defaultPrevented).toBe(true)
+      expect(mocks.saveStandaloneHtmlSource).toHaveBeenCalledTimes(1)
+      expect(mocks.downloadStandaloneHtmlDraft).not.toHaveBeenCalled()
+      expect(sessionStorage.getItem(draftKey)).toBe(oldRecovery)
+      expect(screen.getByText(/Recovery unavailable/i)).toBeVisible()
+
+      await act(async () => {
+        releaseHash()
+        await Promise.all(heldDigests)
+      })
+      await waitFor(() => expect(sessionStorage.getItem(draftKey)).toContain(SECOND_EDIT))
+      expect(sessionStorage.key(0)).toBe(draftKey)
+      expect(JSON.parse(sessionStorage.getItem(draftKey)!)).toMatchObject({
+        principalScope: "https://tldw.example|42",
+        presentationId: "html-1",
+        source: SECOND_EDIT,
+        baseEtag: '"v8"',
+        baseDigest: EDITED_DIGEST
+      })
+      expect(blockedRemove.mock.calls.filter(([key]) => key === draftKey).length)
+        .toBeGreaterThan(cleanupAttemptsAfterSave)
+      await waitFor(() => expect(screen.queryByText(/Recovery unavailable/i)).not.toBeInTheDocument())
+      const beforeReload = Array.from({ length: sessionStorage.length }, (_, index) =>
+        sessionStorage.getItem(sessionStorage.key(index)!)
+      ).join("\n")
+      expect(beforeReload).toContain(SECOND_EDIT)
+
+      blockedRemove.mockRestore()
+      mocks.slidesCapabilities = {
+        ...readyCapabilities,
+        canReadStandalone: false,
+        canDraftStandalone: false,
+        canEditStandalone: false
+      }
+      view.rerender(<StandaloneHtmlWorkspace presentationId="html-1" />)
+      await waitFor(() => expect(screen.queryByLabelText("HTML source")).not.toBeInTheDocument())
+      mocks.slidesCapabilities = readyCapabilities
+      view.rerender(<StandaloneHtmlWorkspace presentationId="html-1" />)
+
+      expect(await screen.findByLabelText("HTML source")).toHaveValue(SOURCE)
+      expect(await screen.findByRole("region", { name: "Recovered draft" })).toBeVisible()
+      const afterReload = Array.from({ length: sessionStorage.length }, (_, index) =>
+        sessionStorage.getItem(sessionStorage.key(index)!)
+      ).join("\n")
+      expect(afterReload).toContain(SECOND_EDIT)
+      expect(sessionStorage.getItem(draftKey)).toContain(SECOND_EDIT)
+      expect(localStorage.length).toBe(0)
+    } finally {
+      await act(async () => {
+        releaseHash()
+        await Promise.allSettled(heldDigests)
+      })
+      digestSpy?.mockRestore()
+      blockedRemove.mockRestore()
+    }
   })
 
   it("does not read or offer an unresolved same-key recovery until its cleanup succeeds", async () => {

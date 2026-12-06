@@ -10,56 +10,17 @@ import {
   Trash2,
   StopCircle
 } from "lucide-react"
+import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
+import { normalizeChatSubmitResult } from "@/hooks/chat/chat-action-utils"
+import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import { useMessageOption } from "@/hooks/useMessageOption"
 import { PlaygroundMessage } from "@/components/Common/Playground/Message"
+import { buildChatTimelineBlocks } from "../Playground/chat-timeline-blocks"
 import { PlaygroundEmpty } from "@/components/Option/Playground/PlaygroundEmpty"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { MAX_COMPARE_MODELS } from "@/hooks/chat/compare-constants"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import useDynamicTextareaSize from "@/hooks/useDynamicTextareaSize"
-
-type TimelineBlock =
-  | { kind: "single"; index: number }
-  | {
-      kind: "compare"
-      userIndex: number
-      assistantIndices: number[]
-      clusterId: string
-    }
-
-const buildBlocks = (
-  messages: { messageType?: string; clusterId?: string }[]
-): TimelineBlock[] => {
-  const blocks: TimelineBlock[] = []
-  const used = new Set<number>()
-
-  messages.forEach((msg, idx) => {
-    if (used.has(idx)) return
-
-    if (msg.messageType === "compare:user" && msg.clusterId) {
-      const assistants: number[] = []
-      messages.forEach((m, j) => {
-        if (j !== idx && m.clusterId === msg.clusterId) {
-          if (m.messageType === "compare:reply") {
-            assistants.push(j)
-          }
-          used.add(j)
-        }
-      })
-      used.add(idx)
-      blocks.push({
-        kind: "compare",
-        userIndex: idx,
-        assistantIndices: assistants,
-        clusterId: msg.clusterId
-      })
-    } else {
-      blocks.push({ kind: "single", index: idx })
-    }
-  })
-
-  return blocks
-}
 
 /**
  * ModelPlaygroundChat - Chat interface for Model Playground
@@ -72,6 +33,8 @@ export const ModelPlaygroundChat: React.FC = () => {
   const notification = useAntdNotification()
   const textareaRef = React.useRef<HTMLTextAreaElement>(null)
   const [message, setMessage] = React.useState("")
+  const draftRevision = React.useRef(0)
+  const historySelection = useHistorySelectionContext()
 
   const {
     messages,
@@ -98,7 +61,10 @@ export const ModelPlaygroundChat: React.FC = () => {
 
   const attachTextarea = useDynamicTextareaSize(textareaRef, message, 200)
 
-  const blocks = React.useMemo(() => buildBlocks(messages), [messages])
+  const blocks = React.useMemo(
+    () => buildChatTimelineBlocks(messages, "model-playground"),
+    [messages]
+  )
 
   // Ensure selected model is in compare list when compare mode is on
   React.useEffect(() => {
@@ -155,12 +121,20 @@ export const ModelPlaygroundChat: React.FC = () => {
       return
     }
 
+    const originalDraft = message
     const submittedMessage = message.trim()
+    const revision = ++draftRevision.current
+    const source = captureChatDraftSource(historySelection?.fence())
     setMessage("")
-    await onSubmit({
+    const result = normalizeChatSubmitResult(await onSubmit({
       message: submittedMessage,
       image: ""
-    })
+    }))
+    if (!compareMode && result.status === "failed" && result.restoreDraft &&
+        draftRevision.current === revision &&
+        (result.restoreDraftIsCurrent ?? source.isCurrent)()) {
+      setMessage(originalDraft)
+    }
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -391,6 +365,7 @@ export const ModelPlaygroundChat: React.FC = () => {
           <div className="flex items-center gap-2">
             <Switch
               size="small"
+              aria-label={t("playground:workspace.compareMode", "Compare Mode")}
               checked={compareMode}
               onChange={handleCompareToggle}
             />
@@ -406,6 +381,7 @@ export const ModelPlaygroundChat: React.FC = () => {
               value={selectedModel}
               onChange={setSelectedModel}
               options={modelOptions}
+              aria-label={t("playground:composer.selectModel", "Select model")}
               placeholder={t("playground:composer.selectModel", "Select model")}
               className="w-52"
               size="small"
@@ -427,6 +403,11 @@ export const ModelPlaygroundChat: React.FC = () => {
                   <span className="max-w-24 truncate">{getModelLabel(modelId)}</span>
                   <button
                     type="button"
+                    aria-label={t(
+                      "common:documentCard.removeAria",
+                      `Remove ${getModelLabel(modelId)}`,
+                      { name: getModelLabel(modelId) }
+                    )}
                     onClick={() => handleRemoveCompareModel(modelId)}
                     className="ml-0.5 rounded p-0.5 hover:bg-primary/20"
                   >
@@ -435,6 +416,7 @@ export const ModelPlaygroundChat: React.FC = () => {
                 </div>
               ))}
               <Select
+                aria-label={t("playground:workspace.addModel", "Add model")}
                 value={null}
                 onChange={(value) => value && handleAddCompareModel(value)}
                 options={modelOptions.filter(
@@ -458,7 +440,8 @@ export const ModelPlaygroundChat: React.FC = () => {
             <Tooltip title={t("playground:workspace.clearChat", "Clear chat")}>
               <button
                 type="button"
-                onClick={clearChat}
+                aria-label={t("playground:workspace.clearChat", "Clear chat")}
+                onClick={() => { draftRevision.current++; clearChat() }}
                 disabled={messages.length === 0}
                 className="rounded-lg p-2 text-text-muted transition-colors hover:bg-surface2 hover:text-text disabled:opacity-50"
               >
@@ -473,7 +456,7 @@ export const ModelPlaygroundChat: React.FC = () => {
           <textarea
             ref={attachTextarea}
             value={message}
-            onChange={(e) => setMessage(e.target.value)}
+            onChange={(e) => { draftRevision.current++; setMessage(e.target.value) }}
             onKeyDown={handleKeyDown}
             placeholder={
               compareMode && compareSelectedModels.length > 1
@@ -489,6 +472,7 @@ export const ModelPlaygroundChat: React.FC = () => {
             <Tooltip title={t("common:stop", "Stop")}>
               <button
                 type="button"
+                aria-label={t("common:stop", "Stop")}
                 onClick={stopStreamingRequest}
                 className="rounded-xl bg-danger p-3 text-white transition hover:bg-danger/90"
               >
@@ -499,6 +483,7 @@ export const ModelPlaygroundChat: React.FC = () => {
             <Tooltip title={t("common:send", "Send")}>
               <button
                 type="button"
+                aria-label={t("common:send", "Send")}
                 onClick={handleSend}
               disabled={!message.trim() || isProcessing || !canSend}
               className="rounded-xl bg-primary p-3 text-white transition hover:bg-primaryStrong disabled:opacity-50 disabled:cursor-not-allowed"

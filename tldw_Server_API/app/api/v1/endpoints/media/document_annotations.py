@@ -20,9 +20,8 @@ from tldw_Server_API.app.api.v1.schemas.document_annotations import (
     AnnotationUpdate,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
-from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository import (
-    DocumentWorkspaceRepository,
-)
+from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
+import tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository as _document_workspace_repository
 
 router = APIRouter(tags=["Document Workspace"])
 
@@ -107,7 +106,7 @@ async def list_annotations(
             detail="Media not found",
         )
 
-    repo = DocumentWorkspaceRepository.from_media_db(db)
+    repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         rows = repo.list_annotations(media_id=media_id, user_id=user_id)
     except Exception as e:
@@ -167,7 +166,7 @@ async def create_annotation(
     annotation_id = _generate_annotation_id()
     now = _now_iso()
 
-    repo = DocumentWorkspaceRepository.from_media_db(db)
+    repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         row = repo.create_annotation(
             annotation_id=annotation_id,
@@ -223,7 +222,7 @@ async def update_annotation(
         user_id,
     )
 
-    repo = DocumentWorkspaceRepository.from_media_db(db)
+    repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         row = repo.get_annotation(annotation_id=annotation_id, media_id=media_id, user_id=user_id)
     except Exception as e:
@@ -239,20 +238,22 @@ async def update_annotation(
             detail="Annotation not found",
         )
 
-    row_dict = dict(row)
-    if body.text is None and body.color is None and body.note is None:
-        return _row_to_response(row_dict, media_id)
+    # Legacy clients can send null for required values. Only note is clearable.
+    changes = {
+        key: value
+        for key, value in body.model_dump(exclude_unset=True, mode="json").items()
+        if value is not None or key == "note"
+    }
+    if not changes:
+        return _row_to_response(dict(row), media_id)
 
-    now = _now_iso()
     try:
         updated = repo.update_annotation(
             annotation_id=annotation_id,
             media_id=media_id,
             user_id=user_id,
-            text=body.text,
-            color=body.color.value if body.color is not None else None,
-            note=body.note,
-            updated_at=now,
+            updated_at=_now_iso(),
+            **changes,
         )
     except Exception as e:
         logger.error("Error updating annotation")
@@ -300,7 +301,7 @@ async def delete_annotation(
     )
 
     now = _now_iso()
-    repo = DocumentWorkspaceRepository.from_media_db(db)
+    repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         deleted = repo.soft_delete_annotation(
             annotation_id=annotation_id,
@@ -331,6 +332,7 @@ async def delete_annotation(
     responses={
         200: {"description": "Annotations synced successfully"},
         404: {"description": "Media item not found"},
+        409: {"description": "Annotation creation intent changed or is no longer active"},
     },
 )
 async def sync_annotations(
@@ -347,7 +349,8 @@ async def sync_annotations(
 
     If client_ids are provided, the response includes a mapping from
     client IDs to server-generated IDs. The sync is idempotent on client_id:
-    resending a batch returns the stored annotations instead of duplicating them.
+    exact replays return the stored annotations instead of duplicating them. Changed
+    creation intents or deleted annotations are rejected without overwriting data.
     """
     user_id = str(getattr(current_user, "id", current_user))
     logger.debug(
@@ -388,29 +391,33 @@ async def sync_annotations(
                 }
             )
 
-        repo = DocumentWorkspaceRepository.from_media_db(db)
-        synced_rows = repo.sync_annotations(
-            media_id=media_id,
-            user_id=user_id,
-            annotation_rows=annotation_rows,
-        )
+        repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
+        # Validate the whole acknowledgement before committing. An ID-free retry
+        # creates new rows, so even a response conversion error must roll back.
+        with db.transaction():
+            synced_rows = repo.sync_annotations(
+                media_id=media_id,
+                user_id=user_id,
+                annotation_rows=annotation_rows,
+                allow_replay=body.client_ids is not None,
+            )
+            synced_annotations = [_row_to_response(row, media_id) for row in synced_rows]
+            id_mapping = {row["client_id"]: row["id"] for row in synced_rows if row.get("client_id")}
+            return AnnotationSyncResponse(
+                media_id=media_id,
+                synced_count=len(synced_annotations),
+                annotations=synced_annotations,
+                id_mapping=id_mapping or None,
+            )
 
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail="Annotation creation intent changed or is no longer active") from exc
     except Exception as e:
         logger.error("Error syncing annotations")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to sync annotations",
         ) from e
-
-    synced_annotations = [_row_to_response(dict(row), media_id) for row in synced_rows]
-    id_mapping = {row["client_id"]: row["id"] for row in map(dict, synced_rows) if row.get("client_id")}
-
-    return AnnotationSyncResponse(
-        media_id=media_id,
-        synced_count=len(synced_annotations),
-        annotations=synced_annotations,
-        id_mapping=id_mapping if id_mapping else None,
-    )
 
 
 __all__ = ["router"]

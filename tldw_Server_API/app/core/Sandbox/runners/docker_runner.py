@@ -129,6 +129,8 @@ class DockerRunner:
     _active_cid: dict[str, str] = {}
     _egress_net: dict[str, str | None] = {}
     _egress_label: dict[str, str] = {}
+    _KILL_CONFIRM_TIMEOUT_SEC = 1.0
+    _KILL_CONFIRM_POLL_SEC = 0.05
 
     @staticmethod
     def _cleanup_egress_resources(
@@ -220,8 +222,11 @@ class DockerRunner:
                 time.sleep(0.1)
             if cls._is_container_running(cid):
                 subprocess.run(["docker", "kill", cid], check=False, timeout=5)
-            if cls._is_container_running(cid):
-                return False
+                kill_deadline = time.monotonic() + cls._KILL_CONFIRM_TIMEOUT_SEC
+                while cls._is_container_running(cid):
+                    if time.monotonic() >= kill_deadline:
+                        return False
+                    time.sleep(cls._KILL_CONFIRM_POLL_SEC)
             removed = subprocess.run(["docker", "rm", "-f", cid], check=False, timeout=5)
             if removed.returncode != 0:
                 return False

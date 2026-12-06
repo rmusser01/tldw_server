@@ -9,7 +9,7 @@ const scopeConfig = { serverUrl: "https://kanban.example.test", authMode: "singl
 
 it("opens the 400px archive drawer without a deprecated width warning", () => {
   const client = new QueryClient();
-  client.setQueryData(["kanban", deriveConnectionAuthorityId(scopeConfig), "kanban-boards-archived"], { boards: [] });
+  client.setQueryData(["kanban", deriveConnectionAuthorityId(scopeConfig), "kanban-boards-archived", 0, ""], { boards: [], pagination: { total: 0, limit: 50, offset: 0, has_more: false } });
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   try {
     render(

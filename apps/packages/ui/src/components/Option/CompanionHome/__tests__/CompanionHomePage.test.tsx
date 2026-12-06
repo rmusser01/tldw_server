@@ -3,6 +3,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter } from "react-router-dom"
+import { DEFAULT_COMPANION_HOME_LAYOUT } from "@/store/companion-home-layout"
 
 const mocks = vi.hoisted(() => ({
   fetchCompanionHomeSnapshot: vi.fn(),
@@ -16,11 +17,13 @@ const mocks = vi.hoisted(() => ({
   callerRefresh: vi.fn(),
   callerForbidden: vi.fn(),
   capabilitiesState: {
-    capabilities: { hasPersonalization: true, hasPersona: true },
+    capabilities: { hasPersonalization: true, hasPersona: true, hasCompanion: true },
+    refresh: vi.fn(async () => {}),
     loading: false
   } as {
-    capabilities: { hasPersonalization: boolean; hasPersona?: boolean } | null
+    capabilities: { hasCompanion?: boolean; hasPersonalization: boolean; hasPersona?: boolean } | null
     loading: boolean
+    refresh: () => Promise<void>
   }
 }))
 
@@ -305,9 +308,22 @@ const renderPage = (
   )
 
 describe("CompanionHomePage", () => {
+  it("keeps enabled Personalization and other Home sources when the Companion router is absent", async () => {
+    mocks.capabilitiesState.capabilities = { hasPersonalization: true, hasPersona: true, hasCompanion: false }
+    renderPage()
+    expect((await screen.findByText("Companion routes are unavailable")).isConnected).toBe(true)
+    await screen.findByText("Nothing new from automations.")
+    expect(mocks.fetchPersonalizationProfile).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchCompanionHomeSnapshot).toHaveBeenCalledWith("options", { companionAvailable: false })
+    expect(mocks.listScheduledTasks).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("button", { name: "Enable Companion" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "Open conversation" })).toBeNull()
+    expect((screen.getByRole("heading", { name: "Automation Inbox" })).isConnected).toBe(true)
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.capabilitiesState.capabilities = { hasPersonalization: true, hasPersona: true }
+    mocks.capabilitiesState.capabilities = { hasPersonalization: true, hasPersona: true, hasCompanion: true }
     mocks.capabilitiesState.loading = false
     mocks.fetchCompanionHomeSnapshot.mockResolvedValue(buildSnapshot())
     mocks.listScheduledTasks.mockResolvedValue({
@@ -383,7 +399,7 @@ describe("CompanionHomePage", () => {
   })
 
   it("shows a setup band that names the waiting cards instead of a dead-end when personalization is unavailable", async () => {
-    mocks.capabilitiesState.capabilities = { hasPersonalization: false, hasPersona: false }
+    mocks.capabilitiesState.capabilities = { hasPersonalization: false, hasPersona: false, hasCompanion: true }
     mocks.listScheduledTasks.mockResolvedValueOnce({
       items: [
         buildScheduledTask({
@@ -406,7 +422,7 @@ describe("CompanionHomePage", () => {
     expect(await screen.findByText("Companion setup required")).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Personalization configuration guide" })).toHaveAttribute("href", "https://github.com/rmusser01/tldw_server/blob/main/Docs/Product/Personalization_Design.md#current-status-v02x-dev")
     expect(screen.getByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
-    expect(screen.getByRole("link", { name: /Source monitor/i })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: /Source monitor/i })).toHaveAttribute(
       "href",
       "/scheduled-tasks?tab=results&result_id=255"
     )
@@ -426,7 +442,7 @@ describe("CompanionHomePage", () => {
     renderPage()
 
     await waitFor(() => {
-      expect(mocks.fetchCompanionHomeSnapshot).toHaveBeenCalledWith("options")
+      expect(mocks.fetchCompanionHomeSnapshot).toHaveBeenCalledWith("options", { companionAvailable: true })
     })
 
     expect(screen.getByText("Loading your companion home dashboard.")).toBeInTheDocument()
@@ -453,7 +469,7 @@ describe("CompanionHomePage", () => {
     [true, true, true, "Temporarily unavailable"],
     [true, true, false, "Reading queue is clear"]
   ])("classifies an empty reading queue by its actual prerequisites (%s, %s, %s)", async (available, enabled, degraded, label) => {
-    mocks.capabilitiesState.capabilities = { hasPersonalization: available, hasPersona: true }
+    mocks.capabilitiesState.capabilities = { hasPersonalization: available, hasPersona: true, hasCompanion: true }
     mocks.fetchPersonalizationProfile.mockResolvedValue({ enabled })
     mocks.fetchCompanionHomeSnapshot.mockResolvedValue(buildSnapshot({
       readingQueue: [],
@@ -469,7 +485,9 @@ describe("CompanionHomePage", () => {
     ["personalization is unavailable", false, true],
     ["the Companion is turned off", true, false]
   ])("XS-17: folds the setup-blocked cards into one notice when %s", async (_label, available, enabled) => {
-    mocks.capabilitiesState.capabilities = { hasPersonalization: available, hasPersona: true }
+    const layout = createDeferred<typeof DEFAULT_COMPANION_HOME_LAYOUT>()
+    mocks.loadCompanionHomeLayout.mockReturnValueOnce(layout.promise)
+    mocks.capabilitiesState.capabilities = { hasPersonalization: available, hasPersona: true, hasCompanion: true }
     mocks.fetchPersonalizationProfile.mockResolvedValue({ enabled })
     mocks.fetchCompanionHomeSnapshot.mockResolvedValue(buildSnapshot({
       inbox: [],
@@ -482,17 +500,23 @@ describe("CompanionHomePage", () => {
     renderPage()
 
     const notice = await screen.findByTestId("companion-home-waiting-on-setup")
-    for (const title of [
-      "Inbox Preview",
-      "Needs Attention",
-      "Resume Work",
-      "Goals / Focus",
-      "Recent Activity",
-      "Reading Queue"
-    ]) {
-      expect(notice).toHaveTextContent(title)
-      expect(screen.queryByRole("heading", { name: title })).not.toBeInTheDocument()
-    }
+    expect(screen.getByTestId("companion-home-core-layout-loading")).toBeInTheDocument()
+    expect(notice).toHaveTextContent("Inbox Preview, Needs Attention.")
+    // The setup notice exists before the persisted core layout is available.
+    layout.resolve(DEFAULT_COMPANION_HOME_LAYOUT)
+    await waitFor(() => {
+      for (const title of [
+        "Inbox Preview",
+        "Needs Attention",
+        "Resume Work",
+        "Goals / Focus",
+        "Recent Activity",
+        "Reading Queue"
+      ]) {
+        expect(notice).toHaveTextContent(title)
+        expect(screen.queryByRole("heading", { name: title })).not.toBeInTheDocument()
+      }
+    })
     expect(screen.queryByText("Registry setup required")).not.toBeInTheDocument()
     expect(screen.getAllByText("Companion setup required")).toHaveLength(1)
     expect(screen.getByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()

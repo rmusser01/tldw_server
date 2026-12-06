@@ -87,7 +87,7 @@ def persona_chat_client(persona_chat_db):
             return_value={"openai_api": {"api_key": "sk-test-key"}},
         ),
         patch(
-            "tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call",
+            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
             return_value=mock_response,
         ) as perform_chat_api_call,
         patch(
@@ -234,7 +234,7 @@ def retry_identity_chat_client(request, tmp_path, monkeypatch):
                 return_value={"openai_api": {"api_key": "sk-test-key"}},
             ),
             patch(
-                "tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call",
+                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
                 return_value=mock_response,
             ) as provider_call,
             patch(
@@ -349,7 +349,7 @@ def test_explicit_retry_persists_new_identical_question_after_pre_persistence_mo
     monkeypatch.setenv("CHAT_ENFORCE_STRICT_MODEL_SELECTION", "1")
     invalid = {**original, "model": "missing-model-256", "metadata": {"tldw_client_message_id": "failed-new-turn"}}
     with patch(
-        "tldw_Server_API.app.api.v1.endpoints.chat.is_model_known_for_provider",
+        "tldw_Server_API.app.core.Chat.chat_service.is_model_known_for_provider",
         return_value=False,
     ) as model_known:
         rejected = client.post("/api/v1/chat/completions", json=invalid, headers=headers)
@@ -836,8 +836,8 @@ def test_persona_backed_chat_records_telemetry_with_persona_identity_labels(
     def _record_histogram(metric_name: str, value: float, labels: dict[str, str] | None = None):  # noqa: ARG001
         recorded_histograms.append((metric_name, dict(labels or {})))
 
-    monkeypatch.setattr(chat_endpoint_module, "compute_persona_exemplar_telemetry", _fake_telemetry)
-    monkeypatch.setattr(chat_endpoint_module, "log_histogram", _record_histogram)
+    monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_telemetry.compute_persona_exemplar_telemetry", _fake_telemetry)
+    monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_logger.log_histogram", _record_histogram)
 
     response = client.post(
         "/api/v1/chat/completions",
@@ -1286,7 +1286,7 @@ def inherited_workspace_chat(
             "character_card_id": source["id"], "mode": "session_scoped",
             "system_prompt": f"You are {persona_id}.", "is_active": True,
         })
-    workspace = persona_chat_db.upsert_workspace("ws-resume", "Saved assistant")
+    workspace = persona_chat_db.workspace_store.upsert_workspace("ws-resume", "Saved assistant")
     defaults_body = {
         "version": workspace["version"],
         "assistant_defaults": {
@@ -1297,11 +1297,11 @@ def inherited_workspace_chat(
     if persona_memory_mode == "read_write":
         unconfirmed = client.patch("/api/v1/workspaces/ws-resume", json=defaults_body, headers=headers)
         assert unconfirmed.status_code == 422, unconfirmed.text
-        assert persona_chat_db.get_workspace("ws-resume") == workspace
+        assert persona_chat_db.workspace_store.get_workspace("ws-resume") == workspace
         defaults_body["confirm_read_write_assistant_default"] = True
     saved = client.patch("/api/v1/workspaces/ws-resume", json=defaults_body, headers=headers)
     assert saved.status_code == 200, saved.text
-    workspace = persona_chat_db.get_workspace("ws-resume")
+    workspace = persona_chat_db.workspace_store.get_workspace("ws-resume")
     assert workspace["assistant_defaults_json"] == defaults_body["assistant_defaults"]
     startup = start_workspace_chat(
         persona_chat_db, owner_id="1",
@@ -1342,7 +1342,7 @@ def inherited_workspace_chat(
     })
     assert edited.status_code == 200, edited.text
     assert edited.json()["version"] == workspace["version"] + 1
-    assert persona_chat_db.get_workspace("ws-resume")["assistant_defaults_json"]["assistant_id"] == "workspace-replacement"
+    assert persona_chat_db.workspace_store.get_workspace("ws-resume")["assistant_defaults_json"]["assistant_id"] == "workspace-replacement"
     return conversation_id, binding, origin, initial
 
 

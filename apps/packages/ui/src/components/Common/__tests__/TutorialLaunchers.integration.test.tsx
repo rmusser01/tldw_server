@@ -14,7 +14,6 @@ import { PageHelpModalHost } from "../PageHelpModalHost"
 import { TutorialRunner } from "../TutorialRunner"
 import { QuickChatHelperButton } from "../QuickChatHelper/QuickChatHelperButton"
 import NotesManagerOverlays from "@/components/Notes/NotesManagerOverlays"
-import { notesUiStorage } from "@/components/Notes/notes-manager-utils"
 import { useQuickChatStore } from "@/store/quick-chat"
 import { useTutorialStore } from "@/store/tutorials"
 import { useStoreMessageOption } from "@/store/option"
@@ -60,12 +59,9 @@ vi.mock("@/components/Notes/KeywordPickerModal", () => ({
   default: () => null
 }))
 vi.mock("@/components/Notes/notes-manager-utils", () => ({
-  NOTES_TUTORIAL_SHOWN_STORAGE_KEY: "notes-tutorial-shown",
-  notesUiStorage: { remove: vi.fn(async () => {}) },
   toKeywordTestIdSegment: (value: string) => value
 }))
 beforeEach(() => {
-  vi.mocked(notesUiStorage.remove).mockClear()
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
   useStoreMessageOption.getState().startNewChatDraft()
   useTutorialStore.getState().resetProgress()
@@ -103,12 +99,12 @@ it.each(["Close", "reopen", "unmount"])(
     fireEvent.click(opener)
     const help = await screen.findByRole("dialog", { name: "Page Help" })
     const originalStart = retainedClick(
-      within(help).getByRole("button", { name: "Start", exact: true })
+      within(help).getByRole("button", { name: "Start" })
     )
     if (boundary === "unmount") mounted.unmount()
     else {
       fireEvent.click(
-        within(help).getByRole("button", { name: "Close", exact: true })
+        within(help).getByRole("button", { name: "Close" })
       )
       if (boundary === "reopen") {
         opener.focus()
@@ -177,13 +173,12 @@ it.each([false, true])(
     )
     const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" })
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "Close", exact: true })
+      within(dialog).getByRole("button", { name: "Close" })
     )
     if (reopen)
       fireEvent.click(screen.getByRole("button", { name: "Open Notes help" }))
     act(originalStart)
     expect(useTutorialStore.getState().activeRun).toBeNull()
-    expect(notesUiStorage.remove).not.toHaveBeenCalled()
   }
 )
 
@@ -219,7 +214,7 @@ it("warm actual Quick Helper transfers its original opener through removal and r
   fireEvent.click(opener)
   const warm = await screen.findByRole("dialog")
   fireEvent.click(
-    within(warm).getByRole("button", { name: "Close", exact: true })
+    within(warm).getByRole("button", { name: "Close" })
   )
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
@@ -287,7 +282,9 @@ it("actual Notes dialog close completion preserves tour focus and returns to its
     return (
       <>
         <button onClick={() => setOpen(true)}>Notes help opener</button>
-        <div data-testid="notes-list-region">Notes target</div>
+        <button data-testid="notes-new-note-button">New note</button>
+        <div data-testid="notes-title-row">Title</div>
+        <button data-testid="notes-save-button">Save</button>
         <textarea
           aria-label="Exact Notes launch draft"
           defaultValue="Exact Notes draft.  "
@@ -305,7 +302,9 @@ it("actual Notes dialog close completion preserves tour focus and returns to its
       </MemoryRouter>
     </ConfigProvider>
   )
-  geometry(screen.getByTestId("notes-list-region"))
+  for (const target of ["notes-new-note-button", "notes-title-row", "notes-save-button"]) {
+    geometry(screen.getByTestId(target))
+  }
   const opener = screen.getByRole("button", { name: "Notes help opener" })
   opener.focus()
   fireEvent.click(opener)
@@ -315,7 +314,7 @@ it("actual Notes dialog close completion preserves tour focus and returns to its
   expect(useTutorialStore.getState().activeRun?.focusReturn?.target).toBe(
     opener
   )
-  const tour = await screen.findByRole("alertdialog", { name: "Notes List" })
+  const tour = await screen.findByRole("alertdialog", { name: "Create a note" })
   await waitFor(() =>
     expect(
       screen.queryByTestId("notes-shortcuts-modal")

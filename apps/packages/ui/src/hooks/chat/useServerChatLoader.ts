@@ -1,5 +1,7 @@
+import { WORKSPACE_RAG_SOURCES_KEY, restoreWorkspaceRagSources } from "@/utils/workspace-rag-sources"
+import { serverChatActivePath } from "@/utils/newest-leaf-path"
 import { readSavedRoleplayPresentation } from "@/services/tldw/roleplay-resume"
-import { useHistorySelectionContext } from "./useHistorySelection"
+import { useHistorySelectionContext, type HistorySelectionController } from "./useHistorySelection"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { excludeLocalRagDiagnostics } from "@/utils/local-rag-diagnostic"
 import { waitForChatPromotion } from "@/services/pending-chat-promotion"
@@ -84,6 +86,12 @@ type FetchServerChatMessagesPage = (
 const SERVER_CHAT_MESSAGES_FETCH_LIMIT = 200
 const SERVER_CHAT_MESSAGES_FETCH_MAX_PAGES = 100
 const SERVER_CHAT_IMAGES_MAX_ENCODED_CHARS = 64 * 1024 * 1024
+
+const nativeHistoryUnavailableForChat = (
+  selection: ReturnType<HistorySelectionController["getCurrent"]> | undefined,
+  chatId: string
+) => selection?.status === "unsupported_history_capability" && !selection.capture &&
+  selection.owner?.kind === "native" && selection.owner.conversation_id === chatId
 
 const toServerMessageId = (message: Message): string | null => {
   if (typeof message.serverMessageId !== "string") return null
@@ -460,7 +468,7 @@ export const mapServerChatMessagesToPlaygroundMessages = ({
       message: mirroredImageEvent || (m.role === "user" && m.version === 1 &&
         metadataExtra?.content_placeholder_reason === "image_attachment" && m.images?.length &&
         m.content === `<Image attachment x${m.images.length}>`) ? "" : m.content,
-      sources: [],
+      sources: m.role === "assistant" ? restoreWorkspaceRagSources(metadataExtra?.[WORKSPACE_RAG_SOURCES_KEY]) : [],
       images: mirroredImageDataUrl ? [mirroredImageDataUrl] : m.images || [],
       generationInfo,
       id: String(m.id),
@@ -730,20 +738,26 @@ export const useServerChatLoader = ({
   }, [])
 
   React.useEffect(() => {
-    if (!enabled) {
+    if (!enabled || !serverChatId) {
       serverChatLoadRef.current.controller?.abort()
-      serverChatLoadRef.current.inFlight = false
+      serverChatLoadRef.current = { chatId: null, controller: null, inFlight: false, loaded: false }
       return
     }
-    if (!serverChatId || assistantMeta?.isLoading) return
+    if (assistantMeta?.isLoading) return
     const deliberateSelection = selectionIntent?.chatId === serverChatId &&
       selectionIntent !== handledSelectionIntent.current
+    // A failed history capture is settled for this chat until the user reopens it.
+    if (!deliberateSelection) {
+      const control = selectionRef.current
+      if (control?.canAutomaticallyLoad?.() === false) return
+      if (nativeHistoryUnavailableForChat(control?.getCurrent(), serverChatId)) return
+    }
     if (
       !deliberateSelection &&
       shouldSkipLoadedServerChatReload({
         activeServerChatId: serverChatId,
         loadedChatId: serverChatLoadRef.current.chatId,
-        loaded: serverChatLoadRef.current.loaded,
+        loaded: serverChatLoadRef.current.loaded && serverChatMetaLoaded,
         currentMessages: messagesRef.current
       })
     ) {
@@ -824,6 +838,16 @@ export const useServerChatLoader = ({
         await control.open({ kind: "unavailable", code })
       }
 
+      const recordFailedNativeCapture = () => {
+        const control = selectionRef.current
+        const selected = control?.getCurrent()
+        if (!selected?.error || control?.canAutomaticallyLoad?.() === false ||
+            !nativeHistoryUnavailableForChat(selected, serverChatId) || !canCommitCurrentLoad()) return false
+        setServerChatLoadState("failed")
+        setServerChatLoadError(selected.error)
+        return true
+      }
+
       const loadServerChat = async () => {
         let didLoadSuccessfully = false
         let snapshot: ServicePromptSnapshot | undefined
@@ -843,6 +867,7 @@ export const useServerChatLoader = ({
                 useStoreMessageOption.getState().serverChatId === serverChatId
             }, null, receipt => { accepted = selectionIntent?.onLoaded?.(receipt) ?? true })) return
             selectionCurrent = control?.fence() || (() => true)
+            if (recordFailedNativeCapture()) return
             const selected = control?.getCurrent()
             if (!accepted && selected?.owner?.kind === "native" && selected.owner.conversation_id === serverChatId && selected.view) {
               accepted = selectionIntent?.onLoaded?.({ owner: selected.owner, view: selected.view }) ?? false
@@ -880,6 +905,7 @@ export const useServerChatLoader = ({
             if (control?.settingsMode?.(serverChatId, scope) === "pending") {
               if (!await control.loadConversation({serverChatId, scope, temporary: temporaryChat})) return
               selectionCurrent = control.fence()
+              if (recordFailedNativeCapture()) return
             }
             if (control?.settingsMode?.(serverChatId, scope) === "pending") return
           }
@@ -1155,8 +1181,9 @@ export const useServerChatLoader = ({
             if (!canCommitCurrentLoad()) return
           }
           const hasSelectedHistory = selectionRef.current?.getCurrent().capture?.status === "captured"
+          // CM-N2: without a selected history, show the newest path, not every alternative reply.
           const mappedMessages = mapServerChatMessagesToPlaygroundMessages({
-            serverMessages: list,
+            serverMessages: serverChatActivePath(list).messages,
             assistantName,
             characterId
           })
@@ -1304,7 +1331,8 @@ export const useServerChatLoader = ({
               messagesShown: useStoreMessageOption.getState().messages.length })
           }
         } finally {
-          if (useStoreMessageOption.getState().serverChatId === serverChatId) setIsLoading(false)
+          if (serverChatLoadRef.current.controller === controller &&
+              useStoreMessageOption.getState().serverChatId === serverChatId) setIsLoading(false)
           // Messages are ready independently of optional profile enrichment.
           // Keep this load's authority alive until that guarded work settles.
           await pendingAssistantPresentation?.catch(() => undefined)

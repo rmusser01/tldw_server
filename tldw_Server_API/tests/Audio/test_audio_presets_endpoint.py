@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from fastapi import FastAPI
@@ -9,9 +12,10 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints.audio import audio_presets
 from tldw_Server_API.app.api.v1.endpoints.audio.audio import router as audio_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.TTS.gateway_config import normalize_gateway_specs
 
@@ -27,13 +31,20 @@ class PresetClient:
 
 
 @pytest.fixture
-def preset_client(monkeypatch, tmp_path: Path):
+def preset_client(monkeypatch, tmp_path: Path, request):
     monkeypatch.setenv("TEST_MODE", "true")
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setenv("SINGLE_USER_API_KEY", "test-api-key-1234567890")
     monkeypatch.setenv("SINGLE_USER_FIXED_ID", "1")
 
-    db = MediaDatabase(db_path=str(tmp_path / "Media_DB_v2.db"), client_id="audio-preset-tests")
+    backend = None
+    if getattr(request, "param", None) == "postgres":
+        backend = request.getfixturevalue("pg_restricted_backend")
+    db = MediaDatabase(
+        db_path=str(tmp_path / "Media_DB_v2.db"),
+        client_id="audio-preset-tests",
+        backend=backend,
+    )
     current_user_id = [1]
 
     async def _user():
@@ -166,19 +177,56 @@ def test_audio_presets_reject_duplicate_and_null_names(preset_client: PresetClie
     assert null_name.status_code == 400
 
 
-@pytest.mark.unit
-def test_audio_presets_enforce_per_user_limit(monkeypatch, preset_client: PresetClient):
-    from tldw_Server_API.app.api.v1.endpoints.audio import audio_presets
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "preset_client", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True
+)
+def test_audio_presets_reserve_the_last_owner_slot(monkeypatch, preset_client: PresetClient):
+    db, client = preset_client.db, preset_client.client
+    url = "/api/v1/audio/presets"
+    with db.transaction():
+        default = db.create_audio_preset(user_id="1", kind="tts", name="Default", is_default=True)
+        for index in range(198):
+            db.create_audio_preset(user_id="1", kind="stt", name=f"Saved {index}")
 
-    monkeypatch.setattr(audio_presets, "_MAX_AUDIO_PRESETS_PER_USER", 1)
-    client = preset_client.client
+    # Both HTTP requests arrive at the write transaction while the owner has 199 rows.
+    ready = Barrier(2)
+    transaction = db.transaction
+    connections = []
 
-    first = client.post("/api/v1/audio/presets", json=_tts_payload(name="First preset"))
-    assert first.status_code == 201
+    @contextmanager
+    def paired_transactions():
+        ready.wait(timeout=15)
+        with transaction() as connection:
+            connections.append(connection)
+            # PostgreSQL can open both transactions before either starts admission.
+            if db.backend_type == BackendType.POSTGRESQL:
+                ready.wait(timeout=15)
+            yield connection
 
-    second = client.post("/api/v1/audio/presets", json=_tts_payload(name="Second preset"))
-    assert second.status_code == 409
-    assert "limit reached" in second.json()["detail"]
+    def create(name):
+        return client.post(url, json=_tts_payload(name=name, is_default=False))
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        patch.setattr(db, "transaction", paired_transactions)
+        responses = list(pool.map(create, ["Left", "Right"]))
+
+    assert sorted(response.status_code for response in responses) == [201, 409]
+    assert len(connections) == 2 and connections[0] is not connections[1]
+    winner = next(response.json() for response in responses if response.status_code == 201)
+    loser = next(response.json() for response in responses if response.status_code == 409)
+    assert "200 per user" in loser["detail"]
+    assert client.get(url, params={"limit": 1}).json()["total"] == 200
+    with pytest.raises(ConflictError, match="limit reached"):
+        db.create_audio_preset(user_id="1", kind="tts", name="Rejected default", is_default=True)
+    assert db.get_audio_preset(user_id="1", preset_id=default["id"])["is_default"]
+
+    preset_client.as_user(2)
+    assert create("Independent owner").status_code == 201
+    preset_client.as_user(1)
+    assert client.delete(f"{url}/{winner['id']}").status_code == 204
+    assert create("Reused slot").status_code == 201
+    assert db.count_audio_presets(user_id="1") == 200
 
 
 @pytest.mark.unit
@@ -293,8 +341,7 @@ def test_gateway_tts_preset_round_trips_config_resolved_identity(
         },
     )
     monkeypatch.setattr(
-        audio_presets,
-        "get_tts_config_manager",
+        "tldw_Server_API.app.core.TTS.tts_config.get_tts_config_manager",
         lambda: type("Manager", (), {"get_gateway_specs": lambda self: specs})(),
     )
 
@@ -351,8 +398,7 @@ def test_gateway_tts_preset_rejects_route_authority_fields(
         },
     )
     monkeypatch.setattr(
-        audio_presets,
-        "get_tts_config_manager",
+        "tldw_Server_API.app.core.TTS.tts_config.get_tts_config_manager",
         lambda: type("Manager", (), {"get_gateway_specs": lambda self: specs})(),
     )
 

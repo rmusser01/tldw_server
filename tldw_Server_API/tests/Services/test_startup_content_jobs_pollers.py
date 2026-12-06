@@ -211,6 +211,7 @@ def test_content_jobs_worker_specs_use_expected_names() -> None:
         "presentation_render_jobs_task",
         "standalone_html_generation_jobs_task",
         "research_workspace_output_jobs_task",
+        "ingestion_sources_task",
         "media_ingest_jobs_task",
         "media_ingest_heavy_jobs_task",
         "reading_digest_jobs_task",
@@ -238,6 +239,7 @@ def test_content_jobs_worker_spec_factories_delegate_to_existing_worker_services
         ("presentation_render_jobs_task", "_run_presentation_render_jobs_worker_service"),
         ("standalone_html_generation_jobs_task", "_run_standalone_html_generation_jobs_service"),
         ("research_workspace_output_jobs_task", "_run_research_workspace_output_jobs_worker_service"),
+        ("ingestion_sources_task", "_run_ingestion_sources_worker_service"),
         ("media_ingest_jobs_task", "_run_media_ingest_jobs_worker_service"),
         ("media_ingest_heavy_jobs_task", "_run_media_ingest_heavy_jobs_worker_service"),
         ("reading_digest_jobs_task", "_run_reading_digest_jobs_worker_service"),
@@ -272,6 +274,7 @@ def test_content_jobs_worker_spec_factories_delegate_to_existing_worker_services
         ("presentation_render_jobs_task", "presentation_render_jobs_task-stop"),
         ("standalone_html_generation_jobs_task", "standalone_html_generation_jobs_task-stop"),
         ("research_workspace_output_jobs_task", "research_workspace_output_jobs_task-stop"),
+        ("ingestion_sources_task", "ingestion_sources_task-stop"),
         ("media_ingest_jobs_task", "media_ingest_jobs_task-stop"),
         ("media_ingest_heavy_jobs_task", "media_ingest_heavy_jobs_task-stop"),
         ("reading_digest_jobs_task", "reading_digest_jobs_task-stop"),
@@ -2104,7 +2107,7 @@ async def test_start_vn_asset_jobs_workers_use_stable_defaults(
 
 
 @pytest.mark.asyncio
-async def test_start_media_ingest_jobs_workers_respects_heavy_default_stable_false(
+async def test_start_media_ingest_jobs_workers_defaults_heavy_on_alongside_ordinary_worker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     startup_pollers = _import_startup_content_jobs_pollers()
@@ -2160,7 +2163,7 @@ async def test_start_media_ingest_jobs_workers_respects_heavy_default_stable_fal
         (
             "MEDIA_INGEST_HEAVY_JOBS_WORKER_ENABLED",
             "media-ingest-heavy-jobs",
-            {"default_stable": False},
+            {"default_stable": True},
         ),
     ]
 

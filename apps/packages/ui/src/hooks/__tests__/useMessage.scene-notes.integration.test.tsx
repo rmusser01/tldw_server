@@ -97,7 +97,9 @@ const physical = vi.hoisted(() => {
               row.owner_key,
               row.conversation_id
             ]
-          : row.id
+          : name === "searchTokens"
+            ? [row.token, row.history_id]
+            : row.id
       )
     const collection = (matches: (row: Row) => boolean): Collection => ({
       toArray: async () => structuredClone([...rows.values()].filter(matches)),
@@ -148,7 +150,8 @@ const physical = vi.hoisted(() => {
     "historySelections",
     "historyProjections",
     "compareStates",
-    "forkOperations"
+    "forkOperations",
+    "searchTokens"
   ])
     tables[name] = table(name)
   let transactionTail = Promise.resolve()
@@ -534,6 +537,8 @@ const mountOriginalScene = async (temporary: boolean, enabled: boolean) => {
     await act(async () => {
       expect(
         await saveActorSettingsForChat({
+          historyId: null,
+          serverChatId: null,
           target: target!,
           settings,
           expectedRecord: null
@@ -785,6 +790,8 @@ describe("compact frozen Scene notes through the actual request", () => {
             await act(async () => {
               expect(
                 await saveActorSettingsForChat({
+                  historyId: null,
+                  serverChatId: null,
                   target: consumer.target,
                   settings: { ...consumer.settings, notes: laterNote },
                   expectedRecord: consumer.scene.originalRecord

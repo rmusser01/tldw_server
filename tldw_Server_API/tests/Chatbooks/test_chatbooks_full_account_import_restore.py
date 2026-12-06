@@ -649,7 +649,7 @@ async def test_finalize_account_restore_removes_private_payload_before_return(tm
 
 
 @pytest.mark.asyncio
-async def test_account_restore_delegates_ordered_profile_updates_to_command_service(
+async def test_account_restore_delegates_settings_and_never_restores_the_email(
     monkeypatch,
 ):
     from tldw_Server_API.app.core.AuthNZ import database as database_module
@@ -687,7 +687,6 @@ async def test_account_restore_delegates_ordered_profile_updates_to_command_serv
             captured["scope"] = scope
             return LegacyProfileCommandResult(
                 applied=(
-                    "identity.email",
                     "preferences.audio.voice",
                     "preferences.ui.theme",
                 )
@@ -715,7 +714,6 @@ async def test_account_restore_delegates_ordered_profile_updates_to_command_serv
 
     command = captured["command"]
     assert command.updates == (
-        ("identity.email", "restored@example.com"),
         ("preferences.audio.voice", "alloy"),
         ("preferences.ui.theme", "paper"),
     )
@@ -885,7 +883,15 @@ async def test_service_allows_explicit_chatbook_media_and_embedding_restore_flag
     )
 
     assert success is True, message
-    assert result == {"imported_items": {}, "warnings": []}
+    assert result == {
+        "imported_items": {},
+        "warnings": [],
+        "total_items": 0,
+        "processed_items": 0,
+        "successful_items": 0,
+        "failed_items": 0,
+        "skipped_items": 0,
+    }
 
 
 @pytest.mark.asyncio

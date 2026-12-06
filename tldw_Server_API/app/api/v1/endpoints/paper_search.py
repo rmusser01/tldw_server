@@ -28,7 +28,7 @@ import contextlib
 
 from tldw_Server_API.app.api.v1.API_Deps.backpressure import guard_backpressure_and_quota
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (
     BioRxivFunderPaper,
     BioRxivFunderSearchRequestForm,
@@ -70,7 +70,6 @@ from tldw_Server_API.app.api.v1.schemas.research_schemas import (
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     MediaDbSession,
     MediaWriterLike,
-    get_media_repository,
 )
 from tldw_Server_API.app.core.http_client import (
     RetryPolicy as _RetryPolicy,
@@ -185,9 +184,11 @@ def _ingest_paper_search_media(
 ) -> tuple[Any, Any, Any]:
     """Route paper-search ingest through the repository API for real DB sessions."""
     try:
-        media_writer = get_media_repository(media_db)
+        media_writer = _api.get_media_repository(media_db)
     except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
         media_writer = media_db
+    if isinstance(kwargs.get("safe_metadata"), dict):
+        kwargs["safe_metadata"] = json.dumps(kwargs["safe_metadata"], ensure_ascii=False)
     return media_writer.add_media_with_keywords(
         url=url,
         title=title,
@@ -197,6 +198,16 @@ def _ingest_paper_search_media(
         overwrite=overwrite,
         **kwargs,
     )
+
+
+async def _arxiv_ingest_metadata(arxiv_id: str) -> tuple[dict[str, Any], str]:
+    """Resolve metadata and the download URL from the same Atom response."""
+    try:
+        entry, _ = await asyncio.to_thread(Arxiv.get_arxiv_by_id, arxiv_id)
+    except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
+        entry = None
+    metadata = entry or {}
+    return metadata, metadata.get("pdf_url") or f"https://arxiv.org/pdf/{arxiv_id}.pdf"
 
 
 async def _download_pdf_bytes(
@@ -1074,18 +1085,7 @@ async def arxiv_ingest(
           POST /api/v1/paper-search/arxiv/ingest?arxiv_id=1706.03762&perform_analysis=true
         """
         # Metadata & PDF URL
-        xml_text = Arxiv.fetch_arxiv_xml(arxiv_id) or ""
-        meta = {}
-        if xml_text:
-            try:
-                parsed = Arxiv.parse_arxiv_feed(xml_text.encode("utf-8"))
-                if parsed:
-                    meta = parsed[0]
-            except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                meta = {}
-        pdf_url = Arxiv.fetch_arxiv_pdf_url(arxiv_id)
-        if not pdf_url:
-            pdf_url = f"https://arxiv.org/pdf/{arxiv_id}.pdf"
+        meta, pdf_url = await _arxiv_ingest_metadata(arxiv_id)
         content = await _download_pdf_bytes(pdf_url)
 
         # Process PDF
@@ -2453,6 +2453,7 @@ def _handle_provider_error(err: str) -> None:
 from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (  # noqa: E402
     RepecCitationsResponse,
 )
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 
 
 @router.get(
@@ -2912,6 +2913,82 @@ async def paper_search_wiley_by_doi(params: DOIRequestForm = Depends()):
         raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
 
 
+def _doi_chunk_span(piece: dict[str, Any]) -> tuple[int, int] | None:
+    """Read character offsets from the PDF processor or its older chunk format."""
+    meta = piece.get("metadata") if isinstance(piece.get("metadata"), dict) else {}
+    start = piece.get("start_char", meta.get("start_offset", meta.get("start_index")))
+    end = piece.get("end_char", meta.get("end_offset", meta.get("end_index")))
+    if isinstance(start, int) and isinstance(end, int) and 0 <= start < end:
+        return start, end
+    return None
+
+
+def _legacy_doi_text(pieces: list[dict[str, Any]]) -> str | None:
+    """Reconstruct an older chunk-only result, deduplicating known source spans."""
+    spans = [_doi_chunk_span(piece) for piece in pieces]
+    if not any(spans):
+        return "\n\n".join(piece["text"] for piece in pieces) or None
+    parts = []
+    cursor = 0
+    for piece, span in zip(pieces, spans):
+        if span is None:
+            return None
+        start, end = span
+        text = piece["text"]
+        if start > cursor or end - start != len(text):
+            return None
+        if end > cursor:
+            parts.append(text[cursor - start:])
+            cursor = end
+    body = "".join(parts)
+    if any(span is None or body[span[0]:span[1]] != piece["text"] for piece, span in zip(pieces, spans)):
+        return None
+    return body
+
+
+def _doi_paper_document(result: dict[str, Any], chunking: bool) -> tuple[str | None, list[dict[str, Any]] | None]:
+    """Keep the PDF body independent of its overlapping retrieval chunks."""
+    if str(result.get("status", "")).lower() in {"error", "cancelled"}:
+        return None, None
+    text_fields = ("content", "transcript", "text")
+    body = None
+    for key in text_fields:
+        value = result.get(key)
+        if isinstance(value, str) and value.strip():
+            body = value
+            break
+    if body and not chunking:
+        return body, None
+
+    pieces = [
+        piece for piece in (result.get("chunks") or [])
+        if isinstance(piece, dict) and isinstance(piece.get("text"), str) and piece["text"].strip()
+    ]
+    if body is None and not any(key in result for key in text_fields):
+        body = _legacy_doi_text(pieces)
+    if not body or not chunking or not pieces:
+        return body, None
+
+    from tldw_Server_API.app.core.Chunking.chunker import Chunker
+
+    rows = []
+    for piece in pieces:
+        text = piece["text"]
+        meta = piece.get("metadata") if isinstance(piece.get("metadata"), dict) else {}
+        span = _doi_chunk_span(piece)
+        # A generated heading or analyzed excerpt may have no literal source span.
+        if span is not None and span[1] <= len(body) and body[span[0]:span[1]] == text:
+            start, end = span
+        else:
+            start, end = (0, len(body)) if text == body else (None, None)
+        kind = piece.get("chunk_type") or meta.get("chunk_type") or meta.get("paragraph_kind")
+        rows.append({
+            "text": text, "start_char": start, "end_char": end,
+            "chunk_type": Chunker.normalize_chunk_type(kind) or "text", "metadata": meta,
+        })
+    return body, rows
+
+
 @router.post(
     "/ingest/by-doi",
     summary="Resolve OA by DOI via Unpaywall, download PDF, process, and persist",
@@ -2989,57 +3066,14 @@ async def ingest_by_doi(
             ocr_prompt_preset=ocr_prompt_preset,
         )
 
-        content_for_db = None
-        analysis_for_db = None
-        meta = {}
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_doi_paper_document, result, perform_chunking)
+        if not content_for_db:
+            raise HTTPException(status_code=422, detail="PDF processing returned no usable document text")
+        analysis_for_db = result.get("summary") or result.get("analysis")
+        meta = result.get("metadata") or {}
         smj = {"provider": "unpaywall", "doi": doi, "pdf_url": pdf_url}
-        try:
-            if result.get("chunks"):
-                content_for_db = "\n\n".join([ch.get("text", "") for ch in result.get("chunks", [])])
-            else:
-                content_for_db = result.get("text") or None
-            analysis_for_db = result.get("analysis") or None
-            meta = result.get("metadata") or {}
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            pass
-
         title_for_db = title or meta.get("title") or doi
         author_for_db = author or meta.get("author") or None
-
-        # Prepare chunk rows if present
-        chunks_for_sql = None
-        try:
-            if perform_chunking and result.get("chunks"):
-                from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                _ck = _Chunker()
-                _flat = _ck.chunk_text_hierarchical_flat(
-                    content_for_db,
-                    method=chunk_method or "sentences",
-                    max_size=chunk_size,
-                    overlap=chunk_overlap,
-                )
-                _kind_map = {
-                    'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                    'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                }
-                chunks_for_sql = []
-                for _it in _flat:
-                    _md = _it.get('metadata') or {}
-                    _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                    _small = {}
-                    if _md.get('ancestry_titles'):
-                        _small['ancestry_titles'] = _md.get('ancestry_titles')
-                    if _md.get('section_path'):
-                        _small['section_path'] = _md.get('section_path')
-                    chunks_for_sql.append({
-                        'text': _it.get('text',''),
-                        'start_char': _md.get('start_offset'),
-                        'end_char': _md.get('end_offset'),
-                        'chunk_type': _ctype,
-                        'metadata': _small,
-                    })
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            chunks_for_sql = None
 
         media_id, media_uuid, msg = await loop.run_in_executor(
             None,
@@ -3294,27 +3328,7 @@ async def ingest_batch(
 
             # 3) arXiv path
             if arxiv_id and not pdf_url:
-                # Best-effort XML for title/author
-                xml_text = None
-                try:
-                    xml_text = Arxiv.fetch_arxiv_xml(arxiv_id) or ""
-                except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                    xml_text = None
-                meta = {}
-                if xml_text:
-                    try:
-                        parsed = Arxiv.parse_arxiv_feed(xml_text.encode("utf-8"))
-                        if parsed:
-                            meta = parsed[0]
-                    except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                        meta = {}
-                pdf_guess = None
-                try:
-                    pdf_guess = Arxiv.fetch_arxiv_pdf_url(arxiv_id)
-                except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                    pdf_guess = None
-                if not pdf_guess:
-                    pdf_guess = f"https://arxiv.org/pdf/{arxiv_id}.pdf"
+                meta, pdf_guess = await _arxiv_ingest_metadata(arxiv_id)
                 content = await _download_pdf_bytes(pdf_guess)
                 result = await process_pdf_task(
                     file_bytes=content,
@@ -3452,19 +3466,16 @@ async def ingest_batch(
                 ocr_output_format=payload.ocr_output_format,
                 ocr_prompt_preset=payload.ocr_prompt_preset,
             )
-            content_for_db = None
-            analysis_for_db = None
+            content_for_db, chunks_for_sql = await asyncio.to_thread(_doi_paper_document, result, payload.perform_chunking)
+            if not content_for_db:
+                return IngestBatchResultItem(
+                    doi=doi, pdf_url=pdf_url, success=False, error="PDF processing returned no usable document text",
+                )
+            analysis_for_db = result.get("summary") or result.get("analysis")
+            meta = result.get("metadata") or {}
             smj = {"provider": "batch", "doi": doi, "pdf_url": pdf_url}
-            try:
-                if result.get("chunks"):
-                    content_for_db = "\n\n".join([ch.get("text", "") for ch in result.get("chunks", [])])
-                else:
-                    content_for_db = result.get("text") or None
-                analysis_for_db = result.get("analysis") or None
-            except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                pass
-            title_for_db = title or doi or (pdf_url.split('/')[-1] if pdf_url else "Document")
-            author_for_db = author or None
+            title_for_db = title or meta.get("title") or doi or (pdf_url.split('/')[-1] if pdf_url else "Document")
+            author_for_db = author or meta.get("author") or None
             media_id, media_uuid, msg = await loop.run_in_executor(
                 None,
                 lambda: _ingest_paper_search_media(
@@ -3481,7 +3492,7 @@ async def ingest_batch(
                     author=author_for_db,
                     overwrite=False,
                     chunk_options={"method": payload.chunk_method or "sentences", "max_size": payload.chunk_size, "overlap": payload.chunk_overlap} if payload.perform_chunking else None,
-                    chunks=None,
+                    chunks=chunks_for_sql,
                 )
             )
             return IngestBatchResultItem(doi=doi, pdf_url=pdf_url, pmcid=pmcid, arxiv_id=arxiv_id, success=True, media_id=media_id, media_uuid=media_uuid)

@@ -80,10 +80,11 @@ def is_truthy(value: str | None) -> bool:
     return _env_truthy(value)
 
 
-def env_flag_enabled(name: str) -> bool:
-    """Return True when the named environment variable is truthy."""
+def env_flag_enabled(name: str, *, default: bool = False) -> bool:
+    """Parse an environment flag, using the default only when unset."""
     try:
-        return _env_truthy(os.getenv(name))
+        value = os.getenv(name)
+        return default if value is None else _env_truthy(value)
     except Exception:
         return False
 
@@ -108,6 +109,17 @@ def is_explicit_pytest_runtime() -> bool:
         return bool(str(os.getenv("PYTEST_CURRENT_TEST") or "").strip())
     except Exception:
         return False
+
+
+def is_test_context() -> bool:
+    """TEST_MODE, TLDW_TEST_MODE or TESTING is on, or pytest is running a test.
+
+    The one replacement for the modules' private "is this a test" predicates
+    (TASK-13950.19). validate_test_runtime_flags() refuses the three flags outside
+    pytest, so in a started server this is is_explicit_pytest_runtime(). That guard runs
+    from the server lifespan only: in CLIs and scripts TESTING/TEST_MODE still count.
+    """
+    return is_test_mode() or env_flag_enabled("TESTING") or is_explicit_pytest_runtime()
 
 
 def audio_imports_enabled_for_runtime() -> bool:

@@ -138,8 +138,7 @@ def _notes_app(
     app.dependency_overrides[notes_endpoint.get_request_user] = _user_override
     app.dependency_overrides[notes_endpoint.get_rate_limiter_dep] = lambda: _NoopRateLimiter()
     monkeypatch.setattr(
-        notes_endpoint,
-        "get_active_server_origin_sync_service_for_user",
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
         lambda user_id: sync_service,
         raising=False,
     )
@@ -1337,26 +1336,18 @@ def test_active_sync_m1_only_import_bulk_and_keyword_links_fail_closed(
 ) -> None:
     client = _notes_app(monkeypatch, chacha_db=chacha_db, sync_service=sync_service)
 
-    import_response = client.post(
-        "/api/v1/notes/import",
-        json={
-            "duplicate_strategy": "overwrite",
-            "items": [
-                {
-                    "format": "json",
-                    "content": json.dumps(
-                        [{"id": "import-sync-1", "title": "Imported", "content": "Via import."}]
-                    ),
-                }
-            ],
-        },
-    )
-    assert import_response.status_code == 409
-    assert (
-        import_response.json()["detail"]["error_code"]
-        == "notes_organization_sync_domains_incomplete"
-    )
-    assert chacha_db.get_note_by_id("import-sync-1") is None
+    row = {"id": "import-sync-1", "title": "Imported", "content": "Via import."}
+    for imported in (row, {**row, "keywords": ["beta"]}):
+        import_response = client.post(
+            "/api/v1/notes/import",
+            json={
+                "duplicate_strategy": "overwrite",
+                "items": [{"format": "json", "content": json.dumps([imported])}],
+            },
+        )
+        assert import_response.status_code == 409
+        assert import_response.json()["detail"]["error_code"] == "notes_organization_sync_domains_incomplete"
+        assert chacha_db.get_note_by_id("import-sync-1") is None
 
     bulk_response = client.post(
         "/api/v1/notes/bulk",

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import hashlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any
 
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputOptions,
     parse_structured_output,
 )
-from tldw_Server_API.app.core.Research.providers.synthesis import SynthesisProvider
+from tldw_Server_API.app.core.Research.providers.synthesis import (
+    MAX_PROMPT_NOTES,
+    MAX_PROMPT_SOURCES,
+    SynthesisProvider,
+)
 
 from .models import (
     ResearchEvidenceNote,
@@ -44,6 +48,50 @@ def _normalize_string_list(value: Any) -> list[str]:
 
 def _fallback_reason(exc: Exception) -> str:
     return str(exc).strip() or exc.__class__.__name__
+
+
+def _provider_claim_notes(
+    item: dict[str, Any],
+    *,
+    text: str,
+    focus_area: str,
+    cited_sources: set[str],
+    notes_by_id: dict[str, ResearchEvidenceNote],
+    section_note_ids: set[str],
+    claim_counts: Counter[tuple[str, str]],
+) -> list[str]:
+    """Validate authored note references or recover an unambiguous older claim."""
+    if "supporting_note_ids" in item:
+        raw_ids = item["supporting_note_ids"]
+        if not isinstance(raw_ids, list) or not all(isinstance(i, str) and i.strip() for i in raw_ids):
+            raise ValueError("supporting_note_ids must be an array of note IDs")
+        note_ids = _normalize_string_list(raw_ids)
+        for note_id in note_ids:
+            note = notes_by_id.get(note_id)
+            if note is None:
+                raise ValueError(f"unknown note_id: {note_id}")
+            if note.source_id not in cited_sources or note.focus_area != focus_area:
+                raise ValueError(f"note_id outside the claim's cited sources or focus area: {note_id}")
+        return note_ids
+
+    if not text:
+        return []
+    eligible = [
+        note for note in notes_by_id.values()
+        if note.source_id in cited_sources and note.focus_area == focus_area
+    ]
+    normalized_text = " ".join(text.split())
+    matching = [note.note_id for note in eligible if " ".join(note.text.split()) == normalized_text]
+    if matching:
+        return matching if len(matching) == 1 else []
+    # Older providers named notes on the outline. A paraphrase can inherit one
+    # only when the source, section note and claim each have a single match.
+    if len(cited_sources) == 1:
+        source_id, = cited_sources
+        section_matches = [note.note_id for note in eligible if note.note_id in section_note_ids]
+        if len(section_matches) == 1 and claim_counts[(focus_area, source_id)] == 1:
+            return section_matches
+    return []
 
 
 _CONTRADICTION_MARKERS = (
@@ -129,41 +177,36 @@ class ResearchSynthesizer:
         outline_seed: list[dict[str, str]] | None = None,
         approved_outline_locked: bool = False,
     ) -> ResearchSynthesisResult:
-        deterministic = self._synthesize_deterministic(
+        mode = "deterministic_outline_locked" if approved_outline_locked else "deterministic"
+        fallback_reason = None
+        synthesis_config = {} if approved_outline_locked else self._resolve_synthesis_config(provider_config)
+        if str(synthesis_config.get("provider") or "").strip() and str(synthesis_config.get("model") or "").strip():
+            try:
+                payload = await self._synthesis_provider.summarize(
+                    plan=plan,
+                    source_registry=source_registry,
+                    evidence_notes=evidence_notes,
+                    collection_summary=collection_summary,
+                    config=synthesis_config,
+                )
+                return self._build_provider_result(
+                    payload=payload,
+                    plan=plan,
+                    source_registry=source_registry,
+                    evidence_notes=evidence_notes,
+                )
+            except Exception as exc:
+                mode = "deterministic_fallback"
+                fallback_reason = _fallback_reason(exc)
+
+        result = self._synthesize_deterministic(
             plan=plan,
             source_registry=source_registry,
             evidence_notes=evidence_notes,
             collection_summary=collection_summary,
             outline_seed=outline_seed,
         )
-        if approved_outline_locked:
-            return self._with_summary_mode(deterministic, mode="deterministic_outline_locked")
-        synthesis_config = self._resolve_synthesis_config(provider_config)
-        provider = str(synthesis_config.get("provider") or "").strip()
-        model = str(synthesis_config.get("model") or "").strip()
-        if not provider or not model:
-            return self._with_summary_mode(deterministic, mode="deterministic")
-
-        try:
-            payload = await self._synthesis_provider.summarize(
-                plan=plan,
-                source_registry=source_registry,
-                evidence_notes=evidence_notes,
-                collection_summary=collection_summary,
-                config=synthesis_config,
-            )
-            return self._build_provider_result(
-                payload=payload,
-                plan=plan,
-                source_registry=source_registry,
-                evidence_notes=evidence_notes,
-            )
-        except Exception as exc:
-            return self._with_summary_mode(
-                deterministic,
-                mode="deterministic_fallback",
-                fallback_reason=_fallback_reason(exc),
-            )
+        return self._with_summary_mode(result, mode=mode, fallback_reason=fallback_reason)
 
     @staticmethod
     def _resolve_synthesis_config(provider_config: dict[str, Any] | None) -> dict[str, Any]:
@@ -191,11 +234,7 @@ class ResearchSynthesizer:
         trust_by_source_id = {entry["source_id"]: entry for entry in source_trust}
         contradictions = _extract_contradictions(evidence_notes)
 
-        note_lookup: dict[tuple[str, str], list[ResearchEvidenceNote]] = defaultdict(list)
-        fallback_note_lookup: dict[str, list[ResearchEvidenceNote]] = defaultdict(list)
-        for note in evidence_notes:
-            note_lookup[(note.source_id, note.focus_area)].append(note)
-            fallback_note_lookup[note.source_id].append(note)
+        notes_by_id = {note.note_id: note for note in evidence_notes}
 
         verified_claims: list[ResearchSynthesizedClaim] = []
         unsupported_claims: list[dict[str, Any]] = []
@@ -208,25 +247,19 @@ class ResearchSynthesizer:
             trust_label_counts[str(entry["trust_label"])] += 1
 
         for claim in claims:
-            supporting_notes: list[ResearchEvidenceNote] = []
-            for source_id in claim.source_ids:
-                supporting_notes.extend(note_lookup.get((source_id, claim.focus_area), []))
-            if not supporting_notes:
-                for source_id in claim.source_ids:
-                    supporting_notes.extend(fallback_note_lookup.get(source_id, []))
-
-            supporting_note_ids = list(dict.fromkeys(note.note_id for note in supporting_notes))
+            supporting_note_ids = claim.supporting_note_ids
+            supporting_sources = dict.fromkeys(notes_by_id[note_id].source_id for note_id in supporting_note_ids)
             trust_labels = list(
                 dict.fromkeys(
                     trust_by_source_id[source_id]["trust_label"]
-                    for source_id in claim.source_ids
+                    for source_id in supporting_sources
                     if source_id in trust_by_source_id
                 )
             )
             snapshot_policies = list(
                 dict.fromkeys(
                     trust_by_source_id[source_id]["snapshot_policy"]
-                    for source_id in claim.source_ids
+                    for source_id in supporting_sources
                     if source_id in trust_by_source_id
                 )
             )
@@ -236,7 +269,7 @@ class ResearchSynthesizer:
                 warnings.append("no_supporting_notes")
             elif any(label in {"local_corpus", "primary_source"} for label in trust_labels):
                 support_level = "strong"
-            elif len(set(claim.source_ids)) >= 2 or len(supporting_note_ids) >= 2:
+            elif len(supporting_sources) >= 2:
                 support_level = "strong"
             elif all(policy == "metadata_only" for policy in snapshot_policies) and snapshot_policies:
                 support_level = "limited"
@@ -317,8 +350,15 @@ class ResearchSynthesizer:
         if not isinstance(parsed, dict):
             raise ValueError("synthesis payload must be a JSON object")
 
-        source_index = {source.source_id: source for source in source_registry}
-        note_index = {note.note_id: note for note in evidence_notes}
+        # Other injected providers receive both full lists. Only the built-in
+        # provider renders this bounded source catalog and note window.
+        shown_sources = source_registry
+        shown_notes = evidence_notes
+        if isinstance(self._synthesis_provider, SynthesisProvider):
+            shown_sources = source_registry[:MAX_PROMPT_SOURCES]
+            shown_notes = evidence_notes[:MAX_PROMPT_NOTES]
+        source_index = {source.source_id for source in shown_sources}
+        note_index = {note.note_id: note for note in shown_notes}
         unknown_source_ids: set[str] = set()
         unknown_note_ids: set[str] = set()
 
@@ -349,6 +389,18 @@ class ResearchSynthesizer:
                 )
             )
 
+        section_note_ids: dict[str, set[str]] = defaultdict(set)
+        for section in outline_sections:
+            for note_id in section.note_ids:
+                note = note_index.get(note_id)
+                if note and note.source_id in section.source_ids and note.focus_area == section.focus_area:
+                    section_note_ids[section.focus_area].add(note_id)
+        claim_counts = Counter(
+            (str(item.get("focus_area") or "").strip(), source_id)
+            for item in claims_payload
+            if isinstance(item, dict)
+            for source_id in _normalize_string_list(item.get("source_ids"))
+        )
         claims: list[ResearchSynthesizedClaim] = []
         for item in claims_payload:
             if not isinstance(item, dict):
@@ -368,6 +420,16 @@ class ResearchSynthesizer:
                 citations.append({"source_id": source_id})
                 if source_id not in source_index:
                     unknown_source_ids.add(source_id)
+            cited_sources = {citation["source_id"] for citation in citations}.intersection(source_ids)
+            note_ids = _provider_claim_notes(
+                item,
+                text=text,
+                focus_area=focus_area,
+                cited_sources=cited_sources,
+                notes_by_id=note_index,
+                section_note_ids=section_note_ids[focus_area],
+                claim_counts=claim_counts,
+            )
             claims.append(
                 ResearchSynthesizedClaim(
                     claim_id=str(item.get("claim_id") or f"clm_{_stable_digest(text, *source_ids)[:12]}"),
@@ -375,6 +437,7 @@ class ResearchSynthesizer:
                     focus_area=focus_area,
                     source_ids=source_ids,
                     citations=citations,
+                    supporting_note_ids=note_ids,
                     confidence=float(item.get("confidence") or 0.0),
                 )
             )
@@ -400,7 +463,10 @@ class ResearchSynthesizer:
             if unresolved not in unresolved_questions:
                 unresolved_questions.append(unresolved)
 
-        summary = dict(parsed.get("summary") or {})
+        summary_payload = parsed.get("summary")
+        if summary_payload is not None and not isinstance(summary_payload, dict):
+            raise ValueError("synthesis_summary_must_be_object")
+        summary = dict(summary_payload or {})
         summary.update(
             {
                 "mode": "llm_backed",
@@ -557,6 +623,7 @@ class ResearchSynthesizer:
                         focus_area=focus_area,
                         source_ids=[note.source_id],
                         citations=[{"source_id": note.source_id}],
+                        supporting_note_ids=[note.note_id],
                         confidence=float(note.confidence),
                     )
                 )

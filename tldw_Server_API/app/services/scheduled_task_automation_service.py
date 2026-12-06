@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-import sqlite3
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from uuid import uuid4
@@ -30,11 +30,11 @@ from tldw_Server_API.app.api.v1.schemas.scheduled_tasks_automation_schemas impor
     ScheduledTaskRunNowResponse,
     ScheduledTaskRunResponse,
 )
-from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import (
-    apply_llm_provider_overrides_to_listing,
-    validate_provider_override,
-)
 from tldw_Server_API.app.core.AuthNZ.permissions import TASKS_CONTROL
+from tldw_Server_API.app.core.DB_Management.Automation_Message_Store_DB import (
+    AutomationMessageStore,
+    AutomationMessageStoreError,
+)
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import (
     AuditEventRow,
     DefinitionRow,
@@ -42,12 +42,12 @@ from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import (
     ScheduledTasksDatabase,
     ScheduledTasksTransaction,
 )
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+    apply_llm_provider_overrides_to_listing,
+    validate_provider_override,
+)
 from tldw_Server_API.app.core.Scheduled_Tasks.automation_executors import (
     _config_section as _automation_config_section,
-)
-from tldw_Server_API.app.core.DB_Management.Automation_Message_Store_DB import (
-    AutomationMessageStore,
-    AutomationMessageStoreError,
 )
 from tldw_Server_API.app.core.Scheduled_Tasks.execution_certification import (
     AgentAutomationAdmission,
@@ -172,7 +172,7 @@ def _bound_execution_target_findings(
 
     Severity: an unusable pinned provider (not configured on this server),
     an admin-disabled provider, or a model outside the admin override's
-    ``allowed_models`` are ERRORS; a model merely absent from the resolved
+    ``allowed_models`` or on its ``denied_models`` are ERRORS; a model merely absent from the resolved
     provider's known list is a WARNING (model lists drift and passthrough
     providers accept new names -- the run may still succeed).
 
@@ -245,7 +245,7 @@ def _bound_execution_target_findings(
             # a disabled provider to input.provider, a blocked model to
             # input.model (falling back to the provider when the model rode
             # the resolved default, since nothing was pinned there).
-            if error_code == "model_not_allowed" and model is not None:
+            if error_code in {"model_not_allowed", "model_denied"} and model is not None:
                 field = "input.model"
             else:
                 field = "input.provider"
@@ -527,7 +527,7 @@ class ScheduledTaskAutomationService:
         """
 
         errors, _warnings = _bound_execution_target_findings(input_map)
-        hard_codes = {"unusable", "provider_disabled", "model_not_allowed"}
+        hard_codes = {"unusable", "provider_disabled", "model_not_allowed", "model_denied"}
         hard = [error for error in errors if error.get("code") in hard_codes]
         if hard:
             detail = "; ".join(
@@ -954,8 +954,7 @@ class ScheduledTaskAutomationService:
         ``definition_disabled`` (a manual trigger must not silently
         resurrect a definition the owner paused).
         """
-        from datetime import datetime
-        from datetime import timezone as _tz
+        from datetime import datetime, timezone as _tz
 
         from tldw_Server_API.app.core.Jobs.manager import JobManager
         from tldw_Server_API.app.services.scheduled_task_automation_scheduler import (

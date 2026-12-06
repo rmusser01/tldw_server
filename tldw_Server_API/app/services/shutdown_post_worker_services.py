@@ -17,16 +17,18 @@ class PostWorkerNonWorkerCleanupHandles:
 async def run_shutdown_post_worker_non_worker_cleanup(
     *,
     guard_exceptions: tuple[type[BaseException], ...],
+    personalization_lifecycle_owned: bool = False,
 ) -> PostWorkerNonWorkerCleanupHandles:
     """Run post-worker cleanup that is not owned by lifecycle worker handles."""
-    try:
-        await _shutdown_personalization_consolidation(
-            guard_exceptions=guard_exceptions,
-        )
-    except guard_exceptions as exc:
-        logger.bind(error_type=type(exc).__name__).debug(
-            "Post-worker personalization cleanup skipped after guarded exception"
-        )
+    if not personalization_lifecycle_owned:
+        try:
+            await _shutdown_personalization_consolidation(
+                guard_exceptions=guard_exceptions,
+            )
+        except guard_exceptions as exc:
+            logger.bind(error_type=type(exc).__name__).debug(
+                "Post-worker personalization cleanup skipped after guarded exception"
+            )
     try:
         _close_cached_optional_workflows_db()
     except guard_exceptions as exc:
@@ -59,7 +61,7 @@ def _close_cached_optional_workflows_db() -> None:
 
 
 async def _shutdown_llm_provider_override_recovery() -> None:
-    from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import (
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
         shutdown_llm_provider_override_recovery,
     )
 

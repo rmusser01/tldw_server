@@ -74,7 +74,7 @@ const degradedReasonLabels: Record<
   string
 > = {
   invalid_default: "Invalid default",
-  permission_denied: "Permission denied",
+  permission_denied: getDesignSystemState("permission_denied").label,
   persona_deleted: "Persona deleted",
   persona_feature_disabled: "Persona feature disabled",
   persona_unavailable: "Persona unavailable",

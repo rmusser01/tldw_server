@@ -18,6 +18,7 @@ export const ITEM_PAGE_SIZE = 25
 export const ITEM_PAGE_SIZE_OPTIONS = [20, 25, 50, 100] as const
 export const ITEMS_PAGE_SIZE_STORAGE_KEY = "watchlists:items:page-size"
 export const ITEMS_SORT_MODE_STORAGE_KEY = "watchlists:items:sort-mode"
+export const ITEMS_GROUP_STORIES_STORAGE_KEY = "watchlists:items:group-stories"
 export const ITEMS_VIEW_PRESETS_STORAGE_KEY = "watchlists:items:view-presets"
 export const DEFAULT_ITEMS_SORT_MODE = "newest"
 
@@ -91,9 +92,9 @@ export const normalizeItemsSortMode = (value: unknown): ItemsSortMode => {
 
 export const toServerItemSortMode = (value: unknown): ScrapedItemSortMode => {
   const normalized = normalizeItemsSortMode(value)
-  if (normalized === "oldest") return "created_asc"
+  if (normalized === "oldest") return "published_asc"
   if (normalized === "unreadFirst") return "unread_first"
-  return "created_desc"
+  return "published_desc"
 }
 
 const uniquePresetsById = (
@@ -495,4 +496,37 @@ export const extractImageUrl = (value: string | null | undefined): string | null
   }
 
   return null
+}
+
+export interface ArrangedStories<T> {
+  items: T[]
+  /** How many feeds report the story that starts at this update. */
+  feedsByFirstItem: Map<number, number>
+  storyItemIds: Set<number>
+}
+
+/** Puts each story's updates together, where its first update stood. */
+export const arrangeByStory = <T extends { id: number; source_id: number }>(
+  items: T[],
+  stories: number[][]
+): ArrangedStories<T> => {
+  const byId = new Map(items.map((item) => [item.id, item]))
+  const members = new Map<number, T[]>()
+  const storyItemIds = new Set<number>()
+  const feedsByFirstItem = new Map<number, number>()
+
+  stories.forEach((ids) => {
+    const story = ids.map((id) => byId.get(id)).filter((item): item is T => item !== undefined)
+    if (story.length < 2) return
+    members.set(story[0].id, story)
+    feedsByFirstItem.set(story[0].id, new Set(story.map((item) => item.source_id)).size)
+    story.forEach((item) => storyItemIds.add(item.id))
+  })
+
+  if (members.size === 0) return { items, feedsByFirstItem, storyItemIds }
+  return {
+    items: items.flatMap((item) => members.get(item.id) ?? (storyItemIds.has(item.id) ? [] : [item])),
+    feedsByFirstItem,
+    storyItemIds
+  }
 }

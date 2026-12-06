@@ -150,10 +150,44 @@ def test_docker_cancel_failure_retains_tracking(monkeypatch):
 
     monkeypatch.setattr(module.DockerRunner, "_active_cid", {"retained": "container"})
     monkeypatch.setattr(module.DockerRunner, "_is_container_running", lambda _: True)
-    monkeypatch.setattr(module.subprocess, "run", Mock(return_value=SimpleNamespace(returncode=1)))
+    run_mock = Mock(return_value=SimpleNamespace(returncode=1))
+    monkeypatch.setattr(module.subprocess, "run", run_mock)
     monkeypatch.setattr(module.app_settings, "SANDBOX_CANCEL_GRACE_SECONDS", 0, raising=False)
+    monkeypatch.setattr(module.DockerRunner, "_KILL_CONFIRM_TIMEOUT_SEC", 0.02)
+    monkeypatch.setattr(module.DockerRunner, "_KILL_CONFIRM_POLL_SEC", 0.005)
     assert module.DockerRunner.cancel_run("retained") is False
     assert module.DockerRunner._active_cid["retained"] == "container"
+    assert not any(call.args[0][:3] == ["docker", "rm", "-f"] for call in run_mock.call_args_list)
+
+
+def test_docker_cancel_polls_post_sigkill_until_container_stops(monkeypatch):
+    from tldw_Server_API.app.core.Sandbox.runners import docker_runner as module
+
+    monkeypatch.setattr(module.DockerRunner, "_active_cid", {"delayed-kill": "container-delayed"})
+    monkeypatch.setattr(module.DockerRunner, "_egress_net", {})
+    monkeypatch.setattr(module.DockerRunner, "_egress_label", {})
+    # Still running after TERM grace, still running immediately after SIGKILL, stopped on next poll.
+    running_states = iter([True, True, False])
+    monkeypatch.setattr(module.DockerRunner, "_is_container_running", lambda _: next(running_states))
+    run_calls: list[list[str]] = []
+
+    def fake_run(args, **kwargs):
+        del kwargs
+        run_calls.append(list(args))
+        return SimpleNamespace(returncode=0)
+
+    cleanup = Mock()
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module.DockerRunner, "_cleanup_egress_resources", cleanup)
+    monkeypatch.setattr(module.app_settings, "SANDBOX_CANCEL_GRACE_SECONDS", 0, raising=False)
+    monkeypatch.setattr(module.DockerRunner, "_KILL_CONFIRM_TIMEOUT_SEC", 1.0)
+    monkeypatch.setattr(module.DockerRunner, "_KILL_CONFIRM_POLL_SEC", 0.005)
+
+    assert module.DockerRunner.cancel_run("delayed-kill") is True
+    assert ["docker", "kill", "container-delayed"] in run_calls
+    assert ["docker", "rm", "-f", "container-delayed"] in run_calls
+    assert "delayed-kill" not in module.DockerRunner._active_cid
+    cleanup.assert_called_once()
 
 
 def test_docker_inspection_failure_is_not_evidence_of_termination(monkeypatch):
@@ -271,7 +305,7 @@ def test_service_persists_backend_identity_before_launch_and_updates_actual_id()
 
     def launch():
         saved = store.get_run("launch")
-        assert saved.backend_id == "launch"
+        assert saved.backend_id is None
         assert saved.backend_owner == service._backend_host_identity()
         spec.on_backend_started("actual-backend")
         assert store.get_run("launch").backend_id == "actual-backend"
@@ -279,6 +313,71 @@ def test_service_persists_backend_identity_before_launch_and_updates_actual_id()
 
     assert service._run_with_claim_lease("launch", launch, spec=spec) == "executed"
     assert spec.on_backend_started is None
+
+
+@pytest.mark.parametrize(
+    ("runtime", "expected_backend_id"),
+    [
+        (RuntimeType.docker, "tldw-sbx-run-1234567890abcdef"),
+        (RuntimeType.lima, "tldw-sbx-run-12345678"),
+        (RuntimeType.vz_linux, None),
+        (RuntimeType.seatbelt, None),
+        (RuntimeType.worktree, None),
+    ],
+)
+def test_service_prelaunch_backend_id_only_for_deterministic_runtimes(runtime, expected_backend_id):
+    from tldw_Server_API.app.core.Sandbox.models import RunSpec
+
+    run_id = "run-1234567890abcdef"
+    store = InMemoryStore()
+    store.put_run("user", RunStatus(id=run_id, phase=RunPhase.starting, runtime=runtime))
+    service = SandboxService.__new__(SandboxService)
+    service._claim_worker_id = "worker"
+    service._orch = SimpleNamespace(
+        get_run=store.get_run, update_run=lambda _id, status: store.update_run(status),
+        renew_run_claim=Mock(return_value=True),
+    )
+    spec = RunSpec(session_id=None, runtime=runtime, base_image="ubuntu", command=["true"])
+
+    def launch():
+        saved = store.get_run(run_id)
+        assert saved.backend_id == expected_backend_id
+        assert saved.backend_owner == service._backend_host_identity()
+        return "ok"
+
+    assert service._run_with_claim_lease(run_id, launch, spec=spec) == "ok"
+
+
+def test_cancelling_vz_run_before_on_backend_started_never_terminates_bogus_run_id(monkeypatch):
+    from tldw_Server_API.app.core.Sandbox.models import RunSpec
+    from tldw_Server_API.app.core.Sandbox.runners.vz_linux_runner import VZLinuxRunner
+
+    store = InMemoryStore()
+    store.put_run("user", RunStatus(id="pre-vm-run", phase=RunPhase.starting, runtime=RuntimeType.vz_linux))
+    service = SandboxService.__new__(SandboxService)
+    service._claim_worker_id = "worker"
+    service._orch = SimpleNamespace(
+        get_run=store.get_run,
+        update_run=lambda _id, status: store.update_run(status),
+        cancel_queued_run=Mock(return_value=False),
+        renew_run_claim=Mock(return_value=True),
+    )
+    monkeypatch.setattr(VZLinuxRunner, "_active_vm", {})
+    helper = Mock()
+    monkeypatch.setattr(VZLinuxRunner, "helper_client_cls", staticmethod(lambda: helper))
+    hub = Mock()
+    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.service.get_hub", lambda: hub)
+    spec = RunSpec(session_id=None, runtime=RuntimeType.vz_linux, base_image="ubuntu", command=["true"])
+
+    def launch():
+        assert store.get_run("pre-vm-run").backend_id is None
+        assert service.cancel_run("pre-vm-run") is False
+        assert store.get_run("pre-vm-run").phase == RunPhase.starting
+        helper.terminate_vm.assert_not_called()
+        return "still-launching"
+
+    assert service._run_with_claim_lease("pre-vm-run", launch, spec=spec) == "still-launching"
+    helper.terminate_vm.assert_not_called()
 
 
 def test_background_unconfirmed_workload_does_not_emit_end_or_completion_audit(monkeypatch):

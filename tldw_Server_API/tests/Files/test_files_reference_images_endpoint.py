@@ -71,7 +71,7 @@ class ReadFailingStorage:
 
 
 @pytest.fixture()
-def client_with_user(monkeypatch):
+def client_with_user(monkeypatch, fresh_services):
     async def override_user():
         return User(id=321, username="tester", email=None, is_active=True)
 
@@ -92,11 +92,11 @@ def client_with_user(monkeypatch):
     app = None
     try:
         from importlib import import_module, reload
-        from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
         from tldw_Server_API.app.core.AuthNZ.initialize import ensure_single_user_rbac_seed_if_needed
         from tldw_Server_API.app.core.DB_Management.Users_DB import reset_users_db
+        from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
-        asyncio.run(reset_db_pool())
+        reset_settings()
         asyncio.run(reset_users_db())
         asyncio.run(ensure_single_user_rbac_seed_if_needed())
 
@@ -249,8 +249,7 @@ def test_reference_images_endpoint_sanitizes_operational_failures(client_with_us
         raise ReferenceImageOperationalError("reference image backend exploded")
 
     monkeypatch.setattr(
-        files_endpoint,
-        "list_reference_image_candidates",
+        "tldw_Server_API.app.core.Image_Generation.reference_images.list_reference_image_candidates",
         _raise_operational_error,
     )
 

@@ -12,7 +12,7 @@ import re
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Any, Callable, Literal, NoReturn, Optional, TypeVar
+from typing import Annotated, Any, Callable, Literal, NoReturn, Optional, TypeVar, cast, get_args
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -47,11 +47,9 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 # Dependency to get user-specific ChaChaNotes_DB instance
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
-    resolve_chacha_user_base_dir,
 )
-from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
-from tldw_Server_API.app.api.v1.endpoints.notes_sync_errors import (
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
     NOTES_SYNC_EXCEPTIONS,
     notes_sync_http_error,
 )
@@ -109,6 +107,7 @@ from tldw_Server_API.app.api.v1.schemas.notes_schemas import (
     NoteListSortOrder,
     NoteProvenanceRestore,
     NoteResponse,
+    NoteSearchSortBy,
     NotesExportRequest,
     NotesExportResponse,
     NotesForKeywordResponse,
@@ -116,6 +115,7 @@ from tldw_Server_API.app.api.v1.schemas.notes_schemas import (
     NotesImportRequest,
     NotesImportResponse,
     NotesListResponse,
+    NotesSearchResponse,
     NoteUpdate,
     TitleSuggestRequest,
     TitleSuggestResponse,
@@ -143,13 +143,13 @@ from tldw_Server_API.app.api.v1.schemas.notes_studio import (
     NoteStudioRegenerateRequest,
     NoteStudioStateResponse,
 )
-from tldw_Server_API.app.core.config import settings as core_settings
-from tldw_Server_API.app.core.DB_Management.chacha.note_attachment_store import (
-    NoteAttachment,
-)
 
 #
 # Local Imports
+from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
+from tldw_Server_API.app.core.DB_Management.chacha.note_attachment_store import (
+    NoteAttachment,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (  # Corrected import path if needed
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -184,7 +184,6 @@ from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
 from tldw_Server_API.app.core.Notes.organization_capture import (
     compound_note_id,
     compound_note_request_fingerprint,
-    plan_compound_note,
 )
 from tldw_Server_API.app.core.Notes.provenance import provenance_response, save_local_note
 from tldw_Server_API.app.core.Notes.studio_service import NotesStudioService
@@ -246,7 +245,6 @@ from tldw_Server_API.app.core.Sync.v2.server_origin import (
     SyncServerOriginRestoreConflictError,
     capture_server_origin_mutation,
     capture_server_origin_note_restore,
-    get_active_server_origin_sync_service_for_user,
     server_origin_object_id,
     server_origin_stable_key,
 )
@@ -259,7 +257,15 @@ from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.Utils.base64url import verify_signed_token
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
-from tldw_Server_API.app.core.Writing.note_title import TitleGenOptions, generate_note_title
+from tldw_Server_API.app.core.Writing.note_title import TitleGenOptions
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
+import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
+import tldw_Server_API.app.core.Notes.organization_capture as _organization_capture
+import tldw_Server_API.app.core.Notes.studio_service as _studio_service
+import tldw_Server_API.app.core.Prompt_Management.service_prompts as _service_prompts
+import tldw_Server_API.app.core.Sync.v2.server_origin as _server_origin
+import tldw_Server_API.app.core.Writing.note_title as _note_title
+import tldw_Server_API.app.core.config as _config
 
 #
 #
@@ -312,11 +318,11 @@ async def _resolve_note_title_service_prompt(
 
     if options.strategy not in ("llm", "llm_fallback"):
         return None
-    db = await get_prompts_db_for_user(request, current_user)
+    db = await _Prompts_DB_Deps.get_prompts_db_for_user(request, current_user)
 
     def resolve_and_close() -> ResolvedServicePrompt:
         try:
-            return resolve_service_prompt(db, _NOTES_TITLE_SERVICE_PROMPT_ID)
+            return _service_prompts.resolve_service_prompt(db, _NOTES_TITLE_SERVICE_PROMPT_ID)
         finally:
             db.close_connection()
 
@@ -332,8 +338,8 @@ def _generate_note_title_with_service_prompt(
     """Preserve the legacy generator call shape for heuristic titles."""
 
     if options.strategy == "heuristic" or service_prompt is None:
-        return generate_note_title(content, options=options)
-    return generate_note_title(
+        return _note_title.generate_note_title(content, options=options)
+    return _note_title.generate_note_title(
         content,
         options=options,
         service_prompt=service_prompt,
@@ -342,7 +348,7 @@ def _generate_note_title_with_service_prompt(
 
 def _resolve_notes_attachment_max_bytes() -> int:
     try:
-        value = int(core_settings.get("NOTES_ATTACHMENT_MAX_BYTES", _NOTES_ATTACHMENT_DEFAULT_MAX_BYTES))
+        value = int(_config.settings.get("NOTES_ATTACHMENT_MAX_BYTES", _NOTES_ATTACHMENT_DEFAULT_MAX_BYTES))
         if value <= 0:
             return _NOTES_ATTACHMENT_DEFAULT_MAX_BYTES
         return value
@@ -534,7 +540,7 @@ def _note_payload_from_row(note: dict[str, Any]) -> dict[str, object]:
 
 
 def _active_notes_sync_service(current_user: User) -> SyncV2Service | None:
-    return get_active_server_origin_sync_service_for_user(str(current_user.id))
+    return _server_origin.get_active_server_origin_sync_service_for_user(str(current_user.id))
 
 
 def _active_notes_attachment_coordinator(
@@ -865,7 +871,7 @@ def _attachment_mutation_response(
 def _attachment_cursor_secret() -> bytes:
     """Return the configured secret used to authenticate attachment cursors."""
 
-    value = str(core_settings.get("JWT_SECRET_KEY") or "").strip()
+    value = str(_config.settings.get("JWT_SECRET_KEY") or "").strip()
     if not value:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1144,7 +1150,7 @@ def _capture_notes_organization_plan(
 def _attach_note_provenance(db: CharactersRAGDB, note: dict[str, Any], *, portable: bool = False) -> dict[str, Any]:
     """Read canonical evidence; preserve acknowledged pair snapshots on retries."""
     # Gate even already-acknowledged snapshots and editable historical markers.
-    service = get_active_server_origin_sync_service_for_user(str(db.owner_user_id))
+    service = _server_origin.get_active_server_origin_sync_service_for_user(str(db.owner_user_id))
     try:
         dataset = (
             require_notes_provenance_read_policy(service=service, user_id=str(db.owner_user_id)) if service else None
@@ -1470,14 +1476,14 @@ def _build_title_opts(note_in: Any) -> TitleGenOptions:
     - Max length: coerce to int, default 250, clamp to [min_len, max_len_bound].
     """
     # Resolve strategy honoring client intent when provided
-    default_strategy = str(core_settings.get("NOTES_TITLE_DEFAULT_STRATEGY", "heuristic")).lower()
+    default_strategy = str(_config.settings.get("NOTES_TITLE_DEFAULT_STRATEGY", "heuristic")).lower()
     if _field_supplied(note_in, "title_strategy"):
         strategy = getattr(note_in, "title_strategy", default_strategy) or default_strategy
     else:
         strategy = default_strategy
 
     # Apply LLM enabled gate after resolving strategy
-    if strategy in ("llm", "llm_fallback") and not bool(core_settings.get("NOTES_TITLE_LLM_ENABLED", False)):
+    if strategy in ("llm", "llm_fallback") and not bool(_config.settings.get("NOTES_TITLE_LLM_ENABLED", False)):
         strategy = "heuristic"
 
     # Resolve and clamp max length
@@ -1487,7 +1493,7 @@ def _build_title_opts(note_in: Any) -> TitleGenOptions:
     except _NOTES_NONCRITICAL_EXCEPTIONS:
         max_len_val = 250
     try:
-        max_bound = int(core_settings.get("NOTES_TITLE_MAX_LEN", 1000))
+        max_bound = int(_config.settings.get("NOTES_TITLE_MAX_LEN", 1000))
         if max_bound <= 0:
             max_bound = 1000
     except _NOTES_NONCRITICAL_EXCEPTIONS:
@@ -1653,6 +1659,12 @@ def _extract_json_note_rows(payload: Any) -> list[dict[str, Any]]:
 
 
 def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None = None) -> dict[str, Any]:
+    """Normalize one JSON row while preserving the intent of its keyword fields.
+
+    Default exports leave membership unspecified. A missing or null top-level
+    value falls back to historical `metadata.keywords`. An empty list requests
+    removal of existing links.
+    """
     raw_id = row.get("id")
     note_id = str(raw_id).strip() if raw_id is not None else None
     if note_id == "":
@@ -1662,10 +1674,10 @@ def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None =
     raw_content = row.get("content")
     content = "" if raw_content is None else str(raw_content)
 
+    raw_keywords = row.get("keywords")
     metadata = row.get("metadata")
-    metadata_keywords = metadata.get("keywords") if isinstance(metadata, dict) else None
-    keywords_provided = ("keywords" in row) or (metadata_keywords is not None)
-    keywords = _normalize_import_keywords(row.get("keywords", metadata_keywords))
+    if raw_keywords is None and isinstance(metadata, dict):
+        raw_keywords = metadata.get("keywords")
 
     if not title:
         title = _normalize_keyword_text(fallback_title)
@@ -1693,8 +1705,8 @@ def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None =
         "id": note_id,
         "title": title[:255],
         "content": content,
-        "keywords": keywords,
-        "keywords_provided": keywords_provided,
+        "keywords": _normalize_import_keywords(raw_keywords),
+        "keywords_provided": raw_keywords is not None,
     }
 
 
@@ -1864,8 +1876,8 @@ def _get_or_create_keyword_row(db: CharactersRAGDB, keyword_text: Any) -> Option
         return kw_row
     try:
         kw_id = db.add_keyword(text)
-    except ConflictError:
-        # Keyword may have been created concurrently; refetch and return if present.
+    except (ConflictError, UniqueConstraintError):
+        # Created concurrently (PostgreSQL reports a unique violation): use that row.
         kw_row = db.get_keyword_by_text(text)
         if kw_row:
             return kw_row
@@ -1875,22 +1887,43 @@ def _get_or_create_keyword_row(db: CharactersRAGDB, keyword_text: Any) -> Option
     return db.get_keyword_by_id(kw_id)
 
 
-def _sync_note_keywords(db: CharactersRAGDB, note_id: str, keywords: list[str]) -> dict[str, Any]:
-    """Sync note keywords and return a summary of attachment failures.
-
-    The note save itself should succeed even if one or more keyword operations fail.
-    This summary allows clients to surface a partial-success warning.
-    """
+def _desired_note_keywords(keywords: list[str]) -> dict[str, str]:
+    """Map each requested tag's identity to its first display text."""
     desired: dict[str, str] = {}
     for kw in keywords:
         text = _normalize_keyword_text(kw)
-        if not text:
-            continue
-        key = normalize_keyword_identity(text)
-        if key in desired:
-            continue
-        desired[key] = text
+        if text:
+            desired.setdefault(normalize_keyword_identity(text), text)
+    return desired
 
+
+def _resolve_note_keyword_rows(
+    db: CharactersRAGDB, desired: dict[str, str]
+) -> dict[str, Optional[dict[str, Any]]]:
+    """Get or create the keyword row for each requested tag (None when that fails).
+
+    Creation is idempotent by identity, so it needs no lock. Run it outside any
+    transaction: on PostgreSQL a concurrent insert of the same tag fails with a unique
+    violation, which would abort the whole enclosing transaction.
+    """
+    resolved: dict[str, Optional[dict[str, Any]]] = {}
+    for key, text in desired.items():
+        try:
+            row = _get_or_create_keyword_row(db, text)
+        except _NOTES_NONCRITICAL_EXCEPTIONS as err:
+            logger.warning(f"Keyword lookup or creation failed for '{text}': {err}")
+            row = None
+        resolved[key] = row if row and row.get("id") is not None else None
+    return resolved
+
+
+def _relink_note_keywords(
+    db: CharactersRAGDB,
+    note_id: str,
+    desired: dict[str, str],
+    resolved: dict[str, Optional[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Link and unlink a note's keywords to match ``desired``, using resolved rows only."""
     try:
         existing_rows = db.get_keywords_for_note(note_id=note_id)
     except _NOTES_NONCRITICAL_EXCEPTIONS as err:
@@ -1904,12 +1937,11 @@ def _sync_note_keywords(db: CharactersRAGDB, note_id: str, keywords: list[str]) 
             continue
         existing_by_key[normalize_keyword_identity(text)] = row
 
-    desired_keys = set(desired.keys())
     failed_keywords: list[str] = []
     attached_count = 0
 
     for key, row in existing_by_key.items():
-        if key in desired_keys:
+        if key in desired:
             attached_count += 1
             continue
         kw_id = row.get("id") if isinstance(row, dict) else None
@@ -1923,13 +1955,13 @@ def _sync_note_keywords(db: CharactersRAGDB, note_id: str, keywords: list[str]) 
     for key, text in desired.items():
         if key in existing_by_key:
             continue
+        kw_row = resolved.get(key)
+        if kw_row is None:
+            failed_keywords.append(text)
+            continue
         try:
-            kw_row = _get_or_create_keyword_row(db, text)
-            if kw_row and kw_row.get("id") is not None:
-                db.link_note_to_keyword(note_id=note_id, keyword_id=int(kw_row["id"]))
-                attached_count += 1
-            else:
-                failed_keywords.append(text)
+            db.link_note_to_keyword(note_id=note_id, keyword_id=int(kw_row["id"]))
+            attached_count += 1
         except _NOTES_NONCRITICAL_EXCEPTIONS as err:
             failed_keywords.append(text)
             logger.warning(f"Keyword attach failed for '{text}' on note {note_id}: {err}")
@@ -1940,6 +1972,56 @@ def _sync_note_keywords(db: CharactersRAGDB, note_id: str, keywords: list[str]) 
         "requested_count": len(desired),
         "attached_count": attached_count,
     }
+
+
+def _sync_note_keywords(db: CharactersRAGDB, note_id: str, keywords: list[str]) -> dict[str, Any]:
+    """Sync note keywords and return a summary of attachment failures.
+
+    The note save itself should succeed even if one or more keyword operations fail.
+    This summary allows clients to surface a partial-success warning.
+    """
+    desired = _desired_note_keywords(keywords)
+    return _relink_note_keywords(db, note_id, desired, _resolve_note_keyword_rows(db, desired))
+
+
+def _note_organization_ids(db: CharactersRAGDB, note_id: str) -> tuple[set[Any], set[Any]]:
+    keyword_ids = {row.get("id") for row in db.get_keywords_for_note(note_id=note_id)}
+    folder_ids = {row.get("id") for row in db.get_note_folders_for_note(note_id)}
+    return keyword_ids, folder_ids
+
+
+def _sync_note_organization(
+    db: CharactersRAGDB,
+    *,
+    note_id: str,
+    keywords: list[str] | None,
+    folder_paths: list[str] | None,
+    bump_from_version: int | None,
+) -> dict[str, Any] | None:
+    """Relink a note's tags and folders, and return the keyword sync summary.
+
+    With ``bump_from_version`` set, nothing else saved the note in this request, so a
+    relink that changes the links also advances the note's version (#3157). Without
+    that, two clients at the same version could both replace the tags. The relink and
+    the version check share one transaction: a stale version rolls the relink back.
+    Keyword rows are resolved or created before it opens (see
+    ``_resolve_note_keyword_rows``), so it only links, unlinks and bumps.
+    """
+    if bump_from_version is None:
+        summary = _sync_note_keywords(db, note_id=note_id, keywords=keywords) if keywords is not None else None
+        if folder_paths is not None:
+            db.sync_note_folders(note_id, folder_paths)
+        return summary
+    desired = _desired_note_keywords(keywords) if keywords is not None else None
+    resolved = _resolve_note_keyword_rows(db, desired) if desired is not None else {}
+    with db.transaction():
+        before = _note_organization_ids(db, note_id)
+        summary = _relink_note_keywords(db, note_id, desired, resolved) if desired is not None else None
+        if folder_paths is not None:
+            db.sync_note_folders(note_id, folder_paths)
+        if _note_organization_ids(db, note_id) != before:
+            db.note_store.bump_note_version(note_id, bump_from_version)
+    return summary
 
 
 def _build_import_note_companion_event(
@@ -1971,13 +2053,14 @@ _NOTES_KEYWORD_TOKEN_MAX_RAW_COUNT = 100
 _NOTES_KEYWORD_TOKEN_MAX_LENGTH = 100
 
 
-def _normalize_keyword_tokens(tokens: Optional[list[str]]) -> list[str]:
+def _normalize_keyword_tokens(tokens: Optional[list[str]], name: str = "tokens") -> list[str]:
+    """Trim and dedupe keyword tokens; ``name`` is the query list a 400 names."""
     if not tokens:
         return []
     if len(tokens) > _NOTES_KEYWORD_TOKEN_MAX_RAW_COUNT:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Too many keyword tokens; maximum raw tokens is {_NOTES_KEYWORD_TOKEN_MAX_RAW_COUNT}.",
+            detail=f"Too many keyword tokens in {name}; maximum raw tokens is {_NOTES_KEYWORD_TOKEN_MAX_RAW_COUNT}.",
         )
     seen: set[str] = set()
     out: list[str] = []
@@ -1998,7 +2081,7 @@ def _normalize_keyword_tokens(tokens: Optional[list[str]]) -> list[str]:
         if len(out) >= _NOTES_KEYWORD_TOKEN_MAX_COUNT:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Too many keyword tokens; maximum is {_NOTES_KEYWORD_TOKEN_MAX_COUNT}.",
+                detail=f"Too many keyword tokens in {name}; maximum is {_NOTES_KEYWORD_TOKEN_MAX_COUNT}.",
             )
         seen.add(key)
         out.append(text)
@@ -2209,7 +2292,7 @@ async def notes_health() -> dict[str, Any]:
     }
 
     try:
-        base_dir = resolve_chacha_user_base_dir()
+        base_dir = _ChaCha_Notes_DB_Deps.resolve_chacha_user_base_dir()
         exists = base_dir.exists()
         writable = False
         if exists:
@@ -2408,7 +2491,7 @@ async def create_note(
             "message_id": message_id,
         }
         if coordinator is not None and compound_note is None:
-            compound_plan = plan_compound_note(
+            compound_plan = _organization_capture.plan_compound_note(
                 coordinator,
                 note_id=note_id,
                 note_payload=note_payload,
@@ -2544,6 +2627,19 @@ _LEGACY_ALIASES_DESCRIPTION = (
 )
 
 
+def _attach_search_snippets(db: CharactersRAGDB, query_term: str, notes_data: list[dict[str, Any]]) -> None:
+    """Attach each note's highlighted body excerpt for the query (NL-07); best effort."""
+    if not notes_data:
+        return
+    try:
+        snippets = db.note_store.note_search_snippets(query_term, [str(note.get("id")) for note in notes_data])
+    except _NOTES_NONCRITICAL_EXCEPTIONS as err:
+        logger.warning(f"Building notes search snippets failed: {err}")
+        return
+    for note in notes_data:
+        note["snippet"] = snippets.get(str(note.get("id")))
+
+
 def _notes_list_payload(
     notes_data: list[dict[str, Any]],
     *,
@@ -2646,6 +2742,14 @@ async def list_deleted_notes(
         db: CharactersRAGDB = Depends(get_chacha_db_for_user),
         limit: int = Query(100, ge=1, le=1000, description="Number of trashed notes to return"),
         offset: int = Query(0, ge=0, description="Offset for pagination"),
+        query: Optional[str] = Query(
+            None,
+            max_length=200,
+            description=(
+                "Only trashed notes whose title or content contains this text, ignoring case. "
+                "The total counts only matching notes."
+            ),
+        ),
         include_keywords: bool = Query(False, description="If true, include linked keywords inline per note"),
         legacy_aliases: Annotated[
             bool, Query(description=_LEGACY_ALIASES_DESCRIPTION)
@@ -2661,7 +2765,11 @@ async def list_deleted_notes(
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.list")),
 ):
-    """Returns only soft-deleted notes with the same list payload shape as `/notes/`."""
+    """Returns only soft-deleted notes with the same list payload shape as `/notes/`.
+
+    With ``query``, only trashed notes whose title or content contains that text
+    (case-insensitive; ``%`` and ``_`` match literally) are listed and counted.
+    """
     try:
         try:
             allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.list")
@@ -2672,11 +2780,12 @@ async def list_deleted_notes(
                                 detail="Rate limit exceeded for notes.list",
                                 headers={"Retry-After": str(meta.get("retry_after", 60))})
 
+        text_query = (query or "").strip() or None
         logger.debug(
             f"User (DB client_id: {db.client_id}) listing deleted notes: limit={limit}, offset={offset}, "
-            f"sort_by={sort_by}, sort_order={sort_order}")
-        notes_data = db.list_deleted_notes(
-            limit=limit, offset=offset, sort_by=sort_by, sort_order=sort_order
+            f"sort_by={sort_by}, sort_order={sort_order}, filtered={text_query is not None}")
+        notes_data = db.note_store.list_deleted_notes(
+            limit=limit, offset=offset, sort_by=sort_by, sort_order=sort_order, text_query=text_query
         )
         _attach_folders_bulk(db, notes_data)
         if include_keywords:
@@ -2687,7 +2796,7 @@ async def list_deleted_notes(
 
         total = None
         try:
-            total = db.count_deleted_notes()
+            total = db.note_store.count_deleted_notes(text_query=text_query)
         except _NOTES_NONCRITICAL_EXCEPTIONS:
             total = None
 
@@ -2854,16 +2963,51 @@ async def create_note_folder(
         handle_db_errors(e, "note folder")
 
 
+# Search sorts (NL-07). Other values fall back to relevance and desc instead of
+# a 422: the endpoint once accepted and ignored any sort, and older clients
+# still send their own values.
+_NOTE_SEARCH_SORTS: frozenset[str] = frozenset(get_args(NoteSearchSortBy))
+_NOTE_SEARCH_SORT_ORDERS: frozenset[str] = frozenset(get_args(NoteListSortOrder))
+_NOTE_SEARCH_DEFAULT_SORT_ORDER: NoteListSortOrder = "desc"
+
+
+def _normalize_note_search_sort(
+    sort_by: Optional[str], sort_order: Optional[str]
+) -> tuple[Optional[NoteListSortBy], NoteListSortOrder]:
+    """Return the ``(sort_by, sort_order)`` a note search applies.
+
+    Known values match ignoring case. ``None`` for ``sort_by`` means relevance:
+    omitted, ``relevance`` or an unknown value. An unknown ``sort_order`` uses
+    desc. Unknown values are logged at debug level only, since a client that
+    sends one sends it on every request.
+    """
+    column = (sort_by or "").strip().lower()
+    direction = (sort_order or "").strip().lower()
+    if column and column not in _NOTE_SEARCH_SORTS:
+        logger.debug("Notes search: unknown sort_by {!r}, ordering by relevance", str(sort_by)[:64])
+    if direction and direction not in _NOTE_SEARCH_SORT_ORDERS:
+        logger.debug("Notes search: unknown sort_order {!r}, using desc", str(sort_order)[:64])
+    applied_sort_by = (
+        cast(NoteListSortBy, column) if column in _NOTE_SEARCH_SORTS and column != "relevance" else None
+    )
+    applied_sort_order = (
+        cast(NoteListSortOrder, direction)
+        if direction in _NOTE_SEARCH_SORT_ORDERS
+        else _NOTE_SEARCH_DEFAULT_SORT_ORDER
+    )
+    return applied_sort_by, applied_sort_order
+
+
 @router.get(
     "/search",
-    response_model=NotesListResponse,
+    response_model=NotesSearchResponse,
     summary="Search notes for the current user",
     tags=["notes"],
     dependencies=[Depends(require_expected_user)],
 )
 @router.get(
     "/search/",
-    response_model=NotesListResponse,
+    response_model=NotesSearchResponse,
     summary="Search notes for the current user",
     tags=["notes"],
     dependencies=[Depends(require_expected_user)],
@@ -2878,6 +3022,15 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
         limit: int = Query(10, ge=1, le=100, description="Number of results to return"),
         offset: int = Query(0, ge=0, description="Result offset for pagination"),
         include_keywords: bool = Query(False, description="If true, include linked keywords inline per note"),
+        include_snippets: Annotated[
+            bool,
+            Query(
+                description=(
+                    "If false, skip the match excerpts (`snippet` is null): for callers that need only ids "
+                    "and titles, such as selecting or exporting every match."
+                )
+            ),
+        ] = True,
         legacy_aliases: Annotated[
             bool, Query(description=_LEGACY_ALIASES_DESCRIPTION)
         ] = True,
@@ -2890,26 +3043,52 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 )
             ),
         ] = "all",
+        required_tokens: Annotated[
+            Optional[list[str]],
+            Query(
+                description=(
+                    "Keyword tokens a note must have, every one of them, whatever tokens_match says: the tags "
+                    "a view implies, such as the Inbox's 'captured'. Matched like tokens."
+                )
+            ),
+        ] = None,
         title_only: bool = Query(
             False,
             description=(
                 "If true, match the query against note titles only: a case-insensitive substring match with "
                 "titles that start with the query first, then the most recently modified. Used for [[wikilink]] "
-                "autocomplete across the whole library. Ignored when tokens are given."
+                "autocomplete across the whole library. Ignored when tokens or required_tokens are given."
             ),
         ),
-        sort_by: Optional[str] = Query(
-            None,
-            description="Accepted for client compatibility; search results are ordered by relevance and recency.",
-        ),
-        sort_order: Optional[str] = Query(
-            None,
-            description="Accepted for client compatibility; search results are ordered by relevance and recency.",
-        ),
+        sort_by: Annotated[
+            Optional[str],
+            Query(
+                description=(
+                    "Order of the whole result before paging: 'relevance', 'last_modified', 'created_at' or "
+                    "'title', ignoring case. Omitted, 'relevance' or any other value: best match first for a "
+                    "query (most recently modified for tags alone). Title sorts ignore case. Ignored by "
+                    "title_only searches."
+                ),
+            ),
+        ] = None,
+        sort_order: Annotated[
+            Optional[str],
+            Query(
+                description=(
+                    "Sort direction for a sort_by other than relevance: 'asc' or 'desc', ignoring case. "
+                    "Omitted or any other value: 'desc'."
+                ),
+            ),
+        ] = None,
         rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.search")),
 ):
+    """Search the current user's notes by text, keyword tokens, or both.
+
+    Each item carries ``snippet``: a short excerpt of the body around the text
+    match, as runs of plain text with ``match`` marking the matched terms.
+    """
     try:
         try:
             allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.search")
@@ -2920,26 +3099,33 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                                 detail="Rate limit exceeded for notes.search",
                                 headers={"Retry-After": str(meta.get("retry_after", 60))})
         token_list = _normalize_keyword_tokens(tokens)
+        required_list = _normalize_keyword_tokens(required_tokens, "required_tokens")
         query_term = query.strip() if query else ""
-        if not query_term and not token_list:
+        if not query_term and not token_list and not required_list:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="query or tokens is required")
+        search_sort_by, search_sort_order = _normalize_note_search_sort(sort_by, sort_order)
         logger.debug(
-            f"User (DB client_id: {db.client_id}) searching notes: query='{query_term}', limit={limit}, offset={offset}, tokens={token_list}")
+            f"User (DB client_id: {db.client_id}) searching notes: query='{query_term}', limit={limit}, offset={offset}, "
+            f"tokens={token_list}, required_tokens={required_list}")
         total = None
-        if token_list:
+        if token_list or required_list:
             notes_data = db.search_notes_with_keywords(
                 search_term=query_term or None,
                 keyword_tokens=token_list,
                 limit=limit,
                 offset=offset,
                 match=tokens_match,
+                sort_by=search_sort_by,
+                sort_order=search_sort_order,
+                required_tokens=required_list,
             )
             try:
                 total = db.count_notes_matching_keywords(
                     search_term=query_term or None,
                     keyword_tokens=token_list,
                     match=tokens_match,
+                    required_tokens=required_list,
                 )
             except _NOTES_NONCRITICAL_EXCEPTIONS:
                 total = offset + len(notes_data)
@@ -2950,11 +3136,15 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
             except _NOTES_NONCRITICAL_EXCEPTIONS:
                 total = offset + len(notes_data)
         else:
-            notes_data = db.search_notes(search_term=query_term, limit=limit, offset=offset)
+            notes_data = db.search_notes(
+                search_term=query_term, limit=limit, offset=offset, sort_by=search_sort_by, sort_order=search_sort_order
+            )
             try:
                 total = db.count_notes_matching(query_term)
             except _NOTES_NONCRITICAL_EXCEPTIONS:
                 total = offset + len(notes_data)
+        if include_snippets and query_term and (token_list or required_list or not title_only):  # title_only matches titles alone
+            _attach_search_snippets(db, query_term, notes_data)
         _attach_folders_bulk(db, notes_data)
         # Attach keywords inline (optional)
         if include_keywords:
@@ -3476,17 +3666,20 @@ async def export_notes_post(
                                 detail="CSV export is available at /api/v1/notes/export.csv")
 
         results: list[dict[str, Any]] = []
+        try:
+            fetched = db.get_notes_by_ids(note_ids) if note_ids else []
+        except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
+            logger.debug(f"Batch note fetch failed during export: {fetch_err}")
+            fetched = []
+        fetched_by_id = {str(nd.get("id")): nd for nd in fetched}
         for nid in note_ids:
-            try:
-                nd = db.get_note_by_id(note_id=nid)
-                if not nd:
-                    continue
-                if include_keywords:
-                    nd["keywords"] = []
-                results.append(nd)
-            except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
-                logger.debug(f"Skipping note ID '{nid}' during export: {fetch_err}")
+            nd = fetched_by_id.get(str(nid))
+            if not nd:
                 continue
+            item = dict(nd)
+            if include_keywords:
+                item["keywords"] = []
+            results.append(item)
 
         if include_keywords and results:
             _attach_keywords_bulk(db, results)
@@ -3539,17 +3732,20 @@ async def export_notes_post_csv(
         include_keywords = bool(payload.include_keywords)
 
         results: list[dict[str, Any]] = []
+        try:
+            fetched = db.get_notes_by_ids(note_ids) if note_ids else []
+        except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
+            logger.debug(f"Batch note fetch failed during CSV export: {fetch_err}")
+            fetched = []
+        fetched_by_id = {str(nd.get("id")): nd for nd in fetched}
         for nid in note_ids:
-            try:
-                nd = db.get_note_by_id(note_id=nid)
-                if not nd:
-                    continue
-                if include_keywords:
-                    nd["keywords"] = []
-                results.append(nd)
-            except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
-                logger.debug(f"Skipping note ID '{nid}' during CSV export: {fetch_err}")
+            nd = fetched_by_id.get(str(nid))
+            if not nd:
                 continue
+            item = dict(nd)
+            if include_keywords:
+                item["keywords"] = []
+            results.append(item)
 
         if include_keywords and results:
             _attach_keywords_bulk(db, results)
@@ -3746,7 +3942,7 @@ async def import_notes(
                             projected_note = dict(existing_note)
                             projected_note.update(update_patch)
                             note_payload = _note_payload_from_row(projected_note)
-                            overwrite_plan = plan_compound_note(
+                            overwrite_plan = _organization_capture.plan_compound_note(
                                 coordinator,
                                 note_id=str(imported_id),
                                 note_payload=note_payload,
@@ -3835,7 +4031,7 @@ async def import_notes(
                                 folder_paths=None,
                             )
                         )
-                        create_plan = plan_compound_note(
+                        create_plan = _organization_capture.plan_compound_note(
                             coordinator,
                             note_id=created_note_id,
                             note_payload=note_payload,
@@ -4666,6 +4862,10 @@ async def list_conversation_keyword_links_endpoint(
         _: None = Depends(rbac_rate_limit("notes.list")),
 ):
     try:
+        # Normalize Query-default objects to ints when invoked outside FastAPI
+        # (direct/test calls receive the Query instances as defaults).
+        limit = int(getattr(limit, "default", limit))
+        offset = int(getattr(offset, "default", offset))
         try:
             allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.list")
         except _NOTES_NONCRITICAL_EXCEPTIONS:
@@ -4687,20 +4887,15 @@ async def list_conversation_keyword_links_endpoint(
 
         links: list[dict[str, Any]] = []
         if conversation_ids:
-            for conversation_id in conversation_ids:
-                kw_rows = db.get_keywords_for_conversation(conversation_id=conversation_id)
-                for kw in kw_rows:
-                    kw_id = kw.get("id") if isinstance(kw, dict) else None
-                    if kw_id is None:
-                        continue
-                    links.append(
-                        {
-                            "conversation_id": conversation_id,
-                            "keyword_id": int(kw_id),
-                        }
-                    )
-            total = len(links)
-            links = links[offset: offset + limit]
+            rows = db.list_conversation_keyword_links_for_ids(conversation_ids, limit, offset)
+            links = [
+                {
+                    "conversation_id": str(row["conversation_id"]),
+                    "keyword_id": int(row["keyword_id"]),
+                }
+                for row in rows
+            ]
+            total = int(db.count_conversation_keyword_links_for_ids(conversation_ids))
         else:
             rows = db.list_conversation_keyword_links(limit, offset)
             links = [
@@ -5299,7 +5494,7 @@ async def get_note_studio_state_endpoint(
                 headers={"Retry-After": str(meta.get("retry_after", 60))},
             )
 
-        studio_state = await NotesStudioService(db=db, user_id=current_user.id).get_note_studio_state(note_id=note_id)
+        studio_state = await _studio_service.NotesStudioService(db=db, user_id=current_user.id).get_note_studio_state(note_id=note_id)
         studio_state["note"] = _attach_keywords_inline(db, studio_state["note"])
         studio_state["note"] = _attach_folders_inline(db, studio_state["note"])
         return studio_state
@@ -5333,7 +5528,7 @@ async def derive_note_studio_endpoint(
                 headers={"Retry-After": str(meta.get("retry_after", 60))},
             )
 
-        studio_state = await NotesStudioService(db=db, user_id=current_user.id).derive_from_excerpt(
+        studio_state = await _studio_service.NotesStudioService(db=db, user_id=current_user.id).derive_from_excerpt(
             source_note_id=studio_in.source_note_id,
             excerpt_text=studio_in.excerpt_text,
             template_type=studio_in.template_type,
@@ -5378,7 +5573,7 @@ async def regenerate_note_studio_endpoint(
                 headers={"Retry-After": str(meta.get("retry_after", 60))},
             )
 
-        studio_state = await NotesStudioService(db=db, user_id=current_user.id).regenerate_note_markdown(
+        studio_state = await _studio_service.NotesStudioService(db=db, user_id=current_user.id).regenerate_note_markdown(
             note_id=note_id,
             expected_version=regenerate_in.expected_version,
             current_markdown=regenerate_in.current_markdown,
@@ -5426,7 +5621,7 @@ async def update_note_studio_diagram_endpoint(
                 headers={"Retry-After": str(meta.get("retry_after", 60))},
             )
 
-        studio_state = await NotesStudioService(db=db, user_id=current_user.id).update_diagram_manifest(
+        studio_state = await _studio_service.NotesStudioService(db=db, user_id=current_user.id).update_diagram_manifest(
             note_id=note_id,
             diagram_type=diagram_in.diagram_type,
             source_section_ids=diagram_in.source_section_ids,
@@ -5709,7 +5904,7 @@ async def upload_note_attachment(
         _reject_inactive_attachment_dataset(dataset_id)
         attachment_dir = _get_note_attachments_dir(current_user.id, note_id, create=True)
         target_path = _resolve_unique_attachment_path(attachment_dir, safe_file_name)
-        target_path.write_bytes(payload)
+        await asyncio.to_thread(target_path.write_bytes, payload)
         legacy_content_type = file.content_type or mimetypes.guess_type(target_path.name)[0]
         uploaded_at = datetime.now(timezone.utc)
         _write_attachment_metadata(
@@ -6929,7 +7124,7 @@ async def update_note(
                 )
             projected_note = dict(current_note)
             projected_note.update(update_data)
-            compound_plan = plan_compound_note(
+            compound_plan = _organization_capture.plan_compound_note(
                 coordinator,
                 note_id=note_id,
                 note_payload=_note_payload_from_row(projected_note),
@@ -7061,7 +7256,11 @@ async def patch_note(
         _: None = Depends(rbac_rate_limit("notes.update")),
 ):
     """PATCH variant that allows updates without an explicit expected-version header.
-    If header is not provided, it fetches current version and applies the update."""
+    If header is not provided, it fetches current version and applies the update.
+
+    A tags- or folders-only body that changes the note's tags or folders advances its
+    `version` and `last_modified`, like any other edit, so a stale expected-version gets 409.
+    """
     provenance = note_in.knowledge_provenance
     provenance_version = note_in.expected_provenance_version
     if provenance is not None and expected_version is None:
@@ -7222,7 +7421,7 @@ async def patch_note(
                     )
                 payload = _note_payload_from_row(current)
                 payload.update(update_data)
-                compound_plan = plan_compound_note(
+                compound_plan = _organization_capture.plan_compound_note(
                     coordinator,
                     note_id=note_id,
                     note_payload=payload,
@@ -7293,11 +7492,15 @@ async def patch_note(
                         raise CharactersRAGDBError("Note update reported non-success without specific exception.")
 
         keyword_sync_summary: dict[str, Any] | None = None
-        if sync_service is None and compound_note is None and keywords_supplied:
-            keyword_sync_summary = _sync_note_keywords(db, note_id=note_id, keywords=kw_list or [])
-
-        if sync_service is None and compound_note is None and folders_supplied:
-            db.sync_note_folders(note_id, folder_paths or [])
+        if sync_service is None and compound_note is None and (keywords_supplied or folders_supplied):
+            keyword_sync_summary = _sync_note_organization(
+                db,
+                note_id=note_id,
+                keywords=(kw_list or []) if keywords_supplied else None,
+                folder_paths=(folder_paths or []) if folders_supplied else None,
+                # Nothing above saved a tags/folders-only body, so the relink advances the version.
+                bump_from_version=None if update_data else expected_version,
+            )
 
         updated_note_data = compound_note or db.get_note_by_id(note_id=note_id)
         if not updated_note_data:
@@ -7605,7 +7808,7 @@ async def restore_note_provenance(
         ):
             raise ConflictError("Knowledge provenance retained head conflict")
         if coordinator is not None:
-            plan = plan_compound_note(
+            plan = _organization_capture.plan_compound_note(
                 coordinator,
                 note_id=note_id,
                 note_payload=_note_payload_from_row(current),
@@ -7832,7 +8035,7 @@ async def bulk_create_notes(
                 "message_id": message_id,
             }
             if coordinator is not None and compound_note is None:
-                compound_plan = plan_compound_note(
+                compound_plan = _organization_capture.plan_compound_note(
                     coordinator,
                     note_id=note_id,
                     note_payload=note_payload,

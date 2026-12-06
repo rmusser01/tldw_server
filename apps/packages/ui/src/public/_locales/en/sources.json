@@ -61,5 +61,35 @@
   },
   "form_serverFolderSyncDisabled": {
     "message": "Server folder sync is disabled"
+  },
+  "actions_back": {
+    "message": "Back to sources"
+  },
+  "detail_title": {
+    "message": "Source details"
+  },
+  "detail_loading": {
+    "message": "Loading source details"
+  },
+  "detail_notFound": {
+    "message": "Source not found"
+  },
+  "detail_notFoundMessage": {
+    "message": "This source is no longer available to this account."
+  },
+  "detail_refreshError": {
+    "message": "Showing the last loaded data. Try again to refresh it."
+  },
+  "items_title": {
+    "message": "Tracked items"
+  },
+  "items_loading": {
+    "message": "Loading tracked items"
+  },
+  "items_reattachError": {
+    "message": "Could not reattach this item. Try again."
+  },
+  "detail_retryMessage": {
+    "message": "Try again to load the latest data from the server."
   }
 }

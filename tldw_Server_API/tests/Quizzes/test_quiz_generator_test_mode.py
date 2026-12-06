@@ -4,7 +4,8 @@ from unittest.mock import Mock
 import pytest
 
 from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import ArtifactVerificationResult
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.services import quiz_generator
 from tldw_Server_API.app.services.quiz_generator import (
@@ -425,21 +426,20 @@ def test_normalize_questions_rejects_invalid_emq_answers(raw_answer: object) -> 
         )
 
 
-def test_normalize_questions_preserves_legacy_mcq_answer_fallback() -> None:
-    questions = _normalize_questions(
-        [
-            {
-                "question_type": "multiple_choice",
-                "question_text": "Legacy MCQ",
-                "options": ["First", "Second"],
-                "correct_answer": "not an option",
-            }
-        ],
-        default_source_type="note",
-        default_source_id="note-legacy",
-    )
-
-    assert questions[0]["correct_answer"] == 0
+def test_normalize_questions_rejects_unmatched_standard_answer() -> None:
+    with pytest.raises(ValueError, match="multiple_choice correct_answer"):
+        _normalize_questions(
+            [
+                {
+                    "question_type": "multiple_choice",
+                    "question_text": "Legacy MCQ",
+                    "options": ["First", "Second"],
+                    "correct_answer": "not an option",
+                }
+            ],
+            default_source_type="note",
+            default_source_id="note-legacy",
+        )
 
 
 @pytest.mark.parametrize("generation_profile", ["standard_recall", "mixed_assessment", "best_of_five"])
@@ -1467,3 +1467,106 @@ async def test_generate_quiz_revalidates_llm_assertion_reasoning_immediately_bef
         )
 
     persistence.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("count", "minimum", "maximum"),
+    [(1, 2000, 2000), (5, 4000, 8000), (50, 8000, 8000)],
+)
+async def test_generation_budget_allows_structured_questions_within_existing_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+    quizzes_db: CharactersRAGDB,
+    media_db: MediaDatabase,
+    count: int,
+    minimum: int,
+    maximum: int,
+):
+    monkeypatch.setenv("TEST_MODE", "0")
+    note_id = quizzes_db.add_note(title="Biology", content="DNA stands for deoxyribonucleic acid.")
+    budgets = []
+
+    class ProviderBoundaryReached(RuntimeError):
+        pass
+
+    async def capture_budget(**kwargs):
+        budgets.append(kwargs["max_tokens"])
+        raise ProviderBoundaryReached
+
+    monkeypatch.setattr(quiz_generator, "_call_quiz_generation_llm", capture_budget)
+    with pytest.raises(ProviderBoundaryReached):
+        await generate_quiz_from_sources(
+            db=quizzes_db,
+            media_db=media_db,
+            sources=[{"source_type": "note", "source_id": note_id}],
+            num_questions=count,
+            question_plan=[{"question_type": "multiple_choice", "count": count, "option_count": 4}],
+            api_provider="llamacpp",
+        )
+
+    assert len(budgets) == 1  # nosec B101 -- Exactly one provider request; no hidden retry.
+    assert minimum <= budgets[0] <= maximum  # nosec B101 -- Output headroom retains the floor and ceiling.
+
+
+def _persist_numbered_questions(db: CharactersRAGDB, count: int, *, fail_second: bool = False) -> dict:
+    questions = [
+        {"question_type": "fill_blank", "question_text": f"Item {n}: ___", "correct_answer": str(n)}
+        for n in range(count)
+    ]
+    if fail_second:
+        questions[1]["question_text"] = None  # exercise the storage constraint on both backends
+    return quiz_generator._persist_generated_quiz(
+        db=db,
+        normalized_sources=[{"source_type": "note", "source_id": "biology"}],
+        questions=questions,
+        quiz_title="Numbered questions",
+        quiz_description="Ordered quiz",
+        primary_media_id=None,
+        workspace_id=None,
+        workspace_tag=None,
+    )
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def generated_quiz_store(request, tmp_path):
+    if request.param == "sqlite":
+        yield request.getfixturevalue("quizzes_db")
+        return
+    backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = CharactersRAGDB(tmp_path / "quiz-atomic.db", client_id="73015", backend=backend)
+    try:
+        yield db
+    finally:
+        db.close_all_connections()
+        backend.get_pool().close_all()
+
+
+def test_generated_quiz_rolls_back_failed_second_question_and_can_retry(generated_quiz_store):
+    db = generated_quiz_store
+    with pytest.raises(CharactersRAGDBError, match="question_text"):
+        _persist_numbered_questions(db, 3, fail_second=True)
+    assert db.list_quizzes()["count"] == 0
+    with db.transaction() as conn:
+        assert conn.execute("SELECT count(*) AS total FROM quiz_questions").fetchone()["total"] == 0
+
+    result = _persist_numbered_questions(db, 3)
+    assert db.list_quizzes()["count"] == 1
+    assert [q["correct_answer"] for q in result["questions"]] == ["0", "1", "2"]
+
+
+def test_generated_quiz_commits_one_ordered_set_with_bounded_aggregate_work(quizzes_db):
+    statements = []
+    conn = quizzes_db.get_connection()
+    conn.set_trace_callback(statements.append)
+    try:
+        result = _persist_numbered_questions(quizzes_db, 100)
+    finally:
+        conn.set_trace_callback(None)
+
+    assert statements.count("COMMIT") == 1
+    assert sum("SELECT COUNT(*) AS count FROM quiz_questions" in sql for sql in statements) <= 2
+    assert result["quiz"]["total_questions"] == 100
+    assert result["quiz"]["version"] == 101
+    assert result["quiz"]["source_bundle_json"] == [{"source_type": "note", "source_id": "biology"}]
+    assert [q["order_index"] for q in result["questions"]] == list(range(100))
+    assert all(q["version"] == 1 for q in result["questions"])

@@ -6,6 +6,7 @@ import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from functools import partial
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
@@ -15,12 +16,17 @@ try:
     import bleach  # type: ignore
 except ImportError:  # pragma: no cover - optional dependency fallback
     bleach = None
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, rbac_rate_limit, User
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    User,
+    get_request_user,
+    rbac_rate_limit,
+    require_expected_user_if_present,
+)
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.endpoints.items import bulk_update_items as bulk_update_items_handler
 from tldw_Server_API.app.api.v1.schemas.audio_schemas import OpenAISpeechRequest
 from tldw_Server_API.app.core.config_llm_providers import get_default_provider
@@ -61,9 +67,10 @@ from tldw_Server_API.app.core.Collections.reading_import_jobs import (
     READING_IMPORT_DOMAIN,
     READING_IMPORT_JOB_TYPE,
     reading_import_queue,
-    stage_reading_import_file,
 )
+from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, publish_output_text
 from tldw_Server_API.app.core.Collections.reading_service import ReadingService
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     ContentItemNoteLinkRow,
     ContentItemRow,
@@ -76,7 +83,6 @@ from tldw_Server_API.app.core.feature_flags import (
     is_collections_reading_saved_searches_enabled,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze as summarize_analyze
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     record_reading_item_archived,
     record_reading_item_deleted,
@@ -95,14 +101,15 @@ from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSRateLimitError,
     TTSValidationError,
 )
-from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
 from tldw_Server_API.app.core.TTS.tts_validation import TTSInputValidator
 from tldw_Server_API.app.services.outputs_service import (
-    _outputs_dir_for_user,
-    _resolve_output_path_for_user,
     _sanitize_title_for_filename,
 )
 from tldw_Server_API.app.services.reading_digest_scheduler import get_reading_digest_scheduler
+import tldw_Server_API.app.core.Collections.reading_import_jobs as _reading_import_jobs
+import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as _Summarization_General_Lib
+import tldw_Server_API.app.core.TTS.tts_service_v2 as _tts_service_v2
+import tldw_Server_API.app.services.outputs_service as _outputs_service
 
 READING_ARCHIVE_MAX_BYTES = int(os.getenv("READING_ARCHIVE_MAX_BYTES", str(5 * 1024 * 1024)))
 READING_ARCHIVE_RETENTION_DAYS = int(os.getenv("READING_ARCHIVE_RETENTION_DAYS", "30") or "30")
@@ -814,7 +821,7 @@ async def bulk_update_reading_items(
     response_model=ReadingImportJobResponse,
     status_code=202,
     summary="Import Pocket/Instapaper export into reading list",
-    dependencies=[Depends(rbac_rate_limit("reading.import"))],
+    dependencies=[Depends(require_expected_user_if_present), Depends(rbac_rate_limit("reading.import"))],
 )
 async def import_reading_items(
     file: UploadFile = File(...),
@@ -835,7 +842,7 @@ async def import_reading_items(
 
     staged_path = None
     try:
-        staged_path = stage_reading_import_file(
+        staged_path = _reading_import_jobs.stage_reading_import_file(
             user_id=current_user.id,
             filename=file.filename,
             raw_bytes=raw,
@@ -917,7 +924,7 @@ async def list_reading_import_jobs(
     "/import/jobs/{job_id}",
     response_model=ReadingImportJobStatus,
     summary="Get a reading import job",
-    dependencies=[Depends(rbac_rate_limit("reading.import.status"))],
+    dependencies=[Depends(require_expected_user_if_present), Depends(rbac_rate_limit("reading.import.status"))],
 )
 async def get_reading_import_job(
     job_id: int,
@@ -998,9 +1005,10 @@ async def summarize_reading_item(
     try:
         summary = await loop.run_in_executor(
             None,
-            lambda: summarize_analyze(
+            lambda: _Summarization_General_Lib.analyze(
                 api_name=provider,
                 input_data=text,
+                input_is_literal_text=True,
                 custom_prompt_arg=payload.prompt,
                 api_key=None,
                 system_message=payload.system_prompt,
@@ -1116,7 +1124,7 @@ async def tts_reading_item(
         tts_request.speed = payload.speed
 
     try:
-        tts_service = await get_tts_service_v2()
+        tts_service = await _tts_service_v2.get_tts_service_v2()
         speech_iter = tts_service.generate_speech(
             tts_request,
             fallback=True,
@@ -1299,8 +1307,9 @@ async def create_reading_archive(
     if READING_ARCHIVE_MAX_BYTES > 0 and len(content_bytes) > READING_ARCHIVE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="reading_archive_too_large")
 
+    retention_until = _resolve_archive_retention(payload)
     user_id = int(current_user.id)
-    out_dir = _outputs_dir_for_user(user_id)
+    out_dir = _outputs_service._outputs_dir_for_user(user_id)
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
@@ -1311,16 +1320,8 @@ async def create_reading_archive(
     archive_title = f"{base_title} (archive {ts})"
     safe_title = _sanitize_title_for_filename(base_title)
     filename = f"reading_archive_{item_id}_{safe_title}_{ts}.{ext}"
-    path = _resolve_output_path_for_user(user_id, filename)
+    path = _outputs_service._resolve_output_path_for_user(user_id, filename)
 
-    try:
-        # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user under the user's outputs dir.
-        path.write_text(content, encoding="utf-8")
-    except _READING_NONCRITICAL_EXCEPTIONS as exc:
-        logger.error("reading_archive_write_failed")
-        raise HTTPException(status_code=500, detail="reading_archive_write_failed") from exc
-
-    retention_until = _resolve_archive_retention(payload)
     meta = {
         "item_id": row.id,
         "url": row.url,
@@ -1329,23 +1330,23 @@ async def create_reading_archive(
         "format": format_value,
         "title": row.title,
     }
+    register = partial(
+        service.collections.create_output_artifact,
+        disambiguate_title=True,
+        type_="reading_archive",
+        title=archive_title,
+        format_=format_value,
+        metadata_json=json.dumps(meta),
+        media_item_id=row.media_id,
+        retention_until=retention_until,
+    )
     try:
-        output_row = service.collections.create_output_artifact(
-            type_="reading_archive",
-            title=archive_title,
-            format_=format_value,
-            storage_path=filename,
-            metadata_json=json.dumps(meta),
-            media_item_id=row.media_id,
-            retention_until=retention_until,
-        )
-    except _READING_NONCRITICAL_EXCEPTIONS as exc:
+        output_row = await asyncio.to_thread(publish_output_text, path, content, register)
+    except OutputFileWriteError as exc:
+        logger.error("reading_archive_write_failed")
+        raise HTTPException(status_code=500, detail="reading_archive_write_failed") from exc
+    except (*_READING_NONCRITICAL_EXCEPTIONS, DatabaseError) as exc:
         logger.error("reading_archive_db_failed")
-        try:
-            # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user under the user's outputs dir.
-            path.unlink(missing_ok=True)
-        except OSError:
-            logger.warning("reading_archive_cleanup_failed")
         raise HTTPException(status_code=500, detail="reading_archive_db_failed") from exc
 
     return ReadingArchiveResponse(

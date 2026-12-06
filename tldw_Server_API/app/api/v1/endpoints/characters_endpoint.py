@@ -20,7 +20,7 @@ from loguru import logger
 from starlette import status
 
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
 # Constants for file upload validation
 MAX_CHARACTER_FILE_SIZE = 10 * 1024 * 1024  # 10MB max file size
@@ -184,22 +184,12 @@ from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
     create_new_character_from_data,
     delete_character_from_db,
     get_character_details,
-    import_and_save_character_from_file,
     restore_character_from_db,
-    search_characters_by_query_text,
     update_existing_character_details,
 )
-from tldw_Server_API.app.core.Character_Chat.character_limits import get_character_limits
-from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import get_character_rate_limiter
 from tldw_Server_API.app.core.Character_Chat.constants import MAX_RECURSIVE_DEPTH
 from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector import (
     PersonaExemplarSelectorConfig,
-    select_character_exemplars,
-)
-from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings import (
-    score_exemplars_with_embeddings,
-    upsert_character_exemplar_embeddings,
-    delete_character_exemplar_embeddings,
 )
 from tldw_Server_API.app.core.Character_Chat.world_book_manager import WorldBookService
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -210,6 +200,11 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
     RestoreWindowExpiredError,
 )
+import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
+import tldw_Server_API.app.core.Character_Chat.character_limits as _character_limits
+import tldw_Server_API.app.core.Character_Chat.character_rate_limiter as _character_rate_limiter
+import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings as _persona_exemplar_embeddings
+import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector as _persona_exemplar_selector
 
 _CHARACTERS_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -569,7 +564,7 @@ def _sync_exemplar_embeddings_best_effort(
     if not user_id or not exemplars:
         return
     try:
-        upsert_character_exemplar_embeddings(
+        _persona_exemplar_embeddings.upsert_character_exemplar_embeddings(
             user_id=user_id,
             character_id=character_id,
             exemplars=exemplars,
@@ -602,7 +597,7 @@ def _delete_exemplar_embeddings_best_effort(
     if not user_id or not exemplar_ids:
         return
     try:
-        delete_character_exemplar_embeddings(
+        _persona_exemplar_embeddings.delete_character_exemplar_embeddings(
             user_id=user_id,
             character_id=character_id,
             exemplar_ids=exemplar_ids,
@@ -654,33 +649,32 @@ def _search_character_exemplars_hybrid_best_effort(
     search_request: CharacterExemplarSearchRequest,
 ) -> tuple[list[dict[str, Any]], int]:
     """Run best-effort lexical+embedding hybrid search with safe lexical fallback."""
-    normalized_query = str(search_request.query or "").strip()
-    if not normalized_query or not search_request.use_embedding_scores:
+    def lexical_page(limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
         return db.search_character_exemplars(
             character_id,
             query=search_request.query,
             emotion=search_request.filter.emotion,
             scenario=search_request.filter.scenario,
             rhetorical=search_request.filter.rhetorical,
-            limit=search_request.limit,
-            offset=search_request.offset,
+            limit=limit,
+            offset=offset,
         )
 
-    base_window = max(1, int(search_request.limit) + int(search_request.offset))
+    limit, offset = search_request.limit, search_request.offset
+    normalized_query = str(search_request.query or "").strip()
+    if not (normalized_query and search_request.use_embedding_scores):
+        return lexical_page(limit, offset)
+    user_id = _resolve_exemplar_embedding_user_id(db)
+    if not user_id:
+        return lexical_page(limit, offset)
+
+    base_window = max(1, limit + offset)
     candidate_pool_size = min(
         _EXEMPLAR_SEARCH_HYBRID_CANDIDATE_CAP,
         max(_EXEMPLAR_SEARCH_HYBRID_MIN_POOL, base_window * 4),
     )
 
-    lexical_candidates, _ = db.search_character_exemplars(
-        character_id,
-        query=normalized_query,
-        emotion=search_request.filter.emotion,
-        scenario=search_request.filter.scenario,
-        rhetorical=search_request.filter.rhetorical,
-        limit=candidate_pool_size,
-        offset=0,
-    )
+    lexical_candidates, lexical_total = lexical_page(candidate_pool_size, 0)
     lexical_scores = _build_lexical_rank_scores(lexical_candidates)
 
     candidate_map: dict[str, dict[str, Any]] = {}
@@ -705,13 +699,8 @@ def _search_character_exemplars_hybrid_best_effort(
     if not all_candidates:
         return [], 0
 
-    user_id = _resolve_exemplar_embedding_user_id(db)
-    if not user_id:
-        total = len(lexical_candidates)
-        return lexical_candidates[search_request.offset:search_request.offset + search_request.limit], total
-
     try:
-        embedding_scores = score_exemplars_with_embeddings(
+        embedding_scores = _persona_exemplar_embeddings.score_exemplars_with_embeddings(
             normalized_query,
             all_candidates,
             user_id=user_id,
@@ -720,11 +709,12 @@ def _search_character_exemplars_hybrid_best_effort(
         )
     except _CHARACTERS_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning("Hybrid exemplar search embedding scoring failed for character {}: {}", character_id, exc)
-        total = len(lexical_candidates)
-        return lexical_candidates[search_request.offset:search_request.offset + search_request.limit], total
+        embedding_scores = {}
     if not embedding_scores:
-        total = len(lexical_candidates)
-        return lexical_candidates[search_request.offset:search_request.offset + search_request.limit], total
+        end = min(offset + limit, lexical_total)
+        if offset < end and end > len(lexical_candidates):
+            return lexical_page(limit, offset)
+        return lexical_candidates[offset:end], lexical_total
 
     ranked: list[dict[str, Any]] = []
     for item in all_candidates:
@@ -761,7 +751,7 @@ def _search_character_exemplars_hybrid_best_effort(
 
     sorted_items = [entry["item"] for entry in ranked]
     total = len(sorted_items)
-    return sorted_items[search_request.offset:search_request.offset + search_request.limit], total
+    return sorted_items[offset:offset + limit], total
 
 
 # --- API Endpoints ---
@@ -791,7 +781,7 @@ async def import_character_endpoint(
     """
     try:
         try:
-            limits = get_character_limits()
+            limits = _character_limits.get_character_limits()
             max_import_size_mb = int(limits.max_import_size_mb)
             max_import_bytes = max_import_size_mb * 1024 * 1024
         except _CHARACTERS_NONCRITICAL_EXCEPTIONS:
@@ -832,7 +822,7 @@ async def import_character_endpoint(
             )
 
         # Check rate limits
-        rate_limiter = get_character_rate_limiter()
+        rate_limiter = _character_rate_limiter.get_character_rate_limiter()
         await rate_limiter.check_rate_limit(current_user.id, "character_import")
         rate_limiter.check_import_size(len(file_content_bytes))
 
@@ -846,7 +836,7 @@ async def import_character_endpoint(
         # Use the detected type from validation
         file_type_validated = detected_type
 
-        success, message, char_id = import_and_save_character_from_file(
+        success, message, char_id = _Character_Chat_Lib_facade.import_and_save_character_from_file(
             db,
             file_content=file_content_bytes,
             file_type=file_type_validated,
@@ -1027,7 +1017,7 @@ async def get_rate_limit_status(
     current_user: User = Depends(get_request_user)
 ):
     """Get current rate limit usage statistics for the authenticated user."""
-    rate_limiter = get_character_rate_limiter()
+    rate_limiter = _character_rate_limiter.get_character_rate_limiter()
     stats = await rate_limiter.get_usage_stats(current_user.id)
     return stats
 
@@ -1041,7 +1031,7 @@ async def create_new_character_endpoint(
 ):
     try:
         # Check rate limits
-        rate_limiter = get_character_rate_limiter()
+        rate_limiter = _character_rate_limiter.get_character_rate_limiter()
         await rate_limiter.check_rate_limit(current_user.id, "character_create")
 
         # Check character count limit. The helper expects the current count
@@ -1209,11 +1199,12 @@ async def create_character_exemplars_endpoint(
                 )
             created_items: list[CharacterExemplarResponse] = []
             created_rows_for_sync: list[dict[str, Any]] = []
-            for exemplar in exemplar_payload:
-                flattened = _flatten_character_exemplar_payload(exemplar.model_dump(exclude_none=False))
-                created = db.add_character_exemplar(character_id, flattened)
-                created_items.append(_convert_db_exemplar_to_response_model(created))
-                created_rows_for_sync.append(created)
+            with db.transaction():
+                for exemplar in exemplar_payload:
+                    flattened = _flatten_character_exemplar_payload(exemplar.model_dump(exclude_none=False))
+                    created = db.add_character_exemplar(character_id, flattened)
+                    created_items.append(_convert_db_exemplar_to_response_model(created))
+                    created_rows_for_sync.append(created)
             _sync_exemplar_embeddings_best_effort(
                 db=db,
                 character_id=character_id,
@@ -1466,7 +1457,7 @@ async def select_character_exemplars_debug_endpoint(
             embedding_user_id = _resolve_exemplar_embedding_user_id(db)
 
             def _embedding_callback(user_turn: str, candidates: list[dict[str, Any]]) -> dict[str, float]:
-                return score_exemplars_with_embeddings(
+                return _persona_exemplar_embeddings.score_exemplars_with_embeddings(
                     user_turn,
                     candidates,
                     user_id=embedding_user_id,
@@ -1476,7 +1467,7 @@ async def select_character_exemplars_debug_endpoint(
 
             embedding_callback = _embedding_callback
 
-        selected_result = select_character_exemplars(
+        selected_result = _persona_exemplar_selector.select_character_exemplars(
             db=db,
             character_id=character_id,
             user_turn=request.user_turn,
@@ -1627,23 +1618,12 @@ async def get_character_versions_diff_endpoint(
                 detail="from_version and to_version must be different.",
             )
 
-        history_entries = db.get_character_version_history(character_id, limit=500)
-        from_entry = next(
-            (
-                entry
-                for entry in history_entries
-                if int(entry.get("version") or -1) == from_version
-            ),
-            None,
-        )
-        to_entry = next(
-            (
-                entry
-                for entry in history_entries
-                if int(entry.get("version") or -1) == to_version
-            ),
-            None,
-        )
+        snapshots = {
+            int(entry["version"]): entry
+            for entry in db.get_character_version_history(character_id, versions=(from_version, to_version))
+        }
+        from_entry = snapshots.get(from_version)
+        to_entry = snapshots.get(to_version)
 
         if not from_entry:
             raise HTTPException(
@@ -1740,15 +1720,8 @@ async def revert_character_to_version_endpoint(
             )
 
         target_version = int(revert_request.target_version)
-        history_entries = db.get_character_version_history(character_id, limit=500)
-        target_entry = next(
-            (
-                entry
-                for entry in history_entries
-                if int(entry.get("version") or -1) == target_version
-            ),
-            None,
-        )
+        snapshots = db.get_character_version_history(character_id, versions=(target_version,))
+        target_entry = snapshots[0] if snapshots else None
         if not target_entry:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -1975,7 +1948,7 @@ async def search_characters_endpoint(
     if not query.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Search query cannot be empty.")
     try:
-        results_db = search_characters_by_query_text(db, query, limit=limit)
+        results_db = _Character_Chat_Lib_facade.search_characters_by_query_text(db, query, limit=limit)
         return [_convert_db_char_to_response_model(card, backend_type=db.backend_type) for card in results_db]
     except CharactersRAGDBError as e:
         logger.error(f"DB error searching characters for '{query}': {e}", exc_info=True)

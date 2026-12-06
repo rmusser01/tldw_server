@@ -12,7 +12,6 @@ import {
 } from "./dictionaryEntryUtils"
 
 type UseDictionaryEntryEditParams = {
-  dictionaryId: number
   allEntriesQueryKey: readonly unknown[]
   editEntryForm: any
   notification: {
@@ -34,7 +33,6 @@ type UseDictionaryEntryEditResult = {
 }
 
 export function useDictionaryEntryEdit({
-  dictionaryId,
   allEntriesQueryKey,
   editEntryForm,
   notification,
@@ -60,9 +58,6 @@ export function useDictionaryEntryEdit({
     mutationFn: ({ entryId, data }: { entryId: number; data: any }) =>
       tldwClient.updateDictionaryEntry(entryId, data),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ["tldw:listDictionaryEntries", dictionaryId],
-      })
       await queryClient.invalidateQueries({ queryKey: allEntriesQueryKey })
       setEditingEntry(null)
       editEntryForm.resetFields()

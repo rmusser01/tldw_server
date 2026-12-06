@@ -4,43 +4,29 @@ import { describe, expect, it } from "vitest"
 
 // AX-19 (#3124): a behaviour passed from script ("smooth") wins over the CSS
 // reduced-motion block, so scripted scrolls must ask smoothScrollBehavior().
-// Chat, the side panel and quick chat are done; the files below still pass a
-// literal "smooth" and are the remaining work. Remove a file from this list
-// when you convert it; never add one.
-const REMAINING = new Set([
-  "components/Common/TutorialRunner.tsx",
-  "components/DocumentWorkspace/DocumentTabBar.tsx",
-  "components/DocumentWorkspace/RightPanel/DocumentChat.tsx",
-  "components/Flashcards/tabs/ImportExport/ImportPanel.tsx",
-  "components/Media/DiffViewModal.tsx",
-  "components/Media/hooks/useReadingProgress.tsx",
-  "components/Media/hooks/useTranscriptDisplay.tsx",
-  "components/Option/ACPPlayground/ACPChatPanel.tsx",
-  "components/Option/ChunkingPlayground/ChunkCardView.tsx",
-  "components/Option/Dictionaries/components/useValidationRowHighlight.ts",
-  "components/Option/KnowledgeQA/KnowledgeQAProvider.tsx",
-  "components/Option/KnowledgeQA/SourceList.tsx",
-  "components/Option/ResearchWorkspace/ChatPane/index.tsx",
-  "components/Option/ResearchWorkspace/SourcesPane/index.tsx",
-  "components/Option/Settings/FamilyGuardrailsWizard.tsx",
-  "components/Option/Settings/tldw-settings-tabs.tsx",
-  "components/Option/Settings/TldwBillingSettings.tsx",
-  "components/Option/Watchlists/JobsTab/FilterBuilder.tsx",
-  "components/Option/WritingPlayground/AIAgentTab.tsx",
-  "components/PersonaGarden/AssistantDefaultsPanel.tsx",
-  "components/PersonaGarden/CommandsPanel.tsx",
-  "components/PersonaGarden/ConnectionsPanel.tsx",
-  "components/PersonaGarden/TestLabPanel.tsx",
-  "components/PersonaGarden/VisualPackEditor.tsx",
-  "components/Quiz/tabs/TakeQuizTab.tsx",
-  "components/Review/reading-pane-section-navigation.ts",
-  "hooks/document-workspace/usePdfSearch.ts",
-  "routes/hooks/usePersonaGovernanceContext.tsx"
-])
+// That helper is the one place that may name "smooth" for a scroll; every
+// other scanned file is converted, and there are no exceptions. Caught:
+//  - a smooth literal anywhere in a `behavior:` value, conditional or not
+//    (`behavior: reduce ? "auto" : "smooth"`);
+//  - a smooth literal in a ScrollBehavior-typed helper or value, which
+//    re-implements smoothScrollBehavior() instead of asking it.
 
-const LITERAL_SMOOTH = /behavior:\s*["']smooth["']/
+const LITERAL_SMOOTH = [
+  /behavior:[^,}\n]*["']smooth["']/,
+  /:\s*ScrollBehavior\b[^}]*?["']smooth["']/
+]
+const HELPER = "utils/reduced-motion.ts"
 
 const srcRoot = path.resolve(__dirname, "../..")
+// The web app's extension routes (the quick chat popout) use the same shared
+// UI but live outside packages/ui; they are reported relative to apps/.
+const appsRoot = path.resolve(srcRoot, "../../..")
+const extraRoots = [path.join(appsRoot, "tldw-frontend/extension/routes")]
+
+const relativeName = (file: string) => {
+  const root = file.startsWith(srcRoot + path.sep) ? srcRoot : appsRoot
+  return path.relative(root, file).split(path.sep).join("/")
+}
 
 function collect(dir: string, out: string[]) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -55,18 +41,27 @@ describe("scripted smooth scrolling", () => {
   it("asks smoothScrollBehavior() instead of passing a literal smooth behaviour", () => {
     const files: string[] = []
     collect(srcRoot, files)
+    for (const root of extraRoots) collect(root, files)
+    expect(files.some((file) => file.startsWith(extraRoots[0]))).toBe(true)
     const offenders = files
-      .map((file) => path.relative(srcRoot, file).split(path.sep).join("/"))
-      .filter((relative) => !REMAINING.has(relative))
-      .filter((relative) => LITERAL_SMOOTH.test(fs.readFileSync(path.join(srcRoot, relative), "utf8")))
+      .filter((file) => relativeName(file) !== HELPER)
+      .filter((file) => {
+        const source = fs.readFileSync(file, "utf8")
+        return LITERAL_SMOOTH.some((pattern) => pattern.test(source))
+      })
+      .map(relativeName)
     expect(offenders).toEqual([])
   })
 
-  it("keeps the remaining list current", () => {
-    const stale = [...REMAINING].filter((relative) => {
-      const file = path.join(srcRoot, relative)
-      return !fs.existsSync(file) || !LITERAL_SMOOTH.test(fs.readFileSync(file, "utf8"))
-    })
-    expect(stale).toEqual([])
+  it("catches a conditional literal and a ScrollBehavior helper", () => {
+    const caught = (source: string) =>
+      LITERAL_SMOOTH.some((pattern) => pattern.test(source))
+    expect(caught(`node.scrollIntoView({ behavior: smooth ? "smooth" : "auto" })`)).toBe(true)
+    expect(caught(`el.scrollIntoView({\n  behavior: reduce ? 'auto' : 'smooth',\n})`)).toBe(true)
+    expect(
+      caught(`const pick = (): ScrollBehavior => {\n  if (x) {\n    return 'smooth'\n  }\n  return 'auto'\n}`)
+    ).toBe(true)
+    expect(caught(`node.scrollIntoView({ behavior: smoothScrollBehavior(), block: "start" })`)).toBe(false)
+    expect(caught(`type Options = { behavior: ScrollBehavior }\nconst word = "smooth"`)).toBe(false)
   })
 })

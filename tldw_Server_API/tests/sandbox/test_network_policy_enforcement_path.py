@@ -31,11 +31,24 @@ class Firewall:
         if args[0] == "iptables-restore":
             if self.fallback:
                 return SimpleNamespace(returncode=1)
-            for line in input.decode().splitlines():
-                if line.startswith(":"):
-                    self.chains[line.split()[0][1:]] = []
-                elif line.startswith("-"):
-                    self.run(["iptables", *shlex.split(line)])
+            noflush = "--noflush" in args[1:]
+            snapshot = {chain: [list(rule) for rule in rules] for chain, rules in self.chains.items()}
+            try:
+                for line in input.decode().splitlines():
+                    if line.startswith(":"):
+                        chain_name = line.split()[0][1:]
+                        if noflush:
+                            self.chains.setdefault(chain_name, [])
+                        else:
+                            self.chains[chain_name] = []
+                    elif line.startswith("-"):
+                        result = self.run(["iptables", *shlex.split(line)])
+                        if result.returncode != 0:
+                            self.chains = snapshot
+                            return result
+            except Exception:
+                self.chains = snapshot
+                raise
             return SimpleNamespace(returncode=0)
         action, chain, *rule = args[1:]
         if action == "-N":
@@ -49,22 +62,28 @@ class Firewall:
             if self.fail_jump:
                 return SimpleNamespace(returncode=1)
             if not self.ignore_jump:
-                self.chains[chain].insert(int(rule[0]) - 1, rule[1:])
+                if rule and rule[0].isdigit():
+                    self.chains[chain].insert(int(rule[0]) - 1, rule[1:])
+                else:
+                    self.chains[chain].insert(0, rule)
         elif action == "-D":
             if self.fail_delete:
                 raise subprocess.CalledProcessError(1, args)
+            if rule not in self.chains[chain]:
+                return SimpleNamespace(returncode=1)
             self.chains[chain].remove(rule)
         elif action == "-F":
             self.chains[chain].clear()
         elif action == "-X":
             del self.chains[chain]
         else:
-            raise AssertionError(args)
+            raise ValueError(f"unexpected args: {args}")
         return SimpleNamespace(returncode=0)
 
     def output(self, args, **kwargs):
         del kwargs
-        assert args == ["iptables", "-S"]
+        if args != ["iptables", "-S"]:
+            raise ValueError(f"unexpected args: {args}")
         declarations = [shlex.join(["-N", chain]) for chain in self.chains if chain.startswith("TLDW_SBX_")]
         return "\n".join(declarations + [
             shlex.join(["-A", chain, *rule])
@@ -179,6 +198,31 @@ def test_cleanup_keeps_drop_when_attached_jump_cannot_be_deleted(firewall: Firew
     firewall.fail_delete = True
     policy.delete_rules_by_label("tldw-run-test")
     assert firewall.verdict("FORWARD", "172.18.0.2", "192.0.2.10") == "DROP"
+
+
+def test_refresh_atomically_replaces_policy_without_stale_rules_or_duplicate_jumps(firewall: Firewall) -> None:
+    before = {chain: [list(rule) for rule in rules] for chain, rules in firewall.chains.items()}
+    label = "tldw-run-refresh"
+    chain = policy._policy_chain(label)
+
+    policy.apply_egress_rules_atomic("172.18.0.2", ["192.0.2.10"], label)
+    policy.refresh_egress_rules("172.18.0.2", ["192.0.2.11"], label)
+
+    for entry in ("FORWARD", "INPUT"):
+        assert firewall.verdict(entry, "172.18.0.2", "192.0.2.10") == "DROP"
+        assert firewall.verdict(entry, "172.18.0.2", "192.0.2.11") == "ACCEPT"
+        assert firewall.verdict(entry, "172.18.0.2", "192.0.2.12") == "DROP"
+        owned_jumps = [rule for rule in firewall.chains[entry] if rule[-2:] == ["-j", chain]]
+        assert len(owned_jumps) == 1
+        assert firewall.chains[entry][0] == owned_jumps[0]
+
+    assert firewall.chains[chain] == [
+        ["-d", "192.0.2.11/32", "-m", "comment", "--comment", label, "-j", "ACCEPT"],
+        ["-m", "comment", "--comment", label, "-j", "DROP"],
+    ]
+
+    policy.delete_rules_by_label(label)
+    assert firewall.chains == before
 
 
 def test_failed_refresh_keeps_previous_policy_enforced(firewall: Firewall) -> None:

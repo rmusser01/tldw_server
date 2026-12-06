@@ -11,7 +11,8 @@ import contextlib
 import json
 import os
 import sqlite3
-from collections.abc import Sequence
+import threading
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -470,6 +471,16 @@ class WorkflowsBackendConnection:
 
 
 @dataclass
+class WorkflowEventSummary:
+    """Run-wide totals and the last five event types in replay order."""
+
+    event_count: int
+    latest_event_seq: int
+    webhook_delivery_count: int
+    latest_event_types: list[str]
+
+
+@dataclass
 class WorkflowDefinition:
     id: int
     tenant_id: str
@@ -522,16 +533,18 @@ class WorkflowsDatabase:
         db_path: str | None = None,
         *,
         backend: DatabaseBackend | None = None,
+        schema_connection: Any | None = None,
     ) -> None:
         self.backend: DatabaseBackend | None = None
         self.backend_type: BackendType = BackendType.SQLITE
+        self._conn_lock = threading.RLock()
 
         if backend and backend.backend_type == BackendType.POSTGRESQL:
             self.backend = backend
             self.backend_type = backend.backend_type
             self.db_path = str(db_path or DEFAULT_DB_PATH)
             self._conn = WorkflowsBackendConnection(self)
-            self._initialize_schema_backend()
+            self._initialize_schema_backend(schema_connection)
             logger.debug("Workflows DB initialized using {} backend", self.backend_type.value)
             return
 
@@ -697,11 +710,114 @@ class WorkflowsDatabase:
             self._execute_backend("SELECT 1", None, connection=conn)
             try:
                 return {
-                    "schema_version": int(self._get_backend_schema_version(conn)),
+                    "schema_version": self._read_backend_schema_version(conn),
                     "expected_version": int(self._CURRENT_SCHEMA_VERSION),
                 }
             except Exception:  # noqa: BLE001 - version is informational
                 return {"schema_version": None, "expected_version": None}
+
+    def _read_backend_schema_version(self, conn) -> int:
+        """Read the owner-provisioned migration row without creating or updating it."""
+        result = self.backend.execute("SELECT version FROM public.workflow_schema_version LIMIT 2", connection=conn)
+        if len(result.rows) != 1:
+            raise WorkflowsSchemaError("Workflows migration version requires owner initialization")
+        value = result.scalar
+        if type(value) is not int:
+            raise WorkflowsSchemaError("Workflows migration version must be an integer")
+        return value
+
+    def _validate_serving_schema_backend(self, conn) -> None:
+        """Require owner-migrated tables before an ordinary role serves data."""
+        try:
+            if self._read_backend_schema_version(conn) != self._CURRENT_SCHEMA_VERSION:
+                raise WorkflowsSchemaError("Workflows schema requires owner migration")
+            if self.backend.execute(
+                "SELECT has_table_privilege(current_user, 'public.workflow_schema_version', "
+                "'INSERT,UPDATE,DELETE,TRUNCATE') OR "
+                "has_any_column_privilege(current_user,'public.workflow_schema_version','INSERT,UPDATE')",
+                connection=conn,
+            ).scalar:
+                raise WorkflowsSchemaError("Workflows runtime migration-version authority is unsafe")
+            for query in (
+                "SELECT id,tenant_id,name,version,owner_id,visibility,description,tags,definition_json,"
+                "created_at,updated_at,is_active FROM public.workflows LIMIT 0",
+                "SELECT run_id,tenant_id,workflow_id,status,status_reason,user_id,inputs_json,outputs_json,error,"
+                "duration_ms,created_at,started_at,ended_at,definition_version,definition_snapshot_json,"
+                "idempotency_key,session_id,validation_mode,metadata_json,tokens_input,tokens_output,cost_usd,"
+                "cancel_requested FROM public.workflow_runs LIMIT 0",
+                "SELECT step_run_id,tenant_id,run_id,step_id,name,type,status,attempt,started_at,ended_at,"
+                "inputs_json,outputs_json,error,decision,assigned_to,approved_by,approved_at,review_comment,"
+                "locked_by,locked_at,lock_expires_at,heartbeat_at,pid,pgid,workdir,stdout_path,stderr_path "
+                "FROM public.workflow_step_runs LIMIT 0",
+                "SELECT attempt_id,tenant_id,run_id,step_run_id,step_id,attempt_number,status,reason_code_core,"
+                "reason_code_detail,retryable,error_summary,metadata_json,started_at,ended_at "
+                "FROM public.workflow_step_attempts LIMIT 0",
+                "SELECT event_id,tenant_id,run_id,step_run_id,event_seq,event_type,payload_json,created_at "
+                "FROM public.workflow_events LIMIT 0",
+                "SELECT artifact_id,tenant_id,run_id,step_run_id,type,uri,size_bytes,mime_type,checksum_sha256,"
+                "encryption,owned_by,metadata_json,created_at FROM public.workflow_artifacts LIMIT 0",
+                "SELECT wait_id,tenant_id,workflow_run_id,step_id,research_run_id,checkpoint_id,checkpoint_type,"
+                "wait_status,wait_payload_json,active_poll_seconds,created_at,updated_at,resumed_at "
+                "FROM public.workflow_research_waits LIMIT 0",
+                "SELECT run_id,next_seq FROM public.workflow_event_counters LIMIT 0",
+                "SELECT id,tenant_id,run_id,url,body_json,attempts,next_attempt_at,last_error,created_at "
+                "FROM public.workflow_webhook_dlq LIMIT 0",
+            ):
+                self.backend.execute(query, connection=conn)
+            indexes = {
+                row["name"]: row
+                for row in self.backend.execute(
+                    "SELECT i.relname AS name,t.relname AS table_name,x.indisvalid AND x.indisready AS ready,"
+                    "x.indisunique AS is_unique, x.indimmediate AS immediate, pg_get_expr(x.indpred,x.indrelid) AS predicate, "
+                    "pg_get_expr(x.indexprs,x.indrelid) AS expressions, "
+                    "ARRAY(SELECT a.attname FROM unnest(x.indkey) WITH ORDINALITY AS k(number,position) "
+                    "LEFT JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.number "
+                    "WHERE k.position<=x.indnkeyatts ORDER BY k.position) AS columns "
+                    "FROM pg_index x JOIN pg_class i ON i.oid=x.indexrelid "
+                    "JOIN pg_class t ON t.oid=x.indrelid JOIN pg_namespace n ON n.oid=t.relnamespace "
+                    "WHERE n.nspname='public'",
+                    connection=conn,
+                ).rows
+            }
+            required = {
+                "idx_workflows_owner": "workflows",
+                "idx_runs_status": "workflow_runs",
+                "idx_runs_idempotency_lookup": "workflow_runs",
+                "idx_step_attempts_run_attempts": "workflow_step_attempts",
+                "idx_step_attempts_run_step_attempts": "workflow_step_attempts",
+                "idx_step_attempts_step_run_attempts": "workflow_step_attempts",
+                "idx_events_run_seq": "workflow_events",
+                "ux_workflow_research_wait_run_step": "workflow_research_waits",
+                "idx_workflow_research_wait_lookup": "workflow_research_waits",
+                "ux_events_run_seq": "workflow_events",
+                "idx_runs_status_running": "workflow_runs",
+                "idx_runs_status_queued": "workflow_runs",
+                "idx_runs_status_succeeded": "workflow_runs",
+                "idx_runs_status_failed": "workflow_runs",
+            }
+            for name, table in required.items():
+                row = indexes.get(name)
+                if (
+                    not row
+                    or not row["ready"]
+                    or row["table_name"] != table
+                    or (name.startswith("ux_") and not row["is_unique"])
+                ):
+                    raise WorkflowsSchemaError("Workflows indexes require owner migration")
+            for name, keys in (
+                ("ux_events_run_seq", ("run_id", "event_seq")),
+                ("ux_workflow_research_wait_run_step", ("workflow_run_id", "step_id")),
+            ):
+                row = indexes[name]
+                if (
+                    not row["immediate"]
+                    or tuple(row["columns"]) != keys
+                    or row["predicate"] is not None
+                    or row["expressions"] is not None
+                ):
+                    raise WorkflowsSchemaError("Workflows uniqueness requires owner migration")
+        except BackendDatabaseError as exc:
+            raise WorkflowsSchemaError("Workflows schema requires owner migration or runtime access") from exc
 
     def _get_backend_schema_version(self, conn) -> int:
         if not self.backend:
@@ -1202,7 +1318,8 @@ class WorkflowsDatabase:
             connection=conn,
         )
 
-    def _initialize_schema_backend(self) -> None:
+    def _initialize_schema_backend(self, connection: Any | None = None) -> None:
+        """Initialize the schema inside the caller's transaction when one is supplied."""
         if not self.backend:
             return
 
@@ -1210,14 +1327,23 @@ class WorkflowsDatabase:
         target_version = self._CURRENT_SCHEMA_VERSION
 
         try:
-            with backend.transaction() as conn:
+            transaction = backend.transaction() if connection is None else contextlib.nullcontext(connection)
+            with transaction as conn:
+                can_migrate = backend.execute(
+                    "SELECT CASE WHEN to_regclass('public.workflows') IS NULL "
+                    "THEN has_schema_privilege(current_user,'public','CREATE') "
+                    "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
+                    "WHERE oid=to_regclass('public.workflows')),'USAGE') END",
+                    connection=conn,
+                ).scalar
+                if not can_migrate:
+                    self._validate_serving_schema_backend(conn)
+                    return
                 backend.create_tables(WORKFLOWS_POSTGRES_SCHEMA, connection=conn)
                 current_version = self._get_backend_schema_version(conn)
 
                 if current_version > target_version:
-                    raise WorkflowsSchemaError(
-                        "Workflows schema version is newer than supported by this release."
-                    )
+                    raise WorkflowsSchemaError("Workflows schema version is newer than supported by this release.")
 
                 applied_version = current_version
 
@@ -1683,50 +1809,72 @@ class WorkflowsDatabase:
     # ---------- Definitions ----------
 
     # SQLite write helpers with backoff to mitigate 'database is locked' under bursts
+    @contextlib.contextmanager
+    def _sqlite_conn_guard(self, conn: Any) -> Iterator[None]:
+        """Serialize access when an operation uses the shared primary SQLite connection."""
+        lock = getattr(self, "_conn_lock", None)
+        if conn is self._conn and lock is not None:
+            with lock:
+                yield
+        else:
+            yield
+
     def _sqlite_retry_execute(self, query: str, params: Any | None = None, *, max_tries: int = 5) -> None:
         import time as _time
         tries = 0
-        while True:
-            try:
-                self._conn.execute(query, params or ())
-                return
-            except sqlite3.OperationalError as e:
-                if "locked" in str(e).lower() and tries < max_tries - 1:
-                    # Shared schedule; jitter=False preserves existing timing.
-                    _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
-                    tries += 1
-                    continue
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            while True:
+                try:
+                    self._conn.execute(query, params or ())
+                    return
+                except sqlite3.OperationalError as e:
+                    if "locked" in str(e).lower() and tries < max_tries - 1:
+                        # Shared schedule; jitter=False preserves existing timing.
+                        _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
+                        tries += 1
+                        continue
+                    raise
 
     def _sqlite_retry_commit(self, *, max_tries: int = 5) -> None:
         import time as _time
 
         tries = 0
-        while True:
-            try:
-                self._conn.commit()
-                return
-            except sqlite3.OperationalError as e:
-                if "locked" in str(e).lower() and tries < max_tries - 1:
-                    # Shared schedule; jitter=False preserves existing timing.
-                    _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
-                    tries += 1
-                    continue
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            while True:
+                try:
+                    self._conn.commit()
+                    return
+                except sqlite3.OperationalError as e:
+                    if "locked" in str(e).lower() and tries < max_tries - 1:
+                        # Shared schedule; jitter=False preserves existing timing.
+                        _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
+                        tries += 1
+                        continue
+                    raise
 
     def _acquire_sqlite(self) -> sqlite3.Connection:
         """Acquire a SQLite connection from pool if enabled, else return primary connection."""
-        if getattr(self, "_sqlite_pool", None):
+        pool = getattr(self, "_sqlite_pool", None)
+        if pool:
+            lock = getattr(self, "_conn_lock", None)
             try:
-                return self._sqlite_pool.pop() if self._sqlite_pool else self._conn
+                if lock is not None:
+                    with lock:
+                        return pool.pop() if pool else self._conn
+                return pool.pop() if pool else self._conn
             except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
                 return self._conn
         return self._conn
 
     def _release_sqlite(self, conn: sqlite3.Connection) -> None:
         if conn is not self._conn:
+            lock = getattr(self, "_conn_lock", None)
             try:
-                self._sqlite_pool.append(conn)
+                if lock is not None:
+                    with lock:
+                        self._sqlite_pool.append(conn)
+                else:
+                    self._sqlite_pool.append(conn)
             except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
                 with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
                     conn.close()
@@ -1890,16 +2038,17 @@ class WorkflowsDatabase:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                # Retry with backoff on lock contention
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
-            else:
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            try:
+                self._conn.execute(query, params)
+                self._conn.commit()
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower():
+                    # Retry with backoff on lock contention
+                    self._sqlite_retry_execute(query, params)
+                    self._sqlite_retry_commit()
+                else:
+                    raise
 
     def get_run(self, run_id: str) -> WorkflowRun | None:
         # Defensive conversion to avoid sqlite binding errors when callers pass UUID/None
@@ -1916,8 +2065,9 @@ class WorkflowsDatabase:
 
         conn = self._acquire_sqlite()
         try:
-            row = conn.cursor().execute("SELECT * FROM workflow_runs WHERE run_id = ?", (run_id_param,)).fetchone()
-            row_data = dict(row) if row else None
+            with self._sqlite_conn_guard(conn):
+                row = conn.cursor().execute("SELECT * FROM workflow_runs WHERE run_id = ?", (run_id_param,)).fetchone()
+                row_data = dict(row) if row else None
             if row_data is None:
                 row_data = self._get_run_via_independent_sqlite(run_id_param)
         except sqlite3.InterfaceError as exc:
@@ -2153,20 +2303,46 @@ class WorkflowsDatabase:
             else:
                 self._execute_backend(query, params, connection=connection)
         else:
-            try:
-                self._conn.execute(query, params)
-                self._conn.commit()
-            except sqlite3.OperationalError as e:
-                if "locked" in str(e).lower():
-                    self._sqlite_retry_execute(query, params)
-                    self._sqlite_retry_commit()
-                else:
-                    raise
+            with self._sqlite_conn_guard(self._conn):
+                try:
+                    self._conn.execute(query, params)
+                    self._conn.commit()
+                except sqlite3.OperationalError as e:
+                    if "locked" in str(e).lower():
+                        self._sqlite_retry_execute(query, params)
+                        self._sqlite_retry_commit()
+                    else:
+                        raise
         try:
             from loguru import logger as _logger
             _logger.debug(f"WorkflowsDB: run {run_id} -> status={status}")
         except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
             pass
+
+    def claim_failed_run_retry(self, run_id: str, ended_at: str) -> bool:
+        """Claim exactly the observed failure; stale or cancelled retries do no work."""
+        query = """
+            UPDATE workflow_runs
+            SET status = 'queued', status_reason = 'retry_requested',
+                ended_at = NULL, outputs_json = NULL, error = NULL
+            WHERE run_id = ? AND status = 'failed' AND ended_at = ?
+                AND NOT cancel_requested
+        """
+        params = (run_id, ended_at)
+        if self._using_backend():
+            with self.backend.transaction() as conn:
+                result = self._execute_backend(query, params, connection=conn)
+            return result.rowcount == 1
+        conn = self._acquire_sqlite()
+        try:
+            cursor = conn.execute(query, params)
+            conn.commit()
+            return cursor.rowcount == 1
+        except sqlite3.Error:
+            conn.rollback()
+            raise
+        finally:
+            self._release_sqlite(conn)
 
     def update_run_metadata(self, run_id: str, metadata: dict[str, Any]) -> None:
         """Replace run metadata and mirror it into the definition snapshot."""
@@ -2186,14 +2362,15 @@ class WorkflowsDatabase:
             with self.backend.transaction() as conn:  # type: ignore[union-attr]
                 self._execute_backend(query, params, connection=conn)
         else:
-            try:
-                self._conn.execute(query, params)
-                self._conn.commit()
-            except sqlite3.OperationalError as exc:
-                if "locked" not in str(exc).lower():
-                    raise
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
+            with self._sqlite_conn_guard(self._conn):
+                try:
+                    self._conn.execute(query, params)
+                    self._conn.commit()
+                except sqlite3.OperationalError as exc:
+                    if "locked" not in str(exc).lower():
+                        raise
+                    self._sqlite_retry_execute(query, params)
+                    self._sqlite_retry_commit()
 
     # ---------- Run control ----------
     def set_cancel_requested(self, run_id: str, cancel: bool = True) -> None:
@@ -2210,32 +2387,34 @@ class WorkflowsDatabase:
 
         conn = self._acquire_sqlite()
         try:
-            conn.execute("UPDATE workflow_runs SET cancel_requested = ? WHERE run_id = ?", params)
-            conn.commit()
-        except sqlite3.OperationalError as e:
-            with contextlib.suppress(sqlite3.Error):
-                conn.rollback()
-            if "locked" not in str(e).lower():
-                raise
-            import time as _time
-
-            tries = 0
-            while True:
+            with self._sqlite_conn_guard(conn):
                 try:
                     conn.execute("UPDATE workflow_runs SET cancel_requested = ? WHERE run_id = ?", params)
                     conn.commit()
-                    break
-                except sqlite3.OperationalError as retry_error:
-                    if "locked" in str(retry_error).lower() and tries < 4:
-                        with contextlib.suppress(sqlite3.Error):
-                            conn.rollback()
-                        # Shared schedule; jitter=False preserves existing timing.
-                        _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
-                        tries += 1
-                        continue
+                except sqlite3.OperationalError as e:
                     with contextlib.suppress(sqlite3.Error):
                         conn.rollback()
-                    raise
+                    if "locked" not in str(e).lower():
+                        raise
+                    import time as _time
+
+                    tries = 0
+                    while True:
+                        try:
+                            conn.execute("UPDATE workflow_runs SET cancel_requested = ? WHERE run_id = ?", params)
+                            conn.commit()
+                            break
+                        except sqlite3.OperationalError as retry_error:
+                            if "locked" in str(retry_error).lower() and tries < 4:
+                                with contextlib.suppress(sqlite3.Error):
+                                    conn.rollback()
+                                # Shared schedule; jitter=False preserves existing timing.
+                                _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
+                                tries += 1
+                                continue
+                            with contextlib.suppress(sqlite3.Error):
+                                conn.rollback()
+                            raise
         finally:
             self._release_sqlite(conn)
 
@@ -2253,10 +2432,11 @@ class WorkflowsDatabase:
 
         conn = self._acquire_sqlite()
         try:
-            row = conn.cursor().execute(
-                "SELECT cancel_requested FROM workflow_runs WHERE run_id = ?",
-                (run_id_param,),
-            ).fetchone()
+            with self._sqlite_conn_guard(conn):
+                row = conn.cursor().execute(
+                    "SELECT cancel_requested FROM workflow_runs WHERE run_id = ?",
+                    (run_id_param,),
+                ).fetchone()
             return bool(row[0]) if row else False
         finally:
             self._release_sqlite(conn)
@@ -2326,80 +2506,114 @@ class WorkflowsDatabase:
         # SQLite path
         conn = self._acquire_sqlite()
         try:
-            tries = 0
-            while True:
+            with self._sqlite_conn_guard(conn):
                 try:
-                    conn.execute("BEGIN IMMEDIATE")
-                    break
-                except sqlite3.OperationalError as e:
-                    if "locked" in str(e).lower() and tries < 4:
-                        import time as _time
+                    tries = 0
+                    while True:
+                        try:
+                            conn.execute("BEGIN IMMEDIATE")
+                            break
+                        except sqlite3.OperationalError as e:
+                            if "locked" in str(e).lower() and tries < 4:
+                                import time as _time
 
-                        # Shared schedule; jitter=False preserves existing timing.
-                        _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
-                        tries += 1
-                        continue
+                                # Shared schedule; jitter=False preserves existing timing.
+                                _time.sleep(capped_exponential_delay(tries, base_s=0.05, jitter=False))
+                                tries += 1
+                                continue
+                            raise
+
+                    cur = conn.cursor()
+                    try:
+                        # Try per-run counter with an explicit write transaction so
+                        # the counter increment and event insert share one serialized
+                        # critical section on SQLite.
+                        row = cur.execute(
+                            """
+                            INSERT INTO workflow_event_counters(run_id, next_seq)
+                            VALUES (?, 1)
+                            ON CONFLICT(run_id) DO UPDATE SET next_seq = workflow_event_counters.next_seq + 1
+                            RETURNING next_seq
+                            """,
+                            (run_id,),
+                        ).fetchone()
+                        next_seq = int(row["next_seq"] if isinstance(row, dict) else row[0]) if row else 1
+                    except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
+                        # Fallback for older SQLite builds or partially migrated tables.
+                        row = cur.execute(
+                            "SELECT next_seq FROM workflow_event_counters WHERE run_id = ?",
+                            (run_id,),
+                        ).fetchone()
+                        if not row:
+                            next_seq = 1
+                            cur.execute(
+                                "INSERT OR IGNORE INTO workflow_event_counters(run_id, next_seq) VALUES (?, ?)",
+                                (run_id, next_seq),
+                            )
+                        else:
+                            current = int(row[0] if not isinstance(row, dict) else row.get("next_seq", 0))
+                            next_seq = current + 1
+                            cur.execute(
+                                "UPDATE workflow_event_counters SET next_seq = ? WHERE run_id = ?",
+                                (next_seq, run_id),
+                            )
+
+                    params_insert = (
+                        tenant_id,
+                        run_id,
+                        step_run_id,
+                        next_seq,
+                        event_type,
+                        json.dumps(payload or {}),
+                        _utcnow_iso(),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO workflow_events(tenant_id, run_id, step_run_id, event_seq, event_type, payload_json, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        params_insert,
+                    )
+                    conn.commit()
+                    return next_seq
+                except (sqlite3.Error, TypeError, ValueError):
+                    with contextlib.suppress(sqlite3.Error):
+                        conn.rollback()
                     raise
-
-            cur = conn.cursor()
-            try:
-                # Try per-run counter with an explicit write transaction so
-                # the counter increment and event insert share one serialized
-                # critical section on SQLite.
-                row = cur.execute(
-                    """
-                    INSERT INTO workflow_event_counters(run_id, next_seq)
-                    VALUES (?, 1)
-                    ON CONFLICT(run_id) DO UPDATE SET next_seq = workflow_event_counters.next_seq + 1
-                    RETURNING next_seq
-                    """,
-                    (run_id,),
-                ).fetchone()
-                next_seq = int(row["next_seq"] if isinstance(row, dict) else row[0]) if row else 1
-            except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-                # Fallback for older SQLite builds or partially migrated tables.
-                row = cur.execute(
-                    "SELECT next_seq FROM workflow_event_counters WHERE run_id = ?",
-                    (run_id,),
-                ).fetchone()
-                if not row:
-                    next_seq = 1
-                    cur.execute(
-                        "INSERT OR IGNORE INTO workflow_event_counters(run_id, next_seq) VALUES (?, ?)",
-                        (run_id, next_seq),
-                    )
-                else:
-                    current = int(row[0] if not isinstance(row, dict) else row.get("next_seq", 0))
-                    next_seq = current + 1
-                    cur.execute(
-                        "UPDATE workflow_event_counters SET next_seq = ? WHERE run_id = ?",
-                        (next_seq, run_id),
-                    )
-
-            params_insert = (
-                tenant_id,
-                run_id,
-                step_run_id,
-                next_seq,
-                event_type,
-                json.dumps(payload or {}),
-                _utcnow_iso(),
-            )
-            cur.execute(
-                """
-                INSERT INTO workflow_events(tenant_id, run_id, step_run_id, event_seq, event_type, payload_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                params_insert,
-            )
-            conn.commit()
-            return next_seq
-        except (sqlite3.Error, TypeError, ValueError):
-            with contextlib.suppress(sqlite3.Error):
-                conn.rollback()
-            raise
         finally:
             self._release_sqlite(conn)
+
+    def get_event_summary(self, run_id: str) -> WorkflowEventSummary:
+        """Read totals and the five newest event types from the same database snapshot."""
+        sql = """
+            WITH totals AS (
+                SELECT COUNT(*) AS event_count, COALESCE(MAX(event_seq), 0) AS latest_event_seq,
+                       COUNT(CASE WHEN event_type = 'webhook_delivery' THEN 1 END) AS webhook_delivery_count
+                FROM workflow_events WHERE run_id = ?
+            ), recent AS (
+                SELECT event_seq, event_id, event_type FROM workflow_events WHERE run_id = ?
+                ORDER BY event_seq DESC, event_id DESC LIMIT 5
+            )
+            SELECT totals.*, recent.event_type FROM totals LEFT JOIN recent ON 1 = 1
+            ORDER BY recent.event_seq, recent.event_id
+            """
+        params = (run_id, run_id)
+        if self._using_backend():
+            with self.backend.transaction() as conn:
+                rows = self._rows_from_result(self._execute_backend(sql, params, connection=conn))
+        else:
+            conn = self._acquire_sqlite()
+            try:
+                rows = conn.execute(sql, params).fetchall()
+            finally:
+                self._release_sqlite(conn)
+        totals = rows[0]
+        return WorkflowEventSummary(
+            event_count=totals["event_count"],
+            latest_event_seq=totals["latest_event_seq"],
+            webhook_delivery_count=totals["webhook_delivery_count"],
+            latest_event_types=[row["event_type"] for row in rows if row["event_type"] is not None],
+        )
 
     def get_events(self, run_id: str, since: int | None = None, limit: int = 500, types: list[str] | None = None) -> list[dict[str, Any]]:
         sql = "SELECT * FROM workflow_events WHERE run_id = ?"
@@ -2496,15 +2710,16 @@ class WorkflowsDatabase:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
-            else:
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            try:
+                self._conn.execute(query, params)
+                self._conn.commit()
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower():
+                    self._sqlite_retry_execute(query, params)
+                    self._sqlite_retry_commit()
+                else:
+                    raise
 
     def complete_step_run(
         self,
@@ -2532,15 +2747,44 @@ class WorkflowsDatabase:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
-            else:
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            try:
+                self._conn.execute(query, params)
+                self._conn.commit()
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower():
+                    self._sqlite_retry_execute(query, params)
+                    self._sqlite_retry_commit()
+                else:
+                    raise
+
+    def cancel_running_step_runs(self, *, run_id: str) -> None:
+        """Complete the run's step runs still ``running`` as cancelled, in one conditional statement.
+
+        A step that finished meanwhile, on another thread, keeps its own status, outputs and error.
+        """
+        params = ("cancelled", _utcnow_iso(), str(run_id), "running")
+        query = """
+            UPDATE workflow_step_runs
+            SET status = ?, ended_at = ?
+            WHERE run_id = ? AND status = ?
+        """
+
+        if self._using_backend():
+            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+                self._execute_backend(query, params, connection=conn)
+            return
+
+        with self._sqlite_conn_guard(self._conn):
+            try:
+                self._conn.execute(query, params)
+                self._conn.commit()
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower():
+                    self._sqlite_retry_execute(query, params)
+                    self._sqlite_retry_commit()
+                else:
+                    raise
 
     def get_latest_step_run(self, *, run_id: str, step_id: str) -> dict[str, Any] | None:
         """Return the most recent step run for a run/step_id pair."""
@@ -2927,15 +3171,16 @@ class WorkflowsDatabase:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
-            else:
-                raise
+        with self._sqlite_conn_guard(self._conn):
+            try:
+                self._conn.execute(query, params)
+                self._conn.commit()
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower():
+                    self._sqlite_retry_execute(query, params)
+                    self._sqlite_retry_commit()
+                else:
+                    raise
         try:
             from loguru import logger as _logger
             _logger.debug(f"WorkflowsDB: heartbeat step_run_id={step_run_id}")
@@ -3542,7 +3787,7 @@ class WorkflowsDatabase:
                 "FROM workflow_webhook_dlq ORDER BY created_at ASC, id ASC LIMIT %s OFFSET %s"
             )
             with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                rows = self._fetchall_backend(query, (int(limit), int(offset)), connection=conn)
+                rows = self._execute_backend(query, (int(limit), int(offset)), connection=conn).rows
             return [dict(r) if isinstance(r, dict) else {
                 "id": r[0], "tenant_id": r[1], "run_id": r[2], "url": r[3], "body_json": r[4],
                 "attempts": r[5], "next_attempt_at": r[6], "last_error": r[7], "created_at": r[8]

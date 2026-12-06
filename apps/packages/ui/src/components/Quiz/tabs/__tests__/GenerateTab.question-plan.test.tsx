@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useMutation } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GenerateTab } from "../GenerateTab";
@@ -447,6 +447,44 @@ describe("GenerateTab question plan controls", () => {
       }),
     );
   }, 20000);
+
+  it.each(["transport", "axios", "plain"])(
+    "shows useful provider error detail for %s errors",
+    async (shape) => {
+      const detail =
+        "The chat provider could not generate the quiz. Try again shortly.";
+      const failure =
+        shape === "plain"
+          ? new Error(detail)
+          : Object.assign(
+              new Error(`${detail} (POST /api/v1/quizzes/generate)`),
+              shape === "transport"
+                ? { status: 502, details: { detail } }
+                : { response: { status: 502, data: { detail } } },
+            );
+      const mutateAsync = vi.fn<ReturnType<typeof useGenerateQuizMutation>["mutateAsync"]>().mockRejectedValue(failure);
+      vi.mocked(useGenerateQuizMutation).mockImplementation(function useFailingQuizMutation() {
+        return useMutation({ mutationFn: (variables) => mutateAsync(variables) });
+      });
+      renderWithQueryClient();
+      await selectDefaultMedia();
+      fireEvent.click(screen.getByRole("button", { name: /Generate Quiz/i }));
+      expect(
+        await screen.findByText(`Failed to generate quiz: ${detail}`),
+      ).toBeVisible();
+      expect(
+        screen.queryByText(/POST \/api\/v1\/quizzes\/generate/),
+      ).not.toBeInTheDocument();
+      expect(mutateAsync).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("generate-selected-sources")).toHaveTextContent(
+        "Biology Notes",
+      );
+      expect(
+        screen.getByRole("button", { name: /Generate Quiz/i }),
+      ).toBeEnabled();
+    },
+  );
+
 });
 
 vi.mock("@/services/tldw-server", () => ({ getWebSearchPrompt: vi.fn(), promptForRag: vi.fn(), LEGACY_SERVICE_PROMPT_DEFAULTS: {} }));

@@ -22,8 +22,15 @@ from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.config_llm_providers import get_default_provider
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.exceptions import BadRequestError, OsceVerificationError, QuizMalformedOutputError
-from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
+from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import capture_provider_override_call_snapshot
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    configured_provider_model_from_snapshot,
+)
 from tldw_Server_API.app.core.RAG.rag_service.types import Document
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.services.osce_generator import (
@@ -185,7 +192,7 @@ Content:
 
 Requirements:
 - Difficulty: {difficulty}
-- Question types to include: {question_types}
+- Use only the requested question types: {question_types}
 {focus_instruction}
 {source_contract}
 
@@ -193,14 +200,14 @@ Return a JSON object in this exact format:
 {{
   "questions": [
     {{
-      "question_type": "multiple_choice" | "true_false" | "fill_blank",
+      "question_type": "one of {question_types}",
       "question_text": "The question text",
       "assertion": "Optional assertion for assertion_reasoning",
       "reason": "Optional reason for assertion_reasoning",
       "group_id": "Optional EMQ group identifier",
       "group_prompt": "Optional shared EMQ group prompt",
       "options": ["A", "B", "C", "D", "E if required by the profile"],
-      "correct_answer": 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | "true" | "false" | "the answer",
+      "correct_answer": 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | "true" | "false" | "the answer" | [0, 2] | {{"term": "match"}},
       "explanation": "Brief explanation of why this is correct",
       "hint": "Optional short hint shown on request",
       "hint_penalty_points": 0,
@@ -222,6 +229,8 @@ Return a JSON object in this exact format:
 
 Important:
 - For multiple_choice: options must be an array of answer strings, correct_answer is the 0-based index
+- For multi_select: return four options and a nonempty array of distinct 0-based answer indices unless a question plan specifies another option count
+- For matching: return four unique terms in options and a complete term-to-match answer object unless a question plan specifies another pair count
 - For Best of Five: multiple_choice options must be exactly 5 strings
 - For EMQ: create at least two stems per group; repeat one nonempty group_id, group_prompt, and shared bank of 2-10 options on every stem; correct_answer is a 0-based index into that bank
 - For Assertion / Reasoning: use multiple_choice, provide separate assertion and reason fields, use the canonical A-E outcomes from the profile instruction, and include a concise evidence-backed explanation. Do not provide hidden chain-of-thought, reasoning_steps, or chain_of_thought fields
@@ -238,16 +247,7 @@ Important:
 def _resolve_model(provider: str, model: str | None, app_config: dict[str, Any]) -> str | None:
     if model:
         return model
-    key = f"{provider.replace('-', '_').replace('.', '_')}_api"
-    return (app_config.get(key) or {}).get("model")
-
-
-def _get_adapter(provider: str):
-    registry = get_registry()
-    adapter = registry.get_adapter(provider)
-    if adapter is None:
-        raise ChatConfigurationError(provider=provider, message="LLM adapter unavailable.")
-    return adapter
+    return configured_provider_model_from_snapshot(provider, app_config)
 
 
 def _normalize_question_type(value: Any) -> str | None:
@@ -329,7 +329,9 @@ def _coerce_question_types(
         q_type = _normalize_question_type(raw)
         if q_type in SUPPORTED_GENERATED_QUESTION_TYPES and q_type in allowed_types and q_type not in normalized:
             normalized.append(q_type)
-    return normalized or defaults
+    if not normalized:
+        raise ValueError(f"None of the requested question types are supported by the {profile['id']} profile")
+    return normalized
 
 
 def _coerce_options(
@@ -337,20 +339,24 @@ def _coerce_options(
     expected_count: int | None = None,
     *,
     max_options: int | None = 4,
+    reject_missing: bool = False,
 ) -> list[str]:
     if isinstance(raw, list):
-        options = [str(opt).strip() for opt in raw if str(opt).strip()]
+        parts = raw
     elif isinstance(raw, str):
         if "\n" in raw:
-            options = [part.strip() for part in raw.splitlines() if part.strip()]
+            parts = raw.splitlines()
         elif "|" in raw:
-            options = [part.strip() for part in raw.split("|") if part.strip()]
+            parts = raw.split("|")
         elif ";" in raw:
-            options = [part.strip() for part in raw.split(";") if part.strip()]
+            parts = raw.split(";")
         else:
-            options = []
+            parts = []
     else:
-        options = []
+        parts = []
+    if reject_missing and any(part is None or not str(part).strip() for part in parts[:max_options]):
+        raise QuizMalformedOutputError("multiple_choice options must not contain missing labels")
+    options = [str(part).strip() for part in parts if str(part).strip()]
     if expected_count is not None:
         if len(options) != expected_count:
             raise ValueError(f"Expected {expected_count} options, got {len(options)}")
@@ -404,29 +410,9 @@ def _coerce_question_tags(raw: Any, *, generation_profile: Any) -> list[str] | N
 
 
 def _normalize_mc_answer(raw: Any, options: list[str]) -> int:
-    if raw is None:
-        return 0
-    if isinstance(raw, (int, float)):
-        idx = int(raw)
-        if 0 <= idx < len(options):
-            return idx
-        return 0
-    text = str(raw).strip()
-    if text.isdigit():
-        idx = int(text)
-        if 0 <= idx < len(options):
-            return idx
-        return 0
-    if options and len(text) == 1 and "A" <= text.upper() <= chr(ord("A") + len(options) - 1):
-        idx = ord(text.upper()) - ord("A")
-        if 0 <= idx < len(options):
-            return idx
-        return 0
-    if options:
-        for idx, option in enumerate(options):
-            if option.strip().lower() == text.lower():
-                return idx
-    return 0
+    if isinstance(raw, float) and raw.is_integer():
+        raw = int(raw)
+    return _single_choice_answer(raw, options, "multiple_choice")
 
 
 def _normalize_emq_mc_answer(raw: Any, options: list[str]) -> int:
@@ -456,40 +442,31 @@ def _normalize_emq_mc_answer(raw: Any, options: list[str]) -> int:
     raise ValueError("EMQ correct_answer must be a valid option index, letter, or exact label")
 
 
-def _normalize_best_of_five_answer(raw: Any, options: list[str]) -> int:
-    """Return a strict zero-based answer index for a Best-of-Five question."""
+def _single_choice_answer(raw: Any, options: list[str], kind: str) -> int:
+    """Resolve an unambiguous zero-based index, option letter, or label."""
+    invalid = f"{kind} correct_answer must identify one available option"
     if isinstance(raw, bool):
-        raise QuizMalformedOutputError(
-            "Best-of-Five correct_answer must be an integer, A-E letter, or exact option label"
-        )
+        raise QuizMalformedOutputError(invalid)
     if isinstance(raw, int):
         if 0 <= raw < len(options):
             return raw
-        raise QuizMalformedOutputError("Best-of-Five correct_answer index is out of range")
-    if not isinstance(raw, str):
-        raise QuizMalformedOutputError(
-            "Best-of-Five correct_answer must be an integer, A-E letter, or exact option label"
-        )
+        raise QuizMalformedOutputError(f"{kind} correct_answer index is out of range")
+    if not isinstance(raw, str) or not raw.strip():
+        raise QuizMalformedOutputError(invalid)
 
     text = raw.strip()
-    candidates: set[int] = set()
-    if text.isdigit():
-        index = int(text)
-        if 0 <= index < len(options):
+    candidates = {index for index, option in enumerate(options) if option.casefold() == text.casefold()}
+    if text.isdecimal() and int(text) < len(options):
+        candidates.add(int(text))
+    if len(text) == 1 and text.isascii() and text.isalpha():
+        index = ord(text.upper()) - ord("A")
+        if index < len(options):
             candidates.add(index)
-    if len(text) == 1 and "A" <= text.upper() <= "E":
-        candidates.add(ord(text.upper()) - ord("A"))
-    candidates.update(
-        index for index, option in enumerate(options) if option.casefold() == text.casefold()
-    )
-
     if len(candidates) == 1:
         return candidates.pop()
     if candidates:
-        raise QuizMalformedOutputError("Best-of-Five correct_answer is ambiguous")
-    raise QuizMalformedOutputError(
-        "Best-of-Five correct_answer must be an integer, A-E letter, or exact option label"
-    )
+        raise QuizMalformedOutputError(f"{kind} correct_answer is ambiguous")
+    raise QuizMalformedOutputError(invalid)
 
 
 def _normalize_assertion_reasoning_answer(raw: Any) -> int:
@@ -608,7 +585,11 @@ def _validate_emq_groups(questions: Sequence[dict[str, Any]]) -> None:
 
 def _normalize_tf_answer(raw: Any) -> str:
     text = str(raw).strip().lower()
-    return "true" if text in {"true", "1", "yes", "y"} else "false"
+    if text in {"true", "1", "yes", "y"}:
+        return "true"
+    if text in {"false", "0", "no", "n"}:
+        return "false"
+    raise QuizMalformedOutputError("true_false correct_answer must identify true or false")
 
 
 def _plan_value(item: Any, key: str, default: Any = None) -> Any:
@@ -733,7 +714,7 @@ def _normalize_planned_multi_select_answer(raw: Any, options: list[str]) -> list
             text = str(item).strip()
             if text.isdigit():
                 idx = int(text)
-            elif len(text) == 1 and text.isalpha():
+            elif len(text) == 1 and text.isascii() and text.isalpha():
                 idx = ord(text.upper()) - ord("A")
             else:
                 raise ValueError("multi_select correct_answer entries must be indices or letters")
@@ -757,11 +738,11 @@ def _normalize_planned_matching_answer(raw: Any, options: list[str]) -> dict[str
         canonical_key = option_by_key.get(str(raw_key).strip().lower())
         if canonical_key is None or canonical_key in normalized:
             raise ValueError("matching correct_answer must include exactly the left-side options")
-        normalized[canonical_key] = str(raw_value).strip()
+        if not isinstance(raw_value, str) or not raw_value.strip():
+            raise ValueError("matching correct_answer values must be non-empty strings")
+        normalized[canonical_key] = raw_value.strip()
     if set(normalized) != set(options):
         raise ValueError("matching correct_answer must include exactly the left-side options")
-    if any(not value for value in normalized.values()):
-        raise ValueError("matching correct_answer values must be non-empty")
     if len(set(normalized.values())) != len(normalized):
         raise ValueError("matching correct_answer values must be unique")
     return {option: normalized[option] for option in options}
@@ -787,6 +768,10 @@ def _normalize_planned_question(
 
     options: list[str] | None = None
     correct_answer: int | str | list[int] | dict[str, str]
+    if q_type in {"matching", "multi_select"}:
+        labels = raw.get("options")
+        if not isinstance(labels, list) or any(not isinstance(label, str) or not label.strip() for label in labels):
+            raise ValueError(f"{q_type} options must be an array of non-empty strings")
     if q_type == "multiple_choice":
         option_count = int(_plan_value(plan_item, "option_count", 4) or 4)
         options = _coerce_options(raw.get("options"), expected_count=option_count)
@@ -821,7 +806,7 @@ def _normalize_planned_question(
     except (TypeError, ValueError):
         hint_penalty_points = 0
 
-    return {
+    question = {
         "question_type": q_type,
         "question_text": question_text,
         "options": options,
@@ -836,6 +821,10 @@ def _normalize_planned_question(
         ),
         "points": points_val if points_val >= 0 else 1,
     }
+    tags = _coerce_question_tags(raw.get("tags"), generation_profile=DEFAULT_GENERATION_PROFILE)
+    if tags:
+        question["tags"] = tags
+    return question
 
 
 def _format_question_plan_instructions(plan: Sequence[dict[str, Any]]) -> str:
@@ -870,28 +859,6 @@ def _format_question_plan_instructions(plan: Sequence[dict[str, Any]]) -> str:
     )
 
 
-def _remove_legacy_shape_hints(prompt: str) -> str:
-    """Replace legacy fixed-shape prompt hints with planned-generation hints."""
-    replacements = {
-        '"question_type": "multiple_choice" | "true_false" | "fill_blank"': (
-            '"question_type": "multiple_choice" | "multi_select" | "matching" | '
-            '"true_false" | "fill_blank"'
-        ),
-        '"options": ["A", "B", "C", "D"]': '"options": ["A", "..."]',
-        '"correct_answer": 0 | 1 | 2 | 3 | "true" | "false" | "the answer"': (
-            '"correct_answer": 0 | [0, 2] | {{"left": "right"}} | '
-            '"true" | "false" | "the answer"'
-        ),
-        "- For multiple_choice: options must be array of 4 strings, correct_answer is 0-based index (0-3)": (
-            "- For multiple_choice: options count must match the planned option_count, "
-            "correct_answer is a 0-based index"
-        ),
-    }
-    for old, new in replacements.items():
-        prompt = prompt.replace(old, new)
-    return prompt
-
-
 def _format_quiz_generation_prompt(
     *,
     num_questions: int,
@@ -910,14 +877,16 @@ def _format_quiz_generation_prompt(
         question_plan=question_plan,
         generation_profile=generation_profile,
     )
-    template = QUIZ_GENERATION_PROMPT
-    if question_plan:
-        template = _remove_legacy_shape_hints(template)
-    prompt = template.format(
+    selected_types = (
+        [item["question_type"] for item in plan]
+        if question_plan
+        else _coerce_question_types(question_types, generation_profile=generation_profile)
+    )
+    prompt = QUIZ_GENERATION_PROMPT.format(
         num_questions=num_questions,
         content=content,
         difficulty=difficulty,
-        question_types=", ".join(item["question_type"] for item in plan),
+        question_types=", ".join(selected_types),
         focus_instruction=focus_instruction,
         source_contract=source_contract,
     )
@@ -943,7 +912,9 @@ def _coerce_source_citations(
 
     for index, candidate in enumerate(candidates):
         if not isinstance(candidate, dict):
-            continue
+            if default_source_id:
+                continue
+            raise QuizProvenanceValidationError("Each citation must identify a selected source")
         label = str(candidate.get("label") or "").strip() or None
         quote = str(candidate.get("quote") or candidate.get("excerpt") or "").strip() or None
         chunk_id = str(candidate.get("chunk_id") or candidate.get("chunkId") or "").strip() or None
@@ -955,12 +926,16 @@ def _coerce_source_citations(
 
         source_type = str(candidate.get("source_type") or default_source_type).strip()
         source_id = str(candidate.get("source_id") or default_source_id).strip()
-        if not source_type or not source_id:
-            continue
-
         media_ref: int | None = None
         media_id_raw = candidate.get("media_id")
-        if isinstance(media_id_raw, (int, float)):
+        if source_type == "media" and media_id_raw is not None:
+            if isinstance(media_id_raw, float) and media_id_raw.is_integer():
+                media_id_raw = int(media_id_raw)
+            identifier = str(media_id_raw).strip()
+            if not identifier.isdecimal() or int(identifier) <= 0:
+                raise QuizProvenanceValidationError("Invalid media citation identity")
+            media_ref = int(identifier)
+        elif isinstance(media_id_raw, (int, float)):
             media_id_candidate = int(media_id_raw)
             if media_id_candidate > 0:
                 media_ref = media_id_candidate
@@ -1023,6 +998,7 @@ def _normalize_questions(
     default_source_type: str,
     default_source_id: str,
     generation_profile: Any = DEFAULT_GENERATION_PROFILE,
+    selected_types: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     profile_id = _normalize_generation_profile(generation_profile)
     is_emq = profile_id == "emq"
@@ -1040,6 +1016,18 @@ def _normalize_questions(
             raise ValueError("Assertion / Reasoning questions must use the multiple_choice question type")
         if is_best_of_five and q_type != "multiple_choice":
             raise QuizMalformedOutputError("Best-of-Five questions must use the multiple_choice question type")
+        if selected_types is not None and q_type not in selected_types:
+            raise ValueError(f"Generated an unselected question type: {q_type}")
+        if selected_types and q_type in {"matching", "multi_select"}:
+            normalized.append(
+                _normalize_planned_question(
+                    raw,
+                    {"question_type": q_type},
+                    default_source_type=default_source_type,
+                    default_source_id=default_source_id,
+                )
+            )
+            continue
         if q_type not in DEFAULT_QUESTION_TYPES and not is_emq:
             continue
         if is_assertion_reasoning:
@@ -1085,6 +1073,7 @@ def _normalize_questions(
                 options = _coerce_options(
                     raw.get("options"),
                     max_options=None if profile_id == "best_of_five" else mc_option_count,
+                    reject_missing=not (is_emq or is_best_of_five),
                 )
                 if profile_id == "best_of_five" and len(options) != 5:
                     raise QuizMalformedOutputError("Best-of-Five questions must include exactly 5 options")
@@ -1095,9 +1084,7 @@ def _normalize_questions(
                 if is_emq:
                     correct_answer = raw.get("correct_answer")
                 elif profile_id == "best_of_five":
-                    correct_answer = _normalize_best_of_five_answer(
-                        raw.get("correct_answer"), options
-                    )
+                    correct_answer = _single_choice_answer(raw.get("correct_answer"), options, "Best-of-Five")
                     if not isinstance(raw.get("explanation"), str) or not explanation:
                         raise QuizMalformedOutputError("Best-of-Five questions must include a nonempty explanation")
                 else:
@@ -1107,7 +1094,10 @@ def _normalize_questions(
         elif q_type == "true_false":
             correct_answer = _normalize_tf_answer(raw.get("correct_answer"))
         elif q_type == "fill_blank":
-            correct_answer = str(raw.get("correct_answer") or "").strip()
+            answer = raw.get("correct_answer")
+            if not isinstance(answer, str) or not answer.strip():
+                raise QuizMalformedOutputError("fill_blank correct_answer must be a nonempty string")
+            correct_answer = answer.strip()
         else:
             correct_answer = raw.get("correct_answer")
 
@@ -1225,10 +1215,11 @@ def _normalize_sources(sources: Sequence[Any]) -> list[dict[str, str]]:
     return normalized
 
 
-def _build_content_from_evidence(evidence_items: Sequence[dict[str, Any]]) -> str:
+def _prepare_quiz_evidence(evidence_items: Sequence[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    """Return the prompt and the exact evidence excerpts that fit its character budget."""
     blocks: list[str] = []
+    presented: list[dict[str, Any]] = []
     remaining = MAX_CONTENT_CHARS
-
     for item in evidence_items:
         source_type = str(item.get("source_type") or "").strip()
         source_id = str(item.get("source_id") or "").strip()
@@ -1242,23 +1233,35 @@ def _build_content_from_evidence(evidence_items: Sequence[dict[str, Any]]) -> st
             header += f" (chunk: {chunk_id})"
         if label:
             header += f" [{label}]"
-        block = f"{header}\n{text}"
-        if len(block) > remaining:
-            block = block[:remaining]
+        available = remaining - len(header) - 1
+        if available <= 0:
+            break
+        excerpt = text[:available].rstrip()
+        block = f"{header}\n{excerpt}"
         blocks.append(block)
+        presented.append({**item, "text": excerpt})
         remaining -= len(block) + 2
-        if remaining <= 0:
+        if len(text) > available:
             break
 
-    content = "\n\n".join(blocks).strip()
-    if not content:
+    if not presented:
         raise ValueError("Resolved sources contained no usable content")
+    return "\n\n".join(blocks), presented
+
+
+def _build_content_from_evidence(evidence_items: Sequence[dict[str, Any]]) -> str:
+    """Render the evidence text also used by the OSCE station prompt."""
+    content, _ = _prepare_quiz_evidence(evidence_items)
     return content
 
 
-def _validate_strict_provenance(questions: Sequence[dict[str, Any]], selected_sources: Sequence[dict[str, str]]) -> None:
-    allowed_sources = {(s["source_type"], s["source_id"]) for s in selected_sources}
-    if not allowed_sources:
+def _validate_strict_provenance(questions: Sequence[dict[str, Any]], evidence: Sequence[dict[str, Any]]) -> None:
+    chunks_by_source: dict[tuple[str, str], set[str]] = {}
+    for item in evidence:
+        chunks = chunks_by_source.setdefault((item["source_type"], item["source_id"]), set())
+        if item.get("chunk_id"):
+            chunks.add(str(item["chunk_id"]))
+    if not chunks_by_source:
         raise QuizProvenanceValidationError("No selected sources available for provenance validation")
 
     for index, question in enumerate(questions):
@@ -1275,15 +1278,26 @@ def _validate_strict_provenance(questions: Sequence[dict[str, Any]], selected_so
                 )
             source_type = str(citation.get("source_type") or "").strip()
             source_id = str(citation.get("source_id") or "").strip()
-            if (source_type, source_id) not in allowed_sources:
+            chunks = chunks_by_source.get((source_type, source_id))
+            if chunks is None:
                 raise QuizProvenanceValidationError(
                     f"Question {index + 1} has source citations that do not map to selected sources"
                 )
+            if source_type == "media" and citation.get("media_id") is not None and str(citation["media_id"]) != source_id:
+                raise QuizProvenanceValidationError(f"Question {index + 1} cites a conflicting media identity")
+            if citation.get("chunk_id") and citation["chunk_id"] not in chunks:
+                raise QuizProvenanceValidationError(f"Question {index + 1} cites a chunk outside its source evidence")
 
 
 def _build_source_contract(selected_sources: Sequence[dict[str, str]]) -> str:
-    source_refs = ", ".join(f"{s['source_type']}:{s['source_id']}" for s in selected_sources)
-    return f"- Allowed sources for source_citations.source_type/source_id: {source_refs}"
+    pairs = dict.fromkeys((item["source_type"], item["source_id"]) for item in selected_sources)
+    source_refs = ", ".join(f"{kind}:{identifier}" for kind, identifier in pairs)
+    identities = [{"source_type": kind, "source_id": identifier} for kind, identifier in pairs]
+    return (
+        f"- Allowed sources for source_citations.source_type/source_id: {source_refs}"
+        "\n- Copy each citation's source_type and source_id exactly from an allowed JSON object; do not use labels or placeholders."
+        f"\n- Allowed citation identities (JSON): {json.dumps(identities, ensure_ascii=False)}"
+    )
 
 
 def _truncate_quiz_evidence(text: str, limit: int = 120) -> str:
@@ -1504,7 +1518,7 @@ async def _call_quiz_generation_llm(
     api_provider: str | None = None,
     max_tokens: int = 2000,
 ) -> Any:
-    provider = (api_provider or get_default_provider() or "openai").strip().lower()
+    provider = canonical_provider_name(api_provider or get_default_provider() or "openai")
     api_key, _debug = resolve_provider_api_key(provider, prefer_module_keys_in_tests=True)
     if provider_requires_api_key(provider) and not api_key:
         raise ValueError(f"Provider '{provider}' requires an API key.")
@@ -1513,35 +1527,32 @@ async def _call_quiz_generation_llm(
     response_format = {"type": "json_object"}
 
     def _call_llm():
-        adapter = _get_adapter(provider)
         app_config = load_and_log_configs() or {}
-        model_to_use = _resolve_model(provider, model, app_config)
+        override = capture_provider_override_call_snapshot(provider)
+        model_to_use = _resolve_model(override.provider, model, app_config)
+        override.enforce(model_to_use, require_model=True)
         if model_to_use is None:
             raise ChatConfigurationError(provider=provider, message="Model is required for provider.")
-        return adapter.chat(
-            {
-                "messages": messages_payload,
-                "api_key": api_key,
-                "model": model_to_use,
-                "temperature": 0.3,
-                "max_tokens": max_tokens,
-                "response_format": response_format,
-                "app_config": app_config,
-            }
+        return perform_chat_api_call(
+            api_provider=provider,
+            messages=messages_payload,
+            api_key=api_key,
+            model=model_to_use,
+            temperature=0.3,
+            max_tokens=max_tokens,
+            response_format=response_format,
+            app_config=app_config,
+            llm_surface="study.quizzes",
         )
 
     start = time.time()
-    raw_response = await asyncio.get_running_loop().run_in_executor(None, _call_llm)
+    raw_response = await await_owned_worker(asyncio.get_running_loop().run_in_executor(None, _call_llm))
     logger.info("Quiz generation LLM call completed in {:.1f}ms", (time.time() - start) * 1000.0)
+    raise_if_content_filtered(raw_response)  # moderation replaced the answer: never parsed or retried
     return raw_response
 
 
 _ORIGINAL_CALL_QUIZ_GENERATION_LLM = _call_quiz_generation_llm
-
-
-def _should_use_deterministic_test_mode() -> bool:
-    """Keep deterministic test-mode behavior unless a test explicitly patches the LLM call."""
-    return is_test_mode() and _call_quiz_generation_llm is _ORIGINAL_CALL_QUIZ_GENERATION_LLM
 
 
 def _resolve_primary_media_id(normalized_sources: Sequence[dict[str, str]]) -> int | None:
@@ -1735,40 +1746,18 @@ def _persist_generated_quiz(
     workspace_id: str | None,
     workspace_tag: str | None,
 ) -> dict[str, Any]:
-    quiz_id = db.create_quiz(
-        name=f"Quiz: {quiz_title}" if quiz_title else "Quiz: Mixed Sources",
-        description=quiz_description,
-        workspace_id=workspace_id,
-        workspace_tag=workspace_tag,
-        media_id=primary_media_id,
-        source_bundle_json=normalized_sources,
+    quiz, items = db.create_quiz_with_questions(
+        {
+            "name": f"Quiz: {quiz_title}" if quiz_title else "Quiz: Mixed Sources",
+            "description": quiz_description,
+            "workspace_id": workspace_id,
+            "workspace_tag": workspace_tag,
+            "media_id": primary_media_id,
+            "source_bundle_json": normalized_sources,
+        },
+        questions,
     )
-    for idx, question in enumerate(questions):
-        db.create_question(
-            quiz_id=quiz_id,
-            question_type=question["question_type"],
-            question_text=question["question_text"],
-            correct_answer=question["correct_answer"],
-            options=question.get("options"),
-            explanation=question.get("explanation"),
-            hint=question.get("hint"),
-            hint_penalty_points=question.get("hint_penalty_points", 0),
-            source_citations=question.get("source_citations"),
-            points=question.get("points", 1),
-            order_index=idx,
-            tags=question.get("tags"),
-            group_id=question.get("group_id"),
-            group_prompt=question.get("group_prompt"),
-        )
-
-    quiz = db.get_quiz(quiz_id)
-    if not quiz:
-        raise ValueError("Failed to load generated quiz")
-    questions_payload = db.list_questions(quiz_id, include_answers=True, limit=None, offset=0)
-    return {
-        "quiz": quiz,
-        "questions": questions_payload.get("items", []),
-    }
+    return {"quiz": quiz, "questions": items}
 
 
 async def generate_quiz_from_sources(
@@ -1810,12 +1799,15 @@ async def generate_quiz_from_sources(
             question_plan=question_plan,
             generation_profile=normalized_profile,
         )
-        normalized_types = [item["question_type"] for item in plan]
+        normalized_types = (
+            [item["question_type"] for item in plan]
+            if question_plan
+            else _coerce_question_types(question_types, generation_profile=normalized_profile)
+        )
         focus_instructions = [_build_generation_profile_instruction(normalized_profile)]
         if focus_topics:
             focus_instructions.append(f"- Focus on these topics: {', '.join(t for t in focus_topics if t)}")
         focus_instruction = "\n".join(focus_instructions)
-        source_contract = _build_source_contract(normalized_sources)
         primary_media_id = _resolve_primary_media_id(normalized_sources)
         metrics.phase = "runtime"
         quiz_title, quiz_description = await asyncio.to_thread(
@@ -1897,7 +1889,7 @@ async def generate_quiz_from_sources(
             }
 
         metrics.phase = "validation"
-        if _should_use_deterministic_test_mode():
+        if is_test_mode() and _call_quiz_generation_llm is _ORIGINAL_CALL_QUIZ_GENERATION_LLM:
             questions = _build_test_mode_questions(
                 evidence=evidence,
                 normalized_sources=normalized_sources,
@@ -1913,7 +1905,7 @@ async def generate_quiz_from_sources(
             )
             if normalized_profile == "emq":
                 _validate_emq_groups(questions)
-            _validate_strict_provenance(questions, normalized_sources)
+            _validate_strict_provenance(questions, evidence)
             if normalized_profile == ASSERTION_REASONING_TAG:
                 _validate_assertion_reasoning_questions(questions)
             metrics.phase = "provider"
@@ -1946,8 +1938,7 @@ async def generate_quiz_from_sources(
             result["osce_stations"] = []
             return result
 
-        content = _build_content_from_evidence(evidence)
-
+        content, evidence = _prepare_quiz_evidence(evidence)
         prompt_question_count = max(2, num_questions) if normalized_profile == "emq" else num_questions
         prompt = _format_quiz_generation_prompt(
             num_questions=prompt_question_count,
@@ -1955,7 +1946,7 @@ async def generate_quiz_from_sources(
             difficulty=difficulty,
             question_types=normalized_types,
             focus_instruction=focus_instruction,
-            source_contract=source_contract,
+            source_contract=_build_source_contract(evidence),
             question_plan=plan if question_plan else None,
             generation_profile=normalized_profile,
         )
@@ -1963,7 +1954,7 @@ async def generate_quiz_from_sources(
         llm_kwargs: dict[str, Any] = {
             "prompt": prompt,
             "model": model,
-            "max_tokens": min(8000, max(2000, num_questions * 220)),
+            "max_tokens": min(8000, max(2000, num_questions * 1000)),
         }
         if api_provider:
             llm_kwargs["api_provider"] = api_provider
@@ -1976,7 +1967,9 @@ async def generate_quiz_from_sources(
         if not isinstance(raw_questions, list):
             raise ValueError("LLM response did not include a questions list")
 
-        default_source = normalized_sources[0]
+        # Only a single requested source can supply an omitted citation identity.
+        single_source = len({(source["source_type"], source["source_id"]) for source in normalized_sources}) == 1
+        default_source = evidence[0] if single_source else {"source_type": "", "source_id": ""}
         if question_plan and normalized_profile in {"standard_recall", "mixed_assessment"}:
             questions = _normalize_planned_questions(
                 raw_questions,
@@ -1990,6 +1983,7 @@ async def generate_quiz_from_sources(
                 default_source_type=default_source["source_type"],
                 default_source_id=default_source["source_id"],
                 generation_profile=normalized_profile,
+                selected_types=normalized_types if question_types else None,
             )
             questions = _limit_questions_by_profile(
                 questions,
@@ -2000,7 +1994,7 @@ async def generate_quiz_from_sources(
             raise ValueError("No valid questions generated")
         if normalized_profile == "emq":
             _validate_emq_groups(questions)
-        _validate_strict_provenance(questions, normalized_sources)
+        _validate_strict_provenance(questions, evidence)
         if normalized_profile == ASSERTION_REASONING_TAG:
             _validate_assertion_reasoning_questions(questions)
 

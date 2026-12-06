@@ -1,3 +1,4 @@
+import { updateImageEventSyncMetadataForPayload } from "./useImageEventSync"
 import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate, HistoryEditAndSendBoundary, HistoryRegenerateBoundary } from "@/types/chat-modes"
 import { NativeHistoryBranchRefusal, NativeHistoryContextRefusal, NativeHistorySettingsReadError, NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage, nativeRegenerationFeedback } from "./native-character-preflight"
@@ -14,6 +15,8 @@ import {
 } from "@/hooks/chat/chat-action-utils"
 import { historyFromVisibleMessages } from "@/hooks/handlers/messageHandlers"
 import { sendNativeHistoryCharacter } from "./native-history-character-send"
+import { submitSavedQuestionRetry } from "./saved-question-retry"
+import { isPlainSavedQuestion } from "@/utils/saved-question-retry"
 import { useHistorySelectionContext, type HistoryLoadReceipt } from "./useHistorySelection"
 import { loadHistoryRecoveryRetryContext, retryHistoryTurnRecovery, type HistoryRecoveryRetryContext } from "@/services/history-turn-retry"
 import { resetStaleSelectionForFreshTurn } from "./fresh-chat-selection"
@@ -28,7 +31,6 @@ import {
   saveMessage,
   updateHistory,
   updateMessage,
-  updateMessageMedia,
   removeMessageById,
   updateMessageById,
   formatToChatHistory,
@@ -151,11 +153,13 @@ import {
   aggregateChatSubmitResults,
   chatSubmitFailed,
   chatSubmitSkipped,
+  getLastThreadMessageId,
   normalizeChatSubmitResult,
   resolveTurnContextFiles,
   resolveTurnFileRetrievalEnabled,
   resolveTurnUploadedFiles,
   resolveTurnRagMediaIds,
+  shouldIncludeMessageForModel,
   shouldUseRagForTurn,
   type ChatModeOverrides,
   type ChatSubmitResult
@@ -286,6 +290,7 @@ const throwIfServicePromptScopeInvalidated = (
 }
 
 type SaveMessagePayload = Omit<SaveMessageData, "setHistoryId"> & {
+  historyServerChatId?: string
   setHistoryId?: (id: string, options?: { preserveServerChatId?: boolean }) => void
   conversationId?: string | number | null
   message_source?: "copilot" | "web-ui" | "server" | "branch"
@@ -437,6 +442,10 @@ const characterIdsMatch = (
 }
 
 type UseChatActionsOptions = {
+  historyDocumentId?: string
+  documentBrowserOnly?: boolean
+  onDocumentHistorySaved?: (historyId: string) => Promise<void>
+  capturePrivateScene?: (commandIsCurrent: () => boolean) => ReturnType<typeof captureActorSceneSend>
   t: TFunction
   notification: NotificationInstance
   abortController: AbortController | null
@@ -620,9 +629,17 @@ export const useChatActions = ({
   inheritedPersonaMemoryMode,
   clearMessageSteering,
   visualIdentityManualExpressionOverride,
-  setVisualIdentityManualExpressionOverride
+  setVisualIdentityManualExpressionOverride,
+  capturePrivateScene,
+  historyDocumentId,
+  documentBrowserOnly = false,
+  onDocumentHistorySaved
 }: UseChatActionsOptions) => {
-  const historySelection = useHistorySelectionContext()
+  const defaultHistorySelection = useHistorySelectionContext()
+  const historySelection = defaultHistorySelection
+  const captureSceneForCommand = (isCurrent: () => boolean) => capturePrivateScene
+    ? capturePrivateScene(isCurrent)
+    : historySelection ? captureActorSceneSend(historySelection, isCurrent) : null
   const renderedDraftRevision = useStoreMessageOption.getState().chatDraftRevision
   const renderedSettingsDraft = useStoreMessageOption.getState().chatDraftAddress
   const renderedContinuationFence = historySelection?.fence()
@@ -882,7 +899,7 @@ export const useChatActions = ({
       options?: { preserveServerChatId?: boolean }
     ) => void
   )
-  const saveMessageOnError = createSaveMessageOnError(
+  const baseSaveMessageOnError = createSaveMessageOnError(
     temporaryChat,
     history,
     setHistory,
@@ -891,6 +908,12 @@ export const useChatActions = ({
       options?: { preserveServerChatId?: boolean }
     ) => void
   )
+
+  const saveMessageOnError: typeof baseSaveMessageOnError = async (data) => {
+    const key = await baseSaveMessageOnError(historyDocumentId ? { ...data, historyDocumentId } : data)
+    if (key && onDocumentHistorySaved) await onDocumentHistorySaved(key)
+    return key
+  }
 
   const resolveImageEventSyncModeForPayload = React.useCallback(
     (payload?: SaveMessagePayload): ImageGenerationEventSyncMode => {
@@ -916,117 +939,11 @@ export const useChatActions = ({
   )
 
   const updateImageEventSyncMetadata = React.useCallback(
-    async (
+    (
       payload: SaveMessagePayload,
-      update: {
-        status: "pending" | "synced" | "failed"
-        policy: ImageGenerationEventSyncPolicy
-        mode: ImageGenerationEventSyncMode
-        serverMessageId?: string
-        error?: string
-      },
+      update: Parameters<typeof updateImageEventSyncMetadataForPayload>[1],
       sourceIsCurrent: () => boolean
-    ) => {
-      const targetMessageId = payload.assistantMessageId
-      if (!targetMessageId) return
-      const targetEventId = resolveImageGenerationEventId({
-        messageId: targetMessageId,
-        messageGenerationInfo: payload.generationInfo
-      })
-      const now = Date.now()
-
-      const generationInfo =
-        payload.generationInfo &&
-        typeof payload.generationInfo === "object" &&
-        !Array.isArray(payload.generationInfo)
-          ? (payload.generationInfo as Record<string, unknown>)
-          : {}
-      const imageGeneration =
-        generationInfo.image_generation &&
-        typeof generationInfo.image_generation === "object" &&
-        !Array.isArray(generationInfo.image_generation)
-          ? (generationInfo.image_generation as Record<string, unknown>)
-          : {}
-      let nextGenerationInfo: Record<string, unknown> = {
-        ...generationInfo,
-        image_generation: {
-          ...imageGeneration,
-          sync: {
-            mode: update.mode,
-            policy: update.policy,
-            status: update.status,
-            serverMessageId: update.serverMessageId,
-            error: update.error,
-            lastAttemptAt: now,
-            mirroredAt: update.status === "synced" ? now : undefined
-          }
-        }
-      }
-      let nextImages = Array.isArray(payload.assistantImages)
-        ? payload.assistantImages.filter(
-            (image): image is string =>
-              typeof image === "string" && image.length > 0
-          )
-        : []
-      // A late acknowledgement belongs to its original payload, even after same-ID reopening.
-      const publishSyncToCurrentEvent = () => {
-        if (sourceIsCurrent())
-          setMessages((prev) => {
-            if (!sourceIsCurrent()) return prev
-            return prev.map((entry) => {
-              if (
-                entry.id !== targetMessageId &&
-                (entry.messageType !== IMAGE_GENERATION_ASSISTANT_MESSAGE_TYPE ||
-                  resolveImageGenerationEventId({
-                    messageId: entry.id,
-                    messageGenerationInfo: entry.generationInfo,
-                    variants: entry.variants
-                  }) !== targetEventId)
-              )
-                return entry
-              const currentInfo =
-                entry.generationInfo &&
-                typeof entry.generationInfo === "object" &&
-                !Array.isArray(entry.generationInfo)
-                  ? (entry.generationInfo as Record<string, unknown>)
-                  : generationInfo
-              const currentGeneration =
-                currentInfo.image_generation &&
-                typeof currentInfo.image_generation === "object" &&
-                !Array.isArray(currentInfo.image_generation)
-                  ? (currentInfo.image_generation as Record<string, unknown>)
-                  : imageGeneration
-              nextGenerationInfo = {
-                ...currentInfo,
-                image_generation: {
-                  ...currentGeneration,
-                  sync: (
-                    nextGenerationInfo.image_generation as Record<string, unknown>
-                  ).sync
-                }
-              }
-              nextImages = Array.isArray(entry.images)
-                ? entry.images.filter(
-                    (image): image is string =>
-                      typeof image === "string" && image.length > 0
-                  )
-                : nextImages
-              return { ...entry, generationInfo: nextGenerationInfo }
-            })
-          })
-      }
-      publishSyncToCurrentEvent()
-
-      await updateMessageMedia(targetMessageId, {
-        images: nextImages,
-        generationInfo: nextGenerationInfo
-      }).catch(() => null)
-      publishSyncToCurrentEvent()
-      return {
-        generationInfo: nextGenerationInfo,
-        assistantImages: nextImages
-      }
-    },
+    ) => updateImageEventSyncMetadataForPayload(payload, update, sourceIsCurrent, setMessages),
     [setMessages]
   )
 
@@ -1056,9 +973,14 @@ export const useChatActions = ({
         : payload?.conversationId != null
           ? String(payload.conversationId)
           : null
+    const workspaceReferenceSave =
+      scope?.type === 'workspace' &&
+      payload?.saveToDb === false &&
+      payload.assistantMetadataExtra?.workspace_rag_sources_v1 != null;
     let payloadForLocalPersistence = payload
       ? {
           ...payload,
+          ...(historyDocumentId ? { historyDocumentId } : {}),
           setHistoryId: (
             ...args: Parameters<NonNullable<SaveMessagePayload["setHistoryId"]>>
           ) => {
@@ -1084,6 +1006,7 @@ export const useChatActions = ({
         }
       const key = await baseSaveMessageOnSuccess(payloadForLocalPersistence)
       throwIfScopeChanged()
+      if (key && onDocumentHistorySaved) await onDocumentHistorySaved(key)
       if (!payload?.historyId && key && sourceIsCurrent()) {
         markCompareHistoryCreated(key)
       }
@@ -1113,10 +1036,12 @@ export const useChatActions = ({
         message: Record<string, unknown>
       ) => {
         throwIfScopeChanged()
+        if (workspaceReferenceSave && !sourceIsCurrent()) throw createServicePromptScopeChangedError();
         const result = mirrorOptions
           ? await tldwClient.addChatMessage(chatId, message, mirrorOptions)
           : await tldwClient.addChatMessage(chatId, message)
         throwIfScopeChanged()
+        if (workspaceReferenceSave && !sourceIsCurrent()) throw createServicePromptScopeChangedError();
         return result
       }
 
@@ -1385,7 +1310,7 @@ export const useChatActions = ({
             payload?.saveToDb === false &&
             isLocalRagDiagnosticInfo(payload?.generationInfo)
           ) &&
-          !payload?.isRegenerate &&
+          (!payload?.isRegenerate || (workspaceReferenceSave && payload?.retryFailedTurn === true)) &&
           !payload?.isContinue &&
           typeof payload?.message === "string" &&
           typeof payload?.fullText === "string"
@@ -1394,27 +1319,87 @@ export const useChatActions = ({
             const cid = resolvedServerConversationId
             const userContent = payload.message.trim()
             const assistantContent = payload.fullText.trim()
+            if (
+              workspaceReferenceSave &&
+              payload.retryFailedTurn &&
+              !payload.userServerMessageId &&
+              useStoreMessageOption.getState().serverChatId === cid &&
+              sourceIsCurrent()
+            ) {
+              const user = messages.find(
+                (row) => row.id === payload?.userMessageId && !row.isBot && row.message === payload?.message
+              );
+              if (user?.serverMessageId) {
+                payload = { ...payload, userServerMessageId: user.serverMessageId };
+                payloadForLocalPersistence = {
+                  ...payloadForLocalPersistence!,
+                  userServerMessageId: user.serverMessageId,
+                };
+              }
+            }
+            const retainReceipt = (role: 'user' | 'assistant', result: { id: unknown }) => {
+              if (!workspaceReferenceSave) return;
+              const id = typeof result?.id === 'string' ? result.id.trim() : '';
+              if (!id) throw new Error('Message save acknowledgement is missing its identity');
+              const field = role === 'user' ? 'userServerMessageId' : 'assistantServerMessageId';
+              const messageId = role === 'user' ? payload?.userMessageId : payload?.assistantMessageId;
+              const content = role === 'user' ? payload?.message : payload?.fullText;
+              payload = { ...payload!, [field]: id };
+              payloadForLocalPersistence = { ...payloadForLocalPersistence!, [field]: id };
+              if (sourceIsCurrent())
+                setMessages((rows) =>
+                  sourceIsCurrent()
+                    ? rows.map((row) =>
+                        row.id === messageId && row.isBot === (role === 'assistant') && row.message === content
+                          ? role === 'assistant'
+                            ? updateActiveVariant(row, { serverMessageId: id })
+                            : { ...row, serverMessageId: id }
+                          : row
+                      )
+                    : rows
+                );
+            };
 
+            const savedParent = (parent: string | null | undefined) => {
+              if (parent == null) return null;
+              const matched = messages.filter(row => row.id === parent || row.serverMessageId === parent);
+              const serverId = matched.length === 1 ? matched[0].serverMessageId?.trim() : null;
+              if (!serverId || messages.filter(row => row.id === serverId || row.serverMessageId === serverId).length !== 1)
+                throw new Error("Message parent has no unique server acknowledgement");
+              return serverId;
+            };
             // Current-turn save receipts take precedence over capability discovery.
             if (userContent.length > 0 && !payload.userServerMessageId?.trim()) {
-              await addMirroredMessage(cid, {
-                role: "user",
-                content: userContent,
-                ...(payload.userMetadataExtra
-                  ? { metadata_extra: payload.userMetadataExtra }
-                  : {})
-              })
+              retainReceipt(
+                'user',
+                await addMirroredMessage(cid, {
+                  role: 'user',
+                  content: userContent,
+                  ...(workspaceReferenceSave ? { parent_message_id: savedParent(payload.userParentMessageId) } : {}),
+                  ...(payload.userMetadataExtra ? { metadata_extra: payload.userMetadataExtra } : {}),
+                })
+              );
             }
 
             if (
               assistantContent.length > 0 &&
               !payload.assistantServerMessageId?.trim()
             ) {
-              await addMirroredMessage(cid, {
-                role: "assistant",
-                content: assistantContent,
-                metadata_extra: payload.assistantMetadataExtra
-              })
+              if (workspaceReferenceSave &&
+                  (!payload.userServerMessageId?.trim() ||
+                    (payload.assistantParentMessageId != null &&
+                     payload.assistantParentMessageId !== payload.userMessageId &&
+                     payload.assistantParentMessageId !== payload.userServerMessageId)))
+                throw new Error("Assistant parent does not match the acknowledged user");
+              retainReceipt(
+                'assistant',
+                await addMirroredMessage(cid, {
+                  role: 'assistant',
+                  content: assistantContent,
+                  ...(workspaceReferenceSave ? { parent_message_id: payload.userServerMessageId } : {}),
+                  metadata_extra: payload.assistantMetadataExtra,
+                })
+              );
             }
           } catch (error) {
             if (
@@ -2001,7 +1986,9 @@ export const useChatActions = ({
     serverChatIdOverride,
     historyIdOverride,
     servicePromptSnapshot,
-    onResponseDispatch
+    onResponseDispatch,
+    documentViewIsCurrent,
+    view = { setMessages, setHistory, setIsProcessing, setStreaming, setHistoryId }
   }: {
     message: string
     image: string
@@ -2016,12 +2003,16 @@ export const useChatActions = ({
     historyIdOverride?: string | null
     servicePromptSnapshot?: ServicePromptSnapshot
     onResponseDispatch?: () => void
+    documentViewIsCurrent?: () => boolean
+    view?: Pick<Awaited<ReturnType<typeof buildChatModeParams>>,
+      "setMessages" | "setHistory" | "setIsProcessing" | "setStreaming" | "setHistoryId">
     messageSteering: {
       continueAsUser: boolean
       impersonateUser: boolean
       forceNarrate: boolean
     }
   }): Promise<ChatSubmitResult> => {
+    const { setMessages, setHistory, setIsProcessing, setStreaming, setHistoryId } = view
     const executionSignal = servicePromptSnapshot?.scopeSignal ?? signal
     const requestOptions = {
       ...(scope ? { scope } : {}),
@@ -2031,6 +2022,7 @@ export const useChatActions = ({
     const throwIfTurnCancelled = () => {
       throwIfServicePromptScopeInvalidated(servicePromptSnapshot)
       executionSignal.throwIfAborted()
+      if (documentViewIsCurrent?.() === false) throw createServicePromptScopeChangedError()
     }
     // Capture the current turn's supported controls before asynchronous work.
     const { numPredict, temperature, topP, repeatPenalty } = currentChatModelSettings
@@ -3028,12 +3020,13 @@ export const useChatActions = ({
         assistantServerMessageId: persistedAssistantServerMessageId,
         assistantParentMessageId: resolvedAssistantParentMessageId ?? null,
         conversationId: activeChatId,
+        ...(historyDocumentId && activeChatId ? { historyServerChatId: activeChatId } : {}),
         saveToDb: true,
         serverMessagesAlreadyPersisted: assistantPersistedToServer,
         scopeSignal: servicePromptSnapshot?.scopeSignal,
         scopeInvalidatedSignal: servicePromptSnapshot?.scopeInvalidatedSignal,
         requestScope: servicePromptSnapshot?.requestScope
-      })
+      }, documentViewIsCurrent)
       throwIfServicePromptScopeInvalidated(servicePromptSnapshot)
 
       setIsProcessing(false)
@@ -3246,6 +3239,9 @@ export const useChatActions = ({
       const errorSave = await saveMessageOnError({
         e,
         conversationId: activeChatId,
+        ...(historyDocumentId && activeChatId ? { historyServerChatId: activeChatId } : {}),
+        setHistory,
+        setHistoryId,
         botMessage: assistantContent,
         history: historyBase,
         historyId: historyIdOverride ?? historyId,
@@ -3309,43 +3305,6 @@ export const useChatActions = ({
     [t]
   )
 
-  const buildCompareSplitTitle = React.useCallback(
-    (title: string) => {
-      const trimmed =
-        title?.trim() ||
-        t("common:untitled", { defaultValue: "Untitled" })
-      const suffix = t(
-        "playground:composer.compareHistorySuffix",
-        "(from compare)"
-      )
-      if (trimmed.includes(suffix)) {
-        return trimmed
-      }
-      return `${trimmed} ${suffix}`.trim()
-    },
-    [t]
-  )
-
-  const getMessageModelKey = (message: Message) =>
-    message.modelId || message.modelName || message.name
-
-  const shouldIncludeMessageForModel = (
-    message: Message,
-    modelId: string
-  ) => {
-    if (!message.isBot) {
-      if (message.messageType === "compare:perModelUser") {
-        return message.modelId === modelId
-      }
-      return true
-    }
-    const messageModel = getMessageModelKey(message)
-    if (!messageModel) {
-      return false
-    }
-    return messageModel === modelId
-  }
-
   const buildHistoryFromMessages = React.useCallback(
     (items: Message[]): ChatHistory =>
       excludeLocalRagDiagnostics(items)
@@ -3370,27 +3329,6 @@ export const useChatActions = ({
       items.filter((message) => shouldIncludeMessageForModel(message, modelId))
     )
 
-  const getCompareUserMessageId = (items: Message[], clusterId: string) =>
-    items.find(
-      (message) =>
-        message.messageType === "compare:user" &&
-        message.clusterId === clusterId
-    )?.id || null
-
-  const getLastThreadMessageId = (
-    items: Message[],
-    clusterId: string,
-    modelId: string
-  ) => {
-    const threadMessages = items.filter(
-      (message) =>
-        message.clusterId === clusterId &&
-        getMessageModelKey(message) === modelId
-    )
-    const lastThreadMessage = threadMessages[threadMessages.length - 1]
-    return lastThreadMessage?.id || getCompareUserMessageId(items, clusterId)
-  }
-
   const refreshHistoryFromMessages = React.useCallback(() => {
     const next = buildHistoryFromMessages(messagesRef.current)
     setHistory(next)
@@ -3412,46 +3350,6 @@ export const useChatActions = ({
   React.useEffect(() => {
     refreshHistoryFromMessages()
   }, [greetingEnabled, refreshHistoryFromMessages])
-
-  const getCompareBranchMessageIds = (
-    items: Message[],
-    clusterId: string,
-    modelId: string
-  ) => {
-    const userIndex = items.findIndex(
-      (message) =>
-        message.messageType === "compare:user" &&
-        message.clusterId === clusterId
-    )
-    if (userIndex === -1) {
-      return []
-    }
-
-    const messageIds = new Set<string>()
-    items.forEach((message, index) => {
-      if (!message.id) {
-        return
-      }
-      if (index < userIndex) {
-        if (shouldIncludeMessageForModel(message, modelId)) {
-          messageIds.add(message.id)
-        }
-        return
-      }
-      if (message.clusterId !== clusterId) {
-        return
-      }
-      if (message.messageType === "compare:user") {
-        messageIds.add(message.id)
-        return
-      }
-      if (shouldIncludeMessageForModel(message, modelId)) {
-        messageIds.add(message.id)
-      }
-    })
-
-    return Array.from(messageIds)
-  }
 
   const validateBeforeSubmitFn = () => {
     const effectiveSelectedModel = getEffectiveSelectedModel()
@@ -3527,7 +3425,9 @@ export const useChatActions = ({
     historyServerExistingInput,
     historyRecoveryRetry,
     historyRecoveryRetryIsCurrent,
-    historyRecoveryRetrySystemPrompts
+    historyRecoveryRetrySystemPrompts,
+    documentHistorySelection,
+    documentLocalOnly = documentBrowserOnly
   }: {
     message: string
     image: string
@@ -3573,7 +3473,11 @@ export const useChatActions = ({
     historyRecoveryRetry?: boolean
     historyRecoveryRetryIsCurrent?: () => boolean
     historyRecoveryRetrySystemPrompts?: string[]
+    documentHistorySelection?: import("@/hooks/chat/useHistorySelection").HistorySelectionController
+    documentLocalOnly?: boolean
   }, beginResponse: () => boolean): Promise<ChatSubmitResult> => {
+    const historySelection = documentHistorySelection ?? defaultHistorySelection
+    const documentTurn = Boolean(historyDocumentId && capturePrivateScene)
     const greetingSeed = requestedGreetingSeed ? structuredClone(requestedGreetingSeed) : undefined
     if (historyServerExistingInput && (compareModeActive || temporaryChat || isRegenerate || isContinue ||
         !historyServerExistingInput.isCurrent())) return chatSubmitFailed("unsupported_history_action_context")
@@ -3587,7 +3491,7 @@ export const useChatActions = ({
       serverChatId: serverChatIdOverride || serverChatId
     })
     const historyOriginIsCurrent = historySelection?.fence()
-    const sceneSendCapture = requestedActorSceneSend ? null : captureActorSceneSend(historySelection, () => actionsMountedRef.current &&
+    const sceneSendCapture = requestedActorSceneSend ? null : captureSceneForCommand(() => actionsMountedRef.current &&
       useStoreMessageOption.getState().chatDraftRevision === renderedDraftRevision && (historyOriginIsCurrent?.() ?? true))
     const commandSession = usePlaygroundSessionStore.getState()
     const commandSessionIsCurrent = () => {
@@ -3728,7 +3632,7 @@ export const useChatActions = ({
       requestOverrides,
       ragMediaIds
     })
-    const turnFileRetrievalEnabled = resolveTurnFileRetrievalEnabled({
+    const turnFileRetrievalEnabled = !documentTurn && resolveTurnFileRetrievalEnabled({
       requestOverrides,
       fileRetrievalEnabled
     })
@@ -3769,8 +3673,8 @@ export const useChatActions = ({
         routingSelectedAssistant
       )
     })
-    const turnResolvedSendMode =
-      getAssistantSelectionMode(routingSelectedAssistant) === "tracked" &&
+    const turnResolvedSendMode = documentTurn ? "plain"
+      : getAssistantSelectionMode(routingSelectedAssistant) === "tracked" &&
       routingSelectedAssistant?.kind === "persona"
         ? "tracked_persona"
         : getAssistantSelectionMode(routingSelectedAssistant) === "tracked" &&
@@ -3835,6 +3739,9 @@ export const useChatActions = ({
       currentHistorySelection?.owner?.kind === "local" &&
       !isRegenerate && !isContinue && !compareModeActive && !turnUsesImageMode &&
       (turnResolvedSendMode === "plain" || turnResolvedSendMode === "overlay")
+    const selectedDocumentTurn = selectedHistoryTurn && currentHistorySelection?.owner?.kind === "native" &&
+      currentHistorySelection.owner.documentTarget && !isRegenerate && !isContinue && !compareModeActive &&
+      !turnContextFiles.length && !docs?.length && !documentContext?.length
 
     if ((historyEditBoundary || historyRegenerateBoundary) && (
       historySelection?.getCurrent().owner?.kind !== "local" || temporaryChat ||
@@ -3909,7 +3816,7 @@ export const useChatActions = ({
         }
       }
       if (historyRegenerate && (!isRegenerate || historyEditResend || historyRetryAdmission || !selectedHistoryTurn))
-        throw new Error("unsupported_history_regeneration")
+        throw new Error(historyRegenerate.action === "continue" ? "unsupported_history_continuation" : "unsupported_history_regeneration")
       if (greetingSeed && (!historySelection || turnResolvedSendMode !== "tracked_character" ||
           !greetingIsCurrent || !greetingIsCurrent() || message || isRegenerate || isContinue ||
           compareModeActive || turnUsesImageMode || turnContextFiles.length || docs?.length ||
@@ -3930,7 +3837,7 @@ export const useChatActions = ({
           (isRegenerate && !historyRegenerate) ||
           isContinue ||
           turnUsesImageMode ||
-          (!selectedLocalContextTurn && (turnContextFiles.length ||
+          (!selectedLocalContextTurn && !selectedDocumentTurn && (turnContextFiles.length ||
             docs?.length || documentContext?.length || turnShouldUseRag)))
       ) {
         throw new Error("unsupported_history_action_context")
@@ -3988,7 +3895,7 @@ export const useChatActions = ({
       if (!actorSceneSend.isCurrent()) throw new Error("actor_settings_scope_changed")
       if (historyServerExistingInput && (
         !historyServerExistingInput.isCurrent() || !historySelection || temporaryChat || compareModeActive ||
-        turnResolvedSendMode !== "tracked_character" || isRegenerate || isContinue ||
+        turnResolvedSendMode !== (isPlainSavedQuestion(historyServerExistingInput) ? "plain" : "tracked_character") || isRegenerate || isContinue ||
         replyActive || turnUsesImageMode || turnContextFiles.length > 0 ||
         docs?.length || documentContext?.length || turnShouldUseRag ||
         turnWebSearchEnabled || turnUploadedFiles.length > 0 ||
@@ -4034,6 +3941,9 @@ export const useChatActions = ({
         actorSceneSend,
         {
           ...(requestOverrides ?? {}),
+          // A first document send can bind a native chat before React rerenders.
+          ...(documentHistorySelection && serverChatIdOverride
+            ? { serverChatId: serverChatIdOverride, historyId: null } : {}),
           ...(!historySelection && !temporaryChat && !compareModeActive && (needsSavedNormalScope || turnResolvedSendMode === "tracked_persona" || (turnShouldUseRag && scope?.type === "workspace")) && !Object.prototype.hasOwnProperty.call(requestOverrides ?? {}, "historyId")
             ? { historyId: historyIdOverride ?? historyId } : {}),
           ragMediaIds: turnRagMediaIds,
@@ -4236,7 +4146,7 @@ export const useChatActions = ({
         return toChatSubmitResult(imageResult)
       }
       const alternateHistoryParams = historySelection && !temporaryChat && !isRegenerate && !compareModeActive &&
-        (selectedLocalContextTurn || (!selectedHistoryTurn && !chatModeParams.historyId && !chatModeParams.serverChatId &&
+        (selectedLocalContextTurn || selectedDocumentTurn || (!selectedHistoryTurn && !chatModeParams.historyId && !chatModeParams.serverChatId &&
           normalHistoryPreparation.sourceDraft?.kind === "fresh")) ? {
           surface: "playground" as const,
           historyPreparation: normalHistoryPreparation,
@@ -4290,7 +4200,7 @@ export const useChatActions = ({
       }
 
       if (turnShouldUseRag) {
-        const workspaceServerChat = alternateHistoryParams.historySelection
+        const workspaceServerChat = alternateHistoryParams.historySelection || documentLocalOnly
           ? { chatId: null, historyId: chatModeParams.historyId, sceneSend: actorSceneSend, viewIsCurrent: undefined }
           : await ensureWorkspaceServerChatForTurn({
           message,
@@ -4303,7 +4213,8 @@ export const useChatActions = ({
           ...chatModeParamsWithRegen,
           ...alternateHistoryParams,
           actorSceneSend: workspaceServerChat.sceneSend,
-          servicePromptSnapshot: turnServicePromptSnapshot
+          servicePromptSnapshot: turnServicePromptSnapshot,
+          ...(documentLocalOnly || (historyDocumentId && !chatModeParams.serverChatId) ? { saveToDb: false } : {})
         }
         const scopedRagModeParams = workspaceServerChat.chatId
           ? {
@@ -4313,6 +4224,8 @@ export const useChatActions = ({
                 ragModeParamsWithSnapshot.historyId,
               serverChatId: workspaceServerChat.chatId,
               conversationId: workspaceServerChat.chatId,
+              ...(!isContinue && (!isRegenerate || decodeChatErrorPayload(regenerateFromMessage?.message || ""))
+                ? { saveToDb: false } : {}),
               saveMessageOnSuccess: (data: SaveMessageData) =>
                 saveMessageOnSuccess({
                   ...data,
@@ -4357,7 +4270,9 @@ export const useChatActions = ({
             }
           : enhancedChatModeParams
 
-        if (historyRegenerate) {
+        // A plain chat's saved-question Retry carries its reviewed instructions (8B).
+        const plainSavedQuestion = resolvedSendMode === "plain" && isPlainSavedQuestion(historyServerExistingInput)
+        if (historyRegenerate || plainSavedQuestion) {
           await sendNativeHistoryCharacter({
             surface: "playground", t, controller: selectedHistoryTurn!, originIsCurrent: historyOriginIsCurrent!,
             actorSceneSend,
@@ -4365,10 +4280,10 @@ export const useChatActions = ({
             signal, temporary: temporaryChat, historyId, serverChatId: serverChatIdOverride || serverChatId, scope,
             model: effectiveSelectedModel || "", currentModel: getEffectiveSelectedModel(),
             toolChoice: servicePromptChatModeParams.toolChoice, settings: servicePromptChatModeParams.currentChatModelSettings,
-            message, image, historyRegenerate, setServerChatId, setMessages,
-            unsupportedContext: Boolean(servicePromptChatModeParams.webSearch || servicePromptChatModeParams.selectedSystemPrompt ||
+            message, image, historyRegenerate, existingInput: historyServerExistingInput, setServerChatId, setMessages,
+            unsupportedContext: Boolean(servicePromptChatModeParams.webSearch || (!plainSavedQuestion && servicePromptChatModeParams.selectedSystemPrompt) ||
               uploadedFiles?.length || servicePromptChatModeParams.actorSettings?.isEnabled ||
-              servicePromptChatModeParams.systemPromptAppendix || shouldConsumeSteering || replyActive ||
+              (!plainSavedQuestion && servicePromptChatModeParams.systemPromptAppendix) || shouldConsumeSteering || replyActive ||
               servicePromptChatModeParams.researchContext || servicePromptChatModeParams.dynamicUIRequest ||
               requestOverrides?.historyForModel || requestOverrides?.messageForModel ||
               (resolvedSendMode === "overlay" && effectiveSelectedAssistant)),
@@ -4565,7 +4480,12 @@ export const useChatActions = ({
               messageSteering: messageSteeringForTurn,
               serverChatIdOverride,
               servicePromptSnapshot: turnServicePromptSnapshot,
-              onResponseDispatch: markSteeringApplied
+              onResponseDispatch: markSteeringApplied,
+              ...(historyDocumentId ? {
+                view: servicePromptChatModeParams,
+                documentViewIsCurrent: () => commandSessionIsCurrent() &&
+                  actorSceneSend.scene.target.account?.isCurrent() === true
+              } : {})
             })
             return toChatSubmitResult(characterResult)
           }
@@ -4588,7 +4508,7 @@ export const useChatActions = ({
                     effectiveAssistantState.systemPromptSnapshot ?? undefined
                 }
               : servicePromptChatModeParams
-          const workspaceServerChat = normalHistorySelection
+          const workspaceServerChat = normalHistorySelection || documentLocalOnly
             ? { chatId: null, historyId: chatModeParams.historyId, sceneSend: actorSceneSend, viewIsCurrent: undefined }
             : await ensureWorkspaceServerChatForTurn({
                 message,
@@ -4598,7 +4518,10 @@ export const useChatActions = ({
                 allowGlobal: true
               })
           sdkViewIsCurrent = workspaceServerChat.viewIsCurrent
-          const normalParamsWithSdkScene = { ...normalModeParams, actorSceneSend: workspaceServerChat.sceneSend }
+          const normalParamsWithSdkScene = {
+            ...normalModeParams, actorSceneSend: workspaceServerChat.sceneSend,
+            ...(documentLocalOnly ? { saveToDb: false } : {})
+          }
           const scopedNormalModeParams = workspaceServerChat.chatId
             ? {
                 ...normalParamsWithSdkScene,
@@ -5136,7 +5059,7 @@ export const useChatActions = ({
     }
 
     const historyIsCurrent = historySelection?.fence()
-    const sceneSendCapture = captureActorSceneSend(historySelection, () => actionsMountedRef.current &&
+    const sceneSendCapture = captureSceneForCommand(() => actionsMountedRef.current &&
       useStoreMessageOption.getState().chatDraftRevision === renderedDraftRevision && (historyIsCurrent?.() ?? true))
     const selectionSource = { model: "explicit", toolChoice: "global" } as const
     const dispatchIsCurrent = captureChatDispatchSource({ selectedModel: modelId, toolChoice, selectionSource })
@@ -5746,7 +5669,7 @@ export const useChatActions = ({
       if (!dispatchIsCurrent()) throw new Error("actor_settings_scope_changed")
     } }
     const capture = selectedHistoryForActions || dispatch?.actorSceneSend ? null :
-      captureActorSceneSend(historySelection, () => actionsMountedRef.current &&
+      captureSceneForCommand(() => actionsMountedRef.current &&
         dispatchIsCurrent() && useStoreMessageOption.getState().chatDraftRevision === renderedDraftRevision)
     try {
       dispatch?.controller?.signal.throwIfAborted()
@@ -5780,11 +5703,9 @@ export const useChatActions = ({
     const {reviewServerSavedQuestion} = await import("@/services/history-turn-retry")
     return reviewServerSavedQuestion(historySelection, await getRecoveryRetryContext())
   }
-  const retrySavedQuestion = async (review: import("@/services/history-turn-retry").SavedQuestionReview) => {
-    if (!review.isCurrent()) return chatSubmitFailed("history_selection_changed")
-    if (!validateBeforeSubmitFn()) return chatSubmitSkipped("Retry was not submitted")
-    return onSubmit({message: review.text, image: "", historyServerExistingInput: review})
-  }
+  const retrySavedQuestion = (review: import("@/services/history-turn-retry").SavedQuestionReview) =>
+    submitSavedQuestionRetry(review, getRecoveryRetryContext, async (submission) =>
+      validateBeforeSubmitFn() ? onSubmit(submission) : chatSubmitSkipped("Retry was not submitted"))
 
   const stopStreamingRequest = React.useCallback(
     (options?: unknown) => {

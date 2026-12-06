@@ -175,19 +175,14 @@ for (const surface of ['WebUI', 'extension options'] as const) {
     const route = extension ? `chrome-extension://${extension.extensionId}/options.html#/notes` : '/notes'
     try {
       await page.setViewportSize({ width: 1280, height: 900 })
-      if (extension) {
-        await extension.context.serviceWorkers()[0].evaluate(() =>
-          chrome.storage.local.set({ "notes-tutorial-shown": JSON.stringify("1") })
-        )
-      }
       await page.goto(route)
-      await page.getByTestId(`notes-open-button-${noteId}`).click()
       if (extension) {
         const prompt = page.getByText('New to this page?', { exact: true })
         await expect(prompt).toBeVisible()
         await page.getByRole('button', { name: 'Not now', exact: true }).click()
         await expect(prompt).toBeHidden()
       }
+      await page.getByTestId(`notes-open-button-${noteId}`).click()
       await page.getByTestId('notes-input-mode-wysiwyg').click()
       const editor = page.getByTestId('notes-wysiwyg-editor')
       await editor.click()
@@ -247,19 +242,15 @@ for (const surface of ['WebUI', 'extension options'] as const) {
     const route = extension ? `chrome-extension://${extension.extensionId}/options.html#/notes` : '/notes'
     try {
       await page.setViewportSize({ width: 1280, height: 900 })
-      if (extension) {
-        await extension.context.serviceWorkers()[0].evaluate(() =>
-          chrome.storage.local.set({ "notes-tutorial-shown": JSON.stringify("1") })
-        )
-      }
       await page.goto(route)
-      await page.getByTestId(`notes-open-button-${noteId}`).click()
+      // Opening a note changes the route and can close the first-visit prompt.
       if (extension) {
         const prompt = page.getByText('New to this page?', { exact: true })
         await expect(prompt).toBeVisible()
         await page.getByRole('button', { name: 'Not now', exact: true }).click()
         await expect(prompt).toBeHidden()
       }
+      await page.getByTestId(`notes-open-button-${noteId}`).click()
       const toggle = page.getByTestId('notes-toc-panel-toggle')
       await expect(toggle).toHaveAttribute('aria-expanded', 'false')
       await expect(page.getByTestId('notes-toc-panel-badge')).toHaveText('24')

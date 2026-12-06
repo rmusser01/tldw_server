@@ -3,6 +3,8 @@ import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { bgRequest } from "@/services/background-proxy"
+import { fetchCurrentPrincipal } from "@/services/tldw/verified-principal"
 import { deriveScopedUserId } from "@/utils/media-navigation-scope"
 import {
   buildChatSurfaceScopeKeyFromConfig,
@@ -482,7 +484,7 @@ export const clearLegacyServicePromptCandidate = async (
 }
 
 export const resolveServicePromptScope = async (
-  options: SignalOptions = {}
+  options: SignalOptions & { verifyBrowserPrincipal?: boolean } = {}
 ): Promise<ServicePromptScope> => {
   throwIfAborted(options.signal)
   await tldwClient.initialize()
@@ -514,16 +516,27 @@ export const resolveServicePromptScope = async (
 
   let userId: string | number | null = null
   let resolvedConfig = initialConfig
-  if (isHostedTldwDeployment() || initialConfig.authMode === "multi-user") {
-    const user = await tldwAuth.getCurrentUser().catch((error) => {
-      if (error && typeof error === "object" &&
-        (error as { status?: unknown }).status === 401) {
+  const hosted = isHostedTldwDeployment()
+  if (hosted || initialConfig.authMode === "multi-user" ||
+      (options.verifyBrowserPrincipal && initialConfig.authSource === "cookie-session")) {
+    // An explicit browser-principal check is always verified afresh. The other
+    // reads this scope guards carry X-TLDW-Expected-User-ID, which the server
+    // enforces, so the principal verified moments earlier for the same
+    // credential and stored-auth generation will do (decision 27, XP-16).
+    const identity = options.verifyBrowserPrincipal && !hosted
+      ? fetchCurrentPrincipal(path => bgRequest({ path: `/api/v1${path}`, method: "GET" }))
+      : tldwAuth.getCurrentUser({
+        reuseRecentVerification: !options.verifyBrowserPrincipal
+      })
+    const user = await identity.catch((error) => {
+      const status = (error as { status?: unknown } | null)?.status
+      if (status === 401 || (options.verifyBrowserPrincipal && status === 403)) {
         throw unresolvedServicePromptScopeError()
       }
       throw error
     })
     throwIfAborted(options.signal)
-    if (user?.id === null || user?.id === undefined) {
+    if (user?.id === null || user?.id === undefined || (options.verifyBrowserPrincipal && user.is_active === false)) {
       throw unresolvedServicePromptScopeError()
     }
     await tldwClient.initialize()
@@ -602,7 +615,7 @@ const storedConfigMatchesScope = (
   return currentUser === expectedUser
 }
 
-const createServicePromptScopeLease = (
+export const createServicePromptScopeLease = (
   parentSignal?: AbortSignal
 ): ServicePromptScopeLease => {
   const controller = new AbortController()

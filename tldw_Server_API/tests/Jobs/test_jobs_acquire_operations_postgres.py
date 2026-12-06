@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.AuthNZ.blocked_owners import PAUSE_EXEMPT_JOB_DOMAINS
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.operations.contracts import (
     AcquireJobCommand,
@@ -78,6 +80,7 @@ def _command(
     priority_direction: str = "ASC",
     tie_break: str | None = None,
     single_update: bool = False,
+    excluded_owner_ids: tuple[str, ...] = (),
 ) -> AcquireJobCommand:
     return AcquireJobCommand(
         domain=domain,
@@ -91,6 +94,7 @@ def _command(
         priority_direction=priority_direction,
         tie_break=tie_break,
         single_update=single_update,
+        excluded_owner_ids=excluded_owner_ids,
     )
 
 
@@ -444,3 +448,72 @@ def test_postgres_max_inflight_advisory_key_matches_existing_workers() -> None:
     )
 
     assert lifecycle._pg_advisory_key("max-inflight", "chatbooks", "owner-1") == expected
+
+
+def _assert_blocked_owner_skipped_pg(manager: JobManager, single_update: bool) -> None:
+    blocked = _create_job(manager, owner_user_id="7")
+    nobody = _create_job(manager, owner_user_id=None)
+    system = _create_job(manager, owner_user_id="system")
+    results = []
+    for i in range(3):
+        connection = manager._connect()  # acquire_job closes the connection it is given
+        results.append(
+            acquire_job(
+                connection,
+                manager._pg_cursor,
+                command=_command(lease_id=f"l{i}", excluded_owner_ids=("7",), single_update=single_update),
+                counters_enabled=False,
+                now=NOW,
+            )
+        )
+    assert [int(r.row["id"]) for r in results[:2]] == [int(nobody["id"]), int(system["id"])]
+    assert results[2].no_transition_reason is NoTransitionReason.NO_ELIGIBLE_JOB
+    stored = manager.get_job(int(blocked["id"]))
+    assert (stored["status"], stored["retry_count"]) == ("queued", 0)
+
+
+def test_acquire_skips_a_blocked_owner_and_keeps_ownerless_jobs_pg(manager: JobManager) -> None:
+    _assert_blocked_owner_skipped_pg(manager, single_update=False)
+
+
+def test_acquire_skip_holds_in_single_update_mode_pg(manager: JobManager) -> None:
+    _assert_blocked_owner_skipped_pg(manager, single_update=True)
+
+
+def _work(manager: JobManager, owner: Any, domain: str = "acquire") -> dict[str, Any]:
+    return manager.create_job(domain=domain, queue="default", job_type="work", payload={}, owner_user_id=owner)
+
+
+def _claim(manager: JobManager, domain: str = "acquire") -> dict[str, Any] | None:
+    return manager.acquire_next_job(domain=domain, queue="default", lease_seconds=30, worker_id="w")
+
+
+def test_blocked_owners_older_job_does_not_hold_back_a_newer_one_pg(manager, monkeypatch) -> None:
+    _work(manager, "7")
+    new = _work(manager, "8")
+    monkeypatch.setattr(blocked_owners, "blocked_owner_keys", lambda: ("7",))
+    assert _claim(manager)["id"] == new["id"]
+    assert _claim(manager) is None
+
+
+def test_job_of_an_unblocked_owner_is_claimed_with_its_retry_count_kept_pg(manager, monkeypatch) -> None:
+    job = _work(manager, 7)  # an int, as reminders pass it
+    monkeypatch.setattr(blocked_owners, "blocked_owner_keys", lambda: ("7",))
+    assert _claim(manager) is None
+    monkeypatch.setattr(blocked_owners, "blocked_owner_keys", lambda: ())
+    claimed = _claim(manager)
+    assert (claimed["id"], claimed["retry_count"]) == (job["id"], 0)
+
+
+@pytest.mark.parametrize("domain", sorted(PAUSE_EXEMPT_JOB_DOMAINS))
+def test_administrator_domains_of_a_blocked_owner_still_run_pg(manager, monkeypatch, domain) -> None:
+    job = _work(manager, "7", domain)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_keys", lambda: ("7",))
+    assert _claim(manager, domain)["id"] == job["id"]
+
+
+def test_claim_claims_nothing_while_the_first_read_is_pending_pg(manager, monkeypatch) -> None:
+    job = _work(manager, "8")
+    monkeypatch.setattr(blocked_owners, "blocked_owner_keys", lambda: None)
+    assert _claim(manager) is None
+    assert manager.get_job(job["id"])["status"] == "queued"

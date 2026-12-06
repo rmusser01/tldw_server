@@ -19,7 +19,7 @@ try:
     from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
 except ImportError:  # pragma: no cover - fallback for limited test imports
 
-    async def perform_chat_api_call_async(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    async def perform_chat_api_call_async(*args: Any, llm_surface: str | None = None, **kwargs: Any) -> dict[str, Any]:
         raise ImportError("chat_service_unavailable")
 
 
@@ -101,12 +101,9 @@ def _normalize_string_list(value: Any) -> list[str]:
     return [str(value)]
 
 
-def _normalize_history(
-    messages: list[dict[str, Any]], *, max_history_messages: int, max_field_chars: int
-) -> list[dict[str, Any]]:
-    recent = messages[-max(0, int(max_history_messages)) :] if max_history_messages >= 0 else list(messages)
+def _normalize_history(messages: list[dict[str, Any]], *, max_field_chars: int) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
-    for item in recent:
+    for item in messages:
         normalized.append(
             {
                 "id": item.get("id"),
@@ -140,7 +137,7 @@ def build_flashcard_assistant_context(
     max_field_chars: int = DEFAULT_MAX_FIELD_CHARS,
 ) -> dict[str, Any]:
     """Build server-side assistant context for a single flashcard."""
-    flashcard = db.get_flashcard(flashcard_uuid)
+    flashcard = db.flashcard_store.get_flashcard(flashcard_uuid)
     if not flashcard:
         raise ConflictError("Flashcard not found", entity="flashcards", identifier=flashcard_uuid)  # noqa: TRY003
 
@@ -148,7 +145,7 @@ def build_flashcard_assistant_context(
         context_type="flashcard",
         flashcard_uuid=flashcard_uuid,
     )
-    history = db.list_study_assistant_messages(thread["id"])
+    history = db.list_study_assistant_messages(thread["id"], limit=max_history_messages, latest=True)
     provenance_store = FlashcardProvenanceStore(db)
     provenance = provenance_store.read_flashcard_provenance(flashcard_uuid)
     study_pack_summary = provenance_store.get_study_pack_summary(flashcard_uuid)
@@ -171,11 +168,7 @@ def build_flashcard_assistant_context(
             "reverse": bool(flashcard.get("reverse")),
             "version": flashcard.get("version"),
         },
-        "history": _normalize_history(
-            history,
-            max_history_messages=max_history_messages,
-            max_field_chars=max_field_chars,
-        ),
+        "history": _normalize_history(history, max_field_chars=max_field_chars),
         "available_actions": list(STUDY_ASSISTANT_ACTIONS),
     }
     return {
@@ -212,7 +205,7 @@ def build_quiz_attempt_question_context(
         quiz_attempt_id=int(quiz_attempt_id),
         question_id=int(question_id),
     )
-    history = db.list_study_assistant_messages(thread["id"])
+    history = db.list_study_assistant_messages(thread["id"], limit=max_history_messages, latest=True)
 
     return {
         "context_type": "quiz_attempt_question",
@@ -237,11 +230,7 @@ def build_quiz_attempt_question_context(
             "points_awarded": answer.get("points_awarded") if answer else None,
             "hint_used": bool(answer.get("hint_used")) if answer else False,
         },
-        "history": _normalize_history(
-            history,
-            max_history_messages=max_history_messages,
-            max_field_chars=max_field_chars,
-        ),
+        "history": _normalize_history(history, max_field_chars=max_field_chars),
         "available_actions": list(STUDY_ASSISTANT_ACTIONS),
     }
 
@@ -433,12 +422,21 @@ async def generate_study_assistant_reply(
     provider: str | None = None,
     model: str | None = None,
     guidance: str | None = None,
+    provider_credentials: Any = None,
 ) -> dict[str, Any]:
-    """Generate an assistant reply for the provided card/question context."""
-    from tldw_Server_API.app.core.AuthNZ.byok_runtime import ByokResolutionError
+    """Generate an assistant reply for the provided card/question context.
+
+    A ``provider_credentials`` handle (the user's own key, TASK-15426) runs the call on that key;
+    without one it runs on the server's.
+    """
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
     from tldw_Server_API.app.core.Chat.chat_target_resolution import resolve_chat_target
     from tldw_Server_API.app.core.LLM_Calls.capability_registry import ProviderCallPolicy
+    from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+    from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+        PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+    )
+    from tldw_Server_API.app.core.Usage.llm_call_context import USER_KEY_SOURCE
 
     prompt_package = build_study_assistant_prompt_package(
         action=action,
@@ -454,7 +452,11 @@ async def generate_study_assistant_reply(
         )
 
     try:
-        target = resolve_chat_target(requested_provider=provider, requested_model=model)
+        target = resolve_chat_target(
+            requested_provider=provider,
+            requested_model=model,
+            allowlist=getattr(provider_credentials, "credential_source", None) != USER_KEY_SOURCE,
+        )
     except ByokResolutionError as exc:
         raise ChatConfigurationError(message="Provider configuration is unavailable.") from exc
     response = await perform_chat_api_call_async(
@@ -465,6 +467,8 @@ async def generate_study_assistant_reply(
         call_policy=ProviderCallPolicy(privacy_safe_errors=True),
         max_tokens=1000,
         temperature=0.3,
+        llm_surface="study.assistant",
+        **({PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials} if provider_credentials is not None else {}),
     )
     response_text = (extract_openai_content(response) or "").strip()
 

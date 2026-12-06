@@ -91,7 +91,7 @@ def test_knowledge_save_requires_exact_scope_match_for_workspace_conversations(t
     db = CharactersRAGDB(db_path=str(db_path), client_id="user-1")
     app = _build_app(db)
 
-    db.upsert_workspace("ws-1", "Workspace One")
+    db.workspace_store.upsert_workspace("ws-1", "Workspace One")
     conv_id = db.add_conversation(
         {
             "id": "workspace-conv-1",
@@ -151,7 +151,7 @@ def test_knowledge_save_excludes_reasoning_and_saves_completed_card(tmp_path, ma
         saved = response.json()
         assert db.get_note_by_id(saved["note_id"])["content"] == "The garden has seven raised beds."
         if make_flashcard:
-            card = db.get_flashcard(saved["flashcard_id"])
+            card = db.flashcard_store.get_flashcard(saved["flashcard_id"])
             assert card["front"] == "How many raised beds does the garden have?"
             assert card["back"] == "Seven raised beds."
             assert card["conversation_id"] == conv_id
@@ -201,7 +201,7 @@ def test_legacy_knowledge_save_uses_owned_parent_question_and_public_excerpt(tmp
         app = _build_app(db)
         scope = {"scope_type": scope_type}
         if scope_type == "workspace":
-            db.upsert_workspace("garden", "Garden workspace")
+            db.workspace_store.upsert_workspace("garden", "Garden workspace")
             scope["workspace_id"] = "garden"
         conv_id = db.add_conversation({"character_id": 1, "title": "Garden", "client_id": "user-1", **scope})
         question_id = db.add_message({
@@ -220,7 +220,7 @@ def test_legacy_knowledge_save_uses_owned_parent_question_and_public_excerpt(tmp
         })
         assert response.status_code == 201, response.text
         saved = response.json()
-        card = db.get_flashcard(saved["flashcard_id"])
+        card = db.flashcard_store.get_flashcard(saved["flashcard_id"])
         assert card["front"] == "How many raised beds does the garden have?"
         assert card["back"] == "The garden has seven raised beds."
         assert card["conversation_id"] == conv_id
@@ -256,7 +256,7 @@ def test_legacy_knowledge_save_rejects_ungrounded_turn_before_writes(tmp_path, q
         })
         assert response.status_code == 422, response.text
         assert db.count_notes() == 0
-        assert db.list_flashcards() == []
+        assert db.flashcard_store.list_flashcards() == []
     finally:
         db.close_connection()
 
@@ -314,6 +314,6 @@ def test_legacy_knowledge_save_rejects_foreign_parent_before_writes(
         )
         assert response.status_code == 403, response.text
         assert db.count_notes() == 0
-        assert db.list_flashcards() == []
+        assert db.flashcard_store.list_flashcards() == []
     finally:
         db.close_connection()

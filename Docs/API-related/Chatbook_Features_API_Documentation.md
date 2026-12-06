@@ -607,6 +607,10 @@ Response (synchronous):
 }
 ```
 
+With `"stream": true`, the response uses server-sent events. Each text event carries one assistant text fragment. Clients should join consecutive fragments in order. Leading spaces and trailing newlines are part of the document. Role, usage and provider completion frames do not contribute text.
+
+A nonblank document appears in conversation history after upstream completion and a successful save. Empty output, a disconnect before completion, and an unsuccessful generation leave history unchanged. A provider refusal emits `llm_policy_refused`. Hitting the output token limit emits `provider_output_limit`, and a finish that still requires a tool result emits `document_incomplete`. A failed save emits `storage_error`. Unified streaming closes with `[DONE]`, including after an error. Classic streaming forwards the explicit completion marker on success and otherwise closes at the end of the iterator or on error.
+
 Response (asynchronous):
 ```json
 {

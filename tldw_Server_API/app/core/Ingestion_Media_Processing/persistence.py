@@ -14,6 +14,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path as FilePath
 from typing import TYPE_CHECKING, Any
@@ -29,13 +30,17 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_utils import (
     persist_claims_if_applicable,
 )
 from tldw_Server_API.app.core.config import loaded_config_data, settings
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_processed
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,
+    get_media_by_url,
     get_media_repository,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.dedupe_urls import (
     media_dedupe_url_candidates,
+    media_owner_identity,
     normalize_media_dedupe_url,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
@@ -47,11 +52,12 @@ from tldw_Server_API.app.core.DB_Management.media_db.legacy_transcripts import (
     upsert_transcript,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_files_repository import MediaFilesRepository
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_repository import MediaLookupRepository
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_persisted_content import (
     read_persisted_email_content,
 )
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, scoped_context
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
     async_resolve_chunking_options_and_plan,
     prepare_chunking_options_dict,
@@ -61,15 +67,21 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Email.email_ingestion_metrics import (
     record_email_native_persist,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import first_saved_filename
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
     exception_frames_for_log,
     exception_type_for_log,
     redact_url_for_log,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.media_request_models import media_analysis_requested
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
     open_safe_local_path_async,
     resolve_safe_local_path,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import (
+    PDF_SAVE_PROGRESS_PERCENT,
+    pdf_job_step_allowed,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
     DEFAULT_MEDIA_TYPE_CONFIG,
@@ -1258,15 +1270,16 @@ def _compute_source_hash_safe(
         return None, None
 
 
-def _media_has_source_hash_column(db: MediaDatabase) -> bool:
+def _media_has_source_hash_column(db: MediaDatabase) -> bool | None:
+    """Return None when schema inspection cannot confirm which columns exist."""
     for table_name in ("Media", "media"):
         try:
             columns = {col.get("name", "").lower() for col in db.backend.get_table_info(table_name)}
             if columns:
                 return "source_hash" in columns
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+        except (BackendDatabaseError, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS):
             continue
-    return False
+    return None
 
 
 def _allowed_url_extensions(media_type: str, form_data: Any) -> set[str] | None:
@@ -1302,6 +1315,54 @@ def _normalize_dedupe_url_for_db(value: str) -> str:
         return raw
     normalized = normalize_media_dedupe_url(raw)
     return str(normalized).strip() if normalized else raw
+
+
+DUPLICATE_ANALYSIS_WARNING = "Analysis skipped because this item is already in your library."
+
+
+async def find_duplicate_document_before_analysis(
+    *,
+    input_ref: str,
+    processing_source: str,
+    is_url: bool,
+    form_data: Any,
+    temp_dir: FilePath,
+    db: MediaDatabase,
+) -> dict[str, Any] | None:
+    """Reuse an active document under the same source identity as the writer."""
+    if (
+        str(form_data.media_type) in {"audio", "video", "email"}
+        or getattr(form_data, "overwrite_existing", False)
+        or not media_analysis_requested(form_data)
+    ):
+        return None
+
+    if not is_url:
+        local_path = resolve_safe_local_path(FilePath(processing_source), temp_dir)
+        if local_path is None or not local_path.is_file():
+            return None
+
+    source_key = input_ref.strip()
+    if not source_key:
+        return None
+    try:
+        existing = await asyncio.to_thread(get_media_by_url, db, source_key)
+    except (DatabaseError, sqlite3.Error) as exc:
+        logger.warning("Document duplicate lookup failed: {}", type(exc).__name__)
+        return None
+    if existing is None:
+        return None
+
+    return {
+        "status": "Skipped",
+        "input_ref": input_ref,
+        "processing_source": processing_source,
+        "media_type": str(form_data.media_type),
+        "db_id": existing["id"],
+        "media_uuid": existing["uuid"],
+        "db_message": "Media already exists. Overwrite not enabled.",
+        "warnings": [DUPLICATE_ANALYSIS_WARNING],
+    }
 
 
 def _merge_video_lite_summary_safe_metadata(
@@ -1715,7 +1776,7 @@ def _synthesize_reused_transcript_analysis_sync(
                 None,
                 system_message=system_prompt,
             )
-        except LLMQuotaExceededError:
+        except (LLMQuotaExceededError, LLMPolicyRefusal):
             raise  # stop at the first refusal; the caller records it and keeps the transcript
         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
             warnings.append(f"Chunk summarization failed during dedupe reuse for chunk {index}: {exc}")
@@ -1748,7 +1809,9 @@ def _synthesize_reused_transcript_analysis_sync(
     return "\n\n---\n\n".join(chunk_summaries), warnings, chunked_texts_list
 
 
-def _record_reused_summary_refusal(process_result: dict[str, Any], refusal: LLMQuotaExceededError) -> None:
+def _record_reused_summary_refusal(
+    process_result: dict[str, Any], refusal: LLMQuotaExceededError | LLMPolicyRefusal
+) -> None:
     """Keep the reused transcript; record why there is no summary (TASK-13638 Decision 3)."""
     _ensure_warnings_list(process_result).append(f"Summary generation failed during dedupe reuse: {refusal}")
     process_result["video_lite_summary_status"] = "failed"
@@ -1802,7 +1865,7 @@ async def _populate_reused_transcript_summary(
             process_result["video_lite_summary_status"] = "ready"
         else:
             process_result["video_lite_summary_status"] = "failed"
-    except LLMQuotaExceededError as refusal:
+    except (LLMQuotaExceededError, LLMPolicyRefusal) as refusal:
         _record_reused_summary_refusal(process_result, refusal)
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
         _ensure_warnings_list(process_result).append(f"Summary generation failed during dedupe reuse: {exc}")
@@ -2086,6 +2149,40 @@ def _validate_downloaded_url_file(
         raise ValueError(f"Downloaded file failed validation: {issue_msg}")
 
 
+def _resolve_media_add_planned_item(
+    collections_db: Any, result: dict[str, Any], form_data: Any, media_id: int, *, batch: bool,
+) -> None:
+    result_planned_item_id_raw = result.get("media_collection_item_id") or result.get("planned_item_id")
+    planned_item_id_raw = (
+        result_planned_item_id_raw
+        or getattr(form_data, "media_collection_item_id", None)
+        or getattr(form_data, "planned_item_id", None)
+    )
+    try:
+        planned_item_id = int(planned_item_id_raw) if planned_item_id_raw is not None else None
+    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+        planned_item_id = None
+    if planned_item_id is not None and planned_item_id > 0:
+        if batch and result_planned_item_id_raw is None:
+            _ensure_warnings_list(result).append(
+                "Skipped collection item resolution: missing per-result planned item id for batch ingest."
+            )
+            return
+        latest_job_id = getattr(form_data, "media_ingest_job_id", None)
+        resolved_status = "completed"
+        status_text = str(result.get("status") or "").strip().lower()
+        message_text = str(result.get("db_message") or result.get("message") or "").lower()
+        if status_text in {"skipped", "duplicate", "skipped_existing"} or "already exists" in message_text:
+            resolved_status = "skipped_existing"
+        collections_db.resolve_media_collection_item(
+            planned_item_id,
+            media_id=media_id,
+            status=resolved_status,
+            latest_job_id=str(latest_job_id).strip() if latest_job_id is not None else None,
+        )
+        result["media_collection_item_id"] = planned_item_id
+
+
 def sync_media_add_results_to_collections(
     *,
     results: list[dict[str, Any]],
@@ -2134,7 +2231,7 @@ def sync_media_add_results_to_collections(
         for result in results:
             if not isinstance(result, dict):
                 continue
-            if result.get("status") not in {"Success", "Warning"}:
+            if result.get("status") not in {"Success", "Warning", "Skipped"}:
                 continue
             db_id = result.get("db_id")
             if db_id is None:
@@ -2142,6 +2239,12 @@ def sync_media_add_results_to_collections(
             try:
                 media_id = int(db_id)
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+                continue
+
+            if result.get("status") == "Skipped":
+                _resolve_media_add_planned_item(
+                    collections_db, result, form_data, media_id, batch=len(results) > 1,
+                )
                 continue
 
             input_ref = str(result.get("input_ref") or "")
@@ -2262,35 +2365,9 @@ def sync_media_add_results_to_collections(
             result["collections_item_id"] = item_row.id
             result["collections_origin"] = collections_origin
 
-            result_planned_item_id_raw = result.get("media_collection_item_id") or result.get("planned_item_id")
-            planned_item_id_raw = (
-                result_planned_item_id_raw
-                or getattr(form_data, "media_collection_item_id", None)
-                or getattr(form_data, "planned_item_id", None)
+            _resolve_media_add_planned_item(
+                collections_db, result, form_data, media_id, batch=len(results) > 1,
             )
-            try:
-                planned_item_id = int(planned_item_id_raw) if planned_item_id_raw is not None else None
-            except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                planned_item_id = None
-            if planned_item_id is not None and planned_item_id > 0:
-                if len(results) > 1 and result_planned_item_id_raw is None:
-                    _ensure_warnings_list(result).append(
-                        "Skipped collection item resolution: missing per-result planned item id for batch ingest."
-                    )
-                    continue
-                latest_job_id = getattr(form_data, "media_ingest_job_id", None)
-                resolved_status = "completed"
-                status_text = str(result.get("status") or "").strip().lower()
-                message_text = str(result.get("db_message") or result.get("message") or "").lower()
-                if status_text in {"skipped", "duplicate", "skipped_existing"} or "already exists" in message_text:
-                    resolved_status = "skipped_existing"
-                collections_db.resolve_media_collection_item(
-                    planned_item_id,
-                    media_id=media_id,
-                    status=resolved_status,
-                    latest_job_id=str(latest_job_id).strip() if latest_job_id is not None else None,
-                )
-                result["media_collection_item_id"] = planned_item_id
 
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
         if email_request:
@@ -2300,7 +2377,7 @@ def sync_media_add_results_to_collections(
         for result in results:
             if not isinstance(result, dict):
                 continue
-            if result.get("status") not in {"Success", "Warning"}:
+            if result.get("status") not in {"Success", "Warning", "Skipped"}:
                 continue
             if result.get("db_id") is None:
                 continue
@@ -2585,7 +2662,7 @@ async def schedule_media_add_embeddings(
                 provenance_payload: dict[str, Any],
             ) -> None:
                 try:
-                    from tldw_Server_API.app.api.v1.endpoints.media_embeddings import (  # type: ignore
+                    from tldw_Server_API.app.core.Embeddings.media_embeddings import (  # type: ignore
                         generate_embeddings_for_media,
                         get_media_content,
                     )
@@ -2767,6 +2844,48 @@ def _optional_template_classifier() -> Any | None:
     return TemplateClassifier
 
 
+@dataclass(frozen=True)
+class DocumentDownloadOptions:
+    max_bytes: int | None = None
+    allowed_content_types: set[str] | None = None
+    trusted_metadata_by_url: Mapping[str, dict[str, Any]] | None = None
+
+
+def _document_worker_error(
+    error: Exception, source: str, ref_info: Any, media_type: str,
+) -> dict[str, Any]:
+    detail = str(getattr(error, "detail", None) or error)
+    status_code = getattr(error, "status_code", None)
+    if status_code:
+        message = f"Processing failed (HTTP {status_code}): {detail}"
+    else:
+        message = f"Processing failed: {type(error).__name__}: {detail}"
+    if media_type == "email":
+        logger.error("Email worker failed (error_type={})", exception_type_for_log(error))
+    else:
+        logger.error("Document-like processing failed for {}: {}", source, message, exc_info=True)
+    return {
+        "status": "Error",
+        "input_ref": ref_info[0] if isinstance(ref_info, tuple) else ref_info,
+        "processing_source": source,
+        "media_type": media_type,
+        "metadata": {},
+        "content": None,
+        "transcript": None,
+        "segments": None,
+        "chunks": None,
+        "analysis": None,
+        "summary": None,
+        "analysis_details": None,
+        "error": message,
+        "warnings": None,
+        "db_id": None,
+        "db_message": "DB operation skipped (processing failed).",
+        "message": None,
+        "media_uuid": None,
+    }
+
+
 async def add_media_orchestrate(
     background_tasks: BackgroundTasks,
     form_data: Any,
@@ -2776,14 +2895,13 @@ async def add_media_orchestrate(
     usage_log: Any,
     response: Any = None,
     request: Request | None = None,
-    max_download_bytes: int | None = None,
-    allowed_download_content_types: set[str] | None = None,
-    trusted_source_metadata_by_url: Mapping[str, dict[str, Any]] | None = None,
+    download_options: DocumentDownloadOptions = DocumentDownloadOptions(),
     *,
     file_validator: Any | None = None,
     temp_dir_manager_cls: Any | None = None,
     template_classifier: Any | None = None,
     process_document_content: Callable[..., Any] | None = None,
+    admit_after_duplicate_check: Callable[[], Awaitable[None]] | None = None,
 ) -> Any:
     """
     Orchestration helper for the `/media/add` endpoint.
@@ -2890,6 +3008,7 @@ async def add_media_orchestrate(
                 "video": [
                     ".mp4",
                     ".mkv",
+                    ".ogm",
                     ".avi",
                     ".mov",
                     ".flv",
@@ -3022,21 +3141,32 @@ async def add_media_orchestrate(
                 else:
                     logger.warning("Quota check failed (non-fatal): {}", quota_err)
 
-            # --- Usage quota: per-user upload bytes per day (spec 2 §4) ---
-            await _enforce_and_record_media_bytes(
-                getattr(current_user, "id", None) if current_user is not None else None,
-                total_uploaded_bytes,
-            )
+            upload_bytes_recorded = False
+
+            async def record_upload_bytes() -> None:
+                nonlocal upload_bytes_recorded
+                if not upload_bytes_recorded:
+                    await _enforce_and_record_media_bytes(getattr(current_user, "id", None), total_uploaded_bytes)
+                    upload_bytes_recorded = True
+
+            if admit_after_duplicate_check is None:
+                await record_upload_bytes()
 
             # --- 5. Prepare Inputs and Options ---
             uploaded_file_paths = [str(pf["path"]) for pf in saved_files_info]
             url_list = form_data.urls or []
             if url_list and form_data.media_type in ["video", "audio"]:
-                try:
-                    from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import (
-                        parse_and_expand_urls,
-                    )
+                from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import (
+                    parse_and_expand_urls,
+                    youtube_playlist_id,
+                )
 
+                # A playlist must be fetched before its individual items can be matched.
+                if admit_after_duplicate_check is not None and any(youtube_playlist_id(url) for url in url_list):
+                    await admit_after_duplicate_check()
+                    await record_upload_bytes()
+                    admit_after_duplicate_check = None
+                try:
                     expanded_urls = parse_and_expand_urls(url_list)
                     if expanded_urls != url_list:
                         logger.info(
@@ -3083,10 +3213,8 @@ async def add_media_orchestrate(
                     )
 
             first_url = (form_data.urls or [None])[0]
-            first_filename = None
             try:
-                if saved_files_info:
-                    first_filename = saved_files_info[0]["original_filename"]
+                first_filename = first_saved_filename(saved_files_info)
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                 first_filename = None
             first_source = all_valid_input_sources[0] if all_valid_input_sources else first_url or first_filename
@@ -3110,6 +3238,7 @@ async def add_media_orchestrate(
                         form_data=form_data,
                         db=db,
                         chunking_options_dict=chunking_options_dict,
+                        owner_user_id=getattr(current_user, "id", None),
                         TemplateClassifier=TemplateClassifier,
                         first_url=first_url,
                         first_filename=first_filename,
@@ -3177,11 +3306,13 @@ async def add_media_orchestrate(
                 db._resolve_email_tenant_id() if form_data.media_type == "email" else None
             )
 
-            logger.info(
-                "Processing {} items of type '{}'",
-                len(all_valid_input_sources),
-                form_data.media_type,
-            )
+            admission = admit_after_duplicate_check
+
+            async def prepare_new_items() -> PreparedMediaBatch:
+                if admission is not None:
+                    await admission()
+                await record_upload_bytes()
+                return form_data, chunking_options_dict, None
 
             if form_data.media_type in ["video", "audio"]:
                 batch_results = await process_batch_media(
@@ -3196,14 +3327,35 @@ async def add_media_orchestrate(
                     client_id=client_id_for_workers,
                     temp_dir=temp_dir_path,
                     user_id=int(current_user.id) if str(getattr(current_user, "id", "")).isdigit() else None,
+                    prepare_new_items=prepare_new_items if admit_after_duplicate_check is not None else None,
                 )
+                await record_upload_bytes()
                 results.extend(batch_results)
             else:
                 # PDF / Document / Ebook / Email
+                duplicates: dict[str, dict[str, Any]] = {}
+                if admit_after_duplicate_check is not None:
+                    for source in all_valid_input_sources:
+                        duplicate = await find_duplicate_document_before_analysis(
+                            input_ref=source_to_ref_map.get(source, source),
+                            processing_source=source,
+                            is_url=(source in url_list),
+                            form_data=form_data,
+                            temp_dir=temp_dir_path,
+                            db=db,
+                        )
+                        if duplicate is not None:
+                            duplicates[source] = duplicate
+                    if len(duplicates) != len(set(all_valid_input_sources)):
+                        await admit_after_duplicate_check()
+                    await record_upload_bytes()
+
                 doc_like_concurrency = _document_like_concurrency_limit()
                 semaphore = asyncio.Semaphore(doc_like_concurrency)
 
                 async def _run_doc_item(source: str) -> dict[str, Any]:
+                    if source in duplicates:
+                        return duplicates[source]
                     async with semaphore:
                         return await process_document_like_item(
                             item_input_ref=source_to_ref_map.get(source, source),
@@ -3218,9 +3370,9 @@ async def add_media_orchestrate(
                             client_id=client_id_for_workers,
                             email_tenant_id=email_tenant_id_for_workers,
                             user_id=(current_user.id if hasattr(current_user, "id") else None),
-                            max_download_bytes=max_download_bytes,
-                            allowed_download_content_types=allowed_download_content_types,
-                            trusted_source_metadata_by_url=trusted_source_metadata_by_url,
+                            max_download_bytes=download_options.max_bytes,
+                            allowed_download_content_types=download_options.allowed_content_types,
+                            trusted_source_metadata_by_url=download_options.trusted_metadata_by_url,
                             file_validator=file_validator_instance,
                             process_document_content=process_document_content,
                         )
@@ -3232,46 +3384,9 @@ async def add_media_orchestrate(
                 )
                 for source, result in zip(all_valid_input_sources, individual_results):
                     if isinstance(result, Exception):
-                        ref_info = source_to_ref_map.get(source, source)
-                        input_ref = ref_info[0] if isinstance(ref_info, tuple) else ref_info
-                        detail = getattr(result, "detail", None)
-                        status_code = getattr(result, "status_code", None)
-                        detail_text = str(detail) if detail else str(result)
-                        if status_code:
-                            error_msg = f"Processing failed (HTTP {status_code}): {detail_text}"
-                        else:
-                            error_msg = f"Processing failed: {type(result).__name__}: {detail_text}"
-                        if email_request:
-                            logger.error("Email worker failed (error_type={})", exception_type_for_log(result))
-                        else:
-                            logger.error(
-                                "Document-like processing failed for {}: {}",
-                                source,
-                                error_msg,
-                                exc_info=True,
-                            )
-                        results.append(
-                            {
-                                "status": "Error",
-                                "input_ref": input_ref,
-                                "processing_source": source,
-                                "media_type": form_data.media_type,
-                                "metadata": {},
-                                "content": None,
-                                "transcript": None,
-                                "segments": None,
-                                "chunks": None,
-                                "analysis": None,
-                                "summary": None,
-                                "analysis_details": None,
-                                "error": error_msg,
-                                "warnings": None,
-                                "db_id": None,
-                                "db_message": "DB operation skipped (processing failed).",
-                                "message": None,
-                                "media_uuid": None,
-                            }
-                        )
+                        results.append(_document_worker_error(
+                            result, source, source_to_ref_map.get(source, source), form_data.media_type,
+                        ))
                     else:
                         results.append(result)
 
@@ -3597,6 +3712,8 @@ async def add_media_persist(
     max_download_bytes: int | None = None,
     allowed_download_content_types: set[str] | None = None,
     trusted_source_metadata_by_url: Mapping[str, dict[str, Any]] | None = None,
+    *,
+    admit_after_duplicate_check: Callable[[], Awaitable[None]] | None = None,
 ) -> Any:
     """
     Persistence entry point used by the modular `media/add` endpoint.
@@ -3614,9 +3731,12 @@ async def add_media_persist(
         usage_log=usage_log,
         response=response,
         request=request,
-        max_download_bytes=max_download_bytes,
-        allowed_download_content_types=allowed_download_content_types,
-        trusted_source_metadata_by_url=trusted_source_metadata_by_url,
+        download_options=DocumentDownloadOptions(
+            max_bytes=max_download_bytes,
+            allowed_content_types=allowed_download_content_types,
+            trusted_metadata_by_url=trusted_source_metadata_by_url,
+        ),
+        admit_after_duplicate_check=admit_after_duplicate_check,
     )
 
 
@@ -3778,7 +3898,9 @@ async def persist_primary_av_item(
                 )
 
         # Build plaintext chunks for chunk-level FTS if chunking is requested.
-        chunks_for_sql: list[dict[str, Any]] | None = None
+        chunks_for_sql: list[dict[str, Any]] | None = (
+            [] if getattr(form_data, "perform_chunking", True) is False else None
+        )
         try:
             _opts = effective_chunk_options or {}
             if _opts:
@@ -3851,16 +3973,11 @@ async def persist_primary_av_item(
                     seen_extra_keys.add(dedupe_key)
                     raw_chunk_type = ec.get("chunk_type") or "vlm"
                     try:
-                        normalized_chunk_type = _ck.normalize_chunk_type(raw_chunk_type)  # type: ignore[name-defined]
-                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                        try:
-                            from tldw_Server_API.app.core.Chunking.chunker import (  # type: ignore
-                                Chunker as _Chunker,
-                            )
+                        from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
 
-                            normalized_chunk_type = _Chunker.normalize_chunk_type(raw_chunk_type)
-                        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                            normalized_chunk_type = raw_chunk_type
+                        normalized_chunk_type = _Chunker.normalize_chunk_type(raw_chunk_type)
+                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+                        normalized_chunk_type = raw_chunk_type
                     chunks_for_sql.append(
                         {
                             "text": ec.get("text", ""),
@@ -4092,6 +4209,9 @@ async def persist_primary_av_item(
         )
 
 
+PreparedMediaBatch = tuple[Any, dict[str, Any] | None, LLMQuotaExceededError | None]
+
+
 async def process_batch_media(
     media_type: Any,
     urls: list[str],
@@ -4105,17 +4225,10 @@ async def process_batch_media(
     temp_dir: FilePath,
     user_id: int | None = None,
     cancel_check: Callable[[], bool] | None = None,
-    analysis_refusal: LLMQuotaExceededError | None = None,
+    prepare_new_items: Callable[[], Awaitable[PreparedMediaBatch]] | None = None,
 ) -> list[dict[str, Any]]:
-    """
-    Core implementation of the audio/video batch processing helper used by `/media/add`.
-
-    ``analysis_refusal``: a media ingest job refused at its start passes its refusal, so
-    a reused transcript records it as an LLM call refused here would (TASK-13864).
-
-    This function mirrors the previous endpoint-local `_process_batch_media`
-    behavior while living in the core ingestion module for shared reuse.
-    """
+    """Process audio/video, preparing analysis only after the first new item is found."""
+    analysis_refusal = None
     combined_results: list[dict[str, Any]] = []
     all_processing_sources = urls + uploaded_file_paths
     items_to_process: list[str] = []
@@ -4131,12 +4244,6 @@ async def process_batch_media(
             return bool(cancel_check())
         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
             return False
-
-    logger.debug(
-        "Starting pre-check for {} {} items...",
-        len(all_processing_sources),
-        media_type,
-    )
 
     # --- 1. Pre-check ---
     for source_path_or_url in all_processing_sources:
@@ -4239,91 +4346,30 @@ async def process_batch_media(
 
         if not getattr(form_data, "overwrite_existing", False) and str(media_type) in ["video", "audio"]:
             try:
-                url_clause, url_params = _build_url_match_clause(
-                    url_dedupe_candidates,
-                    column="url",
-                )
-                url_clause_alias, url_params_alias = _build_url_match_clause(
-                    url_dedupe_candidates,
-                    column="m.url",
-                )
                 if source_hash and not is_url:
 
                     def _source_hash_precheck(
-                        db: MediaDatabase, *, source_hash=source_hash, url_clause=url_clause,
-                        url_clause_alias=url_clause_alias, url_params=url_params, url_params_alias=url_params_alias,
-                    ) -> Any:
+                        db: MediaDatabase,
+                        *,
+                        source_hash: str = source_hash,
+                        url: str = identifier_for_check,
+                    ) -> int | None:
                         nonlocal source_hash_column_available
                         if source_hash_column_available is None:
                             source_hash_column_available = _media_has_source_hash_column(db)
-                        if source_hash_column_available:
-                            pre_check_query_template = """
-                                SELECT id
-                                FROM Media
-                                WHERE {url_clause}
-                                  AND source_hash = ?
-                                  AND is_trash = 0
-                                  AND deleted = 0
-                                LIMIT 1
-                            """
-                            pre_check_query = pre_check_query_template.format(url_clause=url_clause)  # nosec B608
-                            cursor = db.execute_query(
-                                pre_check_query,
-                                (*url_params, source_hash),
-                            )
-                            existing_record = cursor.fetchone()
-                            if not existing_record:
-                                pre_check_query_template = """
-                                    SELECT m.id
-                                    FROM Media m
-                                    JOIN DocumentVersions dv ON dv.media_id = m.id
-                                    WHERE {url_clause_alias}
-                                      AND m.is_trash = 0
-                                      AND m.deleted = 0
-                                      AND dv.deleted = 0
-                                      AND dv.safe_metadata LIKE ?
-                                    LIMIT 1
-                                """
-                                pre_check_query = pre_check_query_template.format(
-                                    url_clause_alias=url_clause_alias
-                                )  # nosec B608
-                                hash_fragment = f'%"source_hash":"{source_hash}"%'
-                                cursor = db.execute_query(
-                                    pre_check_query,
-                                    (*url_params_alias, hash_fragment),
-                                )
-                                existing_record = cursor.fetchone()
-                        else:
-                            pre_check_query_template = """
-                                SELECT m.id
-                                FROM Media m
-                                JOIN DocumentVersions dv ON dv.media_id = m.id
-                                WHERE {url_clause_alias}
-                                  AND m.is_trash = 0
-                                  AND m.deleted = 0
-                                  AND dv.deleted = 0
-                                  AND dv.safe_metadata LIKE ?
-                                LIMIT 1
-                            """
-                            pre_check_query = pre_check_query_template.format(
-                                url_clause_alias=url_clause_alias
-                            )  # nosec B608
-                            hash_fragment = f'%"source_hash":"{source_hash}"%'
-                            cursor = db.execute_query(
-                                pre_check_query,
-                                (*url_params_alias, hash_fragment),
-                            )
-                            existing_record = cursor.fetchone()
-                        return existing_record
+                        return MediaLookupRepository(db).local_upload_id_by_source_hash(
+                            url,
+                            source_hash,
+                            source_hash_column_available=source_hash_column_available is not False,
+                        )
 
-                    existing_record = _with_media_db_session(
+                    existing_id = _with_media_db_session(
                         db_path=db_path,
                         client_id=client_id,
                         operation=_source_hash_precheck,
                     )
 
-                    if existing_record:
-                        existing_id = existing_record["id"]
+                    if existing_id is not None:
                         should_process = False
                         reason = (
                             f"Media exists (ID: {existing_id}) with the same filename "
@@ -4337,20 +4383,28 @@ async def process_batch_media(
                     should_process = True
                     reason = "Local file pre-check skipped (no source hash available)."
                 else:
+                    url_clause, url_params = _build_url_match_clause(url_dedupe_candidates)
 
                     def _url_precheck(db: MediaDatabase, *, url_clause=url_clause, url_params=url_params) -> Any:
+                        owner_clause = (
+                            "AND COALESCE(CAST(m.owner_user_id AS TEXT),m.client_id) = ? AND m.system_operation_id IS NULL"
+                            if getattr(db, "backend_type", None) == BackendType.POSTGRESQL
+                            else ""
+                        )
+                        owner_params = (media_owner_identity(db.client_id),) if owner_clause else ()
                         pre_check_query_template = """
-                                          SELECT id
-                                          FROM Media
+                                          SELECT m.id
+                                          FROM Media m
                                           WHERE {url_clause}
                                             AND is_trash = 0
                                             AND deleted = 0
+                                          {owner_clause}
                                           LIMIT 1
                                           """
-                        pre_check_query = pre_check_query_template.format(url_clause=url_clause)  # nosec B608
+                        pre_check_query = pre_check_query_template.format(url_clause=url_clause, owner_clause=owner_clause)  # nosec B608
                         cursor = db.execute_query(
                             pre_check_query,
-                            url_params,
+                            (*url_params, *owner_params),
                         )
                         return cursor.fetchone()
 
@@ -4401,6 +4455,9 @@ async def process_batch_media(
             reason = "Overwrite requested or not applicable, proceeding regardless " "of existence."
 
         if should_process:
+            if prepare_new_items is not None:
+                form_data, chunk_options, analysis_refusal = await prepare_new_items()
+                prepare_new_items = None
             reused_process_result = await _maybe_build_reused_transcript_process_result(
                 media_type=str(media_type),
                 original_input_ref=str(input_ref),
@@ -4423,7 +4480,9 @@ async def process_batch_media(
 
         if not should_process:
             logger.info("Skipping processing for {}: {}", input_ref, reason)
-            skipped_warnings = [pre_check_warning] if pre_check_warning else None
+            skipped_warnings = [pre_check_warning] if pre_check_warning else []
+            if media_analysis_requested(form_data) or analysis_refusal is not None:
+                skipped_warnings.append(DUPLICATE_ANALYSIS_WARNING)
             skipped_result = {
                 "status": "Skipped",
                 "input_ref": input_ref,
@@ -4440,7 +4499,7 @@ async def process_batch_media(
                 "summary": None,
                 "analysis_details": None,
                 "error": None,
-                "warnings": skipped_warnings,
+                "warnings": skipped_warnings or None,
                 "db_message": "Skipped processing, no DB action.",
             }
             combined_results.append(skipped_result)
@@ -4861,6 +4920,31 @@ async def process_batch_media(
         final_standardized_results.append(standardized)
 
     return final_standardized_results
+
+
+_PDF_SAVE_CANCELLED = object()
+
+
+def _document_processing_cancelled(
+    result: dict[str, Any], cancel_check: Callable[[], bool] | None
+) -> bool:
+    if result.get("status") == "Cancelled":
+        return True
+    if cancel_check is not None:
+        with contextlib.suppress(_PERSISTENCE_NONCRITICAL_EXCEPTIONS):
+            return bool(cancel_check())
+    return False
+
+
+def _mark_document_processing_cancelled(result: dict[str, Any]) -> None:
+    result.update(
+        status="Cancelled",
+        error="Cancelled by user",
+        db_message="DB operation skipped (cancelled).",
+        db_id=None,
+        media_uuid=None,
+        warnings=result.get("warnings") or None,
+    )
 
 
 async def process_document_like_item(
@@ -5550,23 +5634,9 @@ async def process_document_like_item(
     final_result["input_ref"] = item_input_ref
     final_result["media_type"] = media_type
 
-    if cancel_check is not None:
-        try:
-            if cancel_check():
-                final_result.update(
-                    {
-                        "status": "Cancelled",
-                        "error": "Cancelled by user",
-                        "db_message": "DB operation skipped (cancelled).",
-                        "db_id": None,
-                        "media_uuid": None,
-                    },
-                )
-                if not final_result.get("warnings"):
-                    final_result["warnings"] = None
-                return final_result
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-            pass
+    if _document_processing_cancelled(final_result, cancel_check):
+        _mark_document_processing_cancelled(final_result)
+        return final_result
 
     _enforce_metadata_contract_on_result(
         result=final_result,
@@ -5601,6 +5671,9 @@ async def process_document_like_item(
                 f"Claim extraction failed: {claims_err}",
             )
             claims_context = None
+        if _document_processing_cancelled(final_result, cancel_check):
+            _mark_document_processing_cancelled(final_result)
+            return final_result
         await persist_doc_item_and_children(
             final_result=final_result,
             form_data=form_data,
@@ -5634,6 +5707,21 @@ async def process_document_like_item(
     return final_result
 
 
+def is_bodyless_parsed_email(result: dict[str, Any]) -> bool:
+    """Recognize successful parsed mail; synthetic envelopes lack email fields."""
+    metadata = result.get("metadata")
+    if not isinstance(metadata, dict) or metadata.get("parser_used") != "builtin-email":
+        return False
+    email_metadata = metadata.get("email")
+    return (
+        result.get("status") in ("Success", "Warning")
+        and isinstance(email_metadata, dict)
+        and isinstance(email_metadata.get("format"), str)
+        and bool(email_metadata["format"])
+        and isinstance(email_metadata.get("headers_map"), dict)
+    )
+
+
 async def persist_doc_item_and_children(
     *,
     final_result: dict[str, Any],
@@ -5653,19 +5741,6 @@ async def persist_doc_item_and_children(
     Persist a single document/email item (and any children) produced by the /add
     orchestration, mirroring the previous post-processing DB logic.
     """
-    def is_bodyless_parsed_email(result: dict[str, Any]) -> bool:
-        """Recognize successful parsed mail; synthetic envelopes lack email fields."""
-        metadata = result.get("metadata")
-        if not isinstance(metadata, dict) or metadata.get("parser_used") != "builtin-email":
-            return False
-        email_metadata = metadata.get("email")
-        return (
-            result.get("status") in ("Success", "Warning")
-            and isinstance(email_metadata, dict)
-            and isinstance(email_metadata.get("format"), str)
-            and bool(email_metadata["format"])
-            and isinstance(email_metadata.get("headers_map"), dict)
-        )
 
     resolved_email_tenant_id = email_tenant_id or str(client_id)
     email_scope = get_scope() if media_type == "email" else None
@@ -5814,7 +5889,9 @@ async def persist_doc_item_and_children(
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                 source_hash_for_db = None
 
-            chunks_for_sql: list[dict[str, Any]] | None = None
+            chunks_for_sql: list[dict[str, Any]] | None = (
+                [] if getattr(form_data, "perform_chunking", True) is False else None
+            )
             try:
                 opts = resolved_chunk_options or {}
                 if opts:
@@ -5872,6 +5949,8 @@ async def persist_doc_item_and_children(
             def _db_worker() -> Any:
                 def _persist_document(worker_db: MediaDatabase) -> Any:
                     media_writer = _resolve_media_writer(worker_db)
+                    if not pdf_job_step_allowed(PDF_SAVE_PROGRESS_PERCENT, "Saving media"):
+                        return _PDF_SAVE_CANCELLED
                     media_id_local, media_uuid_local, db_message_local = media_writer.add_media_with_keywords(
                         **db_add_kwargs
                     )
@@ -5933,6 +6012,9 @@ async def persist_doc_item_and_children(
                 contextvars.copy_context().run,
                 _db_worker,
             )
+            if db_worker_result is _PDF_SAVE_CANCELLED:
+                _mark_document_processing_cancelled(final_result)
+                return
             if isinstance(db_worker_result, tuple) and len(db_worker_result) == 4:
                 (
                     media_id_result,
@@ -6016,7 +6098,9 @@ async def persist_doc_item_and_children(
                                     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                                         safe_child_meta_json = None
 
-                                    child_chunks_for_sql: list[dict[str, Any]] | None = None
+                                    child_chunks_for_sql: list[dict[str, Any]] | None = (
+                                        [] if getattr(form_data, "perform_chunking", True) is False else None
+                                    )
                                     try:
                                         opts_child = resolved_chunk_options or {}
                                         if opts_child:
@@ -6297,7 +6381,9 @@ async def persist_doc_item_and_children(
                                     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                                         pass
 
-                                    child_chunks_for_sql: list[dict[str, Any]] | None = None
+                                    child_chunks_for_sql: list[dict[str, Any]] | None = (
+                                        [] if getattr(form_data, "perform_chunking", True) is False else None
+                                    )
                                     try:
                                         opts_child = resolved_chunk_options or {}
                                         if opts_child:

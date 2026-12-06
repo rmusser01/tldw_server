@@ -5,6 +5,7 @@
 **ADR creation policy:** This inventory does not create accepted ADRs. Ambiguous, contradicted, stale, historical, or owner-sensitive decisions require owner review before backfill.
 
 **Latest focused review:** `2026-09-25-decision-inventory-reconciliation.md` rechecks the unresolved rows and proposed ADRs against current `dev`. The coverage counts and older task references below describe the original June inventory, not a fresh whole-repo scan.
+**Later disposition:** [ADR-120](../120-backend-aware-evaluations-persistence.md) covers INV-009 and INV-012. The persistence dispositions below reflect the June audit. The [September reconciliation](2026-09-25-decision-inventory-reconciliation.md) records the later resolution.
 
 ## Classification Rules
 

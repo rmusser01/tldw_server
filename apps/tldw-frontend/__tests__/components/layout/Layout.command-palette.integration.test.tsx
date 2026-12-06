@@ -11,6 +11,7 @@ import type { CommandItem } from "@/components/Common/CommandPalette"
 import { useTutorialStore } from "@/store/tutorials"
 import WebLayout from "../../../components/layout/WebLayout"
 
+const sidebarState = vi.hoisted(() => ({ persistent: false, mobile: false }))
 const promptState = vi.hoisted(() => ({ commands: [] as CommandItem[] }))
 const messageState = vi.hoisted(() => ({
   clearChat: vi.fn(), useOCR: false, chatMode: "normal", setChatMode: vi.fn(),
@@ -65,9 +66,9 @@ vi.mock("@/hooks/useFeatureFlags", async (importOriginal) => ({
   // other flags (for example COMPARE_MODE) keep working; every flag reads off.
   ...(await importOriginal<typeof import("@/hooks/useFeatureFlags")>()),
   useFeatureFlag: () => [false, () => undefined, true],
-  useChatSidebar: () => [false]
+  useChatSidebar: () => [sidebarState.persistent]
 }))
-vi.mock("@/hooks/useMediaQuery", () => ({ useMobile: () => false }))
+vi.mock("@/hooks/useMediaQuery", () => ({ useMobile: () => sidebarState.mobile }))
 vi.mock("@/hooks/useSetting", () => ({ useSetting: () => [""] }))
 vi.mock("@/hooks/useServerOnline", () => ({ useServerOnline: () => undefined }))
 vi.mock("@/hooks/useConnectionState", () => ({
@@ -76,10 +77,23 @@ vi.mock("@/hooks/useConnectionState", () => ({
   useConnectionUxState: () => ({ isChecking: false })
 }))
 vi.mock("@/components/Layouts/Header", () => ({
-  Header: () => <header data-testid="shell-header">Shell</header>
+  Header: ({ onToggleSidebar }: { onToggleSidebar?: () => void }) => (
+    <header data-testid="shell-header">
+      {onToggleSidebar && <button onClick={onToggleSidebar}>Open sidebar from header</button>}
+    </header>
+  )
 }))
 vi.mock("@/components/Option/Sidebar", () => ({ Sidebar: () => null }))
-vi.mock("@/components/Common/ChatSidebar", () => ({ ChatSidebar: () => null }))
+vi.mock("@/components/Common/ChatSidebar", () => ({
+  ChatSidebar: ({ collapsed, onToggleCollapse }: {
+    collapsed: boolean
+    onToggleCollapse: () => void
+  }) => (
+    <button onClick={onToggleCollapse}>
+      {collapsed ? "Expand sidebar rail" : "Collapse sidebar rail"}
+    </button>
+  )
+}))
 vi.mock("@/components/Layouts/QuickIngestButton", () => ({ QuickIngestModalHost: () => null }))
 vi.mock("@/components/Common/QuickChatHelper", () => ({ QuickChatHelperButton: () => null }))
 vi.mock("@/components/Common/NotesDock", () => ({ NotesDockHost: () => null }))
@@ -87,7 +101,10 @@ vi.mock("@/components/Common/PersonaBuddy", () => ({
   BuddyShellHost: () => null,
   BuddyShellRenderContextProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>
 }))
-vi.mock("@/components/Common/Settings/CurrentChatModelSettings", () => ({ CurrentChatModelSettings: () => null }))
+vi.mock("@/components/Common/Settings/CurrentChatModelSettings", () => ({
+  CurrentChatModelSettings: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="current-chat-model-settings" /> : null
+}))
 vi.mock("@/components/Common/Workflow", () => ({ WorkflowIntegrationHost: () => null }))
 vi.mock("@/components/Common/confirm-danger", () => ({ useConfirmDanger: () => vi.fn() }))
 vi.mock("@/components/Common/BackendRecoveryUiContext", () => ({
@@ -99,6 +116,7 @@ vi.mock("@web/components/notifications/NotificationLifecycleProvider", () => ({
   useNotificationLifecycle: () => ({ state: "idle", unreadCount: 0, tryAgain: vi.fn() })
 }))
 vi.mock("@web/components/notifications/NotificationToastBridge", () => ({ NotificationToastBridge: () => null }))
+vi.mock("@web/components/notifications/NewSignInBanner", () => ({ NewSignInBanner: () => null }))
 vi.mock("@/components/Timeline", () => ({ TimelineModal: () => null }))
 vi.mock("@/components/Common/TutorialRunner", () => ({ TutorialRunner: () => null }))
 vi.mock("@/components/Common/TutorialPrompt", () => ({ TutorialPrompt: () => null }))
@@ -114,6 +132,8 @@ const layouts = [
 beforeEach(() => {
   delete (globalThis as typeof globalThis & { __tldwOptionShell?: unknown }).__tldwOptionShell
   promptState.commands = []
+  sidebarState.persistent = false
+  sidebarState.mobile = false
   useTutorialStore.getState().resetProgress()
   HTMLElement.prototype.scrollIntoView = vi.fn()
 })
@@ -124,6 +144,31 @@ afterEach(() => {
 })
 
 for (const { name, Layout } of layouts) {
+  describe(`${name} sidebar controls`, () => {
+    it("keeps only the rail toggle when the persistent sidebar is on screen", () => {
+      sidebarState.persistent = true
+      render(<MemoryRouter initialEntries={["/chat"]}><Layout>Chat</Layout></MemoryRouter>)
+
+      const toggleName = /^(Expand|Collapse) sidebar rail$/
+      const initialLabel = screen.getByRole("button", { name: toggleName }).textContent
+      expect(screen.queryByRole("button", { name: "Open sidebar from header" })).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: toggleName }))
+      expect(screen.getByRole("button", { name: toggleName }).textContent).not.toBe(initialLabel)
+      expect(screen.queryByRole("button", { name: "Open sidebar from header" })).toBeNull()
+    })
+
+    it.each([
+      { persistent: true, mobile: true },
+      { persistent: false, mobile: false }
+    ])("keeps the header opener for a drawer (%j)", ({ persistent, mobile }) => {
+      sidebarState.persistent = persistent
+      sidebarState.mobile = mobile
+      render(<MemoryRouter initialEntries={["/chat"]}><Layout>Chat</Layout></MemoryRouter>)
+
+      expect(screen.getByRole("button", { name: "Open sidebar from header" })).toBeVisible()
+    })
+  })
+
   describe(`${name} command palette lifetime`, () => {
     const tree = (hideHeader: boolean, nestedRoute = true) => (
       <MemoryRouter initialEntries={["/"]}>
@@ -173,6 +218,48 @@ for (const { name, Layout } of layouts) {
       act(() => window.dispatchEvent(new CustomEvent("tldw:open-help-modal")))
       expect(await screen.findByRole("dialog", { name: "Page help" })).toBeInTheDocument()
       expect(screen.getAllByRole("dialog", { name: "Page help" })).toHaveLength(1)
+    })
+  })
+}
+
+// AX-01: the palette's Switch Model opens the composer's model picker when a
+// chat composer is on the page, and the chat settings everywhere else.
+for (const { name, Layout } of layouts) {
+  describe(`${name} palette Switch Model`, () => {
+    const chooseSwitchModel = async () => {
+      render(
+        <MemoryRouter initialEntries={["/chat"]}>
+          <Layout>
+            <button type="button">Focus before palette</button>
+          </Layout>
+        </MemoryRouter>
+      )
+      const trigger = screen.getByRole("button", { name: "Focus before palette" })
+      trigger.focus()
+      fireEvent.keyDown(trigger, { key: "k", ctrlKey: true })
+      const input = await screen.findByRole("textbox", { name: "Search commands" })
+      fireEvent.change(input, { target: { value: "Switch Model" } })
+      fireEvent.click(screen.getByRole("option", { name: /^Switch Model/ }))
+    }
+
+    it("opens the composer's model picker when one is on the page", async () => {
+      const picker = vi.fn((event: Event) => event.preventDefault())
+      window.addEventListener("tldw:open-model-selector", picker)
+      try {
+        await chooseSwitchModel()
+        expect(picker).toHaveBeenCalledTimes(1)
+        await act(async () => {
+          await new Promise((resolve) => window.setTimeout(resolve, 10))
+        })
+        expect(screen.queryByTestId("current-chat-model-settings")).toBeNull()
+      } finally {
+        window.removeEventListener("tldw:open-model-selector", picker)
+      }
+    })
+
+    it("falls back to the chat settings when no model picker is on the page", async () => {
+      await chooseSwitchModel()
+      expect(await screen.findByTestId("current-chat-model-settings")).toBeInTheDocument()
     })
   })
 }

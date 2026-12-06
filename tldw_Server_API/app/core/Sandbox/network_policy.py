@@ -243,11 +243,35 @@ def _policy_rule_specs(container_ip: str, targets: Iterable[str], label: str) ->
     return rules
 
 
-def _build_restore_blob(container_ip: str, targets: Iterable[str], label: str) -> str:
+def _owned_jumps(rules: Sequence[Sequence[str]], chain: str, label: str) -> list[list[str]]:
+    """Return existing owned jump specs targeting this policy chain."""
+    jumps: list[list[str]] = []
+    for parts in rules:
+        if not parts or parts[0] != "-A" or parts[1] == chain:
+            continue
+        target = parts[parts.index("-j") + 1] if "-j" in parts else None
+        comment = parts[parts.index("--comment") + 1] if "--comment" in parts else None
+        if comment == label and target == chain:
+            jumps.append(list(parts[1:]))
+    return jumps
+
+
+def _build_restore_blob(
+    container_ip: str,
+    targets: Iterable[str],
+    label: str,
+    *,
+    existing_policy: bool = False,
+    existing_jumps: Sequence[Sequence[str]] = (),
+) -> str:
     """Build an atomic private policy and jumps ahead of existing filter rules."""
     rules = _policy_rule_specs(container_ip, targets, label)
-    lines = ["*filter", f":{_policy_chain(label)} - [0:0]"]
+    chain = _policy_chain(label)
+    lines = ["*filter", f":{chain} - [0:0]"]
+    if existing_policy:
+        lines.append(shlex.join(["-F", chain]))
     lines.extend(shlex.join(["-A", *rule]) for rule in rules[2:])
+    lines.extend(shlex.join(["-D", *jump]) for jump in existing_jumps)
     lines.extend(shlex.join(["-I", rule[0], "1", *rule[1:]]) for rule in rules[:2])
     return "\n".join([*lines, "COMMIT", ""])
 
@@ -291,21 +315,40 @@ def apply_egress_rules_atomic(container_ip: str, targets: Sequence[str], label: 
     chain = _policy_chain(label)
     with FileLock(_EGRESS_LOCK_PATH, timeout=_IPTABLES_CLEANUP_TIMEOUT_SEC):
         try:
-            existing_policy = any(parts[:2] in (["-N", chain], ["-A", chain]) for parts in _read_rules())
+            existing_rules = _read_rules()
         except _SANDBOX_NET_POLICY_NONCRITICAL_EXCEPTIONS as e:
             raise RuntimeError(f"iptables egress verification failed before installation: {e}") from e
-        return _apply_egress_rules_locked(container_ip, targets, label, existing_policy=existing_policy)
+        existing_policy = any(parts[:2] in (["-N", chain], ["-A", chain]) for parts in existing_rules)
+        existing_jumps = _owned_jumps(existing_rules, chain, label)
+        return _apply_egress_rules_locked(
+            container_ip,
+            targets,
+            label,
+            existing_policy=existing_policy,
+            existing_jumps=existing_jumps,
+        )
 
 
 def _apply_egress_rules_locked(
-    container_ip: str, targets: Sequence[str], label: str, *, existing_policy: bool,
+    container_ip: str,
+    targets: Sequence[str],
+    label: str,
+    *,
+    existing_policy: bool,
+    existing_jumps: Sequence[Sequence[str]] = (),
 ) -> list[str]:
     """Install under the host lock, preserving pre-existing enforcement on error."""
     rule_specs = _policy_rule_specs(container_ip, targets, label)
     chain = _policy_chain(label)
     installed = False
     try:
-        blob = _build_restore_blob(container_ip, targets, label)
+        blob = _build_restore_blob(
+            container_ip,
+            targets,
+            label,
+            existing_policy=existing_policy,
+            existing_jumps=existing_jumps,
+        )
         proc = subprocess.run(  # nosec B603, B607
             ["iptables-restore", "--noflush"], input=blob.encode(), check=False,
             timeout=_IPTABLES_CLEANUP_TIMEOUT_SEC,

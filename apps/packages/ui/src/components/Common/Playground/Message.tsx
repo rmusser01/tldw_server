@@ -2,6 +2,8 @@ import type { ChatMessageView } from "@/services/settings/ui-settings"
 import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
 import { replaceUserDisplayNamePlaceholders } from "@/utils/chat-display-name"
 import { ChatAttachmentImage } from "./ChatAttachmentImage"
+import { canSaveAnswerAsNote, saveAnswerAsNote } from "./chat-answer-note"
+import { savedAnswerNoteToast } from "./saved-answer-note-toast"
 import React, { useEffect, useState, useRef } from "react"
 import { App, Tag, Tooltip, Collapse, Avatar, Modal } from "antd"
 import { LoadingStatus } from "./ActionInfo"
@@ -32,6 +34,7 @@ import { PlaygroundUserMessageBubble } from "./PlaygroundUserMessage"
 import { resolveAssistantDisplayName, USER_TURN_TINT_STYLE } from "./turn-presentation"
 import { DocumentProcessingTurn } from "./DocumentProcessingTurn"
 import { copyToClipboard } from "@/utils/clipboard"
+import { useCopyFeedback } from "@/components/Common/useCopyFeedback"
 import { ChatDocuments } from "@/models/ChatTypes"
 import { buildChatTextClass } from "@/utils/chat-style"
 import { highlightText } from "@/utils/text-highlight"
@@ -106,6 +109,7 @@ import {
   DEFAULT_TTS_PROVIDER
 } from "@/services/tts"
 import type { DynamicUISurface } from "@/types/dynamic-ui"
+import { useChatReplyAnnouncer } from "./ChatReplyAnnouncer"
 import { DEFAULT_CHAT_SETTINGS } from "@/types/chat-settings"
 import { VisualIdentityImage } from "@/components/Common/VisualIdentity/VisualIdentityImage"
 import {
@@ -255,6 +259,12 @@ type Props = {
   onRegenerate: () => void
   regenerateDisabledReason?: string | null
   /**
+   * Why Continue can't run on this reply (CM-01). A surface whose one reason
+   * covers every generation (for example an unavailable persona) can omit it;
+   * Continue then uses `regenerateDisabledReason`.
+   */
+  continueDisabledReason?: string | null
+  /**
    * This reply's Continue and Retry run on the server's saved reply (D7), so its
    * recorded output-limit or interrupted status may offer them (CM-03).
    */
@@ -273,8 +283,18 @@ type Props = {
   hideContinue?: boolean
   onSourceClick?: (source: any) => void
   isTTSEnabled?: boolean
+  /**
+   * Audio status from the parent's one useTldwAudioStatus call. Without it the
+   * row runs its own, which polls the audio health endpoints once per row.
+   */
+  audioStatus?: Pick<ReturnType<typeof useTldwAudioStatus>, "healthState" | "voicesAvailable">
   generationInfo?: any
   isStreaming: boolean
+  /**
+   * A request for this reply is in flight but not streaming yet (for example
+   * while the server admits the message). The reply bubble offers Stop then too.
+   */
+  isPending?: boolean
   reasoningTimeTaken?: number
   openReasoning?: boolean
   modelImage?: string
@@ -444,8 +464,9 @@ const arePlaygroundMessagePropsEqual = (prev: Props, next: Props): boolean => {
 const PlaygroundMessageImpl = (props: Props) => {
   const [sourcesExpanded, setSourcesExpanded] = useState<boolean | null>(null)
   const articleRef = useRef<HTMLElement | null>(null)
-  const [isBtnPressed, setIsBtnPressed] = React.useState(false)
+  const copyFeedback = useCopyFeedback(2000)
   const [editPresentation, setEditPresentation] = React.useState<"flat" | "bubble" | null>(null)
+  const [reasoningEditIndex, setReasoningEditIndex] = React.useState<number | null>(null)
   const editMode = editPresentation !== null
   const [checkWideMode] = useStorage("checkWideMode", false)
   const [isUserChatBubble] = useStorage("userChatBubble", true)
@@ -491,11 +512,13 @@ const PlaygroundMessageImpl = (props: Props) => {
     (state) => state.updateSetting
   )
   const { cancel, isSpeaking, speak } = useTTS()
+  const ownAudioStatus = useTldwAudioStatus({
+    enabled: props.audioStatus === undefined,
+    requireVoices: ttsProvider === "tldw",
+    tldwTtsModel
+  })
   const { healthState: audioHealthState, voicesAvailable } =
-    useTldwAudioStatus({
-      requireVoices: ttsProvider === "tldw",
-      tldwTtsModel
-    })
+    props.audioStatus ?? ownAudioStatus
   const [isFeedbackOpen, setIsFeedbackOpen] = React.useState(false)
   const [isAvatarPreviewOpen, setIsAvatarPreviewOpen] = React.useState(false)
   const [compareVariantIndex, setCompareVariantIndex] = React.useState<
@@ -558,6 +581,7 @@ const PlaygroundMessageImpl = (props: Props) => {
     detachedReplyRef.current?.message === props.message
   const responseStreaming = props.isStreaming && !detachedResponse
   const responseProcessing = props.isProcessing && !detachedResponse
+  const responsePending = Boolean(props.isPending) && !detachedResponse
 
   // Track streaming completion for aria-live announcement
   const wasStreamingRef = useRef(false)
@@ -703,6 +727,24 @@ const PlaygroundMessageImpl = (props: Props) => {
     partialResponseSaved &&
     !interruptedGeneration &&
     !errorPayload
+  // A reply that finished cleanly is announced once. In a transcript with an
+  // announcer (/chat, side panel), "Response complete" comes from outside the
+  // log; elsewhere the message keeps its own (AX-11).
+  const replyAnnouncer = useChatReplyAnnouncer()
+  const responseCompleted =
+    streamingComplete &&
+    !interruptedGeneration &&
+    !showPartialSaveMarker &&
+    !savedPartialCopy &&
+    !errorPayload &&
+    !responseStreaming &&
+    !responseProcessing
+  // Keyed by turn and variant: a regenerated variant is announced again; a
+  // reconciled or re-rendered reply is not.
+  const completedReplyKey = `${props.messageId ?? props.currentMessageIndex}:${props.activeVariantIndex ?? 0}`
+  useEffect(() => {
+    if (responseCompleted) replyAnnouncer?.announceComplete(completedReplyKey)
+  }, [completedReplyKey, replyAnnouncer, responseCompleted])
   const hasVisibleAssistantResponseContent = hasVisibleAssistantResponse({
     message: props.message,
     message_type: props.message_type,
@@ -1172,6 +1214,12 @@ const PlaygroundMessageImpl = (props: Props) => {
   ])
 
   useEffect(() => {
+    if (reasoningEditIndex !== null && !parseReasoning(props.message)[reasoningEditIndex]?.range) {
+      setReasoningEditIndex(null)
+    }
+  }, [props.message, reasoningEditIndex])
+
+  useEffect(() => {
     if (typeof window === "undefined") return
 
     const handleEditMessage = (event: Event) => {
@@ -1218,7 +1266,13 @@ const PlaygroundMessageImpl = (props: Props) => {
     Boolean(props.serverMessageId) &&
     !props.temporaryChat &&
     !errorPayload
-  const canSaveToNotes = canSaveKnowledge && Boolean(capabilities?.hasNotes)
+  // XP-01: without a saved server message, Save to Notes makes a plain tagged note.
+  const canSaveAnswerNote = !canSaveKnowledge && canSaveAnswerAsNote({ hasNotes: Boolean(capabilities?.hasNotes),
+    isBot: props.isBot, text: errorFriendlyText || props.message, errored: Boolean(errorPayload), scope: props.scope })
+  const canSaveToNotes = (canSaveKnowledge && Boolean(capabilities?.hasNotes)) || canSaveAnswerNote
+  // Shown disabled, with why, where the server has no Notes (XP-01 review).
+  const saveToNotesUnavailableReason = capabilities && !capabilities.hasNotes && canSaveAnswerAsNote({ hasNotes: true, isBot: props.isBot,
+    text: errorFriendlyText || props.message, errored: Boolean(errorPayload), scope: props.scope }) ? t("saveToNotesUnavailable", "Notes isn't available on this server.") : null
   const canSaveToFlashcards =
     canSaveKnowledge && Boolean(capabilities?.hasFlashcards)
   const canSaveToWorkspaceNotes =
@@ -1311,17 +1365,14 @@ const PlaygroundMessageImpl = (props: Props) => {
     props.isBot
   ])
 
+  const runCopy = copyFeedback.run
   const handleCopy = React.useCallback(async () => {
-    await copyToClipboard({
+    const copied = await runCopy(() => copyToClipboard({
       text: errorFriendlyText || props.message,
       formatted: copyAsFormattedText
-    })
-    trackCopy()
-    setIsBtnPressed(true)
-    setTimeout(() => {
-      setIsBtnPressed(false)
-    }, 2000)
-  }, [copyAsFormattedText, errorFriendlyText, props.message, trackCopy])
+    }))
+    if (copied) trackCopy()
+  }, [copyAsFormattedText, errorFriendlyText, props.message, runCopy, trackCopy])
 
   const handleGenerateDocument = React.useCallback(() => {
     if (!props.serverChatId || typeof window === "undefined") return
@@ -1377,12 +1428,20 @@ const PlaygroundMessageImpl = (props: Props) => {
     makeFlashcard: boolean,
     reviewedCard?: NonNullable<typeof flashcardDraft>
   ) => {
-    if (!props.serverChatId || !props.serverMessageId) return
     const snippet = knowledgeSnippet
     if (!snippet) {
       messageApi.error(t("saveToNotesEmpty", "Nothing to save yet."))
       return
     }
+    if (!makeFlashcard && canSaveAnswerNote) {
+      setSavingKnowledge("note")
+      await saveAnswerAsNote({ answer: snippet, question: props.feedbackQuery, temporaryChat: Boolean(props.temporaryChat), modelName: props.modelName, t })
+        .then((created) => messageApi.success(savedAnswerNoteToast(t, created)))
+        .catch((err: unknown) => messageApi.error(err instanceof Error ? err.message : t("somethingWentWrong")))
+        .finally(() => setSavingKnowledge(null))
+      return
+    }
+    if (!props.serverChatId || !props.serverMessageId) return
     if (makeFlashcard && !reviewedCard) {
       setFlashcardDraft({ front: "", back: snippet, sourceKey: knowledgeSourceKey })
       return
@@ -1434,15 +1493,11 @@ const PlaygroundMessageImpl = (props: Props) => {
       !errorPayload &&
       !ttsActionDisabled
     ) {
-      await copyToClipboard({
+      const copied = await runCopy(() => copyToClipboard({
         text: props.message,
         formatted: copyAsFormattedText
-      })
-      trackCopy()
-      setIsBtnPressed(true)
-      setTimeout(() => {
-        setIsBtnPressed(false)
-      }, 2000)
+      }))
+      if (copied) trackCopy()
     }
   }
 
@@ -1513,7 +1568,7 @@ const PlaygroundMessageImpl = (props: Props) => {
   const isActiveResponse =
     props.isBot &&
     isLastMessage &&
-    (responseStreaming || responseProcessing)
+    (responseStreaming || responseProcessing || responsePending)
   const feedbackDisabled =
     !canSubmit ||
     Boolean(errorPayload) ||
@@ -1777,6 +1832,8 @@ const PlaygroundMessageImpl = (props: Props) => {
       props.onRegenerate()
     }, true)
   }, [apiProviderOverride, props.onRegenerate, t, updateChatModelSetting, runResponseRecovery])
+  const continueDisabledReason =
+    props.continueDisabledReason === undefined ? props.regenerateDisabledReason : props.continueDisabledReason
   const errorRecoveryActions = React.useMemo(() => {
     if (!errorPayload || responseRecoveryBusy) return []
     const actions: ResponseRecoveryAction[] = [
@@ -1814,7 +1871,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           "playground:errorRecovery.continueFromPartial",
           "Continue from partial"
         ),
-        disabledReason: props.regenerateDisabledReason,
+        disabledReason: continueDisabledReason,
         onClick: () => runResponseRecovery(() => props.onContinue?.(), true)
       })
     }
@@ -1855,6 +1912,7 @@ const PlaygroundMessageImpl = (props: Props) => {
     props.onContinue,
     props.onRegenerate,
     props.regenerateDisabledReason,
+    continueDisabledReason,
     t
   ])
   const interruptionRecoveryActions = React.useMemo(() => {
@@ -1890,7 +1948,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           "playground:errorRecovery.continueFromPartial",
           "Continue from partial"
         ),
-        disabledReason: props.regenerateDisabledReason,
+        disabledReason: continueDisabledReason,
         onClick: () => runResponseRecovery(() => props.onContinue?.(), true)
       })
     }
@@ -1907,6 +1965,7 @@ const PlaygroundMessageImpl = (props: Props) => {
     props.onContinue,
     props.onRegenerate,
     props.regenerateDisabledReason,
+    continueDisabledReason,
     t
   ])
 
@@ -1917,6 +1976,7 @@ const PlaygroundMessageImpl = (props: Props) => {
         : incompleteReplyRecoveryActions({
             t: (key, fallback) => t(key, fallback) as string,
             disabledReason: props.regenerateDisabledReason,
+            continueDisabledReason,
             onRetry: () => runResponseRecovery(props.onRegenerate, true),
             onSwitchModel: () => runResponseRecovery(handleOpenModelSettings),
             onContinue: props.onContinue && !props.hideContinue
@@ -1924,7 +1984,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           }),
     [liveOutputLimited, recordedIncomplete, isLastMessage, errorPayload, responseRecoveryBusy, runResponseRecovery,
       handleOpenModelSettings, props.hideContinue, props.onContinue, props.onRegenerate,
-      props.regenerateDisabledReason, t]
+      props.regenerateDisabledReason, continueDisabledReason, t]
   )
 
   const emptyResponseRecoveryActions = React.useMemo(
@@ -1970,7 +2030,8 @@ const PlaygroundMessageImpl = (props: Props) => {
   const actionRowVisibility = isProMode || props.messageView === "research" || (props.isBot && isLastMessage)
     ? "flex"
     : "hidden group-hover:flex group-focus-within:flex"
-  const showInlineActions = !props.isProcessing && !editMode
+  const showInlineActions = !props.isProcessing && !editMode && reasoningEditIndex === null
+  const canEditReasoning = showInlineActions && !props.hideEditAndRegenerate && !responseStreaming
   const showEmptyAssistantResponse =
     props.isBot &&
     !isSystemMessage &&
@@ -2919,6 +2980,19 @@ const PlaygroundMessageImpl = (props: Props) => {
                             searchQuery={props.searchQuery}
                             t={t}
                             enableMermaidDiagrams={enableAssistantMermaidDiagrams}
+                            onEdit={e.range && canEditReasoning
+                              ? () => setReasoningEditIndex(i)
+                              : undefined}
+                            editor={e.range && reasoningEditIndex === i ? (
+                              <EditMessageForm
+                                key={messageKey}
+                                value={props.message}
+                                reasoningRange={e.range}
+                                onSumbit={props.onEditFormSubmit}
+                                onClose={() => setReasoningEditIndex(null)}
+                                isBot
+                              />
+                            ) : undefined}
                           />
                         )
                       }
@@ -3181,13 +3255,16 @@ const PlaygroundMessageImpl = (props: Props) => {
               isSpeaking={isSpeaking}
               onToggleTts={handleToggleTts}
               hideCopy={props.hideCopy}
-              copyPressed={isBtnPressed}
+              copyPressed={copyFeedback.copied}
+              copyFailed={copyFeedback.failed}
+              copyAttempt={copyFeedback.attempt}
               onCopy={handleCopy}
               canReply={canReply}
               onReply={handleReply}
               canSaveToWorkspaceNotes={canSaveToWorkspaceNotes}
               onSaveToWorkspaceNotes={handleSaveToWorkspaceNotes}
               canSaveToNotes={canSaveToNotes}
+              saveToNotesUnavailableReason={saveToNotesUnavailableReason}
               canSaveToFlashcards={canSaveToFlashcards}
               canGenerateDocument={canGenerateDocument}
               onGenerateDocument={handleGenerateDocument}
@@ -3443,19 +3520,13 @@ const PlaygroundMessageImpl = (props: Props) => {
           initialNotes={detail?.notes ?? ""}
         />
       )}
-      {streamingComplete &&
-        !interruptedGeneration &&
-        !showPartialSaveMarker &&
-        !savedPartialCopy &&
-        !errorPayload &&
-        !responseStreaming &&
-        !responseProcessing && (
-          <span aria-live="polite" className="sr-only">
-            {t("playground:message.responseComplete", {
-              defaultValue: "Response complete"
-            })}
-          </span>
-        )}
+      {responseCompleted && !replyAnnouncer && (
+        <span aria-live="polite" className="sr-only">
+          {t("playground:message.responseComplete", {
+            defaultValue: "Response complete"
+          })}
+        </span>
+      )}
     </article>
   )
 }

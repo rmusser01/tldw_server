@@ -26,6 +26,7 @@ import numpy as np
 from loguru import logger
 from prometheus_client import REGISTRY, Counter, Gauge  # Assuming these are defined elsewhere or used directly
 from pydantic import BaseModel, Field
+
 # Was a fourth copy with NO message-text branch and inverted attribute precedence
 # (exc.status_code before exc.response, never exc.status), so an aiohttp
 # ClientResponseError returned None here and the right status elsewhere.
@@ -357,10 +358,6 @@ def _synthetic_test_embedding(text: str, dims: int = 384) -> list[float]:
     if norm <= 0.0:
         return vec
     return [float(val) / norm for val in vec]
-
-
-def _should_use_inprocess_test_embeddings(provider: str) -> bool:
-    return provider.strip().lower() == "huggingface" and is_test_mode() and env_flag_enabled("E2E_INPROCESS")
 
 
 def _log_rejected_path(
@@ -1165,7 +1162,7 @@ def exponential_backoff(max_retries: int = 3, base_delay: int = 1):
     def decorator(fn):
         @wraps(fn)
         def wrapper(*args, **kwargs):
-            from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
+            from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
                 PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
             )
 
@@ -1954,7 +1951,7 @@ def create_embeddings_batch(
     if loop and loop.is_running():
         logger.warning(
             "create_embeddings_batch called from a running event loop; "
-            "use create_embeddings_batch_async to avoid blocking."
+            "use run_embeddings_batch to avoid blocking."
         )
 
     try:
@@ -2020,7 +2017,7 @@ def create_embeddings_batch(
     try:
         embedder_instance: Any = None  # To hold HFEmbedder or ONNXEmbedder
 
-        if _should_use_inprocess_test_embeddings(provider):
+        if provider.strip().lower() == "huggingface" and is_test_mode() and env_flag_enabled("E2E_INPROCESS"):
             logger.info(
                 "Using deterministic synthetic embeddings for {} in in-process test mode",
                 model_id_to_use,
@@ -2340,7 +2337,7 @@ def create_embeddings_batch(
         raise
 
 
-async def create_embeddings_batch_async(
+async def run_embeddings_batch(
     texts: list[str],
     user_app_config: dict[str, Any],
     model_id_override: str | None = None,

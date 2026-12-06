@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import (
 )
 from tldw_Server_API.app.core.config_llm_providers import get_default_provider
 from tldw_Server_API.app.core.exceptions import (
+    LLMPolicyRefusal,
     OsceCitationError,
     OsceGenerationError,
     OsceMalformedOutputError,
@@ -696,7 +697,11 @@ async def generate_osce_stations_from_sources(
 
     from tldw_Server_API.app.services import quiz_generator
 
-    if quiz_generator._should_use_deterministic_test_mode():
+    # Same rule as quiz_generator (its owner): a patched LLM call opts out of the deterministic path.
+    if (
+        is_test_mode()
+        and quiz_generator._call_quiz_generation_llm is quiz_generator._ORIGINAL_CALL_QUIZ_GENERATION_LLM
+    ):
         raw_stations = [
             _build_test_mode_station(evidence=canonical_evidence, station_index=index)
             for index in range(1, num_stations + 1)
@@ -716,6 +721,8 @@ async def generate_osce_stations_from_sources(
                 api_provider=api_provider,
                 max_tokens=min(12000, max(3000, num_stations * 1200)),
             )
+        except LLMPolicyRefusal:
+            raise  # moderation refusal: a 400 for the client, not a provider failure
         except Exception as exc:
             _log_failure(OsceProviderError.code, exc, provider=api_provider)
             raise OsceProviderError() from exc

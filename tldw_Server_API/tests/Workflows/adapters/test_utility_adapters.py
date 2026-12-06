@@ -631,7 +631,7 @@ async def test_embed_adapter_test_mode(monkeypatch):
     import tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create as emb_module
     import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as chroma_module
 
-    monkeypatch.setattr(emb_module, "create_embeddings_batch_async", mock_embeddings)
+    monkeypatch.setattr(emb_module, "run_embeddings_batch", mock_embeddings)
     monkeypatch.setattr(chroma_module, "ChromaDBManager", MockChromaDBManager)
 
     result = await run_embed_adapter(config, context)
@@ -686,7 +686,7 @@ async def test_embed_adapter_single_text(monkeypatch):
     import tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create as emb_module
     import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as chroma_module
 
-    monkeypatch.setattr(emb_module, "create_embeddings_batch_async", mock_embeddings)
+    monkeypatch.setattr(emb_module, "run_embeddings_batch", mock_embeddings)
     monkeypatch.setattr(chroma_module, "ChromaDBManager", MockChromaDBManager)
 
     config = {"texts": "single text"}
@@ -713,7 +713,7 @@ async def test_embed_adapter_from_prev(monkeypatch):
     import tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create as emb_module
     import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as chroma_module
 
-    monkeypatch.setattr(emb_module, "create_embeddings_batch_async", mock_embeddings)
+    monkeypatch.setattr(emb_module, "run_embeddings_batch", mock_embeddings)
     monkeypatch.setattr(chroma_module, "ChromaDBManager", MockChromaDBManager)
 
     config = {}  # No texts specified
@@ -742,7 +742,7 @@ async def test_embed_adapter_default_collection(monkeypatch):
     import tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create as emb_module
     import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as chroma_module
 
-    monkeypatch.setattr(emb_module, "create_embeddings_batch_async", mock_embeddings)
+    monkeypatch.setattr(emb_module, "run_embeddings_batch", mock_embeddings)
     monkeypatch.setattr(chroma_module, "ChromaDBManager", MockChromaDBManager)
 
     config = {"texts": ["test"]}

@@ -13,6 +13,8 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.LLM_Calls.provider_results import content_filter_refusal, is_content_filtered
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputOptions,
     StructuredOutputParseError,
@@ -201,6 +203,7 @@ async def generate_suggestions(
         num_suggestions=num_suggestions,
     )
 
+    refused = False
     try:
         from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
 
@@ -231,12 +234,15 @@ async def generate_suggestions(
 
         raw_response = await asyncio.wait_for(
             await_runtime_bound_provider_call(
-                perform_chat_api_call_async(**call_kwargs),
+                perform_chat_api_call_async(**call_kwargs, llm_surface="rag.auxiliary"),
                 credential_runtime=credential_runtime,
                 credential_handle=credential_handle,
             ),
             timeout=max(0.1, float(llm_timeout_sec)),
         )
+
+        if is_content_filtered(raw_response):
+            raise content_filter_refusal(raw_response)  # refused list: heuristic suggestions below, labelled llm_policy_refused
 
         # Extract text from response
         response_content = ""
@@ -262,13 +268,14 @@ async def generate_suggestions(
                 stage_metadata["verification_available"] = True
             return _finalize_suggestions(suggestions, query, num_suggestions)
 
-    except Exception as exc:
+    except Exception as exc:  # includes a policy refusal: suggestions are optional, the answer was moderated
+        refused = isinstance(exc, LLMPolicyRefusal)
         logger.debug(f"Suggestion generation LLM call failed: {_safe_exception_type(exc)}")
 
     # Fallback to heuristic suggestions
     if credential_runtime is not None and stage_metadata is not None:
         stage_metadata.update(
-            failure_code="provider_unavailable",
+            failure_code="llm_policy_refused" if refused else "provider_unavailable",
             verification_available=False,
         )
     return _finalize_suggestions([], query, num_suggestions)

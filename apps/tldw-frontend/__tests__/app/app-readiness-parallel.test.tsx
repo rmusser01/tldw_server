@@ -4,16 +4,6 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 
 vi.mock("@web/lib/i18n-web", () => ({}))
 
-vi.mock("wxt/browser", () => ({
-  browser: {
-    storage: {
-      local: {
-        get: vi.fn(async () => ({}))
-      }
-    }
-  }
-}))
-
 vi.mock("@web/extension/shims/runtime-bootstrap", () => ({
   runtimeBootstrapReady: Promise.resolve()
 }))

@@ -18,6 +18,8 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema, schema_bootstrap
+from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -31,6 +33,7 @@ from tldw_Server_API.app.core.Sync.v2.notes_moodboard_studio_contract import (
     parse_notes_studio_document_v1,
     studio_result_hash,
 )
+from tldw_Server_API.tests.helpers import chacha_postgres_ladder as ladder
 
 pytestmark = pytest.mark.integration
 
@@ -210,20 +213,20 @@ def _seed_local_unbound_moodboard_studio_graph(
 
 
 def test_postgres_v63_migration_contract_is_bounded_and_version_last() -> None:
-    source = inspect.getsource(CharactersRAGDB._migrate_from_v62_to_v63_postgres)
+    source = inspect.getsource(postgres_steps._migrate_from_v62_to_v63_postgres)
     fingerprint_source = inspect.getsource(
-        CharactersRAGDB._postgres_v61_fingerprint_phase_page
+        postgres_schema._postgres_v61_fingerprint_phase_page
     )
     begin_source = inspect.getsource(
-        CharactersRAGDB._begin_notes_moodboard_studio_v61_postgres_transaction
+        postgres_schema._begin_notes_moodboard_studio_v61_postgres_transaction
     )
     configure_source = inspect.getsource(
-        CharactersRAGDB._configure_notes_moodboard_studio_v61_postgres_transaction
+        postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction
     )
     schema_source = inspect.getsource(
-        CharactersRAGDB._notes_moodboard_studio_v61_postgres_schema_sql
+        postgres_schema._notes_moodboard_studio_v61_postgres_schema_sql
     )
-    initializer_source = inspect.getsource(CharactersRAGDB._initialize_schema_postgres)
+    initializer_order = ladder.names(ladder.ladder_calls(ladder.postgres_init_function()))
 
     assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION >= 63
     assert "lock_timeout" in configure_source
@@ -242,9 +245,13 @@ def test_postgres_v63_migration_contract_is_bounded_and_version_last() -> None:
     assert source.index(
         'verification_phase = f"aggregate_verification:{source_phase}"'
     ) < source.index('if not begin_phase("RLS phase")')
-    assert initializer_source.index(
+    first_lock = ladder.ladder_calls(ladder.postgres_init_function())[
+        initializer_order.index("_get_schema_version_postgres")
+    ]
+    assert first_lock.kwargs == {"lock": True}
+    assert initializer_order.index(
         "_configure_notes_moodboard_studio_v61_postgres_transaction"
-    ) < initializer_source.index("_get_schema_version_postgres(conn, lock=True)")
+    ) < initializer_order.index("_get_schema_version_postgres")
 
 
 @pytest.mark.parametrize("predict", (True, False), ids=("source_prediction", "aggregate"))
@@ -254,6 +261,9 @@ def test_postgres_v61_fingerprint_phases_stop_at_deadline_and_resume_exactly(
 ) -> None:
     class _FakeTime:
         def __init__(self, *samples: float) -> None:
+            self.load(*samples)
+
+        def load(self, *samples: float) -> None:
             self._samples = iter(samples)
 
         def monotonic(self) -> float:
@@ -275,7 +285,7 @@ def test_postgres_v61_fingerprint_phases_stop_at_deadline_and_resume_exactly(
     ]
 
     def source_page(
-        _conn: Any, *, phase: str, progress: dict[str, Any]
+        _ctx: Any, _conn: Any, *, phase: str, progress: dict[str, Any]
     ) -> tuple[list[dict[str, Any]], object | None]:
         assert phase == "note_studio_documents"
         cursor = (
@@ -295,13 +305,13 @@ def test_postgres_v61_fingerprint_phases_stop_at_deadline_and_resume_exactly(
         )
 
     def expected_row(
-        _conn: Any, *, phase: str, row: dict[str, Any]
+        _ctx: Any, _conn: Any, *, phase: str, row: dict[str, Any]
     ) -> dict[str, Any]:
         assert phase == "note_studio_documents"
         return {**row, "canonical_hash": "sha256:" + row["note_id"][-1] * 64}
 
-    db._postgres_v61_source_page = source_page
-    db._postgres_v61_expected_row = expected_row
+    monkeypatch.setattr(postgres_schema, "_postgres_v61_source_page", source_page)
+    monkeypatch.setattr(postgres_schema, "_postgres_v61_expected_row", expected_row)
     empty_fingerprint = "sha256:" + hashlib.sha256().hexdigest()
     progress: dict[str, Any] = {
         "keyset_cursor": None,
@@ -309,11 +319,9 @@ def test_postgres_v61_fingerprint_phases_stop_at_deadline_and_resume_exactly(
         "aggregate_fingerprint": empty_fingerprint,
     }
 
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB.time",
-        _FakeTime(0.0, 26.0),
-    )
-    first = db._postgres_v61_fingerprint_phase_page(
+    fake_time = _FakeTime(0.0, 26.0)
+    monkeypatch.setattr(postgres_schema, "time", fake_time)
+    first = postgres_schema._postgres_v61_fingerprint_phase_page(db.ctx,
         None,
         source_phase="note_studio_documents",
         progress=progress,
@@ -328,20 +336,17 @@ def test_postgres_v61_fingerprint_phases_stop_at_deadline_and_resume_exactly(
         "copied_count": first["count"],
         "aggregate_fingerprint": first["fingerprint"],
     }
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB.time",
-        _FakeTime(100.0, 100.0),
-    )
-    resumed = db._postgres_v61_fingerprint_phase_page(
+    fake_time.load(100.0, 100.0)
+    resumed = postgres_schema._postgres_v61_fingerprint_phase_page(db.ctx,
         None,
         source_phase="note_studio_documents",
         progress=resumed_progress,
         predict=predict,
     )
-    expected_rows = [expected_row(None, phase="note_studio_documents", row=row) for row in rows]
+    expected_rows = [expected_row(None, None, phase="note_studio_documents", row=row) for row in rows]
     if not predict:
         expected_rows = rows
-    expected_count, expected_fingerprint = db._postgres_v61_progress_fingerprint(
+    expected_count, expected_fingerprint = postgres_schema._postgres_v61_progress_fingerprint(
         empty_fingerprint, expected_rows
     )
     assert resumed == {
@@ -360,7 +365,7 @@ def test_fresh_postgres_schema_is_exact_v63_with_forced_rls(
     try:
         with db.transaction() as conn:
             assert db._get_schema_version_postgres(conn) == CharactersRAGDB._POSTGRES_SCHEMA_VERSION
-            db._verify_notes_moodboard_studio_schema_postgres(conn)
+            postgres_schema._verify_notes_moodboard_studio_schema_postgres(db.ctx, conn)
             rows = conn.execute(
                 "SELECT c.relname,c.relrowsecurity,c.relforcerowsecurity,"
                 "c.relowner=n.nspowner AS owner_matches_schema "
@@ -398,11 +403,11 @@ def test_postgres_initializer_sets_timeouts_before_actual_first_version_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     observed: list[tuple[str, str]] = []
-    original = CharactersRAGDB._get_schema_version_postgres
+    original = postgres_schema._get_schema_version_postgres
 
-    def observe_lock(self: CharactersRAGDB, conn: Any, *, lock: bool = False) -> int:
+    def observe_lock(ctx: Any, conn: Any, *, lock: bool = False) -> int:
         if lock:
-            settings = self.backend.execute(
+            settings = ctx.backend.execute(
                 "SELECT current_setting('lock_timeout') AS lock_timeout,"
                 "current_setting('statement_timeout') AS statement_timeout",
                 connection=conn,
@@ -410,9 +415,9 @@ def test_postgres_initializer_sets_timeouts_before_actual_first_version_lock(
             observed.append(
                 (str(settings["lock_timeout"]), str(settings["statement_timeout"]))
             )
-        return original(self, conn, lock=lock)
+        return original(ctx, conn, lock=lock)
 
-    monkeypatch.setattr(CharactersRAGDB, "_get_schema_version_postgres", observe_lock)
+    monkeypatch.setattr(postgres_schema, "_get_schema_version_postgres", observe_lock)
     backend, db = _open_db(pg_database_config, owner="960016")
     try:
         assert observed
@@ -884,6 +889,94 @@ def test_current_postgres_v61_rejects_progress_acl_and_owner_drift(
         backend.get_pool().close_all()
 
 
+def test_current_postgres_reopen_accepts_inherited_progress_owner_authority(
+    pg_database_config: DatabaseConfig,
+) -> None:
+    """A normal database owner inherits pg_database_owner rather than its exact role OID."""
+    backend, db = _open_db(pg_database_config, owner="960040")
+    reopened_backend = None
+    reopened = None
+    try:
+        with backend.transaction() as conn:
+            authority = backend.execute(
+                "SELECT c.relowner=current_user::regrole AS exact_owner, "
+                "pg_has_role(current_user,c.relowner,'USAGE') AS owner_authority, "
+                "has_table_privilege(current_user,'db_schema_version','UPDATE') AS writable_version "
+                "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE n.nspname=current_schema() AND c.relname='chacha_schema_migration_progress'",
+                connection=conn,
+            ).rows
+        assert authority == [{"exact_owner": False, "owner_authority": True, "writable_version": True}]  # nosec B101 -- real fixture must reproduce distinct inherited ownership.
+        reopened_backend = DatabaseBackendFactory.create_backend(pg_database_config)
+        reopened = CharactersRAGDB(":memory:", client_id="960041", backend=reopened_backend)
+        note = reopened.add_note("Inherited owner reopen", "The second owner can retain new work.")
+        assert reopened.get_note_by_id(note)["content"] == "The second owner can retain new work."  # nosec B101 -- public constructor and write/read acceptance.
+    finally:
+        if reopened is not None:
+            reopened.close_all_connections()
+        if reopened_backend is not None:
+            reopened_backend.get_pool().close_all()
+        db.close_all_connections()
+        backend.get_pool().close_all()
+
+
+def test_current_postgres_ordinary_runtime_still_rejects_writable_migration_version(
+    pg_database_config: DatabaseConfig,
+) -> None:
+    backend, db = _open_db(pg_database_config, owner="960042")
+    ident = backend.escape_identifier
+    role = f"v61_runtime_authority_{uuid4().hex[:8]}"
+    created = False
+    # Current runtime checks need product reads while the migration journal stays private.
+    tables = (
+        "notes", "moodboards", "moodboard_notes", "note_studio_documents", "db_schema_version",
+        "note_attachments", "note_task_scope_authority", "note_tasks", "task_note_projections",
+        "task_events", "task_event_read_state", "note_task_reconciliation_state", "task_projection_drifts",
+        "note_semantic_index_configs", "note_semantic_generations", "note_semantic_note_state",
+        "note_semantic_chunks", "note_semantic_work", "note_semantic_obsolete_vectors",
+        "note_semantic_operation_receipts", "chat_dictionaries", "dictionary_entries",
+        "dictionary_transform_activity", "dictionary_version_history", "persona_sessions",
+        "persona_session_transcripts", "skill_registry",
+    )
+    try:
+        with backend.transaction() as conn:
+            backend.execute(f"CREATE ROLE {ident(role)} NOLOGIN NOSUPERUSER NOBYPASSRLS", connection=conn)  # nosec B608 -- identifier escaped by actual PostgreSQL backend.
+            created = True
+            backend.execute(f"GRANT USAGE ON SCHEMA public TO {ident(role)}", connection=conn)  # nosec B608 -- same disposable fixture role.
+            for table in tables:
+                backend.execute(f"GRANT SELECT ON {ident(table)} TO {ident(role)}", connection=conn)  # nosec B608 -- fixed table inventory and backend-escaped role.
+        for writable in (True, False):
+            with backend.transaction() as conn:
+                statement = (
+                    "GRANT UPDATE ON db_schema_version TO " if writable else "REVOKE UPDATE ON db_schema_version FROM "
+                )
+                backend.execute(statement + ident(role), connection=conn)
+            with backend.transaction() as conn:
+                backend.execute(f"SET LOCAL ROLE {ident(role)}", connection=conn)  # nosec B608 -- actual nonowner role, transaction-local only.
+                authority = backend.execute(
+                    "SELECT pg_has_role(current_user,c.relowner,'USAGE') AS owner_authority, "
+                    "has_table_privilege(current_user,'db_schema_version','UPDATE') AS writable_version, "
+                    "has_table_privilege(current_user,c.oid,'SELECT') AS journal_read "
+                    "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                    "WHERE n.nspname=current_schema() AND c.relname='chacha_schema_migration_progress'",
+                    connection=conn,
+                ).rows
+                assert authority == [{"owner_authority": False, "writable_version": writable, "journal_read": False}]  # nosec B101 -- real nonowner privileges and private-journal denial.
+                if writable:
+                    with pytest.raises(SchemaError, match="runtime migration-version authority is unsafe"):
+                        schema_bootstrap._postgres_schema_is_current(db.ctx, conn)
+                else:
+                    assert schema_bootstrap._postgres_schema_is_current(db.ctx, conn) is True  # nosec B101 -- real read-only nonowner passes the complete current-runtime boundary.
+    finally:
+        if created:
+            with backend.transaction() as conn:
+                for table in tables:
+                    backend.execute(f"REVOKE ALL ON {ident(table)} FROM {ident(role)}", connection=conn)  # nosec B608 -- fixed inventory, exact escaped disposable role.
+                backend.execute(f"REVOKE USAGE ON SCHEMA public FROM {ident(role)}", connection=conn)  # nosec B608 -- exact fixture grant cleanup.
+                backend.execute(f"DROP ROLE {ident(role)}", connection=conn)  # nosec B608 -- exact disposable role only.
+        db.close_all_connections()
+        backend.get_pool().close_all()
+
 def test_current_postgres_v61_requires_product_owner_to_equal_schema_owner(
     pg_database_config: DatabaseConfig,
 ) -> None:
@@ -1200,7 +1293,7 @@ def test_postgres_v61_moodboard_bind_failure_rolls_back_rekey_and_force_rls(
                     target_dataset_id=target,
                     conn=conn,
                 )
-            db._verify_notes_moodboard_studio_schema_postgres(conn)
+            postgres_schema._verify_notes_moodboard_studio_schema_postgres(db.ctx, conn)
 
         state = _postgres_v61_scope_state(backend, owner=owner)
         assert state["moodboards"] == {"local-unbound": 1}
@@ -1435,13 +1528,14 @@ def test_postgres_studio_diagram_update_rejects_stale_writer_after_lock_wait(
             render_version=1,
         )
         monkeypatch.setattr(
-            db_a,
-            "_get_current_utc_timestamp_iso",
+            db_a.ctx,
+            "utc_now_iso",
             lambda: "2099-01-01T00:00:01.000000+00:00",
         )
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             with db_a.transaction() as winner_conn:
+                winner_pid = winner_conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
                 winner = db_a.update_note_studio_diagram_manifest(
                     note_id=note_id,
                     diagram_manifest_json=winner_manifest,
@@ -1465,8 +1559,8 @@ def test_postgres_studio_diagram_update_rejects_stale_writer_after_lock_wait(
                         row = observer_backend.execute(
                             "SELECT EXISTS(SELECT 1 FROM pg_stat_activity "
                             "WHERE datname=current_database() AND pid<>pg_backend_pid() "
-                            "AND wait_event_type='Lock' "
-                            "AND query ILIKE '%note_studio_documents%') AS waiting",
+                            "AND ? = ANY(pg_blocking_pids(pid))) AS waiting",
+                            (winner_pid,),
                             connection=observer_conn,
                         ).rows[0]
                     waiting_on_lock = bool(row["waiting"])
@@ -1712,13 +1806,13 @@ def test_postgres_v61_placement_order_is_board_global_across_resumed_pages(
                 raise RuntimeError("injected placement-page interruption")
 
         monkeypatch.setattr(
-            db,
+            postgres_schema,
             "_notes_moodboard_studio_v61_postgres_checkpoint",
             interrupt_after_first_placement_copy_page,
         )
         with pytest.raises(RuntimeError, match="placement-page interruption"):
             with db.transaction() as conn:
-                db._migrate_from_v62_to_v63_postgres(conn)
+                postgres_steps._migrate_from_v62_to_v63_postgres(db.ctx, conn)
         assert failed
         with backend.transaction() as conn:
             version = db._get_schema_version_postgres(conn)
@@ -1732,12 +1826,12 @@ def test_postgres_v61_placement_order_is_board_global_across_resumed_pages(
         assert partial == [{"copied_count": 128, "status": "running"}]
 
         monkeypatch.setattr(
-            db,
+            postgres_schema,
             "_notes_moodboard_studio_v61_postgres_checkpoint",
             lambda _label: None,
         )
         with db.transaction() as conn:
-            db._migrate_from_v62_to_v63_postgres(conn)
+            postgres_steps._migrate_from_v62_to_v63_postgres(db.ctx, conn)
 
         with backend.transaction() as conn:
             placements = backend.execute(
@@ -1925,7 +2019,7 @@ def test_postgres_v61_upgrade_matches_sqlite_rule_and_studio_conversion(
             )
 
         with db.transaction() as conn:
-            db._migrate_from_v62_to_v63_postgres(conn)
+            postgres_steps._migrate_from_v62_to_v63_postgres(db.ctx, conn)
 
         with backend.transaction() as conn:
             boards = backend.execute(
@@ -2012,7 +2106,7 @@ def test_postgres_v61_large_upgrade_resumes_after_every_durable_boundary(
     try:
         _restore_large_postgres_v62_fixture(db, owner=owner, row_count=row_count)
         monkeypatch.setattr(
-            db,
+            postgres_schema,
             "_notes_moodboard_studio_v61_postgres_checkpoint",
             fail_each_stage_once,
         )
@@ -2020,7 +2114,7 @@ def test_postgres_v61_large_upgrade_resumes_after_every_durable_boundary(
         for _attempt in range(100):
             try:
                 with db.transaction() as conn:
-                    db._migrate_from_v62_to_v63_postgres(conn)
+                    postgres_steps._migrate_from_v62_to_v63_postgres(db.ctx, conn)
             except InjectedFailure:
                 pass
             with backend.transaction() as conn:
@@ -2063,7 +2157,7 @@ def test_postgres_v61_large_upgrade_resumes_after_every_durable_boundary(
             pytest.fail("PostgreSQL v62-to-v63 migration did not converge after fault injection")
 
         with db.transaction() as conn:
-            db._verify_notes_moodboard_studio_schema_postgres(conn)
+            postgres_schema._verify_notes_moodboard_studio_schema_postgres(db.ctx, conn)
             final_progress = {
                 row["phase"]: row
                 for row in conn.execute(
@@ -2137,13 +2231,13 @@ def test_postgres_v61_aggregate_rejects_valid_looking_target_tampering(
     try:
         _restore_large_postgres_v62_fixture(db, owner=owner, row_count=1)
         monkeypatch.setattr(
-            db,
+            postgres_schema,
             "_notes_moodboard_studio_v61_postgres_checkpoint",
             stop_after_copy,
         )
         with pytest.raises(CopyFinished):
             with db.transaction() as conn:
-                db._migrate_from_v62_to_v63_postgres(conn)
+                postgres_steps._migrate_from_v62_to_v63_postgres(db.ctx, conn)
 
         with backend.transaction() as conn:
             backend.execute(
@@ -2152,13 +2246,13 @@ def test_postgres_v61_aggregate_rejects_valid_looking_target_tampering(
                 connection=conn,
             )
         monkeypatch.setattr(
-            db,
+            postgres_schema,
             "_notes_moodboard_studio_v61_postgres_checkpoint",
             lambda _stage: None,
         )
         with pytest.raises(SchemaError, match="aggregate verification failed"):
             with db.transaction() as conn:
-                db._migrate_from_v62_to_v63_postgres(conn)
+                postgres_steps._migrate_from_v62_to_v63_postgres(db.ctx, conn)
 
         with backend.transaction() as conn:
             assert db._get_schema_version_postgres(conn) == 62
@@ -2191,35 +2285,35 @@ def test_postgres_v61_source_prediction_rejects_consistently_wrong_conversion(
     try:
         _restore_large_postgres_v62_fixture(db, owner=owner, row_count=1)
         monkeypatch.setattr(
-            db,
+            postgres_schema,
             "_notes_moodboard_studio_v61_postgres_checkpoint",
             stop_after_prediction,
         )
         with pytest.raises(PredictionFinished):
             with db.transaction() as conn:
-                db._migrate_from_v62_to_v63_postgres(conn)
+                postgres_steps._migrate_from_v62_to_v63_postgres(db.ctx, conn)
 
-        original_expected_row = db._postgres_v61_expected_row
+        original_expected_row = postgres_schema._postgres_v61_expected_row
 
         def consistently_wrong_expected_row(
-            conn: Any, *, phase: str, row: dict[str, Any]
+            ctx: Any, conn: Any, *, phase: str, row: dict[str, Any]
         ) -> dict[str, Any]:
-            expected = original_expected_row(conn, phase=phase, row=row)
+            expected = original_expected_row(ctx, conn, phase=phase, row=row)
             if phase == "moodboards":
                 expected["canonical_hash"] = "sha256:" + "e" * 64
             return expected
 
         monkeypatch.setattr(
-            db, "_postgres_v61_expected_row", consistently_wrong_expected_row
+            postgres_schema, "_postgres_v61_expected_row", consistently_wrong_expected_row
         )
         monkeypatch.setattr(
-            db,
+            postgres_schema,
             "_notes_moodboard_studio_v61_postgres_checkpoint",
             lambda _stage: None,
         )
         with pytest.raises(SchemaError, match="aggregate verification failed"):
             with db.transaction() as conn:
-                db._migrate_from_v62_to_v63_postgres(conn)
+                postgres_steps._migrate_from_v62_to_v63_postgres(db.ctx, conn)
         with backend.transaction() as conn:
             assert db._get_schema_version_postgres(conn) == 62
             predictions = backend.execute(

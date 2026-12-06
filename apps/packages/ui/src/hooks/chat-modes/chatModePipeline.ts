@@ -1,3 +1,5 @@
+import { WORKSPACE_RAG_SOURCES_KEY, projectWorkspaceRagSources } from "@/utils/workspace-rag-sources"
+import { DOCUMENT_CHAT_SOURCES, projectDocumentChatCitations } from "@/utils/document-chat-citations"
 import { NativeHistoryBranchChoice, NativeHistoryBranchRefusal, NativeHistoryEditRefusal } from "@/hooks/chat/native-character-preflight"
 import type { BaseMessage } from "@/types/messages"
 import {
@@ -80,11 +82,27 @@ import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError 
 import { decodeChatErrorPayload } from "@/utils/chat-error-message"
 import { isOutputLimitFinishReason, markOutputLimitedReply } from "@/utils/output-limit-reply"
 
+// Only a structured pre-admission policy refusal makes an ordinary Send safe again.
+const isProviderDisabledHttpRefusal = (error: unknown): boolean => {
+  let current = error
+  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
+    const record = current as {
+      status?: unknown; details?: { detail?: unknown }; detail?: unknown; cause?: unknown
+    }
+    const detail = record.details?.detail ?? record.detail
+    if (record.status === 403 && detail && typeof detail === "object" &&
+        (detail as { error_code?: unknown }).error_code === "provider_disabled") return true
+    current = record.cause
+  }
+  return false
+}
+
 const STREAMING_UPDATE_INTERVAL_MS = 80
 const EMPTY_RESPONSE_ERROR_MESSAGE = "No response text was returned."
 let didLogPipelineSetHistoryMissing = false
 
 export type ChatModeParamsBase = {
+  saveToDb?: boolean
   onResponseDispatch?: () => void
   historyTurn?: HistorySendTurn
   actorSceneSend?: ActorSceneSend
@@ -666,7 +684,11 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         historyTurn.currentView()!
       )
       if (historyTurn.persistence === "server") {
-        return Object.freeze({ ...prepared.payload as ChatCompletionRequest,
+        const payload = prepared.payload as ChatCompletionRequest
+        const retainReasoning = historyTurn.capture.status === "captured" &&
+          historyTurn.capture.native_completion_v1?.reasoning_history_supported === true
+        return Object.freeze({ ...payload,
+          ...(retainReasoning ? { metadata: { ...payload.metadata, tldw_retain_reasoning_history_v1: true } } : {}),
           tldw_history_selection_v1: selection,
           tldw_history_branch: historyTurn.historyBranch === true,
           ...(historyTurn.historyEdit ? { tldw_history_edit_v1: historyTurn.historyEdit } : {}) })
@@ -720,6 +742,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     // Image preflight has dispatched its provider request; retrieval-only diagnostics have not.
     if (!isImageGenerationTurn && !preparationIsCurrent()) return chatSubmitSkipped("Conversation changed")
     if (preflight?.handled) {
+      if (mode.id === "rag" && historyTurn?.owner.kind === "native" && historyTurn.owner.documentTarget)
+        throw new Error(preflight.fullText)
       dispatched = isImageGenerationTurn
       fullText = preflight.fullText
       const sources = preflight.sources ?? []
@@ -869,19 +893,24 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     promptContent = promptData.promptContent
     promptId = promptData.promptId
     const sources = promptData.sources ?? []
+    const documentTarget = historyTurn?.owner.kind === "native" ? historyTurn.owner.documentTarget : undefined
+    const documentCitations = documentTarget && sources.length
+      ? projectDocumentChatCitations(sources, documentTarget)
+      : null
     const humanMessage = promptData.humanMessage
     const outgoingMessages = humanMessage
       ? [...promptData.chatHistory, humanMessage]
       : [...promptData.chatHistory]
 
-    const nativeCompletion = Boolean(historyTurn?.owner.kind === "native" &&
+    const nativeCompletion = Boolean(historyTurn?.owner.kind === "native" && !documentTarget &&
       historyTurn.capture.status === "captured" && historyTurn.capture.native_completion_v1?.supported === true &&
-      !historyTurn.retryAdmission && !historyTurn.existingSelection && !historyTurn.historyEdit && promptData.nativeCurrentInput !== undefined && humanMessage && mode.id === "normal")
+      !historyTurn.retryAdmission && !historyTurn.existingSelection && promptData.nativeCurrentInput !== undefined && humanMessage && mode.id === "normal")
     if (nativeCompletion) historyTurn!.persistence = "server"
     modelClient = await pageAssistModel({
       model: rawSelectedModel,
       toolChoice,
       conversationId,
+      ...(params.saveToDb !== undefined ? { saveToDb: params.saveToDb } : {}),
       ...(historyTurn ? nativeCompletion && historyTurn.owner.kind === "native"
         ? { saveToDb: true, conversationId: historyTurn.owner.conversation_id, scope: historyTurn.owner.scope ? structuredClone(historyTurn.owner.scope) : undefined }
         : { clientManagedHistory: true, saveToDb: false } : {}),
@@ -912,11 +941,12 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       : [...promptData.chatHistory]
     let preparedRequest: ChatCompletionRequest | undefined
     if (historyTurn) {
-      if (historyTurn.owner.kind === "native" && sources.length)
+      if (historyTurn.owner.kind === "native" && sources.length && !documentCitations)
         throw new Error("unsupported_history_native_result_metadata")
       preparedRequest = await admitHistoryInput(nativeCompletion
         ? modelClient.prepareNativeHistoryRequest([...promptData.nativeCurrentInput!, humanMessage] as BaseMessage[])
-        : modelClient.prepareClientManagedRequest(finalMessages as BaseMessage[]))
+        : modelClient.prepareClientManagedRequest(finalMessages as BaseMessage[],
+          historyTurn.owner.kind === "unavailable" ? undefined : historyTurn.owner.kind))
     }
 
     let nativeReplyInterrupted = false
@@ -1142,9 +1172,27 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       params.dynamicUIRequest?.renderer === "openui"
         ? buildDynamicUIEnvelope("openui", fullText)
         : null
-    const assistantMetadataExtra = dynamicUIEnvelope
-      ? { dynamic_ui: dynamicUIEnvelope }
-      : undefined
+    const sourceProvenance =
+      !documentTarget && mode.id === "rag" && params.saveToDb === false && sources.length
+        ? projectWorkspaceRagSources(sources)
+        : null;
+    if (
+      !documentTarget && mode.id === "rag" &&
+      params.saveToDb === false &&
+      sources.length &&
+      !sourceProvenance
+    )
+      throw new Error("Source history is invalid or too large to save");
+    const assistantMetadataExtra =
+      dynamicUIEnvelope || sourceProvenance || documentCitations
+        ? {
+            ...(dynamicUIEnvelope ? { dynamic_ui: dynamicUIEnvelope } : {}),
+            ...(sourceProvenance
+              ? { [WORKSPACE_RAG_SOURCES_KEY]: sourceProvenance }
+              : {}),
+            ...(documentCitations ? { [DOCUMENT_CHAT_SOURCES]: documentCitations } : {})
+          }
+        : undefined;
     setMessagesWithTransition((prev) =>
       prev.map((msg) =>
         msg.id === generateMessageId
@@ -1300,9 +1348,15 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         const scopeInvalidated = Boolean(
           params.servicePromptSnapshot?.scopeInvalidatedSignal?.aborted
         )
+        // A Stop before any text keeps the question for dev's saved-question
+        // retry, instead of a kept turn with no reply to show (CM-02).
+        const stoppedBeforeReply =
+          historyTurn.persistence !== "server" && Boolean(historyTurn.admission) &&
+          !replyCompleted && !fullText.trim() && signal.aborted &&
+          params.wasStoppedByUser?.() === true
         const outcome: HistoryTurnOutcome | undefined =
           historyTurn.persistence === "server" && historyTurn.resultId ? historyTurn.outcome ?? "interrupted" :
-          (!historyTurn.admission && !historyTurn.existingSelection) || scopeInvalidated
+          (!historyTurn.admission && !historyTurn.existingSelection) || scopeInvalidated || stoppedBeforeReply
             ? undefined
             : replyCompleted
               ? historyTurn.resultId ? "complete" : undefined
@@ -1325,11 +1379,12 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         try {
           await historyTurn.recover(
             {
-              content: fullText,
+              content: stoppedBeforeReply ? "" : fullText,
               assistantId: resolvedAssistantMessageId,
               createdAt,
               outcome,
-              interruptionReason: keptReason
+              interruptionReason: keptReason,
+              ...(stoppedBeforeReply ? { stoppedBeforeReply: true } : {})
             },
             e
           )
@@ -1348,7 +1403,15 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
 
         if (historyTurn.persistence === "server" && !historyTurn.resultId) {
           setMessagesWithTransition(prev => prev.filter(row => row.id !== resolvedAssistantMessageId && row.id !== resolvedUserMessageId))
-          return chatSubmitFailed(e instanceof Error ? e.message : "Server response outcome unknown")
+          return {
+            ...chatSubmitFailed(e instanceof Error ? e.message : "Server response outcome unknown"),
+            ...(!historyTurn.admission && !historyTurn.existingSelection && !historyTurn.retryAdmission &&
+              isProviderDisabledHttpRefusal(e) ? {
+                restoreDraft: true as const,
+                restoreDraftIsCurrent: () => historyTurn.owner.kind !== "unavailable" &&
+                  historyTurn.canUpdateView() && historyTurn.owner.validate_lease?.() !== false
+              } : {})
+          }
         }
         if (outcome) {
           const marker = interruptionGenerationInfo(outcome, keptReason)
@@ -1385,6 +1448,9 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
               (historyTurn.admission || historyTurn.existingSelection || row.id !== resolvedUserMessageId)
           )
         )
+        // The question stays on screen, so the composer doesn't get it back.
+        if (stoppedBeforeReply && historyTurn.admission)
+          return chatSubmitSkipped("Request cancelled", { questionKept: true })
       } else {
         await historyTurn.cancelPreparation?.()
         setMessagesWithTransition(messages)

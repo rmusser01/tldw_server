@@ -14,8 +14,9 @@ Payload fields:
 - action: "export" | "import" (legacy; job_type preferred)
 - chatbooks_job_id: str (required)
 - name, description, author, tags, categories
-- selection_mode: "full_account" | "allowlist"
-- content_selections: null for full_account, or {content_type: [ids]} for allowlist
+- selection_mode: "full_account" (export), "all" (import), or "allowlist"
+- content_selections: null for all items, or {content_type: [ids]} for allowlist.
+  Older import jobs used an unmarked empty object for all manifest items.
 - include_media, media_quality, include_embeddings, include_generated_content, format_version
 - file_token (preferred) or file_path (legacy), source_format, selected_openwebui_user_id,
   conflict_resolution, prefix_imported, import_media, import_embeddings
@@ -44,8 +45,9 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ExportStatus,
     ImportStatus,
     coerce_chatbook_export_version,
+    queued_import_content_selections,
 )
-from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
+from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService, record_failed_import_result
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
 )
@@ -327,6 +329,34 @@ async def _handle_export(service: ChatbookService, payload: dict[str, Any], job_
     return {"path": file_path, "download_url": download_url}
 
 
+def _record_openwebui_import_result(service: ChatbookService, job_id: str, ok: bool, message: str, result: Any) -> None:
+    """Persist chat-unit progress without exposing private source payloads."""
+    job = service._get_import_job(job_id)
+    if job is None or job.status == ImportStatus.CANCELLED:
+        return
+    data = result if isinstance(result, dict) else {}
+    successful = max(0, _coerce_int(data.get("imported_chats"), 0))
+    failed = max(0, _coerce_int(data.get("failed_chats"), 0))
+    skipped = max(0, _coerce_int(data.get("skipped_chats"), 0))
+    record_failed_import_result(
+        job,
+        {
+            "total_items": successful + failed + skipped,
+            "processed_items": successful + failed + skipped,
+            "successful_items": successful,
+            "failed_items": failed,
+            "skipped_items": skipped,
+            "warnings": data.get("warnings", []),
+            "imported_items": {"conversation": successful},
+        },
+    )
+    job.status = ImportStatus.COMPLETED if ok else ImportStatus.FAILED
+    job.completed_at = datetime.now(timezone.utc)
+    job.progress_percentage = 100
+    job.error_message = None if ok else message
+    service._save_import_job(job)
+
+
 async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_id: str) -> dict[str, Any]:
     if not service._claim_import_job(job_id):
         existing = service._get_import_job(job_id)
@@ -334,7 +364,7 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
             return {"skipped": True, "status": existing.status.value}
         raise ChatbooksJobError("import job already claimed", retryable=True, backoff_seconds=5)
 
-    raw_content_selections = payload.get("content_selections")
+    raw_content_selections = queued_import_content_selections(payload)
     selections = None if raw_content_selections is None else _map_content_selections(raw_content_selections)
     conflict_resolution = _parse_conflict_resolution(payload.get("conflict_resolution", "skip"))
     source_format = str(payload.get("source_format") or "chatbook").strip().lower()
@@ -374,19 +404,9 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
                     f"Chatbooks Jobs worker: failed to remove OpenWebUI DB import file {resolved_path}: {cleanup_err}"
                 )
 
-        ij = service._get_import_job(job_id)
+        _record_openwebui_import_result(service, job_id, ok, msg, result)
         if ok:
-            if ij and ij.status != ImportStatus.CANCELLED:
-                ij.status = ImportStatus.COMPLETED
-                ij.completed_at = datetime.now(timezone.utc)
-                service._save_import_job(ij)
             return {"openwebui_db_result": result or {}}
-
-        if ij:
-            ij.status = ImportStatus.FAILED
-            ij.completed_at = datetime.now(timezone.utc)
-            ij.error_message = msg
-            service._save_import_job(ij)
         raise ChatbooksJobError(str(msg), retryable=False)
 
     if source_format == "openwebui_json":
@@ -412,19 +432,9 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
             except Exception as cleanup_err:
                 logger.debug(f"Chatbooks Jobs worker: failed to remove OpenWebUI import file {resolved_path}: {cleanup_err}")
 
-        ij = service._get_import_job(job_id)
+        _record_openwebui_import_result(service, job_id, ok, msg, result)
         if ok:
-            if ij and ij.status != ImportStatus.CANCELLED:
-                ij.status = ImportStatus.COMPLETED
-                ij.completed_at = datetime.now(timezone.utc)
-                service._save_import_job(ij)
             return {"openwebui_result": result or {}}
-
-        if ij:
-            ij.status = ImportStatus.FAILED
-            ij.completed_at = datetime.now(timezone.utc)
-            ij.error_message = msg
-            service._save_import_job(ij)
         raise ChatbooksJobError(str(msg), retryable=False)
 
     if source_format != "chatbook":
@@ -508,7 +518,8 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
             return worker_result
         return {"imported_items": {}, "warnings": result or []}
 
-    if ij:
+    if ij and ij.status != ImportStatus.CANCELLED:
+        record_failed_import_result(ij, result)
         ij.status = ImportStatus.FAILED
         ij.completed_at = datetime.now(timezone.utc)
         ij.error_message = msg

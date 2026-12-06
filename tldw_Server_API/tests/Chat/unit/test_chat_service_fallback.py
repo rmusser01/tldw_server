@@ -22,7 +22,7 @@ from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
 from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
     ProviderCredentialRuntime,
 )
-from tldw_Server_API.app.core.Chat import chat_service
+from tldw_Server_API.app.core.Chat import call_state, chat_service
 from tldw_Server_API.app.core.Chat import request_queue as request_queue_module
 from tldw_Server_API.app.core.Chat.bounded_daemon import BoundedDaemonPool
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
@@ -41,7 +41,9 @@ from tldw_Server_API.app.core.Chat.chat_service import (
 )
 from tldw_Server_API.app.core.Chat.request_queue import RateLimitedQueue, RequestQueue
 from tldw_Server_API.app.core.LLM_Calls import bounded_daemon as bounded_daemon_module
-from tldw_Server_API.app.core.LLM_Calls import gateway
+from tldw_Server_API.app.core.LLM_Calls import gateway, structured_generation
+from tldw_Server_API.app.core.LLM_Calls.usage_accounting import _StreamUsage
+from tldw_Server_API.app.core.Usage.llm_accounting import drain_accounting
 from tldw_Server_API.tests.provider_credential_test_helpers import (
     resolved_request_fields,
     resolved_request_fields_async,
@@ -241,6 +243,90 @@ def _certified_pre_dispatch(error):
     return error
 
 
+@pytest.mark.parametrize(
+    ("enabled", "error", "expected"),
+    [
+        pytest.param(True, _certified_pre_dispatch(ChatProviderError()), "openai", id="certified"),
+        pytest.param(False, _certified_pre_dispatch(ChatProviderError()), None, id="disabled"),
+        pytest.param(True, ChatProviderError(), None, id="uncertified"),
+        pytest.param(
+            True, _certified_pre_dispatch(ChatAuthenticationError(provider="anthropic")), None, id="client-error"
+        ),
+    ],
+)
+def test_shared_fallback_selection_requires_replay_eligibility(enabled, error, expected):
+    provider_manager = _DummyProviderManager()
+    call_locals = dict.fromkeys(call_state.PARAMS, None)
+    call_locals.update(
+        {
+            "enable_provider_fallback": enabled,
+            "provider_manager": provider_manager,
+            "selected_provider": "anthropic",
+        }
+    )
+    state = call_state.NonStreamCall.from_call_locals(call_locals)
+
+    assert chat_service._select_chat_fallback_provider(state, error) == expected
+    assert provider_manager.fallback_requests == ([("anthropic",)] if expected else [])
+
+
+@pytest.mark.parametrize("supports_schema", [False, True], ids=["json-object", "json-schema"])
+def test_shared_fallback_preparation_keeps_the_original_schema(monkeypatch, supports_schema):
+    requested_format = {
+        "type": "json_schema",
+        "json_schema": {"name": "answer", "schema": {"type": "object"}},
+    }
+    object_format = {"type": "json_object"}
+    response_types = ["json_object", "json_schema"] if supports_schema else ["json_object"]
+    monkeypatch.setattr(
+        structured_generation,
+        "_load_provider_capabilities",
+        lambda _provider: {"response_format_types": response_types},
+    )
+    state = call_state.StreamCall()
+    state.structured_request_context = chat_service.StructuredResponseRequestContext(
+        requested_response_format=requested_format,
+        validation_schema=requested_format["json_schema"]["schema"],
+        decision=chat_service.StructuredModeDecision("json_object", True, object_format),
+    )
+    refreshed_args = {
+        "messages_payload": [],
+        "response_format": object_format,
+        "_structured_requested_response_format": object_format,
+    }
+
+    chat_service._prepare_chat_fallback_request(state, "openai", refreshed_args)
+
+    assert refreshed_args["response_format"] == (requested_format if supports_schema else object_format)
+    assert state.structured_request_context.requested_response_format == requested_format
+    assert state.structured_request_context.validation_schema == requested_format["json_schema"]["schema"]
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["primary", "fallback"])
+def test_shared_preparation_bounds_replaced_structured_error(monkeypatch, fallback):
+    class ReplacementCapabilityError(structured_generation.StructuredGenerationError):
+        code = "structured_output_capability_error"
+
+    def reject_format(**_kwargs):
+        raise ReplacementCapabilityError("format refused")
+
+    monkeypatch.setattr(chat_service, "StructuredGenerationCapabilityError", ReplacementCapabilityError)
+    monkeypatch.setattr(chat_service, "prepare_structured_response_request", reject_format)
+    state = call_state.NonStreamCall()
+    state.structured_request_context = None
+    state.selected_provider = "openai"
+    state.cleaned_args = {"messages_payload": []}
+
+    with pytest.raises(HTTPException) as exc_info:
+        if fallback:
+            chat_service._prepare_chat_fallback_request(state, "openai", state.cleaned_args)
+        else:
+            chat_service._prepare_chat_request(state, streaming=False)
+
+    assert (exc_info.value.status_code, exc_info.value.detail["code"]) == (400, "structured_output_capability_error")
+    assert exc_info.value.__context__ is None
+
+
 async def _noop_save_message(*_args, **_kwargs):
     return None
 
@@ -320,6 +406,96 @@ def _successful_nonstream_response(content: str) -> dict[str, object]:
         ],
         "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["non-stream", "direct-stream", "queued-stream"])
+async def test_fallback_dispatch_renegotiates_and_validates_the_original_schema(monkeypatch, mode):
+    streaming = mode != "non-stream"
+    queued = mode == "queued-stream"
+    requested_format = {
+        "type": "json_schema",
+        "json_schema": {"name": "answer", "schema": {"type": "object", "required": ["answer"]}},
+    }
+    stale_format = {
+        "type": "json_schema",
+        "json_schema": {"name": "stale", "schema": {"type": "object", "required": ["other"]}},
+    }
+    adapter_formats = []
+    payload = {"answer": "ok"}
+    content = json.dumps(payload)
+
+    def capabilities(provider):
+        return {"response_format_types": ["json_schema" if provider == "openai" else "json_object"]}
+
+    def primary_call():
+        raise _certified_pre_dispatch(ChatProviderError(provider="openrouter"))
+
+    def refresh(provider):
+        return (
+            {
+                "api_endpoint": provider,
+                "messages_payload": [],
+                "model": "gpt-fallback",
+                "response_format": {"type": "json_object"},
+                "_structured_requested_response_format": stale_format,
+                "streaming": streaming,
+            },
+            "gpt-fallback",
+        )
+
+    async def fallback_call(**args):
+        adapter_formats.append((args["api_endpoint"], args["response_format"]))
+        return _successful_nonstream_response(content)
+
+    def fallback_stream(**args):
+        adapter_formats.append((args["api_endpoint"], args["response_format"]))
+        return iter((
+            chat_service.sse_data({"choices": [{"delta": {"content": content}, "finish_reason": "stop"}]}),
+            chat_service.sse_done(),
+        ))
+
+    monkeypatch.setattr(structured_generation, "_load_provider_capabilities", capabilities)
+    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fallback_call)
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", fallback_stream)
+
+    kwargs = _nonstream_call_kwargs(
+        llm_call_func=primary_call,
+        provider_manager=_DummyProviderManager(),
+        metrics=_DummyMetrics(),
+        refresh_provider_params=refresh,
+        queue_execution_enabled=queued,
+        provider="openrouter",
+        model="primary",
+    )
+    kwargs["cleaned_args"].update(response_format=requested_format, streaming=streaming)
+
+    queue = RateLimitedQueue(max_queue_size=4, max_concurrent=1, timeout=5.0) if queued else None
+    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    if queue is not None:
+        await queue.start(num_workers=1)
+    try:
+        if streaming:
+            response = await execute_streaming_call(**kwargs)
+            async with contextlib.aclosing(response.body_iterator) as body:
+                wire = "".join([chunk async for chunk in body])
+            events = [json.loads(line[6:]) for line in wire.splitlines() if line.startswith("data: {")]
+            structured = next(event for event in events if "validated" in event)
+        else:
+            response = await execute_non_stream_call(**kwargs)
+            structured = response["tldw_structured"]
+    finally:
+        if queue is not None:
+            await queue.stop()
+        await drain_accounting()
+
+    assert adapter_formats == [("openai", requested_format)]
+    assert structured["validated"] is True
+    assert structured["mode_used"] == "json_schema"
+    assert structured["fallback_used"] is False
+    assert structured["validated_payload"] == payload
 
 
 _REASONING_OUTPUT_FIELDS = (
@@ -6300,10 +6476,13 @@ async def test_execute_streaming_call_finalize_runs_without_refund_cb(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_execute_streaming_call_refund_cb_still_conditional(monkeypatch):
+async def test_execute_streaming_call_commits_a_cancelled_stream_instead_of_refunding(monkeypatch):
+    """A cancelled stream was read, so its estimate is recorded and committed; nothing is refunded (TASK-13953)."""
     metrics = _DummyMetrics()
     provider_manager = _DummyProviderManager()
     refund_calls: list[dict[str, bool]] = []
+    committed: list[int] = []
+    usage_log = AsyncMock(return_value=None)
 
     def llm_call_func():
         def _stream():
@@ -6318,7 +6497,9 @@ async def test_execute_streaming_call_refund_cb_still_conditional(monkeypatch):
     def fake_create_streaming_response_with_timeout(*_args, finalize_callback=None, **_kwargs):
         async def _gen():
             if callable(finalize_callback):
-                await finalize_callback(success=False, cancelled=True, error=False)
+                received = _StreamUsage()
+                received.chars = len("hi")  # the stream delivered its text before the cancel
+                await finalize_callback(success=False, cancelled=True, error=False, stream_usage=received)
             yield "data: [DONE]\n\n"
 
         return _gen()
@@ -6328,6 +6509,7 @@ async def test_execute_streaming_call_refund_cb_still_conditional(monkeypatch):
 
     monkeypatch.setattr(chat_service, "create_streaming_response_with_timeout", fake_create_streaming_response_with_timeout)
     monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
 
     request = SimpleNamespace(
         method="POST",
@@ -6335,12 +6517,13 @@ async def test_execute_streaming_call_refund_cb_still_conditional(monkeypatch):
         headers={},
         state=SimpleNamespace(user_id=None, api_key_id=None),
     )
+    prompt = [{"role": "user", "content": "hello there"}]
 
     resp = await execute_streaming_call(
         current_loop=asyncio.get_running_loop(),
         cleaned_args={
             "api_endpoint": "openai",
-            "messages_payload": [],
+            "messages_payload": prompt,
             "model": "gpt-test",
             "streaming": True,
         },
@@ -6351,7 +6534,7 @@ async def test_execute_streaming_call_refund_cb_still_conditional(monkeypatch):
         request=request,
         metrics=metrics,
         provider_manager=provider_manager,
-        templated_llm_payload=[],
+        templated_llm_payload=prompt,
         should_persist=False,
         final_conversation_id="conv-finalize-2",
         character_card_for_context=None,
@@ -6365,6 +6548,7 @@ async def test_execute_streaming_call_refund_cb_still_conditional(monkeypatch):
         llm_call_func=llm_call_func,
         refresh_provider_params=lambda _provider: ({}, None),
         moderation_getter=lambda: _DummyModeration(),
+        rg_commit_cb=committed.append,
         rg_refund_cb=rg_refund_cb,
     )
 
@@ -6376,8 +6560,13 @@ async def test_execute_streaming_call_refund_cb_still_conditional(monkeypatch):
     finally:
         with contextlib.suppress(Exception):
             await agen.aclose()
+    await drain_accounting()
 
-    assert refund_calls == [{"cancelled": True, "error": False}]
+    assert refund_calls == []
+    usage_log.assert_awaited_once()
+    row = usage_log.await_args.kwargs
+    assert (row["estimate_source"], row["prompt_tokens"]) == ("stream_estimate", chat_service._estimate_tokens_from_messages(prompt))
+    assert committed == [row["total_tokens"]]
     assert any(call[3] == "stream_cancelled" for call in metrics.llm_calls)
 
 
@@ -6576,10 +6765,16 @@ async def test_concurrent_stream_semantic_gate_is_request_local(
     audits[1].log_event.assert_awaited_once()
     assert managers[1].success_records == ["openai"]
     assert any(call[2] is True for call in metrics[1].llm_calls)
-    usage_log.assert_awaited_once()
-    assert usage_log.await_args.kwargs["conversation_id"] == (
-        f"stream-semantic-{invalid_outcome}-1"
-    )
+    await drain_accounting()
+    rows = {call.kwargs["conversation_id"]: call.kwargs for call in usage_log.await_args_list}
+    if invalid_outcome == "missing-finish-eof":
+        # The invalid stream delivered its text, so it is recorded too, from its estimate (TASK-13953).
+        assert sorted(rows) == [f"stream-semantic-{invalid_outcome}-{index}" for index in range(2)]
+        assert rows[f"stream-semantic-{invalid_outcome}-0"]["estimate_source"] == "stream_estimate"
+    else:
+        # Its only chunk is rejected before anything is counted: nothing received, no row, as before.
+        assert sorted(rows) == [f"stream-semantic-{invalid_outcome}-1"]
+    assert rows[f"stream-semantic-{invalid_outcome}-1"]["usage_metadata"] == {"prompt_tokens": 3, "completion_tokens": 2}
 
 
 @pytest.mark.asyncio
@@ -6878,7 +7073,9 @@ async def test_real_queue_combined_output_done_late_error_never_records_provider
     assert sentinel not in wire
     assert recorded_providers == []
     save_message.assert_not_awaited()
-    usage_log.assert_not_awaited()
+    await drain_accounting()
+    usage_log.assert_awaited_once()  # read, so recorded, although it failed (TASK-13953)
+    assert usage_log.await_args.kwargs["estimate_source"] == "stream_estimate"
     audit_service.log_event.assert_not_awaited()
     assert provider_manager.success_records == []
     assert not any(call[2] is True for call in metrics.llm_calls)
@@ -7138,7 +7335,12 @@ async def test_direct_done_then_adapter_failure_records_valid_output_without_cle
     else:
         on_provider_output.assert_awaited_once_with("openai")
     save_message.assert_not_awaited()
-    usage_log.assert_not_awaited()
+    await drain_accounting()
+    if expected_content is None:
+        usage_log.assert_not_awaited()  # nothing received, so nothing recorded, as before
+    else:
+        usage_log.assert_awaited_once()  # read, so recorded, although it failed (TASK-13953)
+        assert usage_log.await_args.kwargs["estimate_source"] == "stream_estimate"
     audit_service.log_event.assert_not_awaited()
     assert provider_manager.success_records == []
     assert not any(call[2] is True for call in metrics.llm_calls)
@@ -7268,8 +7470,11 @@ async def test_concurrent_direct_failure_and_queued_success_record_provider_use_
     healthy_on_success.assert_awaited_once_with("openai")
     healthy_save.assert_awaited_once()
     healthy_audit.log_event.assert_awaited_once()
-    usage_log.assert_awaited_once()
-    assert usage_log.await_args.kwargs["conversation_id"] == "direct-overlap-healthy"
+    # The faulty stream was read too, so it is recorded from its estimate (TASK-13953).
+    await drain_accounting()
+    rows = {call.kwargs["conversation_id"]: call.kwargs for call in usage_log.await_args_list}
+    assert sorted(rows) == ["direct-overlap-faulty", "direct-overlap-healthy"]
+    assert rows["direct-overlap-faulty"]["estimate_source"] == "stream_estimate"
     assert healthy_manager.success_records == ["openai"]
     assert any(call[2] is True for call in healthy_metrics.llm_calls)
 
@@ -7402,3 +7607,289 @@ async def test_execute_streaming_call_quota_refusal_is_raised_not_an_error_frame
     assert provider_manager.failure_records == []
     assert provider_manager.fallback_requests == []
     assert refund_calls == [{"cancelled": False, "error": True}]
+
+
+def _stream_chain(exc: BaseException) -> dict[str, object]:
+    """The parts of an exception's chain a handler-path move could change."""
+    return {
+        "type": type(exc).__name__,
+        "cause": exc.__cause__,
+        "context": exc.__context__,
+        "suppress": exc.__suppress_context__,
+    }
+
+
+def _stream_fallback_kwargs(*, llm_call_func, provider_manager, metrics, refresh):
+    kwargs = _streaming_call_kwargs(
+        llm_call_func=llm_call_func,
+        provider_manager=provider_manager,
+        metrics=metrics,
+        conversation_id="conv-chain",
+        save_message_fn=_noop_save_message,
+        audit_service=None,
+    )
+    kwargs["enable_provider_fallback"] = True
+    kwargs["refresh_provider_params"] = refresh
+    return kwargs
+
+
+def _stream_fallback_refresh(_provider: str):
+    return (
+        {
+            "api_endpoint": "openai",
+            "api_key": "fresh-key",
+            "messages_payload": [],
+            "model": "gpt-4o",
+            "streaming": True,
+        },
+        "gpt-4o",
+    )
+
+
+@pytest.mark.asyncio
+async def test_stream_direct_refresh_failure_error_is_detached(monkeypatch):
+    """The detached structured error the direct fallback refresh raises keeps its chain (S8 refresh path)."""
+    from tldw_Server_API.app.core.LLM_Calls.structured_generation import StructuredGenerationCapabilityError
+
+    sentinel = "refresh-structured-secret-/srv/provider"
+    primary_error = _certified_pre_dispatch(
+        ChatProviderError(provider="openai", message="primary failed", status_code=502)
+    )
+    provider_manager = _DummyProviderManager()
+    original_prepare = chat_service.prepare_structured_response_request
+    calls = []
+
+    def prepare(**kwargs):
+        calls.append(kwargs["provider"])
+        if len(calls) >= 2:
+            raise StructuredGenerationCapabilityError(sentinel)
+        return original_prepare(**kwargs)
+
+    def failing_llm_call():
+        raise primary_error
+
+    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(chat_service, "prepare_structured_response_request", prepare)
+
+    with pytest.raises(HTTPException) as captured:
+        await execute_streaming_call(
+            **_stream_fallback_kwargs(
+                llm_call_func=failing_llm_call,
+                provider_manager=provider_manager,
+                metrics=_DummyMetrics(),
+                refresh=_stream_fallback_refresh,
+            )
+        )
+
+    chain = _stream_chain(captured.value)
+    assert (chain["type"], chain["cause"]) == ("HTTPException", None)
+    assert chain["context"] is None
+    assert sentinel not in repr(captured.value)
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", _refusals(), ids=["quota", "policy"])
+async def test_stream_direct_refusal_reraise_keeps_a_clean_chain(monkeypatch, refusal):
+    """S7's bare re-raise of a quota or policy refusal adds no cause or context."""
+    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+
+    def refused_llm_call():
+        raise refusal
+
+    with pytest.raises(type(refusal)) as captured:
+        await execute_streaming_call(
+            **_stream_fallback_kwargs(
+                llm_call_func=refused_llm_call,
+                provider_manager=_DummyProviderManager(),
+                metrics=_DummyMetrics(),
+                refresh=_stream_fallback_refresh,
+            )
+        )
+
+    assert captured.value is refusal
+    chain = _stream_chain(captured.value)
+    assert (chain["cause"], chain["context"]) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_stream_queue_admission_reraise_keeps_the_admission_error_as_cause(monkeypatch):
+    """S7's bare re-raise of a queue admission refusal keeps the admission error as cause and context."""
+    admission_error = ValueError("rate limit exceeded")
+
+    class _RefusingQueue:
+        def is_running(self):
+            return True
+
+        async def enqueue(self, **_kwargs):
+            raise admission_error
+
+    monkeypatch.setattr(chat_service, "get_request_queue", lambda: _RefusingQueue())
+    kwargs = _stream_fallback_kwargs(
+        llm_call_func=lambda: None,
+        provider_manager=_DummyProviderManager(),
+        metrics=_DummyMetrics(),
+        refresh=_stream_fallback_refresh,
+    )
+    kwargs["queue_execution_enabled"] = True
+
+    with pytest.raises(HTTPException) as captured:
+        await execute_streaming_call(**kwargs)
+
+    chain = _stream_chain(captured.value)
+    assert captured.value.status_code == 429
+    assert chain["cause"] is admission_error
+    assert chain["context"] is admission_error
+
+
+@pytest.mark.asyncio
+async def test_stream_direct_refresh_invalid_params_error_chain(monkeypatch):
+    """S8's bare re-raise of a refresh failure (invalid params) keeps the primary error as context."""
+    primary_error = _certified_pre_dispatch(
+        ChatProviderError(provider="openai", message="primary failed", status_code=502)
+    )
+    provider_manager = _DummyProviderManager()
+
+    def failing_llm_call():
+        raise primary_error
+
+    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+
+    with pytest.raises(ValueError) as captured:
+        await execute_streaming_call(
+            **_stream_fallback_kwargs(
+                llm_call_func=failing_llm_call,
+                provider_manager=provider_manager,
+                metrics=_DummyMetrics(),
+                refresh=lambda _provider: ({}, None),
+            )
+        )
+
+    chain = _stream_chain(captured.value)
+    assert chain["cause"] is None
+    assert chain["context"] is primary_error
+    assert "primary failed" not in repr(captured.value)
+    assert [name for _provider, name in provider_manager.failure_records] == [
+        "SanitizedProviderStreamError",
+        "SanitizedProviderStreamError",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_direct_fallback_call_failure_error_chain(monkeypatch):
+    """S8's bare re-raise of a fallback call failure keeps the primary error as context."""
+    sentinel = "fallback-call-secret-/srv/provider"
+    primary_error = _certified_pre_dispatch(
+        ChatProviderError(provider="openai", message="primary failed", status_code=502)
+    )
+    provider_manager = _DummyProviderManager()
+
+    def failing_llm_call():
+        raise primary_error
+
+    def failing_fallback(**_kwargs):
+        raise _certified_pre_dispatch(ChatProviderError(provider="openai", message=sentinel, status_code=502))
+
+    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", failing_fallback)
+
+    with pytest.raises(ChatProviderError) as captured:
+        await execute_streaming_call(
+            **_stream_fallback_kwargs(
+                llm_call_func=failing_llm_call,
+                provider_manager=provider_manager,
+                metrics=_DummyMetrics(),
+                refresh=_stream_fallback_refresh,
+            )
+        )
+
+    chain = _stream_chain(captured.value)
+    assert captured.value is not primary_error
+    assert chain["cause"] is None
+    assert chain["context"] is primary_error
+    assert sentinel not in "".join(str(error) for error in provider_manager.failure_errors)
+
+
+def _raise_connection_refused():
+    raise ConnectionRefusedError("backend down")
+
+
+async def _swallowed_executor_failure():
+    """Suspend on a Future that fails, swallow it: the awaiting Task resumes the chain by a throw."""
+    try:
+        await asyncio.get_running_loop().run_in_executor(None, _raise_connection_refused)
+    except OSError:
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", _refusals(), ids=["quota", "policy"])
+async def test_stream_refusal_survives_a_throw_resumed_refund(monkeypatch, refusal):
+    """A refund that swallows a failed Future must not turn S7's refusal re-raise into a RuntimeError (final review C1)."""
+    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+
+    def refused_llm_call():
+        raise refusal
+
+    kwargs = _stream_fallback_kwargs(
+        llm_call_func=refused_llm_call,
+        provider_manager=_DummyProviderManager(),
+        metrics=_DummyMetrics(),
+        refresh=_stream_fallback_refresh,
+    )
+
+    async def rg_refund_cb(*, cancelled: bool, error: bool):
+        await _swallowed_executor_failure()
+
+    kwargs["rg_refund_cb"] = rg_refund_cb
+
+    with pytest.raises(type(refusal)) as captured:
+        await execute_streaming_call(**kwargs)
+
+    assert captured.value is refusal
+    chain = _stream_chain(captured.value)
+    assert (chain["cause"], chain["context"]) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_stream_refresh_error_stays_detached_after_a_throw_resumed_refresh(monkeypatch):
+    """A refresh that swallows a failed Future keeps the detached structured error detached (final review I1)."""
+    from tldw_Server_API.app.core.LLM_Calls.structured_generation import StructuredGenerationCapabilityError
+
+    primary_error = _certified_pre_dispatch(
+        ChatProviderError(provider="openai", message="primary failed", status_code=502)
+    )
+    original_prepare = chat_service.prepare_structured_response_request
+    calls = []
+
+    def prepare(**kwargs):
+        calls.append(kwargs["provider"])
+        if len(calls) >= 2:
+            raise StructuredGenerationCapabilityError("refresh-structured-secret")
+        return original_prepare(**kwargs)
+
+    async def bounded_refresh(_refresh, provider, _remaining):
+        await _swallowed_executor_failure()
+        return _stream_fallback_refresh(provider)
+
+    def failing_llm_call():
+        raise primary_error
+
+    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(chat_service, "prepare_structured_response_request", prepare)
+    monkeypatch.setattr(chat_service, "_refresh_provider_params_bounded", bounded_refresh)
+
+    with pytest.raises(HTTPException) as captured:
+        await execute_streaming_call(
+            **_stream_fallback_kwargs(
+                llm_call_func=failing_llm_call,
+                provider_manager=_DummyProviderManager(),
+                metrics=_DummyMetrics(),
+                refresh=_stream_fallback_refresh,
+            )
+        )
+
+    chain = _stream_chain(captured.value)
+    assert (chain["type"], chain["cause"]) == ("HTTPException", None)
+    assert chain["context"] is None
+    assert len(calls) == 2

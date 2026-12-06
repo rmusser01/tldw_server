@@ -6,7 +6,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event"
 import { ConfigProvider } from "antd"
 import { openModelSelector } from "../playground-cockpit-actions"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from "vitest"
 
 import { AssistantSelect } from "@/components/Common/AssistantSelect"
 import { PlaygroundEmpty } from "../PlaygroundEmpty"
@@ -950,7 +950,8 @@ vi.mock("~/store/webui", () => ({
 }))
 
 vi.mock("@/hooks/useConnectionState", () => ({
-  useConnectionState: () => playgroundFormConnectionState,
+  useConnectionState: (select?: (state: typeof playgroundFormConnectionState) => unknown) =>
+    select ? select(playgroundFormConnectionState) : playgroundFormConnectionState,
   useIsConnected: () => true
 }))
 
@@ -1045,7 +1046,8 @@ vi.mock("~/hooks/keyboard", () => ({
   useFocusShortcuts: vi.fn()
 }))
 
-vi.mock("@/hooks/useKeyboardShortcuts", () => ({
+vi.mock("@/hooks/useKeyboardShortcuts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useKeyboardShortcuts")>()),
   isMac: false
 }))
 
@@ -1244,7 +1246,7 @@ vi.mock("../ComposerToolbar", async importOriginal => {
     toolsButton?: React.ReactNode
     sendControl?: React.ReactNode
     contextItems?: { label?: React.ReactNode; value?: React.ReactNode }[]
-    rolePlayActions?: { onOpenRolePlaySetup: () => void }
+    rolePlayActions?: { onOpenRolePlaySetup?: () => void }
     setSelectedSystemPrompt?: (id: string | undefined) => void
   }) => (
     <div data-testid="composer-toolbar">
@@ -2101,7 +2103,6 @@ const prepareQualifiedSceneSource = (
     config: {
       serverUrl: "http://localhost:8000",
       authMode: "single-user",
-      apiKey: "original-selection-key",
       expectedSingleUserApiKeyScope: "original-selection-scope"
     },
     userId: null
@@ -2285,7 +2286,7 @@ const openActualSceneDrawer = async (
   await waitFor(() => expect(notes).toHaveValue(original.value.notes))
   await waitFor(() =>
     expect(
-      screen.getByRole("button", { name: "Apply", exact: true })
+      screen.getByRole("button", { name: "Apply" })
     ).toBeEnabled()
   )
   fireEvent.change(notes, { target: { value: "Staged connected Scene" } })
@@ -2331,7 +2332,7 @@ describe("PlaygroundForm role-play starter", () => {
     modelCatalogQueryOptions.loading = true
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
-    const sends = within(view.container).getAllByRole("button", { name: "Send message", exact: true })
+    const sends = within(view.container).getAllByRole("button", { name: "Send message" })
     for (const send of sends) {
       expect(send).toBeDisabled()
       expect(send).toHaveAttribute("title", "Loading models…")
@@ -2353,7 +2354,7 @@ describe("PlaygroundForm role-play starter", () => {
     modelCatalogQueryOptions.loading = true
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
-      for (const send of within(view.container).getAllByRole("button", { name: "Send message", exact: true })) expect(send).toBeEnabled()
+      for (const send of within(view.container).getAllByRole("button", { name: "Send message" })) expect(send).toBeEnabled()
     } finally { view.unmount() }
   })
 
@@ -2846,7 +2847,7 @@ describe("PlaygroundForm role-play starter", () => {
     const alias = mismatch === "unacknowledged" ? "raw-unacknowledged-13679" : await mirror.linkServerChatMirror({ chatId: mismatch === "CID" ? "other-native" : f.source.serverChatId!, title: "Foreign alias", ownerKey: mismatch === "owner" ? "other-owner" : mirror.serverChatMirrorOwnerKey({ requestScope: f.requestScope }), scope: mismatch === "scope" ? { type: "workspace", workspaceId: "7" } : { type: "global" } })
     try {
       act(() => { f.source.historyId = alias; f.view.rerender(<PlaygroundForm droppedFiles={[]} />) })
-      expect(screen.getByRole("button", { name: "Apply", exact: true })).toBeDisabled()
+      expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled()
       expect(sceneBucket.records.get(f.key)).toEqual(f.original)
       expect(saveActorSettingsMock).not.toHaveBeenCalled()
     } finally { f.view.unmount() }
@@ -2860,15 +2861,15 @@ describe("PlaygroundForm role-play starter", () => {
     const persist = sceneBucket.set.getMockImplementation()!
     if (phase === "held save") sceneBucket.set.mockImplementationOnce(async (...args) => { await held.promise; return persist(...args) })
     try {
-      if (phase === "held save") { await f.user.click(screen.getByRole("button", { name: "Apply", exact: true })); await waitFor(() => expect(sceneBucket.set).toHaveBeenCalledOnce()) }
+      if (phase === "held save") { await f.user.click(screen.getByRole("button", { name: "Apply" })); await waitFor(() => expect(sceneBucket.set).toHaveBeenCalledOnce()) }
       act(() => { f.source.historyId = alias; f.view.rerender(<PlaygroundForm droppedFiles={[]} />) })
       if (phase === "staged") {
         await waitFor(() => expect(screen.getByRole("textbox", { name: "Scene notes" })).toHaveValue("Staged connected Scene"))
-        await f.user.click(screen.getByRole("button", { name: "Apply", exact: true }))
+        await f.user.click(screen.getByRole("button", { name: "Apply" }))
       }
       await act(async () => { held.resolve(); await held.promise })
-      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Role-play setup", exact: true })).not.toBeInTheDocument())
-      expect(sceneBucket.records.get(f.key)?.value.notes).toBe("Staged connected Scene")
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Role-play setup" })).not.toBeInTheDocument())
+      expect(sceneBucket.records.get(f.key)).toMatchObject({ value: { notes: "Staged connected Scene" } })
       expect(f.source.chatDraftAddress).toBe(f.address)
       expect(f.source.chatDraftRevision).toBe(f.revision)
     } finally { held.resolve(); await Promise.allSettled(nativeSetupFixture.drawerApplications); f.view.unmount() }
@@ -2879,7 +2880,7 @@ describe("PlaygroundForm role-play starter", () => {
     const f = await openActualSceneDrawer("native", { unavailableFreshModel: true })
     const initialScope = nativeSetupFixture.settings!.activeSettingsScope
     try {
-      await f.user.click(screen.getByRole("button", { name: "Apply", exact: true }))
+      await f.user.click(screen.getByRole("button", { name: "Apply" }))
       await act(async () => { await nativeSetupFixture.selectionApply })
       expect(saveActorSettingsMock).toHaveBeenCalledOnce()
       expect(sceneBucket.records.get(f.key)).toEqual(expect.objectContaining({
@@ -2906,7 +2907,7 @@ describe("PlaygroundForm role-play starter", () => {
       const f = await openActualSceneDrawer(kind)
       try {
         await f.user.click(
-          screen.getByRole("button", { name: "Apply", exact: true })
+          screen.getByRole("button", { name: "Apply" })
         )
         await act(async () => {
           await nativeSetupFixture.selectionApply
@@ -2971,7 +2972,7 @@ describe("PlaygroundForm role-play starter", () => {
         ).toBeEnabled()
         await f.user.click(screen.getByRole("button", { name: "Clear behavior" }))
         await f.user.click(
-          screen.getByRole("button", { name: "Apply", exact: true })
+          screen.getByRole("button", { name: "Apply" })
         )
         await waitFor(() => expect(casKey).toBe(f.key))
         expect(saveActorSettingsMock).toHaveBeenCalledOnce()
@@ -3069,7 +3070,7 @@ describe("PlaygroundForm role-play starter", () => {
     nativeSetupFixture.repeatActionStarted = true
     try {
       await f.user.click(
-        screen.getByRole("button", { name: "Apply", exact: true })
+        screen.getByRole("button", { name: "Apply" })
       )
       await act(async () => {
         await nativeSetupFixture.selectionApply
@@ -3112,7 +3113,7 @@ describe("PlaygroundForm role-play starter", () => {
       try {
         if (boundary === "during preparation") {
           await f.user.click(
-            screen.getByRole("button", { name: "Apply", exact: true })
+            screen.getByRole("button", { name: "Apply" })
           )
           await waitFor(() =>
             expect(nativeSetupFixture.snapshot).toHaveBeenCalledOnce()
@@ -3143,7 +3144,7 @@ describe("PlaygroundForm role-play starter", () => {
         expect(f.source.chatDraftRevision).toBe(f.revision)
         if (boundary === "before Apply") {
           await f.user.click(
-            screen.getByRole("button", { name: "Apply", exact: true })
+            screen.getByRole("button", { name: "Apply" })
           )
           expect(nativeSetupFixture.drawerApplications).toHaveLength(0)
         } else {
@@ -3176,7 +3177,7 @@ describe("PlaygroundForm role-play starter", () => {
     )
     try {
       await f.user.click(
-        screen.getByRole("button", { name: "Apply", exact: true })
+        screen.getByRole("button", { name: "Apply" })
       )
       await act(async () => {
         await expect(nativeSetupFixture.selectionApply).rejects.toThrow(
@@ -3189,7 +3190,7 @@ describe("PlaygroundForm role-play starter", () => {
         "Settings could not be applied"
       )
       await f.user.click(
-        screen.getByRole("button", { name: "Apply", exact: true })
+        screen.getByRole("button", { name: "Apply" })
       )
       await act(async () => {
         await nativeSetupFixture.selectionApply
@@ -3312,7 +3313,7 @@ describe("PlaygroundForm role-play starter", () => {
       })
       try {
         await f.user.click(
-          screen.getByRole("button", { name: "Apply", exact: true })
+          screen.getByRole("button", { name: "Apply" })
         )
         await waitFor(() => expect(saveActorSettingsMock).toHaveBeenCalledOnce())
         expect(receipt.events).toHaveLength(0)
@@ -3761,7 +3762,7 @@ describe("PlaygroundForm role-play starter", () => {
         )
         expect(f.original.value.isEnabled).toBe(false)
         await f.user.click(
-          screen.getByRole("button", { name: "Apply", exact: true })
+          screen.getByRole("button", { name: "Apply" })
         )
         if (nonempty) {
           await act(async () => {
@@ -5395,7 +5396,7 @@ describe("PlaygroundForm role-play starter", () => {
     await user.click(trigger)
     const customization = screen.getByRole("region", { name: "Composer tools" })
     expect(customization).toBeVisible()
-    const buddy = within(customization).getByRole("button", { name: "Buddy & Persona", hidden: true })
+    const buddy = within(customization).getByRole("button", { name: "Avatar", hidden: true })
     expect(buddy).toBeVisible()
     expect(within(screen.getByRole("region", { name: "Prompts & people" })).getByRole("button", { name: "Role-play setup" })).toBeVisible()
   })
@@ -7070,7 +7071,7 @@ describe("PlaygroundForm role-play starter", () => {
       <PlaygroundForm droppedFiles={[]} mobileCockpitModeActive />
       <div role="dialog"><button onClick={() => useBuddyManagementStore.getState().conversationSettings?.()}>Edit conversation settings</button></div>
     </>)
-    const trigger = screen.getByRole("button", { name: "Buddy & Persona" })
+    const trigger = screen.getByRole("button", { name: "Avatar" })
     expect(trigger).toBeVisible()
     await user.click(trigger)
     expect(useBuddyManagementStore.getState()).toMatchObject({ open: true, target: { scope_type: "conversation", scope_id: "mobile-chat" } })
@@ -7129,8 +7130,30 @@ describe("PlaygroundForm role-play starter", () => {
   ] as const)(
     "detaches through the real Form before one selection write for %s",
     async (path) => {
+      const startedAt = performance.now()
+      let phase = "opening-preview"
+      let identityReleased = false
+      let applicationSettled = false
+      let cleanupStarted = false
+      onTestFailed(() => {
+        try {
+          console.info("[role-play-startup-progress]", JSON.stringify({
+            path,
+            phase,
+            elapsedMs: Math.round(performance.now() - startedAt),
+            identityReleased,
+            applicationSettled,
+            cleanupStarted,
+            selectionWrites: selectedAssistantMock.setSelectedAssistant.mock.calls.length,
+            sceneReads: nativeSetupFixture.scene.mock.calls.length,
+            sceneWrites: saveActorSettingsMock.mock.calls.length
+          }))
+        } catch {
+          // Keep the original failure if diagnostic output is unavailable.
+        }
+      })
       const kind = path === "legacy character startup" ? "character" : null
-      const identity = kind ? { kind, id: "new-identity", name: "New identity" } : null
+      const identity = kind ? { kind: "character" as const, id: "new-identity", name: "New identity" } : null
       if (kind === null)
         prepareQualifiedSceneSource("native", "chat-original")
       else playgroundFormMessageOptionState.value.serverChatId = "chat-original"
@@ -7162,6 +7185,7 @@ describe("PlaygroundForm role-play starter", () => {
       const held = sceneSelectionGate<void>()
       selectedAssistantMock.setSelectedAssistant.mockReturnValueOnce(held.promise)
       const { view, apply } = await openOwnedStartupPreview()
+      phase = "waiting-for-selection"
       let application: Promise<unknown> | undefined
       try {
         act(() => {
@@ -7172,6 +7196,7 @@ describe("PlaygroundForm role-play starter", () => {
             selectedAssistantMock.setSelectedAssistant
           ).toHaveBeenCalledOnce()
         )
+        phase = "asserting-detachment"
         expect(
           playgroundFormMessageOptionState.value.setServerChatId
         ).toHaveBeenCalledWith(null)
@@ -7183,18 +7208,25 @@ describe("PlaygroundForm role-play starter", () => {
           expect(saveActorSettingsMock).not.toHaveBeenCalled()
         }
         let accepted: unknown
+        phase = "waiting-for-application"
         await act(async () => {
           held.resolve(undefined)
+          identityReleased = true
           accepted = await application
+          applicationSettled = true
         })
+        phase = "asserting-acceptance"
         expect(accepted).toBe(true)
         expect(
           screen.queryByRole("button", { name: "Apply saved template" })
         ).not.toBeInTheDocument()
       } finally {
+        cleanupStarted = true
         view.unmount()
         held.resolve(undefined)
+        identityReleased = true
         await Promise.allSettled([application])
+        applicationSettled = true
       }
     }
   )
@@ -7506,7 +7538,7 @@ describe("PlaygroundForm role-play starter", () => {
     rerender(form(null))
     expect(onSubmitMock).not.toHaveBeenCalled()
     expect(composer).toHaveValue("Keep this B02 question.")
-    const send = within(screen.getByTestId("composer-inline-send-control")).getByRole("button", { name: "Send message", exact: true }) as HTMLButtonElement
+    const send = within(screen.getByTestId("composer-inline-send-control")).getByRole("button", { name: "Send message" }) as HTMLButtonElement
     const recoveredForm = (screen.getByTestId("composer-textarea") as HTMLTextAreaElement).form!
     expect(send).toBeEnabled()
     expect(send.type).toBe("submit")

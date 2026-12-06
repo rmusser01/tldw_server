@@ -252,12 +252,11 @@ def _install_config_validation_adapter_boundary(
         raising=False,
     )
     monkeypatch.setattr(
-        config_info_mod,
-        "load_server_config_snapshot",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot",
         snapshot_loader,
         raising=False,
     )
-    monkeypatch.setattr(byok_testing, "_is_test_mode", lambda: False)
+    monkeypatch.setattr(byok_testing, "is_test_context", lambda: False)
     monkeypatch.setattr(
         byok_testing,
         "get_registry",
@@ -572,7 +571,7 @@ class TestListConfiguredProviders:
             "tldw_Server_API.app.core.config_llm_providers.get_api_keys",
             return_value={},
         ):
-            response = await list_configured_providers()
+            response = await list_configured_providers({})
 
         assert hasattr(response, "providers")
         assert hasattr(response, "any_configured")
@@ -592,7 +591,7 @@ class TestListConfiguredProviders:
             "tldw_Server_API.app.core.config_llm_providers.get_api_keys",
             return_value={"openai": "sk-test-12345678"},
         ):
-            response = await list_configured_providers()
+            response = await list_configured_providers({})
 
         openai_item = next(p for p in response.providers if p.name == "openai")
         assert openai_item.configured is True
@@ -608,7 +607,7 @@ class TestListConfiguredProviders:
             "tldw_Server_API.app.core.config_llm_providers.get_api_keys",
             return_value={},
         ):
-            response = await list_configured_providers()
+            response = await list_configured_providers({})
 
         ollama = next(p for p in response.providers if p.name == "ollama")
         assert ollama.configured is True
@@ -625,7 +624,7 @@ class TestListConfiguredProviders:
             "tldw_Server_API.app.core.config_llm_providers.get_api_keys",
             return_value={},
         ):
-            response = await list_configured_providers()
+            response = await list_configured_providers({})
 
         for provider_name in ("custom-openai-api", "custom-openai-api-2", "custom-openai-api-99"):
             provider = next(p for p in response.providers if p.name == provider_name)
@@ -650,7 +649,7 @@ class TestListConfiguredProviders:
             "tldw_Server_API.app.core.config_llm_providers.get_api_keys",
             return_value={},
         ):
-            response = await list_configured_providers()
+            response = await list_configured_providers({})
 
         assert response.any_configured is False
 
@@ -663,7 +662,7 @@ class TestListConfiguredProviders:
             "tldw_Server_API.app.core.config_llm_providers.get_api_keys",
             return_value={"openai": full_key},
         ):
-            response = await list_configured_providers()
+            response = await list_configured_providers({})
 
         openai_item = next(p for p in response.providers if p.name == "openai")
         assert openai_item.key_hint is not None
@@ -1666,8 +1665,7 @@ class TestValidateProviderKey:
             calls=http_calls,
         )
         monkeypatch.setattr(
-            config_info_mod,
-            "load_server_config_snapshot",
+            "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot",
             lambda: {
                 "openai_api": {
                     "api_key": "sk-server-key-must-not-dispatch",

@@ -64,6 +64,10 @@ def _same_slides_jobs_key(left: object, right: object) -> bool:
     )
 
 
+class WorkerLeaseLost(Exception):
+    """A handler stopped after losing its lease and has no result to finalize."""
+
+
 class WorkerTerminalizationConflict(Exception):
     """Raised when the exact terminal CAS cannot bind to the acquired job."""
 
@@ -861,6 +865,7 @@ class WorkerSDK:
                 try:
                     finalized = self.jm.fail_job(
                         job_id,
+                        expected_uuid=str(job_row.get("uuid") or ""),
                         error=str(exc),
                         retryable=retryable,
                         backoff_seconds=backoff_s,
@@ -868,8 +873,7 @@ class WorkerSDK:
                         lease_id=lease_id_str,
                         completion_token=(
                             lease_id_str
-                            if self.cfg.bind_completion_token
-                            or is_truthy(os.getenv("JOBS_REQUIRE_COMPLETION_TOKEN"))
+                            if self.cfg.bind_completion_token or is_truthy(os.getenv("JOBS_REQUIRE_COMPLETION_TOKEN"))
                             else None
                         ),
                         enforce=enforce,
@@ -962,6 +966,8 @@ class WorkerSDK:
                 try:
                     with llm_call_root(job.get("owner_user_id")):
                         result = await handler(job)
+                except WorkerLeaseLost:
+                    continue
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:

@@ -20,6 +20,8 @@ from tldw_Server_API.app.core.Metrics import increment_counter
 from tldw_Server_API.app.core.Security import egress as egress_policy
 from tldw_Server_API.app.core.Web_Scraping.filters import RobotsFilter
 
+from .runtime.controls import ParentStop
+
 _Mode = Literal["compat", "strict"]
 
 
@@ -138,10 +140,15 @@ def decide_web_outbound_policy_sync(
     source: str,
     stage: str,
     config: dict[str, Any] | None = None,
+    configured_endpoint: egress_policy.ConfiguredEndpointScope | None = None,
 ) -> WebOutboundPolicyDecision:
     """Evaluate outbound policy for synchronous callers without robots fetching."""
     mode = get_web_outbound_policy_mode(config)
-    raw = evaluate_url_policy(url)
+    raw = (
+        egress_policy.evaluate_url_policy(url, configured_endpoint=configured_endpoint)
+        if configured_endpoint is not None
+        else evaluate_url_policy(url)
+    )
     if not getattr(raw, "allowed", False):
         return _decision(
             False,
@@ -210,6 +217,8 @@ async def decide_web_outbound_policy(
             stage=stage,
             source=source,
         )
+    except ParentStop:
+        raise
     except Exception as exc:  # pragma: no cover - explicit behavior covered by monkeypatched tests
         logger.bind(
             source=source,

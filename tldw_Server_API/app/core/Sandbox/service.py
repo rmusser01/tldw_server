@@ -759,18 +759,23 @@ class SandboxService:
         status = self._orch.get_run(run_id)
         if status is None or status.phase not in (RunPhase.starting, RunPhase.running):
             raise RuntimeError("sandbox_execution_no_longer_active")
+        expected_backend_id: str | None = None
         if status.runtime == RuntimeType.docker:
-            status.backend_id = f"tldw-sbx-{run_id}"
+            expected_backend_id = f"tldw-sbx-{run_id}"
+            status.backend_id = expected_backend_id
         elif status.runtime == RuntimeType.lima:
-            status.backend_id = f"tldw-sbx-{run_id[:12]}"
+            expected_backend_id = f"tldw-sbx-{run_id[:12]}"
+            status.backend_id = expected_backend_id
         else:
-            status.backend_id = run_id
+            status.backend_id = None
         status.backend_owner = self._backend_host_identity()
         self._orch.update_run(run_id, status)
         persisted = self._orch.get_run(run_id)
         if (
-            persisted is None or persisted.phase not in (RunPhase.starting, RunPhase.running)
-            or persisted.backend_id != status.backend_id or persisted.backend_owner != status.backend_owner
+            persisted is None
+            or persisted.phase not in (RunPhase.starting, RunPhase.running)
+            or persisted.backend_id != expected_backend_id
+            or persisted.backend_owner != status.backend_owner
         ):
             raise RuntimeError("sandbox_backend_identity_not_persisted")
         lease_seconds = self._effective_claim_lease_seconds()
@@ -2130,9 +2135,7 @@ class SandboxService:
                             dr = DockerRunner()
                             ws = self._orch.get_session_workspace_path(spec.session_id) if spec.session_id else None
                             real = self._run_with_claim_lease(
-                                status.id,
-                                lambda: dr.start_run(status.id, spec, ws),
-                                spec=spec,
+                                status.id, lambda: dr.start_run(status.id, spec, ws), spec=spec,
                             )
                             real.id = status.id
                             # Merge results
@@ -2187,9 +2190,7 @@ class SandboxService:
                         return admitted
                     self._apply_admitted_status(status, admitted)
                     real = self._run_with_claim_lease(
-                        status.id,
-                        lambda: dr.start_run(status.id, spec, ws),
-                        spec=spec,
+                        status.id, lambda: dr.start_run(status.id, spec, ws), spec=spec,
                     )
                     real.id = status.id
                     status.phase = real.phase
@@ -2231,9 +2232,7 @@ class SandboxService:
                             fr = FirecrackerRunner()
                             ws = self._orch.get_session_workspace_path(spec.session_id) if spec.session_id else None
                             real = self._run_with_claim_lease(
-                                status.id,
-                                lambda: fr.start_run(status.id, spec, ws),
-                                spec=spec,
+                                status.id, lambda: fr.start_run(status.id, spec, ws), spec=spec,
                             )
                             real.id = status.id
                             status.phase = real.phase
@@ -2270,9 +2269,7 @@ class SandboxService:
                         return admitted
                     self._apply_admitted_status(status, admitted)
                     real = self._run_with_claim_lease(
-                        status.id,
-                        lambda: fr.start_run(status.id, spec, ws),
-                        spec=spec,
+                        status.id, lambda: fr.start_run(status.id, spec, ws), spec=spec,
                     )
                     real.id = status.id
                     status.phase = real.phase
@@ -2322,8 +2319,7 @@ class SandboxService:
                             ws = self._orch.get_session_workspace_path(spec.session_id) if spec.session_id else None
                             real = self._run_with_claim_lease(
                                 status.id,
-                                lambda: self._start_lima_run_with_execution_preflight(status.id, spec, ws),
-                                spec=spec,
+                                lambda: self._start_lima_run_with_execution_preflight(status.id, spec, ws), spec=spec,
                             )
                             real.id = status.id
                             status.phase = real.phase
@@ -2372,8 +2368,7 @@ class SandboxService:
                     try:
                         real = self._run_with_claim_lease(
                             status.id,
-                            lambda: self._start_lima_run_with_execution_preflight(status.id, spec, ws),
-                            spec=spec,
+                            lambda: self._start_lima_run_with_execution_preflight(status.id, spec, ws), spec=spec,
                         )
                     except (SandboxPolicy.RuntimeUnavailable, SandboxPolicy.PolicyUnsupported) as e:
                         logger.warning(f"Lima execution preflight rejected run: {e}")

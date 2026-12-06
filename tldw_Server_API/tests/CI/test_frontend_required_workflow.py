@@ -1,11 +1,15 @@
 import json
 import os
+import re
 import shutil
 import subprocess  # nosec B404 - exercises the repository-owned CI guard in a scratch directory
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tldw_Server_API.tests.CI.test_admin_ui_vitest_ratchet_workflow import _evaluate_flat_expression
 
 
 def test_frontend_required_enforces_strict_shared_security_boundaries() -> None:
@@ -16,7 +20,7 @@ def test_frontend_required_enforces_strict_shared_security_boundaries() -> None:
         for step in data["jobs"]["frontend-required"]["steps"]
         if step.get("name") == "Run strict shared-boundary typecheck"
     )
-    assert step["if"] == "needs.changes.outputs.tldw_frontend_changed == 'true'"
+    assert step["if"] == "inputs.tldw_frontend_changed == 'true'"
     assert step["working-directory"] == "apps/tldw-frontend"
     assert step["run"] == "bunx tsc --project tsconfig.strict.json"
     assert not step.get("continue-on-error", False)
@@ -31,7 +35,7 @@ def test_frontend_required_gates_webui_typecheck() -> None:
     step = next(
         step for step in data["jobs"]["frontend-required"]["steps"] if step.get("name") == "Run WebUI typecheck"
     )
-    assert step["if"] == "needs.changes.outputs.tldw_frontend_changed == 'true'"
+    assert step["if"] == "inputs.tldw_frontend_changed == 'true'"
     assert step["working-directory"] == "apps/tldw-frontend"
     assert step["run"] == "bun run typecheck --incremental false"
     assert not step.get("continue-on-error", False)
@@ -87,7 +91,7 @@ def test_frontend_required_does_not_publish_or_enforce_license_policy() -> None:
     step_names = {step.get("name") for step in steps}
     workflow_text = workflow_path.read_text(encoding="utf-8")
 
-    assert checkout["if"] == "needs.changes.outputs.frontend_changed == 'true'"
+    assert checkout["if"] == "inputs.frontend_changed == 'true'"
     assert checkout["with"]["fetch-depth"] == 0
     assert "Enforce temporary frontend licensing contribution freeze" not in step_names
     assert "check_frontend_license_gate.py" not in workflow_text
@@ -102,15 +106,14 @@ def test_frontend_required_fails_closed_on_unit_shard_outcomes() -> None:
     unit_job = jobs["frontend-unit-tests"]
     final_job = jobs["frontend-required"]
 
-    assert "needs.admission.outputs.should_run == 'true'" in unit_job["if"]
-    assert "needs.changes.result == 'success'" in unit_job["if"]
-    assert "needs.changes.outputs.tldw_frontend_changed == 'true'" in unit_job["if"]
-    assert "needs.await_license.outputs.license_passed == 'true'" in unit_job["if"]
-    assert final_job["needs"] == ["changes", "admission", "frontend-unit-tests", "await_license"]
+    # The orchestrator runs this lane only after its license wait passed and its change detection
+    # succeeded (TASK-15788), so the shards need only the dev-PR exclusion and their path flag.
+    assert " ".join(unit_job["if"].split()) == "github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'"
+    assert final_job["needs"] == ["frontend-unit-tests"]
 
     guard = next(step for step in final_job["steps"] if step.get("name") == "Require frontend unit shard success")
     assert guard["env"] == {
-        "TLDW_FRONTEND_CHANGED": "${{ needs.changes.outputs.tldw_frontend_changed }}",
+        "TLDW_FRONTEND_CHANGED": "${{ inputs.tldw_frontend_changed }}",
         "UNIT_SHARDS_RESULT": "${{ needs.frontend-unit-tests.result }}",
     }
     assert '"$TLDW_FRONTEND_CHANGED" == "false"' in guard["run"]
@@ -140,38 +143,94 @@ def test_frontend_coverage_reports_both_package_owned_suites() -> None:
     data = yaml.safe_load(Path(".github/workflows/frontend-required.yml").read_text())
     jobs = data["jobs"]
     webui = next(
-        step for step in jobs["frontend-required"]["steps"]
+        step
+        for step in jobs["frontend-required"]["steps"]
         if step.get("name") == "Run all WebUI-owned tests with coverage"
     )
     assert webui["working-directory"] == "apps/tldw-frontend"
     assert not webui.get("continue-on-error", False)
     coverage = jobs["shared-ui-coverage"]
     shards = coverage["strategy"]["matrix"]["shard"]
-    assert shards == list(range(1, len(shards) + 1))
-    run = next(step for step in coverage["steps"] if step.get("name") == "Run shared UI coverage shard")
+    assert shards == list(range(1, 33))
+    assert coverage["strategy"]["max-parallel"] == 8
+    assert coverage["timeout-minutes"] == 25
+    run = next(
+        step
+        for step in coverage["steps"]
+        if step.get("name") == "Run shared UI coverage shard"
+    )
     assert run["working-directory"] == "apps/packages/ui"
-    assert "--shard=" in run["run"]
+    assert "--shard=${{ matrix.shard }}/32" in run["run"]
+    assert run["timeout-minutes"] == 17
+    assert coverage["name"] == "shared-ui-coverage (${{ matrix.shard }}/32)"
+    upload = next(
+        step
+        for step in coverage["steps"]
+        if step.get("name") == "Upload shared UI coverage blob"
+    )
+    assert (
+        upload["with"]["path"]
+        == "apps/packages/ui/.vitest-reports/blob-${{ matrix.shard }}-32.json"
+    )
     assert "--exclude" not in run["run"]
     assert "timeout --kill-after=30s 15m" in run["run"]
     assert "shared-ui-coverage-report" not in jobs["frontend-required"]["needs"]
     report = jobs["shared-ui-coverage-report"]
     assert "shared-ui-coverage" in report["needs"]
     assert "needs.shared-ui-coverage.result == 'success'" in report["if"]
-    guard = next(step for step in report["steps"] if step.get("name") == "Validate coverage shards")
+    download = next(
+        step for step in report["steps"] if step.get("name") == "Download shared UI coverage blobs"
+    )
+    assert upload["if"] == "always() && !cancelled()"  # nosec B101
+    for outcome, expected_name in (
+        ("failure", "failed-shared-ui-coverage-blob-29"),
+        ("success", "shared-ui-coverage-blob-29"),
+    ):
+        context = {f"steps.{run['id']}.outcome": outcome, "matrix.shard": "29"}
+        name = upload["with"]["name"]
+        for expression in re.findall(r"\$\{\{[^}]+\}\}", name):
+            name = name.replace(expression, str(_evaluate_flat_expression(expression, context)))
+        assert name == expected_name  # nosec B101
+        assert fnmatchcase(name, download["with"]["pattern"]) == (outcome == "success")  # nosec B101
+    guard = next(
+        step
+        for step in report["steps"]
+        if step.get("name") == "Validate coverage shards"
+    )
     assert int(guard["env"]["SHARD_COUNT"]) == len(shards)
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("missing", [None, 1, 8, 16])
-def test_shared_coverage_merge_rejects_missing_shards(tmp_path: Path, missing: int | None) -> None:
+@pytest.mark.parametrize(
+    "missing,empty",
+    [
+        (None, False),
+        (1, False),
+        (8, False),
+        (16, False),
+        (32, False),
+        (1, True),
+        (16, True),
+        (32, True),
+    ],
+)
+def test_shared_coverage_merge_rejects_missing_shards(
+    tmp_path: Path, missing: int | None, empty: bool
+) -> None:
     """Native Vitest accepts partial blob sets; our boundary must reject them."""
     data = yaml.safe_load(Path(".github/workflows/frontend-required.yml").read_text())
     report = data["jobs"]["shared-ui-coverage-report"]
-    guard = next(step for step in report["steps"] if step.get("name") == "Validate coverage shards")
+    guard = next(
+        step
+        for step in report["steps"]
+        if step.get("name") == "Validate coverage shards"
+    )
     count = int(guard["env"]["SHARD_COUNT"])
     for shard in range(1, count + 1):
-        if shard != missing:
-            (tmp_path / f"blob-{shard}-{count}.json").write_text("{}")
+        if shard != missing or empty:
+            (tmp_path / f"blob-{shard}-{count}.json").write_text(
+                "" if shard == missing else "{}"
+            )
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("Workflow guard requires bash")

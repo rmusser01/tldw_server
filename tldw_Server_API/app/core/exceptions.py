@@ -16,6 +16,7 @@ from loguru import logger
 from .exception_types import (  # noqa: F401 - centralized compatibility exports.
     PersonaArtworkValidationError,
     PromptCatalogError,
+    ProviderUsageReservationError,
 )
 
 if TYPE_CHECKING:
@@ -184,6 +185,99 @@ class APIKeyRotationRejected(ValueError, TransactionPassthroughError):
 
     def __init__(self) -> None:
         super().__init__("API key not found or unauthorized")
+
+
+class APIKeySuspendedError(APIKeyRotationRejected):
+    """The source key is suspended after an account lock; the owner must restore it first."""
+
+    def __init__(self) -> None:
+        ValueError.__init__(self, "API key is suspended")
+
+
+# AuthNZ re-exports these bases so foundation code need not import AuthNZ.
+class UserRegistrationException(Exception):
+    """Base exception for user registration system."""
+
+
+class DatabaseError(UserRegistrationException):
+    """Base database exception."""
+
+
+class RollbackSignal(Exception):
+    """Trusted control-flow signal that requires transaction rollback."""
+
+
+class MembershipWriterContractError(ValueError):
+    """Raised when membership planning input violates the closed contract."""
+
+    def __init__(self) -> None:
+        super().__init__("Invalid membership writer contract.")
+
+
+class OfflineMigrationContextRejected(MembershipWriterContractError):
+    """Raised when an offline-only context reaches a serving boundary."""
+
+    def __init__(self) -> None:
+        ValueError.__init__(
+            self,
+            "Offline migration membership context is unavailable while serving.",
+        )
+
+
+class MembershipWriteError(UserRegistrationException):
+    """Base class for sanitized runtime membership-write failures."""
+
+
+class MembershipReadError(UserRegistrationException):
+    """A membership-state read failed without exposing backend details."""
+
+    def __init__(self) -> None:
+        super().__init__("Membership state could not be read.")
+
+
+class MembershipAuthorizationError(MembershipWriteError):
+    """The persisted actor authority is insufficient for the locked scopes."""
+
+    def __init__(self) -> None:
+        super().__init__("Membership write is not authorized.")
+
+
+class MembershipScopeNotFound(MembershipWriteError):
+    """A requested organization or team is absent or inactive."""
+
+    def __init__(self) -> None:
+        super().__init__("Membership scope was not found.")
+
+
+class MembershipTargetNotFound(MembershipWriteError):
+    """A requested target user is absent."""
+
+    def __init__(self) -> None:
+        super().__init__("Membership target was not found.")
+
+
+class MembershipParentRequired(MembershipWriteError):
+    """A team-add target lacks an active parent-organization membership."""
+
+    def __init__(self) -> None:
+        super().__init__("Active parent organization membership is required.")
+
+
+class MembershipPreflightChanged(MembershipWriteError):
+    """Database-derived lock inputs changed before all locks were held."""
+
+    def __init__(self) -> None:
+        super().__init__("Membership write preconditions changed.")
+
+
+class _MembershipScopeDeletionRetry(RollbackSignal):
+    """Private signal forcing scope-deletion retry after transaction rollback."""
+
+
+class ProviderCredentialAliasConflictError(
+    ValueError, UserRegistrationException, TransactionPassthroughError
+):
+    """Raised when more than one legacy alias row exists for one provider."""
 
 
 class BuiltinCharacterSeedError(TransactionPassthroughError):
@@ -832,16 +926,6 @@ class _ParseDeadlineExceeded(Exception):
     pass
 
 
-# AuthNZ's base errors live here so foundation code can subclass them, and
-# core/AuthNZ/exceptions.py re-exports them (TASK-13950.12).
-class UserRegistrationException(Exception):
-    """Base exception for user registration system"""
-
-
-class DatabaseError(UserRegistrationException):
-    """Base database exception"""
-
-
 class AudioQuotaStoreUnavailable(DatabaseError):
     """Raised when canonical audio daily-minute quota storage is unavailable."""
 
@@ -921,6 +1005,11 @@ class ChatConfigurationError(ChatAPIError):
             "provider_configuration_invalid",
             "missing_provider_credentials",
             "provider_model_inventory_unavailable",
+            # An admin provider override refused the call at the provider base class (TASK-15581).
+            "provider_disabled",
+            "model_not_allowed",
+            "model_denied",
+            "credential_store_unavailable",
         }
     )
 
@@ -1012,6 +1101,7 @@ class ProviderCredentialTerminalError(RuntimeError):
             "provider_unavailable",
             "provider_disabled",
             "model_not_allowed",
+            "model_denied",
         }
     )
 
@@ -1068,6 +1158,14 @@ class SchemaReadinessError(RuntimeError):
     Messages are fixed operator-facing reasons, never row data, so transaction
     boundaries that sanitize other failures pass this reason through.
     """
+
+
+class PGUsageSchemaError(SchemaReadinessError, TransactionPassthroughError):
+    """A hard usage-schema failure that must survive transaction translation."""
+
+    def __init__(self) -> None:
+        """Expose a fixed readiness code without native failure data."""
+        super().__init__("AUTHNZ_PG_USAGE_SCHEMA_NOT_READY")
 
 
 def exception_type_chain(error: BaseException, *, limit: int = 6) -> str:
@@ -1458,6 +1556,14 @@ class IngestionSourceValidationError(ValidationError):
     """Raised when an ingestion source payload fails validation."""
 
 
+# The scraper preserves the original asyncio cancellation and attaches its verified persistence state.
+WEB_CRAWL_CANCELLED_BEFORE_SAVE = "web_crawl_cancelled_before_save"
+
+
+class WebCrawlFailedBeforeSave(HTTPException):
+    """The crawl ended with no successful article before Media persistence began."""
+
+
 class IngestionSourceSchemaError(RuntimeError):
     """Raised when the ingestion-source schema definition is incomplete."""
 
@@ -1748,6 +1854,16 @@ class SharedWorkspaceGenerationFailed(SharedWorkspaceChatServiceError):
 
     def __init__(self) -> None:
         super().__init__("Shared workspace generation is temporarily unavailable.")
+
+
+class SharedWorkspaceGenerationRefused(SharedWorkspaceChatServiceError):
+    """Raised when moderation refused the grounded prompt or answer (the route answers 400)."""
+
+    code = "llm_policy_refused"
+    retryable = False
+
+    def __init__(self) -> None:
+        super().__init__("The shared workspace question was refused by moderation policy.")
 
 
 class _SharedWorkspaceDataUnavailable(SharedWorkspaceChatServiceError):
@@ -2171,3 +2287,11 @@ class LLMPolicyRefusal(HTTPException):
 
     def __init__(self, detail: str) -> None:
         super().__init__(status_code=400, detail=detail)
+
+
+class WebAnalysisRefusedBeforeSave(LLMPolicyRefusal):
+    """Web analysis was refused before the persistent scraper attempted a Media write."""
+
+    def __init__(self, refusal: LLMPolicyRefusal) -> None:
+        super().__init__(refusal.detail)
+        self.headers = refusal.headers
