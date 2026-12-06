@@ -87,7 +87,7 @@ def test_cram_list_uses_each_decks_actual_scheduler_settings(cram_db, scheduler)
     db = cram_db
     settings = {"sm2_plus": {"new_steps_minutes": [2, 25]}}
     if scheduler == "fsrs":
-        settings = {"fsrs": {"enable_fuzz": False, "target_retention": 0.85}}
+        settings = {"fsrs": {"enable_fuzz": False, "target_retention": 0.85, "maximum_interval_days": 25}}
     deck = db.flashcard_store.add_deck(
         "Configured preview", scheduler_type="fsrs" if scheduler == "fsrs" else "sm2_plus", scheduler_settings=settings
     )
@@ -117,7 +117,8 @@ def test_cram_list_uses_each_decks_actual_scheduler_settings(cram_db, scheduler)
         else:
             assert due.json()["card"]["scheduler_type"] == "fsrs"
             days = int(_minutes(actual.json()) / 1440)
-            assert due.json()["card"]["next_intervals"]["good"] == f"{days} days"
+            assert days == 25
+            assert due.json()["card"]["next_intervals"]["good"] == "25 days"
         assert listed.json()["items"][0]["next_intervals"] == due.json()["card"]["next_intervals"]
         assert listed.json()["items"][0]["scheduler_type"] == due.json()["card"]["scheduler_type"]
 

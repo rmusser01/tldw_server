@@ -27,6 +27,7 @@ overlay.
   - `make start-docker-single`
   - `make verify-docker-single`
   - First start in `single_user` mode auto-generates a secure `SINGLE_USER_API_KEY` if missing/placeholder and runs `AuthNZ.initialize --non-interactive` only when `/app/Databases/.authnz_initialized_single_user` is absent in the attached Docker volume.
+  - To prepare the host configuration separately, run `make quickstart-docker-bootstrap`. It publishes the whole env file with owner-only permissions. Fresh single-user keys use the same format as the setup wizard. An existing legacy key is retained. For production, migrate it or explicitly set `TLDW_ALLOW_LEGACY_SINGLE_USER_KEY=true` for a qualifying existing key.
   - If that marker exists in the volume, AuthNZ initialization is skipped on container restart; it runs again only if the volume is replaced or the marker is removed.
 - Start (multi-user, Postgres users DB):
   - `export ADMIN_USERNAME=tldw-admin`

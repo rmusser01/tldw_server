@@ -109,6 +109,7 @@ from tldw_Server_API.app.core.Utils.base64url import decode_opaque_cursor_segmen
 from tldw_Server_API.app.core.Workflows import RunMode, WorkflowEngine, WorkflowScheduler
 from tldw_Server_API.app.core.Workflows.adapters._common import artifacts_base_dir, is_subpath
 from tldw_Server_API.app.core.Workflows.adapters._registry import get_parallelizable
+from tldw_Server_API.app.core.Workflows.adapters.evaluation._config import QuizEvaluateConfig
 from tldw_Server_API.app.core.Workflows.adapters.research._config import (
     DEEP_RESEARCH_CANONICAL_BUNDLE_FIELDS,
     DeepResearchConfig,
@@ -3499,6 +3500,42 @@ async def control_run(
     return {"ok": True, "result": result}
 
 
+def _build_step_type_entries(steps: list[Any], schemas: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge selected adapter Pydantic schemas into the lightweight step-types payload."""
+    # Import only these catalog models. A full registry lookup also loads unrelated
+    # worker categories and their optional model dependencies on a read-only request.
+    from tldw_Server_API.app.core.Workflows.adapters.media import _config as media
+    from tldw_Server_API.app.core.Workflows.adapters.video import _config as video
+
+    file_steps = {
+        "media_ingest": media.MediaIngestConfig,
+        "pdf_extract": media.PDFExtractConfig,
+        "ocr": media.OCRConfig,
+        "video_trim": video.VideoTrimConfig,
+        "video_concat": video.VideoConcatConfig,
+        "video_convert": video.VideoConvertConfig,
+        "video_thumbnail": video.VideoThumbnailConfig,
+        "video_extract_frames": video.VideoExtractFramesConfig,
+        "subtitle_generate": video.SubtitleGenerateConfig,
+        "subtitle_translate": video.SubtitleTranslateConfig,
+        "subtitle_burn": video.SubtitleBurnConfig,
+    }
+    for name, model in file_steps.items():
+        schemas.setdefault(name, {"min_engine_version": "0.1.0"}).update(model.model_json_schema())
+    out = []
+    for s in steps:
+        sch = schemas.get(s.name, {"type": "object", "additionalProperties": True, "min_engine_version": "0.1.0"})
+        out.append({
+            "name": s.name,
+            "description": s.description,
+            "schema": sch,
+            "example": sch.get("example", {}),
+            "min_engine_version": sch.get("min_engine_version", "0.1.0"),
+            "capabilities": s.capability.to_dict(),
+        })
+    return out
+
+
 @router.get(
     "/step-types",
     # Capability disclosure: the server's step catalogue and shipped templates.
@@ -3522,6 +3559,7 @@ async def list_step_types():
     steps = reg.list()
     # Minimal schemas (can be expanded incrementally)
     schemas = {
+        "quiz_evaluate": QuizEvaluateConfig.model_json_schema(),
         "prompt": {
             "type": "object",
             "properties": {
@@ -3894,18 +3932,7 @@ async def list_step_types():
             "min_engine_version": "0.1.3"
         },
     }
-    out = []
-    for s in steps:
-        sch = schemas.get(s.name, {"type": "object", "additionalProperties": True, "min_engine_version": "0.1.0"})
-        out.append({
-            "name": s.name,
-            "description": s.description,
-            "schema": sch,
-            "example": sch.get("example", {}),
-            "min_engine_version": sch.get("min_engine_version", "0.1.0"),
-            "capabilities": s.capability.to_dict(),
-        })
-    return out
+    return _build_step_type_entries(steps, schemas)
 
 
 @router.get(

@@ -11,6 +11,11 @@ from .connector_base import BaseConnector
 from .sync_adapter import FileSyncChange, FileSyncWebhookSubscription
 
 
+def _has_facet(item: dict[str, Any], name: str) -> bool:
+    """Graph represents present facets as objects, including empty objects."""
+    return isinstance(item.get(name), dict)
+
+
 class OneDriveConnector(BaseConnector):
     name = "onedrive"
     _DEFAULT_WEBHOOK_LIFETIME_HOURS = 24
@@ -132,7 +137,7 @@ class OneDriveConnector(BaseConnector):
         )
         params: dict[str, Any] | None = None if cursor else {
             "$top": max(1, min(int(page_size), 200)),
-            "$select": "id,name,size,lastModifiedDateTime,webUrl,eTag,cTag,parentReference,file,folder",
+            "$select": "id,name,size,lastModifiedDateTime,webUrl,eTag,cTag,parentReference,file,folder,deleted",
         }
         resp = await afetch(
             method="GET",
@@ -150,7 +155,7 @@ class OneDriveConnector(BaseConnector):
                 await close()
         items: list[dict[str, Any]] = []
         for item in data.get("value") or []:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or _has_facet(item, "deleted"):
                 continue
             items.append(
                 {
@@ -159,7 +164,7 @@ class OneDriveConnector(BaseConnector):
                     "size": int(item.get("size") or 0),
                     "modifiedTime": item.get("lastModifiedDateTime"),
                     "webUrl": item.get("webUrl"),
-                    "is_folder": bool(item.get("folder")),
+                    "is_folder": _has_facet(item, "folder"),
                     "mimeType": ((item.get("file") or {}).get("mimeType")),
                     "parentReference": item.get("parentReference") or {},
                 }
@@ -204,7 +209,7 @@ class OneDriveConnector(BaseConnector):
             if not remote_id:
                 continue
             parent_reference = item.get("parentReference") or {}
-            if item.get("deleted"):
+            if _has_facet(item, "deleted"):
                 changes.append(
                     FileSyncChange(
                         event_type="deleted",
@@ -235,7 +240,7 @@ class OneDriveConnector(BaseConnector):
                         "size": int(item.get("size") or 0),
                         "remote_url": item.get("webUrl"),
                         "last_modified": item.get("lastModifiedDateTime"),
-                        "is_folder": bool(item.get("folder")),
+                        "is_folder": _has_facet(item, "folder"),
                     },
                 )
             )
@@ -279,8 +284,8 @@ class OneDriveConnector(BaseConnector):
             "remote_path": parent_reference.get("path"),
             "drive_id": parent_reference.get("driveId"),
             "last_modified": item.get("lastModifiedDateTime"),
-            "deleted": bool(item.get("deleted")),
-            "is_folder": bool(item.get("folder")),
+            "deleted": _has_facet(item, "deleted"),
+            "is_folder": _has_facet(item, "folder"),
         }
 
     async def download_file(self, account: dict[str, Any], file_id: str, **kwargs: Any) -> bytes:

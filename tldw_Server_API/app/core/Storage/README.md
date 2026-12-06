@@ -70,8 +70,17 @@ If ownership is mixed or uncertain, keep the source intact and reconcile against
 each profile's file records first. There is no automatic legacy-root fallback,
 copy or deletion. A path change cannot recover an already-missing blob.
 
-The optional orphan cleanup service has its own root configuration; this factory
-change does not redirect or enable that deletion service.
+The optional original-file cleanup service uses the same filesystem root as the
+writer. It checks each owner's existing SQLite database or the shared PostgreSQL
+Media owner inventory, including soft-deleted registrations. Call
+`cleanup_orphaned_files(dry_run=True)` to count eligible files. A normal run
+checks references and file identity again before unlinking an old original.
+Empty directories stay in place. The result reports the number selected and
+removed, bytes reclaimed and skipped owner scopes. A degraded run can still
+reclaim files for verified owners. Owner discovery failures preserve the entire
+tree. Directory traversal requires descriptor-relative filesystem access with
+no-follow support. On platforms without it the service reports degraded and
+preserves the files. The periodic scheduler remains opt-in.
 
 ### State And Operations
 

@@ -73,6 +73,16 @@ offline or self-hosted model deployments.
   `tests/LLM_Local/test_llamacpp_acquisition_api.py`, and
   `tests/LLM_Local/test_llamacpp_acquisition_jobs_worker.py`.
 
+## Llamafile downloads
+
+A refresh keeps the installed executable or model readable until its replacement
+is ready. The handler stages each transfer on the destination filesystem, checks
+the configured SHA-256 digest, and applies executable permissions before replacing
+the file. Overlapping successful refreshes publish in completion order. Cancellation
+waits for the current transfer or file preparation to finish before removing that
+attempt's temporary files. ZIP releases need space for the archive and its extracted
+executable alongside the current installation.
+
 ## Gotchas
 
 - Local process management is OS- and port-sensitive. Tests should use fakes or

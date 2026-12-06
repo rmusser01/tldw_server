@@ -979,11 +979,9 @@ class NextTokenCapture:
         probs = [t["probability"] for t in top_tokens]
         analysis["entropy"] = -sum(p * math.log(p) for p in probs if p > 0)
 
-        # Calculate cumulative probabilities
-        if len(probs) >= 3:
-            analysis["cumulative_top3"] = sum(probs[:3])
-        if len(probs) >= 5:
-            analysis["cumulative_top5"] = sum(probs[:5])
+        # Providers may return fewer alternatives than requested.
+        analysis["cumulative_top3"] = sum(probs[:3])
+        analysis["cumulative_top5"] = sum(probs[:5])
 
         # Determine concentration level
         if analysis["top_probability"] > 0.8:

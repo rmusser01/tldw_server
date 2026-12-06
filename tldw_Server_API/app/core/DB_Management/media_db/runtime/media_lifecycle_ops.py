@@ -7,6 +7,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
     DatabaseError,
@@ -19,6 +20,47 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
 
+def _mark_active_media_deleted(db: Any, conn: Any, media_id: int, timestamp: str) -> dict[str, Any] | None:
+    """Tombstone a single active, ordinary row and return its previous identity/version."""
+    select = (
+        "SELECT uuid, version FROM Media WHERE id = ? AND deleted = 0 "
+        "AND system_operation_id IS NULL"
+    )
+    update = "UPDATE Media SET deleted = 1, last_modified = ?, version = ?, client_id = ? "
+    if db.backend_type == BackendType.POSTGRESQL:
+        # Reading id/version in an UPDATE predicate also applies SELECT policy
+        # to its new row. Position the update on the caller's locked, visible
+        # row without reading back the hidden tombstone.
+        db._execute_with_connection(
+            conn,
+            "DECLARE tldw_media_soft_delete_target NO SCROLL CURSOR FOR " + select + " FOR UPDATE",
+            (media_id,),
+        )
+        row = db._fetchone_with_connection(conn, "FETCH NEXT FROM tldw_media_soft_delete_target")
+        if row is not None:
+            updated = db._execute_with_connection(
+                conn,
+                update + "WHERE CURRENT OF tldw_media_soft_delete_target",
+                (timestamp, row["version"] + 1, db.client_id),
+            )
+        # On a SQL failure the transaction rolls back its non-holdable cursor.
+        db._execute_with_connection(conn, "CLOSE tldw_media_soft_delete_target")
+        if row is None:
+            return None
+    else:
+        row = db._fetchone_with_connection(conn, select, (media_id,))
+        if row is None:
+            return None
+        updated = db._execute_with_connection(
+            conn,
+            update + "WHERE id = ? AND version = ? AND system_operation_id IS NULL",
+            (timestamp, row["version"] + 1, db.client_id, media_id, row["version"]),
+        )
+    if updated.rowcount == 0:
+        raise ConflictError(entity="Media", identifier=media_id)
+    return row
+
+
 def soft_delete_media(self: Any, media_id: int, cascade: bool = True) -> bool:
     """Soft delete a media row and optionally cascade to linked child rows."""
     current_time = self._get_current_utc_timestamp_str()
@@ -29,12 +71,7 @@ def soft_delete_media(self: Any, media_id: int, cascade: bool = True) -> bool:
 
     try:
         with self.transaction() as conn:
-            media_info = self._fetchone_with_connection(
-                conn,
-                "SELECT uuid, version FROM Media WHERE id = ? AND deleted = 0 "
-                "AND system_operation_id IS NULL",
-                (media_id,),
-            )
+            media_info = _mark_active_media_deleted(self, conn, media_id, current_time)
             if not media_info:
                 logger.warning(
                     f"Cannot soft delete: Media ID {media_id} not found or already deleted."
@@ -43,15 +80,6 @@ def soft_delete_media(self: Any, media_id: int, cascade: bool = True) -> bool:
 
             media_uuid, current_media_version = media_info["uuid"], media_info["version"]
             new_media_version = current_media_version + 1
-
-            update_cursor = self._execute_with_connection(
-                conn,
-                "UPDATE Media SET deleted = 1, last_modified = ?, version = ?, client_id = ? "
-                "WHERE id = ? AND version = ? AND system_operation_id IS NULL",
-                (current_time, new_media_version, client_id, media_id, current_media_version),
-            )
-            if update_cursor.rowcount == 0:
-                raise ConflictError(entity="Media", identifier=media_id)  # noqa: TRY301
 
             delete_payload = {
                 "uuid": media_uuid,

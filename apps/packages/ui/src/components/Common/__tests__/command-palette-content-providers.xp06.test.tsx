@@ -52,7 +52,12 @@ describe("useCommandPaletteContentProviders (XP-06)", () => {
     vi.clearAllMocks()
     mocks.searchConversationsWithMeta.mockResolvedValue({
       chats: [
-        { id: "c1", title: "Explain LoRA", created_at: "2026-01-01T00:00:00Z" },
+        {
+          id: "c1",
+          title: "Explain LoRA",
+          created_at: "2026-01-01T00:00:00Z",
+          match_snippet: "…fine-tune with **LoRA** `adapters`."
+        },
         { id: "c2", title: "", created_at: "2026-01-02T00:00:00Z" }
       ],
       total: 2
@@ -94,6 +99,10 @@ describe("useCommandPaletteContentProviders (XP-06)", () => {
     expect(items.map((entry) => [entry.category, entry.label, entry.targetPath])).toEqual([
       ["chat", "Explain LoRA", "/chat?chat=c1"],
       ["chat", "Untitled chat", "/chat?chat=c2"]
+    ])
+    expect(items.map((entry) => entry.description)).toEqual([
+      "…fine-tune with LoRA adapters.",
+      undefined
     ])
 
     act(() => items[0].action())

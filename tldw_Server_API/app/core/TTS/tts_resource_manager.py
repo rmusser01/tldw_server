@@ -3,6 +3,7 @@
 #
 # Imports
 import asyncio
+import concurrent.futures
 import gc
 import os
 import sys
@@ -1127,92 +1128,155 @@ class TTSResourceManager:
         }
 
 
-# Global resource manager instance
+@dataclass(slots=True)
+class _ManagerLifecycleState:
+    """Mutable lifecycle state kept off module globals."""
+
+    # Keep ownership through partial startup or shutdown so cleanup can be retried.
+    shutdown: Optional[tuple[TTSResourceManager, asyncio.AbstractEventLoop]] = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    transition: Optional[concurrent.futures.Future[None]] = None
+
+
+# The manager is visible to callers only after startup and until shutdown starts.
 _resource_manager: Optional[TTSResourceManager] = None
-_manager_lock = asyncio.Lock()
+_manager_state = _ManagerLifecycleState()
+
+
+@asynccontextmanager
+async def _manager_lifecycle():
+    """Serialize cold starts and resets, including callers on successive event loops."""
+    while True:
+        with _manager_state.lock:
+            previous = _manager_state.transition
+            if previous is None:
+                transition = _manager_state.transition = concurrent.futures.Future()
+                break
+        # Each caller waits in its own loop. Cancelling a waiter must not cancel the transition.
+        await asyncio.shield(asyncio.wrap_future(previous))
+    try:
+        yield
+    finally:
+        with _manager_state.lock:
+            _manager_state.transition = None
+        transition.set_result(None)
+
+
+def _auto_model_cache_limit() -> int:
+    """Best-effort default cache size for mixed hardware deployments."""
+    # In test/minimal app mode, avoid probing torch to prevent heavy/fragile imports.
+    if os.getenv("MINIMAL_TEST_APP", "").lower() in {"1", "true", "yes", "y", "on"}:
+        return 1
+    if os.getenv("TLDW_TEST_MODE", "").lower() in {"1", "true", "yes", "y", "on"}:
+        return 1
+    try:
+        import torch
+    except Exception:
+        return 1
+    try:
+        if hasattr(torch, "backends") and torch.backends.mps.is_available():
+            return 1
+    except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
+        pass
+    try:
+        if torch.cuda.is_available():
+            try:
+                props = torch.cuda.get_device_properties(0)
+                total_gb = float(getattr(props, "total_memory", 0)) / (1024 ** 3)
+                return 2 if total_gb >= 16.0 else 1
+            except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
+                return 1
+    except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
+        return 1
+    return 1
+
+def _default_resource_config() -> Optional[dict[str, Any]]:
+    """Resolve configuration and any automatic hardware limit once for a cold start."""
+    try:
+        from .tts_config import get_tts_config
+        tts_cfg = get_tts_config()
+        perf = tts_cfg.performance
+        cache_limit = getattr(perf, "model_cache_max_entries", None)
+        if cache_limit is None:
+            cache_limit = _auto_model_cache_limit()
+        return {
+            "memory_warning_threshold": perf.memory_warning_threshold,
+            "memory_critical_threshold": perf.memory_critical_threshold,
+            "max_connections": perf.max_connections_per_provider,
+            "connection_timeout": perf.connection_timeout,
+            "model_cache_max_entries": cache_limit,
+        }
+    except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
+        return None
 
 
 def get_existing_resource_manager() -> Optional[TTSResourceManager]:
-    """Return the global resource manager only when it already exists."""
+    """Return the ready global manager without starting or waiting for it."""
     return _resource_manager
+
+
+async def _finish_manager_shutdown() -> None:
+    """Close resources on their owning loop and retain failed cleanup for retry."""
+    if _manager_state.shutdown is None:
+        return
+    manager, owner = _manager_state.shutdown
+    if owner is asyncio.get_running_loop() or not owner.is_running():
+        await manager.shutdown()
+    else:
+        # The running owner must cancel and await its own monitor, sessions and HTTP clients.
+        coro = manager.shutdown()
+        try:
+            remote = asyncio.run_coroutine_threadsafe(coro, owner)
+        except RuntimeError:
+            coro.close()
+            if owner.is_running():
+                raise
+            await manager.shutdown()
+        else:
+            done = asyncio.wrap_future(remote)
+            try:
+                await asyncio.shield(done)
+            except asyncio.CancelledError:
+                # Keep the lifecycle gate until remote cleanup completes.
+                await done
+                _manager_state.shutdown = None
+                raise
+    _manager_state.shutdown = None
 
 
 async def get_resource_manager(config: Optional[dict[str, Any]] = None) -> TTSResourceManager:
-    """
-    Get or create the global TTS resource manager.
-
-    Args:
-        config: Configuration for resource management
-
-    Returns:
-        TTSResourceManager instance
-    """
+    """Get the ready manager, or start one using the first caller's configuration."""
     global _resource_manager
+    ready = _resource_manager
+    if ready is not None:
+        return ready
 
-    def _auto_model_cache_limit() -> int:
-        """Best-effort default cache size for mixed hardware deployments."""
-        # In test/minimal app mode, avoid probing torch to prevent heavy/fragile imports.
-        if os.getenv("MINIMAL_TEST_APP", "").lower() in {"1", "true", "yes", "y", "on"}:
-            return 1
-        if os.getenv("TLDW_TEST_MODE", "").lower() in {"1", "true", "yes", "y", "on"}:
-            return 1
-        try:
-            import torch
-        except Exception:
-            return 1
-        try:
-            if hasattr(torch, "backends") and torch.backends.mps.is_available():
-                return 1
-        except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
-            pass
-        try:
-            if torch.cuda.is_available():
+    async with _manager_lifecycle():
+        if _resource_manager is None:
+            await _finish_manager_shutdown()
+            candidate = TTSResourceManager(_default_resource_config() if config is None else config)
+            _manager_state.shutdown = (candidate, asyncio.get_running_loop())
+            try:
+                await candidate.initialize()
+            except BaseException:
                 try:
-                    props = torch.cuda.get_device_properties(0)
-                    total_gb = float(getattr(props, "total_memory", 0)) / (1024 ** 3)
-                    return 2 if total_gb >= 16.0 else 1
-                except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
-                    return 1
-        except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
-            return 1
-        return 1
-
-    if config is None:
-        try:
-            from .tts_config import get_tts_config
-            tts_cfg = get_tts_config()
-            perf = tts_cfg.performance
-            cache_limit = getattr(perf, "model_cache_max_entries", None)
-            if cache_limit is None:
-                cache_limit = _auto_model_cache_limit()
-            config = {
-                "memory_warning_threshold": perf.memory_warning_threshold,
-                "memory_critical_threshold": perf.memory_critical_threshold,
-                "max_connections": perf.max_connections_per_provider,
-                "connection_timeout": perf.connection_timeout,
-                "model_cache_max_entries": cache_limit,
-            }
-        except _TTS_RESOURCE_NONCRITICAL_EXCEPTIONS:
-            config = None
-
-    if _resource_manager is None:
-        async with _manager_lock:
-            if _resource_manager is None:
-                _resource_manager = TTSResourceManager(config)
-                await _resource_manager.initialize()
-                logger.info("Global TTS Resource Manager created")
-
-    return _resource_manager
+                    await _finish_manager_shutdown()
+                except Exception:
+                    logger.warning("Failed to clean up partially initialized TTS resource manager")
+                raise
+            _resource_manager = candidate
+            logger.info("Global TTS Resource Manager created")
+        return _resource_manager
 
 
 async def close_resource_manager():
-    """Close the global resource manager"""
+    """Withdraw the ready manager, then shut it down before a replacement starts."""
     global _resource_manager
-
-    if _resource_manager:
-        await _resource_manager.shutdown()
+    async with _manager_lifecycle():
         _resource_manager = None
-        logger.info("Global TTS Resource Manager closed")
+        if _manager_state.shutdown is not None:
+            await _finish_manager_shutdown()
+            logger.info("Global TTS Resource Manager closed")
 
 
 # Alias for compatibility

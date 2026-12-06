@@ -84,6 +84,9 @@ This document outlines provider-specific paper search endpoints under `/api/v1/p
     - Analysis: `perform_analysis` (bool), `summarize_recursively` (bool), `api_name`, `custom_prompt`, `system_prompt`
     - Metadata: `enrich_metadata` (bool; defaults true) - fetches `oai_dc` from PMC OAI-PMH to enrich `title/author/ids/license`, embeds the JSON in analysis content, and stores a safe JSON payload in `DocumentVersions.safe_metadata`
 
+- `POST /api/v1/paper-search/ingest/by-doi` and DOI-only items in `POST /api/v1/paper-search/ingest/batch` store the extracted PDF text and a JSON object containing the DOI, provider and resolved PDF URL. When chunking is enabled, the Media DB stores the processor's excerpts separately with their verified character offsets. An extraction warning can still produce a document if it contains usable text.
+- Older PDF processor results can supply `transcript` or `text`. For results containing only chunks, contiguous character ranges reconstruct the document, including overlaps. Chunks with no position information retain the legacy paragraph separator. Inconsistent ranges or an empty extraction produce a failed item, or HTTP 422 for standalone DOI ingestion.
+
 ## Provider Adapters
 
 - `core/Third_Party/Arxiv.py` (existing)

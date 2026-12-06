@@ -81,6 +81,12 @@ Dry-run cleanup requests are intentionally not persisted as idempotent mutations
 | `POST` | `/packs/{pack_id}/slots/{slot_id}/retry` | Retry generation for one slot. |
 | `POST` | `/packs/{pack_id}/items/{item_id}/regenerate` | Regenerate one item variant. |
 
+## Restoring Pack Relationships
+
+Import preview checks slot dependencies and background-to-depth links before an import writes pack data. A v1 archive can list a dependent before its parent. Duplicate source IDs, missing references and circular slot dependencies prevent import.
+
+A trusted restore translates each depth companion's parent to the destination background. When updating a pack, it can reconnect an already matched depth image whose parent is missing. A conflicting local parent blocks the update. Untrusted imports preserve the review state and links of matched assets and apply the usual review rules to new items.
+
 ## Pack Setup
 
 Create a pack:
@@ -191,6 +197,25 @@ configuration check. Refreshing/reopening the entire page does not preserve
 unacknowledged client keys. Accepted generation batches now store a versioned
 recipe; recovery after a crash between output persistence and job completion
 remains tracked in issue #2021.
+
+Supply `slot_ids` and `variant_count` at the top level of the Start request.
+Either key inside `options` returns HTTP 422. Other options are accepted.
+
+Start, Retry, and direct uploads share the pack item limit. Each accepted
+variant occupies one place before its worker starts. A completed image keeps
+one place. Cancellation and terminal failure release unused places. A request
+that would exceed the limit returns HTTP 400. Replaying an accepted request
+with its idempotency key reuses the existing reservation.
+
+For historical batches that lack a saved recipe, the first safe fanout records
+slot IDs and counts using the persisted controls, recorded totals, owned slots,
+and any existing child jobs. It pins the queue for remaining children so
+concurrent or restarted parents share Jobs idempotency. Existing children
+remain on their original queues. Later fanout reuses those pairs. Conflicting
+evidence stops dispatch. Edits made before this first recovery can be
+indistinguishable when they preserve the recorded totals and no child job
+identifies the original slot. After a partial enqueue, a recoverable legacy
+batch retains places for dispatched work and reacquires the rest before replay.
 
 Start generation:
 
