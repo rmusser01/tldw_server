@@ -6,6 +6,12 @@ import {
   ChevronRight,
 } from 'lucide-react'
 import { bgRequest } from '@/services/background-proxy'
+import {
+  deleteManualNoteLink,
+  emptyNotesTrash as emptyNotesTrashApi,
+  purgeDeletedNote as purgeDeletedNoteApi,
+  searchNotesByTitle
+} from '@/services/notes-workspace'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useServerOnline } from '@/hooks/useServerOnline'
 import { useDebounce } from '@/hooks/useDebounce'
@@ -865,31 +871,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     refetchOnWindowFocus: false,
     staleTime: 30_000,
     queryFn: async () => {
-      const params = new URLSearchParams({
-        query: debouncedManualLinkSearchQuery,
-        title_only: 'true',
-        limit: '20'
-      })
-      const response = await bgRequest<
-        Array<{ id?: string | number; title?: string }> |
-        { items?: Array<{ id?: string | number; title?: string }>; notes?: Array<{ id?: string | number; title?: string }>; results?: Array<{ id?: string | number; title?: string }> }
-      >({
-        path: `/api/v1/notes/search/?${params.toString()}`,
-        method: 'GET'
-      })
-      const rows = Array.isArray(response)
-        ? response
-        : Array.isArray(response?.items)
-          ? response.items
-          : Array.isArray(response?.notes)
-            ? response.notes
-            : Array.isArray(response?.results)
-              ? response.results
-              : []
+      const rows = await searchNotesByTitle(debouncedManualLinkSearchQuery, 20)
       return rows
         .map((row) => ({
-          id: normalizeGraphNoteId(row?.id),
-          title: String(row?.title || '').trim()
+          id: normalizeGraphNoteId(row.id),
+          title: row.title
         }))
         .filter((row): row is { id: string; title: string } => Boolean(row.id))
     }
@@ -1258,27 +1244,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       if (!ok) return
       ed.setManualLinkDeletingEdgeId(edgeId)
       try {
-        let expectedVersion: number | null = null
-        try {
-          const linkDetail = await bgRequest<{ version?: number; edge?: { version?: number } }>({
-            path: `/api/v1/notes/links/${encodeURIComponent(edgeId)}` as any,
-            method: 'GET' as any
-          })
-          const candidate = linkDetail?.version ?? linkDetail?.edge?.version
-          if (typeof candidate === 'number' && Number.isFinite(candidate)) {
-            expectedVersion = candidate
-          }
-        } catch {
-          // Legacy servers without GET /links/{id} proceed without expected_version.
-        }
-        const deletePath =
-          expectedVersion != null
-            ? `/api/v1/notes/links/${encodeURIComponent(edgeId)}?expected_version=${encodeURIComponent(String(expectedVersion))}`
-            : `/api/v1/notes/links/${encodeURIComponent(edgeId)}`
-        await bgRequest<any>({
-          path: deletePath as any,
-          method: 'DELETE' as any
-        })
+        await deleteManualNoteLink(edgeId)
         message.success('Manual link removed')
         ed.setGraphMutationTick((current) => current + 1)
       } catch (error: any) {
@@ -1606,19 +1572,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     const operation = beginNoteMutation()
     try {
       const ownedRequest = await operation.requestOptions()
-      const res = await bgRequest<{
-        purged?: boolean
-        sync_retention_active?: boolean
-        message?: string
-      }>({
-        ...ownedRequest,
-        path: `${notePath(target)}/purge`,
-        method: 'DELETE',
-        headers: {
-          ...ownedRequest.headers,
-          'expected-version': String(expectedVersion),
-        },
-      })
+      const res = await purgeDeletedNoteApi(target, expectedVersion, ownedRequest)
       operation.requireCurrent()
       dismissNotesUndo(target)
       await operation.refetch()
@@ -1662,15 +1616,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     const operation = beginNoteMutation()
     try {
       const ownedRequest = await operation.requestOptions()
-      const res = await bgRequest<{
-        purged_count?: number
-        sync_retention_active?: boolean
-        message?: string
-      }>({
-        ...ownedRequest,
-        path: '/api/v1/notes/trash/empty',
-        method: 'POST',
-      })
+      const res = await emptyNotesTrashApi(ownedRequest)
       operation.requireCurrent()
       list.clearBulkSelection()
       await operation.refetch()
@@ -3044,12 +2990,17 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   }, [isMobileViewport])
 
   // Keep /notes?view=tasks synchronized with the Tasks scope (ADR-142).
+  const prevInitialViewModeRef = React.useRef<string | null | undefined>(initialViewMode)
   React.useEffect(() => {
+    const prev = prevInitialViewModeRef.current
+    prevInitialViewModeRef.current = initialViewMode
     if (initialViewMode === 'tasks' && list.listViewMode !== 'tasks') {
       if (list.listMode !== 'active') {
         void ed.switchListMode('active')
       }
       list.setListViewMode('tasks')
+    } else if (prev === 'tasks' && initialViewMode == null && list.listViewMode === 'tasks') {
+      list.setListViewMode('list')
     }
   }, [initialViewMode]) // eslint-disable-line react-hooks/exhaustive-deps
 

@@ -1,5 +1,5 @@
 import type { NotesGraphEdge } from "@/services/note-graph-suggestions"
-import { bgRequest } from "@/services/background-proxy"
+import { fetchGraphOrphanNoteIds } from "@/services/notes-workspace"
 import { useDebounce } from "@/hooks/useDebounce"
 import { useQuery } from "@tanstack/react-query"
 import { Tooltip } from "antd"
@@ -191,29 +191,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
     retry: false,
     refetchOnWindowFocus: false,
     staleTime: 30_000,
-    queryFn: async () => {
-      const response = await bgRequest<{
-        items?: Array<{ id?: string | number; note_id?: string | number }>
-        notes?: Array<{ id?: string | number; note_id?: string | number }>
-        orphan_note_ids?: Array<string | number>
-      }>({
-        path: "/api/v1/notes/graph/orphans?limit=200",
-        method: "GET"
-      })
-      const ids = new Set<string>()
-      const rows = response?.items ?? response?.notes ?? []
-      for (const row of rows) {
-        const raw = normalizeGraphNoteId(row?.note_id ?? row?.id)
-        if (raw) ids.add(`note:${raw}`)
-      }
-      if (Array.isArray(response?.orphan_note_ids)) {
-        for (const rawId of response.orphan_note_ids) {
-          const raw = normalizeGraphNoteId(rawId)
-          if (raw) ids.add(`note:${raw}`)
-        }
-      }
-      return ids
-    }
+    queryFn: () => fetchGraphOrphanNoteIds(200)
   })
 
   React.useEffect(() => {
@@ -269,7 +247,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
       }
       const orphanNodes = workspace.graph.nodes.filter((node) => {
         if (node.type !== "note") return false
-        if (serverOrphanIds && serverOrphanIds.size > 0) {
+        if (serverOrphanIds != null) {
           return serverOrphanIds.has(node.id)
         }
         return !linkedNoteIds.has(node.id)

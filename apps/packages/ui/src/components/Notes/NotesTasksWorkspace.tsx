@@ -1,6 +1,6 @@
 import React from "react"
 import { Button, Input, Select, Spin, Typography } from "antd"
-import { CheckSquare, ExternalLink, Plus, RefreshCw, RotateCcw, Trash2, AlertTriangle } from "lucide-react"
+import { CheckSquare, ExternalLink, Plus, RefreshCw, Trash2, AlertTriangle } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -11,7 +11,6 @@ import {
   reconcileNoteTasks,
   relinkNoteTask,
   resolveTaskProjectionDrift,
-  restoreNoteTask,
   setNoteTaskStatus,
   updateNoteTask,
   type NoteTask,
@@ -21,7 +20,7 @@ import {
   type NoteTaskProjectionStatus,
   type NoteTaskStatus,
 } from "@/services/notes-tasks"
-import { bgRequest } from "@/services/background-proxy"
+import { fetchNoteDetailSummary } from "@/services/notes-workspace"
 import type { NoteListItem } from "./notes-manager-types"
 
 export interface NotesTasksWorkspaceProps {
@@ -45,6 +44,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   const queryClient = useQueryClient()
   const [statusFilter, setStatusFilter] = React.useState<"all" | NoteTaskStatus>("open")
   const [projectionFilter, setProjectionFilter] = React.useState<"all" | NoteTaskProjectionStatus>("all")
+  const [taskLimit, setTaskLimit] = React.useState<number>(100)
   const [newTaskText, setNewTaskText] = React.useState("")
   const [newTaskNoteId, setNewTaskNoteId] = React.useState<string>(
     selectedNoteId != null ? String(selectedNoteId) : notes[0]?.id != null ? String(notes[0].id) : ""
@@ -71,7 +71,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   }, [newTaskNoteId, notes, selectedNoteId])
 
   const tasksQuery = useQuery({
-    queryKey: ["notes-global-tasks", statusFilter, projectionFilter],
+    queryKey: ["notes-global-tasks", statusFilter, projectionFilter, taskLimit],
     enabled: isOnline,
     retry: false,
     refetchOnWindowFocus: false,
@@ -79,7 +79,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
       listTasks({
         status: statusFilter === "all" ? null : statusFilter,
         projection_status: projectionFilter === "all" ? null : projectionFilter,
-        limit: 100,
+        limit: taskLimit,
       }),
   })
 
@@ -123,10 +123,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     setActionError(null)
     try {
       try {
-        const latestNote = await bgRequest<{ version?: number }>({
-          path: `/api/v1/notes/${encodeURIComponent(newTaskNoteId)}`,
-          method: "GET",
-        })
+        const latestNote = await fetchNoteDetailSummary(newTaskNoteId)
         if (typeof latestNote?.version === "number" && Number.isFinite(latestNote.version)) {
           expectedNoteVersion = latestNote.version
         }
@@ -212,10 +209,12 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   const handleDeleteTask = async (task: NoteTask) => {
     setBusyTaskId(task.id)
     setActionError(null)
+    const recordOnly = task.projection_status === "unlinked"
     try {
       await deleteNoteTask(task.id, {
         expected_task_version: task.version,
-        expected_note_version: task.note?.version ?? null,
+        expected_note_version: recordOnly ? null : (task.note?.version ?? null),
+        ...(recordOnly ? { record_only: true } : {}),
       })
       await refreshTasks()
     } catch (err: any) {
@@ -228,33 +227,42 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     }
   }
 
-  const handleRestoreTask = async (task: NoteTask) => {
-    setBusyTaskId(task.id)
-    setActionError(null)
-    try {
-      await restoreNoteTask(task.id, {
-        expected_task_version: task.version,
-        expected_note_version: task.note?.version ?? null,
-      })
-      await refreshTasks()
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.taskRestoreError", { defaultValue: "Could not restore task." })
-      )
-    } finally {
-      setBusyTaskId(null)
-    }
-  }
-
   const handleRelinkTask = async (task: NoteTask) => {
     setBusyTaskId(task.id)
     setActionError(null)
     try {
+      let noteVersion: number | null =
+        typeof task.note?.version === "number" && Number.isFinite(task.note.version)
+          ? task.note.version
+          : null
+      if (noteVersion == null) {
+        const localNote = notes.find((n) => String(n.id) === String(task.note_id))
+        if (typeof localNote?.version === "number" && Number.isFinite(localNote.version)) {
+          noteVersion = localNote.version
+        }
+      }
+      if (noteVersion == null) {
+        try {
+          const latestNote = await fetchNoteDetailSummary(task.note_id)
+          if (typeof latestNote?.version === "number" && Number.isFinite(latestNote.version)) {
+            noteVersion = latestNote.version
+          }
+        } catch {
+          // Leave null to surface a clear actionable error below.
+        }
+      }
+      if (noteVersion == null) {
+        setActionError(
+          t("option:notesSearch.taskRelinkMissingVersion", {
+            defaultValue: "Could not resolve parent note version to relink this task.",
+          })
+        )
+        return
+      }
       await relinkNoteTask(task.id, {
         note_id: task.note_id,
         expected_task_version: task.version,
-        expected_note_version: task.note?.version ?? null,
+        expected_note_version: noteVersion,
       })
       await refreshTasks()
     } catch (err: any) {
@@ -503,6 +511,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
             })}
           </div>
         ) : (
+          <>
           <ul className="space-y-2" data-testid="notes-tasks-list">
             {tasks.map((task) => {
               const isEditing = editingTaskId === task.id
@@ -564,7 +573,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                         <input
                           type="checkbox"
                           checked={task.status === "done"}
-                          disabled={isBusy || isDeleted}
+                          disabled={isBusy || task.projection_status !== "live"}
                           onChange={() => void handleToggleStatus(task)}
                           className="mt-1 h-4 w-4 accent-primary"
                           aria-label={task.text}
@@ -610,7 +619,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-1">
-                        {!isDeleted && (
+                        {task.projection_status === "live" && (
                           <Button
                             size="small"
                             type="text"
@@ -648,15 +657,10 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                           {t("option:notesSearch.taskReconcileShort", { defaultValue: "Reconcile" })}
                         </Button>
                         {isDeleted ? (
-                          <Button
-                            size="small"
-                            icon={<RotateCcw className="h-3.5 w-3.5" />}
-                            loading={isBusy}
-                            onClick={() => void handleRestoreTask(task)}
-                          >
-                            {t("option:notesSearch.restoreAction", { defaultValue: "Restore" })}
-                          </Button>
-                        ) : (
+                          <span className="px-1.5 py-0.5 text-[11px] text-text-muted">
+                            {t("option:notesSearch.taskDeletedHint", { defaultValue: "Deleted" })}
+                          </span>
+                        ) : task.projection_status === "live" || task.projection_status === "unlinked" ? (
                           <Button
                             size="small"
                             type="text"
@@ -666,7 +670,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                             onClick={() => void handleDeleteTask(task)}
                             aria-label={t("common:delete", { defaultValue: "Delete" })}
                           />
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   )}
@@ -674,6 +678,19 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
               )
             })}
           </ul>
+          {tasks.length >= taskLimit && taskLimit < 500 && (
+            <div className="pt-1 text-center">
+              <Button
+                size="small"
+                loading={tasksQuery.isFetching}
+                onClick={() => setTaskLimit((prev) => Math.min(500, prev + 150))}
+                data-testid="notes-tasks-load-more"
+              >
+                {t("option:notesSearch.tasksLoadMore", { defaultValue: "Load more tasks" })}
+              </Button>
+            </div>
+          )}
+          </>
         )}
 
         {driftNoteId && (

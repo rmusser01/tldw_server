@@ -51,9 +51,12 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
     { id: 'files', label: t('option:notesSearch.inspectorTabFiles', { defaultValue: 'Files' }), visible: hasFiles },
   ]
   const tabs = allTabs.filter((tab) => tab.visible)
+  const effectiveTab: NotesInspectorTab = tabs.some((tab) => tab.id === activeTab)
+    ? activeTab
+    : 'all'
 
   const showSection = (tabId: Exclude<NotesInspectorTab, 'all'>) =>
-    activeTab === 'all' || activeTab === tabId
+    effectiveTab === 'all' || effectiveTab === tabId
 
   return (
     <aside
@@ -87,10 +90,10 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
               key={tab.id}
               type="button"
               role="tab"
-              aria-selected={activeTab === tab.id}
+              aria-selected={effectiveTab === tab.id}
               onClick={() => onTabChange(tab.id)}
               className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                activeTab === tab.id
+                effectiveTab === tab.id
                   ? 'bg-primary text-white'
                   : 'bg-surface2 text-text-muted hover:text-text'
               }`}

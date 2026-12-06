@@ -164,7 +164,7 @@
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 19
+      "count": 17
     }
   },
   "packages/ui/src/components/Notes/hooks/useNotesEditorState.tsx": {

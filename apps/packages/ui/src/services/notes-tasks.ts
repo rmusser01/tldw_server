@@ -173,13 +173,16 @@ export type NoteTaskProjectionDriftResolveRequest = {
 
 export type NoteTaskRestoreRequest = {
   expected_task_version: number
-  expected_note_version?: number | null
+  expected_note_version: number
+  expected_base_server_cursor: number
+  expected_base_revision: number
+  expected_base_hash: string
 }
 
 export type NoteTaskRelinkRequest = {
   note_id: string
   expected_task_version: number
-  expected_note_version?: number | null
+  expected_note_version: number
 }
 
 type QueryValue = string | number | boolean | null | undefined

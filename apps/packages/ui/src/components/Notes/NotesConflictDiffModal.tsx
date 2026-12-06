@@ -1,7 +1,7 @@
 import React from 'react'
 import { Button, Modal, Spin, Typography } from 'antd'
 import { useTranslation } from 'react-i18next'
-import { bgRequest } from '@/services/background-proxy'
+import { fetchNoteDetailSummary } from '@/services/notes-workspace'
 
 export interface NotesConflictDiffModalProps {
   open: boolean
@@ -69,17 +69,7 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
     let active = true
     setLoading(true)
     setError(null)
-    void Promise.resolve(
-      bgRequest<{
-        title?: string
-        content?: string
-        version?: number
-        last_modified?: string
-      }>({
-        path: `/api/v1/notes/${encodeURIComponent(String(noteId))}`,
-        method: 'GET',
-      })
-    )
+    void Promise.resolve(fetchNoteDetailSummary(noteId))
       .then((res) => {
         if (!active) return
         setRemoteNote({

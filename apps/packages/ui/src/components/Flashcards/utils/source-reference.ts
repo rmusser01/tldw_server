@@ -35,7 +35,7 @@ export const getFlashcardSourceMeta = (
     return {
       type,
       label: `Media #${sourceId}`,
-      href: `/media/${encodeURIComponent(sourceId)}/view`,
+      href: `/media?id=${encodeURIComponent(sourceId)}`,
       unavailable: false
     }
   }

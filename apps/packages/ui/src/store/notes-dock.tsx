@@ -252,15 +252,28 @@ export const useNotesDockStore = createWithEqualityFn<NotesDockState>()(
       storage: createJSONStorage(() =>
         typeof window !== "undefined" ? localStorage : createMemoryStorage()
       ),
-      partialize: (state) => ({
-        position: state.position,
-        size: state.size,
-        activeNoteId: state.activeNoteId,
-        // Persist unsaved local drafts across refreshes while excluding in-memory auth scopes.
-        notes: state.notes
-          .filter((note) => note.isDirty || (!note.id && (note.title.trim() || note.content.trim())))
+      partialize: (state) => {
+        // Persist unsaved local drafts across refreshes while excluding in-memory auth scopes
+        // and any server-bound note records so drafts never leak across account changes.
+        const persistedNotes = state.notes
+          .filter((note) => !note.id && (note.isDirty || Boolean(note.title.trim() || note.content.trim())))
           .map(({ requestScope: _scope, originalNote: _orig, ...serializable }) => serializable)
-      })
+        const activeStillPresent = persistedNotes.some((note) => note.localId === state.activeNoteId)
+        return {
+          position: state.position,
+          size: state.size,
+          activeNoteId: activeStillPresent
+            ? state.activeNoteId
+            : persistedNotes[0]?.localId ?? null,
+          notes: persistedNotes
+        }
+      }
     }
   )
 )
+
+if (typeof window !== "undefined") {
+  window.addEventListener("tldw:auth-principal-changed", () => {
+    useNotesDockStore.setState({ notes: [], activeNoteId: null })
+  })
+}

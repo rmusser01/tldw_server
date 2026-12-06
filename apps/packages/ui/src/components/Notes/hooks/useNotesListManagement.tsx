@@ -3,6 +3,11 @@ import type { MessageInstance } from 'antd/es/message/interface'
 import type { QueryClient } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
 import { bgRequest } from '@/services/background-proxy'
+import {
+  createSmartMoodboardApi,
+  removeNoteFromMoodboardApi,
+  updateMoodboardRulesApi
+} from '@/services/notes-workspace'
 import { CAPTURED_NOTE_KEYWORD } from '@/services/note-capture'
 import { getSetting, setSetting } from '@/services/settings/registry'
 import {
@@ -923,10 +928,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       return
     }
     try {
-      await bgRequest({
-        path: `/api/v1/notes/moodboards/${selectedMoodboard.id}/notes/${encodeURIComponent(String(noteId))}` as any,
-        method: "DELETE" as any
-      })
+      await removeNoteFromMoodboardApi(selectedMoodboard.id, noteId)
       if (!isCurrentAuthority(requestOwner)) return
       await refetch()
       if (!isCurrentAuthority(requestOwner)) return
@@ -954,15 +956,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       if (!isCurrentAuthority(requestOwner) || !selectedMoodboard) return
       const expectedVersion = selectedMoodboard.version ?? 1
       try {
-        await bgRequest({
-          path: `/api/v1/notes/moodboards/${selectedMoodboard.id}` as any,
-          method: "PATCH" as any,
-          headers: { "expected-version": String(expectedVersion) } as any,
-          body: {
-            ...(updates.description !== undefined ? { description: updates.description } : {}),
-            ...(updates.smartRule !== undefined ? { smart_rule: updates.smartRule } : {})
-          }
-        })
+        await updateMoodboardRulesApi(selectedMoodboard.id, expectedVersion, updates)
         if (!isCurrentAuthority(requestOwner)) return
         await refetchMoodboards()
         if (!isCurrentAuthority(requestOwner)) return
@@ -992,18 +986,14 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     const notebook = notebookOptions.find((item) => item.id === selectedNotebookId) || null
     if (!notebook) return
     try {
-      const created = await bgRequest<any>({
-        path: "/api/v1/notes/moodboards" as any,
-        method: "POST" as any,
-        body: {
-          name: notebook.name,
-          description: notebook.keywords.length > 0
-            ? `Migrated from saved filter (${notebook.keywords.join(', ')})`
-            : null,
-          smart_rule: notebook.keywords.length > 0
-            ? { keyword_tokens: notebook.keywords }
-            : null
-        }
+      const created = await createSmartMoodboardApi({
+        name: notebook.name,
+        description: notebook.keywords.length > 0
+          ? `Migrated from saved filter (${notebook.keywords.join(', ')})`
+          : null,
+        smart_rule: notebook.keywords.length > 0
+          ? { keyword_tokens: notebook.keywords }
+          : null
       })
       if (!isCurrentAuthority(requestOwner)) return
       const createdId = Number(created?.id)

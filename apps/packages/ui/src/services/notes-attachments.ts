@@ -6,12 +6,15 @@ export type CanonicalAttachmentState = "live" | "tombstoned" | "all"
 
 export type CanonicalNoteAttachment = {
   attachment_id: string
+  dataset_id?: string
   note_id?: string
   file_name: string
   original_file_name?: string
   content_type?: string | null
   size_bytes?: number | null
   blob_hash?: string | null
+  availability?: "available" | "metadata_only" | "missing" | "failed" | "quarantined" | "deleted" | string
+  state?: "live" | "tombstoned" | string
   blob_status?: string | null
   blob_available?: boolean
   deleted?: boolean
@@ -19,6 +22,11 @@ export type CanonicalNoteAttachment = {
   etag?: string
   created_at?: string | null
   last_modified?: string | null
+}
+
+export type CanonicalNoteAttachmentMutationResult = CanonicalNoteAttachment & {
+  idempotent_replay?: boolean
+  item?: CanonicalNoteAttachment
 }
 
 export type CanonicalNoteAttachmentPage = {
@@ -60,8 +68,8 @@ export const renameCanonicalNoteAttachment = async (
   attachmentId: string,
   fileName: string,
   etag?: string
-): Promise<{ item?: CanonicalNoteAttachment; etag?: string }> =>
-  bgRequest<{ item?: CanonicalNoteAttachment; etag?: string }, AllowedPath, "PATCH">({
+): Promise<CanonicalNoteAttachmentMutationResult> =>
+  bgRequest<CanonicalNoteAttachmentMutationResult, AllowedPath, "PATCH">({
     path: toAllowedPath(
       `/api/v1/notes/${encodeId(noteId)}/attachments/by-id/${encodeId(attachmentId)}`
     ),
@@ -77,8 +85,8 @@ export const deleteCanonicalNoteAttachment = async (
   noteId: string | number,
   attachmentId: string,
   etag?: string
-): Promise<{ item?: CanonicalNoteAttachment; etag?: string }> =>
-  bgRequest<{ item?: CanonicalNoteAttachment; etag?: string }, AllowedPath, "DELETE">({
+): Promise<CanonicalNoteAttachmentMutationResult> =>
+  bgRequest<CanonicalNoteAttachmentMutationResult, AllowedPath, "DELETE">({
     path: toAllowedPath(
       `/api/v1/notes/${encodeId(noteId)}/attachments/by-id/${encodeId(attachmentId)}`
     ),
@@ -93,8 +101,8 @@ export const restoreCanonicalNoteAttachment = async (
   noteId: string | number,
   attachmentId: string,
   etag?: string
-): Promise<{ item?: CanonicalNoteAttachment; etag?: string }> =>
-  bgRequest<{ item?: CanonicalNoteAttachment; etag?: string }, AllowedPath, "POST">({
+): Promise<CanonicalNoteAttachmentMutationResult> =>
+  bgRequest<CanonicalNoteAttachmentMutationResult, AllowedPath, "POST">({
     path: toAllowedPath(
       `/api/v1/notes/${encodeId(noteId)}/attachments/by-id/${encodeId(attachmentId)}/restore`
     ),

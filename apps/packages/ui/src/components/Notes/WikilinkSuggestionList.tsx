@@ -108,6 +108,12 @@ export const WikilinkSuggestionList = ({
                 event.preventDefault()
                 onCreateNote(trimmedQuery)
               }}
+              onClick={(event) => {
+                // Pointer clicks already ran on mousedown; detail === 0 handles keyboard activation.
+                if (event.detail === 0) {
+                  onCreateNote(trimmedQuery)
+                }
+              }}
               data-testid="notes-wikilink-suggestion-create"
             >
               {t('option:notesSearch.wikilinkCreateNoteOption', {
