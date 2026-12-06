@@ -446,8 +446,8 @@ def test_patch_source_forbid_extra_fields(connectors_client):
 def test_get_sources_includes_sync_summary(connectors_client, monkeypatch):
     client, headers = connectors_client
 
-    import tldw_Server_API.app.api.v1.endpoints.connectors as ep
-    import tldw_Server_API.app.core.Jobs.manager as jobs_manager
+    from tldw_Server_API.app.core.External_Sources import connectors_service
+    from tldw_Server_API.app.core.Jobs import manager
 
     async def _fake_list_sources(db, user_id):
         return [
@@ -461,39 +461,26 @@ def test_get_sources_includes_sync_summary(connectors_client, monkeypatch):
                 "options": {"recursive": True},
                 "enabled": True,
                 "last_synced_at": None,
+                "sync_source_id": 22,
+                "sync_mode": "hybrid",
+                "last_sync_failed_at": "2026-03-06 10:02:00",
+                "last_error": "delta cursor invalid",
+                "webhook_status": "active",
+                "needs_full_rescan": True,
+                "active_job_id": "88",
+                "tracked_item_count": 4,
+                "degraded_item_count": 2,
+                "duplicate_count": 3,
+                "metadata_only_count": 1,
             }
         ]
 
-    async def _fake_get_source_sync_state(db, *, source_id):
-        assert source_id == 22
-        return {
-            "source_id": source_id,
-            "sync_mode": "hybrid",
-            "last_sync_failed_at": "2026-03-06 10:02:00",
-            "last_error": "delta cursor invalid",
-            "webhook_status": "active",
-            "needs_full_rescan": True,
-            "active_job_id": "88",
-        }
-
-    async def _fake_get_source_binding_health(db, *, source_id):
-        assert source_id == 22
-        return {
-            "tracked_item_count": 4,
-            "degraded_item_count": 2,
-            "duplicate_count": 3,
-            "metadata_only_count": 1,
-        }
-
     class _FakeJobManager:
-        def get_job(self, job_id: int):
-            assert job_id == 88
-            return None
+        def get_jobs_by_ids(self, job_ids, **scope):
+            return {}
 
-    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.list_sources", _fake_list_sources)
-    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.get_source_sync_state", _fake_get_source_sync_state)
-    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.get_source_binding_health", _fake_get_source_binding_health)
-    monkeypatch.setattr(jobs_manager, "JobManager", _FakeJobManager)
+    monkeypatch.setattr(connectors_service, "list_sources_with_health", _fake_list_sources)
+    monkeypatch.setattr(manager, "JobManager", _FakeJobManager)
 
     response = client.get("/api/v1/connectors/sources", headers=headers)
     assert response.status_code == 200, response.text
@@ -1266,14 +1253,16 @@ def test_get_source_sync_status_returns_state_and_active_job(connectors_client, 
         }
 
     class _FakeJobManager:
-        def get_job(self, job_id: int):
-            assert job_id == 77
+        def get_jobs_by_ids(self, job_ids, **scope):
+            assert job_ids == [77]
             return {
-                "id": job_id,
-                "job_type": "import",
-                "status": "processing",
-                "progress_percent": 35,
-                "result": {"processed": 7, "failed": 0, "skipped": 0},
+                77: {
+                    "id": 77,
+                    "job_type": "import",
+                    "status": "processing",
+                    "progress_percent": 35,
+                    "result": {"processed": 7, "failed": 0, "skipped": 0},
+                }
             }
 
     async def _fake_get_source_binding_health(db, *, source_id):
@@ -1340,14 +1329,16 @@ def test_get_source_sync_status_prefers_active_job_state_over_needs_full_rescan(
         }
 
     class _FakeJobManager:
-        def get_job(self, job_id: int):
-            assert job_id == 88
+        def get_jobs_by_ids(self, job_ids, **scope):
+            assert job_ids == [88]
             return {
-                "id": job_id,
-                "job_type": "incremental_sync",
-                "status": "processing",
-                "progress_percent": 10,
-                "result": {"processed": 1, "failed": 0, "skipped": 0},
+                88: {
+                    "id": 88,
+                    "job_type": "incremental_sync",
+                    "status": "processing",
+                    "progress_percent": 10,
+                    "result": {"processed": 1, "failed": 0, "skipped": 0},
+                }
             }
 
     monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.get_source_by_id", _fake_get_source_by_id)
