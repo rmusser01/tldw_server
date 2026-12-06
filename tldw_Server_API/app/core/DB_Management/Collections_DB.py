@@ -726,7 +726,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
     ),
     "outputs": (
         "id user_id job_id run_id type title format storage_path metadata_json workspace_tag created_at "
-        "media_item_id chatbook_path idempotency_key deleted deleted_at retention_until",
+        "media_item_id chatbook_path idempotency_key deleted deleted_at retention_until purge_state purge_keep_identity",
         "id",
     ),
     "removed_presentation_renders": ("user_id render_key file_token", "user_id render_key"),
@@ -1472,16 +1472,18 @@ class CollectionsDatabase:
         the routine creates. Failures propagate to :func:`ensure_once`, which
         logs them and rebuilds.
         """
+        expected_indexes = (*_COLLECTIONS_MIGRATED_INDEXES, "idx_outputs_pending_purge")
+        index_placeholders = ", ".join("?" for _ in expected_indexes)
         rows = self._backend.execute(
             "SELECT name FROM sqlite_master WHERE (type='table' AND name IN (?, ?, ?, ?, ?, ?, ?, ?)) "
-            "OR (type='index' AND name IN (?, ?, ?, ?, ?, ?))",
-            (*_COLLECTIONS_REQUIRED_TABLES, *_COLLECTIONS_MIGRATED_INDEXES),
+            f"OR (type='index' AND name IN ({index_placeholders}))",  # nosec B608
+            (*_COLLECTIONS_REQUIRED_TABLES, *expected_indexes),
         )
         # QueryResult yields dict rows, so the column has to be named:
         # row[0] raises KeyError, which ensure_once() swallows as "absent"
         # and then replays the whole schema on every single call.
         found = {row["name"] for row in rows}
-        return found.issuperset(_COLLECTIONS_REQUIRED_TABLES) and found.issuperset(_COLLECTIONS_MIGRATED_INDEXES)
+        return found.issuperset(_COLLECTIONS_REQUIRED_TABLES) and found.issuperset(expected_indexes)
 
     def _ensure_schema_and_tag_identity(self) -> None:
         self.ensure_schema()
@@ -1901,7 +1903,9 @@ class CollectionsDatabase:
                 idempotency_key TEXT,
                 deleted BOOLEAN NOT NULL DEFAULT FALSE,
                 deleted_at TEXT,
-                retention_until TEXT
+                retention_until TEXT,
+                purge_state TEXT,
+                purge_keep_identity TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_outputs_user ON outputs(user_id);
             CREATE INDEX IF NOT EXISTS idx_outputs_run ON outputs(run_id);
@@ -2306,7 +2310,9 @@ class CollectionsDatabase:
                 idempotency_key TEXT,
                 deleted INTEGER NOT NULL DEFAULT 0,
                 deleted_at TEXT,
-                retention_until TEXT
+                retention_until TEXT,
+                purge_state TEXT,
+                purge_keep_identity TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_outputs_user ON outputs(user_id);
             CREATE INDEX IF NOT EXISTS idx_outputs_run ON outputs(run_id);
@@ -2708,6 +2714,16 @@ class CollectionsDatabase:
                     logger.debug("collections backfill: outputs.retention_until already exists or skipped")
                 else:
                     raise
+        for column in ("purge_state", "purge_keep_identity"):
+            if column not in output_columns:
+                try:
+                    self.backend.execute(f"ALTER TABLE outputs ADD COLUMN {column} TEXT")  # nosec B608: fixed columns
+                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+                    if not _is_backfill_noop_error(exc):
+                        raise
+        self.backend.execute(
+            "CREATE INDEX IF NOT EXISTS idx_outputs_pending_purge ON outputs(user_id, id) WHERE purge_state IS NOT NULL"
+        )
         if "workspace_tag" not in output_columns:
             try:
                 self.backend.execute("ALTER TABLE outputs ADD COLUMN workspace_tag TEXT", ())
@@ -5930,7 +5946,7 @@ class CollectionsDatabase:
                 size_bytes = _resolve_output_size_bytes(self.user_id, storage_path)
 
         if hard:
-            q = "DELETE FROM outputs WHERE id = ? AND user_id = ?"
+            q = "DELETE FROM outputs WHERE id = ? AND user_id = ? AND purge_state IS NULL"
             res = self.backend.execute(q, (output_id, self.user_id))
         else:
             q = "UPDATE outputs SET deleted = 1, deleted_at = ? WHERE id = ? AND user_id = ? AND deleted = 0"
@@ -6103,7 +6119,7 @@ class CollectionsDatabase:
         )
         return value
 
-    def update_audiobook_output_usage(self, delta_bytes: int) -> int:
+    def update_audiobook_output_usage(self, delta_bytes: int, *, connection: Any | None = None) -> int:
         delta = int(delta_bytes or 0)
         now = _utcnow_iso()
         initial = max(0, delta)
@@ -6118,6 +6134,7 @@ class CollectionsDatabase:
                 RETURNING used_bytes
                 """,
                 (self.user_id, initial, now, delta),
+                connection=connection,
             ).first
             if row:
                 return int(row["used_bytes"] if isinstance(row, dict) else row[0] or 0)
@@ -6131,10 +6148,12 @@ class CollectionsDatabase:
                 updated_at = excluded.updated_at
             """,
             (self.user_id, initial, now, delta),
+            connection=connection,
         )
         row = self.backend.execute(
             "SELECT used_bytes FROM audiobook_output_usage WHERE user_id = ?",
             (self.user_id,),
+            connection=connection,
         ).first
         if not row:
             return initial
