@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Drawer, Form, Input, notification, Skeleton, Collapse, Radio } from "antd"
+import { Drawer, Form, Input, Modal, notification, Skeleton, Collapse, Radio } from "antd"
+import { Sparkles } from "lucide-react"
 import React, { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Alert } from "@/components/ui/primitives"
@@ -19,6 +20,15 @@ import {
 } from "@/services/prompt-studio"
 import { Button } from "@/components/Common/Button"
 import { StructuredPromptEditor } from "../../Structured/StructuredPromptEditor"
+import {
+  PromptFewShotEditor,
+  normalizeFewShotPairs,
+  pairsToStudioFewShotExamples,
+  type FewShotPair
+} from "../../PromptFewShotEditor"
+import { PromptEditorAssistTab } from "../../PromptEditorAssistTab"
+import { validateTemplateVariableSyntax } from "../../prompt-template-variable-utils"
+import { estimatePromptTokens } from "../../prompt-length-utils"
 import {
   convertLegacyPromptToStructuredDefinition,
   createDefaultStructuredPromptDefinition,
@@ -60,6 +70,13 @@ export const PromptEditorDrawer: React.FC<PromptEditorDrawerProps> = ({
   } | null>(null)
   const [previewResult, setPreviewResult] =
     useState<StructuredPromptPreviewResponse | null>(null)
+  const [fewShotPairs, setFewShotPairs] = useState<FewShotPair[]>([])
+  const [dirty, setDirty] = useState(false)
+  const [unsavedModalOpen, setUnsavedModalOpen] = useState(false)
+  const [assistOpen, setAssistOpen] = useState(false)
+
+  const watchedSystemPrompt = Form.useWatch("system_prompt", form) || ""
+  const watchedUserPrompt = Form.useWatch("user_prompt", form) || ""
 
   const isEditing = promptId !== null
 
@@ -96,8 +113,12 @@ export const PromptEditorDrawer: React.FC<PromptEditorDrawerProps> = ({
           )
       )
       setHasStructuredDraft(existingPrompt.prompt_format === "structured")
+      setFewShotPairs(normalizeFewShotPairs(existingPrompt.few_shot_examples))
       projectedLegacySnapshotRef.current = null
       setPreviewResult(null)
+      setDirty(false)
+      setUnsavedModalOpen(false)
+      setAssistOpen(false)
     } else if (open && !isEditing) {
       form.resetFields()
       form.setFieldsValue({
@@ -111,10 +132,26 @@ export const PromptEditorDrawer: React.FC<PromptEditorDrawerProps> = ({
       setPromptFormat("legacy")
       setStructuredDefinition(createDefaultStructuredPromptDefinition())
       setHasStructuredDraft(false)
+      setFewShotPairs([])
       projectedLegacySnapshotRef.current = null
       setPreviewResult(null)
+      setDirty(false)
+      setUnsavedModalOpen(false)
+      setAssistOpen(false)
     }
   }, [open, isEditing, existingPrompt, form])
+
+  useEffect(() => {
+    if (!open) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+        e.preventDefault()
+        form.submit()
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [open, form])
 
   // Create mutation
   const createMutation = useMutation({
@@ -202,10 +239,14 @@ export const PromptEditorDrawer: React.FC<PromptEditorDrawerProps> = ({
   }
 
   const handleSubmit = (values: FormValues) => {
-    const fewShotExamples = parseJsonField<FewShotExample[] | null>(
-      values.few_shot_examples,
-      null
-    )
+    const visualFewShot = pairsToStudioFewShotExamples(fewShotPairs)
+    const fewShotExamples =
+      visualFewShot.length > 0
+        ? (visualFewShot as FewShotExample[])
+        : parseJsonField<FewShotExample[] | null>(
+            values.few_shot_examples,
+            null
+          )
     const modulesConfig = parseJsonField<PromptModule[] | null>(
       values.modules_config,
       null
@@ -302,26 +343,65 @@ export const PromptEditorDrawer: React.FC<PromptEditorDrawerProps> = ({
     }
   }
 
+  const validateTemplateVars = (_: any, value: string) => {
+    if (!value?.trim()) return Promise.resolve()
+    const result = validateTemplateVariableSyntax(value)
+    if (!result.isValid) {
+      return Promise.reject(
+        new Error(
+          result.code === "unmatched_braces"
+            ? "Unmatched {{ or }} braces"
+            : `Invalid template variable: ${result.invalidTokens?.[0] ?? ""}`
+        )
+      )
+    }
+    return Promise.resolve()
+  }
+
   const isPending = createMutation.isPending || updateMutation.isPending
 
+  const handleRequestClose = () => {
+    if (dirty && !isPending) {
+      setUnsavedModalOpen(true)
+      return
+    }
+    onClose()
+  }
+
   return (
+    <>
     <Drawer
       open={open}
-      onClose={onClose}
+      onClose={handleRequestClose}
       title={
-        isEditing
-          ? t("managePrompts.studio.prompts.editTitle", {
-              defaultValue: "Edit Prompt"
-            })
-          : t("managePrompts.studio.prompts.createTitle", {
-              defaultValue: "Create Prompt"
-            })
+        <div className="flex items-center justify-between gap-2">
+          <span>
+            {isEditing
+              ? t("managePrompts.studio.prompts.editTitle", {
+                  defaultValue: "Edit Prompt"
+                })
+              : t("managePrompts.studio.prompts.createTitle", {
+                  defaultValue: "Create Prompt"
+                })}
+          </span>
+          {promptFormat === "legacy" && (
+            <button
+              type="button"
+              onClick={() => setAssistOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text hover:bg-surface2"
+              data-testid="studio-editor-assist-toggle"
+            >
+              <Sparkles className="size-3.5 text-primary-text" />
+              {assistOpen ? "Hide AI Improve" : "AI Improve"}
+            </button>
+          )}
+        </div>
       }
-      styles={{ wrapper: { width: promptFormat === "structured" ? 1120 : 640 } }}
+      styles={{ wrapper: { width: promptFormat === "structured" ? 1120 : 680 } }}
       destroyOnHidden
       footer={
         <div className="flex justify-end gap-2">
-          <Button type="secondary" onClick={onClose} disabled={isPending}>
+          <Button type="secondary" onClick={handleRequestClose} disabled={isPending}>
             {t("common:cancel", { defaultValue: "Cancel" })}
           </Button>
           <Button
@@ -341,7 +421,12 @@ export const PromptEditorDrawer: React.FC<PromptEditorDrawerProps> = ({
       {isEditing && isLoadingPrompt ? (
         <Skeleton paragraph={{ rows: 8 }} />
       ) : (
-        <Form form={form} layout="vertical" onFinish={handleSubmit}>
+        <Form
+          form={form}
+          layout="vertical"
+          onFinish={handleSubmit}
+          onValuesChange={() => setDirty(true)}
+        >
           <Form.Item
             name="name"
             label={t("managePrompts.studio.prompts.form.name", {
@@ -422,11 +507,30 @@ export const PromptEditorDrawer: React.FC<PromptEditorDrawerProps> = ({
 
           {promptFormat === "legacy" ? (
             <>
+              {assistOpen && (
+                <div className="mb-4 rounded-lg border border-border bg-surface2/50">
+                  <PromptEditorAssistTab
+                    open={open && assistOpen}
+                    systemPrompt={watchedSystemPrompt}
+                    userPrompt={watchedUserPrompt}
+                    contextKey={`studio:${projectId}:${promptId ?? "new"}`}
+                    onApplySystemPrompt={(next) => {
+                      form.setFieldValue("system_prompt", next)
+                      setDirty(true)
+                    }}
+                    onApplyUserPrompt={(next) => {
+                      form.setFieldValue("user_prompt", next)
+                      setDirty(true)
+                    }}
+                  />
+                </div>
+              )}
               <Form.Item
                 name="system_prompt"
                 label={t("managePrompts.studio.prompts.form.systemPrompt", {
                   defaultValue: "System Prompt"
                 })}
+                rules={[{ validator: validateTemplateVars }]}
                 tooltip={t("managePrompts.studio.prompts.form.systemPromptHelp", {
                   defaultValue:
                     "Instructions that set the behavior and context for the AI"
@@ -445,12 +549,16 @@ export const PromptEditorDrawer: React.FC<PromptEditorDrawerProps> = ({
                   maxLength={10000}
                 />
               </Form.Item>
+              <p className="-mt-4 mb-4 text-xs text-text-muted">
+                ~{estimatePromptTokens(watchedSystemPrompt)} tokens
+              </p>
 
               <Form.Item
                 name="user_prompt"
                 label={t("managePrompts.studio.prompts.form.userPrompt", {
                   defaultValue: "User Prompt Template"
                 })}
+                rules={[{ validator: validateTemplateVars }]}
                 tooltip={t("managePrompts.studio.prompts.form.userPromptHelp", {
                   defaultValue:
                     "Template for user messages. Use {{variable}} for inputs."
@@ -469,6 +577,9 @@ export const PromptEditorDrawer: React.FC<PromptEditorDrawerProps> = ({
                   maxLength={10000}
                 />
               </Form.Item>
+              <p className="-mt-4 mb-4 text-xs text-text-muted">
+                ~{estimatePromptTokens(watchedUserPrompt)} tokens
+              </p>
             </>
           ) : (
             <StructuredPromptEditor
@@ -526,45 +637,31 @@ export const PromptEditorDrawer: React.FC<PromptEditorDrawerProps> = ({
                   <div className="space-y-4">
                     <Alert
                       variant="info"
+                      title={t("managePrompts.studio.prompts.form.advancedJsonTitle", {
+                        defaultValue: "JSON configuration"
+                      })}
                     >
-                      {t(
-                        "managePrompts.studio.prompts.form.advancedInfo",
-                        {
-                          defaultValue:
-                            "These fields accept JSON. Few-shot examples help the model learn from examples."
-                        }
-                      )}
+                      {t("managePrompts.studio.prompts.form.advancedJsonHint", {
+                        defaultValue:
+                          "These fields accept JSON. Few-shot examples help the model learn from examples."
+                      })}
                     </Alert>
-
-                    <Form.Item
-                      name="few_shot_examples"
-                      label={t(
-                        "managePrompts.studio.prompts.form.fewShotExamples",
-                        {
-                          defaultValue: "Few-Shot Examples (JSON)"
-                        }
-                      )}
-                      rules={[{ validator: validateJson }]}
-                      tooltip={t(
-                        "managePrompts.studio.prompts.form.fewShotHelp",
-                        {
-                          defaultValue:
-                            'Array of {inputs: {...}, outputs: {...}, explanation?: "..."}'
-                        }
-                      )}
-                    >
-                      <Input.TextArea
-                        placeholder={`[
-  {
-    "inputs": {"query": "How do I reset my password?"},
-    "outputs": {"response": "To reset your password..."},
-    "explanation": "Shows helpful step-by-step response"
-  }
-]`}
-                        rows={6}
-                        className="font-mono text-sm"
+                    <div>
+                      <p className="mb-2 text-sm font-medium text-text">
+                        {t("managePrompts.studio.prompts.form.fewShotExamples", {
+                          defaultValue: "Few-Shot Examples"
+                        })}
+                      </p>
+                      <PromptFewShotEditor
+                        value={fewShotPairs}
+                        showExplanation
+                        allowJsonToggle
+                        onChange={(next) => {
+                          setFewShotPairs(next)
+                          setDirty(true)
+                        }}
                       />
-                    </Form.Item>
+                    </div>
 
                     <Form.Item
                       name="modules_config"
@@ -603,5 +700,46 @@ export const PromptEditorDrawer: React.FC<PromptEditorDrawerProps> = ({
         </Form>
       )}
     </Drawer>
+
+    <Modal
+      open={unsavedModalOpen}
+      onCancel={() => setUnsavedModalOpen(false)}
+      title={t("managePrompts.drawer.unsavedTitle", {
+        defaultValue: "Unsaved changes"
+      })}
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button type="secondary" onClick={() => setUnsavedModalOpen(false)}>
+            {t("common:cancel", { defaultValue: "Cancel" })}
+          </Button>
+          <Button
+            type="danger"
+            onClick={() => {
+              setUnsavedModalOpen(false)
+              setDirty(false)
+              onClose()
+            }}
+          >
+            {t("managePrompts.drawer.discard", { defaultValue: "Discard" })}
+          </Button>
+          <Button
+            type="primary"
+            onClick={() => {
+              setUnsavedModalOpen(false)
+              form.submit()
+            }}
+          >
+            {t("common:save", { defaultValue: "Save" })}
+          </Button>
+        </div>
+      }
+    >
+      <p className="text-sm text-text-muted">
+        {t("managePrompts.drawer.unsavedChanges", {
+          defaultValue: "You have unsaved changes. Would you like to save or discard them?"
+        })}
+      </p>
+    </Modal>
+    </>
   )
 }

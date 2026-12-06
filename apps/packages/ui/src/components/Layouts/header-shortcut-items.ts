@@ -121,7 +121,10 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
         to: "/prompts",
         icon: NotebookPen,
         labelKey: "option:header.modePromptsPlayground",
-        labelDefault: "Prompts"
+        labelDefault: "Prompts",
+        shortcutIndex: 3,
+        descriptionKey: "option:header.modePromptsPlaygroundDesc",
+        descriptionDefault: "Manage reusable prompts, recipes, and Prompt Studio"
       },
       {
         id: "characters",
@@ -167,16 +170,6 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
     titleKey: "option:header.groupResearch",
     titleDefault: "Research",
     items: [
-      {
-        id: "prompt-studio",
-        to: "/prompt-studio",
-        icon: NotebookPen,
-        labelKey: "option:header.modePromptStudio",
-        labelDefault: "Prompt Studio",
-        shortcutIndex: 3,
-        descriptionKey: "option:header.modePromptStudioDesc",
-        descriptionDefault: "Design, test, and optimize prompts across models"
-      },
       {
         id: "deep-research",
         to: "/research",

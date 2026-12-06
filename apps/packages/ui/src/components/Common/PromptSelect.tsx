@@ -2,7 +2,7 @@ import { usePromptInventory } from "@/hooks/usePromptInventory"
 import { usePromptLocalAuthority } from "@/hooks/usePromptLocalAuthority"
 import { resolvePromptOwnerId } from "@/services/prompt-local-owner"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Dropdown, Empty, Input, Modal, Tooltip } from "antd"
+import { Dropdown, Empty, Input, Modal, Tooltip, notification } from "antd"
 import type { InputRef } from "antd"
 import type { TextAreaRef } from "antd/es/input/TextArea"
 import type { ItemType, MenuItemType } from "antd/es/menu/interface"
@@ -30,8 +30,10 @@ import {
 import type { PromptImproveModelSelection } from "@/services/prompt-improvement"
 import {
   fetchPromptCapabilities,
+  recordPromptUseServer,
   revalidatePromptCapabilities
 } from "@/services/prompts-api"
+import { hasUnresolvedTemplateTokens } from "@/utils/template-guards"
 import { useRecipePersistenceOwner } from "@/hooks/useRecipePersistenceOwner"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
@@ -457,13 +459,35 @@ const PromptSelectForOwner: React.FC<Props & {
     }
     const prompt = data?.find((prompt) => prompt.id === value)
     if (!prompt) return
+    const systemText = prompt.system_prompt || (prompt.is_system ? prompt.content : "")
+    const userText = prompt.user_prompt || (!prompt.is_system ? prompt.content : "")
+    if (
+      hasUnresolvedTemplateTokens(systemText) ||
+      hasUnresolvedTemplateTokens(userText)
+    ) {
+      notification.warning({
+        message: t("promptSelect.templateVariablesTitle", {
+          defaultValue: "Prompt contains template variables"
+        }),
+        description: t("promptSelect.templateVariablesDesc", {
+          defaultValue:
+            "Replace {{variables}} in the message or open Prompts to fill them before sending."
+        })
+      })
+    }
+    if (typeof prompt.serverLibraryId === "number" && prompt.serverLibraryId > 0) {
+      void recordPromptUseServer(prompt.serverLibraryId)
+    }
     if (prompt?.is_system) {
       setSelectedSystemPrompt(prompt.id)
+      if (prompt.user_prompt?.trim()) {
+        setSelectedQuickPrompt(prompt.user_prompt)
+      }
     } else {
       setSelectedSystemPrompt(undefined)
       setSelectedQuickPrompt(prompt.content)
     }
-  }, [data, setSelectedSystemPrompt, setSelectedQuickPrompt])
+  }, [data, setSelectedSystemPrompt, setSelectedQuickPrompt, t])
 
   const selectedPromptLabel = useMemo(() => {
     if (!selectedSystemPrompt || !data) return null
@@ -562,6 +586,9 @@ const PromptSelectForOwner: React.FC<Props & {
           })
           if (!isCurrent()) return
           setSelectedSystemPrompt(localCopy.id)
+          if (application.userContent) {
+            setSelectedQuickPrompt(application.userContent)
+          }
           if (!source.isQuickPromptCurrent()) return
         } else {
           setSelectedSystemPrompt(undefined)
@@ -572,6 +599,21 @@ const PromptSelectForOwner: React.FC<Props & {
           if (!source.isCurrent() || published.quickPromptRevision !== publicationRevision + 1 ||
             published.selectedQuickPrompt !== application.content) return
         }
+        if (
+          hasUnresolvedTemplateTokens(detail.system_prompt ?? undefined) ||
+          hasUnresolvedTemplateTokens(detail.user_prompt ?? undefined)
+        ) {
+          notification.warning({
+            message: t("promptSelect.templateVariablesTitle", {
+              defaultValue: "Prompt contains template variables"
+            }),
+            description: t("promptSelect.templateVariablesDesc", {
+              defaultValue:
+                "Replace {{variables}} in the message or open Prompts to fill them before sending."
+            })
+          })
+        }
+        void recordPromptUseServer(serverPrompt.id)
         if (!source.isCurrent() || serverPromptSelectionRef.current !== attempt) return
         const publishedRevision = useStoreMessageOption.getState().quickPromptRevision
         serverPromptSelectionRef.current = null

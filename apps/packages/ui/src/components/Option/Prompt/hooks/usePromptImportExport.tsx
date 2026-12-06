@@ -5,11 +5,87 @@ import {
   exportPrompts,
   importPromptsV2
 } from "@/db/dexie/helpers"
-import { exportPromptsServer } from "@/services/prompts-api"
 import {
   getPromptImportNotificationCopy,
   normalizePromptImportCounts
 } from "../prompt-import-utils"
+
+const escapeCsvCell = (value: unknown): string => {
+  const raw =
+    Array.isArray(value)
+      ? value.join("; ")
+      : value === null || value === undefined
+        ? ""
+        : String(value)
+  if (/[",\r\n]/.test(raw)) {
+    return `"${raw.replace(/"/g, '""')}"`
+  }
+  return raw
+}
+
+const buildPromptsCsv = (items: any[]): string => {
+  const header = [
+    "id",
+    "title",
+    "author",
+    "system_prompt",
+    "user_prompt",
+    "keywords",
+    "details",
+    "is_system",
+    "favorite"
+  ]
+  const lines = [header.join(",")]
+  for (const item of items) {
+    const systemPrompt =
+      item?.system_prompt ?? (item?.is_system ? item?.content ?? "" : "")
+    const userPrompt =
+      item?.user_prompt ?? (!item?.is_system ? item?.content ?? "" : "")
+    lines.push(
+      [
+        item?.id ?? "",
+        item?.title ?? item?.name ?? "",
+        item?.author ?? "",
+        systemPrompt,
+        userPrompt,
+        Array.isArray(item?.keywords) ? item.keywords : [],
+        item?.details ?? "",
+        Boolean(item?.is_system),
+        Boolean(item?.favorite)
+      ]
+        .map(escapeCsvCell)
+        .join(",")
+    )
+  }
+  return lines.join("\r\n")
+}
+
+const buildPromptsMarkdown = (items: any[]): string =>
+  items
+    .map((item) => {
+      const title = item?.title || item?.name || "Untitled Prompt"
+      const author = item?.author ? `**Author:** ${item.author}\n\n` : ""
+      const tags =
+        Array.isArray(item?.keywords) && item.keywords.length > 0
+          ? `**Tags:** ${item.keywords.join(", ")}\n\n`
+          : ""
+      const systemPrompt =
+        item?.system_prompt || (item?.is_system ? item?.content || "" : "")
+      const userPrompt =
+        item?.user_prompt || (!item?.is_system ? item?.content || "" : "")
+      const parts = [`# ${title}\n\n${author}${tags}`]
+      if (systemPrompt) {
+        parts.push(`## System Prompt\n\n\`\`\`\n${systemPrompt}\n\`\`\`\n`)
+      }
+      if (userPrompt) {
+        parts.push(`## User Prompt\n\n\`\`\`\n${userPrompt}\n\`\`\`\n`)
+      }
+      if (item?.details) {
+        parts.push(`## Notes\n\n${item.details}\n`)
+      }
+      return parts.join("\n")
+    })
+    .join("\n---\n\n")
 import {
   getPromptImportErrorNotice,
   parseImportPromptsPayload
@@ -65,9 +141,9 @@ export function usePromptImportExport(deps: UsePromptImportExportDeps) {
     const isCurrent = () => lifetime.current.active && lifetime.current.ownerId === expectedOwnerId && lifetime.current.generation === generation
     try {
       if (guardPrivateMode()) return
+      const items = await exportPrompts(expectedOwnerId)
+      if (!isCurrent()) return
       if (exportFormat === "json") {
-        const items = await exportPrompts(expectedOwnerId)
-        if (!isCurrent()) return
         const blob = new Blob([JSON.stringify(items, null, 2)], {
           type: "application/json"
         })
@@ -81,39 +157,25 @@ export function usePromptImportExport(deps: UsePromptImportExportDeps) {
         return
       }
 
-      if (!isOnline) {
-        notification.warning({
-          message: t("managePrompts.exportOffline", {
-            defaultValue: "Server export unavailable offline"
+      if (!items || items.length === 0) {
+        notification.info({
+          message: t("managePrompts.exportEmpty", {
+            defaultValue: "Nothing to export"
           }),
-          description: t("managePrompts.exportOfflineDesc", {
-            defaultValue: "Reconnect to export CSV or Markdown."
+          description: t("managePrompts.exportEmptyDesc", {
+            defaultValue: "No prompts matched the export criteria."
           })
         })
         return
       }
 
-      const response = await exportPromptsServer(exportFormat, expectedOwnerId)
-      if (!isCurrent()) return
-      if (!response?.file_content_b64) {
-        notification.info({
-          message: t("managePrompts.exportEmpty", {
-            defaultValue: "Nothing to export"
-          }),
-          description:
-            response?.message ||
-            t("managePrompts.exportEmptyDesc", {
-              defaultValue: "No prompts matched the export criteria."
-            })
-        })
-        return
-      }
-
-      const binary = atob(response.file_content_b64)
-      const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
+      const content =
+        exportFormat === "csv"
+          ? buildPromptsCsv(items)
+          : buildPromptsMarkdown(items)
       const fileExtension = exportFormat === "csv" ? "csv" : "md"
       const mimeType = exportFormat === "csv" ? "text/csv" : "text/markdown"
-      const blob = new Blob([bytes], {
+      const blob = new Blob([content], {
         type: `${mimeType};charset=utf-8`
       })
       const url = URL.createObjectURL(blob)

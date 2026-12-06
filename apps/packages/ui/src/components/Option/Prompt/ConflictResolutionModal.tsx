@@ -1,7 +1,8 @@
-import React from "react"
+import React, { useState } from "react"
 import { Modal, Tag } from "antd"
 import { useTranslation } from "react-i18next"
 import { Alert } from "@/components/ui/primitives"
+import { PromptDiff } from "@/components/Common/PromptAssist/PromptDiff"
 import type { ConflictInfo, ConflictResolution } from "@/services/prompt-sync"
 
 interface ConflictResolutionModalProps {
@@ -67,6 +68,17 @@ const renderPromptField = (
   </div>
 )
 
+const serializeStructuredPart = (value: unknown): string => {
+  if (value === null || value === undefined) return ""
+  if (typeof value === "string") return value.trim()
+  if (Array.isArray(value) && value.length === 0) return ""
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return String(value)
+  }
+}
+
 export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = ({
   open,
   loading = false,
@@ -75,6 +87,7 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
   onResolve
 }) => {
   const { t } = useTranslation(["settings", "common"])
+  const [viewMode, setViewMode] = useState<"diff" | "side_by_side">("diff")
 
   const localName = conflictInfo ? getLocalName(conflictInfo) : ""
   const serverName = conflictInfo ? getServerName(conflictInfo) : ""
@@ -82,12 +95,46 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
   const serverSystem = conflictInfo ? getServerSystemPrompt(conflictInfo) : ""
   const localUser = conflictInfo ? getLocalUserPrompt(conflictInfo) : ""
   const serverUser = conflictInfo ? getServerUserPrompt(conflictInfo) : ""
+  const localStructured = conflictInfo
+    ? serializeStructuredPart(
+        (conflictInfo.localPrompt as any).promptDefinition ??
+          (conflictInfo.localPrompt as any).prompt_definition
+      )
+    : ""
+  const serverStructured = conflictInfo
+    ? serializeStructuredPart((conflictInfo.serverPrompt as any).prompt_definition)
+    : ""
+  const localFewShot = conflictInfo
+    ? serializeStructuredPart(
+        (conflictInfo.localPrompt as any).fewShotExamples ??
+          (conflictInfo.localPrompt as any).few_shot_examples
+      )
+    : ""
+  const serverFewShot = conflictInfo
+    ? serializeStructuredPart((conflictInfo.serverPrompt as any).few_shot_examples)
+    : ""
+  const localModules = conflictInfo
+    ? serializeStructuredPart(
+        (conflictInfo.localPrompt as any).modulesConfig ??
+          (conflictInfo.localPrompt as any).modules_config
+      )
+    : ""
+  const serverModules = conflictInfo
+    ? serializeStructuredPart((conflictInfo.serverPrompt as any).modules_config)
+    : ""
+
+  const hasStructuredDiff = localStructured !== serverStructured
+  const hasFewShotDiff = localFewShot !== serverFewShot
+  const hasModulesDiff = localModules !== serverModules
 
   const hasNamedDifferences = Boolean(
     conflictInfo &&
       (localName !== serverName ||
         localSystem !== serverSystem ||
-        localUser !== serverUser)
+        localUser !== serverUser ||
+        hasStructuredDiff ||
+        hasFewShotDiff ||
+        hasModulesDiff)
   )
 
   return (
@@ -127,7 +174,7 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
           <button
             type="button"
             onClick={() => onResolve("keep_local")}
-            className="inline-flex items-center justify-center rounded-md border border-transparent bg-primary px-3 py-1.5 text-sm text-white hover:bg-primaryStrong disabled:opacity-50"
+            className="inline-flex items-center justify-center rounded-md border border-transparent bg-primary px-3 py-1.5 text-sm text-primary-foreground hover:bg-primaryStrong disabled:opacity-50"
             disabled={loading || !conflictInfo}
           >
             {t("managePrompts.sync.keepMine", { defaultValue: "Keep mine" })}
@@ -172,71 +219,227 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
             }
           />
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <section className="rounded border border-border p-3 space-y-3">
-              <div className="flex items-center justify-between">
-                <h4 className="text-sm font-medium">
-                  {t("managePrompts.sync.localVersion", {
-                    defaultValue: "Local version"
-                  })}
-                </h4>
-                <span className="text-xs text-text-muted">
-                  {formatDateTime(conflictInfo.localUpdatedAt)}
-                </span>
-              </div>
-              {renderPromptField(
-                t("managePrompts.columns.title", { defaultValue: "Title" }),
-                localName,
-                localName !== serverName
-              )}
-              {renderPromptField(
-                t("managePrompts.form.systemPrompt.shortLabel", {
-                  defaultValue: "System"
-                }),
-                localSystem,
-                localSystem !== serverSystem
-              )}
-              {renderPromptField(
-                t("managePrompts.form.userPrompt.shortLabel", {
-                  defaultValue: "User"
-                }),
-                localUser,
-                localUser !== serverUser
-              )}
-            </section>
-
-            <section className="rounded border border-border p-3 space-y-3">
-              <div className="flex items-center justify-between">
-                <h4 className="text-sm font-medium">
-                  {t("managePrompts.sync.serverVersion", {
-                    defaultValue: "Server version"
-                  })}
-                </h4>
-                <span className="text-xs text-text-muted">
-                  {formatDateTime(conflictInfo.serverUpdatedAt)}
-                </span>
-              </div>
-              {renderPromptField(
-                t("managePrompts.columns.title", { defaultValue: "Title" }),
-                serverName,
-                localName !== serverName
-              )}
-              {renderPromptField(
-                t("managePrompts.form.systemPrompt.shortLabel", {
-                  defaultValue: "System"
-                }),
-                serverSystem,
-                localSystem !== serverSystem
-              )}
-              {renderPromptField(
-                t("managePrompts.form.userPrompt.shortLabel", {
-                  defaultValue: "User"
-                }),
-                serverUser,
-                localUser !== serverUser
-              )}
-            </section>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+              <span className="font-medium text-text">
+                {t("managePrompts.sync.localVersion", { defaultValue: "Local version" })}
+              </span>
+              <span>{formatDateTime(conflictInfo.localUpdatedAt)}</span>
+              <span>·</span>
+              <span className="font-medium text-text">
+                {t("managePrompts.sync.serverVersion", { defaultValue: "Server version" })}
+              </span>
+              <span>{formatDateTime(conflictInfo.serverUpdatedAt)}</span>
+            </div>
+            <div
+              className="inline-flex rounded-md border border-border bg-surface2 p-0.5 text-xs"
+              role="group"
+              aria-label={t("managePrompts.sync.diffViewMode", { defaultValue: "Comparison view" })}
+            >
+              <button
+                type="button"
+                aria-pressed={viewMode === "diff"}
+                onClick={() => setViewMode("diff")}
+                className={`rounded px-2 py-1 font-medium transition-colors ${
+                  viewMode === "diff"
+                    ? "bg-surface text-text shadow-sm"
+                    : "text-text-muted hover:text-text"
+                }`}
+              >
+                {t("managePrompts.sync.inlineDiffView", { defaultValue: "Inline diff" })}
+              </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === "side_by_side"}
+                onClick={() => setViewMode("side_by_side")}
+                className={`rounded px-2 py-1 font-medium transition-colors ${
+                  viewMode === "side_by_side"
+                    ? "bg-surface text-text shadow-sm"
+                    : "text-text-muted hover:text-text"
+                }`}
+              >
+                {t("managePrompts.sync.sideBySideView", { defaultValue: "Side by side" })}
+              </button>
+            </div>
           </div>
+
+          {viewMode === "diff" ? (
+            <div className="space-y-3" data-testid="conflict-inline-diff">
+              {localName !== serverName && (
+                <div className="space-y-1">
+                  <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                    {t("managePrompts.columns.title", { defaultValue: "Title" })}
+                  </p>
+                  <PromptDiff original={serverName} candidate={localName} />
+                </div>
+              )}
+              {(localSystem || serverSystem) && (
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                      {t("managePrompts.form.systemPrompt.shortLabel", { defaultValue: "System" })}
+                    </p>
+                    {localSystem !== serverSystem ? (
+                      <Tag color="gold" className="text-[10px]">
+                        Changed
+                      </Tag>
+                    ) : null}
+                  </div>
+                  <PromptDiff original={serverSystem} candidate={localSystem} />
+                </div>
+              )}
+              {(localUser || serverUser) && (
+                <div className="space-y-1">
+                  <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                    {t("managePrompts.form.userPrompt.shortLabel", { defaultValue: "User" })}
+                  </p>
+                  <PromptDiff original={serverUser} candidate={localUser} />
+                </div>
+              )}
+              {hasStructuredDiff && (
+                <div className="space-y-1">
+                  <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                    {t("managePrompts.studio.prompts.structuredDefinition", {
+                      defaultValue: "Structured definition"
+                    })}
+                  </p>
+                  <PromptDiff original={serverStructured} candidate={localStructured} />
+                </div>
+              )}
+              {hasFewShotDiff && (
+                <div className="space-y-1">
+                  <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                    {t("managePrompts.form.fewShot.label", { defaultValue: "Few-shot examples" })}
+                  </p>
+                  <PromptDiff original={serverFewShot} candidate={localFewShot} />
+                </div>
+              )}
+              {hasModulesDiff && (
+                <div className="space-y-1">
+                  <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                    {t("managePrompts.studio.prompts.modulesConfig", {
+                      defaultValue: "Modules config"
+                    })}
+                  </p>
+                  <PromptDiff original={serverModules} candidate={localModules} />
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <section className="rounded border border-border p-3 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-medium">
+                    {t("managePrompts.sync.localVersion", {
+                      defaultValue: "Local version"
+                    })}
+                  </h4>
+                  <span className="text-xs text-text-muted">
+                    {formatDateTime(conflictInfo.localUpdatedAt)}
+                  </span>
+                </div>
+                {renderPromptField(
+                  t("managePrompts.columns.title", { defaultValue: "Title" }),
+                  localName,
+                  localName !== serverName
+                )}
+                {renderPromptField(
+                  t("managePrompts.form.systemPrompt.shortLabel", {
+                    defaultValue: "System"
+                  }),
+                  localSystem,
+                  localSystem !== serverSystem
+                )}
+                {renderPromptField(
+                  t("managePrompts.form.userPrompt.shortLabel", {
+                    defaultValue: "User"
+                  }),
+                  localUser,
+                  localUser !== serverUser
+                )}
+                {(localStructured || serverStructured) &&
+                  renderPromptField(
+                    t("managePrompts.studio.prompts.structuredDefinition", {
+                      defaultValue: "Structured definition"
+                    }),
+                    localStructured,
+                    hasStructuredDiff
+                  )}
+                {(localFewShot || serverFewShot) &&
+                  renderPromptField(
+                    t("managePrompts.form.fewShot.label", {
+                      defaultValue: "Few-shot examples"
+                    }),
+                    localFewShot,
+                    hasFewShotDiff
+                  )}
+                {(localModules || serverModules) &&
+                  renderPromptField(
+                    t("managePrompts.studio.prompts.modulesConfig", {
+                      defaultValue: "Modules config"
+                    }),
+                    localModules,
+                    hasModulesDiff
+                  )}
+              </section>
+
+              <section className="rounded border border-border p-3 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-medium">
+                    {t("managePrompts.sync.serverVersion", {
+                      defaultValue: "Server version"
+                    })}
+                  </h4>
+                  <span className="text-xs text-text-muted">
+                    {formatDateTime(conflictInfo.serverUpdatedAt)}
+                  </span>
+                </div>
+                {renderPromptField(
+                  t("managePrompts.columns.title", { defaultValue: "Title" }),
+                  serverName,
+                  localName !== serverName
+                )}
+                {renderPromptField(
+                  t("managePrompts.form.systemPrompt.shortLabel", {
+                    defaultValue: "System"
+                  }),
+                  serverSystem,
+                  localSystem !== serverSystem
+                )}
+                {renderPromptField(
+                  t("managePrompts.form.userPrompt.shortLabel", {
+                    defaultValue: "User"
+                  }),
+                  serverUser,
+                  localUser !== serverUser
+                )}
+                {(localStructured || serverStructured) &&
+                  renderPromptField(
+                    t("managePrompts.studio.prompts.structuredDefinition", {
+                      defaultValue: "Structured definition"
+                    }),
+                    serverStructured,
+                    hasStructuredDiff
+                  )}
+                {(localFewShot || serverFewShot) &&
+                  renderPromptField(
+                    t("managePrompts.form.fewShot.label", {
+                      defaultValue: "Few-shot examples"
+                    }),
+                    serverFewShot,
+                    hasFewShotDiff
+                  )}
+                {(localModules || serverModules) &&
+                  renderPromptField(
+                    t("managePrompts.studio.prompts.modulesConfig", {
+                      defaultValue: "Modules config"
+                    }),
+                    serverModules,
+                    hasModulesDiff
+                  )}
+              </section>
+            </div>
+          )}
         </div>
       ) : null}
     </Modal>

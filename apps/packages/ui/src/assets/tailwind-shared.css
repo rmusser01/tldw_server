@@ -76,7 +76,7 @@
   --color-surface-2: 240 237 231;
   --color-elevated: 251 250 247;
   --color-primary: 47 111 237;
-  --color-primary-foreground: 0 0 0;
+  --color-primary-foreground: 255 255 255;
   --color-primary-strong: 36 86 199;
   --color-primary-strong-foreground: 255 255 255;
   --color-accent: 31 181 159;
@@ -527,9 +527,23 @@ body {
   color: rgb(var(--color-text)) !important;
 }
 
+.ant-dropdown-menu-item-group-title {
+  color: rgb(var(--color-text-muted)) !important;
+  background-color: transparent !important;
+}
+
 .ant-dropdown-menu-item-disabled,
+.ant-dropdown-menu-submenu-disabled,
+.ant-dropdown-menu-submenu-disabled > .ant-dropdown-menu-submenu-title,
+.ant-dropdown-menu-submenu-title-disabled {
+  background-color: transparent !important;
+}
+
+.ant-dropdown-menu-item-disabled,
+.ant-dropdown-menu-submenu-disabled > .ant-dropdown-menu-submenu-title,
 .ant-dropdown-menu-submenu-title-disabled,
 .ant-dropdown-menu-item-disabled .ant-dropdown-menu-title-content,
+.ant-dropdown-menu-submenu-disabled .ant-dropdown-menu-title-content,
 .ant-dropdown-menu-submenu-title-disabled .ant-dropdown-menu-title-content,
 .ant-form-item-extra,
 .ant-form-item-explain,
