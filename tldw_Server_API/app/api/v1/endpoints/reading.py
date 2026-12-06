@@ -5,8 +5,10 @@ import html
 import json
 import os
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
@@ -164,6 +166,22 @@ _READING_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     UnicodeDecodeError,
     ValueError,
+)
+
+try:
+    import psycopg  # type: ignore
+
+    _READING_DB_BACKEND_EXCEPTIONS: tuple[type[BaseException], ...] = (
+        DatabaseError,
+        sqlite3.Error,
+        psycopg.Error,
+    )
+except ImportError:
+    _READING_DB_BACKEND_EXCEPTIONS = (DatabaseError, sqlite3.Error)
+
+_READING_IMPORT_ENQUEUE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    *_READING_NONCRITICAL_EXCEPTIONS,
+    *_READING_DB_BACKEND_EXCEPTIONS,
 )
 
 
@@ -841,11 +859,13 @@ async def import_reading_items(
         raise HTTPException(status_code=413, detail="reading_import_too_large")
 
     staged_path = None
+    job_uuid = uuid4()
     try:
         staged_path = _reading_import_jobs.stage_reading_import_file(
             user_id=current_user.id,
             filename=file.filename,
             raw_bytes=raw,
+            job_uuid=job_uuid,
         )
         payload = {
             "file_token": staged_path.name,
@@ -857,20 +877,30 @@ async def import_reading_items(
             domain=READING_IMPORT_DOMAIN,
             queue=reading_import_queue(),
             job_type=READING_IMPORT_JOB_TYPE,
+            job_uuid=job_uuid,
             payload=payload,
             owner_user_id=str(current_user.id),
             priority=5,
             max_retries=3,
         )
-    except _READING_NONCRITICAL_EXCEPTIONS as exc:
+    except _READING_IMPORT_ENQUEUE_EXCEPTIONS as exc:
         logger.error("reading_import_job_create_failed")
-        if staged_path is not None:
+        if staged_path is None:
+            raise HTTPException(status_code=500, detail="reading_import_failed") from exc
+        try:
+            job = await asyncio.to_thread(
+                jm.get_job_or_archived_by_uuid, str(job_uuid),
+                domain=READING_IMPORT_DOMAIN, owner_user_id=str(current_user.id),
+            )
+        except Exception:  # noqa: BLE001 - an ambiguous admission must retain its input
+            raise HTTPException(status_code=500, detail="reading_import_failed") from exc
+        if job is None:
             try:
-                # lgtm[py/path-injection] staged_path is produced by stage_reading_import_file under the user's import dir.
+                # The scoped Jobs lookup confirmed that this upload was never accepted.
                 staged_path.unlink(missing_ok=True)
             except OSError:
                 logger.debug("reading_import_staged_file_cleanup_failed")
-        raise HTTPException(status_code=500, detail="reading_import_failed") from exc
+            raise HTTPException(status_code=500, detail="reading_import_failed") from exc
 
     return ReadingImportJobResponse(
         job_id=int(job.get("id")),
