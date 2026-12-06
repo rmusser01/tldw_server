@@ -324,6 +324,12 @@ async def check_evaluation_rate_limit(
 
 
 async def _apply_rate_limit_headers(limiter, user_id: str, response: Response, meta: Optional[dict[str, Any]] = None) -> None:
+    if meta:
+        source = meta.get("rate_limit_source")
+        if source in ("resource_governor", "legacy_local"):
+            response.headers["X-RateLimit-Source"] = source
+        if source == "legacy_local" and meta.get("fallback_reason") == "rg_decision_unavailable":
+            response.headers["X-RateLimit-Fallback-Reason"] = "rg_decision_unavailable"
     try:
         summary = await limiter.get_usage_summary(user_id)
         limits = summary.get("limits", {})
