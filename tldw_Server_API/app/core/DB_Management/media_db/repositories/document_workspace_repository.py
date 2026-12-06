@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from itertools import batched
+try:
+    from itertools import batched
+except ImportError:  # Python < 3.12 compatibility
+    from itertools import islice
+
+    def batched(iterable: Any, n: int):  # type: ignore[misc]
+        it = iter(iterable)
+        while batch := tuple(islice(it, n)):
+            yield batch
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -59,6 +67,33 @@ class DocumentWorkspaceRepository:
         with self.db.transaction() as conn:
             progress: dict[str, Any] | None = self.db._fetchone_with_connection(conn, query, (media_id, user_id))
         return progress
+
+    def get_reading_progress_batch(
+        self, *, media_ids: list[int], user_id: str
+    ) -> dict[int, dict[str, Any]]:
+        """Return reading-progress rows keyed by media_id in bounded parameterized chunks."""
+        unique_ids = sorted({int(mid) for mid in media_ids if int(mid) > 0})
+        if not unique_ids:
+            return {}
+        results: dict[int, dict[str, Any]] = {}
+        with self.db.transaction() as conn:
+            for start in range(0, len(unique_ids), 100):
+                chunk = unique_ids[start : start + 100]
+                placeholders = ", ".join("?" for _ in chunk)
+                query = (
+                    "SELECT media_id, user_id, current_page, total_pages, zoom_level, "
+                    "view_mode, cfi, percentage, last_read_at "
+                    "FROM document_reading_progress "
+                    f"WHERE user_id = ? AND media_id IN ({placeholders})"  # nosec B608
+                )
+                rows = self.db._fetchall_with_connection(conn, query, (user_id, *chunk))
+                for row in rows or []:
+                    row_dict = dict(row)
+                    try:
+                        results[int(row_dict["media_id"])] = row_dict
+                    except (KeyError, TypeError, ValueError):
+                        continue
+        return results
 
     def upsert_reading_progress(
         self,

@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import TypeAdapter
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -495,6 +495,53 @@ async def update_media_collection_item(
             **payload.model_dump(exclude_unset=True),
         )
         return _item_response(row)
+    except Exception as exc:
+        _raise_collection_error(exc)
+        raise
+
+
+@router.delete(
+    "/collections/{collection_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    summary="Delete a durable media collection",
+    tags=["Media Collections"],
+    dependencies=[
+        Depends(RequirePermission(MEDIA_CREATE)),
+        Depends(rbac_rate_limit("media.create")),
+    ],
+)
+async def delete_media_collection(
+    collection_id: int,
+    db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> Response:
+    try:
+        db.delete_media_collection(collection_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except Exception as exc:
+        _raise_collection_error(exc)
+        raise
+
+
+@router.delete(
+    "/collections/{collection_id}/items/{item_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    summary="Remove an item reference from a durable media collection",
+    tags=["Media Collections"],
+    dependencies=[
+        Depends(RequirePermission(MEDIA_CREATE)),
+        Depends(rbac_rate_limit("media.create")),
+    ],
+)
+async def delete_media_collection_item(
+    collection_id: int,
+    item_id: int,
+    db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> Response:
+    try:
+        db.delete_media_collection_item(collection_id, item_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
     except Exception as exc:
         _raise_collection_error(exc)
         raise

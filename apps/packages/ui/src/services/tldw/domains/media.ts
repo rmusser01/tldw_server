@@ -389,6 +389,34 @@ export const mediaMethods = {
     return normalizeMediaCollectionItem(response)
   },
 
+  async deleteMediaCollection(
+    collectionId: number | string,
+    options?: { timeoutMs?: number; signal?: AbortSignal }
+  ): Promise<{ deleted: boolean; collection_id: number }> {
+    const id = encodeURIComponent(String(collectionId))
+    return await bgRequest<{ deleted: boolean; collection_id: number }>({
+      path: `/api/v1/media/collections/${id}` as AllowedPath,
+      method: "DELETE",
+      timeoutMs: options?.timeoutMs,
+      abortSignal: options?.signal
+    })
+  },
+
+  async deleteMediaCollectionItem(
+    collectionId: number | string,
+    itemId: number | string,
+    options?: { timeoutMs?: number; signal?: AbortSignal }
+  ): Promise<{ deleted: boolean; collection_id: number; item_id: number }> {
+    const id = encodeURIComponent(String(collectionId))
+    const item = encodeURIComponent(String(itemId))
+    return await bgRequest<{ deleted: boolean; collection_id: number; item_id: number }>({
+      path: `/api/v1/media/collections/${id}/items/${item}` as AllowedPath,
+      method: "DELETE",
+      timeoutMs: options?.timeoutMs,
+      abortSignal: options?.signal
+    })
+  },
+
   async getMediaIngestJob(
     jobId: number | string,
     options?: { timeoutMs?: number }
@@ -531,6 +559,7 @@ export const mediaMethods = {
       page?: number
       results_per_page?: number
       include_keywords?: boolean
+      collection_id?: number
     },
     options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
   ): Promise<any> {
@@ -566,6 +595,7 @@ export const mediaMethods = {
       must_not_have?: string[]
       sort_by?: string
       boost_fields?: Record<string, number>
+      collection_id?: number
     },
     params?: { page?: number; results_per_page?: number },
     options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
@@ -1343,6 +1373,251 @@ export const mediaMethods = {
       path: `/api/v1/media/${id}/progress`,
       method: "DELETE",
       ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
+  },
+
+  async getReadingProgressBatch(
+    mediaIds: Array<number | string>,
+    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
+  ): Promise<{
+    items: Record<
+      string,
+      {
+        media_id: number
+        has_progress?: boolean
+        current_page?: number
+        total_pages?: number
+        percent_complete?: number
+        cfi?: string
+        last_read_at?: string
+      }
+    >
+  }> {
+    const normalized = Array.from(
+      new Set(
+        mediaIds
+          .map((id) => Number(id))
+          .filter((id) => Number.isFinite(id) && id > 0)
+          .map((id) => Math.trunc(id))
+      )
+    )
+    if (normalized.length === 0) {
+      return { items: {} }
+    }
+    return await bgRequest({
+      path: "/api/v1/media/progress/batch" as AllowedPath,
+      method: "POST",
+      ...requestScopeFields(options?.requestScope),
+      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
+      body: { media_ids: normalized },
+      abortSignal: options?.signal
+    })
+  },
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // Embeddings, Semantic Search, Metadata & Claims (ADR-143)
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  async getMediaEmbeddingsStatus(
+    mediaId: string | number,
+    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
+  ): Promise<{
+    media_id: number
+    has_embeddings: boolean
+    embedding_count?: number | null
+    embedding_model?: string | null
+    last_generated?: string | null
+  }> {
+    const id = encodeURIComponent(String(mediaId))
+    return await bgRequest({
+      path: `/api/v1/media/${id}/embeddings/status` as AllowedPath,
+      method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
+  },
+
+  async generateMediaEmbeddings(
+    mediaId: string | number,
+    payload?: {
+      embedding_model?: string
+      embedding_provider?: string
+      force_regenerate?: boolean
+    },
+    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
+  ): Promise<{
+    media_id: number
+    status: string
+    message: string
+    embedding_count?: number | null
+    embedding_model?: string
+    job_id?: string | null
+  }> {
+    const id = encodeURIComponent(String(mediaId))
+    return await bgRequest({
+      path: `/api/v1/media/${id}/embeddings` as AllowedPath,
+      method: "POST",
+      ...requestScopeFields(options?.requestScope),
+      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
+      body: payload || {},
+      abortSignal: options?.signal
+    })
+  },
+
+  async batchGenerateMediaEmbeddings(
+    mediaIds: Array<number | string>,
+    payload?: {
+      embedding_model?: string
+      embedding_provider?: string
+      force_regenerate?: boolean
+    },
+    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
+  ): Promise<{
+    status: string
+    job_ids: string[]
+    submitted: number
+    failed_media_ids?: number[]
+    failure_reasons?: string[]
+  }> {
+    const normalized = Array.from(
+      new Set(
+        mediaIds
+          .map((id) => Number(id))
+          .filter((id) => Number.isFinite(id) && id > 0)
+          .map((id) => Math.trunc(id))
+      )
+    )
+    return await bgRequest({
+      path: "/api/v1/media/embeddings/batch" as AllowedPath,
+      method: "POST",
+      ...requestScopeFields(options?.requestScope),
+      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
+      body: {
+        media_ids: normalized,
+        ...(payload || {})
+      },
+      abortSignal: options?.signal
+    })
+  },
+
+  async semanticSearchMedia(
+    payload: {
+      query: string
+      top_k?: number
+      collection?: string
+      filters?: Record<string, unknown>
+    },
+    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
+  ): Promise<{
+    results?: Array<{
+      id?: string
+      media_id?: number | string
+      score?: number
+      distance?: number
+      text?: string
+      content?: string
+      document?: string
+      metadata?: Record<string, unknown>
+    }>
+    query?: string
+    total?: number
+  }> {
+    return await bgRequest({
+      path: "/api/v1/media/embeddings/search" as AllowedPath,
+      method: "POST",
+      ...requestScopeFields(options?.requestScope),
+      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
+      body: payload,
+      abortSignal: options?.signal
+    })
+  },
+
+  async updateMediaItem(
+    mediaId: string | number,
+    payload: {
+      title?: string
+      author?: string
+      content?: string
+      prompt?: string
+      analysis?: string
+    },
+    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
+  ): Promise<any> {
+    const id = encodeURIComponent(String(mediaId))
+    return await bgRequest({
+      path: `/api/v1/media/${id}` as AllowedPath,
+      method: "PUT",
+      ...requestScopeFields(options?.requestScope),
+      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
+      body: payload,
+      abortSignal: options?.signal
+    })
+  },
+
+  async patchMediaMetadata(
+    mediaId: string | number,
+    payload: {
+      safe_metadata: Record<string, unknown>
+      merge?: boolean
+      new_version?: boolean
+    },
+    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
+  ): Promise<any> {
+    const id = encodeURIComponent(String(mediaId))
+    return await bgRequest({
+      path: `/api/v1/media/${id}/metadata` as AllowedPath,
+      method: "PATCH",
+      ...requestScopeFields(options?.requestScope),
+      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
+      body: { merge: true, ...payload },
+      abortSignal: options?.signal
+    })
+  },
+
+  async getMediaClaims(
+    mediaId: string | number,
+    params?: { limit?: number; offset?: number },
+    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
+  ): Promise<any> {
+    const id = encodeURIComponent(String(mediaId))
+    const query = buildQuery({ limit: params?.limit ?? 100, offset: params?.offset ?? 0 })
+    return await bgRequest({
+      path: `/api/v1/claims/${id}${query}` as AllowedPath,
+      method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
+  },
+
+  async rebuildMediaClaims(
+    mediaId: string | number,
+    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
+  ): Promise<any> {
+    const id = encodeURIComponent(String(mediaId))
+    return await bgRequest({
+      path: `/api/v1/claims/${id}/rebuild` as AllowedPath,
+      method: "POST",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
+  },
+
+  async verifyClaimFva(
+    payload: {
+      claims: Array<{ text: string; claim_id?: number }>
+      query: string
+      sources?: string[]
+      top_k?: number
+    },
+    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
+  ): Promise<any> {
+    return await bgRequest({
+      path: "/api/v1/claims/verify/fva" as AllowedPath,
+      method: "POST",
+      ...requestScopeFields(options?.requestScope),
+      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
+      body: payload,
       abortSignal: options?.signal
     })
   },

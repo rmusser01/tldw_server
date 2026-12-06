@@ -230,7 +230,25 @@ export function MediaIngestJobsPanel() {
     const timer = window.setInterval(() => {
       void loadJobs()
     }, 8000)
-    return () => window.clearInterval(timer)
+    let eventSource: EventSource | null = null
+    if (typeof window !== 'undefined' && typeof window.EventSource === 'function') {
+      try {
+        eventSource = new window.EventSource('/api/v1/media/ingest/jobs/events/stream')
+        eventSource.onmessage = () => {
+          void loadJobs()
+        }
+        eventSource.onerror = () => {
+          eventSource?.close()
+          eventSource = null
+        }
+      } catch {
+        // Fallback to interval polling if EventSource cannot connect
+      }
+    }
+    return () => {
+      window.clearInterval(timer)
+      eventSource?.close()
+    }
   }, [
     panelCollapsed,
     batchIds,
@@ -281,9 +299,17 @@ export function MediaIngestJobsPanel() {
         aria-expanded={!panelCollapsed}
         aria-controls="media-ingest-jobs-panel"
         data-testid="media-ingest-jobs-toggle">
-        <span>
-          {qi("recentImportsTitle", "Recent imports")}
-          {imports.length ? ` (${imports.length})` : ""}
+        <span className="inline-flex items-center gap-2">
+          <span>
+            {qi("recentImportsTitle", "Recent imports")}
+            {imports.length ? ` (${imports.length})` : ""}
+          </span>
+          {imports.some((item) => item.lifecycle === "processing") && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primaryStrong">
+              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+              {qi("recentImportsRunning", "Running")}
+            </span>
+          )}
         </span>
         <ChevronDown
           className={`h-4 w-4 ${panelCollapsed ? "" : "rotate-180"}`}
@@ -375,6 +401,18 @@ export function MediaIngestJobsPanel() {
                       })}
                     </button>
                   )}
+                  {item.collectionId ? (
+                    <button
+                      type="button"
+                      className={actionClass}
+                      onClick={() =>
+                        navigate(`/media-collections/${encodeURIComponent(String(item.collectionId))}`)
+                      }
+                      data-testid={`recent-import-open-collection-${item.id}`}
+                    >
+                      {qi("openImportCollection", "Open collection")}
+                    </button>
+                  ) : null}
                 </div>
               </li>
             ))}

@@ -265,6 +265,22 @@ describe("Service Prompt scope policy", () => {
   })
 
   it.each([
+    ["/api/v1/media/collections", "GET", true],
+    ["/api/v1/media/collections", "POST", true],
+    ["/api/v1/media/collections", "DELETE", false],
+    ["/api/v1/media/collections/42", "GET", true],
+    ["/api/v1/media/collections/42", "PATCH", true],
+    ["/api/v1/media/collections/42", "DELETE", true],
+    ["/api/v1/media/collections/42", "POST", false],
+    ["/api/v1/media/collections/42/items", "POST", true],
+    ["/api/v1/media/collections/42/items/7", "PATCH", true],
+    ["/api/v1/media/collections/42/items/7", "DELETE", true],
+    ["/api/v1/media/collections/42/items/7", "POST", false]
+  ])("allows scoped media collections CRUD requests (%s %s)", (path, method, allowed) => {
+    expect(isServicePromptRequestPath(path, method)).toBe(allowed)
+  })
+
+  it.each([
     ["", "PUT", true],
     ["", "POST", false],
     ["/sources/url%3A1", "GET", true],
