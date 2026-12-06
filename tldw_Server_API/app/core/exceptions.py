@@ -1446,7 +1446,7 @@ class CodeGraphJobError(RuntimeError):
         self.retryable = retryable
 
 
-class PrototypeJobError(RuntimeError):
+class PrototypeJobError(RuntimeError, TransactionPassthroughError):
     """Worker-visible prototype job failure with explicit retry metadata."""
 
     def __init__(
