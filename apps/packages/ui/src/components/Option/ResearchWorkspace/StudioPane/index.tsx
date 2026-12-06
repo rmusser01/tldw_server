@@ -2810,13 +2810,25 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                   <label className="block text-xs font-medium text-text-muted">
                     {t("playground:studio.flashcardDeck", "Flashcard Deck")}
                   </label>
-                  <Button
-                    size={studioControlSize}
-                    onClick={() => void loadFlashcardDecks()}
-                    loading={loadingDecks}
-                  >
-                    {t("common:refresh", "Refresh")}
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Link
+                      to={
+                        selectedFlashcardDeck !== "auto"
+                          ? `/flashcards?tab=review&deck_id=${encodeURIComponent(String(selectedFlashcardDeck))}&include_workspace_items=1`
+                          : "/flashcards?tab=review&include_workspace_items=1"
+                      }
+                      className="text-[11px] font-medium text-primary hover:underline"
+                    >
+                      {t("playground:studio.studyInFlashcards", "Study in Flashcards ↗")}
+                    </Link>
+                    <Button
+                      size={studioControlSize}
+                      onClick={() => void loadFlashcardDecks()}
+                      loading={loadingDecks}
+                    >
+                      {t("common:refresh", "Refresh")}
+                    </Button>
+                  </div>
                 </div>
                 <Select
                   aria-label={t("playground:studio.flashcardDeck", "Flashcard Deck")}

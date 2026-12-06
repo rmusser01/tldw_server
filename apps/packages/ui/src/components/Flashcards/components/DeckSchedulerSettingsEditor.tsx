@@ -1,5 +1,5 @@
 import React from "react"
-import { Button, Checkbox, Input, Select, Tooltip, Typography } from "antd"
+import { Button, Checkbox, Input, Select, Slider, Tooltip, Typography } from "antd"
 import { useTranslation } from "react-i18next"
 
 import type { DeckSchedulerDraftState } from "../hooks/useDeckSchedulerDraft"
@@ -88,9 +88,11 @@ const SM2_FIELD_TOOLTIP_DEFAULTS: Record<string, string> = {
 /** Default tooltip strings for FSRS fields — used as i18n defaultValue fallbacks. */
 const FSRS_FIELD_TOOLTIP_DEFAULTS: Record<string, string> = {
   target_retention:
-    "Your target recall rate (0.0–1.0). Higher values (e.g. 0.95) mean more frequent reviews but better memory. Default is 0.9 (90%).",
+    "Desired recall probability (70%–97%). Higher values (e.g. 95%) schedule more frequent reviews for stronger memory. Default is 90%.",
   maximum_interval_days:
-    "The longest any card can wait between reviews, in days."
+    "The longest any card can wait between reviews, in days.",
+  leech_threshold:
+    "Number of lapses before a card is flagged as a leech and auto-suspended so you can rewrite or break it down."
 }
 
 /** Default tooltip strings for scheduler presets — used as i18n defaultValue fallbacks. */
@@ -103,7 +105,7 @@ const PRESET_DESCRIPTION_DEFAULTS: Record<string, string> = {
 }
 
 type FsrsFieldConfig = {
-  key: Exclude<keyof DeckSchedulerDraftState["draft"]["fsrs"], "enable_fuzz">
+  key: Exclude<keyof DeckSchedulerDraftState["draft"]["fsrs"], "enable_fuzz" | "fsrs_version">
   label: string
   placeholder?: string
   testId: string
@@ -121,6 +123,12 @@ const FSRS_FIELDS: FsrsFieldConfig[] = [
     label: "Maximum interval (days)",
     placeholder: "36500",
     testId: "deck-scheduler-editor-field-maximum-interval"
+  },
+  {
+    key: "leech_threshold",
+    label: "Leech threshold",
+    placeholder: "8",
+    testId: "deck-scheduler-editor-field-fsrs-leech-threshold"
   }
 ]
 
@@ -268,22 +276,88 @@ export const DeckSchedulerSettingsEditor: React.FC<DeckSchedulerSettingsEditorPr
         </>
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
-          {FSRS_FIELDS.map((field) => (
-            <label key={field.key} className="flex flex-col gap-1">
-              <Tooltip trigger={["hover", "focus"]} title={t(`option:flashcards.schedulerTooltip.${field.key}`, { defaultValue: FSRS_FIELD_TOOLTIP_DEFAULTS[field.key] })}>
-                <Text strong tabIndex={0} className="cursor-help underline decoration-dotted">{field.label}</Text>
-              </Tooltip>
-              <Input
-                value={schedulerDraft.draft.fsrs[field.key]}
-                onChange={(event) =>
-                  schedulerDraft.updateFsrsField(field.key, event.target.value)
+          <label className="flex flex-col gap-1 md:col-span-2">
+            <Text strong>
+              {t("option:flashcards.fsrsVersionLabel", {
+                defaultValue: "FSRS algorithm version"
+              })}
+            </Text>
+            <Select
+              value={schedulerDraft.draft.fsrs.fsrs_version ?? "v1_legacy"}
+              onChange={(value) => schedulerDraft.updateFsrsField("fsrs_version", value)}
+              data-testid="deck-scheduler-editor-field-fsrs-version"
+              options={[
+                {
+                  value: "v1_legacy",
+                  label: t("option:flashcards.fsrsVersionLegacy", {
+                    defaultValue: "FSRS Legacy (v1) — preserve existing deck intervals"
+                  })
+                },
+                {
+                  value: "fsrs_5",
+                  label: t("option:flashcards.fsrsVersion5", {
+                    defaultValue: "FSRS-5 (Power-law stability/difficulty/retrievability)"
+                  })
                 }
-                placeholder={field.placeholder}
-                data-testid={field.testId}
-              />
-              {renderFieldError(field.key)}
-            </label>
-          ))}
+              ]}
+            />
+            <Text type="secondary" className="text-xs">
+              {t("option:flashcards.fsrsVersionHelp", {
+                defaultValue:
+                  "Versioned per deck so upgrading to FSRS-5 never causes sudden interval jumps on existing decks."
+              })}
+            </Text>
+          </label>
+
+          {FSRS_FIELDS.map((field) => {
+            const parsedRetention =
+              field.key === "target_retention"
+                ? Number.parseFloat(schedulerDraft.draft.fsrs.target_retention)
+                : NaN
+            const retentionPercent = Number.isFinite(parsedRetention)
+              ? Math.round(Math.min(97, Math.max(70, parsedRetention * 100)))
+              : 90
+            return (
+              <label key={field.key} className="flex flex-col gap-1">
+                <Text strong>{field.label}</Text>
+                {field.key === "target_retention" && (
+                  <div className="flex items-center gap-3">
+                    <Slider
+                      className="flex-1"
+                      min={70}
+                      max={97}
+                      step={1}
+                      value={retentionPercent}
+                      tooltip={{ formatter: (val) => `${val}%` }}
+                      onChange={(val) =>
+                        schedulerDraft.updateFsrsField(
+                          "target_retention",
+                          (val / 100).toFixed(2)
+                        )
+                      }
+                    />
+                    <Text className="w-10 text-right text-xs font-medium">
+                      {retentionPercent}%
+                    </Text>
+                  </div>
+                )}
+                <Input
+                  value={schedulerDraft.draft.fsrs[field.key]}
+                  onChange={(event) =>
+                    schedulerDraft.updateFsrsField(field.key, event.target.value)
+                  }
+                  placeholder={field.placeholder}
+                  data-testid={field.testId}
+                />
+                <Text type="secondary" className="text-xs">
+                  {t(`option:flashcards.schedulerTooltip.${field.key}`, {
+                    defaultValue: FSRS_FIELD_TOOLTIP_DEFAULTS[field.key]
+                  })}
+                </Text>
+                {renderFieldError(field.key)}
+              </label>
+            )
+          })}
 
           <div className="md:col-span-2">
             <Checkbox
@@ -294,7 +368,7 @@ export const DeckSchedulerSettingsEditor: React.FC<DeckSchedulerSettingsEditorPr
               data-testid="deck-scheduler-editor-field-fsrs-enable-fuzz"
             >
               {t("option:flashcards.schedulerEnableFuzz", {
-                defaultValue: "Enable review fuzz"
+                defaultValue: "Enable review fuzz (spread due dates slightly to avoid bursts)"
               })}
             </Checkbox>
           </div>

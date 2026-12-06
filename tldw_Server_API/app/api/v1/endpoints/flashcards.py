@@ -10,7 +10,7 @@ from itertools import chain
 from tempfile import SpooledTemporaryFile
 from typing import Any, BinaryIO, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 from loguru import logger
 from pydantic import BaseModel
@@ -35,6 +35,9 @@ from tldw_Server_API.app.api.v1.API_Deps.study_assistant_deps import (
     get_study_assistant_guidance,
     study_assistant_own_key,
 )
+from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import (
+    enforce_llm_quota_on_own_key,
+)
 from tldw_Server_API.app.api.v1.schemas.flashcards import (
     Deck,
     DeckCreate,
@@ -57,16 +60,19 @@ from tldw_Server_API.app.api.v1.schemas.flashcards import (
     FlashcardListResponse,
     FlashcardNextReviewResponse,
     FlashcardResetSchedulingRequest,
+    FlashcardRestoreRequest,
     FlashcardReviewRequest,
     FlashcardReviewResponse,
     FlashcardReviewSessionSummary,
     FlashcardsImportRequest,
+    FlashcardStateActionRequest,
     FlashcardTagSuggestionsResponse,
     FlashcardTagsUpdate,
     FlashcardTemplate,
     FlashcardTemplateCreate,
     FlashcardTemplateListResponse,
     FlashcardTemplateUpdate,
+    FlashcardUndoReviewResponse,
     FlashcardUpdate,
     SourceReviewDueListResponse,
     SourceReviewOccurrenceActionResponse,
@@ -83,9 +89,11 @@ from tldw_Server_API.app.api.v1.schemas.flashcards import (
 )
 from tldw_Server_API.app.api.v1.schemas.study_packs import (
     StudyPackCreateJobRequest,
+    StudyPackDeleteResponse,
     StudyPackJobAcceptedResponse,
     StudyPackJobListResponse,
     StudyPackJobStatusResponse,
+    StudyPackListResponse,
     StudyPackMediaSection,
     StudyPackMediaSectionPreview,
     StudyPackSummaryResponse,
@@ -828,20 +836,35 @@ def create_deck(payload: DeckCreate, db: CharactersRAGDB = Depends(get_chacha_db
 
 @router.get("/decks", response_model=list[Deck])
 def list_decks(
+    request: Request,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     include_deleted: bool = False,
     workspace_id: Optional[str] = None,
     include_workspace_items: bool = False,
+    shared_with_me: bool = False,
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ):
     try:
+        shared_user_id: int | None = None
+        if shared_with_me:
+            scope = get_scope()
+            candidate_uid = (
+                getattr(scope, "user_id", None)
+                or getattr(request.state, "user_id", None)
+            )
+            if candidate_uid is not None:
+                try:
+                    shared_user_id = int(candidate_uid)
+                except (TypeError, ValueError):
+                    shared_user_id = None
         return db.flashcard_store.list_decks(
             limit=limit,
             offset=offset,
             include_deleted=include_deleted,
             workspace_id=workspace_id,
             include_workspace_items=include_workspace_items,
+            shared_with_user_id=shared_user_id,
         )
     except CharactersRAGDBError as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to list decks") from exc
@@ -1275,7 +1298,10 @@ def list_flashcards(
     include_workspace_items: bool = False,
     include_scheduler_preview: bool = False,
     tag: Optional[str] = None,
-    due_status: Optional[str] = Query('all', pattern="^(new|learning|due|all)$"),
+    due_status: Optional[str] = Query('all', pattern="^(new|learning|due|suspended|all)$"),
+    suspended_reason: Optional[str] = Query(None, pattern="^(manual|leech)$"),
+    include_deleted: bool = False,
+    only_deleted: bool = False,
     q: Optional[str] = None,
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
@@ -1290,10 +1316,12 @@ def list_flashcards(
             tag=tag,
             due_status=due_status or 'all',
             q=q,
-            include_deleted=False,
+            include_deleted=include_deleted,
             limit=limit,
             offset=offset,
             order_by=order_by or 'due_at',
+            only_deleted=only_deleted,
+            suspended_reason=suspended_reason,
         )
         total = db.flashcard_store.count_flashcards(
             deck_id=deck_id,
@@ -1302,7 +1330,9 @@ def list_flashcards(
             tag=tag,
             due_status=due_status or 'all',
             q=q,
-            include_deleted=False,
+            include_deleted=include_deleted,
+            only_deleted=only_deleted,
+            suspended_reason=suspended_reason,
         )
         if include_scheduler_preview:
             decks: dict[int, dict[str, Any] | None] = {}
@@ -1459,6 +1489,81 @@ def reset_flashcard_scheduling(
         raise map_db_error_to_http(
             exc,
             default_detail="Failed to reset flashcard scheduling",
+        ) from exc
+
+
+@router.post("/{card_uuid}/state", response_model=Flashcard)
+def update_flashcard_state(
+    card_uuid: str,
+    payload: FlashcardStateActionRequest,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+):
+    """Suspend, unsuspend, bury, or unbury a flashcard without erasing SRS history (ADR-144)."""
+    try:
+        ok = db.flashcard_store.set_flashcard_queue_state(
+            card_uuid,
+            payload.action,
+            expected_version=payload.expected_version,
+        )
+        if not ok:
+            raise HTTPException(status_code=404, detail="Flashcard not found or not updated")
+        card = db.flashcard_store.get_flashcard(card_uuid)
+        if not card:
+            raise HTTPException(status_code=404, detail="Flashcard not found")
+        return card
+    except ConflictError as e:
+        raise map_db_error_to_http(e) from e
+    except (InputError, CharactersRAGDBError) as exc:
+        raise map_db_error_to_http(
+            exc,
+            default_detail="Failed to update flashcard state",
+        ) from exc
+
+
+@router.post("/{card_uuid}/restore", response_model=Flashcard)
+def restore_flashcard(
+    card_uuid: str,
+    payload: FlashcardRestoreRequest | None = None,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+):
+    """Restore a soft-deleted flashcard from Trash (ADR-144)."""
+    try:
+        ok = db.flashcard_store.restore_flashcard(
+            card_uuid,
+            expected_version=payload.expected_version if payload else None,
+        )
+        if not ok:
+            raise HTTPException(status_code=404, detail="Flashcard not found or not restored")
+        card = db.flashcard_store.get_flashcard(card_uuid)
+        if not card:
+            raise HTTPException(status_code=404, detail="Flashcard not found")
+        return card
+    except ConflictError as e:
+        raise map_db_error_to_http(e) from e
+    except CharactersRAGDBError as exc:
+        raise map_db_error_to_http(
+            exc,
+            default_detail="Failed to restore flashcard",
+        ) from exc
+
+
+@router.post("/{card_uuid}/undo-last-review", response_model=FlashcardUndoReviewResponse)
+def undo_last_flashcard_review(
+    card_uuid: str,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+):
+    """Atomically roll back the most recent review for a flashcard (ADR-144)."""
+    try:
+        return db.flashcard_store.undo_last_flashcard_review(card_uuid)
+    except ConflictError as e:
+        raise map_db_error_to_http(
+            e,
+            conflict_status_code=status.HTTP_409_CONFLICT,
+        ) from e
+    except (InputError, CharactersRAGDBError) as exc:
+        raise map_db_error_to_http(
+            exc,
+            default_detail="Failed to undo last flashcard review",
         ) from exc
 
 
@@ -2472,6 +2577,41 @@ def browse_study_pack_deck_cards(
         raise map_db_error_to_http(exc, default_detail="Failed to browse the deck's cards") from exc
 
 
+@router.get("/study-packs", response_model=StudyPackListResponse)
+def list_study_packs(
+    workspace_id: Optional[str] = None,
+    include_workspace_items: bool = True,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+) -> StudyPackListResponse:
+    try:
+        rows = db.flashcard_store.list_study_packs(
+            workspace_id=workspace_id,
+            include_workspace_items=include_workspace_items,
+            limit=limit,
+            offset=offset,
+        )
+        total = db.flashcard_store.count_study_packs(
+            workspace_id=workspace_id,
+            include_workspace_items=include_workspace_items,
+        )
+        items = [_serialize_study_pack(row) for row in rows]
+        return StudyPackListResponse(
+            items=items,
+            count=len(items),
+            total=total,
+            pagination=build_offset_pagination_meta(
+                total=total,
+                limit=limit,
+                offset=offset,
+                count=len(items),
+            ),
+        )
+    except CharactersRAGDBError as exc:
+        raise map_db_error_to_http(exc, default_detail="Failed to list study packs") from exc
+
+
 @router.get("/study-packs/{pack_id}", response_model=StudyPackSummaryResponse)
 def get_study_pack_detail(
     pack_id: int,
@@ -2481,6 +2621,23 @@ def get_study_pack_detail(
     if not pack:
         raise HTTPException(status_code=404, detail="Study pack not found")
     return _serialize_study_pack(pack)
+
+
+@router.delete("/study-packs/{pack_id}", response_model=StudyPackDeleteResponse)
+def delete_study_pack(
+    pack_id: int,
+    expected_version: Optional[int] = Query(None, ge=1),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+) -> StudyPackDeleteResponse:
+    try:
+        deleted = db.flashcard_store.soft_delete_study_pack(pack_id, expected_version=expected_version)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Study pack not found")
+        return StudyPackDeleteResponse(deleted=True)
+    except ConflictError as exc:
+        raise map_db_error_to_http(exc) from exc
+    except CharactersRAGDBError as exc:
+        raise map_db_error_to_http(exc, default_detail="Failed to delete study pack") from exc
 
 
 @router.post("/study-packs/{pack_id}/regenerate", response_model=StudyPackJobAcceptedResponse, status_code=202)
@@ -2659,6 +2816,14 @@ async def generate_flashcards(
     """
     try:
         provider = _resolve_flashcard_generation_provider(payload.provider)
+        own_key = await enforce_llm_quota_on_own_key(
+            getattr(current_user, "id", None),
+            provider,
+            model=payload.model,
+        )
+        adapter_context: dict[str, Any] = {}
+        if own_key is not None:
+            adapter_context["provider_credentials"] = own_key
         result = await _content.run_flashcard_generate_adapter(
             {
                 "text": payload.text,
@@ -2670,7 +2835,7 @@ async def generate_flashcards(
                 "provider": provider,
                 "model": payload.model,
             },
-            {},
+            adapter_context,
         )
 
         if isinstance(result, dict) and result.get("__status__") == "cancelled":

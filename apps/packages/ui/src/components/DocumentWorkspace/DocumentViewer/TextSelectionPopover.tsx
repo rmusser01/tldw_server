@@ -6,11 +6,16 @@ import {
   Copy,
   Highlighter,
   Languages,
+  Layers,
   MessageSquare,
   ChevronDown,
   Volume2,
   VolumeX
 } from "lucide-react"
+import {
+  transferFlashcardsSource,
+  transferStudyPackSource
+} from "@/services/tldw/flashcards-generate-transfer"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import { useTranslate } from "@/hooks/document-workspace/useTranslate"
 import type { UseDocumentTTSReturn } from "@/hooks/document-workspace/useDocumentTTS"
@@ -200,6 +205,70 @@ const SelectionActions = ({
     if (queueSelectionPrompt(documentId, workspaceAuthority, promptTemplate)) onClose()
   }, [documentId, onClose, queueSelectionPrompt, workspaceAuthority])
 
+  const navigateRoute = useCallback((route: string) => {
+    if (typeof window !== "undefined") {
+      window.location.assign(route)
+    }
+  }, [])
+
+  const handleCreateFlashcard = useCallback(async () => {
+    if (!isCurrentDocument()) return
+    const live = useDocumentWorkspaceStore.getState()
+    const sourceTitle =
+      live.currentChapterTitle ||
+      live.openDocuments.find((d) => d.id === documentId)?.title ||
+      `Document #${documentId}`
+    try {
+      await transferFlashcardsSource(
+        () => ({
+          text,
+          sourceType: "media",
+          sourceId: String(documentId),
+          sourceTitle
+        }),
+        { navigate: navigateRoute }
+      )
+      onClose()
+    } catch (error) {
+      message.error(
+        error instanceof Error
+          ? error.message
+          : t("option:documentWorkspace.flashcardsHandoffFailed", "Could not open Flashcards.")
+      )
+    }
+  }, [documentId, isCurrentDocument, navigateRoute, onClose, t, text])
+
+  const handleCreateStudyPack = useCallback(async () => {
+    if (!isCurrentDocument()) return
+    const live = useDocumentWorkspaceStore.getState()
+    const sourceTitle =
+      live.currentChapterTitle ||
+      live.openDocuments.find((d) => d.id === documentId)?.title ||
+      `Document #${documentId}`
+    try {
+      await transferStudyPackSource(
+        () => ({
+          title: sourceTitle,
+          sourceItems: [
+            {
+              sourceType: "media",
+              sourceId: String(documentId),
+              sourceTitle
+            }
+          ]
+        }),
+        { navigate: navigateRoute }
+      )
+      onClose()
+    } catch (error) {
+      message.error(
+        error instanceof Error
+          ? error.message
+          : t("option:documentWorkspace.studyPackHandoffFailed", "Could not open Study Pack builder.")
+      )
+    }
+  }, [documentId, isCurrentDocument, navigateRoute, onClose, t])
+
   // Ask AI prompt templates
   const askAIMenuItems: MenuProps["items"] = [
     {
@@ -221,6 +290,17 @@ const SelectionActions = ({
       key: "simplify",
       label: t("option:documentWorkspace.aiSimplify", "Simplify"),
       onClick: () => handleAskAI(`Simplify this passage in plain language: "${text}"`)
+    },
+    { type: "divider" },
+    {
+      key: "generate-flashcards",
+      label: t("option:documentWorkspace.generateFlashcards", "Generate flashcards"),
+      onClick: () => { void handleCreateFlashcard() }
+    },
+    {
+      key: "create-study-pack",
+      label: t("option:documentWorkspace.createStudyPack", "Create study pack"),
+      onClick: () => { void handleCreateStudyPack() }
     }
   ]
 
@@ -318,6 +398,11 @@ const SelectionActions = ({
       })}
       {menuAction("ask-ai", t("option:documentWorkspace.askAI", "Ask AI"),
         <MessageSquare className="h-4 w-4" />, askAIMenuItems)}
+      {action(
+        t("option:documentWorkspace.flashcard", "Flashcard"),
+        <Layers className="h-4 w-4" />,
+        { onClick: () => { void handleCreateFlashcard() } }
+      )}
       {action(
         listening ? t("option:documentWorkspace.stopListening", "Stop listening") : t("option:documentWorkspace.listen", "Listen"),
         listening ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />,

@@ -16,10 +16,14 @@ from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (
     to_iso_z,
 )
 
+SUPPORTED_FSRS_VERSIONS = frozenset({"v1_legacy", "fsrs_5"})
+
 DEFAULT_FSRS_SETTINGS: dict[str, Any] = {
     "target_retention": 0.9,
     "maximum_interval_days": 36500,
+    "leech_threshold": 8,
     "enable_fuzz": False,
+    "fsrs_version": "v1_legacy",
 }
 
 
@@ -65,12 +69,26 @@ def normalize_fsrs_settings(raw: Mapping[str, Any] | str | None) -> dict[str, An
     except (TypeError, ValueError) as exc:
         raise FsrsSettingsError("maximum_interval_days must be an integer") from exc
 
+    try:
+        settings["leech_threshold"] = int(settings["leech_threshold"])
+    except (TypeError, ValueError) as exc:
+        raise FsrsSettingsError("leech_threshold must be an integer") from exc
+
     settings["enable_fuzz"] = bool(settings.get("enable_fuzz"))
+
+    raw_version = str(settings.get("fsrs_version") or "v1_legacy").strip().lower()
+    if raw_version not in SUPPORTED_FSRS_VERSIONS:
+        raise FsrsSettingsError(
+            f"fsrs_version must be one of {sorted(SUPPORTED_FSRS_VERSIONS)}"
+        )
+    settings["fsrs_version"] = raw_version
 
     if not 0 < settings["target_retention"] < 1:
         raise FsrsSettingsError("target_retention must be between 0 and 1")
     if settings["maximum_interval_days"] < 1:
         raise FsrsSettingsError("maximum_interval_days must be >= 1")
+    if settings["leech_threshold"] < 1:
+        raise FsrsSettingsError("leech_threshold must be >= 1")
 
     return settings
 
@@ -190,18 +208,25 @@ def simulate_fsrs_review_transition(
     }
     repetitions = max(0, int(card.get("repetitions") or 0))
     was_lapse = grade == Rating.Again
+    next_lapses = max(0, int(card.get("lapses") or 0)) + int(was_lapse)
+    is_leech = was_lapse and next_lapses >= settings["leech_threshold"]
+    queue_state = "suspended" if is_leech else "review"
+    suspended_reason = "leech" if is_leech else None
     return {
-        "queue_state": "review",
+        "queue_state": queue_state,
         "step_index": None,
-        "suspended_reason": None,
+        "suspended_reason": suspended_reason,
         "ef": float(card.get("ef") or 2.5),
         "interval_days": interval,
         "repetitions": max(0, repetitions - 1) if was_lapse else repetitions + 1,
-        "lapses": max(0, int(card.get("lapses") or 0)) + int(was_lapse),
-        "due_at": to_iso_z(due_at),
+        "lapses": next_lapses,
+        "due_at": None if is_leech else to_iso_z(due_at),
         "last_reviewed_at": reviewed_at,
         "was_lapse": was_lapse,
-        "next_due_dt": due_at,
+        "next_due_dt": None if is_leech else due_at,
+        "stability": next_state["stability"],
+        "difficulty": next_state["difficulty"],
+        "retrievability": next_state["retrievability"],
         "scheduler_state_json": json.dumps(next_state, sort_keys=True),
     }
 
