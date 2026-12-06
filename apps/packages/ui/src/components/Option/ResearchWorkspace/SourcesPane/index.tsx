@@ -34,6 +34,7 @@ import {
 import { READY_STATE_LABEL, getDesignSystemState } from "@/design-system"
 import { isAbsoluteHttpUrl } from "@/utils/absolute-url-guard"
 import { safeExternalUrl } from "@/utils/safe-external-url"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import {
   isWorkspaceSourcePartiallyQueryable,
   isWorkspaceSourceSelectable
@@ -929,7 +930,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             size="small"
             onClick={() => undoWorkspaceAction(undoHandle.id)}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         </div>
       )
@@ -1422,7 +1423,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               messageApi.destroy(undoMessageKey)
             }}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         )
       }
@@ -1496,7 +1497,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               messageApi.destroy(undoMessageKey)
             }}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         )
       }
@@ -1582,7 +1583,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
       return
     }
 
-    row?.scrollIntoView?.({ behavior: "smooth", block: "nearest" })
+    row?.scrollIntoView?.({ behavior: smoothScrollBehavior(), block: "nearest" })
     row?.querySelector("button")?.focus({ preventScroll: true })
     setHighlightedSourceId(targetSourceId)
     clearSourceFocusTarget()

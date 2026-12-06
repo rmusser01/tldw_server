@@ -47,6 +47,7 @@ import { tldwRequest } from "@/services/tldw/request-core"
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError, servicePromptTargetsMatch } from "@/services/tldw/service-prompt-scope-error"
 import { connectionAuthoritiesMatch } from "@/services/chat-surface-scope"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { getAuthConnectionRevision } from "./auth-connection-target"
 import { appendPathQuery } from "@/services/tldw/path-utils"
 import { inferUploadMediaTypeFromUrl } from "@/services/tldw/media-routing"
 import {
@@ -935,6 +936,7 @@ export type ChatCompletionAssistantContent = string | null
 export type ChatCompletionToolCall = {
   id: string
   type: "function"
+  extra_content?: { google: { thought_signature: string } }
   function: {
     name: string
     arguments?: string | null
@@ -964,6 +966,7 @@ export type ChatMessage =
       content: ChatCompletionAssistantContent
       name?: string | null
       tool_calls?: ChatCompletionToolCall[] | null
+      moonshot_reasoning_content?: string
       function_call?: FunctionCall | null
     }
   | {
@@ -1110,6 +1113,18 @@ export interface ChatCompletionRequest {
   research_context?: ChatResearchContext
 }
 
+/**
+ * Paging and payload options for GET /notes/search/. `legacy_aliases: false`
+ * omits the deprecated `notes`/`results` copies of `items`.
+ */
+export type NoteSearchParams = {
+  limit?: number
+  offset?: number
+  legacy_aliases?: boolean
+  /** False skips the highlighted excerpts (Wave 6, NL-07). */
+  include_snippets?: boolean
+}
+
 export type ScopedRequestOptions = {
   idempotencyKey?: string
   signal?: AbortSignal
@@ -1131,6 +1146,7 @@ export type ChatCompletionStreamOptions = ChatCompletionRequestOptions & {
 
 export interface ServerChatSummary extends RoleplayResumeMetadata {
   id: string
+  document_chat_record?: string
   title: string
   created_at: string
   updated_at?: string | null
@@ -1296,6 +1312,8 @@ export interface ServerChatMessage {
   version?: number
   metadata_extra?: Record<string, unknown>
   pinned?: boolean
+  /** Present (true) when the server says the message has an image attached. */
+  has_image?: boolean
 }
 
 export type ChatSettingsResponse = {
@@ -1518,6 +1536,7 @@ export interface AdminUserSummary {
   role: string
   is_active: boolean
   is_verified: boolean
+  security_locked_at?: string | null
   created_at: string
   last_login?: string | null
   storage_quota_mb: number | null
@@ -1540,7 +1559,6 @@ export interface AdminUserUpdateRequest {
   role?: string
   is_active?: boolean
   is_verified?: boolean
-  is_locked?: boolean
   storage_quota_mb?: number | null
 }
 
@@ -1721,15 +1739,6 @@ export interface SandboxWorkspaceDiagnosticsResponse {
   links: SandboxWorkspaceDiagnosticsLinks
 }
 
-// Cookie-session owners can change without changing the connection config.
-// One watcher fences all client instances without retaining each instance.
-let domainCacheAccountRevision = 0
-const stopWatchingDomainCacheAccount = watchChatAccountChanges(invalidated => {
-  if (invalidated) domainCacheAccountRevision += 1
-})
-const domainCacheHot = (import.meta as { hot?: { dispose: (callback: () => void) => void } }).hot
-domainCacheHot?.dispose(stopWatchingDomainCacheAccount)
-
 type TldwProvidersStatus = {
   providers: Array<{
     name: string
@@ -1749,7 +1758,7 @@ let providersStatusCache: { revision: number; at: number; value: TldwProvidersSt
 let providersStatusInFlight: { revision: number; request: Promise<TldwProvidersStatus> } | null = null
 
 const getProvidersStatusCached = async (): Promise<TldwProvidersStatus> => {
-  const revision = domainCacheAccountRevision
+  const revision = getAuthConnectionRevision()
   const now = Date.now()
   if (
     providersStatusCache &&
@@ -1767,7 +1776,7 @@ const getProvidersStatusCached = async (): Promise<TldwProvidersStatus> => {
         path: '/api/v1/config/providers',
         method: 'GET'
       })) as TldwProvidersStatus
-      if (revision !== domainCacheAccountRevision)
+      if (revision !== getAuthConnectionRevision())
         throw createServicePromptScopeChangedError()
       providersStatusCache = { revision, at: Date.now(), value }
       return value
@@ -1802,9 +1811,10 @@ export class TldwApiClientBase {
   private domainCacheConfig: TldwConfig | null = null
   private domainCacheAccountRevision = -1
   private domainCacheRevision = 0
-  private openApiPathSet: Set<string> | null = null
-  private openApiPathSetPromise: Promise<Set<string> | null> | null = null
-  private resolvedPathCache = new Map<string, string>()
+  private openApiCache: {
+    paths?: Promise<Set<string> | null>
+    resolvedPaths: Map<string, string>
+  } = { resolvedPaths: new Map() }
 
   constructor() {
     this.storage = createSafeStorage({
@@ -1828,9 +1838,8 @@ export class TldwApiClientBase {
           : config?.serverUrl || DEFAULT_SERVER_URL
         ).replace(/\/$/, "")
     if (this.baseUrl && this.baseUrl !== nextBaseUrl) {
-      this.openApiPathSet = null
-      this.openApiPathSetPromise = null
-      this.resolvedPathCache.clear()
+      // Readers already in flight finish against their original cache.
+      this.openApiCache = { resolvedPaths: new Map() }
     }
     this.baseUrl = nextBaseUrl
 
@@ -1865,7 +1874,12 @@ export class TldwApiClientBase {
     }
   }
 
-  private publishConfigUpdated(previousConfig: TldwConfig | null, onlyIfAuthorityChanged = false, initialSetupToken?: object): void {
+  private publishConfigUpdated(
+    previousConfig: TldwConfig | null,
+    onlyIfAuthorityChanged = false,
+    initialSetupToken?: object,
+    firstConnection = false
+  ): void {
     const authorityChanged = !connectionAuthoritiesMatch(this.config, previousConfig)
     if (onlyIfAuthorityChanged && !authorityChanged) return
     if (authorityChanged) {
@@ -1881,7 +1895,11 @@ export class TldwApiClientBase {
     }
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("tldw:config-updated", {
-        detail: { authorityChanged, ...(initialSetupToken ? { initialSetupToken } : {}) }
+        detail: {
+          authorityChanged,
+          ...(initialSetupToken ? { initialSetupToken } : {}),
+          ...(firstConnection ? { firstConnection } : {})
+        }
       }))
     }
   }
@@ -1952,14 +1970,14 @@ export class TldwApiClientBase {
   }
 
   async getDomainCacheRevision(): Promise<number> {
-    const accountRevision = domainCacheAccountRevision
+    const accountRevision = getAuthConnectionRevision()
     const startedRevision = this.domainCacheRevision
     try {
       // getConfig alone may retain a previous server or API-key connection.
       await this.initialize()
       const initializedConfig = this.config
       const config = await this.ensureConfigForRequest(true, initializedConfig)
-      if (accountRevision !== domainCacheAccountRevision ||
+      if (accountRevision !== getAuthConnectionRevision() ||
           !connectionAuthoritiesMatch(initializedConfig, this.config)) {
         throw createServicePromptScopeChangedError()
       }
@@ -1982,7 +2000,7 @@ export class TldwApiClientBase {
   assertDomainCacheRevision(revision: number): void {
     // Keep the final check synchronous with cache reads and publication.
     if (revision !== this.domainCacheRevision ||
-        this.domainCacheAccountRevision !== domainCacheAccountRevision) {
+        this.domainCacheAccountRevision !== getAuthConnectionRevision()) {
       throw createServicePromptScopeChangedError()
     }
   }
@@ -2383,10 +2401,15 @@ export class TldwApiClientBase {
     this.applyConfigState()
   }
 
-  private async activateManualConfig(config: TldwConfig, previousConfig: TldwConfig | null, initialSetup?: InitialChatSetupAttempt): Promise<void> {
+  private async activateManualConfig(
+    config: TldwConfig,
+    previousConfig: TldwConfig | null,
+    firstConnection: boolean,
+    initialSetup?: InitialChatSetupAttempt
+  ): Promise<void> {
     this.config = config
     this.applyConfigState()
-    this.publishConfigUpdated(previousConfig, true, initialSetup?.token)
+    this.publishConfigUpdated(previousConfig, true, initialSetup?.token, firstConnection)
     initialSetup?.afterBoundary(config)
     await this.syncConnectionServerUrl(config.serverUrl)
     this.publishConfigUpdated(config, false, initialSetup?.token)
@@ -2464,12 +2487,15 @@ export class TldwApiClientBase {
     const previousConfig = await this.getConfig()
     input.assertCurrent?.(previousConfig)
     let qualifiedInitialSetup = initialSetup
+    let firstConnection = false
     const saved = await withManualSessionCredentialLock(async () => {
       if (initialSetup) {
         initialSetup.assertCurrent()
         if (!(await this.hasNoWebUiConnectionConfiguration())) throw createServicePromptScopeChangedError()
         initialSetup.assertCurrent()
       }
+      firstConnection = previousConfig === null &&
+        (Boolean(initialSetup) || await this.hasNoWebUiConnectionConfiguration())
       if (input.assertCurrent) {
         // Initialization can acquire this same credential lock for session cleanup.
         const current = await resolveEffectiveTldwConfig({ persistent: this.storage, session: this.sessionStorage },
@@ -2519,12 +2545,12 @@ export class TldwApiClientBase {
           qualifiedInitialSetup.assertCurrent()
           if (!(await this.verifyInitialWebUiConfiguration(saved.config))) throw createServicePromptScopeChangedError()
           qualifiedInitialSetup.assertCurrent()
-          await this.activateManualConfig(saved.config, previousConfig, qualifiedInitialSetup)
+          await this.activateManualConfig(saved.config, previousConfig, firstConnection, qualifiedInitialSetup)
         }
       }
       return saved
     })
-    if (!qualifiedInitialSetup) await this.activateManualConfig(saved.config, previousConfig)
+    if (!qualifiedInitialSetup) await this.activateManualConfig(saved.config, previousConfig, firstConnection)
     return saved.persistence
   }
 
@@ -2719,7 +2745,16 @@ export class TldwApiClientBase {
 
     // The auth attempt may have expired while configuration reads were pending.
     assertCurrent?.(currentConfig)
-    const newConfig = { ...currentConfig, ...config } as TldwConfig
+    const newConfig = { ...currentConfig }
+    if (originChanged || authModeChanged) {
+      // Only an explicit login for the destination can supply its session.
+      delete newConfig.accessToken
+      delete newConfig.refreshToken
+      delete newConfig.apiBearer
+      delete newConfig.authSource
+      delete newConfig.orgId
+    }
+    Object.assign(newConfig, config)
     const persisted = toPersistedTldwConfig(newConfig)
     if (assertCurrent) {
       // Observe the write as well as its verification: either await can cross
@@ -2816,17 +2851,38 @@ export class TldwApiClientBase {
     })
   }
 
+  /**
+   * The saved preferences of the verified owner. Concurrent reads for one
+   * scope, such as the chat composer's and the default Character's, share a
+   * request (XP-16).
+   */
+  async getProfilePreferences(options: {
+    requestScope: ServicePromptRequestScope
+    /** Start a new read instead of sharing one already pending. */
+    fresh?: boolean
+  }): Promise<ProfilePreferences> {
+    return await readScopedProfilePreferences(options.requestScope, {
+      fresh: options.fresh
+    })
+  }
+
   async updateCurrentUserProfile(payload: {
     updates: UserProfileUpdateEntry[]
     profile_version?: string
     dry_run?: boolean
   }): Promise<UserProfileUpdateResponse> {
-    return await this.request<UserProfileUpdateResponse>({
-      path: "/api/v1/users/me/profile",
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: payload
-    })
+    // A read started before or during the write may miss it, so neither is shared.
+    forgetPendingProfilePreferenceReads()
+    try {
+      return await this.request<UserProfileUpdateResponse>({
+        path: "/api/v1/users/me/profile",
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: payload
+      })
+    } finally {
+      forgetPendingProfilePreferenceReads()
+    }
   }
 
   async getCurrentUserStorageQuota(): Promise<CurrentUserStorageQuotaResponse> {
@@ -2961,14 +3017,18 @@ export class TldwApiClientBase {
   }
 
   async getDefaultCharacterPreference(options?: ScopedRequestOptions): Promise<string | null> {
-    const profile = options?.requestScope ? await bgRequest<{ preferences?: Record<string, unknown> }>({
-      path: "/api/v1/users/me/profile?sections=preferences",
-      method: "GET",
-      ...requestScopeFields(options.requestScope),
-      abortSignal: options.signal
-    }) : await this.getCurrentUserProfile({
-      sections: "preferences"
-    })
+    const readProfile = (): Promise<ProfilePreferences> => {
+      if (!options?.requestScope) return this.getCurrentUserProfile({ sections: "preferences" })
+      // A cancellable read cannot share a request another caller still needs.
+      if (!options.signal) return readScopedProfilePreferences(options.requestScope)
+      return bgRequest<ProfilePreferences>({
+        path: "/api/v1/users/me/profile?sections=preferences",
+        method: "GET",
+        ...requestScopeFields(options.requestScope),
+        abortSignal: options.signal
+      })
+    }
+    const profile = await readProfile()
     const raw = profile?.preferences?.[DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY]
     if (
       raw &&
@@ -2989,12 +3049,18 @@ export class TldwApiClientBase {
   ): Promise<UserProfileUpdateResponse> {
     const normalizedCharacterId = normalizeDefaultCharacterPreferenceId(characterId)
     if (options?.requestScope) {
-      return bgRequest<UserProfileUpdateResponse>({
-        path: "/api/v1/users/me/profile", method: "PATCH",
-        ...requestScopeFields(options.requestScope),
-        abortSignal: options.signal,
-        body: { updates: [{ key: DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY, value: normalizedCharacterId }] }
-      })
+      // A read started before or during the write may miss it, so neither is shared.
+      forgetPendingProfilePreferenceReads()
+      try {
+        return await bgRequest<UserProfileUpdateResponse>({
+          path: "/api/v1/users/me/profile", method: "PATCH",
+          ...requestScopeFields(options.requestScope),
+          abortSignal: options.signal,
+          body: { updates: [{ key: DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY, value: normalizedCharacterId }] }
+        })
+      } finally {
+        forgetPendingProfilePreferenceReads()
+      }
     }
     return await this.updateCurrentUserProfile({
       updates: [
@@ -3058,39 +3124,30 @@ export class TldwApiClientBase {
   }
 
   async getOpenApiPathSet(): Promise<Set<string> | null> {
-    if (this.openApiPathSet) return this.openApiPathSet
-    if (!this.openApiPathSetPromise) {
-      this.openApiPathSetPromise = (async () => {
-        const spec = await this.getOpenAPISpec()
-        if (!spec?.paths || typeof spec.paths !== "object") {
-          this.openApiPathSet = null
-          this.openApiPathSetPromise = null
-          return null
-        }
-        const paths = new Set(Object.keys(spec.paths))
-        this.openApiPathSet = paths
-        this.resolvedPathCache.clear()
-        return paths
-      })()
-    }
-    return this.openApiPathSetPromise
+    const cache = this.openApiCache
+    cache.paths ??= this.getOpenAPISpec().then(spec => {
+      if (!spec?.paths || typeof spec.paths !== "object") {
+        delete cache.paths
+        return null
+      }
+      return new Set(Object.keys(spec.paths))
+    })
+    return cache.paths
   }
 
   async resolveApiPath(
     key: string,
     candidates: string[]
   ): Promise<AllowedPath> {
-    const cached = this.resolvedPathCache.get(key)
+    const { resolvedPaths } = this.openApiCache
+    const cached = resolvedPaths.get(key)
     if (cached) return cached as AllowedPath
     const fallback = candidates[0] as AllowedPath
     if (!fallback) {
       throw new Error(`No path candidates provided for ${key}`)
     }
     const specPaths = await this.getOpenApiPathSet().catch(() => null)
-    if (!specPaths || specPaths.size === 0) {
-      this.resolvedPathCache.set(key, fallback)
-      return fallback
-    }
+    if (!specPaths) return fallback
 
     const specShapes = new Set(
       Array.from(specPaths, (path) => this.normalizePathShape(String(path)))
@@ -3102,7 +3159,7 @@ export class TldwApiClientBase {
         return specShapes.has(this.normalizePathShape(candidate))
       }) || fallback
 
-    this.resolvedPathCache.set(key, resolved)
+    resolvedPaths.set(key, resolved)
     return resolved as AllowedPath
   }
 
@@ -3726,29 +3783,14 @@ export class TldwApiClientBase {
   async translate(
     text: string,
     targetLanguage: string = "English",
-    options?: { model?: string; provider?: string }
+    options?: Parameters<typeof mediaMethods.translate>[2]
   ): Promise<{
     translated_text: string
     target_language: string
     model_used: string
     detected_source_language?: string
   }> {
-    return await bgRequest<{
-      translated_text: string
-      target_language: string
-      model_used: string
-      detected_source_language?: string
-    }>({
-      path: "/api/v1/translate",
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: {
-        text,
-        target_language: targetLanguage,
-        ...(options?.model && { model: options.model }),
-        ...(options?.provider && { provider: options.provider })
-      }
-    })
+    return await mediaMethods.translate(text, targetLanguage, options)
   }
 
   // Document Annotations Methods
@@ -4083,6 +4125,7 @@ export class TldwApiClientBase {
       limit?: number
       offset?: number
       include_keywords?: boolean
+      legacy_aliases?: boolean
     },
     options?: { signal?: AbortSignal }
   ): Promise<any> {
@@ -4095,7 +4138,8 @@ export class TldwApiClientBase {
     const query = this.buildQuery({
       limit,
       offset,
-      include_keywords: params?.include_keywords
+      include_keywords: params?.include_keywords,
+      legacy_aliases: params?.legacy_aliases
     } as Record<string, any>)
     return await bgRequest<any>({
       path: `/api/v1/notes/${query}`,
@@ -4106,7 +4150,7 @@ export class TldwApiClientBase {
 
   async searchNotes(
     query: string,
-    params?: { limit?: number; offset?: number },
+    params?: NoteSearchParams,
     options?: ScopedRequestOptions,
   ): Promise<any> {
     return collectionsMethods.searchNotes.call(this, query, params, options)
@@ -4407,6 +4451,7 @@ export class TldwApiClientBase {
       seedFirstMessage?: boolean
       greetingStrategy?: "default" | "alternate_random" | "alternate_index"
       alternateIndex?: number
+      documentTarget?: DocumentChatTarget
     }
   ): Promise<ServerChatSummary> {
     return chatRagMethods.createChat.call(this as unknown as TldwApiClientCore, payload, options)
@@ -4440,7 +4485,7 @@ export class TldwApiClientBase {
 
   async getChat(
     chat_id: string | number,
-    options?: { scope?: ChatScope; requiredMetadata?: readonly string[]; requireHistoryVersion?: boolean; requireRoleplayResume?: boolean } & ScopedRequestOptions
+    options?: { scope?: ChatScope; requiredMetadata?: readonly string[]; requireHistoryVersion?: boolean; requireRoleplayResume?: boolean; documentTarget?: DocumentChatTarget } & ScopedRequestOptions
   ): Promise<ServerChatSummary> {
     return chatRagMethods.getChat.call(this as unknown as TldwApiClientCore, chat_id, options)
   }
@@ -4855,10 +4900,11 @@ export class TldwApiClientBase {
       scope?: ChatScope
       signal?: AbortSignal
       requestScope?: ServicePromptRequestScope
+      documentTarget?: DocumentChatTarget
     }
   ): Promise<ServerChatMessage> {
     const cid = String(chat_id)
-    const query = this.buildQuery(toChatScopeParams(options?.scope))
+    const query = this.buildQuery({ ...toChatScopeParams(options?.scope), ...documentChatQuery(options?.documentTarget) })
     const scopeFields = requestScopeFields(options?.requestScope)
     const res = await bgRequest<ServerChatMessage>({
       path: appendPathQuery(`/api/v1/chats/${cid}/messages`, query),
@@ -5578,7 +5624,7 @@ export class TldwApiClientBase {
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { adminMethods } from "./domains/admin"
-import { mediaMethods } from "./domains/media"
+import { documentChatQuery, mediaMethods, type DocumentChatTarget } from "./domains/media"
 import { characterMethods } from "./domains/characters"
 import {
   chatRagMethods,
@@ -5596,6 +5642,11 @@ import {
   servicePromptMethods,
   type ServicePromptRequestScope
 } from "./domains/service-prompts"
+import {
+  forgetPendingProfilePreferenceReads,
+  readScopedProfilePreferences,
+  type ProfilePreferences
+} from "./profile-preferences-read"
 
 export type {
   TldwSpeechDetailedResult,

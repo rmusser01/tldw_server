@@ -181,41 +181,25 @@ async def enrich_output(
     user_id: int,
     grouping_config: dict[str, Any] | None = None,
     summary_config: dict[str, Any] | None = None,
-) -> None:
+    retry_transient: bool = False,
+) -> str:
     """Enrich an output artifact with LLM-generated grouping and summaries.
 
     Called by Scheduler as a background task after initial output creation.
-    Updates the output artifact's content and metadata in-place.
+    Stores phase results in output metadata. The durable caller can request a
+    retry for transient provider failures after the failed attempt is recorded.
     """
-    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase as _CollectionsDB
     from tldw_Server_API.app.services.outputs_service import (
-        _summarize_text_block,
         classify_items_by_topic,
         generate_briefing_summary,
         generate_group_summaries,
         group_items,
-        render_output_template,
     )
 
-    try:
-        collections_db = _CollectionsDB.for_user(user_id)
-    except Exception as exc:
-        logger.error(f"enrich_output: failed to get collections DB for user {user_id}: {exc}")
-        return
-
-    try:
-        output_row = collections_db.get_output_artifact(output_id)
-    except Exception as exc:
-        logger.error(f"enrich_output: failed to load output {output_id}: {exc}")
-        return
-
-    metadata = {}
-    raw_meta = getattr(output_row, "metadata_json", None)
-    if raw_meta:
-        try:
-            metadata = json.loads(raw_meta) if isinstance(raw_meta, str) else dict(raw_meta)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            metadata = {}
+    loaded = _load_output_metadata(output_id=output_id, user_id=user_id)
+    if loaded is None:
+        return "failed"
+    collections_db, metadata = loaded
 
     # Merge configs from metadata if not passed as arguments
     if grouping_config is None and metadata.get("_enrichment_grouping_config"):
@@ -227,7 +211,7 @@ async def enrich_output(
     if not item_ids:
         logger.warning(f"enrich_output: no item_ids in output {output_id}")
         _update_enrichment_status(collections_db, output_id, metadata, "failed", error="no_item_ids")
-        return
+        return "failed"
 
     # Resolve LLM provider
     api_name = None
@@ -241,8 +225,11 @@ async def enrich_output(
     if not api_name:
         logger.error(f"enrich_output: no LLM provider for output {output_id}")
         _update_enrichment_status(collections_db, output_id, metadata, "failed", error="no_llm_provider")
-        return
+        return "failed"
 
+    provider_errors: list[str] = []
+    summaries_failed = False
+    groups: list[dict[str, Any]] = []
     try:
         # Phase 1: Grouping
         groups = metadata.get("_groups", [])
@@ -277,19 +264,27 @@ async def enrich_output(
             metadata["group_count"] = len(groups)
 
         # Phase 2: Per-group summaries
-        if summary_config and summary_config.get("per_group_summaries") and groups:
+        if summary_config and summary_config.get("per_group_summaries"):
+            metadata["group_summary_status"] = "failed"
             groups = await generate_group_summaries(
                 groups,
                 api_name=api_name,
                 model_override=model_override,
                 custom_prompt=summary_config.get("per_group_prompt"),
+                on_provider_error=provider_errors.append,
             )
-            metadata["group_summary_status"] = "completed"
+            expected = [g.get("summary") for g in groups if g.get("items")]
+            if expected and all(expected):
+                metadata["group_summary_status"] = "completed"
+            else:
+                summaries_failed = True
 
         # Phase 3: Briefing summary
         briefing_summary = ""
         if summary_config and summary_config.get("enabled", True):
             items_data = _reconstruct_items_data(collections_db, item_ids)
+            prior_errors = len(provider_errors)
+            metadata["summary_status"] = "failed"
             briefing_summary = await generate_briefing_summary(
                 items_data,
                 groups=groups if groups else None,
@@ -297,8 +292,12 @@ async def enrich_output(
                 model_override=model_override,
                 custom_prompt=summary_config.get("prompt"),
                 max_items_for_direct=summary_config.get("max_items_for_direct_summary", 30),
+                on_provider_error=provider_errors.append,
             )
-            metadata["summary_status"] = "completed"
+            if briefing_summary and len(provider_errors) == prior_errors:
+                metadata["summary_status"] = "completed"
+            else:
+                summaries_failed = True
             metadata["briefing_summary_text"] = briefing_summary
 
         # Phase 4: Re-render template with enriched context
@@ -311,13 +310,28 @@ async def enrich_output(
                 for g in groups
             ]
 
-        metadata["enrichment_status"] = "completed"
-        _update_metadata(collections_db, output_id, metadata)
-        logger.info(f"enrich_output: completed enrichment for output {output_id}")
-
     except Exception as exc:
+        if groups:
+            metadata["enriched_groups"] = [
+                {"name": g.get("name"), "item_count": g.get("item_count"), "summary": g.get("summary")}
+                for g in groups
+            ]
         logger.error(f"enrich_output: failed for output {output_id}: {exc}")
         _update_enrichment_status(collections_db, output_id, metadata, "failed", error=str(exc))
+        return "failed"
+
+    if summaries_failed:
+        retry_code = next((code for code in provider_errors if code in {"rate_limit", "provider_failure"}), None)
+        reason = retry_code or next(iter(provider_errors), "no_summary")
+        _update_enrichment_status(collections_db, output_id, metadata, "failed", error=reason)
+        if retry_transient and retry_code:
+            raise RuntimeError(f"Watchlist summary failed: {retry_code}")
+        return "failed"
+
+    metadata.pop("enrichment_error", None)
+    _update_enrichment_status(collections_db, output_id, metadata, "completed")
+    logger.info(f"enrich_output: completed enrichment for output {output_id}")
+    return "completed"
 
 
 def _reconstruct_items_data(collections_db: CollectionsDatabase, item_ids: list[int]) -> list[dict[str, Any]]:
@@ -338,6 +352,41 @@ def _reconstruct_items_data(collections_db: CollectionsDatabase, item_ids: list[
             logger.warning(f"enrich_output: failed to reconstruct item {item_id}: {exc}")
             items.append({"id": item_id, "title": f"Item {item_id}", "tags": []})
     return items
+
+
+def _load_output_metadata(*, output_id: int, user_id: int) -> tuple[CollectionsDatabase, dict[str, Any]] | None:
+    """Open the user's collections store and decode one output's metadata; None (logged) on failure."""
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase as _CollectionsDB
+
+    try:
+        collections_db = _CollectionsDB.for_user(user_id)
+    except Exception as exc:
+        logger.error(f"_load_output_metadata: failed to get collections DB for user {user_id}: {exc}")
+        return None
+
+    try:
+        output_row = collections_db.get_output_artifact(output_id)
+    except Exception as exc:
+        logger.error(f"_load_output_metadata: failed to load output {output_id}: {exc}")
+        return None
+
+    metadata: dict[str, Any] = {}
+    raw_meta = getattr(output_row, "metadata_json", None)
+    if raw_meta:
+        try:
+            metadata = json.loads(raw_meta) if isinstance(raw_meta, str) else dict(raw_meta)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            metadata = {}
+    return collections_db, metadata
+
+
+def mark_enrichment_skipped(*, output_id: int, user_id: int, reason: str) -> None:
+    """End a skipped enrichment as failed with ``reason``; the output is kept unenriched."""
+    loaded = _load_output_metadata(output_id=output_id, user_id=user_id)
+    if loaded is None:
+        return
+    collections_db, metadata = loaded
+    _update_enrichment_status(collections_db, output_id, metadata, "failed", error=reason)
 
 
 def _update_enrichment_status(

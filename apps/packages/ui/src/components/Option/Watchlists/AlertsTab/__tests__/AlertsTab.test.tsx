@@ -1,28 +1,29 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   createRule: vi.fn(),
   deleteRule: vi.fn(),
   fetchAlerts: vi.fn(),
+  fetchSources: vi.fn(),
   fetchRules: vi.fn(),
   updateAlert: vi.fn(),
   updateRule: vi.fn(),
   selectedWatchlistId: 42
 }))
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-      if (typeof defaultValue !== "string") return _key
-      if (!options) return defaultValue
-      return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options[token] ?? ""))
-    }
-  })
-}))
+vi.mock("react-i18next", () => {
+  const t = (key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
+    if (typeof defaultValue !== "string") return key
+    if (!options) return defaultValue
+    return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options[token] ?? ""))
+  }
+  return { useTranslation: () => ({ t }) }
+})
 
 vi.mock("antd", async () => {
   const actual = await vi.importActual<typeof import("antd")>("antd")
@@ -76,6 +77,7 @@ vi.mock("@/services/watchlists", () => ({
   deleteWatchlistContentAlertRule: (...args: unknown[]) => mocks.deleteRule(...args),
   fetchWatchlistContentAlertRules: (...args: unknown[]) => mocks.fetchRules(...args),
   fetchWatchlistContentAlerts: (...args: unknown[]) => mocks.fetchAlerts(...args),
+  fetchWatchlistSources: (...args: unknown[]) => mocks.fetchSources(...args),
   updateWatchlistContentAlert: (...args: unknown[]) => mocks.updateAlert(...args),
   updateWatchlistContentAlertRule: (...args: unknown[]) => mocks.updateRule(...args)
 }))
@@ -125,6 +127,7 @@ describe("AlertsTab", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.selectedWatchlistId = 42
+    mocks.fetchSources.mockResolvedValue({ items: [], total: 0 })
     mocks.fetchRules.mockResolvedValue({ items: [rule], total: 1 })
     mocks.fetchAlerts.mockResolvedValue({ items: [alert], total: 1 })
     mocks.updateAlert.mockResolvedValue({ ...alert, status: "read" })
@@ -135,11 +138,148 @@ describe("AlertsTab", () => {
     cleanup()
   })
 
+  const rulesCatalog = Array.from({ length: 101 }, (_, i) => ({ ...rule, id: i + 1, name: `Rule ${i + 1}` }))
+
+  it("browses, filters and edits rule 101 while keeping its selected label on another rules page", async () => {
+    const catalog = rulesCatalog.map(rule => ({ ...rule }))
+    mocks.fetchRules.mockImplementation(async (_id, { page, size }) => ({
+      items: catalog.slice((page - 1) * size, page * size), total: 101
+    }))
+    mocks.updateRule.mockImplementationOnce(async (_id, ruleId, changes) => {
+      catalog[100] = { ...catalog[100], ...changes, id: ruleId }
+      return catalog[100]
+    })
+    render(<AlertsTab />)
+    const pages = await screen.findByRole("navigation", { name: "Rule pages" })
+    expect(mocks.fetchRules).toHaveBeenCalledTimes(1)
+    fireEvent.click(within(pages).getByRole("button", { name: "Next" }))
+    const ruleFilter = screen.getByRole("combobox", { name: "Rule" })
+    await waitFor(() => expect(within(ruleFilter).getByRole("option", { name: "Rule 101" })).toBeInTheDocument())
+    expect(within(ruleFilter).queryByRole("option", { name: "Rule 1" })).not.toBeInTheDocument()
+    expect(within(screen.getByTestId("watchlists-alert-99")).getByText("Rule 7")).toBeInTheDocument()
+    fireEvent.change(ruleFilter, { target: { value: "101" } })
+    await waitFor(() => expect(mocks.fetchAlerts).toHaveBeenLastCalledWith(42, expect.objectContaining({ rule_id: 101, page: 1 }), expect.any(AbortSignal)))
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }))
+    const name = screen.getByRole("textbox", { name: "Rule name" })
+    expect(name).toHaveValue("Rule 101")
+    fireEvent.change(name, { target: { value: "Renamed rule 101" } })
+    fireEvent.change(screen.getByRole("textbox", { name: "Pattern" }), { target: { value: "new match" } })
+    fireEvent.change(screen.getByRole("textbox", { name: "Source tags" }), { target: { value: "alpha, beta" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    await waitFor(() => expect(mocks.updateRule).toHaveBeenCalledWith(42, 101, expect.objectContaining({
+      name: "Renamed rule 101", pattern: "new match", source_constraints: { source_tags: ["alpha", "beta"] }
+    })))
+
+    fireEvent.click(within(pages).getByRole("button", { name: "Previous" }))
+    await within(ruleFilter).findByRole("option", { name: "Rule 1" })
+    expect(ruleFilter).toHaveValue("101")
+    expect(within(ruleFilter).getByRole("option", { name: "Renamed rule 101" })).toBeInTheDocument()
+    const callsBeforeTyping = mocks.fetchRules.mock.calls.length
+    fireEvent.change(screen.getByPlaceholderText("Search alerts"), { target: { value: "reading" } })
+    await waitFor(() => expect(mocks.fetchAlerts).toHaveBeenLastCalledWith(42, expect.objectContaining({ q: "reading", rule_id: 101 }), expect.any(AbortSignal)))
+    expect(mocks.fetchRules).toHaveBeenCalledTimes(callsBeforeTyping)
+    expect(mocks.fetchRules.mock.calls.map(([, p]) => p)).toContainEqual({ page: 2, size: 100 })
+  })
+
+  it("retries the failed second rules page within the current workspace", async () => {
+    mocks.fetchRules.mockResolvedValueOnce({ items: rulesCatalog.slice(0, 100), total: 101 })
+      .mockRejectedValueOnce(new Error("Page two unavailable"))
+      .mockResolvedValue({ items: rulesCatalog.slice(100), total: 101 })
+    render(<AlertsTab />)
+    const pages = await screen.findByRole("navigation", { name: "Rule pages" })
+    fireEvent.click(within(pages).getByRole("button", { name: "Next" }))
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Failed to load content alert rules")
+    fireEvent.click(within(alert).getByRole("button", { name: "Refresh" }))
+    await within(screen.getByRole("combobox", { name: "Rule" })).findByRole("option", { name: "Rule 101" })
+    expect(mocks.fetchRules.mock.calls.map(([id, p]) => [id, p.page, p.size])).toEqual([[42, 1, 100], [42, 2, 100], [42, 2, 100]])
+  })
+
+  it("uses the latest rule total when later pages grow and then shrink", async () => {
+    const growing = Array.from({ length: 201 }, (_, i) => ({ ...rule, id: i + 1, name: `Rule ${i + 1}` }))
+    let total = 101
+    mocks.fetchRules.mockImplementation(async (_id, { page }) => {
+      if (page === 2) total = 201
+      if (page === 3) total = 100
+      return { items: growing.slice((page - 1) * 100, Math.min(page * 100, total)), total }
+    })
+    render(<AlertsTab />)
+    const nav = await screen.findByRole("navigation", { name: "Rule pages" })
+    fireEvent.click(within(nav).getByRole("button", { name: "Next" }))
+    await waitFor(() => expect(nav).toHaveTextContent("Page 2 of 3"))
+    fireEvent.click(within(nav).getByRole("button", { name: "Next" }))
+    await within(screen.getByRole("combobox", { name: "Rule" })).findByRole("option", { name: "Rule 1" })
+    await waitFor(() => expect(screen.queryByRole("navigation", { name: "Rule pages" })).not.toBeInTheDocument())
+    expect(mocks.fetchRules.mock.calls.map(([, params]) => params.page)).toEqual([1, 2, 3, 1])
+  })
+
+  it.each([0, 100])("does not offer another page when the rule catalog contains %s items", async count => {
+    mocks.fetchRules.mockResolvedValue({ items: rulesCatalog.slice(0, count), total: count })
+    render(<AlertsTab />)
+    await waitFor(() => expect(within(screen.getByRole("combobox", { name: "Rule" })).getAllByRole("option")).toHaveLength(count + 1))
+    expect(screen.queryByRole("navigation", { name: "Rule pages" })).not.toBeInTheDocument()
+    expect(mocks.fetchRules).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not carry an open rule edit or rule filter into a different Watchlist", async () => {
+    mocks.fetchRules.mockImplementation(async id => ({
+      items: [{ ...rule, id, watchlist_id: id, name: `Rule for ${id}` }], total: 1
+    }))
+    const view = render(<AlertsTab />)
+    const filter = screen.getByRole("combobox", { name: "Rule" })
+    await within(filter).findByRole("option", { name: "Rule for 42" })
+    fireEvent.change(filter, { target: { value: "42" } })
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }))
+    expect(screen.getByRole("textbox", { name: "Rule name" })).toHaveValue("Rule for 42")
+    mocks.selectedWatchlistId = 43
+    view.rerender(<AlertsTab />)
+    await within(screen.getByRole("combobox", { name: "Rule" })).findByRole("option", { name: "Rule for 43" })
+    expect(screen.queryByRole("button", { name: "Save rule" })).not.toBeInTheDocument()
+    expect(mocks.fetchAlerts).toHaveBeenLastCalledWith(43, expect.objectContaining({ rule_id: undefined }), expect.any(AbortSignal))
+    expect(mocks.updateRule).not.toHaveBeenCalled()
+  })
+
+  it.each(["success", "error"])("keeps a new workspace editor open after the old save settles with %s", async outcome => {
+    let complete!: (value: unknown) => void
+    let fail!: (reason: Error) => void
+    mocks.updateRule.mockImplementationOnce(() => new Promise((resolve, reject) => { complete = resolve; fail = reject }))
+    mocks.fetchRules.mockImplementation(async id => ({
+      items: [{ ...rule, id, watchlist_id: id, name: `Rule for ${id}` }], total: 1
+    }))
+    const view = render(<AlertsTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }))
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    expect(mocks.updateRule).toHaveBeenCalledWith(42, 42, expect.objectContaining({ name: "Rule for 42" }))
+    mocks.selectedWatchlistId = 43
+    view.rerender(<AlertsTab />)
+    await within(screen.getByRole("combobox", { name: "Rule" })).findByRole("option", { name: "Rule for 43" })
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }))
+    await act(async () => {
+      if (outcome === "success") complete({ ...rule, id: 42 })
+      else fail(new Error("Old rule save failed"))
+    })
+    expect(screen.getByRole("textbox", { name: "Rule name" })).toHaveValue("Rule for 43")
+    expect(screen.queryByText("Failed to save content alert rule")).not.toBeInTheDocument()
+  })
+
+  it("filters by feed name", async () => {
+    mocks.fetchSources.mockResolvedValue({ items: [{ id: 11, name: "Advisory feed" }], total: 1 })
+    render(<AlertsTab />)
+
+    const feed = await screen.findByLabelText("Feed")
+    await waitFor(() => expect(within(feed).getByText("Advisory feed")).toBeInTheDocument())
+    expect(screen.queryByLabelText("Source ID")).not.toBeInTheDocument()
+    fireEvent.change(feed, { target: { value: "11" } })
+    await waitFor(() =>
+      expect(mocks.fetchAlerts).toHaveBeenCalledWith(42, expect.objectContaining({ source_id: 11 }), expect.any(AbortSignal))
+    )
+  })
+
   it("renders rule management, alert evidence, and review actions for the selected Watchlist", async () => {
     render(<AlertsTab />)
 
     expect(await screen.findByText("Content alert rules")).toBeInTheDocument()
-    expect(mocks.fetchRules).toHaveBeenCalledWith(42, { page: 1, size: 100 })
+    expect(mocks.fetchRules).toHaveBeenCalledWith(42, { page: 1, size: 100 }, expect.any(AbortSignal))
     expect(mocks.fetchAlerts).toHaveBeenCalledWith(42, {
       status: "unread",
       severity: undefined,
@@ -147,16 +287,14 @@ describe("AlertsTab", () => {
       source_id: undefined,
       page: 1,
       size: 50
-    })
+    }, expect.any(AbortSignal))
     expect(screen.getByText("Alert inbox")).toBeInTheDocument()
     expect((await screen.findAllByText("Active exploitation")).length).toBeGreaterThan(0)
     expect(screen.getByText("CVE-2026-9999 active exploitation observed")).toBeInTheDocument()
     expect(screen.getByText("Active exploitation is affecting healthcare providers.")).toBeInTheDocument()
     expect(screen.getByText("Advisory feed")).toBeInTheDocument()
-    const boundaryTitle = screen.getByText(
-      "Run failures and source problems are health issues, not content alerts."
-    )
-    expect(boundaryTitle.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
+    // One short explanation, without a banner repeating it.
+    expect(screen.queryByText(/health issues, not content alerts/)).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Mark read" }))
 
@@ -173,6 +311,28 @@ describe("AlertsTab", () => {
 
     expect(screen.getByText("Name and pattern are required")).toBeInTheDocument()
     expect(mocks.createRule).not.toHaveBeenCalled()
+  })
+
+  it("keeps the current Watchlist inbox when an earlier Watchlist request resolves last", async () => {
+    let resolvePrevious!: (value: { items: Array<typeof alert>; total: number }) => void
+    const previousAlerts = new Promise<{ items: Array<typeof alert>; total: number }>((resolve) => {
+      resolvePrevious = resolve
+    })
+    const currentAlert = { ...alert, id: 100, watchlist_id: 43, title: "Current Watchlist alert" }
+    mocks.fetchAlerts.mockImplementation((watchlistId) =>
+      watchlistId === 42 ? previousAlerts : Promise.resolve({ items: [currentAlert], total: 1 })
+    )
+
+    const { rerender } = render(<AlertsTab />)
+    await waitFor(() => expect(mocks.fetchAlerts).toHaveBeenCalledWith(42, expect.anything(), expect.any(AbortSignal)))
+    mocks.selectedWatchlistId = 43
+    rerender(<AlertsTab />)
+    await screen.findByText(currentAlert.title)
+
+    await act(async () => resolvePrevious({ items: [alert], total: 1 }))
+
+    expect(screen.getByText(currentAlert.title)).toBeInTheDocument()
+    expect(screen.queryByText(alert.title)).toBeNull()
   })
 
   it("renders load errors with the design-system Alert primitive", async () => {

@@ -49,6 +49,12 @@ vi.mock("@/services/tldw/runtime-auth-override", async (importOriginal) => ({
   }
 }))
 
+// Sign-out clears the Flashcards hand-offs, which live in a store this environment does not have.
+vi.mock("@/services/tldw/flashcards-generate-handoff", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/services/tldw/flashcards-generate-handoff")>(),
+  clearFlashcardsGenerateHandoffs: async () => {}
+}))
+
 const importProxy = async () => import("@/services/background-proxy")
 
 const collectStream = async (stream: AsyncGenerator<string>) => {
@@ -62,6 +68,14 @@ const jwtForUser = (userId: string | number): string =>
   `header.${btoa(JSON.stringify({ sub: String(userId) }))}.signature`
 
 describe("background proxy web token refresh", () => {
+  // The request layer logs every failed request (console.warn("[tldw:request]", method, path, status,
+  // message)), and these tests make requests fail on purpose; the capabilities cache logs its periodic
+  // diagnostics. Those two are collected instead of printed. Any other console output fails the test that
+  // produced it, a configuration warning that starts with the same prefix included.
+  const EXPECTED_LOG = new Set<unknown>(["[tldw:request]", "[tldw:capabilities-cache]"])
+  const consoleSpies: { mockRestore: () => void }[] = []
+  let unexpectedLogs: string[] = []
+
   describe("X02 document GET lifetime", () => {
     let listeners: [string, EventListenerOrEventListenerObject][]
     let restoreListenerSpy: () => void
@@ -487,6 +501,135 @@ describe("background proxy web token refresh", () => {
     expect(mocks.store.tldwConfig).toEqual(config)
   })
 
+  it("records session_replaced when the web refresh returns it", async () => {
+    localStorage.removeItem("tldw:session-replaced")
+    mocks.store.tldwConfig = {
+      serverUrl: "https://api.example.com", authMode: "multi-user" as const,
+      accessToken: jwtForUser(42), refreshToken: "replaced-refresh"
+    }
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      String(input).endsWith("/api/v1/auth/refresh")
+        ? Response.json({ detail: { code: "session_replaced", message: "x" } }, { status: 401 })
+        : new Response("unauthorized", { status: 401 })))
+    const { bgRequest } = await importProxy()
+    await expect(bgRequest({ path: "/api/v1/notes/private-note", method: "GET" }))
+      .rejects.toMatchObject({ status: 401 })
+    const { hasSessionReplacedNotice, clearSessionReplacedNotice } = await import("@/services/tldw/session-identity")
+    expect(hasSessionReplacedNotice()).toBe(true)
+    clearSessionReplacedNotice()
+  })
+
+  describe("account_locked", () => {
+    const lockedBody = { detail: { code: "account_locked", message: "m" } }
+    const lockedConfig = {
+      serverUrl: "https://api.example.com", authMode: "multi-user" as const,
+      accessToken: jwtForUser(42), refreshToken: "locked-refresh"
+    }
+    let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>
+    beforeEach(() => {
+      localStorage.removeItem("tldw:account-locked")
+      mocks.store.tldwConfig = lockedConfig
+      fetchMock = vi.fn<typeof fetch>(async () => Response.json(lockedBody, { status: 423 }))
+      vi.stubGlobal("fetch", fetchMock)
+    })
+    afterEach(() => localStorage.removeItem("tldw:account-locked"))
+    const currentConfig = async () => {
+      const { resolveDirectBrowserConfig } = await import("@/services/tldw/direct-browser-config")
+      const { createSafeStorage } = await import("@/utils/safe-storage")
+      return await resolveDirectBrowserConfig(createSafeStorage({ area: "local" }))
+    }
+
+    it("signs a locked session out without refreshing or retrying when two requests answer 423", async () => {
+      const { bgRequest } = await importProxy()
+      await Promise.all(["/api/v1/notes/a", "/api/v1/notes/b"].map((path) =>
+        expect(bgRequest({ path: path as `/${string}`, method: "GET" })).rejects.toMatchObject({ status: 423 })))
+      expect(await currentConfig()).not.toHaveProperty("accessToken")
+      const { accountLockedNotice } = await import("@/services/tldw/session-identity")
+      expect(accountLockedNotice()).toBe("locked")
+      expect(fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u.includes("/auth/refresh"))).toEqual([])
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("sends nothing for a request after the sign-out", async () => {
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/notes/a", method: "GET" }))
+        .rejects.toMatchObject({ status: 423 })
+      const events: Event[] = []
+      const listener = (event: Event) => { events.push(event) }
+      window.addEventListener("tldw:config-updated", listener)
+      try {
+        await expect(bgRequest({ path: "/api/v1/notes/c", method: "GET" }))
+          .rejects.toMatchObject({ status: 401 })
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        expect(events).toEqual([])
+      } finally {
+        window.removeEventListener("tldw:config-updated", listener)
+      }
+    })
+
+    it("records account_locked when the web refresh answers 423", async () => {
+      fetchMock.mockImplementation(async (input: RequestInfo | URL) =>
+        String(input).endsWith("/api/v1/auth/refresh")
+          ? Response.json(lockedBody, { status: 423 })
+          : new Response("unauthorized", { status: 401 }))
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/notes/a", method: "GET" })).rejects.toMatchObject({
+        status: 423, details: { detail: { code: "account_locked" } }
+      })
+      const { accountLockedNotice } = await import("@/services/tldw/session-identity")
+      expect(accountLockedNotice()).toBe("locked")
+      expect(await currentConfig()).not.toHaveProperty("accessToken")
+    })
+
+    // The first request answers 401, the refresh rotates the tokens, the retry answers 423.
+    const refreshThenLocked = (beforeTheLock?: () => void) => {
+      let requests = 0
+      fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/api/v1/auth/refresh")) {
+          return Response.json({
+            access_token: `header.${btoa(JSON.stringify({ sub: "42", jti: "rotated" }))}.signature`,
+            refresh_token: "rotated-refresh"
+          })
+        }
+        requests += 1
+        if (requests === 1) return new Response("unauthorized", { status: 401 })
+        beforeTheLock?.()
+        return Response.json(lockedBody, { status: 423 })
+      })
+    }
+
+    it("signs the session out when the retry after a token refresh answers 423", async () => {
+      refreshThenLocked()
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/notes/a", method: "GET" })).rejects.toMatchObject({ status: 423 })
+      const { accountLockedNotice } = await import("@/services/tldw/session-identity")
+      expect(accountLockedNotice()).toBe("locked")
+      expect(await currentConfig()).not.toHaveProperty("accessToken")
+    })
+
+    // The sign-out ends the session that was refused and no other: not another user's, not the same user
+    // id's on another server, and not a newer sign-in of the same account (the owner unlocked in another tab
+    // while this answer was on its way). Guards: all three pass on the handler from before this branch too;
+    // they fail when the comparison of the stored tokens with the refused ones is taken away.
+    it.each([
+      ["another user", "https://api.example.com", jwtForUser(43)],
+      ["the same user id on another server", "https://other.example.com", jwtForUser(42)],
+      ["a newer sign-in of the same account", "https://api.example.com",
+        `header.${btoa(JSON.stringify({ sub: "42", jti: "new-sign-in" }))}.signature`]
+    ])("leaves another session alone when a retry answers 423 (%s)", async (_case, serverUrl, accessToken) => {
+      const other = {
+        serverUrl, authMode: "multi-user" as const,
+        accessToken, refreshToken: "other-refresh"
+      }
+      refreshThenLocked(() => { mocks.store.tldwConfig = other }) // a second tab signed another account in
+      const { bgRequest } = await importProxy()
+      await expect(bgRequest({ path: "/api/v1/notes/a", method: "GET" })).rejects.toBeTruthy()
+      const { accountLockedNotice } = await import("@/services/tldw/session-identity")
+      expect(accountLockedNotice()).not.toBe("locked")
+      expect(await currentConfig()).toMatchObject({ accessToken: other.accessToken, refreshToken: "other-refresh" })
+    })
+  })
+
   it("keeps cancellation during refresh out of the backend-unreachable modal", async () => {
     let started!: () => void
     let release!: () => void
@@ -687,6 +830,7 @@ describe("background proxy web token refresh", () => {
   it.each([
     "/api/v1/writing/manuscripts/scenes/scene-a",
     "/api/v1/writing/manuscripts/projects/project-a/characters?role=protagonist",
+    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships",
     "/api/v1/writing/manuscripts/projects/project-a/world-info?kind=location",
   ])("dispatches the scoped manuscript read %s through the real transport", async (path) => {
     mocks.store.tldwConfig = {
@@ -709,6 +853,14 @@ describe("background proxy web token refresh", () => {
   })
 
   beforeEach(() => {
+    unexpectedLogs = []
+    for (const method of ["warn", "error", "log", "info", "debug"] as const) {
+      consoleSpies.push(vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        if (!EXPECTED_LOG.has(args[0])) {
+          unexpectedLogs.push(`console.${method}: ${args.map(String).join(" ")}`)
+        }
+      }))
+    }
     vi.resetModules()
     vi.useRealTimers()
     delete process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE
@@ -849,6 +1001,8 @@ describe("background proxy web token refresh", () => {
       process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = originalDeploymentMode
     }
     vi.unstubAllGlobals()
+    for (const spy of consoleSpies.splice(0)) spy.mockRestore()
+    expect(unexpectedLogs).toEqual([])
   })
 
   it.each(["openapi", "probe"] as const)(

@@ -15,7 +15,20 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  qualify:
+    name: Qualify the publication commit
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: read
+
   push_to_registries:
+    needs: qualify
+    if: >-
+      always() && !cancelled() &&
+      needs.qualify.result == 'success' && needs.qualify.outputs.qualified == 'true'
     name: Push ${{ matrix.name }} image to GHCR
     runs-on: ubuntu-latest
     permissions:
@@ -52,7 +65,7 @@ jobs:
 
       - name: Extract metadata (tags, labels) for GHCR
         id: meta
-        uses: docker/metadata-action@80c7e94dd9b9319bd5eb7a0e0fe9291e23a2a2e9
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
         with:
           images: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ matrix.ghcr_suffix }}

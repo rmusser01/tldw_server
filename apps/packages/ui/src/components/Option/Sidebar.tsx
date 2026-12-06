@@ -259,7 +259,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
         : undefined
     },
     placeholderData: undefined,
-    enabled: isOpen,
+    enabled: isOpen && showLocalChats,
     initialPageParam: undefined as
       | { createdAt: number; id: string }
       | undefined
@@ -295,7 +295,7 @@ export const Sidebar = ({ onClose, isOpen }: Props) => {
       if (allHistoryIds.length === 0) return new Map()
       return getHistoriesWithMetadata(allHistoryIds)
     },
-    enabled: isOpen && allHistoryIds.length > 0,
+    enabled: isOpen && showLocalChats && allHistoryIds.length > 0,
     staleTime: 30000 // Cache for 30 seconds
   })
 

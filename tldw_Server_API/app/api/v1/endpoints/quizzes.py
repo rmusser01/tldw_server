@@ -91,7 +91,7 @@ _V2_OSCE_IMPORT_ERROR = "Failed to import OSCE quiz"
 def _ensure_workspace_exists(db: CharactersRAGDB, workspace_id: Optional[str]) -> None:
     if workspace_id is None:
         return
-    if db.get_workspace(workspace_id) is None:
+    if db.workspace_store.get_workspace(workspace_id) is None:
         raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
 
 
@@ -187,7 +187,7 @@ def _mark_orphaned_remediation_items(
     }
     existing_uuids = {
         str(card.get("uuid"))
-        for card in db.get_flashcards_by_uuids(sorted(all_uuids))
+        for card in db.flashcard_store.get_flashcards_by_uuids(sorted(all_uuids))
         if str(card.get("uuid") or "").strip()
     }
     marked_items: list[dict[str, Any]] = []
@@ -803,40 +803,17 @@ async def respond_quiz_attempt_question_assistant(
             guidance=guidance,
             provider_credentials=own_key,
         )
-        context_snapshot = _build_assistant_context_snapshot(context)
-        user_message = db.append_study_assistant_message(
+        return db.append_study_assistant_turn(
             thread_id=int(thread["id"]),
-            role="user",
-            action_type=payload.action,
+            action=payload.action,
             input_modality=payload.input_modality,
-            content=user_content,
-            structured_payload={"action": payload.action},
-            context_snapshot=context_snapshot,
+            user_content=user_content,
+            context_snapshot=_build_assistant_context_snapshot(context),
             provider=payload.provider,
             model=payload.model,
             expected_thread_version=payload.expected_thread_version,
+            reply=reply,
         )
-        assistant_message = db.append_study_assistant_message(
-            thread_id=int(thread["id"]),
-            role="assistant",
-            action_type=payload.action,
-            input_modality="text",
-            content=str(reply.get("assistant_text") or "").strip(),
-            structured_payload=reply.get("structured_payload") or {},
-            context_snapshot=context_snapshot,
-            provider=str(reply.get("provider") or payload.provider or "default"),
-            model=reply.get("model") or payload.model,
-        )
-        updated_thread = db.get_study_assistant_thread(int(thread["id"]))
-        if not updated_thread:
-            raise HTTPException(status_code=404, detail="Study assistant thread not found after update")
-        return {
-            "thread": updated_thread,
-            "user_message": user_message,
-            "assistant_message": assistant_message,
-            "structured_payload": reply.get("structured_payload") or {},
-            "context_snapshot": context_snapshot,
-        }
     except HTTPException:
         raise
     except ChatConfigurationError:

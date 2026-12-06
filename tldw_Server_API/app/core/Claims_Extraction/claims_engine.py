@@ -1040,6 +1040,96 @@ class HybridClaimVerifier:
         lab = label_map.get(str(best.get("label", "")).lower(), "nei")
         return lab, float(best.get("score", 0.0))
 
+    @staticmethod
+    def _build_citations(
+        evidence_snips: list[Evidence],
+        doc_map: dict[str, str],
+        claim_text: str,
+    ) -> list[dict[str, Any]]:
+        citations: list[dict[str, Any]] = []
+        for ev in evidence_snips:
+            full = doc_map.get(ev.doc_id, "")
+            start_offset, end_offset = _find_offsets(full, claim_text, ev.snippet)
+            citations.append({"doc_id": ev.doc_id, "start": int(start_offset), "end": int(end_offset)})
+        return citations
+
+    async def _verify_with_nli(
+        self,
+        *,
+        claim: Claim,
+        claim_text: str,
+        evidence_snips: list[Evidence],
+        doc_map: dict[str, str],
+        conf_threshold: float,
+        mode: str,
+        doc_only_mode: bool,
+    ) -> tuple[ClaimVerification | None, bool]:
+        """Run optional NLI verification; return (early_result, check_refutation_against_full_evidence)."""
+        check_refutation_against_full_evidence = False
+        nli = await self._get_nli()
+        nli_decision: tuple[str, float, int] | None = None
+        if nli is not None:
+            try:
+                best_tuple = ("nei", 0.0, -1)
+                for i, ev in enumerate(evidence_snips):
+                    scores = nli({"text": ev.snippet, "text_pair": claim_text})
+                    if isinstance(scores, list) and scores:
+                        lab, sc = self._nli_best_label(scores[0])
+                        if sc > best_tuple[1]:
+                            best_tuple = (lab, sc, i)
+                check_refutation_against_full_evidence = (
+                    best_tuple[0] == "refuted"
+                    and best_tuple[1] >= conf_threshold
+                    and mode == "hybrid"
+                    and doc_only_mode
+                    and len(evidence_snips) > 1
+                )
+                if (
+                    best_tuple[0] in {"supported", "refuted"}
+                    and best_tuple[1] >= conf_threshold
+                    and not check_refutation_against_full_evidence
+                ):
+                    nli_status = VerificationStatus.VERIFIED if best_tuple[0] == "supported" else VerificationStatus.REFUTED
+                    cit = self._build_citations(evidence_snips, doc_map, claim_text)
+                    best_ev_text = evidence_snips[best_tuple[2]].snippet if best_tuple[2] >= 0 else ""
+                    match_lvl, _ = classify_match_confidence(claim_text, best_ev_text, best_tuple[1])
+                    max_auth = _highest_evidence_authority(evidence_snips)
+                    return (
+                        ClaimVerification(
+                            claim=claim,
+                            status=nli_status,
+                            confidence=best_tuple[1],
+                            evidence=evidence_snips,
+                            citations=cit,
+                            rationale=f"NLI-{best_tuple[0]} {best_tuple[1]:.2f}",
+                            match_level=match_lvl,
+                            source_authority=max_auth,
+                        ),
+                        False,
+                    )
+                nli_decision = best_tuple
+            except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
+                if mode == "hybrid":
+                    logger.warning(f"NLI verification failed; falling back to LLM judge: {e}")
+                else:
+                    logger.warning(f"NLI verification failed under nli mode: {e}")
+
+        if mode == "nli":
+            conf = float(nli_decision[1]) if nli_decision is not None else 0.0
+            return (
+                ClaimVerification(
+                    claim=claim,
+                    status=VerificationStatus.UNVERIFIED,
+                    confidence=conf,
+                    evidence=evidence_snips,
+                    citations=[],
+                    rationale="NLI unavailable/low confidence",
+                ),
+                False,
+            )
+
+        return None, check_refutation_against_full_evidence
+
     async def verify(
         self,
         claim: Claim,
@@ -1096,74 +1186,19 @@ class HybridClaimVerifier:
             _doc_map = {}
 
         # NLI verification path (optional depending on mode)
-        nli = None
         check_refutation_against_full_evidence = False
         if mode in ("hybrid", "nli"):
-            nli = await self._get_nli()
-            nli_decision: tuple[str, float, int] | None = None
-            if nli is not None:
-                try:
-                    best_tuple = ("nei", 0.0, -1)
-                    for i, ev in enumerate(evidence_snips):
-                        scores = nli({"text": ev.snippet, "text_pair": claim_text})
-                        if isinstance(scores, list) and scores:
-                            lab, sc = self._nli_best_label(scores[0])
-                            if sc > best_tuple[1]:
-                                best_tuple = (lab, sc, i)
-                    check_refutation_against_full_evidence = (
-                        best_tuple[0] == "refuted"
-                        and best_tuple[1] >= conf_threshold
-                        and mode == "hybrid"
-                        and doc_only_mode
-                        and len(evidence_snips) > 1
-                    )
-                    if (
-                        best_tuple[0] in {"supported", "refuted"}
-                        and best_tuple[1] >= conf_threshold
-                        and not check_refutation_against_full_evidence
-                    ):
-                        # Populate citations only for supported/refuted with best-effort exact offsets
-                        cit: list[dict[str, Any]] = []
-                        nli_status = VerificationStatus.VERIFIED if best_tuple[0] == "supported" else VerificationStatus.REFUTED
-                        for ev in evidence_snips:
-                            full = _doc_map.get(ev.doc_id, "")
-                            s, e = _find_offsets(full, claim_text, ev.snippet)
-                            cit.append({"doc_id": ev.doc_id, "start": int(s), "end": int(e)})
-                        # Classify match level
-                        best_ev_text = evidence_snips[best_tuple[2]].snippet if best_tuple[2] >= 0 else ""
-                        match_lvl, _ = classify_match_confidence(claim_text, best_ev_text, best_tuple[1])
-                        max_auth = _highest_evidence_authority(evidence_snips)
-                        return ClaimVerification(
-                            claim=claim,
-                            status=nli_status,
-                            confidence=best_tuple[1],
-                            evidence=evidence_snips,
-                            citations=cit,
-                            rationale=f"NLI-{best_tuple[0]} {best_tuple[1]:.2f}",
-                            match_level=match_lvl,
-                            source_authority=max_auth,
-                        )
-                    else:
-                        nli_decision = best_tuple
-                except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
-                    if mode == "hybrid":
-                        logger.warning(f"NLI verification failed; falling back to LLM judge: {e}")
-                    else:
-                        logger.warning(f"NLI verification failed under nli mode: {e}")
-
-            # If mode is strict NLI and we didn't return, finish with UNVERIFIED (no LLM fallback)
-            if mode == "nli":
-                conf = 0.0
-                if nli_decision is not None:
-                    conf = float(nli_decision[1])
-                return ClaimVerification(
-                    claim=claim,
-                    status=VerificationStatus.UNVERIFIED,
-                    confidence=conf,
-                    evidence=evidence_snips,
-                    citations=[],
-                    rationale="NLI unavailable/low confidence",
-                )
+            early_result, check_refutation_against_full_evidence = await self._verify_with_nli(
+                claim=claim,
+                claim_text=claim_text,
+                evidence_snips=evidence_snips,
+                doc_map=_doc_map,
+                conf_threshold=conf_threshold,
+                mode=mode,
+                doc_only_mode=doc_only_mode,
+            )
+            if early_result is not None:
+                return early_result
 
         system = "You are a precise fact-checking judge. Output strict JSON only."
         judge_prompt = (
@@ -1394,10 +1429,7 @@ class HybridClaimVerifier:
         # Construct citations for traceability (doc IDs with snippet offsets)
         citations: list[dict[str, Any]] = []
         if status in {VerificationStatus.VERIFIED, VerificationStatus.REFUTED, VerificationStatus.MISQUOTED, VerificationStatus.NUMERICAL_ERROR}:
-            for ev in evidence_snips:
-                full = _doc_map.get(ev.doc_id, "")
-                s, e = _find_offsets(full, claim_text, ev.snippet)
-                citations.append({"doc_id": ev.doc_id, "start": int(s), "end": int(e)})
+            citations = self._build_citations(evidence_snips, _doc_map, claim_text)
 
         # Classify match level
         best_ev_text = evidence_snips[0].snippet if evidence_snips else ""

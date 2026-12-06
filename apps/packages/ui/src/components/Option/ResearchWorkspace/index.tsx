@@ -1346,7 +1346,7 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
   const workspaceStatusInFlightRef = React.useRef(false)
   const workspaceServerReconcileRequestSeqRef = React.useRef(0)
   const workspaceServerReconcileSignatureRef = React.useRef<string | null>(null)
-  const workspaceServerReconcileQueueRef = React.useRef<Promise<void> | null>(null)
+  const workspaceServerReconcileQueueRef = React.useRef<Map<string, Promise<void>>>(new Map())
   const [serverWorkspaceIdentity, setServerWorkspaceIdentity] =
     React.useState<string | null>(null)
   const isMountedRef = React.useRef(false)
@@ -1457,7 +1457,8 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
     }
 
     // A superseded reconciliation may already be writing to the server.
-    const previousReconcile = workspaceServerReconcileQueueRef.current
+    const queueMap = workspaceServerReconcileQueueRef.current
+    const previousReconcile = queueMap.get(activeWorkspaceId) ?? null
     const currentReconcile = (previousReconcile ?? Promise.resolve())
       .then(async () => {
         if (cancelled || requestSeq !== workspaceServerReconcileRequestSeqRef.current) {
@@ -1512,10 +1513,10 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
           setWorkspaceStatusProjectionLoading(false)
         }
       })
-    workspaceServerReconcileQueueRef.current = currentReconcile
-    void currentReconcile.then(() => {
-      if (workspaceServerReconcileQueueRef.current === currentReconcile) {
-        workspaceServerReconcileQueueRef.current = null
+    queueMap.set(activeWorkspaceId, currentReconcile)
+    void currentReconcile.finally(() => {
+      if (queueMap.get(activeWorkspaceId) === currentReconcile) {
+        queueMap.delete(activeWorkspaceId)
       }
     })
 
@@ -2789,7 +2790,7 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
             messageApi.destroy(undoMessageKey)
           }}
         >
-          {t("common:undo", "Undo")}
+          {t("common:undo.action", "Undo")}
         </Button>
       )
     }

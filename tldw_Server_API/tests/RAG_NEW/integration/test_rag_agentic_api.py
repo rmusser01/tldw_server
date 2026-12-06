@@ -201,6 +201,38 @@ def client_with_agentic_overrides(monkeypatch, auth_headers):
         fastapi_app.dependency_overrides.clear()
 
 
+@pytest.mark.parametrize(("header", "display_header"), [("Name", "Name"), (r"Name \| kind", "Name | kind")])
+def test_mounted_search_preserves_escaped_table_cells(client_with_agentic_overrides, monkeypatch, header, display_header):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.endpoints import rag_unified
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    raw = f"| {header} | Quantity |\r\n| --- | --- |\r\n| Mint \\| tea | 17 |"
+    article = Document(id="table", content=raw, metadata={}, source=DataSource.MEDIA_DB, score=0.95)
+    def scripted_retriever(*args, **kwargs):
+        return SimpleNamespace(retrieve=AsyncMock(return_value=[article]))
+
+    monkeypatch.setattr(rag_unified, "MultiDatabaseRetriever", scripted_retriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", scripted_retriever)
+    response = client_with_agentic_overrides.post("/api/v1/rag/search", json={
+        "query": "mint tea", "search_mode": "fts", "enable_generation": False, "enable_cache": False,
+        "enable_reranking": False, "enable_table_processing": True, "table_method": "hybrid",
+    })
+    assert response.status_code == 200, response.text
+    (document,) = response.json()["documents"]
+    (info,) = document["metadata"]["table_metadata"]
+    assert info["table_info"]["headers"] == [display_header, "Quantity"]
+    assert info["table_info"]["num_columns"] == 2
+    source_end = info["start_pos"] + info["original_length"]
+    assert document["content"][info["start_pos"]:source_end] == raw
+    generated = document["content"][source_end:info["end_pos"]]
+    assert f"{display_header}: Mint | tea; Quantity: 17" in generated
+    assert f"{display_header} is Mint | tea, Quantity is 17" in generated
+
+
 def _recording_pipeline(monkeypatch) -> list[dict]:
     """Replace the unified pipeline with a recorder that returns an empty result."""
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
@@ -208,11 +240,12 @@ def _recording_pipeline(monkeypatch) -> list[dict]:
 
     calls: list[dict] = []
 
-    async def _fake_pipeline(**kwargs):
+    async def _fake_pipeline(rcfg):
+        kwargs = rcfg.as_kwargs()
         calls.append(kwargs)
         return up.UnifiedSearchResult(documents=[], query=kwargs.get("query", ""), errors=[])
 
-    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.unified_rag_pipeline", _fake_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", _fake_pipeline)
     return calls
 
 
@@ -267,12 +300,13 @@ def _over_the_limit_with_own_keys(monkeypatch, own: set[str]) -> tuple[list[str]
         asked.append(provider)
         return provider in own
 
-    async def _fake_pipeline(**kwargs):
+    async def _fake_pipeline(rcfg):
+        kwargs = rcfg.as_kwargs()
         marked.append(current_llm_call_context().prechecked)
         return up.UnifiedSearchResult(documents=[], query=kwargs.get("query", ""), errors=[])
 
     monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
-    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.unified_rag_pipeline", _fake_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", _fake_pipeline)
     refuse_llm_work(monkeypatch)
     return asked, marked
 

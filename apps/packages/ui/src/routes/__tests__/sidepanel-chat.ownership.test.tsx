@@ -28,7 +28,7 @@ import * as historyRecoveryStorage from "@/db/dexie/history-selection"
 import { resolveHistorySelection } from "@/utils/history-selection"
 import type { HistoryTurnRecoveryEntry } from "@/services/history-turn-keep"
 import { resetHistoryTurnRegistry } from "@/services/history-turn-keep"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { assert, beforeEach, describe, expect, it, vi } from "vitest"
 
 import LegacySidepanelChat from "../../../../../tldw-frontend/extension/routes/sidepanel-chat"
 import SidepanelChat from "../sidepanel-chat"
@@ -45,6 +45,7 @@ import { useComposerText } from "@/components/Chat/composer/hooks/useComposerTex
 import { chatDraftAddressKey, conversationDraftKey } from "@/utils/chat-draft-address"
 import { decodeSidepanelChatWebUiHandoff } from "@/services/tldw/sidepanel-chat-webui-handoff"
 import { PRO_SIDEBAR_COLLAPSED_STORAGE_KEY } from "@/components/Sidepanel/Chat/sidepanel-sidebar-layout"
+import { useSidepanelOpenFullPage } from "@/components/Sidepanel/Chat/hooks/useSidepanelOpenFullPage"
 
 const io = vi.hoisted(() => ({
   noop: () => {},
@@ -80,6 +81,7 @@ const io = vi.hoisted(() => ({
   server: vi.fn(),
   submit: vi.fn(),
   notifyError: vi.fn(),
+  notifyInfo: vi.fn(),
   capture: vi.fn(),
   settle: vi.fn()
 }))
@@ -231,7 +233,7 @@ vi.mock("@/hooks/useConnectionState", () => ({
 }))
 vi.mock("@/hooks/useServerOnline", () => ({ useServerOnline: io.noop }))
 vi.mock("@/hooks/useAntdNotification", () => {
-  const notification = { warning: io.noop, error: io.notifyError }
+  const notification = { warning: io.noop, error: io.notifyError, info: io.notifyInfo }
   return { useAntdNotification: () => notification }
 })
 vi.mock("@/hooks/useCharacterGreeting", () => ({
@@ -277,7 +279,8 @@ vi.mock("@/services/app", () => ({ copilotResumeLastChat: async () => false }))
 vi.mock("@/components/Sidepanel/Chat/body", () => ({
   SidePanelBody: () => {
     io.controller = useHistorySelectionContext()
-    return <div>
+    // Like the real body, the message rows are the side panel's one log (AX-11).
+    return <div role="log" aria-label="Chat messages">
       {useStoreMessageOption((state) => state.messages).map((item, index) => (
         <p key={index}>{item.message}</p>
       ))}
@@ -320,7 +323,7 @@ const formOpeningNodes: ts.Node[] = []
 const collectOpening = (node: ts.Node) => { formOpeningNodes.push(node); ts.forEachChild(node, collectOpening) }
 collectOpening(formAst)
 const openingDeclaration = (name: string) => formOpeningNodes.find((node): node is ts.VariableDeclaration => ts.isVariableDeclaration(node) && node.name.getText(formAst) === name)
-const openingNames = ["documentWebUiHandoffRef", "getHandoffInputRevision", "handoffInputRevision", "handoffSelectionIsCurrent", "captureHandoffGuard", "openChatInWebUiWithDocumentHandoff"]
+const openingNames = ["documentWebUiHandoffRef", "getHandoffInputRevision", "handoffInputRevision", "handoffSelectionIsCurrent", "captureHandoffGuard", "openChatInWebUiWithDocumentHandoff", "fullPage"]
 const registrations = formOpeningNodes.filter(node => ts.isExpressionStatement(node) && node.getText(formAst).startsWith("React.useLayoutEffect") && node.getText(formAst).includes("onWebUiOpenReady"))
 const composerReadyRegistration = formOpeningNodes.find(node => ts.isExpressionStatement(node) && /React\.use(?:Layout)?Effect/.test(node.getText(formAst)) && node.getText(formAst).includes("onComposerReady"))!
 const openingCleanup = formOpeningNodes.find(node => ts.isExpressionStatement(node) && /React\.use(?:Layout)?Effect\(\(\) => \(\) => documentWebUiHandoffRef/.test(node.getText(formAst)))
@@ -335,12 +338,20 @@ const openingCode = ts.transpileModule(`function useFormOpening(props, composer)
   const onWebUiOpenReady = props.onWebUiOpenReady;
   const onComposerReady = props.onComposerReady;
   const keyboardShortcutsEnabled = props.keyboardShortcutsEnabled ?? true;
+  // XP-09: the probe has no page context or character; the one action still runs through the real hook.
+  const handoffSourceKey = "ownership-probe";
+  const pageContextActive = false;
+  const selectedDocuments = [];
+  const getVisiblePageContextForHandoff = undefined;
+  const selectedCharacterId = null;
+  const temporaryChat = false;
+  const draftOwnerVerificationState = "ready";
   ${openingNames.map(name => `const ${openingDeclaration(name)!.getText(formAst)};`).join("\n")}
   ${openingCleanup?.getText(formAst) ?? ""}
   ${registrations.map(node => node.getText(formAst)).join("\n")}
   ${composerReadyRegistration.getText(formAst)}
 }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
-const useFormOpening = new Function("React", "useStoreMessageOption", "useHistorySelectionContext", "notification", "t", "tldwClient", `${openingCode}; return useFormOpening;`)(React, useStoreMessageOption, useHistorySelectionContext, { error: io.noop }, io.t, {})
+const useFormOpening = new Function("React", "useStoreMessageOption", "useHistorySelectionContext", "notification", "t", "tldwClient", "useSidepanelOpenFullPage", `${openingCode}; return useFormOpening;`)(React, useStoreMessageOption, useHistorySelectionContext, { error: io.noop }, io.t, {}, useSidepanelOpenFullPage)
 
 const ComposerProbe = (props: { draftKey: string; inputRef?: React.RefObject<HTMLTextAreaElement>; onRecoverDraft?: RestoreChatDraft; keyboardShortcutsEnabled?: boolean; onComposerReady?: () => void }) => {
   const { draftKey, inputRef, onRecoverDraft } = props
@@ -372,7 +383,7 @@ vi.mock("@/components/Sidepanel/Chat/form", () => ({
 vi.mock("@/components/Sidepanel/Chat/SidepanelHeaderSimple", () => ({
   SidepanelHeaderSimple: (props: {
     chatReady?: boolean
-    onOpenChatInWebUi?: () => void
+    onOpenFullPage?: () => void
     sidebarOpen: boolean
     setSidebarOpen: React.Dispatch<React.SetStateAction<boolean>>
   }) => (
@@ -385,7 +396,7 @@ vi.mock("@/components/Sidepanel/Chat/SidepanelHeaderSimple", () => ({
       </button>
       <button
         disabled={!props.chatReady}
-        onClick={() => props.onOpenChatInWebUi?.()}>
+        onClick={() => props.onOpenFullPage?.()}>
         Open full chat in WebUI
       </button>
     </>
@@ -595,7 +606,7 @@ it("mounted shared Sidepanel keeps a stale completed Regenerate through the guar
   } as unknown as historyController.HistorySelectionController
   const selection = vi.spyOn(historyController, "useHistorySelection").mockReturnValue(controller)
   const load = vi.spyOn(historyRecoveryStorage, "loadHistoryTurnRecoveries").mockResolvedValue([entry])
-  const dismiss = vi.spyOn(historyRecoveryStorage, "dismissHistoryTurnRecovery").mockResolvedValue()
+  const dismiss = vi.spyOn(historyRecoveryStorage, "dismissHistoryTurnRecovery").mockResolvedValue(true)
   io.capture.mockReset().mockImplementation(async (_id, request) => ({
     status: "legacy_review_required", code: "legacy_review_required",
     acknowledged_capability: "tldw_history_existing_input_v1",
@@ -820,7 +831,7 @@ describe("current shared Clipper handoff consumer", () => {
     await waitFor(() => expect(io.submit).toHaveBeenCalledTimes(1))
     act(() => useStoreMessageOption.setState(state => ({ messages: [...state.messages, {
       id: "accepted-clip", isBot: false, name: "You", message: pending.message,
-      messageType: WEB_CLIPPER_ANALYZE_MESSAGE_TYPE
+      messageType: WEB_CLIPPER_ANALYZE_MESSAGE_TYPE, sources: []
     }] })))
     view.unmount()
     const replacement = { ...pending, ownerKey: ownerKey("bob"), message: "Bob capture" }
@@ -850,7 +861,7 @@ describe("current shared Clipper handoff consumer", () => {
     io.submit.mockImplementationOnce(async () => {
       useStoreMessageOption.setState(state => ({ messages: [...state.messages, {
         id: "accepted-clip", isBot: false, name: "You", message: pending.message,
-        messageType: WEB_CLIPPER_ANALYZE_MESSAGE_TYPE
+        messageType: WEB_CLIPPER_ANALYZE_MESSAGE_TYPE, sources: []
       }] }))
       await new Promise(resolve => setTimeout(resolve, 0))
     })
@@ -1144,7 +1155,7 @@ describe.each([
     fireEvent.click(find)
     const input = await screen.findByPlaceholderText("Search chats...")
     await waitFor(() => expect(input).toHaveFocus())
-    fireEvent.click(within(screen.getByRole("dialog", { name: "Chats" })).getAllByRole("button", { name: "Close", exact: true })[0])
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Chats" })).getAllByRole("button", { name: "Close" })[0])
     const toggle = screen.getByRole("button", { name: "Toggle conversation sidebar" })
     toggle.focus()
     fireEvent.click(toggle)
@@ -1213,7 +1224,7 @@ describe.each([
       fireEvent.click(screen.getByRole("button", { name: "Toggle conversation sidebar" }))
       const dialog = await screen.findByRole("dialog", { name: "Chats" })
       expect(screen.getByRole("alert")).toHaveTextContent("Could not load chats")
-      fireEvent.click(within(dialog).getByRole("button", { name: "Close", exact: true }))
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }))
       expect(screen.queryByRole("dialog", { name: "Chats" })).not.toBeInTheDocument()
       expect(screen.getByText("alice first")).toBeVisible()
       expect(useSidepanelChatTabsStore.getState().activeTabId).toBe("alice-one")
@@ -1234,7 +1245,7 @@ describe.each([
     find.focus()
     fireEvent.click(find)
     const dialog = await screen.findByRole("dialog", { name: "Chats" })
-    const close = within(dialog).getByRole("button", { name: "Close", exact: true })
+    const close = within(dialog).getByRole("button", { name: "Close" })
     close.focus()
     await act(async () => { io.sidebarHold = null; release(); await held })
     await screen.findByRole("textbox", { name: "Search chats" })
@@ -1252,8 +1263,8 @@ describe.each([
     await screen.findByText("alice first")
     fireEvent.click(screen.getByRole("button", { name: "Toggle conversation sidebar" }))
     const drawer = await screen.findByRole("dialog", { name: "Chats" })
-    const first = within(drawer).getAllByRole("button", { name: "Close", exact: true })[0]
-    const last = await within(drawer).findByRole("button", { name: "Pro", exact: true })
+    const first = within(drawer).getAllByRole("button", { name: "Close" })[0]
+    const last = await within(drawer).findByRole("button", { name: "Pro" })
     const outer = drawer.closest<HTMLElement>(".sidepanel-chat-overlay")!
     outer.focus()
     const initialBack = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true })
@@ -1306,7 +1317,7 @@ describe.each([
     fireEvent.click(screen.getByRole("button", { name: "Toggle conversation sidebar" }))
     const first = await screen.findByRole("dialog", { name: "Chats" })
     const old = io.drawerCallbacks.at(-1)!
-    fireEvent.click(within(first).getAllByRole("button", { name: "Close", exact: true })[0])
+    fireEvent.click(within(first).getAllByRole("button", { name: "Close" })[0])
     fireEvent.click(screen.getByRole("button", { name: "Palette find conversations" }))
     const search = await screen.findByRole("textbox", { name: "Search chats" })
     const current = io.drawerCallbacks.at(-1)!
@@ -1457,6 +1468,11 @@ describe.each([
     await screen.findByText("alice first")
     const composer = await screen.findByRole("textbox", { name: "Composer draft" })
     expect(screen.getByTestId("chat-messages")).toContainElement(composer)
+    // AX-11: the scroller is not a log, so the composer scrolling in it is
+    // not announced as part of the conversation.
+    expect(screen.getByTestId("chat-messages")).not.toHaveAttribute("role")
+    expect(screen.getAllByRole("log")).toHaveLength(1)
+    expect(composer.closest('[role="log"]')).toBeNull()
   })
 
   it("hides 'Scroll to latest' while the chat is empty (XS-09)", async () => {
@@ -1564,7 +1580,8 @@ describe.each([
           id: "new-user",
           isBot: false,
           name: "You",
-          message: "NEW COMPACT DRAFT"
+          message: "NEW COMPACT DRAFT",
+          sources: []
         }
       ]
       let replaced = false
@@ -2593,16 +2610,17 @@ describe.each([
     render(<Route />)
     await screen.findByRole("button", { name: "alice two" })
     await waitFor(() => expect(io.controller?.getCurrent().status).toBe("ready"))
-    const sourceOwner = io.controller!.getCurrent().owner!
-    expect(sourceOwner.validate_lease?.()).toBe(true)
+    const sourceOwner = io.controller!.getCurrent().owner
+    assert(sourceOwner?.kind === "native")
+    expect(sourceOwner.validate_lease()).toBe(true)
     fireEvent.click(screen.getByRole("button", { name: "alice two" }))
     await waitFor(() => expect(finish).toBeTypeOf("function"))
-    expect(sourceOwner.validate_lease?.()).toBe(true)
+    expect(sourceOwner.validate_lease()).toBe(true)
     fireEvent.click(screen.getByRole("button", { name: "alice one" }))
     await act(async () => { finish({ historyInfo: { id: "saved-B", local_owner_key: "local-profile" }, messages: [] }) })
     expect(useSidepanelChatTabsStore.getState().activeTabId).toBe("alice-one")
     expect(io.controller!.getCurrent().owner).toBe(sourceOwner)
-    expect(sourceOwner.validate_lease?.()).toBe(true)
+    expect(sourceOwner.validate_lease()).toBe(true)
   })
 
   it.each([0, null])("does not carry another physical panel's RAM transcript into empty context %s", async physicalTabId => {
@@ -2702,7 +2720,7 @@ describe.each([
     expect(useSidepanelChatTabsStore.getState().tabs.some(tab => tab.id === "alice-one")).toBe(true)
   })
 
-  it("expands the selected history review through its qualified bookmark in the web compact view", async () => {
+  it("runs the composer's one Open in full page action from the history review (XP-09)", async () => {
     io.localId = "owned"
     io.local.mockResolvedValue({ historyInfo: { id: "owned", title: "Owned review", server_scope_key: ownerKey("alice") },
       messages: [{ id: "row", role: "user", content: "OWNED REVIEW TEXT" }] })
@@ -2710,11 +2728,11 @@ describe.each([
     await waitFor(() => expect(useSidepanelChatTabsStore.getState().activeTabId).not.toBeNull())
     fireEvent.click(await screen.findByRole("button", { name: "Open cached history" }))
     await screen.findByText("OWNED REVIEW TEXT")
-    fireEvent.click(await screen.findByRole("button", { name: "Expand in full page" }))
-    await waitFor(() => expect(window.open).toHaveBeenCalled())
-    const route = String(vi.mocked(window.open).mock.calls.at(-1)![0])
-    expect(parseHistorySelectionHandoff(route)).toMatchObject({ owner_kind: "local", conversation_id: "owned" })
-    expect(route).not.toContain("handoff=")
+    expect(screen.queryByRole("button", { name: "Expand in full page" })).toBeNull()
+    // No composer is mounted here, so nothing has published the action: it says why, and opens nothing.
+    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Open in full page" })) })
+    expect(window.open).not.toHaveBeenCalled()
+    expect(io.notifyInfo).toHaveBeenCalledWith({ message: "Restore or start a conversation before opening it in a full page." })
   })
 
   it.each(["pending", "target failure"])("does not expand unresolved %s restoration from the header", async state => {

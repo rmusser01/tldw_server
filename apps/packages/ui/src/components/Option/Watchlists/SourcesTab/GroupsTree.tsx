@@ -179,8 +179,13 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
   return (
     <div className="rounded-lg border border-border p-3 space-y-3">
       <div className="flex items-center justify-between">
-        <div className="text-sm font-medium">
-          {t("watchlists:groups.title", "Groups")}
+        <div className="flex flex-wrap items-baseline gap-x-3 text-sm">
+          <span className="font-medium">{t("watchlists:groups.title", "Groups")}</span>
+          {!loading && treeData.length === 0 && (
+            <span className="text-xs text-text-muted">
+              {t("watchlists:groups.emptyHint", "Sort feeds into groups to filter them together.")}
+            </span>
+          )}
         </div>
         <Tooltip title={t("watchlists:groups.create", "Create Group")}>
           <Button
@@ -193,13 +198,13 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
         </Tooltip>
       </div>
 
-      <div className="flex items-center justify-between gap-2">
+      {groups.length > 0 && <div className="flex flex-wrap items-center justify-between gap-2">
         <Button
           size="small"
           onClick={() => onSelect(null)}
           disabled={!selectedGroupId}
         >
-          {t("watchlists:groups.all", "All Sources")}
+          {t("watchlists:groups.all", "All feeds")}
         </Button>
         <div className="flex items-center gap-2">
           {selectedGroupId && (
@@ -224,16 +229,11 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
             </Popconfirm>
           )}
         </div>
-      </div>
+      </div>}
 
       {loading ? (
         <Skeleton active paragraph={{ rows: 4 }} />
-      ) : treeData.length === 0 ? (
-        <Empty
-          description={t("watchlists:groups.empty", "No groups yet")}
-          image={Empty.PRESENTED_IMAGE_SIMPLE}
-        />
-      ) : (
+      ) : treeData.length === 0 ? null : (
         <Tree
           treeData={treeData}
           selectedKeys={selectedGroupId ? [String(selectedGroupId)] : []}

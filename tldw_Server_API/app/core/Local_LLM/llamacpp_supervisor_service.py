@@ -256,11 +256,13 @@ class LlamaCppSupervisor:
         async with self._lock_for(profile_id):
             self._guard_snapshots(profile_id)
             profile = self._require_profile(profile_id)
+            runner = self._runners.get(profile_id)
+            if runner is not None:
+                runtime = runner.status()
+                if runtime.pid is not None or runtime.state == LlamaCppRuntimeState.RUNNING:
+                    await runner.stop()
             if profile.enabled:
                 await self._store_upsert(profile.model_copy(update={"enabled": False}))
-            runner = self._runners.get(profile_id)
-            if runner is not None and runner.status().state == LlamaCppRuntimeState.RUNNING:
-                await runner.stop()
             self._paused.add(profile_id)
             return LlamaCppRuntime(profile_id=profile_id, state=LlamaCppRuntimeState.PAUSED, message="Paused")
 

@@ -191,7 +191,7 @@ def test_items_endpoint_maps_media_input_error_to_400(client_with_user, monkeypa
         _ = (args, kwargs)
         raise InputError("invalid items query")
 
-    monkeypatch.setattr(items_endpoint, "search_media", _raise_input_error)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.search_media", _raise_input_error)
 
     r = client.get("/api/v1/items", params={"q": "budget"})
     assert r.status_code == 400, r.text
@@ -206,7 +206,7 @@ def test_items_get_by_id_maps_media_input_error_to_400(client_with_user, monkeyp
         _ = (args, kwargs)
         raise InputError("invalid item lookup")
 
-    monkeypatch.setattr(items_endpoint, "search_media", _raise_input_error)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.search_media", _raise_input_error)
 
     r = client.get("/api/v1/items/99999")
     assert r.status_code == 400, r.text
@@ -261,7 +261,7 @@ async def test_items_list_media_fallback_failure_log_is_sanitized(monkeypatch):
 
     logger = _LoggerStub()
     monkeypatch.setattr(items_endpoint, "logger", logger)
-    monkeypatch.setattr(items_endpoint, "search_media", _raise_runtime_error)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.search_media", _raise_runtime_error)
 
     with pytest.raises(HTTPException) as exc_info:
         await items_endpoint.list_items(
@@ -358,7 +358,7 @@ async def test_items_get_media_fetch_failure_log_is_sanitized(monkeypatch):
 
     logger = _LoggerStub()
     monkeypatch.setattr(items_endpoint, "logger", logger)
-    monkeypatch.setattr(items_endpoint, "search_media", _raise_runtime_error)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.search_media", _raise_runtime_error)
 
     with pytest.raises(HTTPException) as exc_info:
         await items_endpoint.get_item(
@@ -531,7 +531,7 @@ async def test_outputs_create_tts_generation_failure_log_is_sanitized(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_outputs_create_write_failure_log_is_sanitized(monkeypatch):
+async def test_outputs_create_write_failure_log_is_sanitized(monkeypatch, tmp_path):
     class _Template:
         id = 1
         name = "Markdown Template"
@@ -543,19 +543,15 @@ async def test_outputs_create_write_failure_log_is_sanitized(monkeypatch):
         def get_output_template(self, _template_id: int):
             return _Template()
 
-    class _OutputDir:
-        def mkdir(self, *args: Any, **kwargs: Any) -> None:
-            return None
+    def fail_file_operation(*args, **kwargs):
+        raise OSError("write exploded at /private/output.md")
 
-    class _OutputPath:
-        def write_text(self, *args: Any, **kwargs: Any) -> None:
-            raise OSError("write exploded at /private/output.md")
-
+    monkeypatch.setattr(Path, "write_text", fail_file_operation)
     logger = _LoggerStub()
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
     monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.render_output_template", lambda *_args: "rendered")
-    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda *_args: _OutputPath())
+    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as exc_info:
         await outputs_endpoint.create_output(
@@ -578,7 +574,7 @@ async def test_outputs_create_write_failure_log_is_sanitized(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_outputs_create_db_insert_failure_log_is_sanitized(monkeypatch):
+async def test_outputs_create_db_insert_failure_log_is_sanitized(monkeypatch, tmp_path):
     class _Template:
         id = 1
         name = "Markdown Template"
@@ -593,22 +589,11 @@ async def test_outputs_create_db_insert_failure_log_is_sanitized(monkeypatch):
         def create_output_artifact(self, **_kwargs: Any):
             raise RuntimeError("output insert exploded at /private/outputs.db")
 
-    class _OutputDir:
-        def mkdir(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
-    class _OutputPath:
-        def write_text(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
-        def unlink(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
     logger = _LoggerStub()
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
     monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.render_output_template", lambda *_args: "rendered")
-    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda *_args: _OutputPath())
+    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as exc_info:
         await outputs_endpoint.create_output(
@@ -631,7 +616,7 @@ async def test_outputs_create_db_insert_failure_log_is_sanitized(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_outputs_create_insert_cleanup_failure_log_is_sanitized(monkeypatch):
+async def test_outputs_create_insert_cleanup_failure_log_is_sanitized(monkeypatch, tmp_path):
     class _Template:
         id = 1
         name = "Markdown Template"
@@ -646,22 +631,16 @@ async def test_outputs_create_insert_cleanup_failure_log_is_sanitized(monkeypatc
         def create_output_artifact(self, **_kwargs: Any):
             raise RuntimeError("output insert exploded at /private/outputs.db")
 
-    class _OutputDir:
-        def mkdir(self, *args: Any, **kwargs: Any) -> None:
-            return None
+    def fail_file_operation(*args, **kwargs):
+        raise OSError("cleanup exploded at /private/output.md")
 
-    class _OutputPath:
-        def write_text(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
-        def unlink(self, *args: Any, **kwargs: Any) -> None:
-            raise OSError("cleanup exploded at /private/output.md")
-
+    monkeypatch.setattr(Path, "unlink", fail_file_operation)
     logger = _LoggerStub()
+    monkeypatch.setattr("tldw_Server_API.app.core.Collections.output_files.logger", logger)
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
     monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.render_output_template", lambda *_args: "rendered")
-    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda *_args: _OutputPath())
+    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as exc_info:
         await outputs_endpoint.create_output(
@@ -678,7 +657,7 @@ async def test_outputs_create_insert_cleanup_failure_log_is_sanitized(monkeypatc
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "db_insert_failed"
     assert logger.errors == ["outputs row insert failed"]
-    assert logger.warnings == ["outputs insert cleanup file removal failed"]
+    assert logger.warnings == ["output candidate cleanup failed"]
     logged = "\n".join(logger.errors + logger.warnings)
     assert "output insert exploded" not in logged
     assert "cleanup exploded" not in logged
@@ -687,7 +666,7 @@ async def test_outputs_create_insert_cleanup_failure_log_is_sanitized(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_outputs_create_variant_cleanup_failure_logs_are_sanitized(monkeypatch):
+async def test_outputs_create_variant_cleanup_failure_logs_are_sanitized(monkeypatch, tmp_path):
     class _Template:
         id = 1
         name = "Markdown Template"
@@ -716,25 +695,15 @@ async def test_outputs_create_variant_cleanup_failure_logs_are_sanitized(monkeyp
             assert hard is True
             raise RuntimeError("cleanup row exploded at /private/outputs.db")
 
-    class _OutputDir:
-        def mkdir(self, *args: Any, **kwargs: Any) -> None:
-            return None
+    def fail_file_operation(*args, **kwargs):
+        raise OSError("cleanup file exploded at /private/output.md")
 
-    class _OutputPath:
-        def write_text(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
-        def exists(self) -> bool:
-            return True
-
-        def unlink(self) -> None:
-            raise OSError("cleanup file exploded at /private/output.md")
-
+    monkeypatch.setattr(Path, "unlink", fail_file_operation)
     logger = _LoggerStub()
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
     monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.render_output_template", lambda *_args: "rendered")
-    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda *_args: _OutputPath())
+    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as exc_info:
         await outputs_endpoint.create_output(
@@ -842,7 +811,7 @@ async def test_outputs_list_deleted_invalid_path_fallback_log_is_sanitized(monke
 
 
 @pytest.mark.asyncio
-async def test_outputs_create_generic_failure_log_is_sanitized(monkeypatch):
+async def test_outputs_create_generic_failure_log_is_sanitized(monkeypatch, tmp_path):
     class _Template:
         id = 1
         name = "Markdown Template"
@@ -870,22 +839,11 @@ async def test_outputs_create_generic_failure_log_is_sanitized(monkeypatch):
             assert hard is True
             return True
 
-    class _OutputDir:
-        def mkdir(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
-    class _OutputPath:
-        def write_text(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
-        def exists(self) -> bool:
-            return False
-
     logger = _LoggerStub()
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
     monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.render_output_template", lambda *_args: "rendered")
-    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda *_args: _OutputPath())
+    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as exc_info:
         await outputs_endpoint.create_output(

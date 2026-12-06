@@ -3,6 +3,7 @@ import { projectWorkspaceRagSources } from "@/utils/workspace-rag-sources"
 import { isChatSubmitSuccess } from "@/hooks/chat/chat-action-utils"
 import { sha256Text } from "@/store/workspace-migration"
 import { appendCapturedNoteProvenance } from "@/utils/knowledge-note-provenance"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import { loadServicePromptSnapshot } from "@/services/service-prompts"
 import {
   assertWebCaptureHeadCurrent,
@@ -1952,7 +1953,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
 
     const revealTimer = window.setTimeout(() => {
-      targetElement.scrollIntoView({ behavior: "smooth", block: "nearest" })
+      targetElement.scrollIntoView({ behavior: smoothScrollBehavior(), block: "nearest" })
       setHighlightedChatMessageId(targetMessageId)
       clearChatFocusTarget()
     }, 0)
@@ -2582,7 +2583,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 messageApi.destroy(undoMessageKey)
               }}
             >
-              {t("common:undo", "Undo")}
+              {t("common:undo.action", "Undo")}
             </Button>
           )
         }
@@ -2677,7 +2678,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               messageApi.destroy(undoMessageKey)
             }}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         )
       }

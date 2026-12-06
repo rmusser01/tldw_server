@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import sys
 from collections.abc import Callable
+from configparser import ConfigParser
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -14,6 +15,37 @@ pytestmark = pytest.mark.unit
 def _import_startup_heavy_init():
     sys.modules.pop("tldw_Server_API.app.services.startup_heavy_init", None)
     return importlib.import_module("tldw_Server_API.app.services.startup_heavy_init")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", [None, ""])
+async def test_init_request_queue_respects_explicit_disable(
+    monkeypatch: pytest.MonkeyPatch, override: str | None
+) -> None:
+    startup_heavy = _import_startup_heavy_init()
+    from tldw_Server_API.app.core import config
+    from tldw_Server_API.app.core.Chat import request_queue
+
+    parser = ConfigParser()
+    parser["Chat-Module"] = {"queued_execution": "yes", "max_queue_size": "42"}
+    queue = SimpleNamespace(start=AsyncMock())
+    initialize = MagicMock(return_value=queue)
+    monkeypatch.setattr(config, "load_comprehensive_config", lambda: parser)
+    monkeypatch.setattr(request_queue, "initialize_request_queue", initialize)
+    if override is None:
+        monkeypatch.delenv("CHAT_QUEUED_EXECUTION", raising=False)
+    else:
+        monkeypatch.setenv("CHAT_QUEUED_EXECUTION", override)
+
+    result = await startup_heavy._init_request_queue(deferred=True)
+
+    if override is None:
+        assert result is queue
+        assert initialize.call_args.kwargs["max_queue_size"] == 42
+        queue.start.assert_awaited_once_with(num_workers=4)
+    else:
+        assert result is None
+        initialize.assert_not_called()
 
 
 @pytest.mark.asyncio

@@ -15,10 +15,9 @@ import { ResearchWorkspace } from "../index"
 import type { ResearchWorkspaceMigrationRunResult } from "@/store/workspace-migration"
 
 // Match the router context provided by both deployed shells.
-const render: typeof renderUI = (ui, options) =>
+const render = (ui: Parameters<typeof renderUI>[0]) =>
   renderUI(ui, {
-    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>,
-    ...options
+    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>
   })
 
 const {
@@ -2007,6 +2006,25 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     expect(
       mockGetWorkspaceSources.mock.invocationCallOrder[0]
     ).toBeLessThan(mockAddWorkspaceSource.mock.invocationCallOrder[0])
+  })
+
+  it("saves the server source ID matched by media during workspace bootstrap", async () => {
+    testState.sources = [{
+      id: "local-11", mediaId: 77, title: "Selected paper", type: "pdf",
+      status: "ready", addedAt: new Date("2026-05-23T12:00:00Z")
+    }]
+    testState.selectedSourceIds = ["local-11"]
+    mockGetWorkspaceSources.mockResolvedValue([
+      { id: "server-22", media_id: 77, selected: false },
+      { id: "server-old", media_id: 88, selected: true }
+    ])
+
+    render(<ResearchWorkspace />)
+
+    await waitFor(() => expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalled())
+    expect(mockUpdateWorkspaceSourceSelection).toHaveBeenCalledExactlyOnceWith("workspace-1", ["server-22"])
+    expect(mockAddWorkspaceSource).not.toHaveBeenCalled()
+    expect(testState.selectedSourceIds).toEqual(["local-11"])
   })
 
   it("persists the canonical local source selection during server bootstrap", async () => {

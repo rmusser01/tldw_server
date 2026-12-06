@@ -54,11 +54,11 @@ const renderRow = (chat: ServerChatHistoryItem, overrides: { isPinned?: boolean;
 }
 
 describe("ServerChatRow search match snippet (CS-02)", () => {
-  it("shows what was said under the title when the chat matched by message content", () => {
+  it("displays a plain-text excerpt under the title for a content match", () => {
     renderRow(
       createChat({
         matched_in: ["content"],
-        match_snippet: "…the launch codeword is zebrafinch."
+        match_snippet: "…the **launch** codeword is `zebrafinch`."
       })
     )
 
@@ -87,7 +87,7 @@ describe("ServerChatRow conversation actions", () => {
   it.each([false, true])("pins or unpins through the conversation menu (pinned=%s)", async (isPinned) => {
     renderRow(createChat(), { isPinned })
     fireEvent.click(screen.getByRole("button", { name: "More actions: Weekly sync" }))
-    fireEvent.click(await screen.findByRole("menuitem", { name: isPinned ? "Unpin" : "Pin", exact: true }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: isPinned ? "Unpin" : "Pin" }))
     expect(onTogglePinned).toHaveBeenCalledExactlyOnceWith("chat-1")
     expect(onSelectChat).not.toHaveBeenCalled()
     expect(screen.queryByRole("button", { name: /^(Unpin|Pin)$/ })).toBeNull()
@@ -103,7 +103,7 @@ describe("ServerChatRow conversation actions", () => {
   it("keeps trashed conversations free of pin actions", async () => {
     renderRow(createChat(), { isTrashView: true })
     fireEvent.click(screen.getByRole("button", { name: "More actions: Weekly sync" }))
-    expect(await screen.findByRole("menuitem", { name: "Restore", exact: true })).toBeInTheDocument()
+    expect(await screen.findByRole("menuitem", { name: "Restore" })).toBeInTheDocument()
     expect(screen.queryByRole("menuitem", { name: /^(Unpin|Pin)$/ })).toBeNull()
   })
 })

@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_utils import (
 )
 from tldw_Server_API.app.core.config import loaded_config_data, settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_processed
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,
@@ -51,11 +52,12 @@ from tldw_Server_API.app.core.DB_Management.media_db.legacy_transcripts import (
     upsert_transcript,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_files_repository import MediaFilesRepository
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_repository import MediaLookupRepository
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_persisted_content import (
     read_persisted_email_content,
 )
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, scoped_context
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
     async_resolve_chunking_options_and_plan,
     prepare_chunking_options_dict,
@@ -76,6 +78,10 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
     open_safe_local_path_async,
     resolve_safe_local_path,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import (
+    PDF_SAVE_PROGRESS_PERCENT,
+    pdf_job_step_allowed,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
     DEFAULT_MEDIA_TYPE_CONFIG,
@@ -1264,15 +1270,16 @@ def _compute_source_hash_safe(
         return None, None
 
 
-def _media_has_source_hash_column(db: MediaDatabase) -> bool:
+def _media_has_source_hash_column(db: MediaDatabase) -> bool | None:
+    """Return None when schema inspection cannot confirm which columns exist."""
     for table_name in ("Media", "media"):
         try:
             columns = {col.get("name", "").lower() for col in db.backend.get_table_info(table_name)}
             if columns:
                 return "source_hash" in columns
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+        except (BackendDatabaseError, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS):
             continue
-    return False
+    return None
 
 
 def _allowed_url_extensions(media_type: str, form_data: Any) -> set[str] | None:
@@ -1769,7 +1776,7 @@ def _synthesize_reused_transcript_analysis_sync(
                 None,
                 system_message=system_prompt,
             )
-        except LLMQuotaExceededError:
+        except (LLMQuotaExceededError, LLMPolicyRefusal):
             raise  # stop at the first refusal; the caller records it and keeps the transcript
         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
             warnings.append(f"Chunk summarization failed during dedupe reuse for chunk {index}: {exc}")
@@ -1802,7 +1809,9 @@ def _synthesize_reused_transcript_analysis_sync(
     return "\n\n---\n\n".join(chunk_summaries), warnings, chunked_texts_list
 
 
-def _record_reused_summary_refusal(process_result: dict[str, Any], refusal: LLMQuotaExceededError) -> None:
+def _record_reused_summary_refusal(
+    process_result: dict[str, Any], refusal: LLMQuotaExceededError | LLMPolicyRefusal
+) -> None:
     """Keep the reused transcript; record why there is no summary (TASK-13638 Decision 3)."""
     _ensure_warnings_list(process_result).append(f"Summary generation failed during dedupe reuse: {refusal}")
     process_result["video_lite_summary_status"] = "failed"
@@ -1856,7 +1865,7 @@ async def _populate_reused_transcript_summary(
             process_result["video_lite_summary_status"] = "ready"
         else:
             process_result["video_lite_summary_status"] = "failed"
-    except LLMQuotaExceededError as refusal:
+    except (LLMQuotaExceededError, LLMPolicyRefusal) as refusal:
         _record_reused_summary_refusal(process_result, refusal)
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
         _ensure_warnings_list(process_result).append(f"Summary generation failed during dedupe reuse: {exc}")
@@ -2999,6 +3008,7 @@ async def add_media_orchestrate(
                 "video": [
                     ".mp4",
                     ".mkv",
+                    ".ogm",
                     ".avi",
                     ".mov",
                     ".flv",
@@ -4336,82 +4346,30 @@ async def process_batch_media(
 
         if not getattr(form_data, "overwrite_existing", False) and str(media_type) in ["video", "audio"]:
             try:
-                url_clause, url_params = _build_url_match_clause(
-                    url_dedupe_candidates,
-                    column="url",
-                )
-                url_clause_alias, url_params_alias = _build_url_match_clause(
-                    url_dedupe_candidates,
-                    column="m.url",
-                )
                 if source_hash and not is_url:
 
                     def _source_hash_precheck(
                         db: MediaDatabase,
                         *,
-                        source_hash=source_hash,
-                        url_clause=url_clause,
-                        url_clause_alias=url_clause_alias,
-                        url_params=url_params,
-                        url_params_alias=url_params_alias,
-                    ) -> Any:
+                        source_hash: str = source_hash,
+                        url: str = identifier_for_check,
+                    ) -> int | None:
                         nonlocal source_hash_column_available
-                        owner_clause = (
-                            "AND COALESCE(CAST(m.owner_user_id AS TEXT),m.client_id) = ? AND m.system_operation_id IS NULL"
-                            if getattr(db, "backend_type", None) == BackendType.POSTGRESQL
-                            else ""
-                        )
-                        owner_params = (media_owner_identity(db.client_id),) if owner_clause else ()
                         if source_hash_column_available is None:
                             source_hash_column_available = _media_has_source_hash_column(db)
-                        existing_record = None
-                        if source_hash_column_available:
-                            pre_check_query_template = """
-                                SELECT m.id
-                                FROM Media m
-                                WHERE {url_clause}
-                                  AND source_hash = ?
-                                  AND is_trash = 0
-                                  AND deleted = 0
-                                {owner_clause}
-                                LIMIT 1
-                            """
-                            pre_check_query = pre_check_query_template.format(url_clause=url_clause, owner_clause=owner_clause)  # nosec B608
-                            cursor = db.execute_query(
-                                pre_check_query,
-                                (*url_params, source_hash, *owner_params),
-                            )
-                            existing_record = cursor.fetchone()
-                        if not existing_record:
-                            pre_check_query_template = """
-                                SELECT m.id
-                                FROM Media m
-                                JOIN DocumentVersions dv ON dv.media_id = m.id
-                                WHERE {url_clause_alias}
-                                  AND m.is_trash = 0
-                                  AND m.deleted = 0
-                                  AND dv.deleted = 0
-                                  AND dv.safe_metadata LIKE ?
-                                {owner_clause}
-                                LIMIT 1
-                            """
-                            pre_check_query = pre_check_query_template.format(url_clause_alias=url_clause_alias, owner_clause=owner_clause)  # nosec B608
-                            hash_fragment = f'%"source_hash":"{source_hash}"%'
-                            cursor = db.execute_query(
-                                pre_check_query,
-                                (*url_params_alias, hash_fragment, *owner_params),
-                            )
-                            existing_record = cursor.fetchone()
-                        return existing_record
+                        return MediaLookupRepository(db).local_upload_id_by_source_hash(
+                            url,
+                            source_hash,
+                            source_hash_column_available=source_hash_column_available is not False,
+                        )
 
-                    existing_record = _with_media_db_session(
+                    existing_id = _with_media_db_session(
                         db_path=db_path,
                         client_id=client_id,
                         operation=_source_hash_precheck,
                     )
 
-                    if existing_record:
-                        existing_id = existing_record["id"]
+                    if existing_id is not None:
                         should_process = False
                         reason = (
                             f"Media exists (ID: {existing_id}) with the same filename "
@@ -4425,6 +4383,7 @@ async def process_batch_media(
                     should_process = True
                     reason = "Local file pre-check skipped (no source hash available)."
                 else:
+                    url_clause, url_params = _build_url_match_clause(url_dedupe_candidates)
 
                     def _url_precheck(db: MediaDatabase, *, url_clause=url_clause, url_params=url_params) -> Any:
                         owner_clause = (
@@ -4961,6 +4920,31 @@ async def process_batch_media(
         final_standardized_results.append(standardized)
 
     return final_standardized_results
+
+
+_PDF_SAVE_CANCELLED = object()
+
+
+def _document_processing_cancelled(
+    result: dict[str, Any], cancel_check: Callable[[], bool] | None
+) -> bool:
+    if result.get("status") == "Cancelled":
+        return True
+    if cancel_check is not None:
+        with contextlib.suppress(_PERSISTENCE_NONCRITICAL_EXCEPTIONS):
+            return bool(cancel_check())
+    return False
+
+
+def _mark_document_processing_cancelled(result: dict[str, Any]) -> None:
+    result.update(
+        status="Cancelled",
+        error="Cancelled by user",
+        db_message="DB operation skipped (cancelled).",
+        db_id=None,
+        media_uuid=None,
+        warnings=result.get("warnings") or None,
+    )
 
 
 async def process_document_like_item(
@@ -5650,23 +5634,9 @@ async def process_document_like_item(
     final_result["input_ref"] = item_input_ref
     final_result["media_type"] = media_type
 
-    if cancel_check is not None:
-        try:
-            if cancel_check():
-                final_result.update(
-                    {
-                        "status": "Cancelled",
-                        "error": "Cancelled by user",
-                        "db_message": "DB operation skipped (cancelled).",
-                        "db_id": None,
-                        "media_uuid": None,
-                    },
-                )
-                if not final_result.get("warnings"):
-                    final_result["warnings"] = None
-                return final_result
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-            pass
+    if _document_processing_cancelled(final_result, cancel_check):
+        _mark_document_processing_cancelled(final_result)
+        return final_result
 
     _enforce_metadata_contract_on_result(
         result=final_result,
@@ -5701,6 +5671,9 @@ async def process_document_like_item(
                 f"Claim extraction failed: {claims_err}",
             )
             claims_context = None
+        if _document_processing_cancelled(final_result, cancel_check):
+            _mark_document_processing_cancelled(final_result)
+            return final_result
         await persist_doc_item_and_children(
             final_result=final_result,
             form_data=form_data,
@@ -5976,6 +5949,8 @@ async def persist_doc_item_and_children(
             def _db_worker() -> Any:
                 def _persist_document(worker_db: MediaDatabase) -> Any:
                     media_writer = _resolve_media_writer(worker_db)
+                    if not pdf_job_step_allowed(PDF_SAVE_PROGRESS_PERCENT, "Saving media"):
+                        return _PDF_SAVE_CANCELLED
                     media_id_local, media_uuid_local, db_message_local = media_writer.add_media_with_keywords(
                         **db_add_kwargs
                     )
@@ -6037,6 +6012,9 @@ async def persist_doc_item_and_children(
                 contextvars.copy_context().run,
                 _db_worker,
             )
+            if db_worker_result is _PDF_SAVE_CANCELLED:
+                _mark_document_processing_cancelled(final_result)
+                return
             if isinstance(db_worker_result, tuple) and len(db_worker_result) == 4:
                 (
                     media_id_result,

@@ -23,14 +23,12 @@ from tldw_Server_API.app.api.v1.schemas.document_references import (
 from tldw_Server_API.app.api.v1.utils.cache import (
     cache_response,
     get_cache_client,
-    get_cached_response,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_latest_transcription,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository import (
-    DocumentWorkspaceRepository,
-)
+import tldw_Server_API.app.api.v1.utils.cache as _cache
+import tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository as _document_workspace_repository
 
 router = APIRouter(tags=["Document Workspace"])
 
@@ -146,7 +144,7 @@ def _make_external_cache_key(provider: str, lookup: str) -> str:
 
 
 def _get_cached_external(key: str) -> tuple[dict[str, Any] | None, str | None] | None:
-    cached = get_cached_response(key)
+    cached = _cache.get_cached_response(key)
     if cached is None:
         return None
     _etag, payload = cached
@@ -1203,6 +1201,31 @@ async def _enrich_with_arxiv(references: list[ReferenceEntry]) -> tuple[list[Ref
     return enriched, enrichment_performed
 
 
+def _empty_reference_page(
+    cache_key: str,
+    media_id: int,
+    *,
+    offset: int,
+    limit: int,
+    total_available: int = 0,
+    total_detected: int = 0,
+    truncated: bool = False,
+) -> DocumentReferencesResponse:
+    """Return and cache an empty page, retaining totals from parsing and filtering."""
+    response = DocumentReferencesResponse(
+        media_id=media_id,
+        has_references=total_available > 0,
+        offset=offset,
+        limit=limit,
+        total_detected=total_detected,
+        total_available=total_available,
+        truncated=truncated,
+        pagination=build_offset_pagination_meta(total=total_available, limit=limit, offset=offset, count=0),
+    )
+    cache_response(cache_key, response.model_dump(), media_id=media_id)
+    return response
+
+
 @router.get(
     "/{media_id:int}/references",
     status_code=status.HTTP_200_OK,
@@ -1301,7 +1324,7 @@ async def get_document_references(
         search_query=search,
         reference_index=reference_index,
     )
-    cached = get_cached_response(cache_key)
+    cached = _cache.get_cached_response(cache_key)
     if cached is not None:
         _etag, payload = cached
         if "pagination" not in payload:
@@ -1360,50 +1383,16 @@ async def get_document_references(
     content = content.strip()
     if not content:
         logger.debug("No content available for media_id={}", media_id)
-        response = DocumentReferencesResponse(
-            media_id=media_id,
-            has_references=False,
-            references=[],
-            enrichment_source=None,
-            enriched_count=0,
-            enrichment_limited=False,
-            total_detected=0,
-            truncated=False,
-            offset=offset,
-            limit=limit,
-            returned_count=0,
-            total_available=0,
-            has_more=False,
-            next_offset=None,
-        )
-        cache_response(cache_key, response.model_dump(), media_id=media_id)
-        return response
+        return _empty_reference_page(cache_key, media_id, offset=offset, limit=limit)
 
     # 3. Find references section
     refs_section = _find_reference_section(content)
     if not refs_section:
         logger.debug("No references section found in media_id={}", media_id)
-        response = DocumentReferencesResponse(
-            media_id=media_id,
-            has_references=False,
-            references=[],
-            enrichment_source=None,
-            enriched_count=0,
-            enrichment_limited=False,
-            total_detected=0,
-            truncated=False,
-            offset=offset,
-            limit=limit,
-            returned_count=0,
-            total_available=0,
-            has_more=False,
-            next_offset=None,
-        )
-        cache_response(cache_key, response.model_dump(), media_id=media_id)
-        return response
+        return _empty_reference_page(cache_key, media_id, offset=offset, limit=limit)
 
     # 4. Parse individual references (with DB-backed parsed-reference cache)
-    repo = DocumentWorkspaceRepository.from_media_db(db)
+    repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     refs_hash = _hash_reference_content(refs_section)
     try:
         cached_parsed = repo.get_parsed_references_cache(
@@ -1438,24 +1427,7 @@ async def get_document_references(
 
     if not raw_refs_all:
         logger.debug("No individual references parsed from media_id={}", media_id)
-        response = DocumentReferencesResponse(
-            media_id=media_id,
-            has_references=False,
-            references=[],
-            enrichment_source=None,
-            enriched_count=0,
-            enrichment_limited=False,
-            total_detected=0,
-            truncated=False,
-            offset=offset,
-            limit=limit,
-            returned_count=0,
-            total_available=0,
-            has_more=False,
-            next_offset=None,
-        )
-        cache_response(cache_key, response.model_dump(), media_id=media_id)
-        return response
+        return _empty_reference_page(cache_key, media_id, offset=offset, limit=limit)
 
     # 5. Apply parse cap, filter, and paginate raw references
     if parse_cap is None:
@@ -1478,30 +1450,15 @@ async def get_document_references(
     page_raw_refs = filtered_refs[page_start:page_end]
 
     if not page_raw_refs:
-        response = DocumentReferencesResponse(
-            media_id=media_id,
-            has_references=total_available > 0,
-            references=[],
-            enrichment_source=None,
-            enriched_count=0,
-            enrichment_limited=False,
-            total_detected=total_detected,
-            truncated=truncated,
+        return _empty_reference_page(
+            cache_key,
+            media_id,
             offset=offset,
             limit=limit,
-            returned_count=0,
             total_available=total_available,
-            has_more=False,
-            next_offset=None,
-            pagination=build_offset_pagination_meta(
-                total=total_available,
-                limit=limit,
-                offset=offset,
-                count=0,
-            ),
+            total_detected=total_detected,
+            truncated=truncated,
         )
-        cache_response(cache_key, response.model_dump(), media_id=media_id)
-        return response
 
     # 6. Parse each reference in current page
     references = [_parse_reference_basic(ref) for ref in page_raw_refs]

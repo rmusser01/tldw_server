@@ -3,9 +3,12 @@
 #
 # Imports
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from pathlib import Path
-from typing import Any, Concatenate, Optional, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, Concatenate, Optional, ParamSpec, TypeVar
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import ScoredDocument
 
 #
 # Thid-party Libraries
@@ -1285,6 +1288,28 @@ async def list_llamacpp_models_endpoint(llm_manager: LLMInferenceManager = Depen
 from tldw_Server_API.app.api.v1.schemas.llamacpp_schemas import LlamaCppInferenceRequest
 
 
+def _refuse_admin_disabled_llamacpp() -> None:
+    """Refuse inference when the admin provider override disables llama.cpp (TASK-15581).
+
+    This route posts to the managed server itself, not through an adapter, so the provider base class never sees it.
+    It names no model (it runs the loaded one), so only ``provider_disabled`` applies. 403, or 503 for a store that
+    cannot be read.
+    """
+    from tldw_Server_API.app.core.LLM_Calls.provider_results import (
+        ADMIN_REFUSAL_STATUS,
+        PROVIDER_STREAM_ERROR_MESSAGES,
+    )
+    from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import enforce_provider_override
+
+    try:
+        enforce_provider_override("llama.cpp", None)  # every stored spelling folds to this canonical name
+    except ByokResolutionError as error:
+        code = getattr(error, "policy_code", None) or error.code
+        detail = {"error_code": code, "message": PROVIDER_STREAM_ERROR_MESSAGES[code]}
+        raise HTTPException(status_code=ADMIN_REFUSAL_STATUS[code], detail=detail) from None
+
+
 @router.post(
     "/llamacpp/inference",
     summary="Run inference with Llama.cpp",
@@ -1311,6 +1336,7 @@ async def run_llamacpp_inference_endpoint(
     Returns:
         The backend's completion payload, with ``model`` and ``backend`` filled in.
     """
+    _refuse_admin_disabled_llamacpp()
     try:
         supervisor = getattr(llm_manager, "llamacpp_supervisor", None)
         if supervisor is not None:
@@ -1318,6 +1344,10 @@ async def run_llamacpp_inference_endpoint(
                 runtime = supervisor.get_runtime(DEFAULT_PROFILE_ID)
             except LlamaCppProfileNotFoundError:
                 runtime = None
+            if runtime is not None and runtime.state == LlamaCppRuntimeState.STARTING:
+                raise HTTPException(status_code=409, detail="Managed llama.cpp server is starting.")
+            if runtime is not None and runtime.state == LlamaCppRuntimeState.FAILED and runtime.pid is not None:
+                raise HTTPException(status_code=409, detail="Failed managed llama.cpp server still requires cleanup.")
             if runtime is not None and runtime.state == LlamaCppRuntimeState.RUNNING:
                 result = await _post_supervisor_runtime_inference(runtime, payload)
                 result.setdefault("model", runtime.model_path or runtime.model_id or "unknown_active_model")
@@ -1419,6 +1449,28 @@ class LlamaCppRerankResponse(BaseModel):
     results: list[LlamaCppRerankResult]
 
 
+def _rerank_results(
+    scored: Iterable["ScoredDocument"],
+    inputs: Sequence[str | LlamaCppRerankItem],
+) -> list[LlamaCppRerankResult]:
+    """Map the engine's positional IDs back to the submitted passages."""
+    results = []
+    for hit in scored:
+        internal_id = hit.document.id
+        index = int(internal_id)
+        if str(index) != internal_id or not 0 <= index < len(inputs):
+            raise ValueError("Reranker returned an unknown passage")
+        passage = inputs[index]
+        if isinstance(passage, str):
+            public_id, text = internal_id, passage
+        else:
+            public_id, text = passage.id or internal_id, passage.text
+        results.append(
+            LlamaCppRerankResult(id=public_id, index=index, score=float(getattr(hit, "rerank_score", 0.0)), text=text)
+        )
+    return results
+
+
 @router.post(
     "/llamacpp/reranking",
     summary="Rerank passages with llama.cpp embeddings (GGUF)",
@@ -1452,7 +1504,7 @@ async def llamacpp_reranker_endpoint(payload: LlamaCppRerankRequest, current_use
     for i, item in enumerate(payload.passages):
         documents.append(
             Document(
-                id=item.id or str(i),
+                id=str(i),
                 content=item.text,
                 metadata={"source": "llamacpp_reranker"},
                 source=DataSource.MEDIA_DB,
@@ -1481,7 +1533,7 @@ async def llamacpp_reranker_endpoint(payload: LlamaCppRerankRequest, current_use
     if payload.max_doc_chars is not None:
         cfg.llama_max_doc_chars = payload.max_doc_chars
 
-    reranker = create_reranker(RerankingStrategy.LLAMA_CPP, cfg)
+    reranker = await run_in_threadpool(create_reranker, RerankingStrategy.LLAMA_CPP, cfg)
 
     # Execute reranking
     try:
@@ -1489,32 +1541,13 @@ async def llamacpp_reranker_endpoint(payload: LlamaCppRerankRequest, current_use
         rerank_fn = getattr(reranker, "rerank", None)
         if rerank_fn is None:
             raise RuntimeError("Invalid reranker: missing rerank() method")
-        scored = rerank_fn(payload.query, documents)
-        if hasattr(scored, "__await__"):
-            scored = await scored
+        scored = await _call_rerank(rerank_fn, payload.query, documents)
         # Enforce top_k even if underlying reranker returns more
         if isinstance(scored, list) and cfg.top_k:
             scored = scored[: cfg.top_k]
+        return LlamaCppRerankResponse(results=_rerank_results(scored, payload.passages))
     except Exception as e:
         raise HTTPException(status_code=500, detail="Failed to rerank passages") from e
-
-    # Convert results
-    # Map back to original order indices
-    id_to_index = {(p.id or str(i)): i for i, p in enumerate(payload.passages)}
-    results: list[LlamaCppRerankResult] = []
-    for sd in scored:
-        pid = getattr(sd.document, "id", None)
-        idx = id_to_index.get(pid, 0)
-        results.append(
-            LlamaCppRerankResult(
-                id=pid,
-                index=idx,
-                score=float(getattr(sd, "rerank_score", 0.0)),
-                text=getattr(sd.document, "content", None),
-            )
-        )
-
-    return LlamaCppRerankResponse(results=results)
 
 
 # Public aliases matching common reranker API shapes
@@ -1549,6 +1582,14 @@ class PublicRerankRequest(BaseModel):
 
 class PublicRerankResponse(BaseModel):
     results: list[LlamaCppRerankResult]
+
+
+async def _call_rerank(rerank_fn: Callable[..., Any], query: str, documents: list[Any]) -> Any:
+    """Accept async engines and sync adapters without scoring on the request loop."""
+    if inspect.iscoroutinefunction(rerank_fn):
+        return await rerank_fn(query, documents)
+    result = await run_in_threadpool(rerank_fn, query, documents)
+    return await result if inspect.isawaitable(result) else result
 
 
 async def _run_public_rerank(
@@ -1589,29 +1630,16 @@ async def _run_public_rerank(
         top_k=min(top_k or len(documents), len(documents)) if documents else 0,
         model_name=model_name,
     )
-    reranker = create_reranker(strategy, cfg)
+    reranker = await run_in_threadpool(create_reranker, strategy, cfg)
     # Support both async and sync reranker implementations
     rerank_fn = getattr(reranker, "rerank", None)
     if rerank_fn is None:
         raise HTTPException(status_code=500, detail="Invalid reranker: missing rerank() method")
-    scored = rerank_fn(query, documents)
-    if hasattr(scored, "__await__"):
-        scored = await scored
+    scored = await _call_rerank(rerank_fn, query, documents)
     # Enforce top_k even if underlying reranker returns more
     if isinstance(scored, list) and cfg.top_k:
         scored = scored[: cfg.top_k]
-    out: list[LlamaCppRerankResult] = []
-    for sd in scored:
-        idx = int(getattr(sd.document, "id", "0")) if str(getattr(sd.document, "id", "0")).isdigit() else 0
-        out.append(
-            LlamaCppRerankResult(
-                id=getattr(sd.document, "id", None),
-                index=idx,
-                score=float(getattr(sd, "rerank_score", 0.0)),
-                text=getattr(sd.document, "content", None),
-            )
-        )
-    return out
+    return _rerank_results(scored, docs)
 
 
 @public_router.post(

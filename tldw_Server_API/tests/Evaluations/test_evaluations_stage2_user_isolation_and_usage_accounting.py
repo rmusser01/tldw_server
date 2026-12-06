@@ -41,9 +41,8 @@ async def test_rag_pipeline_ephemeral_ops_use_run_user_context(tmp_path, monkeyp
         _fake_create_from_settings_for_user,
     )
 
-    async def _fake_unified_rag_pipeline(*, query, **kwargs):
-        _ = query
-        pipeline_user_ids.append(str(kwargs.get("user_id")))
+    async def _fake_unified_rag_pipeline(rcfg):
+        pipeline_user_ids.append(str(rcfg.as_kwargs().get("user_id")))
         return {
             "documents": [{"id": "doc_1", "content": "context"}],
             "generated_answer": "answer",
@@ -51,7 +50,7 @@ async def test_rag_pipeline_ephemeral_ops_use_run_user_context(tmp_path, monkeyp
         }
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Evaluations.eval_runner.unified_rag_pipeline",
+        "tldw_Server_API.app.core.Evaluations.eval_runner.run_rag_pipeline",
         _fake_unified_rag_pipeline,
     )
 
@@ -111,7 +110,7 @@ def test_ocr_pdf_uses_consistent_endpoint_key_for_check_and_record(monkeypatch):
         ):
             _ = (is_batch, tokens_requested, evaluations_requested)
             self.checked_endpoints.append(endpoint)
-            return True, {"retry_after": 0}
+            return True, {"retry_after": 0, "reservation_id": 37}
 
         async def record_actual_usage(
             self,
@@ -119,7 +118,9 @@ def test_ocr_pdf_uses_consistent_endpoint_key_for_check_and_record(monkeypatch):
             endpoint: str,
             _tokens_used: int,
             reserved_tokens: int = 0,
+            reservation_id: int | None = None,
         ):
+            assert reservation_id == 37  # nosec B101
             _ = reserved_tokens
             self.recorded_endpoints.append(endpoint)
 

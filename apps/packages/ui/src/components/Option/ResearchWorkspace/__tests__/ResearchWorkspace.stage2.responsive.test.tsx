@@ -13,10 +13,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ResearchWorkspace } from "../index"
 
 // Match the router context provided by both deployed shells.
-const render: typeof renderUI = (ui, options) =>
+const render = (ui: Parameters<typeof renderUI>[0]) =>
   renderUI(ui, {
-    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>,
-    ...options
+    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>
   })
 import { RESEARCH_WORKSPACE_LAST_MOBILE_TAB_STORAGE_KEY } from "../research-workspace-route-state"
 import {
@@ -395,7 +394,10 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
       render(<ResearchWorkspace />)
       const chat = await screen.findByTestId("workspace-chat-pane")
       act(() => mockWorkspaceHeaderProps.at(-1)?.onToggleLeftPane())
-      expect(await screen.findByTestId("workspace-sources-pane")).toBeVisible()
+      await waitFor(() => {
+        expect(mockSourcesPaneProps).not.toHaveLength(0)
+        expect(screen.getByTestId("workspace-sources-pane")).toBeVisible()
+      })
       expect(chat).toBeVisible()
       fireEvent.click(screen.getByRole("tab", { name: /studio/i }))
       expect(chat).not.toBeVisible()
@@ -414,7 +416,10 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
     expect(screen.queryByTestId("workspace-sources-pane")).not.toBeInTheDocument()
     testState.addSourceModalOpen = true
     rerender(<ResearchWorkspace />)
-    expect(await screen.findByTestId("workspace-sources-pane")).toBeInTheDocument()
+    await waitFor(() => {
+      expect(mockSourcesPaneProps).not.toHaveLength(0)
+      expect(screen.getByTestId("workspace-sources-pane")).toBeInTheDocument()
+    })
     expect(screen.getByRole("tab", { name: /chat/i })).toHaveAttribute("aria-selected", "true")
   })
 
@@ -1084,7 +1089,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
       expect(mockGetResearchBundle).toHaveBeenCalledWith("research-run-7")
     })
     expect(
-      screen.getByRole("button", { name: "Importing", exact: true })
+      screen.getByRole("button", { name: "Importing" })
     ).toBeDisabled()
 
     testState.workspaceId = "workspace-2"

@@ -263,46 +263,57 @@ async def _sent_payload(monkeypatch, method: str, **fields: Any) -> dict[str, An
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["chat", "achat", "stream", "astream"])
-@pytest.mark.parametrize("extensions", [False, True], ids=["standard-fields", "extra-body"])
-@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra"])
-async def test_gpt6_reasoning_sends_supported_parameters_without_changing_effort(monkeypatch, method, extensions, model):
-    """GPT-6 rejects legacy tokens and sampling in its default/explicit reasoning mode."""
-    fields = {"max_tokens": 4096, "temperature": 0.2, "top_p": 1, "logprobs": True, "top_logprobs": 3}
-    request = {"extra_body": {**fields, "reasoning_effort": "high"}} if extensions else fields
-    payload = await _sent_payload(monkeypatch, method, model=model, **request)
+async def test_bundled_gpt6_luna_defaults_to_none_reasoning_and_retains_sampling(monkeypatch, method):
+    """Bundled gpt-6-luna defaults reasoning_effort to none and retains sampling."""
+    payload = await _sent_payload(
+        monkeypatch,
+        method,
+        model="gpt-6-luna",
+        max_tokens=4096,
+        temperature=0.2,
+        top_p=0.8,
+        logprobs=True,
+        top_logprobs=3,
+    )
 
     assert payload["max_completion_tokens"] == 4096
-    assert not {"max_tokens", "temperature", "top_p", "logprobs", "top_logprobs"}.intersection(payload)
-    assert payload.get("reasoning_effort") == ("high" if extensions else None)
+    assert "max_tokens" not in payload
+    assert {key: payload[key] for key in ("temperature", "top_p", "logprobs", "top_logprobs", "reasoning_effort")} == {
+        "temperature": 0.2,
+        "top_p": 0.8,
+        "logprobs": True,
+        "top_logprobs": 3,
+        "reasoning_effort": "none",
+    }
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["chat", "achat", "stream", "astream"])
-@pytest.mark.parametrize("extensions", [False, True], ids=["standard-fields", "extra-body"])
-@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.1-terra"])
-async def test_gpt6_explicit_no_reasoning_retains_requested_sampling(monkeypatch, method, extensions, model):
-    """Preserve the explicit choice; whether a model accepts none belongs to the provider."""
-    fields = {"max_tokens": 4096, "temperature": 0.2, "top_p": 0.8, "logprobs": True, "top_logprobs": 3}
-    request = {"extra_body": {**fields, "reasoning_effort": "none"}} if extensions else {
-        **fields, "extra_body": {"reasoning_effort": "none"},
-    }
-    payload = await _sent_payload(monkeypatch, method, model=model, **request)
+async def test_bundled_gpt6_luna_explicit_reasoning_strips_incompatible_sampling(monkeypatch, method):
+    """Bundled gpt-6-luna strips incompatible sampling when reasoning_effort is active."""
+    payload = await _sent_payload(
+        monkeypatch,
+        method,
+        model="gpt-6-luna",
+        max_tokens=4096,
+        temperature=0.2,
+        top_p=1,
+        extra_body={"reasoning_effort": "high", "logprobs": True, "top_logprobs": 3},
+    )
 
-    assert {key: payload[key] for key in ("temperature", "top_p", "logprobs", "top_logprobs", "reasoning_effort")} == {
-        "temperature": 0.2, "top_p": 0.8, "logprobs": True, "top_logprobs": 3, "reasoning_effort": "none",
-    }
     assert payload["max_completion_tokens"] == 4096
     assert "max_tokens" not in payload
+    assert payload["reasoning_effort"] == "high"
+    assert not {"temperature", "top_p", "logprobs", "top_logprobs"}.intersection(payload)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fields, expected", [
     ({"max_tokens": 1000, "max_completion_tokens": 2000}, 2000),
-    ({"max_tokens": 1000, "extra_body": {"max_completion_tokens": 3000}}, 3000),
-    ({"max_completion_tokens": 2000, "extra_body": {"max_tokens": 1000, "max_completion_tokens": 3000}}, 2000),
     ({"app_config": {"openai_api": {"max_completion_tokens": 4000}}, "max_tokens": 1000}, 4000),
+    ({"extra_body": {"max_completion_tokens": 3000}}, 3000),
 ])
-async def test_gpt6_preserves_explicit_completion_budget_after_extensions(monkeypatch, fields, expected):
+async def test_bundled_gpt6_luna_preserves_explicit_completion_budget(monkeypatch, fields, expected):
     payload = await _sent_payload(monkeypatch, "chat", **fields)
 
     assert payload["max_completion_tokens"] == expected

@@ -19,7 +19,6 @@ from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
     UsageEventLogger,
     get_usage_event_logger,
 )
-from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
 from tldw_Server_API.app.api.v1.schemas.media_request_models import WebScrapingRequest
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
@@ -27,6 +26,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_url
 from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import DUPLICATE_ANALYSIS_WARNING
 from tldw_Server_API.app.core.Web_Scraping.summary_prompts import resolve_web_summary_overrides
 from tldw_Server_API.app.services.web_scraping_service import process_web_scraping_task
+import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
 
 router = APIRouter()
 
@@ -94,7 +94,8 @@ async def process_web_scraping_endpoint(
                         "warnings": [DUPLICATE_ANALYSIS_WARNING],
                     }
             # Summaries may use a default provider. Admit analysis before any page is fetched.
-            await usage_quota_deps.enforce_llm_quota(current_user.id)
+            with usage_quota_deps.media_analysis_quota_before_save():
+                await usage_quota_deps.enforce_llm_quota(current_user.id)
 
         # Usage logging is best-effort; never fail the request.
         with contextlib.suppress(Exception):
@@ -110,7 +111,7 @@ async def process_web_scraping_endpoint(
 
         task = _resolve_process_web_scraping_task()
         summary_prompt_overrides = await resolve_web_summary_overrides(
-            lambda: get_prompts_db_for_user(request, current_user),
+            lambda: _Prompts_DB_Deps.get_prompts_db_for_user(request, current_user),
             enabled=payload.summarize_checkbox,
             system_prompt=payload.system_prompt,
             custom_prompt=payload.custom_prompt,
@@ -133,6 +134,7 @@ async def process_web_scraping_endpoint(
             temperature=payload.temperature,
             custom_cookies=payload.custom_cookies,
             mode=payload.mode,
+            **({"include_extracted_content": True} if payload.include_extracted_content else {}),
             user_id=current_user.id,
             user_agent=payload.user_agent,
             custom_headers=payload.custom_headers,

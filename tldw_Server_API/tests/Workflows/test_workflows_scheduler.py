@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import os
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.main import app as fastapi_app
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import (
     WorkflowSchedule,
@@ -56,6 +58,8 @@ class _CoreSchedulerStub:
         self.submissions: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
         self.stop_calls = 0
         self.worker_pool = self
+        self.leader_election = AsyncMock()
+        self.leader_election.config.leader_ttl_seconds = 60
 
     def get_status(self) -> dict[str, Any]:
         return {"workers_by_queue": {"workflows": 1, "watchlists": 1}}
@@ -255,6 +259,132 @@ def test_list_all_schedules_preserves_acp_config_json(monkeypatch, tmp_path):
 
     assert len(schedules) == 1
     assert schedules[0].acp_config_json == acp_config
+
+
+@pytest.mark.asyncio
+async def test_persisted_schedule_dispatch_has_one_owner_and_can_fail_over(monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from tldw_Server_API.app.core.Scheduler.backends.sqlite_backend import SQLiteBackend
+    from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
+    from tldw_Server_API.app.core.Scheduler.core.leader_election import LeaderElection
+
+    config = SchedulerConfig(database_url=f"sqlite:///{tmp_path / 'queue.db'}")
+    backends = [SQLiteBackend(config), SQLiteBackend(config)]
+    cores = [_CoreSchedulerStub(), _CoreSchedulerStub()]
+    for core, backend in zip(cores, backends, strict=True):
+        await backend.connect()
+        core.leader_election = LeaderElection(backend, config)
+    core_iter = iter(cores)
+
+    async def get_core():
+        return next(core_iter)
+
+    monkeypatch.setattr(workflows_scheduler_mod, "get_global_scheduler", get_core)
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "scheduler.db"))
+    first = workflows_scheduler_mod._WFRecurringScheduler()
+    second = workflows_scheduler_mod._WFRecurringScheduler()
+
+    schedule_id = first.create(
+        tenant_id="default", user_id="1", workflow_id=None, name="Feed monitor",
+        cron="*/15 * * * *", timezone="UTC", inputs={"watchlist_job_id": 1},
+        run_mode="async", validation_mode="block", enabled=True,
+    )
+
+    try:
+        await first.start()
+        await second.start()
+        pending = datetime.now(timezone.utc) + timedelta(minutes=3, seconds=17)
+        first._aps.modify_job(schedule_id, next_run_time=pending)
+        await first._rescan_once()
+        assert first._aps.get_job(schedule_id).next_run_time == pending
+        due = datetime.now(timezone.utc) + timedelta(milliseconds=100)
+        first._aps.modify_job(schedule_id, next_run_time=due)
+        assert second.update(schedule_id, {"cron": "*/10 * * * *"})
+        await asyncio.sleep(0.25)
+        assert [len(core.submissions) for core in cores] == [0, 0]
+        await first._rescan_once()
+        assert "*/10" in str(first._aps.get_job(schedule_id).trigger)
+        await second._rescan_once()
+        due = datetime.now(timezone.utc) + timedelta(milliseconds=100)
+        for service in (first, second):
+            service._aps.modify_job(schedule_id, next_run_time=due)
+        first._get_db(1).set_history(schedule_id, next_run_at=due.isoformat())
+        await asyncio.sleep(0.25)
+        assert [len(core.submissions) for core in cores] == [1, 0]
+        await first._rescan_once()
+        assert datetime.fromisoformat(first.get(schedule_id).next_run_at) > due
+
+        await first.stop()
+        assert await second._refresh_cron_owner()
+        due = datetime.now(timezone.utc) + timedelta(milliseconds=80)
+        second._aps.reschedule_job(schedule_id, trigger="date", run_date=due)
+        await asyncio.sleep(0.2)
+        assert [len(core.submissions) for core in cores] == [1, 1]
+    finally:
+        await first.stop()
+        await second.stop()
+        for backend in backends:
+            await backend.disconnect()
+
+
+def test_shared_postgres_scheduler_reuses_the_database_and_one_scan(monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+
+    config = SimpleNamespace(backend_type=BackendType.POSTGRESQL)
+    db = SimpleNamespace(backend=SimpleNamespace(config=config), get_schedule=lambda _: None)
+    monkeypatch.setattr(workflows_scheduler_mod, "WorkflowsSchedulerDB", lambda: db)
+    scheduler = workflows_scheduler_mod._WFRecurringScheduler()
+    assert scheduler._get_db(10) is scheduler._get_db(11) is db
+    assert len(scheduler._schedule_scan_user_ids()) == 1
+    assert scheduler.get("missing") is None
+
+
+@pytest.mark.asyncio
+async def test_scheduler_start_closes_retired_postgres_pool(pg_temp_db, monkeypatch):
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", pg_temp_db["dsn"])
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    _patch_core_scheduler(monkeypatch, _CoreSchedulerStub())
+
+    scheduler = workflows_scheduler_mod._WFRecurringScheduler()
+    retired_pool = scheduler._db.backend.get_pool()
+    try:
+        await scheduler.start()
+
+        assert retired_pool.get_stats()["closed"]  # nosec B101
+    finally:
+        await scheduler.stop()
+        retired_pool.close_all()
+        scheduler._db.backend.get_pool().close_all()
+
+
+def test_take_back_pauses_only_that_users_schedules_on_shared_postgres(pg_temp_db, monkeypatch, tmp_path):
+    """TASK-15683: on the shared store the sweep disables one user's schedules and closes only its own pool."""
+    from tldw_Server_API.app.core.AuthNZ.take_back_sweep import pause_workflow_schedules
+    from tldw_Server_API.app.core.config import settings as app_settings
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_databases"))  # the store resolves a per-user path
+    monkeypatch.setitem(app_settings, "USER_DB_BASE_DIR", str(tmp_path / "user_databases"))
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", pg_temp_db["dsn"])
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    db = WorkflowsSchedulerDB()
+    try:
+        for owner in ("7", "8"):
+            db.create_schedule(id=f"s{owner}", tenant_id="default", user_id=owner, workflow_id=None,
+                               name=f"s{owner}", cron="*/5 * * * *", timezone="UTC", inputs={})
+
+        import threading
+
+        paused = []
+        pause_workflow_schedules(7, paused, threading.Event())
+
+        assert [p.item_id for p in paused] == ["s7"]
+
+        assert (bool(db.get_schedule("s7").enabled), bool(db.get_schedule("s8").enabled)) == (False, True)
+    finally:
+        db.backend.get_pool().close_all()
 
 
 def test_build_schedule_payload_defaults_malformed_inputs_to_empty_dict():
@@ -567,7 +697,7 @@ def test_run_now_routes_watchlist_backed_schedules_to_watchlists_queue(client_ad
         return _StubScheduler()
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.scheduler_workflows.get_global_scheduler",
+        "tldw_Server_API.app.core.Scheduler.get_global_scheduler",
         _get_global_scheduler_stub,
     )
 
@@ -712,3 +842,23 @@ async def test_run_acp_schedule_logs_malformed_acp_config_json(monkeypatch):
 
     assert captured["payload"]["prompt"] == ""
     assert any("malformed acp_config_json" in str(args[0]) for args in warnings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acp", [False, True])
+async def test_schedule_due_while_blocked_is_skipped_and_records_the_next_run(monkeypatch, tmp_path, acp):
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "s.db"))
+    db = WorkflowsSchedulerDB()
+    db.create_schedule(id="s1", tenant_id="default", user_id="7", workflow_id=None, name="s1", cron="*/5 * * * *",
+                       timezone="UTC", inputs={}, acp_config_json='{"prompt": "x"}' if acp else None)
+    stub = _CoreSchedulerStub()
+    svc = workflows_scheduler_mod._WFRecurringScheduler()
+    monkeypatch.setattr(svc, "_core_scheduler", stub)
+    monkeypatch.setattr(svc, "_get_db", lambda uid: db)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({7}))
+    await (svc._run_acp_schedule("s1", 7) if acp else svc._run_schedule("s1", 7))
+    row = db.get_schedule("s1")
+    assert stub.submissions == [] and row.last_status == "skipped_owner_blocked" and row.next_run_at is not None
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
+    await (svc._run_acp_schedule("s1", 7) if acp else svc._run_schedule("s1", 7))
+    assert len(stub.submissions) == 1 and db.get_schedule("s1").last_status == "queued"

@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.Workspaces.membership_service import (
 
 
 class BackfillFakeDB:
+    workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
     def __init__(self) -> None:
         self.workspaces = {"workspace-1": _workspace_row("workspace-1")}
         self.sources = [
@@ -248,6 +249,7 @@ class BackfillFakeDB:
 
 
 class ContextFakeDB(BackfillFakeDB):
+    workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
     def __init__(self) -> None:
         super().__init__()
         self.sources = []
@@ -548,7 +550,7 @@ def _context_app(db: ContextFakeDB, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
             "allowed_actions": {},
         }
 
-    monkeypatch.setattr(workspaces_endpoint, "collect_workspace_service_capabilities", fake_capabilities)
+    monkeypatch.setattr("tldw_Server_API.app.core.Workspaces.service_capabilities.collect_workspace_service_capabilities", fake_capabilities)
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id="user-1")
     app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     app.dependency_overrides[try_get_media_db_for_user] = lambda: None

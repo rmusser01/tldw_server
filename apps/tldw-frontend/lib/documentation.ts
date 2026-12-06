@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import { promises as fsPromises } from "node:fs"
 import path from "node:path"
+import { DOCUMENTATION_SOURCE_PATHS as SOURCE_ROOTS } from "@/components/Option/Documentation/source-paths"
 
 export type DocumentationSource = "extension" | "server"
 
@@ -18,10 +19,6 @@ export type DocumentationManifest = Record<
 >
 
 const DOC_EXTENSIONS = new Set([".md", ".mdx"])
-const SOURCE_ROOTS: Record<DocumentationSource, string> = {
-  extension: "Docs/User_Documentation",
-  server: "Docs/Published",
-}
 
 const normalizeTitle = (value: string) =>
   value.replace(/\s+/g, " ").trim()

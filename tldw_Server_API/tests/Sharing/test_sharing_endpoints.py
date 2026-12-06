@@ -72,6 +72,7 @@ def clone_client(test_app, mock_repo, monkeypatch, tmp_path):
             return {"id": user_id, "username": "alice"}
 
     class _OwnerDb:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "name": workspace_id}
 
@@ -199,6 +200,7 @@ async def test_shared_with_me_uses_authoritative_active_share_listing(
             raise AssertionError("claim-loop discovery must not be used")
 
     class _OwnerDb:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             events.append(f"workspace:{workspace_id}")
             return {"name": "Authoritative workspace"}
@@ -305,6 +307,7 @@ async def test_shared_with_me_workspace_name_resolution_log_is_sanitized(
     from tldw_Server_API.app.api.v1.endpoints import sharing
 
     class _FailingWorkspaceDb:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             assert workspace_id == "private-ws"
             raise RuntimeError("workspace lookup exploded at /private/owner-workspaces.db")
@@ -541,9 +544,20 @@ def mock_repo(repo, tmp_path):
 
     shared_audit_path = tmp_path / "audit_shared.db"
 
+    class _LiveWorkspaces:
+        @staticmethod
+        def get_workspace(workspace_id):
+            return {"id": workspace_id, "archived": False, "deleted": False}
+
+    _LiveWorkspaces.workspace_store = _LiveWorkspaces
+
+    async def _owner_db(_owner_user_id):
+        return _LiveWorkspaces
+
     with patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_repo", return_value=repo), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing.rbac_rate_limit", _no_rate_limit), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._verify_workspace_ownership", _noop_verify), \
+         patch("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_owner", _owner_db), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._validate_user_has_share_access", _noop_verify), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_token_service") as mock_ts, \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_prototype_repo", return_value=_PrototypeRepoStub()), \
@@ -1091,10 +1105,10 @@ class TestPublicEndpoints:
         })
         raw_token = create.json()["raw_token"]
 
-        async def _claim_lost_race(token_id: int) -> bool:
-            return False
+        async def _redemption_lost_race(token_id: int, recipient_user_id: int) -> None:
+            return None
 
-        monkeypatch.setattr(mock_repo, "claim_token_use", _claim_lost_race)
+        monkeypatch.setattr(mock_repo, "redeem_library_token", _redemption_lost_race)
 
         resp = client.post(f"/api/v1/sharing/public/{raw_token}/import")
 

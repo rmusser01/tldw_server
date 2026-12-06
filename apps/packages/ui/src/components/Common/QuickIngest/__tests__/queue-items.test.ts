@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import {
   createUrlQueueItems,
   getEligibleQueueItems,
@@ -7,6 +7,18 @@ import {
   validateQueueItem
 } from "../queue-items"
 import type { WizardQueueItem } from "../types"
+const work = vi.hoisted(() => ({ normalizations: 0 }))
+vi.mock("@/entries/shared/ingest-payloads", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/entries/shared/ingest-payloads")>()
+  return {
+    ...original,
+    normalizeUrlForDedupe(url: string) {
+      work.normalizations++
+      return original.normalizeUrlForDedupe(url)
+    }
+  }
+})
+
 const DOCUMENT_LIMIT = 250 * 1024 ** 2
 const AV_LIMIT = 1024 ** 3
 
@@ -86,4 +98,28 @@ describe("queue eligibility", () => {
     "https://example.com/a,https://example.com/b",
     "https://example.com/a b"
   ])("rejects %s", (url) => expect(isValidQueueUrl(url)).toBe(false))
+})
+
+it.each([500, 1000])("canonicalizes %i unique URLs once each in queue order", (count) => {
+  const urls = Array.from({ length: count }, (_, i) => `https://example.org/read/${i}`)
+  const queue = createUrlQueueItems(urls.join("\n"))
+  work.normalizations = 0
+  expect(getEligibleQueueItems(queue).map(item => item.url)).toEqual(urls)
+  expect(work.normalizations).toBeLessThanOrEqual(count)
+})
+
+it("keeps equivalent YouTube links, invalid entries, playlist overrides and files in queue order", () => {
+  const queue = createUrlQueueItems([
+    "https://youtu.be/example?t=15", "https://www.youtube.com/watch?v=example",
+    "https://www.youtube.com/watch?v=example&utm_source=one", "not a URL",
+    "https://example.com/z", "https://example.com/z"
+  ].join("\n"))
+  queue[0].playlist = { duplicateStatus: "duplicate_existing" }
+  queue[4].conferenceOverride = { selected: false }
+  queue.push(fileItem("first"), fileItem("duplicate-file"), fileItem("other-size", 8))
+  const eligibleIds = () => getEligibleQueueItems(queue).map(item => item.id)
+  expect(eligibleIds()).toEqual([queue[1].id, queue[5].id, "first", "other-size"])
+  queue[2].processAgain = true
+  queue[0].conferenceOverride = { selected: true, duplicatePolicy: "overwrite" }
+  expect(eligibleIds()).toEqual([queue[0].id, queue[2].id, queue[5].id, "first", "other-size"])
 })

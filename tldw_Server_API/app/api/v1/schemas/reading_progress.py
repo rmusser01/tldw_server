@@ -5,8 +5,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
+from typing import Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ViewMode(str, Enum):
@@ -30,6 +31,13 @@ class ReadingProgressUpdate(BaseModel):
     percentage: float | None = Field(
         None, ge=0, le=100, description="Reading progress percentage for EPUB"
     )
+
+    @model_validator(mode="after")
+    def validate_page_range(self) -> Self:
+        """Validate the page position before replacing the saved progress."""
+        if self.current_page > self.total_pages:
+            raise ValueError("current_page cannot exceed total_pages")
+        return self
 
 
 class ReadingProgressResponse(BaseModel):

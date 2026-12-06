@@ -62,7 +62,8 @@ const normalizeServerIdentity = (serverUrl?: string | null): string | null => {
   }
 }
 
-const decodeJwtPayload = (token: string): Record<string, unknown> | null => {
+/** A JWT's payload claims, unverified: for display, never for a decision. */
+export const decodeJwtPayload = (token: string): Record<string, unknown> | null => {
   const trimmed = String(token || "").trim()
   if (!trimmed) return null
   const parts = trimmed.split(".")
@@ -72,7 +73,10 @@ const decodeJwtPayload = (token: string): Record<string, unknown> | null => {
   try {
     const normalized = payloadPart.replace(/-/g, "+").replace(/_/g, "/")
     const padding = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4))
-    const decoded = atob(`${normalized}${padding}`)
+    // atob yields one char per byte; the payload is UTF-8.
+    const decoded = new TextDecoder().decode(
+      Uint8Array.from(atob(`${normalized}${padding}`), (c) => c.charCodeAt(0))
+    )
     const parsed = JSON.parse(decoded)
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)

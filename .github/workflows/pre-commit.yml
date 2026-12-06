@@ -1,68 +1,41 @@
 name: pre-commit
 
+# A lane of required-checks.yml (TASK-15788), run on every pull request into dev or main, and called
+# by post-merge.yml on every push to dev or main, which is the run that saves the hook cache. A pull
+# request into any other branch no longer runs it (it used to trigger on every pull request). The
+# orchestrator holds the license wait, so this job no longer waits itself. It also runs the dev-only
+# CI and backlog contract tests that used to sit in backend-required's change detection, where they
+# delayed the backend gate; here every PR runs them without delaying anything.
 on:
-  pull_request:
-  push:
-    branches: [ main, master, dev ]
+  workflow_call:
+    outputs:
+      verdict:
+        description: The run-pre-commit job's result, which the orchestrator's aggregate requires to be success.
+        value: ${{ jobs.run-pre-commit.result }}
 
 permissions:
   contents: read
 
-concurrency:
-  group: pre-commit-${{ github.event_name }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number || github.ref || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  admission:
-    if: >-
-      vars.LICENSE_FIRST_CI_ENABLED == 'true' &&
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.conclusion == 'success'
-    uses: ./.github/workflows/license-first-admission.yml
-    with:
-      workflow_file: pre-commit.yml
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-      statuses: read
-
-  # The pull_request path reports to the PR, so it is the one branch protection
-  # sees -- but it used to start every gate immediately, in parallel with the
-  # license audit it is supposed to follow. This makes it wait for the verdict.
-  await_license:
-    if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/license-first-await.yml
-    permissions:
-      contents: read
-      statuses: read
-
   run-pre-commit:
-    needs: [admission, await_license]
-    if: >-
-      always() && !cancelled() &&
-      (
-        (
-          github.event_name == 'workflow_run' &&
-          needs.admission.result == 'success' &&
-          needs.admission.outputs.should_run == 'true'
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          (
-            needs.await_license.result == 'skipped' ||
-            needs.await_license.outputs.license_passed == 'true'
-          )
-        )
-      )
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 10 minutes for the hooks, as before, plus the contract tests.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
-          ref: ${{ needs.admission.outputs.head_sha || github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      # The hook environments (ruff, black, pre-commit-hooks) are built on every run otherwise. Pull
+      # requests restore and never save: a PR-scoped cache no other PR can read only evicts useful
+      # entries. Pushes to dev and main (post-merge.yml) save it, unless it was restored exactly.
+      - name: Restore pre-commit hook environments
+        id: hook-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -71,14 +44,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install pre-commit pytest
       - name: Run pre-commit
+        timeout-minutes: 10
         run: |
-          if [ "${{ github.event_name }}" = "workflow_run" ]; then
-            HEAD_SHA="${{ needs.admission.outputs.head_sha }}"
-            FROM_REF="${{ needs.admission.outputs.base_sha }}"
-            pre-commit run --show-diff-on-failure \
-              --from-ref "$FROM_REF" \
-              --to-ref "$HEAD_SHA"
-          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
             HEAD_SHA="${{ github.event.pull_request.head.sha }}"
             # pre-commit diffs FROM...TO (from the merge base), so this checks the
             # PR's own changes. HEAD_SHA^ would check only its last commit, or all
@@ -108,3 +76,44 @@ jobs:
         run: |
           # Run this guard test with a minimal config and cut off root conftest/plugin loading.
           python -m pytest -c /dev/null --confcutdir=tldw_Server_API/tests/lint -o cache_dir=/tmp/pytest-cache-precommit tldw_Server_API/tests/lint/test_no_new_runtime_compat_markers.py -v
+
+      # Moved from backend-required's change detection (TASK-15788). This job checks out the PR
+      # head, so the PR's own changes are BASE...HEAD; on the merge commit they were HEAD^1..HEAD.
+      - name: Check dev workflow and backlog contracts
+        if: github.base_ref == 'dev'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BACKLOG_TASK_FORMAT_BASE: ${{ github.event.pull_request.base.sha }}
+          PYTHONPATH: tools/backlog-py/src
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: |
+          set -euo pipefail
+          tests=()
+          ci_changes=$(git diff --name-only --no-renames "$BASE_SHA"...HEAD -- .github/ Helper_Scripts/ci/ tldw_Server_API/tests/CI/)
+          if [[ -n "$ci_changes" ]]; then
+            tests+=(
+              tldw_Server_API/tests/CI/test_license_first_workflow_contracts.py
+              tldw_Server_API/tests/CI/test_merge_queue_gate_workflows.py
+              tldw_Server_API/tests/CI/test_required_checks_workflow.py
+              tldw_Server_API/tests/CI/test_merge_queue_single_gate.py
+            )
+          fi
+          task_changes=$(git diff --name-only --no-renames "$BASE_SHA"...HEAD -- ':(glob)backlog/tasks/*.md' tools/backlog-py/)
+          if [[ -n "$task_changes" ]]; then
+            tests+=(tldw_Server_API/tests/CI/test_backlog_task_format_ratchet.py)
+          fi
+          if (( ${#tests[@]} == 0 )); then
+            exit 0
+          fi
+          contract_venv="$RUNNER_TEMP/dev-ci-contracts"
+          python3 -m venv "$contract_venv"
+          "$contract_venv/bin/python" -m pip install 'pytest>=9.0.3,<9.1' 'PyYAML>=6.0.0' 'defusedxml>=0.7.0'
+          PATH="$contract_venv/bin:$PATH" python -m pytest -q --confcutdir=tldw_Server_API/tests/CI "${tests[@]}"
+
+      - name: Save pre-commit hook environments
+        if: github.event_name == 'push' && steps.hook-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}

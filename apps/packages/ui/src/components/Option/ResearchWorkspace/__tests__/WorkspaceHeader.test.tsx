@@ -457,12 +457,14 @@ vi.mock("@/design-system", async (importActual) => {
           >
         }
         const state = actual.getDesignSystemState(key)
+        const labels: Partial<Record<typeof key, string>> = {
+          degraded: registryStateOverrides.degradedLabel,
+          permission_denied: "Permission denied via registry",
+          unavailable: "Unavailable via registry"
+        }
         return {
           ...state,
-          label:
-            key === "degraded"
-              ? registryStateOverrides.degradedLabel
-              : state.label
+          label: labels[key] ?? state.label
         }
       }
     )
@@ -1517,7 +1519,18 @@ describe("WorkspaceHeader workspace browser modal", () => {
     })
   })
 
-  it("redacts unavailable default assistant labels", async () => {
+  it.each([
+    {
+      reason: "permission_denied",
+      translationKey: "permissionDenied",
+      label: "Permission denied via registry"
+    },
+    {
+      reason: null,
+      translationKey: "unavailable",
+      label: "Unavailable via registry"
+    }
+  ] as const)("redacts unavailable default assistant labels for $translationKey", async ({ reason, translationKey, label }) => {
     mockListPersonaProfiles.mockResolvedValueOnce([
       {
         id: "persona-hidden",
@@ -1545,7 +1558,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
           assistantId: "persona-hidden",
           label: null,
           personaMemoryMode: "read_only",
-          degradedReason: "permission_denied"
+          degradedReason: reason
         }
       })
     )
@@ -1564,9 +1577,9 @@ describe("WorkspaceHeader workspace browser modal", () => {
 
     const modal = await screen.findByTestId("workspace-default-assistant-modal")
     expect(within(modal).getByText("Default unavailable")).toBeInTheDocument()
-    expect(within(modal).getByText("Permission denied")).toBeInTheDocument()
+    expect(await within(modal).findByText(label)).toBeInTheDocument()
     expect(translationMock.keys).toContain(
-      "playground:workspace.defaultAssistantDegraded.permissionDenied"
+      `playground:workspace.defaultAssistantDegraded.${translationKey}`
     )
     expect(within(modal).queryByText("Hidden Persona")).not.toBeInTheDocument()
 

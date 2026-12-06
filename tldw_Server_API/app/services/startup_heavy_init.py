@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Schemas import LlamaCppConfig
 
@@ -225,7 +227,7 @@ async def _init_request_queue(*, deferred: bool) -> Any | None:
         chat_cfg = {}
         if cfg and cfg.has_section("Chat-Module"):
             chat_cfg = dict(cfg.items("Chat-Module"))
-        if chat_queued_execution_enabled(chat_cfg):
+        if chat_queued_execution_enabled(cfg):
             request_queue = initialize_request_queue(
                 max_queue_size=int(chat_cfg.get("max_queue_size", 100)),
                 max_concurrent=int(chat_cfg.get("max_concurrent_requests", 10)),
@@ -391,7 +393,7 @@ async def _init_embeddings_dim_check(*, deferred: bool) -> None:
                 mgr.close()
             return mismatches
 
-        auth_mode = str(_emb_settings.get("AUTH_MODE", os.getenv("AUTH_MODE", "single_user")))
+        auth_mode = str(_emb_settings.get("AUTH_MODE") or load_auth_config().mode)
         mismatches: list[tuple[str, int, int, str]] = []
         if auth_mode == "multi_user":
             base: Path = _emb_settings.get("USER_DB_BASE_DIR")

@@ -8,7 +8,7 @@ export function emitSplashAfterLoginSuccess(): void {
   if (typeof window === "undefined") return
   window.dispatchEvent(
     new CustomEvent(SPLASH_TRIGGER_EVENT, {
-      detail: { force: true, source: "login-success" as const }
+      detail: { source: "login-success" as const }
     })
   )
 }

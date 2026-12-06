@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as emb_mod
+import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
@@ -119,7 +120,7 @@ async def test_tenant_quota_helper_flag_disabled_preserves_legacy_mode(monkeypat
     request = Request(scope)
 
     # Helper should mirror the legacy multi-user detection.
-    assert emb_mod._should_enforce_tenant_rps(request) is emb_mod._is_multi_user_runtime()
+    assert emb_requests._should_enforce_tenant_rps(request) is emb_requests._is_multi_user_runtime()
 
 
 @pytest.mark.asyncio
@@ -136,7 +137,7 @@ async def test_tenant_quota_helper_flag_enabled_single_user_profile(monkeypatch)
     scope = {"type": "http", "headers": []}
     request = Request(scope)
 
-    assert emb_mod._should_enforce_tenant_rps(request) is False
+    assert emb_requests._should_enforce_tenant_rps(request) is False
 
 
 @pytest.mark.asyncio
@@ -168,7 +169,7 @@ async def test_tenant_quota_helper_flag_enabled_single_user_principal(monkeypatc
     )
     request.state.auth = AuthContext(principal=principal, ip=None, user_agent=None, request_id=None)
 
-    assert emb_mod._should_enforce_tenant_rps(request) is False
+    assert emb_requests._should_enforce_tenant_rps(request) is False
 
 
 @pytest.mark.asyncio
@@ -200,7 +201,7 @@ async def test_tenant_quota_helper_flag_enabled_multi_user_principal(monkeypatch
     )
     request.state.auth = AuthContext(principal=principal, ip=None, user_agent=None, request_id=None)
 
-    assert emb_mod._should_enforce_tenant_rps(request) is True
+    assert emb_requests._should_enforce_tenant_rps(request) is True
 
 
 @pytest.mark.asyncio
@@ -212,7 +213,7 @@ async def test_tenant_quotas_flag_enabled_single_user_principal_http(monkeypatch
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("PROFILE", "multi-user-postgres")
     monkeypatch.setenv("EMBEDDINGS_TENANT_RPS_PROFILE_AWARE", "1")
-    monkeypatch.setattr(emb_mod, "TENANT_RPS", 5, raising=False)
+    monkeypatch.setattr(emb_requests, "TENANT_RPS", 5)
     reset_settings()
 
     # Stub Redis so the endpoint can call into it if needed.
@@ -226,7 +227,7 @@ async def test_tenant_quotas_flag_enabled_single_user_principal_http(monkeypatch
     async def _fake_ensure_async_client_closed(_client):
         return None
 
-    monkeypatch.setattr(emb_mod, "_get_redis_client", _fake_get_redis_client)
+    monkeypatch.setattr(emb_requests, "_get_redis_client", _fake_get_redis_client)
     monkeypatch.setattr("tldw_Server_API.app.core.Infrastructure.redis_factory.ensure_async_client_closed", _fake_ensure_async_client_closed)
 
     app = _make_app()
@@ -268,7 +269,7 @@ async def test_tenant_quotas_flag_enabled_multi_user_principal_http(monkeypatch)
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("PROFILE", "multi-user-postgres")
     monkeypatch.setenv("EMBEDDINGS_TENANT_RPS_PROFILE_AWARE", "1")
-    monkeypatch.setattr(emb_mod, "TENANT_RPS", 5, raising=False)
+    monkeypatch.setattr(emb_requests, "TENANT_RPS", 5)
     reset_settings()
 
     class _FakeRedis:
@@ -281,7 +282,7 @@ async def test_tenant_quotas_flag_enabled_multi_user_principal_http(monkeypatch)
     async def _fake_ensure_async_client_closed(_client):
         return None
 
-    monkeypatch.setattr(emb_mod, "_get_redis_client", _fake_get_redis_client)
+    monkeypatch.setattr(emb_requests, "_get_redis_client", _fake_get_redis_client)
     monkeypatch.setattr("tldw_Server_API.app.core.Infrastructure.redis_factory.ensure_async_client_closed", _fake_ensure_async_client_closed)
 
     app = _make_app()
