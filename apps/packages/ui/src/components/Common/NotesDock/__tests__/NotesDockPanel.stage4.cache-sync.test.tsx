@@ -177,11 +177,13 @@ describe("NotesDockPanel stage 4 cross-surface cache sync", () => {
       )
 
     render(<NotesDockPanel />)
+    expect(screen.getByText("research", { exact: true })).toHaveClass("text-caption")
+    expect(screen.getByText("Unsaved changes")).toHaveClass("text-caption")
     fireEvent.click(screen.getByRole("button", { name: "Update" }))
 
-    expect(await screen.findByTestId("notes-dock-sync-indicator")).toHaveTextContent(
-      "Syncing notes list..."
-    )
+    const indicator = await screen.findByTestId("notes-dock-sync-indicator")
+    expect(indicator).toHaveTextContent("Syncing notes list...")
+    expect(indicator).toHaveClass("text-caption")
 
     resolveInvalidate?.()
     await waitFor(() => {
