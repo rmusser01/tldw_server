@@ -355,7 +355,7 @@ function CharacterExpressionSetupNudge({
       <div className="flex items-center gap-2">
         <Link
           to={editExpressionsRoute}
-          className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-[11px] font-medium text-primaryStrong hover:bg-primary/10"
+          className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
         >
           {t("playground:composer.expressionNudgeAction", "Edit expressions")}
         </Link>
@@ -366,7 +366,7 @@ function CharacterExpressionSetupNudge({
             "Dismiss expression image setup"
           )}
           onClick={handleDismiss}
-          className="rounded border border-primary/20 bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted hover:bg-muted"
+          className="rounded border border-primary/20 bg-surface px-2 py-0.5 text-caption font-medium text-text-muted hover:bg-muted"
         >
           {t("common:dismiss", "Dismiss")}
         </button>
@@ -466,7 +466,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                   })
                   textAreaFocus()
                 }}
-                className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-[11px] font-medium text-primaryStrong hover:bg-primary/10"
+                className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
               >
                 {t(
                   "playground:composer.characterUseGreeting",
@@ -477,7 +477,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
             <button
               type="button"
               onClick={() => setOpenActorSettings(true)}
-              className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-[11px] font-medium text-primaryStrong hover:bg-primary/10"
+              className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
             >
               {t(
                 "playground:composer.characterReview",
@@ -495,13 +495,13 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
           className="mt-1 space-y-2 rounded-md border border-primary/30 bg-primary/10 px-2 py-2 text-xs text-primaryStrong"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wide">
+            <span className="text-label font-semibold uppercase">
               {t(
                 "playground:composer.compareActivationTitle",
                 "Compare contract"
               )}
             </span>
-            <span className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-[10px] font-medium text-primaryStrong">
+            <span className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong">
               {toText(
                 t(
                   "playground:composer.compareActivationCount",
@@ -520,7 +520,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
             )}
           </p>
           <div className="space-y-1">
-            <p className="text-[11px] font-medium text-primaryStrong">
+            <p className="text-caption font-medium text-primaryStrong">
               {t(
                 "playground:composer.compareActivationModels",
                 "Selected models"
@@ -531,13 +531,13 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                 compareSelectedModelLabels.map((label, index) => (
                   <span
                     key={`${label}-${index}`}
-                    className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-[10px] text-primaryStrong"
+                    className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-caption text-primaryStrong"
                   >
                     {label}
                   </span>
                 ))
               ) : (
-                <span className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-[10px] text-primaryStrong">
+                <span className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-caption text-primaryStrong">
                   {t(
                     "playground:compare.noModelsSelected",
                     "No models selected"
@@ -547,7 +547,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
             </div>
           </div>
           <div className="space-y-1">
-            <p className="text-[11px] font-medium text-primaryStrong">
+            <p className="text-caption font-medium text-primaryStrong">
               {t(
                 "playground:composer.compareActivationSharedContext",
                 "Shared context"
@@ -558,13 +558,13 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                 compareSharedContextLabels.map((label, index) => (
                   <span
                     key={`${label}-${index}`}
-                    className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-[10px] text-primaryStrong"
+                    className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-caption text-primaryStrong"
                   >
                     {label}
                   </span>
                 ))
               ) : (
-                <span className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-[10px] text-primaryStrong">
+                <span className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-caption text-primaryStrong">
                   {t(
                     "playground:composer.compareActivationNoSharedContext",
                     "No additional shared context modifiers are active."
@@ -575,7 +575,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
           </div>
           {compareInteroperabilityNotices.length > 0 && (
             <div className="space-y-1" data-testid="compare-interoperability-notices">
-              <p className="text-[11px] font-medium text-primaryStrong">
+              <p className="text-caption font-medium text-primaryStrong">
                 {t(
                   "playground:composer.compareActivationInteroperability",
                   "Interoperability notes"
@@ -588,7 +588,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                 ).map((notice) => (
                   <div
                     key={notice.id}
-                    className={`rounded border px-2 py-1 text-[11px] ${
+                    className={`rounded border px-2 py-1 text-caption ${
                       notice.tone === "warning"
                         ? "border-warn/40 bg-warn/10 text-warn"
                         : "border-primary/30 bg-surface text-primaryStrong"
@@ -601,7 +601,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                   <button
                     type="button"
                     onClick={() => setNoticesExpanded(!noticesExpanded)}
-                    className="text-[10px] text-primary underline"
+                    className="text-caption text-primary underline"
                   >
                     {noticesExpanded
                       ? t(
@@ -639,7 +639,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
             <button
               type="button"
               onClick={() => setOpenModelSettings(true)}
-              className={`rounded border px-2 py-0.5 text-[11px] font-medium ${
+              className={`rounded border px-2 py-0.5 text-caption font-medium ${
                 compareNeedsMoreModels
                   ? "border-warn/40 bg-surface text-warn hover:bg-warn/10"
                   : "border-primary/30 bg-surface text-primaryStrong hover:bg-primary/10"
@@ -661,7 +661,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
           aria-live="polite"
           className="mt-1 flex flex-wrap items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1"
         >
-          <span className="text-[11px] font-medium text-text-muted">
+          <span className="text-caption font-medium text-text-muted">
             {t(
               "playground:composer.delta.title",
               "Changed since last send:"
@@ -670,7 +670,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
           {contextDeltaLabels.map((delta) => (
             <span
               key={delta}
-              className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] text-text-muted"
+              className="rounded-full border border-border bg-surface px-2 py-0.5 text-caption text-text-muted"
             >
               {delta}
             </span>
@@ -693,7 +693,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                 <button
                   type="button"
                   onClick={warning.onAction}
-                  className="shrink-0 rounded px-1 py-0.5 text-[11px] font-medium text-warn underline hover:bg-warn/10"
+                  className="shrink-0 rounded px-1 py-0.5 text-caption font-medium text-warn underline hover:bg-warn/10"
                 >
                   {warning.actionLabel || t("common:review", "Review")}
                 </button>
@@ -729,7 +729,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
           <button
             type="button"
             onClick={() => setOpenModelSettings(true)}
-            className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-[11px] font-medium text-primaryStrong hover:bg-primary/10"
+            className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
           >
             {t(
               "playground:composer.jsonModeConfigure",
@@ -774,7 +774,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                 if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
                 if (!requestSettingsNavigation("/settings/tldw")) event.preventDefault()
               }}
-              className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted hover:bg-surface2 hover:text-text"
+              className="rounded border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-muted hover:bg-surface2 hover:text-text"
             >
               {t(
                 "playground:composer.disconnectedOpenSettings",
@@ -804,7 +804,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                 <button
                   type="button"
                   onClick={openModelApiSelector}
-                  className="rounded border border-warn/40 bg-surface px-2 py-0.5 text-[11px] font-medium text-warn hover:bg-warn/10"
+                  className="rounded border border-warn/40 bg-surface px-2 py-0.5 text-caption font-medium text-warn hover:bg-warn/10"
                 >
                   {t(
                     "playground:composer.providerDegradedSwitchModel",
@@ -813,7 +813,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                 </button>
                 <Link
                   to="/settings/health"
-                  className="text-[11px] font-medium text-warn underline hover:text-warn"
+                  className="text-caption font-medium text-warn underline hover:text-warn"
                 >
                   {t(
                     "settings:healthSummary.diagnostics",
@@ -830,7 +830,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
           className="mt-2 rounded-md border border-border/60 bg-surface2/70 px-2 py-2"
         >
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+            <span className="text-label font-semibold uppercase text-text-muted">
               {t(
                 "playground:composer.startupTemplatesLabel",
                 "Startup templates"
