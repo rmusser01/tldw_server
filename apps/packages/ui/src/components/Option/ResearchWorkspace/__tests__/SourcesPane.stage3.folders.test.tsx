@@ -210,7 +210,7 @@ describe("SourcesPane Stage 3 source folders", () => {
     )
 
     const menu = screen.getByRole("menu", { name: "Folders for Source One" })
-    fireEvent.click(within(menu).getByRole("checkbox", { name: "Folder Quotes" }))
+    fireEvent.click(within(menu).getByRole("menuitemcheckbox", { name: "Quotes" }))
 
     expect(mockAssignSourceToFolders).toHaveBeenCalledWith("s1", [
       "folder-evidence",
@@ -408,6 +408,7 @@ describe("SourcesPane Stage 3 source folders", () => {
     fireEvent.click(screen.getByTestId("preview-source-s1"))
 
     fireEvent.click(screen.getByTestId("remove-source-s1"))
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }))
 
     expect(
       await screen.findByText("Source One removed. You can undo this for a few seconds.")
