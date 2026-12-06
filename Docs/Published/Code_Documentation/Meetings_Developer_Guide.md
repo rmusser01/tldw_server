@@ -52,6 +52,7 @@ Core tables in `Meetings_DB`:
 3. `meeting_artifacts`
 4. `meeting_integration_dispatch`
 5. `meeting_event_log`
+6. `meeting_finalizations`
 
 `meeting_artifacts`, `meeting_integration_dispatch`, and `meeting_event_log` enforce:
 
@@ -60,6 +61,10 @@ FOREIGN KEY(session_id) REFERENCES meeting_sessions(id) ON DELETE CASCADE
 ```
 
 Migration logic in `_run_schema_migrations` rebuilds older dispatch/event tables if cascade FKs are missing.
+
+`POST /sessions/{session_id}/commit` prepares the selected artifact kinds before acquiring the SQLite write lock. The artifacts, completed status, events, and latest finalization receipt commit together. Retrying the latest commit with the same transcript text and normalized, ordered selection returns the same artifact IDs without appending more events. A different transcript or selection replaces the requested version-one artifacts. An empty selection clears the generated kinds. Older sessions acquire their first receipt on their next commit.
+
+The status endpoint writes its event in the same transaction as a successful state change. Repeating an already-reached target returns the session without adding an event.
 
 ## Event Semantics
 
@@ -101,7 +106,7 @@ Control variables:
 
 1. Update `MeetingArtifactKind` literal in schemas.
 2. Add DB validation support in `_ARTIFACT_KINDS`.
-3. Extend `MeetingArtifactService._build_finalize_payloads`.
+3. Add the selected payload builder to `MeetingArtifactService._final_payload`.
 4. Add unit + API tests.
 
 ### Add a new integration target

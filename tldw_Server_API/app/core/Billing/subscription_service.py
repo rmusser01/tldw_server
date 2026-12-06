@@ -580,6 +580,15 @@ class SubscriptionService:
             return await self._billing_repo.get_org_limits(org_id)
         return get_plan_limits("free")
 
+    async def get_budget_plan_contexts(self, org_ids: list[int], *, conn: Any) -> dict[int, dict[str, Any]]:
+        """Load a budget page from the configured repository on the request transaction."""
+        if self._billing_repo is None or not org_ids:
+            return {}
+        reader = getattr(self._billing_repo, "get_budget_plan_contexts_on_connection", None)
+        if not callable(reader):
+            raise RuntimeError("Billing repository lacks a transaction-local budget plan reader")
+        return cast(dict[int, dict[str, Any]], await reader(conn, org_ids))
+
     async def check_usage(
         self,
         org_id: int,

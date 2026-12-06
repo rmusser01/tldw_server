@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecipeManifest,
     RecommendationSlot,
 )
+from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_dataset as dataset_fields
 from tldw_Server_API.app.core.Evaluations.recipes.base import RecipeDefinition
 
 from .rag_answer_candidates import normalize_rag_answer_candidates
@@ -100,8 +101,8 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
 
         evaluation_mode = self._resolve_evaluation_mode(normalized_run_config)
         supervision_mode = self._resolve_supervision_mode(normalized_run_config)
-        run_level_context_available = bool(self._normalize_contexts_for_storage(
-            normalized_run_config.get("inline_contexts")
+        run_level_context_available = bool(dataset_fields.normalize_contexts(
+            normalized_run_config.get("inline_contexts"), run_config=True
         ))
         labeled_flags: list[bool] = []
         sample_ids: list[str] = []
@@ -112,7 +113,7 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
             sample = dict(raw_sample)
             sample_ids.append(self._extract_sample_id(sample, index))
 
-            prompt = self._extract_prompt(sample)
+            prompt = dataset_fields.sample_prompt(sample)
             if not prompt:
                 errors.append(
                     f"Dataset sample {index} must include a non-empty input, question, or prompt."
@@ -130,7 +131,7 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
                     )
 
             if evaluation_mode == "fixed_context" and not (
-                self._sample_has_inline_context(sample) or run_level_context_available
+                dataset_fields.sample_contexts(sample) or run_level_context_available
             ):
                 errors.append(
                     f"Dataset sample {index} needs actual context resolved inline or via run_config.inline_contexts for fixed_context runs."
@@ -219,7 +220,7 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
                 run_config.get("context_snapshot_ref"),
                 field_name="run_config.context_snapshot_ref",
             )
-            inline_contexts = self._normalize_contexts_for_storage(run_config.get("inline_contexts"))
+            inline_contexts = dataset_fields.normalize_contexts(run_config.get("inline_contexts"), run_config=True)
             run_anchor_ref = self._normalize_ref_value(
                 run_config.get("run_anchor_ref") or run_config.get("context_anchor_ref"),
                 field_name="run_config.run_anchor_ref",
@@ -468,37 +469,6 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
             raise ValueError(f"{field_name} must not be empty.")
         return normalized
 
-    def _normalize_contexts_for_storage(self, value: Any) -> list[dict[str, Any]] | None:
-        if value is None:
-            return None
-        if isinstance(value, str):
-            stripped = value.strip()
-            if not stripped:
-                return None
-            return [{"source": "inline", "text": stripped}]
-        if isinstance(value, Mapping):
-            value = [value]
-        if not isinstance(value, list):
-            raise ValueError("run_config.inline_contexts must be a list when provided.")
-        normalized: list[dict[str, Any]] = []
-        for item in value:
-            if isinstance(item, Mapping):
-                text = str(item.get("text") or item.get("content") or item.get("body") or "").strip()
-                if not text:
-                    continue
-                normalized.append(
-                    {
-                        "source": str(item.get("source") or item.get("origin") or "inline").strip() or "inline",
-                        "text": text,
-                    }
-                )
-                continue
-            if isinstance(item, str) and item.strip():
-                normalized.append({"source": "inline", "text": item.strip()})
-                continue
-            raise ValueError("run_config.inline_contexts entries must be objects or non-empty strings.")
-        return normalized
-
     def _normalize_candidates(self, value: Any) -> list[dict[str, Any]]:
         return normalize_rag_answer_candidates(value)
 
@@ -575,32 +545,12 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
         except ValueError:
             return False
 
-    def _sample_has_inline_context(self, sample: Mapping[str, Any]) -> bool:
-        for field_name in ("inline_contexts", "contexts", "context", "source_contexts"):
-            value = sample.get(field_name)
-            if value is None:
-                continue
-            try:
-                normalized = self._normalize_contexts_for_storage(value)
-            except ValueError:
-                continue
-            if normalized:
-                return True
-        return False
-
     def _sample_has_reference_answer(self, sample: Mapping[str, Any]) -> bool:
         for field_name in ("reference_answer", "expected", "expected_answer"):
             value = sample.get(field_name)
             if isinstance(value, str) and value.strip():
                 return True
         return False
-
-    def _extract_prompt(self, sample: Mapping[str, Any]) -> str:
-        for field_name in ("input", "question", "query", "prompt"):
-            value = sample.get(field_name)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        return ""
 
     def _extract_expected_behavior(self, sample: Mapping[str, Any]) -> str | None:
         value = sample.get("expected_behavior")

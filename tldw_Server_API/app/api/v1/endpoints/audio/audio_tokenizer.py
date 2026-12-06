@@ -1,12 +1,14 @@
 # audio_tokenizer.py
 # Description: Audio tokenizer encode/decode endpoints.
 import io
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 import soundfile as sf
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.datastructures import UploadFile
+
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_request_user, TokenScopeGuard, User
 
 from tldw_Server_API.app.api.v1.schemas.audio_schemas import (
@@ -42,6 +44,7 @@ router = APIRouter(
 @router.post(
     "/tokenizer/encode",
     summary="Encode audio into Qwen3-TTS tokens",
+    responses={503: {"description": "Audio tokenizer is busy"}},
     dependencies=[
         Depends(check_rate_limit),
         Depends(
@@ -64,24 +67,29 @@ async def encode_audio_tokenizer(
     # Response format label, not a credential.
     token_format = "list"  # nosec B105
     sample_rate_hint: Optional[int] = None
+    audio_input: bytes | str
 
     content_type = (request.headers.get("content-type") or "").lower()
     if "multipart/form-data" in content_type:
-        form = await request.form()
-        upload = form.get("file") or form.get("audio")
-        if not isinstance(upload, UploadFile):
-            raise HTTPException(
-                status_code=400,
-                detail=_http_error_detail("Missing audio file in multipart form", request_id),
-            )
-        audio_bytes = await upload.read()
-        tokenizer_model = str(form.get("tokenizer_model") or tokenizer_model)
-        token_format = str(form.get("token_format") or token_format)
-        try:
-            if form.get("sample_rate") is not None:
-                sample_rate_hint = int(form.get("sample_rate"))
-        except Exception:
-            sample_rate_hint = None
+        async with request.form() as form:
+            upload = form.get("file") or form.get("audio")
+            if not isinstance(upload, UploadFile):
+                raise HTTPException(
+                    status_code=400,
+                    detail=_http_error_detail("Missing audio file in multipart form", request_id),
+                )
+            limit_mb = settings["tokenizer_max_payload_mb"]
+            if upload.size is not None:
+                _enforce_payload_size(upload.size, limit_mb, request_id)
+            # A parser or alternate transport can omit the size.
+            audio_input = await upload.read(limit_mb * 1024 * 1024 + 1 if limit_mb > 0 else -1)
+            tokenizer_model = str(form.get("tokenizer_model") or tokenizer_model)
+            token_format = str(form.get("token_format") or token_format)
+            try:
+                if form.get("sample_rate") is not None:
+                    sample_rate_hint = int(form["sample_rate"])
+            except (TypeError, ValueError):
+                sample_rate_hint = None
     else:
         try:
             payload = AudioTokenizerEncodeRequest(**(await request.json()))
@@ -90,11 +98,36 @@ async def encode_audio_tokenizer(
                 status_code=400,
                 detail=_http_error_detail("Invalid JSON payload", request_id, exc=exc),
             ) from exc
-        audio_bytes = _decode_base64_payload(payload.audio_base64, request_id=request_id)
+        audio_input = payload.audio_base64
         tokenizer_model = payload.tokenizer_model or tokenizer_model
         token_format = payload.token_format or token_format
         sample_rate_hint = payload.sample_rate
 
+    return await _tokenizer_service.run_tokenizer_work(
+        _encode_audio,
+        audio_input,
+        tokenizer_model,
+        token_format,
+        sample_rate_hint,
+        settings,
+        request_id=request_id,
+    )
+
+
+def _encode_audio(
+    request_id: str,
+    audio_input: bytes | str,
+    tokenizer_model: str,
+    token_format: str,
+    sample_rate_hint: Optional[int],
+    settings: dict[str, Any],
+) -> JSONResponse:
+    """Decode the input, run the adapter and render its response on the inference worker."""
+    audio_bytes = (
+        _decode_base64_payload(audio_input, request_id=request_id)
+        if isinstance(audio_input, str)
+        else audio_input
+    )
     if token_format not in {"list", "base64"}:
         raise HTTPException(
             status_code=400,
@@ -116,7 +149,7 @@ async def encode_audio_tokenizer(
             ),
         )
 
-    tokenizer = _tokenizer_service._load_qwen3_tokenizer(tokenizer_model, settings["auto_download"])
+    tokenizer = _tokenizer_service._cached_qwen3_tokenizer(tokenizer_model, settings["auto_download"])
     encode_fn = getattr(tokenizer, "encode", None)
     if not callable(encode_fn):
         raise HTTPException(
@@ -163,6 +196,7 @@ async def encode_audio_tokenizer(
     summary="Decode Qwen3-TTS tokens into audio",
     response_class=Response,
     responses={
+        503: {"description": "Audio tokenizer is busy"},
         200: {
             "description": "Decoded audio bytes from tokenizer tokens.",
             "content": {
@@ -192,6 +226,18 @@ async def decode_audio_tokenizer(
     settings = _tokenizer_service._get_qwen3_tokenizer_settings()
     tokenizer_model = payload.tokenizer_model or settings["tokenizer_model"]
 
+    return await _tokenizer_service.run_tokenizer_work(
+        _decode_audio, payload, tokenizer_model, settings, request_id=request_id,
+    )
+
+
+def _decode_audio(
+    request_id: str,
+    payload: AudioTokenizerDecodeRequest,
+    tokenizer_model: str,
+    settings: dict[str, Any],
+) -> Response:
+    """Convert tokens, run the adapter and serialize audio on the inference worker."""
     if isinstance(payload.tokens, str):
         token_bytes = _decode_base64_payload(payload.tokens, request_id=request_id)
         _enforce_payload_limit(token_bytes, settings["tokenizer_max_payload_mb"], request_id)
@@ -216,7 +262,7 @@ async def decode_audio_tokenizer(
             ),
         )
 
-    tokenizer = _tokenizer_service._load_qwen3_tokenizer(tokenizer_model, settings["auto_download"])
+    tokenizer = _tokenizer_service._cached_qwen3_tokenizer(tokenizer_model, settings["auto_download"])
     decode_fn = getattr(tokenizer, "decode", None)
     if not callable(decode_fn):
         raise HTTPException(

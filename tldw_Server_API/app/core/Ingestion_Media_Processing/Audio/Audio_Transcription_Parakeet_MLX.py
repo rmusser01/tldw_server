@@ -88,18 +88,21 @@ def _supports_kwarg(callable_obj: Any, kwarg_name: str) -> bool:
 
 def _token_to_dict(token: Any) -> dict[str, Any]:
     """Normalize a Parakeet token object to the server token schema."""
-    start = _safe_float(getattr(token, "start", None), 0.0) or 0.0
-    duration = _safe_float(getattr(token, "duration", None), None)
-    end_from_attr = _safe_float(getattr(token, "end", None), None)
-    end = end_from_attr if end_from_attr is not None else (start + (duration or 0.0))
-    if duration is None:
+    start = _safe_float(getattr(token, "start", None))
+    end = _safe_float(getattr(token, "end", None))
+    duration = _safe_float(getattr(token, "duration", None))
+    if start is None and end is not None and duration is not None:
+        start = end - duration
+    if start is not None and end is None and duration is not None:
+        end = start + duration
+    if duration is None and start is not None and end is not None:
         duration = max(end - start, 0.0)
     return {
         "id": getattr(token, "id", None),
         "text": str(getattr(token, "text", "") or ""),
-        "start": float(start),
-        "end": float(end),
-        "duration": float(duration),
+        "start": start,
+        "end": end,
+        "duration": duration,
         "confidence": float(_safe_float(getattr(token, "confidence", None), 1.0) or 1.0),
     }
 

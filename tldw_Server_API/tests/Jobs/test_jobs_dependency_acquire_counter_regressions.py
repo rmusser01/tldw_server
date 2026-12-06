@@ -4,6 +4,7 @@ import ast
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from typing import Any
 import pytest
 
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.operations.contracts import ExpiredLeasePolicy
 
 pytestmark = pytest.mark.unit
 
@@ -422,6 +424,17 @@ def _counter(manager: JobManager, *, domain: str, job_type: str) -> tuple[int, i
         return int(row[0]), int(row[1]), int(row[2])
     finally:
         conn.close()
+
+
+def _committed_queue_counts(
+    manager: JobManager, *, domain: str, queue: str, job_type: str
+) -> tuple[int, int, int]:
+    """Count the committed job rows independently of the queue counters."""
+
+    rows = manager.list_jobs(domain=domain, queue=queue, job_type=job_type)
+    queued = [row for row in rows if row["status"] == "queued"]
+    ready = sum(row["available_at"] is None for row in queued)
+    return ready, len(queued) - ready, sum(row["status"] == "processing" for row in rows)
 
 
 def _counter_row_count(manager: JobManager, *, domain: str, job_type: str) -> int:
@@ -1054,6 +1067,64 @@ def test_expired_recovery_normalizes_immediate_retry_to_ready_null_timestamp(
 
 @pytest.mark.parametrize("backend", _BACKENDS)
 @pytest.mark.parametrize("single_update", [False, True], ids=["two-step", "single-update"])
+def test_repeated_processing_reclaim_preserves_mixed_queue_counts(
+    backend: str,
+    single_update: bool,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JOBS_COUNTERS_ENABLED", "true")
+    _configure_acquire(monkeypatch, backend=backend, single_update=single_update)
+    manager = _manager(backend, request=request, tmp_path=tmp_path, name="reclaim-counts")
+    scope = {"domain": "reclaim-counts", "queue": "default", "job_type": "work"}
+
+    def check_counts(expected: tuple[int, int, int]) -> None:
+        assert _committed_queue_counts(manager, **scope) == expected
+        assert _counter(manager, domain=scope["domain"], job_type=scope["job_type"]) == expected
+
+    target = manager.create_job(
+        **scope,
+        payload={},
+        owner_user_id="target",
+        expired_lease_policy=ExpiredLeasePolicy.REQUEUE_NO_ATTEMPT,
+    )
+    peer = manager.create_job(**scope, payload={}, owner_user_id="peer")
+    manager.create_job(**scope, payload={}, owner_user_id="waiting")
+    manager.create_job(
+        **scope,
+        payload={},
+        owner_user_id="waiting",
+        available_at=datetime.now(timezone.utc) + timedelta(days=1),
+    )
+    check_counts((3, 1, 0))
+
+    def acquire(owner: str, worker: str) -> dict[str, Any] | None:
+        return manager.acquire_next_job(
+            **scope, owner_user_id=owner, worker_id=worker, lease_seconds=300
+        )
+
+    first = acquire("target", "initial")
+    assert first is not None and first["id"] == target["id"]
+    check_counts((2, 1, 1))
+    ongoing = acquire("peer", "ongoing")
+    assert ongoing is not None and ongoing["id"] == peer["id"]
+    check_counts((1, 1, 2))
+
+    leases = {first["lease_id"]}
+    for attempt in range(3):
+        _expire_lease(manager, int(target["id"]))
+        reclaimed = acquire("target", f"replacement-{attempt}")
+        assert reclaimed is not None and reclaimed["id"] == target["id"]
+        assert reclaimed["lease_id"] not in leases
+        leases.add(reclaimed["lease_id"])
+        assert manager.owns_live_lease(int(target["id"]), reclaimed["lease_id"])
+        assert manager.owns_live_lease(int(peer["id"]), ongoing["lease_id"])
+        check_counts((1, 1, 2))
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("single_update", [False, True], ids=["two-step", "single-update"])
 def test_concurrent_acquire_rechecks_max_inflight_inside_write_transaction(
     backend: str,
     single_update: bool,
@@ -1121,6 +1192,56 @@ def test_concurrent_acquire_rechecks_max_inflight_inside_write_transaction(
 
     assert sum(job is not None for job in acquired) == 1
     assert _counter(first, domain=domain, job_type="work") == (1, 0, 1)
+
+
+@pytest.mark.parametrize("counters", [False, True], ids=["scan-rows", "count-table"])
+def test_sqlite_enqueue_gauges_publish_only_committed_queue_counts(
+    counters: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tldw_Server_API.app.core.Jobs.manager as manager_module
+
+    monkeypatch.setenv("JOBS_COUNTERS_ENABLED", str(counters).lower())
+    monkeypatch.setenv("JOBS_GAUGES_DEBOUNCE_MS", "0")
+    manager = JobManager(tmp_path / "enqueue-gauges.db")
+    scope = {"domain": "enqueue-gauges", "queue": "default", "job_type": "work"}
+    samples = []
+
+    def observe(
+        domain: str, queue: str, job_type: str, queued: int, processing: int, backlog: int, scheduled: int
+    ) -> None:
+        visible = _committed_queue_counts(manager, domain=domain, queue=queue, job_type=job_type)
+        samples.append(((queued, scheduled, processing, backlog), visible))
+
+    monkeypatch.setattr(manager_module, "set_queue_gauges", observe)
+    manager.create_job(**scope, payload={}, owner_user_id="owner")
+    first = ((1, 0, 0, 1), (1, 0, 0))
+    assert samples == [first]
+
+    manager.create_job(
+        **scope,
+        payload={},
+        owner_user_id="owner",
+        idempotency_key="future",
+        available_at=datetime.now(timezone.utc) + timedelta(days=1),
+    )
+    second = ((1, 1, 0, 2), (1, 1, 0))
+    assert samples == [first, second]
+
+    # Fail the commit after the job, created event, and optional counter have all been written.
+    with closing(manager._connect()) as conn, conn:
+        conn.execute(
+            "CREATE TABLE deferred_enqueue_check ("
+            "job_id INTEGER REFERENCES jobs(id) DEFERRABLE INITIALLY DEFERRED)"
+        )
+        conn.execute(
+            "CREATE TRIGGER reject_enqueue AFTER INSERT ON jobs BEGIN "
+            "INSERT INTO deferred_enqueue_check(job_id) VALUES (-1); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY constraint failed"):
+        manager.create_job(**scope, payload={}, owner_user_id="owner")
+
+    assert _committed_queue_counts(manager, **scope) == (1, 1, 0)
+    assert samples == [first, second]
 
 
 @pytest.mark.parametrize("idempotency_key", [None, "same"], ids=["plain", "idempotent"])

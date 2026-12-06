@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -52,14 +51,12 @@ from tldw_Server_API.app.core.VN_Platform.errors import (
     ERROR_NOT_FOUND,
     vn_error_detail,
 )
+from tldw_Server_API.app.core.VN_Platform.generation_profiles import normalize_generation_profile_ids
 from tldw_Server_API.app.core.VN_Scripts.authoring_errors import VNScriptAuthoringError
 from tldw_Server_API.app.core.VN_Scripts.service import VNScriptService
 from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
 router = APIRouter(prefix="/vn-scripts", tags=["vn-scripts"])
-_GENERATION_PROFILE_KEY_RE = re.compile(r"^[a-z0-9_.-]{1,64}$")
-_MAX_GENERATION_PROFILE_MAP_SIZE = 16
-_MAX_GENERATION_PROFILE_ID_LENGTH = 80
 
 
 def _current_user_id(current_user: User) -> int:
@@ -80,9 +77,7 @@ def _service(
 
 
 async def _profile_store(db_pool: DatabasePool = Depends(get_db_pool)) -> VNPolicyProfileStore:
-    store = VNPolicyProfileStore(db_pool)
-    await store.initialize()
-    return store
+    return await VNPolicyProfileStore.for_pool(db_pool)
 
 
 async def _generated_files_repo() -> AuthnzGeneratedFilesRepo:
@@ -412,20 +407,25 @@ async def validate_draft(
 ) -> VNScriptValidationResponse:
     """Validate a draft without publishing."""
     try:
+        script = service.get_script(script_id)
         policy_profile, generation_profile, generation_profiles = await _resolve_script_profiles(
-            service.get_script(script_id),
+            script,
             profile_store=profile_store,
         )
-        draft = request.draft if request.draft is not None else service.get_draft(script_id)["draft"]
+        draft = request.draft
+        if draft is None:
+            if script["draft"] is None:
+                raise ValueError("draft_not_found")
+            draft = script["draft"]["draft"]
         audio_refs = await _resolve_accessible_audio_refs(
             draft,
             files_repo=files_repo,
             owner_user_id=service.owner_user_id,
         )
         return VNScriptValidationResponse.model_validate(
-            service.validate_draft(
-                script_id,
-                draft,
+            service.validate_loaded_draft(
+                script,
+                request.draft,
                 audio_refs=audio_refs,
                 policy_profile=policy_profile,
                 generation_profile=generation_profile,
@@ -433,7 +433,7 @@ async def validate_draft(
             )
         )
     except ValueError as exc:
-        raise _handle_value_error(exc) from exc
+        raise _handle_value_error(exc, service=service, script_id=script_id) from exc
 
 
 @router.post("/scripts/{script_id}/draft/snippet-preview", response_model=VNScriptSnippetPreviewResponse)
@@ -735,22 +735,26 @@ async def _resolve_request_profiles(
     generation_profiles: Mapping[str, str] | None = None,
     profile_store: VNPolicyProfileStore,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, dict[str, Any]]]:
+    aliases = normalize_generation_profile_ids(generation_profiles)
     policy_profile = await profile_store.get_policy_profile(policy_profile_id)
-    generation_profile = await profile_store.get_generation_profile(generation_profile_id)
     if policy_profile is None:
         raise ValueError("policy_profile_not_found")
-    if generation_profile is None:
-        raise ValueError("generation_profile_not_found")
-    _validate_generation_profile_map_shape(generation_profiles)
-    resolved_generation_profiles: dict[str, dict[str, Any]] = {"default": generation_profile}
-    for profile_key, profile_id in (generation_profiles or {}).items():
-        if profile_key == "default":
-            raise ValueError("generation_profile_default_reserved")
-        profile = await profile_store.get_generation_profile(str(profile_id))
+    resolved = await _resolve_generation_profiles({"default": generation_profile_id, **aliases}, profile_store)
+    return policy_profile, resolved["default"], resolved
+
+
+async def _resolve_generation_profiles(
+    profile_ids: Mapping[str, str],
+    profile_store: VNPolicyProfileStore,
+) -> dict[str, dict[str, Any]]:
+    """Read each distinct enabled profile once, retaining all of its aliases."""
+    profiles_by_id = {}
+    for profile_id in dict.fromkeys(profile_ids.values()):
+        profile = await profile_store.get_generation_profile(profile_id)
         if profile is None:
             raise ValueError("generation_profile_not_found")
-        resolved_generation_profiles[str(profile_key)] = profile
-    return policy_profile, generation_profile, resolved_generation_profiles
+        profiles_by_id[profile_id] = profile
+    return {key: profiles_by_id[profile_id] for key, profile_id in profile_ids.items()}
 
 
 async def _resolve_patch_profiles(
@@ -760,21 +764,12 @@ async def _resolve_patch_profiles(
 ) -> None:
     policy_profile_id = fields.get("policy_profile_id")
     generation_profile_id = fields.get("generation_profile_id")
-    generation_profiles = fields.get("generation_profiles")
+    profile_ids = normalize_generation_profile_ids(fields.get("generation_profiles"))
     if isinstance(policy_profile_id, str) and await profile_store.get_policy_profile(policy_profile_id) is None:
         raise ValueError("policy_profile_not_found")
-    if (
-        isinstance(generation_profile_id, str)
-        and await profile_store.get_generation_profile(generation_profile_id) is None
-    ):
-        raise ValueError("generation_profile_not_found")
-    if isinstance(generation_profiles, Mapping):
-        _validate_generation_profile_map_shape(generation_profiles)
-        for profile_key, profile_id in generation_profiles.items():
-            if profile_key == "default":
-                raise ValueError("generation_profile_default_reserved")
-            if await profile_store.get_generation_profile(str(profile_id)) is None:
-                raise ValueError("generation_profile_not_found")
+    if isinstance(generation_profile_id, str):
+        profile_ids = {"default": generation_profile_id, **profile_ids}
+    await _resolve_generation_profiles(profile_ids, profile_store)
 
 
 async def _resolve_script_profiles(
@@ -792,20 +787,6 @@ async def _resolve_script_profiles(
         },
         profile_store=profile_store,
     )
-
-
-def _validate_generation_profile_map_shape(generation_profiles: Mapping[str, Any] | None) -> None:
-    if not isinstance(generation_profiles, Mapping):
-        return
-    if len(generation_profiles) > _MAX_GENERATION_PROFILE_MAP_SIZE:
-        raise ValueError("generation_profile_map_too_large")
-    for profile_key, profile_id in generation_profiles.items():
-        if profile_key == "default":
-            raise ValueError("generation_profile_default_reserved")
-        if not isinstance(profile_key, str) or not _GENERATION_PROFILE_KEY_RE.fullmatch(profile_key):
-            raise ValueError("generation_profile_key_invalid")
-        if not isinstance(profile_id, str) or not profile_id or len(profile_id) > _MAX_GENERATION_PROFILE_ID_LENGTH:
-            raise ValueError("generation_profile_id_invalid")
 
 
 async def _resolve_accessible_audio_refs(
@@ -893,9 +874,9 @@ def _handle_value_error(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=vn_error_detail(ERROR_INVALID_REQUEST, reason, details={"reason": reason}),
         )
-    if reason in {"draft_revision_conflict", "idempotency_key_conflict"}:
+    if reason in {"draft_revision_conflict", "draft_validation_context_changed", "idempotency_key_conflict"}:
         details: dict[str, Any] = {"reason": reason}
-        if reason == "draft_revision_conflict":
+        if reason != "idempotency_key_conflict":
             current_revision = _current_draft_revision(service, script_id)
             if current_revision is not None:
                 details["current_revision"] = current_revision

@@ -4,6 +4,12 @@
 Operational guidance for async file artifact exports created via `POST /api/v1/files/create`
 when `export.async_mode` is `async` or `auto`.
 
+## Table validation
+
+The API checks the requested export format before saving the artifact or submitting a job. JSON table exports require unique column names after conversion to strings. Duplicate names return HTTP 422 with `duplicate_columns`. CSV and XLSX retain repeated headers in their original positions and return a warning.
+
+XLSX cells accept strings, finite numbers within the workbook range, booleans and null. JSON exports can also retain nested arrays and objects. An invalid worksheet title, an unsupported cell value or a character that workbook XML cannot store returns HTTP 422 with the field path in `detail.errors`.
+
 ## Worker Modes
 - In-process: set `FILES_JOBS_WORKER_ENABLED=true` on the API server.
 - External: run `python -m tldw_Server_API.app.core.File_Artifacts.jobs_worker`.

@@ -203,7 +203,9 @@ async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 include_content=True,
                 limit=state.rerank_debug_limit,
             )
-        state.reranker = up.create_reranker(state.selected_strategy, state.rerank_config, llm_client=state.llm_client)
+        state.reranker = await asyncio.to_thread(
+            up.create_reranker, state.selected_strategy, state.rerank_config, llm_client=state.llm_client
+        )
         try:
             reranked = await state.resilient_call(
                 "reranking",
@@ -252,7 +254,9 @@ async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
             min_relevance_prob=rcfg.rerank.rerank_min_relevance_prob,
             sentinel_margin=rcfg.rerank.rerank_sentinel_margin,
         )
-        state.reranker = up.create_reranker(state.selected_strategy, state.rerank_config, llm_client=state.llm_client)
+        state.reranker = await asyncio.to_thread(
+            up.create_reranker, state.selected_strategy, state.rerank_config, llm_client=state.llm_client
+        )
         reranked = await state.resilient_call("reranking", state.reranker.rerank, state.query, candidates)
     if reranked and hasattr(reranked[0], "document"):
         state.result.documents = [sd.document for sd in reranked[: (rcfg.rerank.rerank_top_k or state.top_k)]]
