@@ -118,6 +118,7 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-094](094-jobs-resource-admission-and-domain-publication.md) | Accepted | Keep exclusive resource admission and monotonic authority in shared Jobs, with atomic output fences and replay receipts in domain storage. |
 | [ADR-095](095-coordinated-chroma-sdk-storage-lifetimes.md) | Proposed | Coordinate validation and complete canonical Chroma SDK lifetimes in shared storage sessions; fail closed on unsupported or incomplete existing storage. |
 | [ADR-096](096-tiered-development-and-release-ci.md) | Proposed | Run focused CI on dev PRs and require full same-commit qualification on main PRs and server publication. |
+| [ADR-097](097-research-workspace-study-publication.md) | Proposed | Commit native Research Study records and their replay receipts in one authenticated Workspace transaction. |
 | [ADR-089](089-data-table-completion-before-publication.md) | Proposed | Complete exact-attempt Data Tables Jobs before replayable owner/version-guarded Media publication. |
 | [ADR-090](090-configured-searx-egress-policy.md) | Accepted | Reuse exact server-configured origin scope for Searx while preserving ordinary URL capture policy. |
 | [ADR-105](105-web-scraping-crawl-and-process-local-job-ownership.md) | Accepted | Separate crawl and bounded process-local job state behind injected canonical execution, preserving public outcomes and compatibility while deferring durable Jobs migration. |
@@ -127,6 +128,8 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-098](098-advisory-ui-design-drift-reporting.md) | Proposed | Report UI token, color, radius, and layout drift across all four product UI roots without blocking builds or merges. |
 | [ADR-099](099-per-user-session-cap.md) | Accepted | Cap live sessions per user; evict the least recently active, same install first; never refuse sign-in. |
 | [ADR-100](100-document-workspace-chat-association.md) | Proposed | Store Document Workspace chat links with the owned native conversation and verify access through Media and Chat. |
+| [ADR-101](101-research-workspace-data-tables.md) | Proposed | Bind a Workspace generation to one native Data Table and Jobs receipt, using the selected Server route. |
+| [ADR-102](102-research-workspace-run-origin.md) | Proposed | Bind a native Run to an authenticated Workspace launch and commit its first phase intent atomically. |
 | [ADR-103](103-quick-ingest-collection-plan-identity.md) | Proposed | Resume an authenticated Quick Ingest collection through durable draft and source identities. |
 | [ADR-104](104-account-security-lock.md) | Accepted | Let a user lock their own account: all credentials refused (423) until an emailed link unlocks it; the previous address can take the account back for 7 days. |
 | [ADR-106](106-dev-pr-sanity-only.md) | Proposed | Limit dev PRs to lightweight checks and run image builds and broader suites on the full CI routes. |

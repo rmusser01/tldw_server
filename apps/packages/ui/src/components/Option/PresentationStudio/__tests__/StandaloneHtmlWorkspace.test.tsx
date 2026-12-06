@@ -1403,6 +1403,7 @@ describe("StandaloneHtmlWorkspace", () => {
     expect(screen.queryByRole("button", { name: "Confirm overwrite" })).not.toBeInTheDocument()
 
     fireEvent.change(editor, { target: { value: SECOND_EDIT } })
+    // The editor displays the candidate before the workspace accepts its digest.
     await waitFor(() => {
       expect(editor).toHaveValue(SECOND_EDIT)
       expect(prepareOverwrite).toBeEnabled()
