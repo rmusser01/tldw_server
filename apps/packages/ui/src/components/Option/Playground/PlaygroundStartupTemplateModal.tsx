@@ -31,6 +31,8 @@ export interface PlaygroundStartupTemplateModalProps {
 // Component
 // ---------------------------------------------------------------------------
 
+const summaryLabelClassName = "text-label font-semibold uppercase text-text-muted"
+
 export const PlaygroundStartupTemplateModal: React.FC<PlaygroundStartupTemplateModalProps> =
   React.memo(function PlaygroundStartupTemplateModal(props) {
     const {
@@ -96,40 +98,40 @@ export const PlaygroundStartupTemplateModal: React.FC<PlaygroundStartupTemplateM
         }
       >
         {preview ? (
-          <div className="space-y-3">
-            <p className="text-sm text-text-muted">
+          <div className="space-y-3 break-words text-body">
+            <p className="text-text-muted">
               {t(
                 "playground:composer.startupTemplatePreviewBody",
                 "Review active context that will be applied before your next send."
               )}
             </p>
             {personaUnavailable && (
-              <p id={personaGuidanceId} role="status" className="text-sm text-text-muted">
+              <p id={personaGuidanceId} role="status" className="text-text-muted">
                 {t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.")}
               </p>
             )}
             {rolePlayPreview ? (
-              <div className="grid gap-2 text-xs text-text sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2 text-text sm:grid-cols-2">
                 <div className="rounded-md border border-border bg-surface px-2 py-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                  <div className={summaryLabelClassName}>
                     {t("playground:composer.context.character", "Character")}
                   </div>
                   <div className="mt-1">{rolePlayPreview.identity}</div>
                 </div>
                 <div className="rounded-md border border-border bg-surface px-2 py-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                  <div className={summaryLabelClassName}>
                     {t("playground:composer.context.behavior", "Behavior")}
                   </div>
                   <div className="mt-1">{rolePlayPreview.behavior}</div>
                 </div>
                 <div className="rounded-md border border-border bg-surface px-2 py-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                  <div className={summaryLabelClassName}>
                     {t("playground:composer.context.scene", "Scene")}
                   </div>
                   <div className="mt-1">{rolePlayPreview.scene}</div>
                 </div>
                 <div className="rounded-md border border-border bg-surface px-2 py-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                  <div className={summaryLabelClassName}>
                     {t(
                       "playground:composer.context.generationStyle",
                       "Generation style"
@@ -139,9 +141,9 @@ export const PlaygroundStartupTemplateModal: React.FC<PlaygroundStartupTemplateM
                 </div>
               </div>
             ) : (
-              <div className="grid gap-2 text-xs text-text sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2 text-text sm:grid-cols-2">
                 <div className="rounded-md border border-border bg-surface px-2 py-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                  <div className={summaryLabelClassName}>
                     {t("playground:composer.context.model", "Model")}
                   </div>
                   <div className="mt-1">
@@ -149,13 +151,13 @@ export const PlaygroundStartupTemplateModal: React.FC<PlaygroundStartupTemplateM
                   </div>
                 </div>
                 <div className="rounded-md border border-border bg-surface px-2 py-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                  <div className={summaryLabelClassName}>
                     {t("playground:composer.context.prompt", "Prompt")}
                   </div>
                   <div className="mt-1">{promptDescription}</div>
                 </div>
                 <div className="rounded-md border border-border bg-surface px-2 py-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                  <div className={summaryLabelClassName}>
                     {t("playground:composer.context.preset", "Preset")}
                   </div>
                   <div className="mt-1">
@@ -168,7 +170,7 @@ export const PlaygroundStartupTemplateModal: React.FC<PlaygroundStartupTemplateM
                   </div>
                 </div>
                 <div className="rounded-md border border-border bg-surface px-2 py-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                  <div className={summaryLabelClassName}>
                     {t("playground:composer.context.character", "Character")}
                   </div>
                   <div className="mt-1">
@@ -177,8 +179,8 @@ export const PlaygroundStartupTemplateModal: React.FC<PlaygroundStartupTemplateM
                 </div>
               </div>
             )}
-            <div className="rounded-md border border-border bg-surface px-2 py-2 text-xs text-text">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+            <div className="rounded-md border border-border bg-surface px-2 py-2 text-text">
+              <div className={summaryLabelClassName}>
                 {t("playground:composer.context.pinnedSources", "Pinned")}
               </div>
               <div className="mt-1">
@@ -192,7 +194,7 @@ export const PlaygroundStartupTemplateModal: React.FC<PlaygroundStartupTemplateM
                     )}
               </div>
               {promptResolution?.source === "prompt-studio" && (
-                <div className="mt-1 text-[11px] text-text-muted">
+                <div className="mt-1 text-caption text-text-muted">
                   {t(
                     "playground:composer.startupTemplatePromptStudioApplied",
                     "Prompt Studio mapping will be reapplied if available."
