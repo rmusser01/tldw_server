@@ -171,7 +171,7 @@ def feedback_system() -> UnifiedFeedbackSystem:
     system.analytics = MagicMock()
     system.user_feedback = None
     system.analytics.record_search_quality = AsyncMock(return_value=True)
-    system.analytics.record_document_performance = AsyncMock(return_value=True)
+    system.analytics.record_document_performance_batch = AsyncMock(return_value=True)
     system.analytics.record_feedback = AsyncMock(return_value=True)
     system.analytics.record_event = AsyncMock(return_value=True)
     return system
@@ -217,5 +217,6 @@ async def test_submit_feedback_keeps_stars_over_five_for_stored_trends(
     )
 
     assert system.analytics.record_search_quality.await_args.kwargs["relevance_score"] == stored
-    doc = system.analytics.record_document_performance.await_args.args[0]
+    ids, doc = system.analytics.record_document_performance_batch.await_args.args
+    assert ids == ["doc-1"]
     assert doc["relevance_score"] == stored
