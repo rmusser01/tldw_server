@@ -4,6 +4,7 @@ import { Tooltip, Modal, Button } from "antd"
 import { Loader2, Trash2 } from "lucide-react"
 import { getDesignSystemState } from "@/design-system"
 import { useConnectionStore } from "@/store/connection"
+import { useWorkspaceStore } from "@/store/workspace"
 import { deriveConnectionUxState, type ConnectionUxState } from "@/types/connection"
 import { WORKSPACE_STORAGE_KEY } from "@/store/workspace-events"
 
@@ -43,6 +44,11 @@ interface WorkspaceStatusBarProps {
   workspaceContextStatus?: WorkspaceContextStatus | null
   /** Render a denser variant for constrained mobile layouts. */
   compact?: boolean
+  /**
+   * ADR-145: Hide raw localStorage quota bar when connected and healthy unless
+   * storage pressure (>=80%) or recovery requires attention.
+   */
+  showLocalStorageMeter?: boolean
 }
 
 const deriveConnectionTone = (
@@ -106,20 +112,29 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
   statusAction,
   statusGuardrailsEnabled = true,
   workspaceContextStatus = null,
-  compact = false
+  compact = false,
+  showLocalStorageMeter = false
 }) => {
   const { t } = useTranslation(["playground", "common"])
   const connectionState = useConnectionStore((s) => s.state)
+  const activeWorkspaceId = useWorkspaceStore((s) => s.workspaceId)
   const connection = deriveConnectionTone(connectionState, workspaceContextStatus)
   const connectionUxState: ConnectionUxState = deriveConnectionUxState(connectionState)
   const [storageModalOpen, setStorageModalOpen] = React.useState(false)
+  const [storageRevision, setStorageRevision] = React.useState(0)
   const canRetryConnection =
     connectionUxState === "error_unreachable" ||
     connectionUxState === "error_auth"
 
   const storageItems = React.useMemo(() => {
     if (!storageModalOpen) return []
-    const items: Array<{ key: string; label: string; bytes: number }> = []
+    const items: Array<{
+      key: string
+      workspaceId: string
+      label: string
+      bytes: number
+      isActive: boolean
+    }> = []
     try {
       const prefix = `${WORKSPACE_STORAGE_KEY}:workspace:`
       for (let i = 0; i < localStorage.length; i++) {
@@ -128,24 +143,57 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
         const value = localStorage.getItem(key)
         if (!value) continue
         const bytes = new Blob([value]).size
-        let label = key.slice(prefix.length)
+        const tail = key.slice(prefix.length)
+        const workspaceId = tail.split(":")[0] || tail
+        let label = workspaceId
         try {
           const parsed = JSON.parse(value)
           if (parsed?.state?.workspaceName) label = parsed.state.workspaceName
-        } catch (err) { console.warn("WorkspaceStatusBar: localStorage error", err) }
-        items.push({ key, label, bytes })
+        } catch (err) {
+          console.warn("WorkspaceStatusBar: localStorage error", err)
+        }
+        items.push({
+          key,
+          workspaceId,
+          label,
+          bytes,
+          isActive: Boolean(activeWorkspaceId && workspaceId === activeWorkspaceId)
+        })
       }
-    } catch (err) { console.warn("WorkspaceStatusBar: localStorage error", err) }
+    } catch (err) {
+      console.warn("WorkspaceStatusBar: localStorage error", err)
+    }
     return items.sort((a, b) => b.bytes - a.bytes)
-  }, [storageModalOpen])
+  }, [activeWorkspaceId, storageModalOpen, storageRevision])
 
-  const handleDeleteStorageItem = React.useCallback((key: string) => {
-    try {
-      localStorage.removeItem(key)
-      setStorageModalOpen(false)
-      setTimeout(() => setStorageModalOpen(true), 50)
-    } catch (err) { console.warn("WorkspaceStatusBar: localStorage error", err) }
-  }, [])
+  const handleConfirmDeleteStorageItem = React.useCallback(
+    (item: { key: string; workspaceId: string; label: string; isActive: boolean }) => {
+      if (item.isActive) return
+      Modal.confirm({
+        title: t(
+          "playground:statusBar.confirmClearCacheTitle",
+          "Clear cached workspace data?"
+        ),
+        content: t(
+          "playground:statusBar.confirmClearCacheDescription",
+          "This removes the local browser cache for \"{{name}}\". Server-synced workspaces can be reopened from Workspaces; unsynced local-only changes will be permanently lost.",
+          { name: item.label }
+        ),
+        okText: t("playground:statusBar.clearCacheConfirm", "Clear cache"),
+        okButtonProps: { danger: true },
+        cancelText: t("common:cancel", "Cancel"),
+        onOk: () => {
+          try {
+            localStorage.removeItem(item.key)
+            setStorageRevision((rev) => rev + 1)
+          } catch (err) {
+            console.warn("WorkspaceStatusBar: localStorage error", err)
+          }
+        }
+      })
+    },
+    [t]
+  )
 
   const storageBar = React.useMemo(() => {
     if (
@@ -169,6 +217,12 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
           : "bg-primary/60"
     return { ratio, usedMb, quotaMb, toneClass }
   }, [storageUsedBytes, storageQuotaBytes])
+
+  const shouldRenderStorageMeter =
+    Boolean(storageBar) &&
+    (showLocalStorageMeter ||
+      (storageBar?.ratio ?? 0) >= 0.8 ||
+      connectionUxState !== "connected_ok")
 
   if (!statusGuardrailsEnabled) return null
 
@@ -204,9 +258,14 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
           </button>
         )}
 
-        {/* Storage mini progress — click to manage */}
-        {storageBar && (
-          <Tooltip title={t("playground:statusBar.manageStorage", "Click to manage storage")}>
+        {/* Local cache mini progress — surfaced on offline/pressure or explicit request (ADR-145) */}
+        {shouldRenderStorageMeter && storageBar && (
+          <Tooltip
+            title={t(
+              "playground:statusBar.manageStorage",
+              "Inspect offline browser cache"
+            )}
+          >
             <button
               type="button"
               data-testid="workspace-statusbar-storage"
@@ -217,7 +276,7 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
             >
               <span className="relative inline-block h-1.5 w-16 overflow-hidden rounded-full bg-border/60">
                 <span
-                  className={`absolute inset-y-0 left-0 rounded-full transition-all ${storageBar.toneClass}`}
+                  className={`absolute inset-y-0 left-0 rounded-full transition-all motion-reduce:transition-none ${storageBar.toneClass}`}
                   style={{ width: `${Math.round(storageBar.ratio * 100)}%` }}
                 />
               </span>
@@ -263,7 +322,7 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
             aria-live="polite"
             className={`flex min-w-0 items-center ${compact ? "gap-1.5" : "gap-3"}`}
           >
-            <Loader2 className="h-3 w-3 animate-spin text-primary" />
+            <Loader2 className="h-3 w-3 animate-spin text-primary motion-reduce:animate-none" />
             {activeOperations.map((op, i) => (
               <span key={i} className="inline-flex items-center gap-1">
                 <span className="truncate">{op}</span>
@@ -274,26 +333,24 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
             ))}
           </div>
         )}
-        <a
-          href="https://github.com/rmusser01/tldw_server2#readme"
-          target="_blank"
-          rel="noreferrer"
-          className="text-[10px] text-text-muted hover:text-primary transition-colors"
-        >
-          Help
-        </a>
       </div>
       <Modal
-        title={t("playground:statusBar.storageTitle", "Workspace Storage")}
+        title={t("playground:statusBar.storageTitle", "Offline Workspace Cache")}
         open={storageModalOpen}
         onCancel={() => setStorageModalOpen(false)}
         footer={null}
         width={480}
         destroyOnHidden
       >
+        <p className="mb-3 text-xs text-text-muted">
+          {t(
+            "playground:statusBar.storageHint",
+            "Connected workspaces sync to the server automatically. Cached browser snapshots are kept for offline resilience; the active workspace cannot be cleared here."
+          )}
+        </p>
         {storageItems.length === 0 ? (
           <p className="py-4 text-center text-sm text-text-muted">
-            {t("playground:statusBar.noStorageItems", "No workspace data found in local storage.")}
+            {t("playground:statusBar.noStorageItems", "No cached workspace snapshots found.")}
           </p>
         ) : (
           <div className="space-y-1">
@@ -303,21 +360,46 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
                 className="flex items-center justify-between rounded-md border border-border px-3 py-2"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium text-text">
-                    {item.label}
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-medium text-text">
+                      {item.label}
+                    </span>
+                    {item.isActive && (
+                      <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                        {t("playground:statusBar.activeBadge", "Active")}
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-text-muted">
                     {(item.bytes / 1024).toFixed(1)} KB
                   </div>
                 </div>
-                <Button
-                  type="text"
-                  size="small"
-                  danger
-                  icon={<Trash2 className="h-3.5 w-3.5" />}
-                  onClick={() => handleDeleteStorageItem(item.key)}
-                  aria-label={t("common:delete", "Delete")}
-                />
+                <Tooltip
+                  title={
+                    item.isActive
+                      ? t(
+                          "playground:statusBar.cannotDeleteActive",
+                          "Switch to another workspace before clearing this cache"
+                        )
+                      : t("playground:statusBar.clearCache", "Clear local cache")
+                  }
+                >
+                  <span>
+                    <Button
+                      type="text"
+                      size="small"
+                      danger
+                      disabled={item.isActive}
+                      icon={<Trash2 className="h-3.5 w-3.5" />}
+                      onClick={() => handleConfirmDeleteStorageItem(item)}
+                      aria-label={t(
+                        "playground:statusBar.clearCacheFor",
+                        "Clear local cache for {{name}}",
+                        { name: item.label }
+                      )}
+                    />
+                  </span>
+                </Tooltip>
               </div>
             ))}
           </div>

@@ -506,7 +506,7 @@ describe("ChatPane Stage 2 citation traceability and retrieval transparency", ()
     expect(screen.getByText(/120 prompt \+ 240 completion = 360 tokens/i)).toBeInTheDocument()
     expect(screen.getByText("$0.012")).toBeInTheDocument()
     expect(screen.getByText(/Faithfulness score/i)).toBeInTheDocument()
-    expect(screen.getByText(/Confidence/i)).toBeInTheDocument()
+    expect(screen.getByText(/Claim faithfulness/i)).toBeInTheDocument()
     expect(screen.getByText("High")).toBeInTheDocument()
     expect(screen.getByText(/Doc A, Doc B, Doc C \+1 more/)).toBeInTheDocument()
   })
@@ -978,7 +978,7 @@ describe("ChatPane Stage 2 citation traceability and retrieval transparency", ()
     expect(mockCreateChatBranch).not.toHaveBeenCalled()
   })
 
-  it("switches assistant variants using swipe handlers", () => {
+  it("omits SillyTavern roleplay variant swipe buttons in Research Chat (ADR-145)", () => {
     messageOptionState.messages = [
       {
         id: "bot-variant",
@@ -995,14 +995,6 @@ describe("ChatPane Stage 2 citation traceability and retrieval transparency", ()
     ]
 
     renderChatPane()
-    fireEvent.click(screen.getByRole("button", { name: "Variant next" }))
-
-    const updater = mockSetMessages.mock.calls.at(-1)?.[0]
-    expect(typeof updater).toBe("function")
-    if (typeof updater === "function") {
-      const updatedMessages = updater(messageOptionState.messages)
-      expect(updatedMessages[0]?.activeVariantIndex).toBe(1)
-      expect(updatedMessages[0]?.message).toBe("Variant B")
-    }
+    expect(screen.queryByRole("button", { name: "Variant next" })).not.toBeInTheDocument()
   })
 })

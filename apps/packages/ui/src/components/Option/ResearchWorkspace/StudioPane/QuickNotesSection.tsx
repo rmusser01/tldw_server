@@ -22,6 +22,7 @@ import {
   stripKnowledgeNoteProvenance
 } from "@/utils/knowledge-note-provenance"
 import React, { useState, useCallback, useRef, useEffect } from "react"
+import { SafeRouterLink as Link } from "../SafeRouterLink"
 import { useTranslation } from "react-i18next"
 import { Input, Button, Modal, AutoComplete, message, Tag, Empty, Spin } from "antd"
 import type { InputRef } from "antd"
@@ -2040,13 +2041,22 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
             <p className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
               {t("playground:studio.workspaceNotes", "Workspace notes")}
             </p>
-            <button
-              type="button"
-              className="text-xs text-primary hover:underline"
-              onClick={handleOpenLoadModal}
-            >
-              {t("playground:studio.viewAllNotes", "View all")}
-            </button>
+            <div className="flex items-center gap-2">
+              <Link
+                to="/notes"
+                data-testid="quick-notes-open-in-notes"
+                className="text-xs text-primary hover:underline"
+              >
+                {t("playground:studio.openInNotes", "Open in Notes ↗")}
+              </Link>
+              <button
+                type="button"
+                className="text-xs text-primary hover:underline"
+                onClick={handleOpenLoadModal}
+              >
+                {t("playground:studio.viewAllNotes", "View all")}
+              </button>
+            </div>
           </div>
           {isLoadingWorkspaceNotes ? (
             <div className="flex items-center justify-center py-2">
@@ -2140,7 +2150,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
         <div className="custom-scrollbar mb-2 flex shrink-0 gap-1 overflow-x-auto pb-1">
           {currentNote.keywords.map((kw, idx) => (
             <Tag
-              key={idx}
+              key={`${kw}-${idx}`}
               closable
               onClose={() => {
                 hideSavedIndicator()

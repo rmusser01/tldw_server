@@ -2230,6 +2230,7 @@ async def unified_rag_pipeline(
     numeric_precision_mode: Literal["standard", "strict", "academic"] = "standard",
     doc_only_verification: bool = False,
     generate_verification_report: bool = False,
+    answer_override: Optional[str] = None,
     # ========== DOC-RESEARCHER FEATURES ==========
     # Dynamic granularity selection
     enable_dynamic_granularity: bool = False,

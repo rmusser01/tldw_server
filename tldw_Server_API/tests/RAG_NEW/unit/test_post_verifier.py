@@ -866,8 +866,9 @@ async def test_adaptive_recheck_fallback_log_redacts_exception_details(monkeypat
     )
 
     assert calls == 2
-    assert out.fixed is True
-    assert out.new_answer == "A repaired answer."
+    # ADR-145: Failed/empty recheck must never silently mark an unverified answer as fixed.
+    assert out.fixed is False
+    assert out.new_answer is None
     assert out.unsupported_ratio == 1.0
     _assert_no_sensitive_log_leak(logger.messages)
 

@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react"
-import { Modal } from "antd"
-import { Download, PanelLeftOpen, PanelLeftClose } from "lucide-react"
+import { Modal, message } from "antd"
+import { Download, FolderKanban, PanelLeftOpen, PanelLeftClose } from "lucide-react"
+import { useNavigate } from "react-router-dom"
+import {
+  buildKnowledgeQaWorkspacePrefill,
+  queueResearchWorkspacePrefill,
+} from "@/utils/research-workspace-prefill"
 import { cn } from "@/libs/utils"
 import { useKnowledgeQA } from "../KnowledgeQAProvider"
 import { DEFAULT_RAG_SETTINGS, type RagSettings } from "@/services/rag/unified-rag"
@@ -191,8 +196,54 @@ export function KnowledgeQALayout({
     knowledgeQa.refreshSourceHealth ?? (async () => undefined)
 
   const isMobile = useMobile()
+  const navigate = useNavigate()
+  const [savingWorkspace, setSavingWorkspace] = useState(false)
   const { mode, setLayoutMode, isSimple, isResearch, showPromotionToast, dismissPromotion, acceptPromotion } =
     useLayoutMode({ messageCount: messages.length })
+
+  const handleSaveAsResearchWorkspace = async () => {
+    if (savingWorkspace) return
+    setSavingWorkspace(true)
+    try {
+      const payload = buildKnowledgeQaWorkspacePrefill({
+        threadId: knowledgeQa.currentThreadId ?? null,
+        query: (knowledgeQa.query || "").trim() || "Library Q&A",
+        answer,
+        citations: citations.map((citation) => citation.index),
+        results,
+        answerTrustState: knowledgeQa.answerTrustState ?? null,
+        answerEvidenceOrigin: knowledgeQa.answerEvidenceOrigin ?? null,
+        answerTrustReasonCodes,
+        scope: lastSearchScope
+          ? {
+              sources: lastSearchScope.sources,
+              include_media_ids: lastSearchScope.includeMediaIds,
+              include_note_ids: lastSearchScope.includeNoteIds,
+              collection_id: lastSearchScope.collectionId,
+              keyword_filter: lastSearchScope.keywordFilter,
+              enable_web_fallback: lastSearchScope.webFallback,
+            }
+          : {
+              sources: settings.sources,
+              include_media_ids: settings.include_media_ids,
+              include_note_ids: settings.include_note_ids,
+              collection_id: settings.collection_id,
+              keyword_filter: settings.keyword_filter,
+              enable_web_fallback: settings.enable_web_fallback,
+            },
+      })
+      await queueResearchWorkspacePrefill(payload)
+      navigate("/research-workspace")
+    } catch (err) {
+      message.error(
+        err instanceof Error
+          ? err.message
+          : "Unable to save as Research Workspace right now."
+      )
+    } finally {
+      setSavingWorkspace(false)
+    }
+  }
 
   // Mobile always forces simple mode layout (no sidebars)
   const effectiveSimple = isMobile || isSimple
@@ -648,8 +699,20 @@ export function KnowledgeQALayout({
             >
               <div className="w-full space-y-6">
                 {hasResults ? (
-                  <div className="flex justify-end">
+                  <div className="flex flex-wrap justify-end gap-2">
                     <button
+                      type="button"
+                      onClick={() => void handleSaveAsResearchWorkspace()}
+                      disabled={savingWorkspace}
+                      className="flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary hover:bg-primary/15 disabled:opacity-60 transition-colors"
+                    >
+                      <FolderKanban className="h-4 w-4" />
+                      {savingWorkspace
+                        ? "Saving to Research Workspace..."
+                        : "Save as Research Workspace"}
+                    </button>
+                    <button
+                      type="button"
                       onClick={onExportClick}
                       className="flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-text-subtle hover:bg-hover hover:text-text transition-colors"
                     >

@@ -482,13 +482,10 @@ def determine_verification_status(
         elif quote_match is False:
             return VerificationStatus.MISQUOTED, 0.9, "Quote does not match source text"
 
-    # Numeric verification
-    if claim.claim_type == ClaimType.STATISTIC:
-        if numeric_match is False:
-            return VerificationStatus.NUMERICAL_ERROR, 0.85, "Numeric values do not match source"
-        elif numeric_match is True:
-            # Continue to check NLI for context
-            pass
+    # Numeric verification — enforce failed numeric checks for any numeric claim,
+    # not only percentage/growth statistics, so wrong counts (e.g. 999 vs 42) never pass.
+    if numeric_match is False:
+        return VerificationStatus.NUMERICAL_ERROR, 0.85, "Numeric values do not match source"
 
     # Retrieval selects evidence for a judge. Its similarity and authority
     # cannot establish whether that evidence entails or contradicts a claim.
@@ -528,17 +525,17 @@ def _first_n_snippets(docs: list[Document], n: int = 3, snippet_len: int = 480) 
     return out
 
 
-def _find_offsets(doc_text: str, claim_text: str, snippet: str) -> tuple[int, int]:
+def _find_offsets(doc_text: str, claim_text: str, snippet: str) -> tuple[int, int] | None:
     """Best-effort exact offsets into the full document.
 
     Strategy:
     1) Exact match on claim_text/snippet
     2) Normalized match (case/whitespace)
     3) Anchored window match for long text
-    4) Fallback to (0, min(len(doc_text), len(snippet)))
+    4) Return None when no span aligns (ADR-145: never fabricate a prefix range)
     """
     if not isinstance(doc_text, str) or not doc_text:
-        return (0, 0)
+        return None
     ct = (claim_text or "").strip()
     snip = (snippet or "").strip()
     if snip.endswith("..."):
@@ -552,12 +549,15 @@ def _find_offsets(doc_text: str, claim_text: str, snippet: str) -> tuple[int, in
     if span is not None:
         return span
 
-    return (0, min(len(doc_text), max(len(ct), len(snip))))
+    return None
 
 
 def _source_citation(full: str, claim: str, evidence: Evidence) -> list[dict[str, Any]]:
     """Map one adjudicated excerpt, omitting missing or empty source spans."""
-    start, end = _find_offsets(full, claim, evidence.snippet)
+    offsets = _find_offsets(full, claim, evidence.snippet)
+    if offsets is None:
+        return []
+    start, end = offsets
     return [{"doc_id": evidence.doc_id, "start": start, "end": end}] if end > start else []
 
 
@@ -1066,10 +1066,44 @@ class HybridClaimVerifier:
         if claim.claim_type == ClaimType.GENERAL:
             claim.claim_type, claim.extracted_values = classify_claim_type(claim_text)
 
+        allowed_doc_ids: set[str] | None = None
+        if doc_only_mode:
+            allowed_doc_ids = {
+                str(getattr(d, "id", ""))
+                for d in (base_documents or [])
+                if getattr(d, "id", None) is not None
+            }
+
         candidate_docs: list[Document] = []
+        if doc_only_mode and not base_documents:
+            # ADR-145: In doc-only mode with empty documents, never call external retrieval
+            # or allow LLM judge to invent verification from parametric memory.
+            return ClaimVerification(
+                claim=claim,
+                status=VerificationStatus.CITATION_NOT_FOUND,
+                confidence=0.0,
+                evidence=[],
+                citations=[],
+                rationale="No supporting documents provided in doc-only mode",
+                match_level=MatchLevel.INTERPRETATION,
+                source_authority=SourceAuthority.SECONDARY,
+                requires_external_knowledge=True,
+            )
+
         try:
             if retrieve_fn is not None:
-                candidate_docs = await retrieve_fn(claim_text, top_k=top_k)
+                retrieved_docs = await retrieve_fn(claim_text, top_k=top_k)
+                if doc_only_mode and allowed_doc_ids is not None:
+                    # ADR-145: Enforce original corpus allowlist in doc-only mode.
+                    candidate_docs = [
+                        d
+                        for d in (retrieved_docs or [])
+                        if str(getattr(d, "id", "")) in allowed_doc_ids
+                    ]
+                    if not candidate_docs:
+                        candidate_docs = base_documents[:top_k]
+                else:
+                    candidate_docs = list(retrieved_docs or [])
             else:
                 candidate_docs = base_documents[:top_k] if base_documents else []
         except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
@@ -1100,6 +1134,39 @@ class HybridClaimVerifier:
             status, confidence, reason = determine_verification_status(claim, [], doc_only_mode=doc_only_mode)
             return ClaimVerification(claim=claim, status=status, confidence=confidence, rationale=reason)
 
+        # Deterministic numeric & quote checks run before both NLI and LLM judge
+        # verdicts so precision or misquote failures take precedence in all modes.
+        numeric_match: bool | None = None
+        should_check_numbers = bool(
+            (claim.claim_type == ClaimType.STATISTIC and claim.extracted_values.get("numbers"))
+            or (
+                nums_dates["numbers"]
+                and numeric_precision_mode in {"strict", "academic"}
+            )
+        )
+        if should_check_numbers:
+            try:
+                from tldw_Server_API.app.core.RAG.rag_service.guardrails import check_numeric_precision
+                num_result = check_numeric_precision(
+                    claim_text,
+                    candidate_docs,
+                    mode=numeric_precision_mode,
+                )
+                numeric_match = num_result.all_within_tolerance
+            except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
+                pass
+
+        quote_match: bool | None = None
+        if claim.claim_type == ClaimType.QUOTE:
+            quotes = claim.extracted_values.get("quotes", [])
+            if quotes:
+                quote_match = False
+                combined_evidence = " ".join(ev.snippet for ev in evidence_snips)
+                for q in quotes:
+                    if q.lower() in combined_evidence.lower():
+                        quote_match = True
+                        break
+
         # NLI verification path (optional depending on mode)
         nli = None
         if mode in ("hybrid", "nli"):
@@ -1119,8 +1186,16 @@ class HybridClaimVerifier:
                     directional = [d for d in decisions if d[0] in {"supported", "refuted"} and d[1] >= conf_threshold]
                     best_tuple = max(directional or decisions, key=lambda d: d[1], default=best_tuple)
                     if best_tuple[0] in {"supported", "refuted"} and best_tuple[1] >= conf_threshold:
-                        nli_status = (
-                            VerificationStatus.VERIFIED if best_tuple[0] == "supported" else VerificationStatus.REFUTED
+                        nli_status, nli_conf, nli_rationale = determine_verification_status(
+                            claim=claim,
+                            evidence_snippets=evidence_snips,
+                            nli_label=best_tuple[0],
+                            nli_confidence=best_tuple[1],
+                            numeric_match=numeric_match,
+                            quote_match=quote_match,
+                            doc_only_mode=doc_only_mode,
+                            conf_threshold=conf_threshold,
+                            judge_rationale=f"NLI-{best_tuple[0]} {best_tuple[1]:.2f}",
                         )
                         cit = []
                         for label, score, index in decisions:
@@ -1129,15 +1204,15 @@ class HybridClaimVerifier:
                                 cit.extend(_source_citation(_doc_map.get(ev.doc_id, ""), claim_text, ev))
                         # Classify match level
                         best_ev_text = evidence_snips[best_tuple[2]].snippet if best_tuple[2] >= 0 else ""
-                        match_lvl, _ = classify_match_confidence(claim_text, best_ev_text, best_tuple[1])
+                        match_lvl, _ = classify_match_confidence(claim_text, best_ev_text, nli_conf)
                         max_auth = _highest_evidence_authority(evidence_snips)
                         return ClaimVerification(
                             claim=claim,
                             status=nli_status,
-                            confidence=best_tuple[1],
+                            confidence=nli_conf,
                             evidence=evidence_snips,
                             citations=cit,
-                            rationale=f"NLI-{best_tuple[0]} {best_tuple[1]:.2f}",
+                            rationale=nli_rationale,
                             match_level=match_lvl,
                             source_authority=max_auth,
                         )
@@ -1332,31 +1407,6 @@ class HybridClaimVerifier:
                 reason="provider_error",
             )
             logger.warning(f"LLM judge failed; defaulting to NEI: {e}")
-        # Check numeric precision for statistic claims
-        numeric_match: bool | None = None
-        if claim.claim_type == ClaimType.STATISTIC and claim.extracted_values.get("numbers"):
-            try:
-                from tldw_Server_API.app.core.RAG.rag_service.guardrails import check_numeric_precision
-                num_result = check_numeric_precision(
-                    claim_text,
-                    candidate_docs,
-                    mode=numeric_precision_mode,
-                )
-                numeric_match = num_result.all_within_tolerance
-            except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
-                pass
-
-        # Check quote match for quote claims
-        quote_match: bool | None = None
-        if claim.claim_type == ClaimType.QUOTE:
-            quotes = claim.extracted_values.get("quotes", [])
-            if quotes:
-                quote_match = False
-                combined_evidence = " ".join(ev.snippet for ev in evidence_snips)
-                for q in quotes:
-                    if q.lower() in combined_evidence.lower():
-                        quote_match = True
-                        break
 
         # Use decision tree to determine final status
         status, decision_conf, decision_rationale = determine_verification_status(
@@ -1371,13 +1421,19 @@ class HybridClaimVerifier:
             judge_rationale=rationale if isinstance(rationale, str) else None,
         )
 
-        # Construct citations for traceability (doc IDs with snippet offsets)
+        # Construct citations for traceability (doc IDs with exact offsets or None when unanchored)
         citations: list[dict[str, Any]] = []
         if status in {VerificationStatus.VERIFIED, VerificationStatus.REFUTED, VerificationStatus.MISQUOTED, VerificationStatus.NUMERICAL_ERROR}:
             for ev in evidence_snips:
                 full = _doc_map.get(ev.doc_id, "")
-                s, e = _find_offsets(full, claim_text, ev.snippet)
-                citations.append({"doc_id": ev.doc_id, "start": int(s), "end": int(e)})
+                offsets = _find_offsets(full, claim_text, ev.snippet)
+                citations.append(
+                    {
+                        "doc_id": ev.doc_id,
+                        "start": int(offsets[0]) if offsets is not None else None,
+                        "end": int(offsets[1]) if offsets is not None else None,
+                    }
+                )
 
         # Classify match level
         best_ev_text = evidence_snips[0].snippet if evidence_snips else ""
@@ -1659,6 +1715,8 @@ class ClaimsEngine:
         claims_concurrency: int = 8,
         job_budget: ClaimsJobBudget | None = None,
         job_context: ClaimsJobContext | None = None,
+        doc_only_mode: bool = False,
+        numeric_precision_mode: str = "standard",
     ) -> dict[str, Any]:
         if not answer or not isinstance(answer, str):
             return {"claims": [], "summary": {}}
@@ -1694,6 +1752,8 @@ class ClaimsEngine:
                 mode=(claim_verifier or "hybrid").strip().lower(),
                 budget=budget,
                 job_context=job_context,
+                doc_only_mode=doc_only_mode,
+                numeric_precision_mode=numeric_precision_mode,
             )
 
         # Concurrency cap to avoid over-parallelization of verifications

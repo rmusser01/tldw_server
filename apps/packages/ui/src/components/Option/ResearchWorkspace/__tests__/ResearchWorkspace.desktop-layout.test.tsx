@@ -281,7 +281,7 @@ describe("ResearchWorkspace desktop layout guardrails", () => {
 
     expect(container.querySelectorAll("aside")).toHaveLength(2)
 
-    const main = container.querySelector("main")
+    const main = container.querySelector("#workspace-main-content")
     expect(main).not.toBeNull()
     expect(
       main?.querySelector("[data-testid='workspace-chat-pane']")

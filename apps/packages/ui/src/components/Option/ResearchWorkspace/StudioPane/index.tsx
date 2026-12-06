@@ -1,7 +1,7 @@
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import React, { Suspense, useState, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
-import { Link } from "react-router-dom"
+import { SafeRouterLink as Link } from "../SafeRouterLink"
 import {
   Headphones,
   Video,
@@ -31,7 +31,9 @@ import {
   ChevronDown,
   ChevronUp,
   Settings2,
-  PanelRightClose
+  PanelRightClose,
+  ExternalLink,
+  ShieldCheck
 } from "lucide-react"
 import {
   Button,
@@ -757,7 +759,51 @@ const BrowserSpeechArtifactViewer: React.FC<BrowserSpeechArtifactViewerProps> = 
   )
 }
 
-const renderQuickNotesSection = (onCollapse: () => void) => (
+const getArtifactOutboundToolLink = (
+  artifact: GeneratedArtifact
+): { label: string; to: string } | null => {
+  const data = (artifact.data || {}) as Record<string, unknown>
+  switch (artifact.type) {
+    case "flashcards": {
+      const deckId = data.deckId ?? data.deck_id
+      return {
+        label: "Study in Flashcards",
+        to: deckId
+          ? `/flashcards?tab=review&deck_id=${encodeURIComponent(String(deckId))}&include_workspace_items=1`
+          : "/flashcards?tab=review&include_workspace_items=1"
+      }
+    }
+    case "quiz":
+      return { label: "Open in Quiz", to: "/quiz" }
+    case "slides": {
+      const presentationId = data.presentationId ?? data.presentation_id
+      return {
+        label: "Open in Presentation Studio",
+        to: presentationId
+          ? `/presentation-studio?presentationId=${encodeURIComponent(String(presentationId))}`
+          : "/presentation-studio"
+      }
+    }
+    case "audio_overview":
+      return { label: "Open in Audio Studio", to: "/audio-studio" }
+    case "data_table":
+      return { label: "Open in Data Tables", to: "/data-tables" }
+    default:
+      return null
+  }
+}
+
+const isArtifactClaimChecked = (artifact: GeneratedArtifact): boolean => {
+  const data = (artifact.data || {}) as Record<string, unknown>
+  return Boolean(
+    data.claimVerification ||
+      data.claim_verification ||
+      artifact.producerMetadata?.claimsVerificationVerdict ||
+      artifact.producerMetadata?.claimsVerificationProvider
+  )
+}
+
+const renderQuickNotesSection = (onCollapse?: () => void) => (
   <Suspense
     fallback={
       <div className="flex min-h-[220px] flex-1 items-center justify-center border-t border-border px-4 py-3 text-sm text-text-muted">
@@ -1411,8 +1457,12 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
 
   // ── Side effects ──
 
+  const [studioSectionTab, setStudioSectionTab] = useState<"outputs" | "notes">("outputs")
+  const [outputFilterQuery, setOutputFilterQuery] = useState("")
+
   useEffect(() => {
     if (!noteFocusTarget) return
+    setStudioSectionTab("notes")
     if (!notesExpanded) {
       setNotesExpanded(true)
     }
@@ -1567,10 +1617,33 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
       return
     }
 
+    const handleReviewStateUpdate = (nextState: Parameters<NonNullable<React.ComponentProps<typeof TraceableArtifactDetail>["onReviewStateChange"]>>[0]) => {
+      updateArtifactStatus(artifact.id, artifact.status, { reviewStatus: nextState })
+    }
+    const withProvenanceDisclosure = (primaryView: React.ReactNode) => (
+      <div className="space-y-4">
+        {primaryView}
+        <details className="rounded-lg border border-border bg-surface2/30 p-3">
+          <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-text-muted">
+            {t(
+              "playground:studio.claimsAndProvenance",
+              "Claims verification, review state & provenance"
+            )}
+          </summary>
+          <div className="mt-3">
+            <TraceableArtifactDetail
+              artifact={artifact}
+              onReviewStateChange={handleReviewStateUpdate}
+            />
+          </div>
+        </details>
+      </div>
+    )
+
     if (artifact.type === "audio_overview" && artifact.audioUrl) {
       openArtifactViewer({
         title: artifact.title,
-        content: (
+        content: withProvenanceDisclosure(
           <div className="flex flex-col gap-4">
             <audio
               controls
@@ -1591,7 +1664,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
             )}
           </div>
         ),
-        ...responsiveModalProps(500)
+        ...responsiveModalProps(620)
       })
       return
     }
@@ -1603,13 +1676,13 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     ) {
       openArtifactViewer({
         title: artifact.title,
-        content: (
+        content: withProvenanceDisclosure(
           <BrowserSpeechArtifactViewer
             content={artifact.content}
             playbackRate={audioSettings.speed}
           />
         ),
-        ...responsiveModalProps(560)
+        ...responsiveModalProps(620)
       })
       return
     }
@@ -1617,9 +1690,11 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     if (artifact.type === "mindmap" && artifact.content) {
       openArtifactViewer({
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <MindMapArtifactViewer content={artifact.content} />,
-          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <MindMapArtifactViewer content={artifact.content} />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          )
         ),
         ...responsiveModalProps(960),
         footer: null,
@@ -1631,9 +1706,11 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     if (artifact.type === "data_table" && artifact.content) {
       openArtifactViewer({
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <DataTableArtifactViewer title={artifact.title} content={artifact.content} />,
-          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <DataTableArtifactViewer title={artifact.title} content={artifact.content} />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          )
         ),
         ...responsiveModalProps(980),
         footer: null,
@@ -1645,9 +1722,11 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     if (artifact.type === "video_overview") {
       openArtifactViewer({
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <VideoOverviewArtifactViewer artifact={artifact} />,
-          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <VideoOverviewArtifactViewer artifact={artifact} />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          )
         ),
         ...responsiveModalProps(960),
         footer: null,
@@ -1659,9 +1738,11 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     if (artifact.type === "infographic") {
       openArtifactViewer({
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <InfographicArtifactViewer artifact={artifact} />,
-          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <InfographicArtifactViewer artifact={artifact} />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          )
         ),
         ...responsiveModalProps(960),
         footer: null,
@@ -1676,28 +1757,30 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
       const modal = artifactModal.info({
         afterClose: editor.afterClose,
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <FlashcardArtifactEditor
-            cards={initialCards}
-            onSave={async (cards) => {
-              const nextContent = formatFlashcardsContent(cards)
-              await saveEditedArtifact(artifact, {
-                content: nextContent,
-                data: {
-                  ...(artifact.data || {}),
-                  flashcards: cards
-                }
-              }, editor.isCurrent)
-              messageApi.success(
-                t(
-                  "playground:studio.flashcardsSaved",
-                  "Flashcards updated"
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <FlashcardArtifactEditor
+              cards={initialCards}
+              onSave={async (cards) => {
+                const nextContent = formatFlashcardsContent(cards)
+                await saveEditedArtifact(artifact, {
+                  content: nextContent,
+                  data: {
+                    ...(artifact.data || {}),
+                    flashcards: cards
+                  }
+                }, editor.isCurrent)
+                messageApi.success(
+                  t(
+                    "playground:studio.flashcardsSaved",
+                    "Flashcards updated"
+                  )
                 )
-              )
-              modal.destroy()
-            }}
-          />,
-          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+                modal.destroy()
+              }}
+            />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          )
         ),
         ...responsiveModalProps(820),
         footer: null,
@@ -1713,28 +1796,30 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
       const modal = artifactModal.info({
         afterClose: editor.afterClose,
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <QuizArtifactEditor
-            questions={initialQuestions}
-            onSave={async (questions) => {
-              const nextContent = formatQuizContent(
-                questions,
-                artifact.title
-              )
-              await saveEditedArtifact(artifact, {
-                content: nextContent,
-                data: {
-                  ...(artifact.data || {}),
-                  questions
-                }
-              }, editor.isCurrent)
-              messageApi.success(
-                t("playground:studio.quizSaved", "Quiz updated")
-              )
-              modal.destroy()
-            }}
-          />,
-          t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <QuizArtifactEditor
+              questions={initialQuestions}
+              onSave={async (questions) => {
+                const nextContent = formatQuizContent(
+                  questions,
+                  artifact.title
+                )
+                await saveEditedArtifact(artifact, {
+                  content: nextContent,
+                  data: {
+                    ...(artifact.data || {}),
+                    questions
+                  }
+                }, editor.isCurrent)
+                messageApi.success(
+                  t("playground:studio.quizSaved", "Quiz updated")
+                )
+                modal.destroy()
+              }}
+            />,
+            t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+          )
         ),
         ...responsiveModalProps(860),
         footer: null,
@@ -1749,14 +1834,16 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     if (artifact.content && proposalVerificationArtifact) {
       openArtifactViewer({
         title: artifact.title,
-        content: renderArtifactModalContent(
-          <ProposalDeepResearchVerificationViewer
-            proposalArtifact={artifact}
-            verificationArtifact={proposalVerificationArtifact}
-          />,
-          t(
-            "playground:studio.loadingProposalVerificationViewer",
-            "Loading proposal verification..."
+        content: withProvenanceDisclosure(
+          renderArtifactModalContent(
+            <ProposalDeepResearchVerificationViewer
+              proposalArtifact={artifact}
+              verificationArtifact={proposalVerificationArtifact}
+            />,
+            t(
+              "playground:studio.loadingProposalVerificationViewer",
+              "Loading proposal verification..."
+            )
           )
         ),
         ...responsiveModalProps(980),
@@ -1770,9 +1857,10 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         title: artifact.title,
         content: (
           <div className="max-h-[70vh] space-y-4 overflow-y-auto">
-            {hasTraceableArtifactMetadata(artifact) && (
-              <TraceableArtifactDetail artifact={artifact} />
-            )}
+            <TraceableArtifactDetail
+              artifact={artifact}
+              onReviewStateChange={handleReviewStateUpdate}
+            />
             {artifact.content && (
               <div className="whitespace-pre-wrap rounded border border-border bg-surface p-3 text-sm text-text">
                 {artifact.content}
@@ -1788,21 +1876,60 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   // ── Render ──
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto">
+    <div
+      role="region"
+      aria-label={t("playground:studio.panelLabel", "Studio panel")}
+      className="flex h-full min-h-0 flex-col overflow-hidden"
+    >
       {contextHolder}
       {artifactModalContextHolder}
 
       {/* Header */}
-      <div className="flex items-start justify-between border-b border-border px-4 py-3">
-        <div>
+      <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2.5">
+        <div className="min-w-0">
           <h2 className="text-sm font-semibold text-text">
             {t("playground:studio.title", "Studio")}
           </h2>
-          <p className="mt-0.5 text-xs text-text-muted">
-            {t("playground:studio.subtitle", "Generate outputs from your sources")}
-          </p>
         </div>
         <div className="flex items-center gap-1">
+          <div
+            role="tablist"
+            aria-label={t("playground:studio.sectionTabs", "Studio sections")}
+            className="mr-1 inline-flex rounded-md border border-border bg-surface2/60 p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              role="tab"
+              data-testid="studio-tab-outputs"
+              aria-selected={studioSectionTab === "outputs"}
+              onClick={() => setStudioSectionTab("outputs")}
+              className={`rounded px-2 py-0.5 font-medium transition ${
+                studioSectionTab === "outputs"
+                  ? "bg-surface text-text shadow-sm"
+                  : "text-text-muted hover:text-text"
+              }`}
+            >
+              {t("playground:studio.outputsTab", "Outputs")}
+              {generatedArtifacts.length > 0 ? ` (${generatedArtifacts.length})` : ""}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="studio-tab-notes"
+              aria-selected={studioSectionTab === "notes"}
+              onClick={() => {
+                setStudioSectionTab("notes")
+                setNotesExpanded(true)
+              }}
+              className={`rounded px-2 py-0.5 font-medium transition ${
+                studioSectionTab === "notes"
+                  ? "bg-surface text-text shadow-sm"
+                  : "text-text-muted hover:text-text"
+              }`}
+            >
+              {t("playground:studio.notesTab", "Notes")}
+            </button>
+          </div>
           <Tooltip
             title={t(
               "playground:studio.startWorkspaceTask",
@@ -1837,6 +1964,12 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         </div>
       </div>
 
+      {/* Outputs Tab Panel */}
+      <div
+        role="tabpanel"
+        hidden={studioSectionTab !== "outputs"}
+        className="custom-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto"
+      >
       {/* Studio Options Section - Collapsible */}
       <div className="border-b border-border">
         <button
@@ -2036,112 +2169,6 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                       if (!Number.isFinite(parsed)) return
                       setNumPredict(Math.max(1, Math.min(32768, Math.round(parsed))))
                     }}
-                  />
-                </div>
-              </div>
-            </section>
-
-            <section aria-label={t("playground:studio.ragSettings", "RAG Settings")}>
-              <h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
-                {t("playground:studio.ragSettings", "RAG Settings")}
-              </h4>
-              <div className="space-y-3">
-                {summaryUsesDirectSourceGeneration && (
-                  <p className="rounded border border-border bg-surface px-2 py-1 text-[11px] text-text-muted">
-                    {t(
-                      "playground:studio.summaryDirectGenerationNote",
-                      "Summary uses the workspace summary prompt and selected source content directly. Retrieval settings below do not apply."
-                    )}
-                  </p>
-                )}
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-text-muted">
-                    {t("playground:studio.ragSearchMode", "Search Mode")}
-                  </label>
-                  <Select
-                    aria-label={t("playground:studio.ragSearchMode", "Search Mode")}
-                    size={studioControlSize}
-                    className="w-full"
-                    value={ragSearchMode}
-                    disabled={summaryUsesDirectSourceGeneration}
-                    onChange={(value) =>
-                      setRagSearchMode(value as "hybrid" | "vector" | "fts")
-                    }
-                    options={[
-                      { value: "hybrid", label: t("playground:studio.ragHybrid", "Hybrid") },
-                      { value: "vector", label: t("playground:studio.ragVector", "Vector") },
-                      { value: "fts", label: t("playground:studio.ragFts", "FTS") }
-                    ]}
-                  />
-                </div>
-                <div>
-                  <div className="mb-1 flex items-center justify-between text-xs text-text-muted">
-                    <span>{t("playground:studio.ragTopK", "Top K")}</span>
-                    <span className="font-medium text-text">{resolvedStudioTopK}</span>
-                  </div>
-                  <Slider
-                    ariaLabelForHandle={t("playground:studio.ragTopK", "Top K")}
-                    min={1}
-                    max={50}
-                    step={1}
-                    value={resolvedStudioTopK}
-                    disabled={summaryUsesDirectSourceGeneration}
-                    onChange={handleStudioTopKChange}
-                  />
-                </div>
-                <div>
-                  <div className="mb-1 flex items-center justify-between text-xs text-text-muted">
-                    <span>
-                      {t(
-                        "playground:studio.ragSimilarityThreshold",
-                        "Similarity threshold"
-                      )}
-                    </span>
-                    <span className="font-medium text-text">
-                      {studioSimilarityThreshold.toFixed(2)}
-                    </span>
-                  </div>
-                  <Slider
-                    ariaLabelForHandle={t(
-                      "playground:studio.ragSimilarityThreshold",
-                      "Similarity threshold"
-                    )}
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={studioSimilarityThreshold}
-                    disabled={summaryUsesDirectSourceGeneration}
-                    onChange={handleStudioSimilarityThresholdChange}
-                  />
-                </div>
-                <p className="text-xs text-text-muted">
-                  {t(
-                    "playground:studio.generationSettingsHelp",
-                    "Studio outputs generate an answer using the selected model and generation settings."
-                  )}
-                </p>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-text-muted">
-                    {t("playground:studio.ragEnableCitations", "Enable citations")}
-                  </span>
-                  <Switch
-                    size="small"
-                    checked={ragEnableCitations}
-                    disabled={summaryUsesDirectSourceGeneration}
-                    onChange={(checked) => setRagEnableCitations(checked)}
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-text-muted">
-                    {t("playground:studio.ragEnableReranking", "Enable reranking")}
-                  </span>
-                  <Switch
-                    size="small"
-                    checked={studioRerankingEnabled}
-                    disabled={summaryUsesDirectSourceGeneration}
-                    onChange={(checked) =>
-                      patchRagAdvancedOptions({ enable_reranking: checked })
-                    }
                   />
                 </div>
               </div>
@@ -2804,47 +2831,62 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                   options={AUDIO_FORMATS}
                 />
               </div>
-
-              <div className="rounded border border-border bg-surface/40 p-2">
-                <div className="mb-1 flex items-center justify-between">
-                  <label className="block text-xs font-medium text-text-muted">
-                    {t("playground:studio.flashcardDeck", "Flashcard Deck")}
-                  </label>
-                  <Button
-                    size={studioControlSize}
-                    onClick={() => void loadFlashcardDecks()}
-                    loading={loadingDecks}
-                  >
-                    {t("common:refresh", "Refresh")}
-                  </Button>
-                </div>
-                <Select
-                  aria-label={t("playground:studio.flashcardDeck", "Flashcard Deck")}
-                  size={studioControlSize}
-                  className="w-full"
-                  value={selectedFlashcardDeck}
-                  onChange={(value) =>
-                    setSelectedFlashcardDeck(
-                      value === "auto" ? "auto" : Number(value)
-                    )
-                  }
-                  options={[
-                    {
-                      value: "auto",
-                      label: t(
-                        "playground:studio.flashcardDeckAuto",
-                        "Auto (create new deck)"
-                      )
-                    },
-                    ...availableDecks.map((deck) => ({
-                      value: deck.id,
-                      label: deck.name
-                    }))
-                  ]}
-                />
-              </div>
               </div>
             )}
+          </div>
+          {/* ADR-145: Flashcard Deck moved out of Audio Settings into its own contextual card */}
+          <div
+            data-testid="studio-flashcard-deck-settings"
+            className="rounded-lg border border-border bg-surface/50 p-3"
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label className="block text-xs font-medium text-text">
+                {t("playground:studio.flashcardDeck", "Flashcard Deck")}
+              </label>
+              <div className="flex items-center gap-2">
+                <Link
+                  to={
+                    selectedFlashcardDeck !== "auto"
+                      ? `/flashcards?tab=review&deck_id=${encodeURIComponent(String(selectedFlashcardDeck))}&include_workspace_items=1`
+                      : "/flashcards?tab=review&include_workspace_items=1"
+                  }
+                  className="text-[11px] font-medium text-primary hover:underline"
+                >
+                  {t("playground:studio.studyInFlashcards", "Study in Flashcards ↗")}
+                </Link>
+                <Button
+                  size={studioControlSize}
+                  onClick={() => void loadFlashcardDecks()}
+                  loading={loadingDecks}
+                >
+                  {t("common:refresh", "Refresh")}
+                </Button>
+              </div>
+            </div>
+            <Select
+              aria-label={t("playground:studio.flashcardDeck", "Flashcard Deck")}
+              size={studioControlSize}
+              className="w-full"
+              value={selectedFlashcardDeck}
+              onChange={(value) =>
+                setSelectedFlashcardDeck(
+                  value === "auto" ? "auto" : Number(value)
+                )
+              }
+              options={[
+                {
+                  value: "auto",
+                  label: t(
+                    "playground:studio.flashcardDeckAuto",
+                    "Auto (create new deck)"
+                  )
+                },
+                ...availableDecks.map((deck) => ({
+                  value: deck.id,
+                  label: deck.name
+                }))
+              ]}
+            />
           </div>
             </div>
           </div>
@@ -2879,12 +2921,16 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           id="studio-generated-outputs-section"
           ref={outputListContainerRef}
           hidden={!outputsExpanded}
-          className="custom-scrollbar min-h-[10rem] overflow-y-auto px-4 pb-4"
-          style={{ maxHeight: "40vh" }}
-          onScroll={(event) => {
-            if (!useVirtualizedOutputs) return
-            setOutputListScrollTop(event.currentTarget.scrollTop)
-          }}
+          onScroll={
+            useVirtualizedOutputs
+              ? (event) => setOutputListScrollTop(event.currentTarget.scrollTop)
+              : undefined
+          }
+          className={
+            useVirtualizedOutputs
+              ? "max-h-[60vh] overflow-y-auto px-4 pb-4"
+              : "px-4 pb-4"
+          }
           data-virtualized={useVirtualizedOutputs ? "true" : "false"}
           data-testid={
             useVirtualizedOutputs
@@ -2893,15 +2939,27 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           }
         >
           {generatedArtifacts.length > 0 && (
-            <div className="mb-2 rounded border border-border bg-surface/60 px-2.5 py-2 text-[11px] text-text-muted">
-              {t(
-                "playground:studio.usageSummary",
-                "Estimated workspace usage: {{tokens}} tokens • ${{cost}}",
-                {
-                  tokens: Math.round(cumulativeUsage.tokens).toLocaleString(),
-                  cost: cumulativeUsage.costUsd.toFixed(3)
-                }
+            <div className="mb-2 space-y-1.5">
+              {generatedArtifacts.length >= 4 && (
+                <Input
+                  size="small"
+                  allowClear
+                  aria-label={t("playground:studio.filterOutputs", "Filter generated outputs")}
+                  placeholder={t("playground:studio.filterOutputsPlaceholder", "Filter outputs...")}
+                  value={outputFilterQuery}
+                  onChange={(event) => setOutputFilterQuery(event.target.value)}
+                />
               )}
+              <div className="rounded border border-border bg-surface/60 px-2.5 py-1.5 text-[11px] text-text-muted">
+                {t(
+                  "playground:studio.usageSummary",
+                  "Estimated workspace usage: {{tokens}} tokens • ${{cost}}",
+                  {
+                    tokens: Math.round(cumulativeUsage.tokens).toLocaleString(),
+                    cost: cumulativeUsage.costUsd.toFixed(3)
+                  }
+                )}
+              </div>
             </div>
           )}
           {generatedArtifacts.length === 0 ? (
@@ -2925,10 +2983,17 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                   : undefined
               }
             >
-              {visibleArtifacts.map((artifact) => {
+              {(outputFilterQuery.trim()
+                ? generatedArtifacts.filter((a) =>
+                    `${a.title} ${a.type}`.toLowerCase().includes(outputFilterQuery.trim().toLowerCase())
+                  )
+                : visibleArtifacts
+              ).map((artifact) => {
                 const Icon = ARTIFACT_TYPE_ICONS[artifact.type] || FileText
                 const StatusConfig = STATUS_ICONS[artifact.status]
                 const StatusIcon = StatusConfig.icon
+                const claimChecked = isArtifactClaimChecked(artifact)
+                const outboundTool = getArtifactOutboundToolLink(artifact)
                 const deepResearchLaunchHref =
                   buildLiteratureDeepResearchLaunchPath(artifact, {
                     workspaceId
@@ -2957,6 +3022,30 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                           <p className="truncate text-sm font-medium text-text">
                             {artifact.title}
                           </p>
+                          {artifact.version && artifact.version > 1 && (
+                            <span className="shrink-0 rounded bg-surface px-1 py-0.5 text-[10px] font-medium text-text-muted">
+                              v{artifact.version}
+                            </span>
+                          )}
+                          {artifact.status === "completed" && (
+                            <span
+                              data-testid={`studio-artifact-verification-badge-${artifact.id}`}
+                              className={`inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                                claimChecked
+                                  ? "bg-success/10 text-success"
+                                  : "bg-surface text-text-muted"
+                              }`}
+                            >
+                              {claimChecked ? (
+                                <>
+                                  <ShieldCheck className="h-2.5 w-2.5" aria-hidden="true" />
+                                  {t("playground:studio.claimCheckedBadge", "Claim-checked")}
+                                </>
+                              ) : (
+                                t("playground:studio.sourceDraftBadge", "Source draft")
+                              )}
+                            </span>
+                          )}
                           {artifact.status === "failed" ? (
                             <>
                               <Tooltip title={failedRetryLabel}>
@@ -3171,6 +3260,18 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                               <MessageCircle className="h-4 w-4" />
                             </button>
                           </Tooltip>
+                          {outboundTool && (
+                            <Tooltip title={outboundTool.label}>
+                              <Link
+                                to={outboundTool.to}
+                                data-testid={`studio-artifact-open-tool-${artifact.id}`}
+                                className="rounded p-1 text-text-muted hover:bg-surface hover:text-primary"
+                                aria-label={`${outboundTool.label}: ${artifact.title}`}
+                              >
+                                <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                              </Link>
+                            </Tooltip>
+                          )}
                           {deepResearchLaunchHref && (
                             <Tooltip
                               title={t(
@@ -3262,23 +3363,15 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           )}
           </div>
       </div>
+      </div>
 
-      {/* Quick Notes Section - Collapsible, fills remaining height */}
-      <div className="flex min-h-[220px] flex-1 flex-col">
-        {notesExpanded ? (
-          renderQuickNotesSection(() => setNotesExpanded(false))
-        ) : (
-          <button
-            type="button"
-            onClick={() => setNotesExpanded(true)}
-            className="flex w-full items-center justify-between border-t border-border px-4 py-3 text-left transition hover:bg-surface2/50"
-          >
-            <h3 className="text-xs font-semibold uppercase text-text-muted">
-              {t("playground:studio.quickNotes", "Quick Notes")}
-            </h3>
-            <ChevronDown className="h-4 w-4 text-text-muted" />
-          </button>
-        )}
+      {/* Notes Tab Panel — dedicated full-height scroll area (ADR-145) */}
+      <div
+        role="tabpanel"
+        hidden={studioSectionTab !== "notes"}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
+        {studioSectionTab === "notes" ? renderQuickNotesSection() : null}
       </div>
     </div>
   )

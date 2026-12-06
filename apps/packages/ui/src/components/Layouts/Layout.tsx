@@ -607,8 +607,8 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
             <TutorialRunner />
           </Suspense>
 
-          {/* Tutorial Prompt - shows first-visit notification */}
-          {!hideHeader && (
+          {/* Tutorial Prompt - shows first-visit notification (excluded on Research Workspace which owns its banner slot) */}
+          {!hideHeader && location.pathname !== "/research-workspace" && (
             <Suspense fallback={null}>
               <TutorialPrompt />
             </Suspense>

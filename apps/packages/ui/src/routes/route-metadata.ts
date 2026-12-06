@@ -417,11 +417,13 @@ export const ROUTE_METADATA = [
     path: "/research-workspace",
     label: "Research Workspace",
     group: "workspace",
-    surface: "labs_beta",
+    surface: "default_self_hosted",
     availability: webAndExtension,
-    nav: "secondary",
+    nav: "primary",
+    commandPalette: "show",
     requiresBackend: true,
-    rationale: "Research workspace and source orchestration route."
+    rationale:
+      "Canonical first-slice research workbench (ADR-007, ADR-145) for source corpora, grounded chat, evidence inspection, and Studio outputs."
   }),
   defineRoute({
     path: "/explainer",
@@ -1731,16 +1733,6 @@ export const ROUTE_METADATA = [
     requiresH1: false,
     h1ExceptionReason: "Pre-governance page pending heading audit.",
     rationale: "Knowledge thread route addressed by thread id."
-  }),
-  defineRoute({
-    path: "/prototype-workspaces",
-    label: "Prototype Workspaces",
-    group: "workspace",
-    surface: "labs_beta",
-    smoke: "manual",
-    requiresH1: false,
-    h1ExceptionReason: "Pre-governance page pending heading audit.",
-    rationale: "Prototype workspace experiments route."
   }),
   defineRoute({
     path: "/scheduled-tasks/results",

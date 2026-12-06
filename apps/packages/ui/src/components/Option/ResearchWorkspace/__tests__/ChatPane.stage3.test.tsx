@@ -885,7 +885,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
       renderChatPane()
       if (fullSource)
         fireEvent.click(
-          screen.getByRole("checkbox", { name: "Include full source contents" })
+          screen.getByRole("button", { name: "Full text" })
         )
       sendQuestion()
       await waitFor(() =>
@@ -920,7 +920,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
         })
       renderChatPane()
       fireEvent.click(
-        screen.getByRole("checkbox", { name: "Include full source contents" })
+        screen.getByRole("button", { name: "Full text" })
       )
       sendQuestion()
       await waitFor(() => expect(mockVersion).toHaveBeenCalledOnce())
@@ -1066,7 +1066,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
     })
     renderChatPane()
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Include full source contents" })
+      screen.getByRole("button", { name: "Full text" })
     )
     fireEvent.change(screen.getByPlaceholderText("Ask about your sources..."), {
       target: { value: "Explain" }
@@ -1321,7 +1321,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
     })
     renderChatPane()
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Include full source contents" })
+      screen.getByRole("button", { name: "Full text" })
     )
     fireEvent.change(screen.getByPlaceholderText("Ask about your sources..."), {
       target: { value: "Explain" }
@@ -1584,7 +1584,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
     renderChatPane()
 
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Include full source contents" })
+      screen.getByRole("button", { name: "Full text" })
     )
 
     const textarea = screen.getByPlaceholderText("Ask about your sources...")
@@ -1637,7 +1637,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
       target: { value: "detailed" }
     })
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Include full source contents" })
+      screen.getByRole("button", { name: "Full text" })
     )
     fireEvent.change(screen.getByLabelText("Chat message"), {
       target: { value: "How do the findings connect?" }

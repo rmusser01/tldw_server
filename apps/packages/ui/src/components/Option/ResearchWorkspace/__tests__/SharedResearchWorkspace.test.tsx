@@ -663,6 +663,7 @@ describe("SharedResearchWorkspace recipient surface", () => {
   })
 
   it("fails closed when no generation target is available", async () => {
+    fetchChatModels.mockResolvedValueOnce([])
     api.bootstrap.mockResolvedValue(
       buildBootstrap({
         generation_default: {
@@ -680,7 +681,7 @@ describe("SharedResearchWorkspace recipient surface", () => {
     ).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Open model settings" })).toHaveAttribute(
       "href",
-      "/settings/tldw"
+      "/settings/model"
     )
     expect(screen.getByRole("button", { name: "Ask shared workspace" })).toBeDisabled()
   })
@@ -725,7 +726,7 @@ describe("SharedResearchWorkspace recipient surface", () => {
     ).toBeInTheDocument()
     expect(
       screen.getByRole("link", { name: "Return to Shared with me" })
-    ).toHaveAttribute("href", "/shared-with-me")
+    ).toHaveAttribute("href", "/shared")
     expect(screen.queryByText("Queryable report")).not.toBeInTheDocument()
   })
 })
