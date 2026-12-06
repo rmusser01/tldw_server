@@ -1,12 +1,13 @@
 import React from "react"
 import { X } from "lucide-react"
+import { Button } from "@/components/Common/Button"
 import type {
   ModelRecommendation,
   ModelRecommendationAction
 } from "./model-recommendations"
 
 type Props = {
-  t: (key: string, defaultValueOrOptions?: any, options?: any) => string
+  t: (key: string, defaultValue: string) => string
   recommendations: ModelRecommendation[]
   showOpenInsights: boolean
   onOpenInsights: () => void
@@ -31,57 +32,64 @@ export const ModelRecommendationsPanel: React.FC<Props> = ({
       role="status"
       aria-live="polite"
       data-testid="model-recommendations-panel"
-      className="mt-1 space-y-2 rounded-md border border-primary/30 bg-primary/10 px-2 py-2"
+      className="mt-1 space-y-2 rounded-md border border-primary/30 bg-primary/10 px-2 py-2 [overflow-wrap:anywhere]"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wide text-primaryStrong">
-        <span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="min-w-0 text-label font-semibold uppercase text-text-muted">
           {t("playground:composer.recommendationsTitle", "Model recommendations")}
         </span>
         {showOpenInsights && (
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             onClick={onOpenInsights}
-            className="rounded border border-primary/40 bg-surface px-2 py-0.5 text-[10px] font-medium text-primaryStrong hover:bg-primary/10"
+            className="min-w-0 max-w-full"
           >
-            {t("playground:composer.recommendationsOpenInsights", "Open insights")}
-          </button>
+            <span className="min-w-0 text-caption">
+              {t("playground:composer.recommendationsOpenInsights", "Open insights")}
+            </span>
+          </Button>
         )}
       </div>
       {recommendations.map((recommendation) => (
         <div
           key={recommendation.id}
           data-testid={`model-recommendation-${recommendation.id}`}
-          className="flex items-start justify-between gap-2 rounded border border-primary/20 bg-surface/80 px-2 py-1.5 text-xs text-primaryStrong"
+          className="flex flex-wrap items-start gap-2 rounded border border-primary/20 bg-surface/80 px-2 py-1.5"
         >
-          <div className="min-w-0">
-            <p className="font-medium text-text">{recommendation.title}</p>
-            <p className="mt-0.5 text-[11px] leading-4 text-text-muted">
+          <div className="min-w-0 flex-1 basis-36">
+            <p className="text-body font-medium text-text">{recommendation.title}</p>
+            <p className="mt-0.5 text-caption text-text-muted">
               {recommendation.reason}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <button
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               onClick={() => onRunAction(recommendation.action)}
-              className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-[11px] font-medium text-primaryStrong hover:bg-primary/10"
+              className="min-w-0 max-w-full"
             >
-              {getActionLabel(recommendation.action)}
-            </button>
-            <button
+              <span className="min-w-0 text-caption">
+                {getActionLabel(recommendation.action)}
+              </span>
+            </Button>
+            <Button
               type="button"
+              variant="ghost"
+              size="sm"
+              iconOnly
               onClick={() => onDismiss(recommendation.id)}
-              aria-label={t(
+              ariaLabel={t(
                 "playground:composer.recommendationDismiss",
                 "Dismiss recommendation"
-              ) as string}
-              title={t(
-                "playground:composer.recommendationDismiss",
-                "Dismiss recommendation"
-              ) as string}
-              className="rounded border border-border px-1.5 py-0.5 text-text-subtle hover:bg-surface2 hover:text-text"
+              )}
+              className="shrink-0"
             >
               <X className="h-3 w-3" aria-hidden="true" />
-            </button>
+            </Button>
           </div>
         </div>
       ))}
