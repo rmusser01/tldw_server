@@ -301,6 +301,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   completed_at TIMESTAMPTZ
 );
 
+-- Existing tables retain their old columns when CREATE TABLE IF NOT EXISTS is replayed.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS batch_group TEXT;
 CREATE INDEX IF NOT EXISTS idx_jobs_lookup
   ON jobs(domain, queue, status, available_at, priority, created_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
@@ -404,6 +406,7 @@ CREATE TABLE IF NOT EXISTS jobs_archive (
   completed_at TIMESTAMPTZ,
   archived_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS batch_group TEXT;
 CREATE INDEX IF NOT EXISTS idx_jobs_archive_migration
   ON jobs_archive(
     domain,
@@ -1643,7 +1646,6 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                 f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_code TEXT")
                 f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_class TEXT")
                 f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_stack JSONB")
-                f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS batch_group TEXT")
                 f.execute(
                     """
                     DO $$
@@ -1668,7 +1670,6 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                 try:
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS payload_compressed BYTEA")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS result_compressed BYTEA")
-                    f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS batch_group TEXT")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS owner_user_id TEXT")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS completion_token TEXT")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS failure_streak_code TEXT")

@@ -818,11 +818,12 @@ Export a character in various formats, optionally including attached world books
 
 **Endpoint:** `GET /api/v1/characters/{character_id}/export`
 
-**Query Parameters:**
-- `format` (string, default: `"json"`): Export format. Supported values: `"v3"` (Character Card V3), `"v2"` (Character Card V2), `"json"` (raw JSON from DB)
-- `include_world_books` (bool, default: `false`): Include world book data and entries in the export
+**Query parameters**
 
-For `format=v3`, the response follows the Character Card V3 spec structure with fields under `data` (e.g., `name`, `description`, `personality`, `first_mes`, etc.). For `format=v2`, it returns a simplified V2 structure. For `format=json`, it returns the raw character record (with binary image, if present, encoded as Base64 under `character_image`).
+- `format` defaults to `v3`. Other values are `v2` for a V2 JSON card, `json` for the raw character record, and `png` for a PNG carrying V2 metadata.
+- `include_world_books=true` includes the character’s enabled attached books and their entries under `world_books`. The default is `false`. V2 and PNG carry current attachment IDs in `data.extensions.world_book_links`. A card with no local attachment retains any imported link hints. Only local attachments supply book content. To add those books to a different library, use the world-book import and attachment endpoints.
+
+Both card versions put character fields under `data`. A stored avatar is available as Base64 in `data.char_image` and the top-level `character_image` alias. V3 import also accepts the historical `data.image` alias and image data URIs. Raw JSON carries the avatar under `character_image`. PNG uses the avatar as its image and embeds the V2 card in the `chara` metadata entry.
 
 Example (V3):
 ```json

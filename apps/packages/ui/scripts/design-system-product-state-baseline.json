@@ -440,61 +440,6 @@
     "migrationQueue": "shared-product-state"
   },
   {
-    "id": "antd-product-state-import:src/components/Quiz/tabs/GenerateTab.tsx:Alert#antd-alert-generatetab-type-error-line-1043-1m52ony",
-    "path": "src/components/Quiz/tabs/GenerateTab.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Alert",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Alert product-state UI in src/components/Quiz/tabs/GenerateTab.tsx before the stable duplicate-id guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
-    "id": "antd-product-state-import:src/components/Quiz/tabs/GenerateTab.tsx:Alert#antd-alert-generatetab-type-error-line-1075-iqdnnz",
-    "path": "src/components/Quiz/tabs/GenerateTab.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Alert",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Alert product-state UI in src/components/Quiz/tabs/GenerateTab.tsx before the stable duplicate-id guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
-    "id": "antd-product-state-import:src/components/Quiz/tabs/GenerateTab.tsx:Alert#antd-alert-generatetab-type-error-line-981-136b1tu",
-    "path": "src/components/Quiz/tabs/GenerateTab.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Alert",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Alert product-state UI in src/components/Quiz/tabs/GenerateTab.tsx before the stable duplicate-id guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
-    "id": "antd-product-state-import:src/components/Quiz/tabs/GenerateTab.tsx:Alert#antd-alert-generatetab-type-info-line-955-1lp3rl5",
-    "path": "src/components/Quiz/tabs/GenerateTab.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Alert",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Alert product-state UI in src/components/Quiz/tabs/GenerateTab.tsx before the stable duplicate-id guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
-    "id": "antd-product-state-import:src/components/Quiz/tabs/GenerateTab.tsx:Alert#antd-alert-generatetab-type-warning-line-1099-55lrj3",
-    "path": "src/components/Quiz/tabs/GenerateTab.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Alert",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Alert product-state UI in src/components/Quiz/tabs/GenerateTab.tsx before the stable duplicate-id guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
     "id": "antd-product-state-import:src/components/Quiz/tabs/ManageTab.tsx:Alert#antd-alert-managetab-type-info-line-1747-1xm403l",
     "path": "src/components/Quiz/tabs/ManageTab.tsx",
     "rule": "antd-product-state-import",

@@ -84,3 +84,33 @@ def test_postgres_pack_by_user_lookup_allows_review_to_reach_validation(
     finally:
         db.close_connection()
         backend.get_pool().close_all()
+
+
+
+@pytest.mark.integration
+def test_postgres_capability_page_counts_live_assets(pg_database_config: DatabaseConfig) -> None:
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(db_path=":memory:", client_id="visual-capabilities", backend=backend)
+    try:
+        persona = db.create_persona_profile({"user_id": "1", "name": "Visual capabilities"})
+        for title in ("First", "Second"):
+            pack = db.create_persona_visual_pack(persona_id=persona, user_id="1", title=title)
+            db.create_persona_visual_asset(
+                pack_id=pack["id"], persona_id=persona, user_id="1", asset_role="frame",
+                storage_key=f"{pack['id']}/frame.png", original_filename="frame.png", mime_type="image/png",
+                byte_size=1, checksum_sha256="b" * 64,
+            )
+        pages = [
+            db.persona_state_store.list_persona_visual_capability_packs(
+                persona_id=persona, user_id="1", draft_limit=1, draft_offset=offset
+            )
+            for offset in (0, 1, 2)
+        ]
+        assert sorted((row["title"], row["assets_count"]) for page, _ in pages for row in page) == [
+            ("First", 1), ("Second", 1),
+        ]
+        assert [has_more for _, has_more in pages] == [True, False, False]
+        assert pages[-1][0] == []
+    finally:
+        db.close_all_connections()
+        backend.get_pool().close_all()

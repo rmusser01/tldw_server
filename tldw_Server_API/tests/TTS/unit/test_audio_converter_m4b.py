@@ -23,6 +23,13 @@ def test_build_ffmetadata_includes_chapters_and_metadata():
     assert "title=Chapter 2" in meta
 
 
+@pytest.mark.parametrize("character", ["=", ";", "#", "\\", "\r", "\n"])
+def test_build_ffmetadata_escapes_reserved_characters_in_all_tags(character):
+    value = f" a{character}b "
+    meta = AudioConverter._build_ffmetadata([value], [250], {"title": value, "artist": value})
+    assert meta.count(f"= a\\{character}b \n") == 3
+
+
 def test_build_ffmetadata_clamps_min_duration():
     meta = AudioConverter._build_ffmetadata(["Only"], [0], None)
     assert "START=0" in meta
