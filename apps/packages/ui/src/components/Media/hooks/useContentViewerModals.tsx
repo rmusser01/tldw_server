@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { message } from 'antd'
 import { bgRequest } from '@/services/background-proxy'
+import {
+  mediaFilePath,
+  mediaFileTokenPath,
+  watchlistSourcePath
+} from '@/services/tldw/media-paths'
 import { downloadBlob } from '@/utils/download-blob'
 import type { MediaResultItem } from '../types'
 
@@ -30,6 +35,7 @@ interface DocumentIntelligencePanelState<T = any> {
   loading: boolean
   error: string | null
   data: T[]
+  loaded: boolean
 }
 
 type DocumentIntelligencePanelsState = Record<
@@ -66,20 +72,11 @@ const REINGEST_CRON_BY_PRESET: Record<ReingestSchedulePreset, string> = {
 
 const createDefaultDocumentIntelligencePanels =
   (): DocumentIntelligencePanelsState => ({
-    outline: { loading: false, error: null, data: [] },
-    insights: { loading: false, error: null, data: [] },
-    references: { loading: false, error: null, data: [] },
-    figures: { loading: false, error: null, data: [] },
-    annotations: { loading: false, error: null, data: [] }
-  })
-
-const createLoadingDocumentIntelligencePanels =
-  (): DocumentIntelligencePanelsState => ({
-    outline: { loading: true, error: null, data: [] },
-    insights: { loading: true, error: null, data: [] },
-    references: { loading: true, error: null, data: [] },
-    figures: { loading: true, error: null, data: [] },
-    annotations: { loading: true, error: null, data: [] }
+    outline: { loading: false, error: null, data: [], loaded: false },
+    insights: { loading: false, error: null, data: [], loaded: false },
+    references: { loading: false, error: null, data: [], loaded: false },
+    figures: { loading: false, error: null, data: [], loaded: false },
+    annotations: { loading: false, error: null, data: [], loaded: false }
   })
 
 const getErrorStatusCode = (error: unknown): number | null => {
@@ -271,8 +268,14 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     useState<MediaAnnotationColor>('yellow')
   const [annotationCreating, setAnnotationCreating] = useState(false)
   const [annotationUpdatingId, setAnnotationUpdatingId] = useState<string | null>(null)
+  const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null)
+  const [editingAnnotationNote, setEditingAnnotationNote] = useState('')
+  const [editingAnnotationColor, setEditingAnnotationColor] =
+    useState<MediaAnnotationColor>('yellow')
+  const [confirmDeleteAnnotationId, setConfirmDeleteAnnotationId] = useState<string | null>(null)
   const [annotationDeletingId, setAnnotationDeletingId] = useState<string | null>(null)
   const [annotationSyncing, setAnnotationSyncing] = useState(false)
+  const [referencesEnriched, setReferencesEnriched] = useState(false)
 
   // Embedded media state
   const [embeddedMediaUrl, setEmbeddedMediaUrl] = useState<string | null>(null)
@@ -297,6 +300,11 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     setAnnotationManualText('')
     setAnnotationDraftNote('')
     setAnnotationDraftColor('yellow')
+    setEditingAnnotationId(null)
+    setEditingAnnotationNote('')
+    setEditingAnnotationColor('yellow')
+    setConfirmDeleteAnnotationId(null)
+    setReferencesEnriched(false)
   }, [selectedMediaId, selectedMedia?.kind])
 
   const sourceUrlForScheduling = useMemo(() => {
@@ -353,7 +361,8 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
           annotations: {
             loading: false,
             error: null,
-            data: nextRows
+            data: nextRows,
+            loaded: true
           }
         }
       })
@@ -369,139 +378,171 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     setAnnotationDraftColor('yellow')
   }, [])
 
-  // Fetch document intelligence
+  // Fetch a single document intelligence tab lazily on demand (never auto-fires POST /insights)
+  const fetchDocumentIntelligenceTab = useCallback(
+    async (
+      tab: DocumentIntelligenceTab,
+      options?: { enrichReferences?: boolean }
+    ) => {
+      if (!selectedMediaId || isNote) return
+      const encodedMediaId = encodeURIComponent(selectedMediaId)
+
+      setDocumentIntelligencePanels((prev) => ({
+        ...prev,
+        [tab]: {
+          ...prev[tab],
+          loading: true,
+          error: null
+        }
+      }))
+
+      const handleTabError = (error: unknown) => {
+        const statusCode = getErrorStatusCode(error)
+        if (statusCode === 404 || statusCode === 410) {
+          setDocumentIntelligencePanels((prev) => ({
+            ...prev,
+            [tab]: { loading: false, error: null, data: [], loaded: true }
+          }))
+          return
+        }
+        const detail =
+          (error as { message?: string })?.message?.trim() ||
+          t('review:mediaPage.intelligenceLoadError', {
+            defaultValue: 'Unable to load this panel. Try again.'
+          })
+        setDocumentIntelligencePanels((prev) => ({
+          ...prev,
+          [tab]: {
+            loading: false,
+            error:
+              statusCode === 422
+                ? detail
+                : t('review:mediaPage.intelligenceLoadError', {
+                    defaultValue: 'Unable to load this panel. Try again.'
+                  }),
+            data: [],
+            loaded: true
+          }
+        }))
+      }
+
+      try {
+        if (tab === 'outline') {
+          const response = await bgRequest<any>({
+            path: `/api/v1/media/${encodedMediaId}/outline` as any,
+            method: 'GET' as any
+          })
+          setDocumentIntelligencePanels((prev) => ({
+            ...prev,
+            outline: {
+              loading: false,
+              error: null,
+              data: Array.isArray(response?.entries) ? response.entries : [],
+              loaded: true
+            }
+          }))
+        } else if (tab === 'insights') {
+          const response = await bgRequest<any>({
+            path: `/api/v1/media/${encodedMediaId}/insights` as any,
+            method: 'POST' as any,
+            body: {}
+          })
+          setDocumentIntelligencePanels((prev) => ({
+            ...prev,
+            insights: {
+              loading: false,
+              error: null,
+              data: Array.isArray(response?.insights) ? response.insights : [],
+              loaded: true
+            }
+          }))
+        } else if (tab === 'references') {
+          const shouldEnrich = Boolean(options?.enrichReferences)
+          const response = await bgRequest<any>({
+            path: `/api/v1/media/${encodedMediaId}/references?enrich=${shouldEnrich ? 'true' : 'false'}&limit=25` as any,
+            method: 'GET' as any
+          })
+          if (shouldEnrich) {
+            setReferencesEnriched(true)
+          }
+          setDocumentIntelligencePanels((prev) => ({
+            ...prev,
+            references: {
+              loading: false,
+              error: null,
+              data: Array.isArray(response?.references) ? response.references : [],
+              loaded: true
+            }
+          }))
+        } else if (tab === 'figures') {
+          const response = await bgRequest<any>({
+            path: `/api/v1/media/${encodedMediaId}/figures?min_size=50` as any,
+            method: 'GET' as any
+          })
+          setDocumentIntelligencePanels((prev) => ({
+            ...prev,
+            figures: {
+              loading: false,
+              error: null,
+              data: Array.isArray(response?.figures) ? response.figures : [],
+              loaded: true
+            }
+          }))
+        } else if (tab === 'annotations') {
+          const response = await bgRequest<any>({
+            path: `/api/v1/media/${encodedMediaId}/annotations` as any,
+            method: 'GET' as any
+          })
+          setDocumentIntelligencePanels((prev) => ({
+            ...prev,
+            annotations: {
+              loading: false,
+              error: null,
+              data: Array.isArray(response?.annotations) ? response.annotations : [],
+              loaded: true
+            }
+          }))
+        }
+        setLoadedDocumentIntelligenceMediaId(selectedMediaId)
+      } catch (error) {
+        handleTabError(error)
+      }
+    },
+    [isNote, selectedMediaId, t]
+  )
+
   const fetchDocumentIntelligence = useCallback(async () => {
-    if (!selectedMediaId || isNote) return
-    const encodedMediaId = encodeURIComponent(selectedMediaId)
-    setDocumentIntelligencePanels(createLoadingDocumentIntelligencePanels())
+    await fetchDocumentIntelligenceTab(activeIntelligenceTab, {
+      enrichReferences: activeIntelligenceTab === 'references' ? referencesEnriched : false
+    })
+  }, [activeIntelligenceTab, fetchDocumentIntelligenceTab, referencesEnriched])
 
-    const results = await Promise.allSettled([
-      bgRequest<any>({
-        path: `/api/v1/media/${encodedMediaId}/outline` as any,
-        method: 'GET' as any
-      }),
-      bgRequest<any>({
-        path: `/api/v1/media/${encodedMediaId}/insights` as any,
-        method: 'POST' as any,
-        body: {}
-      }),
-      bgRequest<any>({
-        path: `/api/v1/media/${encodedMediaId}/references?enrich=true&limit=25` as any,
-        method: 'GET' as any
-      }),
-      bgRequest<any>({
-        path: `/api/v1/media/${encodedMediaId}/figures?min_size=50` as any,
-        method: 'GET' as any
-      }),
-      bgRequest<any>({
-        path: `/api/v1/media/${encodedMediaId}/annotations` as any,
-        method: 'GET' as any
-      })
-    ])
+  const generateDocumentInsights = useCallback(async () => {
+    await fetchDocumentIntelligenceTab('insights')
+  }, [fetchDocumentIntelligenceTab])
 
-    const nextPanels = createDefaultDocumentIntelligencePanels()
-    const assignError = (tab: DocumentIntelligenceTab, error: unknown) => {
-      const statusCode = getErrorStatusCode(error)
-      if (statusCode === 404 || statusCode === 410 || statusCode === 422) {
-        nextPanels[tab] = { loading: false, error: null, data: [] }
-        return
-      }
-      nextPanels[tab] = {
-        loading: false,
-        error: t('review:mediaPage.intelligenceLoadError', {
-          defaultValue: 'Unable to load this panel. Try again.'
-        }),
-        data: []
-      }
-    }
+  const enrichDocumentReferences = useCallback(async () => {
+    await fetchDocumentIntelligenceTab('references', { enrichReferences: true })
+  }, [fetchDocumentIntelligenceTab])
 
-    const [
-      outlineResult,
-      insightsResult,
-      referencesResult,
-      figuresResult,
-      annotationsResult
-    ] = results
-
-    if (outlineResult.status === 'fulfilled') {
-      nextPanels.outline = {
-        loading: false,
-        error: null,
-        data: Array.isArray(outlineResult.value?.entries)
-          ? outlineResult.value.entries
-          : []
-      }
-    } else {
-      assignError('outline', outlineResult.reason)
-    }
-
-    if (insightsResult.status === 'fulfilled') {
-      nextPanels.insights = {
-        loading: false,
-        error: null,
-        data: Array.isArray(insightsResult.value?.insights)
-          ? insightsResult.value.insights
-          : []
-      }
-    } else {
-      assignError('insights', insightsResult.reason)
-    }
-
-    if (referencesResult.status === 'fulfilled') {
-      nextPanels.references = {
-        loading: false,
-        error: null,
-        data: Array.isArray(referencesResult.value?.references)
-          ? referencesResult.value.references
-          : []
-      }
-    } else {
-      assignError('references', referencesResult.reason)
-    }
-
-    if (figuresResult.status === 'fulfilled') {
-      nextPanels.figures = {
-        loading: false,
-        error: null,
-        data: Array.isArray(figuresResult.value?.figures)
-          ? figuresResult.value.figures
-          : []
-      }
-    } else {
-      assignError('figures', figuresResult.reason)
-    }
-
-    if (annotationsResult.status === 'fulfilled') {
-      nextPanels.annotations = {
-        loading: false,
-        error: null,
-        data: Array.isArray(annotationsResult.value?.annotations)
-          ? annotationsResult.value.annotations
-          : []
-      }
-    } else {
-      assignError('annotations', annotationsResult.reason)
-    }
-
-    setDocumentIntelligencePanels(nextPanels)
-    setLoadedDocumentIntelligenceMediaId(selectedMediaId)
-  }, [isNote, selectedMediaId, t])
-
-  const fetchDocumentIntelligenceRef = useRef(fetchDocumentIntelligence)
+  const fetchDocumentIntelligenceTabRef = useRef(fetchDocumentIntelligenceTab)
   useEffect(() => {
-    fetchDocumentIntelligenceRef.current = fetchDocumentIntelligence
-  }, [fetchDocumentIntelligence])
+    fetchDocumentIntelligenceTabRef.current = fetchDocumentIntelligenceTab
+  }, [fetchDocumentIntelligenceTab])
 
-  // Auto-fetch intelligence when section is expanded
+  // Auto-fetch ONLY the active read-only tab when section is expanded (never auto-POST /insights)
   useEffect(() => {
     if (intelligenceSectionCollapsed) return
     if (!selectedMediaId || isNote) return
-    if (loadedDocumentIntelligenceMediaId === selectedMediaId) return
-    void fetchDocumentIntelligenceRef.current()
+    if (activeIntelligenceTab === 'insights') return
+    const panel = documentIntelligencePanels[activeIntelligenceTab]
+    if (panel?.loaded || panel?.loading) return
+    void fetchDocumentIntelligenceTabRef.current(activeIntelligenceTab)
   }, [
+    activeIntelligenceTab,
+    documentIntelligencePanels,
     intelligenceSectionCollapsed,
     isNote,
-    loadedDocumentIntelligenceMediaId,
     selectedMediaId
   ])
 
@@ -609,16 +650,27 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     t
   ])
 
+  const startEditAnnotation = useCallback((annotation: MediaAnnotationEntry) => {
+    setEditingAnnotationId(annotation.id)
+    setEditingAnnotationNote(annotation.note || '')
+    setEditingAnnotationColor(annotation.color || 'yellow')
+    setConfirmDeleteAnnotationId(null)
+  }, [])
+
+  const cancelEditAnnotation = useCallback(() => {
+    setEditingAnnotationId(null)
+    setEditingAnnotationNote('')
+    setEditingAnnotationColor('yellow')
+  }, [])
+
   const handleUpdateAnnotationNote = useCallback(
-    async (annotation: MediaAnnotationEntry) => {
+    async (
+      annotation: MediaAnnotationEntry,
+      overrides?: { note?: string; color?: MediaAnnotationColor }
+    ) => {
       if (!selectedMediaId || isNote) return
-      const nextNote = window.prompt(
-        t('review:mediaPage.annotationEditPrompt', {
-          defaultValue: 'Update annotation note'
-        }),
-        annotation.note || ''
-      )
-      if (nextNote == null) return
+      const nextNote = overrides?.note ?? editingAnnotationNote
+      const nextColor = overrides?.color ?? editingAnnotationColor
 
       setAnnotationUpdatingId(annotation.id)
       try {
@@ -626,10 +678,13 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
           path: `/api/v1/media/${encodeURIComponent(selectedMediaId)}/annotations/${encodeURIComponent(annotation.id)}` as any,
           method: 'PUT' as any,
           headers: { 'Content-Type': 'application/json' },
-          body: { note: nextNote }
+          body: { note: nextNote, color: nextColor }
         })
         setAnnotationPanelEntries((prev) =>
           prev.map((entry) => (entry.id === annotation.id ? updated : entry))
+        )
+        setEditingAnnotationId((current) =>
+          current === annotation.id ? null : current
         )
       } catch (error) {
         console.error('Failed to update annotation:', error)
@@ -642,7 +697,14 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
         setAnnotationUpdatingId(null)
       }
     },
-    [isNote, selectedMediaId, setAnnotationPanelEntries, t]
+    [
+      editingAnnotationColor,
+      editingAnnotationNote,
+      isNote,
+      selectedMediaId,
+      setAnnotationPanelEntries,
+      t
+    ]
   )
 
   const handleDeleteAnnotation = useCallback(
@@ -657,6 +719,9 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
         })
         setAnnotationPanelEntries((prev) =>
           prev.filter((entry) => entry.id !== annotationId)
+        )
+        setConfirmDeleteAnnotationId((current) =>
+          current === annotationId ? null : current
         )
       } catch (error) {
         console.error('Failed to delete annotation:', error)
@@ -862,6 +927,7 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
     setScheduleRefreshSubmitting(true)
+    let createdSourceId: number | null = null
     try {
       const createdSource = await bgRequest<{ id?: number | string }>({
         path: '/api/v1/watchlists/sources' as any,
@@ -878,6 +944,7 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
       if (!Number.isFinite(sourceId) || sourceId <= 0) {
         throw new Error('Invalid watchlist source id')
       }
+      createdSourceId = sourceId
 
       await bgRequest({
         path: '/api/v1/watchlists/jobs' as any,
@@ -898,11 +965,17 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
       })
       message.success(
         t('review:mediaPage.scheduleRefreshSuccess', {
-          defaultValue: 'Scheduled source refresh monitor.'
+          defaultValue: 'Scheduled source refresh monitor. Manage it in Watchlists.'
         })
       )
       setScheduleRefreshModalOpen(false)
     } catch (error) {
+      if (createdSourceId != null) {
+        void bgRequest({
+          path: watchlistSourcePath(createdSourceId),
+          method: 'DELETE'
+        }).catch(() => undefined)
+      }
       console.error('Failed to schedule source refresh:', error)
       message.error(
         t('review:mediaPage.scheduleRefreshFailed', {
@@ -964,7 +1037,13 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     mediaPlayerRef.current = player
   }, [releaseMediaPlayer])
 
-  // Load embedded media file
+  const tRef = useRef(t)
+  tRef.current = t
+
+  // Embedded media: prefer Range-capable stream token URL when >64 MiB; otherwise 64 MiB Blob preview
+  const [embeddedMediaTooLarge, setEmbeddedMediaTooLarge] = useState(false)
+  const [embeddedMediaStreamUrl, setEmbeddedMediaStreamUrl] = useState<string | null>(null)
+
   useEffect(() => {
     const revokeObjectUrl = () => {
       if (
@@ -979,6 +1058,8 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
 
     releaseMediaPlayer(mediaPlayerRef.current)
     setEmbeddedMediaError(null)
+    setEmbeddedMediaTooLarge(false)
+    setEmbeddedMediaStreamUrl(null)
     setEmbeddedMediaLoading(false)
     setEmbeddedMediaUrl(null)
     revokeObjectUrl()
@@ -993,15 +1074,49 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     setEmbeddedMediaLoading(true)
 
     ;(async () => {
+      const MAX_BLOB_PREVIEW_BYTES = 64 * 1024 * 1024
+      const knownFileSize = Number(
+        mediaDetail?.file_size ??
+          mediaDetail?.metadata?.file_size ??
+          selectedMedia?.raw?.file_size ??
+          0
+      )
+      const tryStreamToken = async (): Promise<boolean> => {
+        try {
+          const tokenResp = await bgRequest<{
+            stream_url?: string
+            url?: string
+            token?: string
+          }>({
+            path: mediaFileTokenPath(selectedMediaId),
+            method: 'POST',
+            abortSignal: controller.signal
+          })
+          if (controller.signal.aborted) return true
+          const streamUrl = tokenResp?.stream_url || tokenResp?.url
+          if (typeof streamUrl === 'string' && streamUrl.trim().length > 0) {
+            setEmbeddedMediaStreamUrl(streamUrl)
+            setEmbeddedMediaUrl(streamUrl)
+            return true
+          }
+        } catch {
+          // Stream token unavailable on server
+        }
+        return false
+      }
+
       try {
+        // When known size exceeds the 64 MiB in-memory Blob budget, stream directly via Range token
+        if (Number.isFinite(knownFileSize) && knownFileSize > MAX_BLOB_PREVIEW_BYTES) {
+          if (await tryStreamToken()) return
+        }
+
         const fileBuffer = await bgRequest<ArrayBuffer>({
           path: `/api/v1/media/${selectedMediaId}/file` as any,
           method: 'GET' as any,
           responseType: 'arrayBuffer',
           abortSignal: controller.signal,
-          // ponytail: authenticated Blob preview capped at 64 MiB; use a secure
-          // streaming URL when that transport exists (TASK-13450).
-          maxResponseBytes: 64 * 1024 * 1024
+          maxResponseBytes: MAX_BLOB_PREVIEW_BYTES
         })
         if (controller.signal.aborted) return
 
@@ -1024,10 +1139,22 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
         setEmbeddedMediaUrl(objectUrl)
       } catch (error) {
         if (controller.signal.aborted) return
+        const tooLarge = (error as { code?: string })?.code === 'RESPONSE_TOO_LARGE'
+        if (tooLarge && (await tryStreamToken())) {
+          return
+        }
+        if (controller.signal.aborted) return
         console.debug('Failed to load embedded media file', error)
-        setEmbeddedMediaError((error as { code?: string })?.code === 'RESPONSE_TOO_LARGE'
-          ? 'This file exceeds the 64 MiB embedded preview limit.'
-          : 'Unable to load media preview.')
+        setEmbeddedMediaTooLarge(tooLarge)
+        setEmbeddedMediaError(
+          tooLarge
+            ? tRef.current('review:mediaPage.embeddedMediaTooLarge', {
+                defaultValue: 'This file exceeds the 64 MiB embedded preview limit.'
+              })
+            : tRef.current('review:mediaPage.embeddedMediaLoadFailed', {
+                defaultValue: 'Unable to load media preview.'
+              })
+        )
       } finally {
         if (!controller.signal.aborted) {
           setEmbeddedMediaLoading(false)
@@ -1041,6 +1168,30 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
       revokeObjectUrl()
     }
   }, [embeddedMediaMimeType, selectedMediaId, shouldShowEmbeddedPlayer, releaseMediaPlayer])
+
+  const handleDownloadOriginalFile = useCallback(async () => {
+    if (!selectedMediaId || isNote) return
+    if (embeddedMediaStreamUrl && typeof window !== 'undefined') {
+      window.open(embeddedMediaStreamUrl, '_blank', 'noopener,noreferrer')
+      return
+    }
+    try {
+      const tokenResp = await bgRequest<{ stream_url?: string; url?: string }>({
+        path: mediaFileTokenPath(selectedMediaId),
+        method: 'POST'
+      })
+      const streamUrl = tokenResp?.stream_url || tokenResp?.url
+      if (streamUrl && typeof window !== 'undefined') {
+        window.open(streamUrl, '_blank', 'noopener,noreferrer')
+        return
+      }
+    } catch {
+      // Fall back to direct file path download
+    }
+    if (typeof window !== 'undefined') {
+      window.open(mediaFilePath(selectedMediaId), '_blank', 'noopener,noreferrer')
+    }
+  }, [embeddedMediaStreamUrl, isNote, selectedMediaId])
 
   // Show diff handler
   const handleShowDiff = useCallback(
@@ -1101,6 +1252,9 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     intelligenceSectionCollapsed,
     activeDocumentIntelligencePanel,
     fetchDocumentIntelligence,
+    generateDocumentInsights,
+    enrichDocumentReferences,
+    referencesEnriched,
     // Annotations
     annotationSelectionText,
     annotationManualText,
@@ -1111,6 +1265,15 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     setAnnotationDraftColor,
     annotationCreating,
     annotationUpdatingId,
+    editingAnnotationId,
+    editingAnnotationNote,
+    setEditingAnnotationNote,
+    editingAnnotationColor,
+    setEditingAnnotationColor,
+    startEditAnnotation,
+    cancelEditAnnotation,
+    confirmDeleteAnnotationId,
+    setConfirmDeleteAnnotationId,
     annotationDeletingId,
     annotationSyncing,
     annotationPanelEntries,
@@ -1130,7 +1293,9 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     embeddedMediaUrl,
     embeddedMediaLoading,
     embeddedMediaError,
+    embeddedMediaTooLarge,
     embeddedMediaMimeType,
+    handleDownloadOriginalFile,
     mediaPlayerRef,
     setMediaPlayerRef,
     // Developer tools

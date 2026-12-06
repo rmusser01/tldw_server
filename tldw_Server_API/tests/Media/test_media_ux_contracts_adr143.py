@@ -1,0 +1,260 @@
+"""Contract tests for ADR-143 Media Library UX backend endpoints."""
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+from tldw_Server_API.app.api.v1.endpoints.media import collections as collections_ep
+from tldw_Server_API.app.api.v1.endpoints.media import file as file_ep
+from tldw_Server_API.app.api.v1.endpoints.media import listing as listing_ep
+from tldw_Server_API.app.api.v1.endpoints.media import reading_progress as progress_ep
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.media_database_impl import MediaDatabase
+
+
+@pytest.fixture
+def media_db(tmp_path):
+    db = MediaDatabase(db_path=str(tmp_path / "media.db"), client_id="test_adr143")
+    yield db
+    db.close_connection()
+
+
+@pytest.fixture
+def collections_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
+    db = CollectionsDatabase(user_id="42")
+    yield db
+
+
+def _test_user() -> User:
+    return User(id=42, username="tester", email="tester@example.com", is_active=True)
+
+
+def test_batch_reading_progress_endpoint(media_db):
+    m1, _, _ = media_db.add_media_with_keywords(
+        title="Doc One",
+        content="Hello world one",
+        media_type="pdf",
+        url="https://example.com/1",
+    )
+    m2, _, _ = media_db.add_media_with_keywords(
+        title="Doc Two",
+        content="Hello world two",
+        media_type="pdf",
+        url="https://example.com/2",
+    )
+    m3, _, _ = media_db.add_media_with_keywords(
+        title="Doc Three",
+        content="Hello world three",
+        media_type="pdf",
+        url="https://example.com/3",
+    )
+
+    app = FastAPI()
+    app.include_router(progress_ep.router, prefix="/api/v1/media")
+    app.dependency_overrides[get_media_db_for_user] = lambda: media_db
+    app.dependency_overrides[get_request_user] = _test_user
+
+    client = TestClient(app)
+
+    r_put = client.put(
+        f"/api/v1/media/{m1}/progress",
+        json={"current_page": 5, "total_pages": 10, "zoom_level": 100, "view_mode": "single"},
+    )
+    assert r_put.status_code == 200
+
+    r_put2 = client.put(
+        f"/api/v1/media/{m2}/progress",
+        json={
+            "current_page": 1,
+            "total_pages": 1,
+            "zoom_level": 100,
+            "view_mode": "single",
+            "percentage": 72.5,
+        },
+    )
+    assert r_put2.status_code == 200
+
+    r_batch = client.post(
+        "/api/v1/media/progress/batch",
+        json={"media_ids": [m1, m2, m3, 999999]},
+    )
+    assert r_batch.status_code == 200
+    payload = r_batch.json()
+    assert str(m1) in payload["progress"]
+    assert payload["progress"][str(m1)]["percent_complete"] == 50.0
+    assert str(m2) in payload["progress"]
+    assert payload["progress"][str(m2)]["percent_complete"] == 72.5
+    assert str(m3) not in payload["progress"]
+    assert "999999" not in payload["progress"]
+
+
+def test_file_stream_token_and_range_streaming(media_db, monkeypatch):
+    media_id, _, _ = media_db.add_media_with_keywords(
+        title="Large Podcast",
+        content="Transcript content",
+        media_type="audio",
+        url="https://example.com/pod.mp3",
+    )
+
+    sample_bytes = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    fake_record = {
+        "storage_path": "audio/pod.mp3",
+        "mime_type": "audio/mpeg",
+        "original_filename": "pod.mp3",
+        "file_size": len(sample_bytes),
+        "checksum": "abc123",
+    }
+    monkeypatch.setattr(media_db, "get_media_file", lambda mid, ftype="original": fake_record if mid == media_id else None)
+
+    class FakeStorage:
+        async def exists(self, path: str) -> bool:
+            return path == "audio/pod.mp3"
+
+        async def retrieve_stream(self, path: str):
+            yield sample_bytes[:10]
+            yield sample_bytes[10:]
+
+    monkeypatch.setattr(file_ep._Storage, "get_storage_backend", lambda: FakeStorage())
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _fake_managed_db(owner_user_id: int):
+        assert owner_user_id == 42
+        yield media_db
+
+    monkeypatch.setattr(file_ep, "managed_media_db_for_owner", _fake_managed_db)
+
+    app = FastAPI()
+    app.include_router(file_ep.router, prefix="/api/v1/media")
+    app.dependency_overrides[get_media_db_for_user] = lambda: media_db
+    app.dependency_overrides[get_request_user] = _test_user
+
+    client = TestClient(app)
+
+    tok_res = client.post(f"/api/v1/media/{media_id}/file-token")
+    assert tok_res.status_code == 200
+    tok_data = tok_res.json()
+    assert tok_data["token"]
+    assert tok_data["stream_url"].startswith(f"/api/v1/media/{media_id}/stream?token=")
+
+    # Range request using signed token
+    stream_res = client.get(tok_data["stream_url"], headers={"Range": "bytes=4-13"})
+    assert stream_res.status_code == 206
+    assert stream_res.content == sample_bytes[4:14]
+    assert stream_res.headers["content-range"] == f"bytes 4-13/{len(sample_bytes)}"
+    assert "inline" in stream_res.headers["content-disposition"]
+
+    # Scope mismatch on another media ID -> 403
+    wrong_id_res = client.get(f"/api/v1/media/{media_id + 1}/stream?token={tok_data['token']}")
+    assert wrong_id_res.status_code == 403
+
+    # Tampered token -> 401
+    bad_res = client.get(f"/api/v1/media/{media_id}/stream?token=invalid.token")
+    assert bad_res.status_code == 401
+
+    # Expired token -> 401
+    expired = file_ep._create_stream_token(user_id=42, media_id=media_id, file_type="original", ttl_seconds=-5)
+    exp_res = client.get(f"/api/v1/media/{media_id}/stream?token={expired}")
+    assert exp_res.status_code == 401
+
+
+def test_server_collection_delete_and_listing_filter(media_db, collections_db, monkeypatch):
+    m1, _, _ = media_db.add_media_with_keywords(
+        title="Alpha Paper",
+        content="Alpha research findings",
+        media_type="pdf",
+        url="https://example.com/a",
+    )
+    m2, _, _ = media_db.add_media_with_keywords(
+        title="Beta Paper",
+        content="Beta research findings",
+        media_type="pdf",
+        url="https://example.com/b",
+    )
+    m3, _, _ = media_db.add_media_with_keywords(
+        title="Gamma Video",
+        content="Gamma talk",
+        media_type="video",
+        url="https://example.com/g",
+    )
+
+    col = collections_db.create_media_collection(name="Research Set", kind="curated", description="Core papers")
+    item1 = collections_db.add_media_collection_item(
+        collection_id=col.id,
+        source_url="https://example.com/a",
+        title="Alpha Paper",
+        media_id=m1,
+        status="completed",
+    )
+    item2 = collections_db.add_media_collection_item(
+        collection_id=col.id,
+        source_url="https://example.com/b",
+        title="Beta Paper",
+        media_id=m2,
+        status="completed",
+    )
+
+    monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(lambda cls, user_id: collections_db))
+
+    app = FastAPI()
+    app.include_router(listing_ep.router, prefix="/api/v1/media")
+    app.include_router(collections_ep.router, prefix="/api/v1/media")
+    app.dependency_overrides[get_media_db_for_user] = lambda: media_db
+    app.dependency_overrides[get_collections_db_for_user] = lambda: collections_db
+    app.dependency_overrides[get_request_user] = _test_user
+
+    # Bypass RBAC permission deps in isolated unit app
+    for route in app.routes:
+        if hasattr(route, "dependant"):
+            for dep in list(route.dependant.dependencies):
+                call = getattr(dep, "call", None)
+                if call is not None and call not in (
+                    get_media_db_for_user,
+                    get_collections_db_for_user,
+                    get_request_user,
+                ):
+                    app.dependency_overrides[call] = lambda: None
+
+    client = TestClient(app)
+
+    # Server-filtered GET /api/v1/media?collection_id=
+    list_res = client.get(f"/api/v1/media?collection_id={col.id}&page=1&results_per_page=10")
+    assert list_res.status_code == 200
+    list_data = list_res.json()
+    returned_ids = [item["id"] for item in list_data["items"]]
+    assert set(returned_ids) == {m1, m2}
+    assert m3 not in returned_ids
+    assert list_data["pagination"]["total_items"] == 2
+
+    # Server-filtered POST /api/v1/media/search with collection_id
+    search_res = client.post(
+        "/api/v1/media/search?page=1&results_per_page=10",
+        json={"query": "research", "collection_id": col.id},
+    )
+    assert search_res.status_code == 200
+    search_data = search_res.json()
+    assert {item["id"] for item in search_data["items"]} == {m1, m2}
+    assert search_data["pagination"]["total_items"] == 2
+
+    # Remove one item from server collection
+    del_item_res = client.delete(f"/api/v1/media/collections/{col.id}/items/{item2.id}")
+    assert del_item_res.status_code == 204
+
+    list_after_remove = client.get(f"/api/v1/media?collection_id={col.id}")
+    assert list_after_remove.status_code == 200
+    assert [item["id"] for item in list_after_remove.json()["items"]] == [m1]
+
+    # Delete server collection
+    del_col_res = client.delete(f"/api/v1/media/collections/{col.id}")
+    assert del_col_res.status_code == 204
+    assert client.get(f"/api/v1/media?collection_id={col.id}").status_code == 404
