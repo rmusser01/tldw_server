@@ -418,7 +418,7 @@ export const TransferSourcesModal: React.FC<TransferSourcesModalProps> = ({
   }, [conflictCandidates.length, step])
 
   const handleOpenDestination = React.useCallback(() => {
-    if (!resultSummary || resultSummary.destinationWasCreated) {
+    if (!resultSummary?.destinationWorkspaceId) {
       return
     }
     switchWorkspace(resultSummary.destinationWorkspaceId)
@@ -664,8 +664,10 @@ export const TransferSourcesModal: React.FC<TransferSourcesModalProps> = ({
                       : undefined
                   }
                 />
-                {!resultSummary.destinationWasCreated ? (
-                  <Button onClick={handleOpenDestination}>Open destination</Button>
+                {resultSummary.destinationWorkspaceId ? (
+                  <Button onClick={handleOpenDestination}>
+                    {t("playground:sources.openDestination", "Open destination")}
+                  </Button>
                 ) : null}
               </div>
             ) : null}

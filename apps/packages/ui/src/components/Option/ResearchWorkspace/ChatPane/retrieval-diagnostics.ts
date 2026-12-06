@@ -18,6 +18,7 @@ export type RetrievalDiagnostics = {
   totalTokens: number | null
   costUsd: number | null
   confidenceLevel: "high" | "medium" | "low" | null
+  retrievalMatchLevel?: "high" | "medium" | "low" | null
 }
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -336,12 +337,14 @@ export const buildRetrievalDiagnostics = (
       costUsdFromGeneration !== null && costUsdFromGeneration >= 0
         ? costUsdFromGeneration
         : null,
-    confidenceLevel: getConfidenceLevel(
+    confidenceLevel:
       faithfulnessScore !== null
-        ? faithfulnessScore
-        : avgScoreFromGeneration !== null
-          ? avgScoreFromGeneration
-          : averageScoreFromSources
+        ? getConfidenceLevel(faithfulnessScore)
+        : null,
+    retrievalMatchLevel: getConfidenceLevel(
+      avgScoreFromGeneration !== null
+        ? avgScoreFromGeneration
+        : averageScoreFromSources
     )
   }
 

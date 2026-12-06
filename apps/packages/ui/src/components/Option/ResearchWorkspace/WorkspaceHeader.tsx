@@ -1,10 +1,11 @@
 import { useStartTutorial } from "@/hooks/useStartTutorial"
 import React from "react"
-import { BuddyManagementButton } from "@/components/Common/PersonaBuddy/BuddyManagementButton"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
+import { SafeRouterLink as Link } from "./SafeRouterLink"
 import {
   Tooltip,
+  Popover,
   Input,
   Dropdown,
   Modal,
@@ -108,7 +109,10 @@ import {
   createRolloutSubjectId,
   normalizeRolloutPercentage
 } from "@/utils/feature-rollout"
-import { WorkspaceShortcutsModal } from "./WorkspaceShortcutsModal"
+import {
+  WORKSPACE_PANE_SHORTCUTS,
+  WorkspaceShortcutsModal
+} from "./WorkspaceShortcutsModal"
 import {
   WorkspaceAgentTaskHandoffModal,
   type WorkspaceAgentTaskPrefill
@@ -125,9 +129,14 @@ import { renderWorkspaceMessageActionContent } from "./workspace-message-content
 interface WorkspaceHeaderProps {
   leftPaneOpen: boolean
   rightPaneOpen: boolean
+  leftDrawerOpen?: boolean
+  rightDrawerOpen?: boolean
+  sourcesCount?: number
+  outputsCount?: number
   onToggleLeftPane: () => void
   onToggleRightPane: () => void
   onOpenSearch?: () => void
+  onOpenShortcuts?: () => void
   onOpenSplitWorkspace?: () => void
   /** Hide pane toggle buttons (for mobile layout) */
   hideToggles?: boolean
@@ -135,14 +144,6 @@ interface WorkspaceHeaderProps {
   storageUsedBytes?: number
   /** Estimated available local storage budget for workspace payload data */
   storageQuotaBytes?: number
-  /** Aggregate storage used by this browser profile/origin (if available). */
-  storageOriginUsedBytes?: number
-  /** Aggregate storage quota for this browser profile/origin (if available). */
-  storageOriginQuotaBytes?: number
-  /** Server-side storage used by the current user account (if available). */
-  storageAccountUsedBytes?: number
-  /** Server-side storage quota for the current user account (if available). */
-  storageAccountQuotaBytes?: number
   /** Rollout gate for provenance surfaces (retrieval transparency, telemetry tools). */
   provenanceEnabled?: boolean
   /** Rollout gate for status/guardrails surfaces (connectivity/quota/conflict state). */
@@ -296,17 +297,18 @@ const getPersonaProfileLabel = (profile: PersonaProfileSummary) =>
 export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   leftPaneOpen,
   rightPaneOpen,
+  leftDrawerOpen = false,
+  rightDrawerOpen = false,
+  sourcesCount = 0,
+  outputsCount = 0,
   onToggleLeftPane,
   onToggleRightPane,
   onOpenSearch,
+  onOpenShortcuts,
   onOpenSplitWorkspace,
   hideToggles = false,
   storageUsedBytes,
   storageQuotaBytes,
-  storageOriginUsedBytes,
-  storageOriginQuotaBytes,
-  storageAccountUsedBytes,
-  storageAccountQuotaBytes,
   provenanceEnabled = true,
   statusGuardrailsEnabled = true,
   serverContextRefreshVersion,
@@ -421,202 +423,51 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     React.useState(false)
   const defaultAssistantRequestIdRef = React.useRef(0)
   const lastConnectivityStatusRef = React.useRef<string | null>(null)
-  const importFileInputRef = React.useRef<HTMLInputElement | null>(null)
   const bannerFileInputRef = React.useRef<HTMLInputElement | null>(null)
-  const telemetrySummaryEnabled = provenanceEnabled || statusGuardrailsEnabled
+  // ADR-145: Internal telemetry SQL formulas & rollout % controls are hidden from end users
+  // unless explicit developer diagnostics mode is enabled.
+  const devToolsEnabled = React.useMemo(() => {
+    if (typeof window === "undefined") return false
+    try {
+      return window.localStorage.getItem("tldw_dev_tools") === "true"
+    } catch {
+      return false
+    }
+  }, [])
+  const telemetrySummaryEnabled =
+    devToolsEnabled && (provenanceEnabled || statusGuardrailsEnabled)
   const shortcutModifierLabel = React.useMemo(() => {
     if (typeof navigator === "undefined") return "Cmd/Ctrl"
     return /mac|iphone|ipad|ipod/i.test(navigator.platform) ? "Cmd" : "Ctrl"
   }, [])
-  const formattedStorageUsage = React.useMemo(() => {
-    if (
-      typeof storageUsedBytes !== "number" ||
-      !Number.isFinite(storageUsedBytes) ||
-      storageUsedBytes < 0 ||
-      typeof storageQuotaBytes !== "number" ||
-      !Number.isFinite(storageQuotaBytes) ||
-      storageQuotaBytes <= 0
-    ) {
-      return null
-    }
-
-    const usedMb = storageUsedBytes / (1024 * 1024)
-    const quotaMb = storageQuotaBytes / (1024 * 1024)
-    const roundedUsed = Math.round(usedMb * 10) / 10
-    const roundedQuota = Math.round(quotaMb * 10) / 10
-    const quotaLabel =
-      Number.isInteger(roundedQuota) || Math.abs(roundedQuota - Math.round(roundedQuota)) < 0.05
-        ? String(Math.round(roundedQuota))
-        : roundedQuota.toFixed(1)
-    const workspaceRatio = Math.max(0, Math.min(1, storageUsedBytes / storageQuotaBytes))
-
-    const hasOriginUsage =
-      typeof storageOriginUsedBytes === "number" &&
-      Number.isFinite(storageOriginUsedBytes) &&
-      storageOriginUsedBytes >= 0 &&
-      typeof storageOriginQuotaBytes === "number" &&
-      Number.isFinite(storageOriginQuotaBytes) &&
-      storageOriginQuotaBytes >= 0
-
-    const hasAccountUsage =
-      typeof storageAccountUsedBytes === "number" &&
-      Number.isFinite(storageAccountUsedBytes) &&
-      storageAccountUsedBytes >= 0 &&
-      typeof storageAccountQuotaBytes === "number" &&
-      Number.isFinite(storageAccountQuotaBytes) &&
-      storageAccountQuotaBytes >= 0
-
-    let accountUsageShortLabel: string | null = null
-    let accountRatio: number | null = null
-    if (hasAccountUsage) {
-      const accountUsedMb = storageAccountUsedBytes / (1024 * 1024)
-      const accountQuotaMb = storageAccountQuotaBytes / (1024 * 1024)
-      const roundedAccountUsed = Math.round(accountUsedMb * 10) / 10
-      const roundedAccountQuota = Math.round(accountQuotaMb * 10) / 10
-      const accountQuotaLabel =
-        Number.isInteger(roundedAccountQuota) ||
-        Math.abs(roundedAccountQuota - Math.round(roundedAccountQuota)) < 0.05
-          ? String(Math.round(roundedAccountQuota))
-          : roundedAccountQuota.toFixed(1)
-      accountUsageShortLabel = `${roundedAccountUsed.toFixed(1)}/${accountQuotaLabel} MB`
-      accountRatio =
-        storageAccountQuotaBytes > 0
-          ? Math.max(0, Math.min(1, storageAccountUsedBytes / storageAccountQuotaBytes))
-          : 1
-    }
-
-    const ratio = accountRatio ?? workspaceRatio
-    const toneClass =
-      ratio >= 0.95
-        ? "border-error/40 bg-error/10 text-error"
-        : ratio >= 0.8
-          ? "border-warning/40 bg-warning/10 text-warning"
-          : "border-border bg-surface2 text-text-muted"
-
-    let profileUsageShortLabel: string | null = null
-    if (hasOriginUsage) {
-      const originUsedMb = storageOriginUsedBytes / (1024 * 1024)
-      const originQuotaMb = storageOriginQuotaBytes / (1024 * 1024)
-      const roundedOriginUsed = Math.round(originUsedMb * 10) / 10
-      const roundedOriginQuota = Math.round(originQuotaMb * 10) / 10
-      const originQuotaLabel =
-        Number.isInteger(roundedOriginQuota) ||
-        Math.abs(roundedOriginQuota - Math.round(roundedOriginQuota)) < 0.05
-          ? String(Math.round(roundedOriginQuota))
-          : roundedOriginQuota.toFixed(1)
-      profileUsageShortLabel = `${roundedOriginUsed.toFixed(1)}/${originQuotaLabel} MB`
-    }
-
-    const workspaceShortLabel = `${roundedUsed.toFixed(1)}/${quotaLabel} MB`
-    const workspaceShortSegment = `Payload ${workspaceShortLabel}`
-    const shortLabel = accountUsageShortLabel
-      ? `${workspaceShortSegment} | Account ${accountUsageShortLabel}`
-      : profileUsageShortLabel
-        ? `${workspaceShortSegment} | Browser ${profileUsageShortLabel}`
-        : workspaceShortSegment
-
-    const longLabel = accountUsageShortLabel
-      ? profileUsageShortLabel
-        ? t(
-            "playground:workspace.storageUsageLabelWithAccountAndProfile",
-            "Workspace payload: {{workspace}}. Account storage: {{account}}. Browser profile storage: {{profile}}.",
-            {
-              workspace: workspaceShortLabel,
-              account: accountUsageShortLabel,
-              profile: profileUsageShortLabel
-            }
-          )
-        : t(
-            "playground:workspace.storageUsageLabelWithAccount",
-            "Workspace payload: {{workspace}}. Account storage: {{account}}.",
-            {
-              workspace: workspaceShortLabel,
-              account: accountUsageShortLabel
-            }
-          )
-      : profileUsageShortLabel
-        ? t(
-            "playground:workspace.storageUsageLabelWithProfile",
-            "Workspace payload: {{workspace}}. Browser profile storage: {{profile}}.",
-            {
-              workspace: workspaceShortLabel,
-              profile: profileUsageShortLabel
-            }
-          )
-        : t(
-            "playground:workspace.storageUsageLabelWorkspaceOnly",
-            "Workspace payload storage: {{workspace}}",
-            {
-              workspace: workspaceShortLabel
-            }
-          )
-
-    return {
-      ratio,
-      toneClass,
-      shortLabel,
-      longLabel
-    }
-  }, [
-    storageAccountQuotaBytes,
-    storageAccountUsedBytes,
-    storageOriginQuotaBytes,
-    storageOriginUsedBytes,
-    storageQuotaBytes,
-    storageUsedBytes,
-    t
-  ])
   const connectionState = useConnectionStore((s) => s.state)
   const connectionIndicator = React.useMemo(() => {
     const uxState = deriveConnectionUxState(connectionState)
-    const sharedDescription =
-      connectionState.lastError || connectionState.knowledgeError || null
-
     if (uxState === "connected_ok") {
       return {
         telemetryStatus:
           "connected" satisfies WorkspaceHeaderConnectionTelemetryStatus,
-        label: t("playground:workspace.connectionConnected", "Connected"),
-        detail: t(
-          "playground:workspace.connectionConnectedDetail",
-          "Connection healthy"
-        ),
-        toneClass: "border-success/40 bg-success/10 text-success",
-        description: sharedDescription
+        dotClass: "bg-success",
+        label: t("playground:workspace.syncStatusSynced", "Synced")
       }
     }
-
     if (
       uxState === "testing" ||
       uxState === "connected_degraded" ||
       uxState === "demo_mode"
     ) {
-      const degradedState = getDesignSystemState("degraded") as
-        | ReturnType<typeof getDesignSystemState>
-        | undefined
       return {
         telemetryStatus:
           "degraded" satisfies WorkspaceHeaderConnectionTelemetryStatus,
-        label: degradedState?.label ?? DESIGN_SYSTEM_STATES.degraded.label,
-        detail: t(
-          "playground:workspace.connectionDegradedDetail",
-          "Connection degraded or still checking"
-        ),
-        toneClass: "border-warning/40 bg-warning/10 text-warning",
-        description: sharedDescription
+        dotClass: "bg-warning",
+        label: getDesignSystemState("degraded")?.label ?? DESIGN_SYSTEM_STATES.degraded.label
       }
     }
-
     return {
       telemetryStatus:
         "disconnected" satisfies WorkspaceHeaderConnectionTelemetryStatus,
-      label: t("playground:workspace.connectionDisconnected", "Disconnected"),
-      detail: t(
-        "playground:workspace.connectionDisconnectedDetail",
-        "Cannot reach backend service"
-      ),
-      toneClass: "border-error/40 bg-error/10 text-error",
-      description: sharedDescription
+      dotClass: "bg-error",
+      label: t("playground:workspace.syncStatusOffline", "Offline")
     }
   }, [connectionState, t])
 
@@ -724,9 +575,14 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   }
 
   const handleGoToSimpleChat = () => {
-    // Save current workspace before navigating
+    // Save current workspace before navigating to Simple Chat
     saveCurrentWorkspace()
-    navigate("/")
+    navigate("/chat")
+  }
+
+  const handleOpenChatWorkspace = () => {
+    saveCurrentWorkspace()
+    navigate("/chat-workspace")
   }
 
   const handleOpenWorkspacesManager = () => {
@@ -1150,7 +1006,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     // Finalize and discard pending undo actions to prevent cross-workspace undo
     clearAllPendingUndoActions()
     if (currentNote?.isDirty) {
-      Modal.confirm({
+      const confirmModal = Modal.confirm({
         title: t(
           "playground:workspace.unsavedNoteTitle",
           "Unsaved note changes"
@@ -1170,7 +1026,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
             <CancelBtn />
             <Button
               onClick={() => {
-                Modal.destroyAll()
+                confirmModal.destroy()
                 switchWorkspace(id)
               }}
             >
@@ -1557,6 +1413,14 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
       },
       undo: () => {
         restoreUndoSnapshot(undoSnapshot)
+      },
+      finalize: () => {
+        // ADR-145: Propagate workspace deletion to server once undo window closes.
+        if (typeof tldwClient.deleteWorkspace === "function") {
+          void tldwClient.deleteWorkspace(id).catch((err) => {
+            console.warn("WorkspaceHeader: failed to delete workspace on server", err)
+          })
+        }
       }
     })
 
@@ -2069,9 +1933,11 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
                   <button
                     type="button"
                     onClick={(e) => handleDeleteWorkspace(workspace.id, e)}
-                    className="shrink-0 rounded p-1 text-text-muted opacity-0 transition hover:bg-error/10 hover:text-error group-hover:opacity-100 [.ant-dropdown-menu-item:hover_&]:opacity-100"
+                    className="shrink-0 rounded p-1 text-text-muted opacity-60 transition hover:bg-error/10 hover:text-error hover:opacity-100 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 [.ant-dropdown-menu-item:hover_&]:opacity-100"
                     title={t("common:delete", "Delete")}
-                    aria-label={t("common:delete", "Delete")}
+                    aria-label={t("playground:workspace.deleteNamed", "Delete {{name}}", {
+                      name: workspace.name
+                    })}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -2136,84 +2002,18 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     }
   ]
 
-  // ── Settings kebab menu: import/export, templates, tools, navigation ──
+  // ── Settings kebab menu (ADR-145): concise top-level research actions + collapsed submenus ──
   const workspaceSettingsItems: MenuProps["items"] = [
-    {
-      key: "manage-workspaces",
-      icon: <Settings className="h-4 w-4" />,
-      label: t(
-        "playground:workspace.manageInWorkspaces",
-        "Manage in Workspaces"
-      ),
-      onClick: handleOpenWorkspacesManager
-    },
-    { type: "divider" as const, key: "divider-workspaces-manager" },
     ...(workspaceId
       ? [
-          {
-            key: "create-agent-task",
-            icon: <Bot className="h-4 w-4" />,
-            label: t(
-              "playground:workspace.createAgentTask",
-              "Create agent task"
-            ),
-            onClick: handleOpenAgentTaskModal
-          },
-          {
-            key: "acp-run-history",
-            icon: <History className="h-4 w-4" />,
-            label: t(
-              "playground:workspace.acpRunHistory",
-              "ACP run history"
-            ),
-            onClick: handleOpenAcpHistoryModal
-          },
-          {
-            key: "sandbox-diagnostics",
-            icon: <ShieldAlert className="h-4 w-4" />,
-            label: t(
-              "playground:workspace.sandboxDiagnostics",
-              "Sandbox diagnostics"
-            ),
-            onClick: () => setSandboxDiagnosticsOpen(true)
-          },
-          {
-            key: "default-assistant",
-            icon: <Bot className="h-4 w-4" />,
-            label: t(
-              "playground:workspace.defaultAssistant",
-              "Default assistant"
-            ),
-            onClick: () => {
-              void handleOpenDefaultAssistantModal()
-            }
-          },
           {
             key: "duplicate-current",
             icon: <Copy className="h-4 w-4" />,
             label: t(
               "playground:workspace.duplicateCurrent",
-              "Duplicate Current Workspace"
+              "Duplicate workspace"
             ),
             onClick: handleDuplicateCurrentWorkspace
-          },
-          {
-            key: "archive-current",
-            icon: <Archive className="h-4 w-4" />,
-            label: t(
-              "playground:workspace.archiveCurrent",
-              "Archive Current Workspace"
-            ),
-            onClick: handleArchiveCurrentWorkspace
-          },
-          {
-            key: "customize-banner",
-            icon: <Pencil className="h-4 w-4" />,
-            label: t(
-              "playground:workspace.customizeBanner",
-              "Customize banner"
-            ),
-            onClick: handleOpenCustomizeBannerModal
           },
           ...(onOpenSplitWorkspace
             ? [
@@ -2228,61 +2028,148 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
                 }
               ]
             : []),
-          { type: "divider" as const, key: "divider-current-actions" }
+          {
+            key: "archive-current",
+            icon: <Archive className="h-4 w-4" />,
+            label: t(
+              "playground:workspace.archiveCurrent",
+              "Archive workspace"
+            ),
+            onClick: handleArchiveCurrentWorkspace
+          },
+          {
+            key: "customize-banner",
+            icon: <Pencil className="h-4 w-4" />,
+            label: t(
+              "playground:workspace.customizeBanner",
+              "Customize banner"
+            ),
+            onClick: handleOpenCustomizeBannerModal
+          },
+          { type: "divider" as const, key: "divider-workspace-core" }
         ]
       : []),
+    {
+      key: "export-import-submenu",
+      icon: <Download className="h-4 w-4" />,
+      label: t("playground:workspace.exportImportGroup", "Export & Import"),
+      children: [
+        ...(workspaceId
+          ? [
+              {
+                key: "export-workspace",
+                icon: <Download className="h-4 w-4" />,
+                label: t(
+                  "playground:workspace.exportWorkspace",
+                  "Export Workspace"
+                ),
+                onClick: handleExportCurrentWorkspace
+              },
+              {
+                key: "export-citations-bibtex",
+                icon: <Download className="h-4 w-4" />,
+                label: t(
+                  "playground:workspace.exportCitationsBibtex",
+                  "Export Citations (BibTeX)"
+                ),
+                onClick: handleExportWorkspaceCitations
+              }
+            ]
+          : []),
+        {
+          key: "import-workspace",
+          icon: <Upload className="h-4 w-4" />,
+          label: t("playground:workspace.importWorkspace", "Import Workspace"),
+          onClick: handleOpenImportWorkspace
+        }
+      ]
+    },
+    {
+      key: "templates-submenu",
+      icon: <Plus className="h-4 w-4" />,
+      label: t("playground:workspace.templatesHeader", "Start from Template"),
+      children: WORKSPACE_TEMPLATE_PRESETS.map((template) => ({
+        key: `workspace-template-${template.id}`,
+        icon: <Plus className="h-4 w-4" />,
+        label: template.label,
+        onClick: () => handleCreateWorkspaceFromTemplate(template.id)
+      }))
+    },
     ...(workspaceId
       ? [
           {
-            key: "export-workspace",
-            icon: <Download className="h-4 w-4" />,
+            key: "agent-runtime-submenu",
+            icon: <Bot className="h-4 w-4" />,
             label: t(
-              "playground:workspace.exportWorkspace",
-              "Export Workspace"
+              "playground:workspace.agentRuntimeMenu",
+              "Agent & Runtime"
             ),
-            onClick: handleExportCurrentWorkspace
-          },
-          {
-            key: "export-citations-bibtex",
-            icon: <Download className="h-4 w-4" />,
-            label: t(
-              "playground:workspace.exportCitationsBibtex",
-              "Export Citations (BibTeX)"
-            ),
-            onClick: handleExportWorkspaceCitations
+            children: [
+              {
+                key: "create-agent-task",
+                icon: <Bot className="h-4 w-4" />,
+                label: t(
+                  "playground:workspace.createAgentTask",
+                  "Create agent task"
+                ),
+                onClick: handleOpenAgentTaskModal
+              },
+              {
+                key: "acp-run-history",
+                icon: <History className="h-4 w-4" />,
+                label: t(
+                  "playground:workspace.acpRunHistory",
+                  "ACP run history"
+                ),
+                onClick: handleOpenAcpHistoryModal
+              },
+              {
+                key: "sandbox-diagnostics",
+                icon: <ShieldAlert className="h-4 w-4" />,
+                label: t(
+                  "playground:workspace.sandboxDiagnostics",
+                  "Sandbox diagnostics"
+                ),
+                onClick: () => setSandboxDiagnosticsOpen(true)
+              },
+              {
+                key: "default-assistant",
+                icon: <Settings className="h-4 w-4" />,
+                label: t(
+                  "playground:workspace.defaultAssistant",
+                  "Default assistant"
+                ),
+                onClick: () => {
+                  void handleOpenDefaultAssistantModal()
+                }
+              },
+              { type: "divider" as const, key: "divider-agent-chat-workspace" },
+              {
+                key: "open-chat-workspace",
+                icon: <MessageSquare className="h-4 w-4" />,
+                label: t(
+                  "playground:workspace.openInChatWorkspace",
+                  "Open in Chat Workspace"
+                ),
+                onClick: handleOpenChatWorkspace
+              }
+            ]
           }
         ]
       : []),
-    {
-      key: "import-workspace",
-      icon: <Upload className="h-4 w-4" />,
-      label: t("playground:workspace.importWorkspace", "Import Workspace"),
-      onClick: handleOpenImportWorkspace
-    },
-    { type: "divider" as const, key: "divider-import-export" },
-    {
-      key: "template-header",
-      type: "group" as const,
-      label: t("playground:workspace.templatesHeader", "Start from Template")
-    },
-    ...WORKSPACE_TEMPLATE_PRESETS.map((template) => ({
-      key: `workspace-template-${template.id}`,
-      icon: <Plus className="h-4 w-4" />,
-      label: template.label,
-      onClick: () => handleCreateWorkspaceFromTemplate(template.id)
-    })),
-    { type: "divider" as const, key: "divider-templates" },
-    {
-      key: "replay-tour",
-      icon: <FlaskConical className="h-4 w-4" />,
-      label: t("playground:workspace.replayTour", "Replay tour"),
-      onClick: handleStartWorkspaceTour
-    },
+    { type: "divider" as const, key: "divider-tools" },
     {
       key: "keyboard-shortcuts",
       icon: <Command className="h-4 w-4" />,
       label: t("playground:workspace.keyboardShortcuts", "Keyboard Shortcuts"),
-      onClick: handleOpenShortcutsModal
+      onClick: () => {
+        if (onOpenShortcuts) {
+          setWorkspaceSettingsOpen(false)
+          onOpenShortcuts()
+        } else {
+          handleOpenShortcutsModal()
+        }
+      }
     },
     ...(telemetrySummaryEnabled
       ? [
@@ -2294,7 +2181,6 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           }
         ]
       : []),
-    { type: "divider" as const, key: "divider-2" },
     {
       key: "simple-chat",
       icon: <MessageSquare className="h-4 w-4" />,
@@ -2368,20 +2254,92 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     (defaultAssistantMemoryMode === "read_write" &&
       !defaultAssistantConfirmReadWrite)
 
+  const syncPillDotClass =
+    connectionIndicator.telemetryStatus === "disconnected" ||
+    serverWorkspaceContext.state === "error" ||
+    serverWorkspaceContext.state === "missing"
+      ? "bg-danger"
+      : connectionIndicator.telemetryStatus === "degraded" ||
+          serverWorkspaceContext.state === "partial" ||
+          serverWorkspaceContext.attentionState === "archived"
+        ? "bg-warn"
+        : "bg-success"
+  const syncPillLabel =
+    connectionIndicator.telemetryStatus === "disconnected"
+      ? t("playground:workspace.syncStatusOffline", "Offline")
+      : serverWorkspaceContextLoading
+        ? t("playground:workspace.syncStatusSyncing", "Syncing")
+        : serverWorkspaceContext.state === "ready"
+          ? t("playground:workspace.syncStatusSynced", "Synced")
+          : showServerWorkspaceRecovery
+            ? t("playground:workspace.syncStatusAttention", "Sync")
+            : connectionIndicator.label
+
+  const syncPopoverContent = (
+    <div
+      data-testid="workspace-sync-popover"
+      className="w-72 space-y-2 text-xs text-text"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold text-text">
+          {t("playground:workspace.syncPopoverTitle", "Workspace sync")}
+        </span>
+        <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] text-text-muted">
+          {t(
+            serverWorkspaceContextStatusCopy.key,
+            serverWorkspaceContextStatusCopy.fallback
+          )}
+        </span>
+      </div>
+      {showServerWorkspaceRecovery && serverWorkspaceRecovery.message && (
+        <p className="text-text-muted">{serverWorkspaceRecovery.message}</p>
+      )}
+      {showServerWorkspaceRecovery &&
+        serverWorkspaceRecovery.nextStepHref &&
+        serverWorkspaceRecovery.nextStepLabel && (
+          <Link
+            to={serverWorkspaceRecovery.nextStepHref}
+            className="inline-block font-medium text-primary hover:underline"
+          >
+            {serverWorkspaceRecovery.nextStepLabel}
+          </Link>
+        )}
+      <details className="rounded border border-border/70 bg-surface2/50 px-2 py-1.5">
+        <summary className="cursor-pointer font-medium text-text-muted">
+          {t("playground:workspace.syncTechnicalDetails", "Sync & cache details")}
+        </summary>
+        <div className="mt-1.5 space-y-1 text-[11px] text-text-muted">
+          <div className="truncate">
+            <span className="font-medium text-text">
+              {t("playground:workspace.serverWorkspace", "Server Workspace")}:
+            </span>{" "}
+            {serverWorkspaceContextLabel}
+          </div>
+          {typeof storageUsedBytes === "number" &&
+            typeof storageQuotaBytes === "number" &&
+            storageQuotaBytes > 0 && (
+              <div>
+                {t("playground:workspace.localCacheFootprint", "Offline browser cache")}:{" "}
+                {(storageUsedBytes / (1024 * 1024)).toFixed(1)} /{" "}
+                {Math.round(storageQuotaBytes / (1024 * 1024))} MB
+              </div>
+            )}
+        </div>
+      </details>
+    </div>
+  )
+
   return (
     <header
       data-testid="workspace-header"
-      className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-[linear-gradient(90deg,var(--surface)_0%,var(--surface-2)_100%)] px-4 py-3.5"
+      className="flex h-12 min-w-0 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-surface px-3"
     >
       {messageContextHolder}
-      {workspaceId ? (
-        <BuddyManagementButton target={{ scope_type: "workspace", scope_id: workspaceId }} />
-      ) : null}
-      <div className="flex min-w-0 basis-full flex-wrap items-center gap-2 lg:basis-auto lg:flex-1 lg:flex-nowrap lg:gap-3">
-        <span className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-primary/30 bg-primary/10">
-          <FlaskConical className="h-4 w-4 text-primary" />
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-primary/25 bg-primary/10">
+          <FlaskConical className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
         </span>
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1">
           {isEditing ? (
             <div className="flex items-center gap-1">
               <Input
@@ -2394,7 +2352,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
                 onKeyDown={handleKeyDown}
                 autoFocus
                 size="small"
-                className="w-48"
+                className="w-40 sm:w-48"
                 placeholder={t(
                   "playground:workspace.namePlaceholder",
                   "Workspace name"
@@ -2418,15 +2376,15 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
               </button>
             </div>
           ) : (
-            <div className="flex min-w-0 items-center gap-2">
-              <h1 className="truncate text-lg font-semibold text-text">
+            <div className="flex min-w-0 items-center gap-1">
+              <h1 className="truncate text-sm font-semibold text-text sm:text-base">
                 {workspaceName || t("playground:workspace.title", "Research Workspace")}
               </h1>
               <Tooltip title={t("playground:workspace.rename", "Rename workspace")}>
                 <button
                   type="button"
                   onClick={handleStartEdit}
-                  className="flex h-9 w-9 items-center justify-center rounded text-text-muted opacity-40 transition hover:bg-surface2 hover:text-text hover:opacity-100"
+                  className="hidden h-7 w-7 shrink-0 items-center justify-center rounded text-text-muted opacity-50 transition hover:bg-surface2 hover:text-text hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:flex"
                   aria-label={t("playground:workspace.rename", "Rename workspace")}
                 >
                   <Pencil className="h-3.5 w-3.5" />
@@ -2435,86 +2393,121 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
             </div>
           )}
         </div>
-        <div
-          data-testid="workspace-server-context-indicator"
-          className="order-last flex min-w-0 max-w-full basis-full flex-wrap items-center gap-1.5 rounded-md border border-border bg-surface/80 px-2 py-1 text-xs text-text-muted lg:order-none lg:basis-auto"
+        <Popover
+          content={syncPopoverContent}
+          trigger="click"
+          placement="bottomLeft"
         >
-          <span className="sr-only font-medium text-text lg:not-sr-only lg:inline">
-            {t("playground:workspace.serverWorkspace", "Server Workspace")}
-          </span>
-          <span className="sr-only max-w-[14rem] truncate lg:not-sr-only lg:inline">
-            {serverWorkspaceContextLabel}
-          </span>
-          <span className="rounded bg-surface2 px-1.5 py-0.5">
-            {t(
+          <button
+            type="button"
+            data-testid="workspace-server-context-indicator"
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface2/70 px-2 text-xs text-text-muted transition hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            aria-label={t(
               serverWorkspaceContextStatusCopy.key,
               serverWorkspaceContextStatusCopy.fallback
             )}
-          </span>
-          {showServerWorkspaceRecovery && (
-            <span className="sr-only min-w-0 lg:not-sr-only lg:inline">
-              {serverWorkspaceRecovery.message}
-            </span>
-          )}
-          {showServerWorkspaceRecovery &&
-            serverWorkspaceRecovery.nextStepHref &&
-            serverWorkspaceRecovery.nextStepLabel && (
-              <a
-                href={serverWorkspaceRecovery.nextStepHref}
-                className="font-medium text-primary hover:text-primary/80"
-              >
-                {serverWorkspaceRecovery.nextStepLabel}
-              </a>
-            )}
-        </div>
+          >
+            <span className={`inline-block h-2 w-2 rounded-full ${syncPillDotClass}`} />
+            <span className="hidden sm:inline">{syncPillLabel}</span>
+          </button>
+        </Popover>
       </div>
 
       <div
         data-testid="workspace-header-actions"
-        className="flex w-full min-w-0 max-w-full flex-none basis-full flex-nowrap items-center justify-end gap-2 overflow-hidden lg:w-auto lg:basis-auto lg:flex-1 lg:flex-wrap"
+        className="flex shrink-0 items-center gap-1.5"
       >
-        {/* Left pane expand button (only shown when collapsed) */}
+        {/* Tablet (768–1023px) drawer toggles — always reachable when 3-pane desktop is hidden */}
+        {!hideToggles && (
+          <>
+            <button
+              type="button"
+              data-testid="workspace-tablet-sources-toggle"
+              onClick={onToggleLeftPane}
+              aria-pressed={leftDrawerOpen}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition lg:hidden ${
+                leftDrawerOpen
+                  ? "border-primary/40 bg-primary/10 text-primary"
+                  : "border-border bg-surface text-text hover:bg-surface2"
+              }`}
+              aria-label={t("playground:workspace.toggleSourcesDrawer", "Toggle sources drawer")}
+            >
+              <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("playground:sources.title", "Sources")}</span>
+              {sourcesCount > 0 && (
+                <span className="rounded-full bg-surface2 px-1.5 text-[10px] text-text-muted">
+                  {sourcesCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="workspace-tablet-studio-toggle"
+              onClick={onToggleRightPane}
+              aria-pressed={rightDrawerOpen}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition lg:hidden ${
+                rightDrawerOpen
+                  ? "border-primary/40 bg-primary/10 text-primary"
+                  : "border-border bg-surface text-text hover:bg-surface2"
+              }`}
+              aria-label={t("playground:workspace.toggleStudioDrawer", "Toggle studio drawer")}
+            >
+              <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("playground:studio.title", "Studio")}</span>
+              {outputsCount > 0 && (
+                <span className="rounded-full bg-surface2 px-1.5 text-[10px] text-text-muted">
+                  {outputsCount}
+                </span>
+              )}
+            </button>
+          </>
+        )}
+
+        {/* Desktop collapsed-pane expand buttons (using canonical Alt+Shift+1/3 shortcuts) */}
         {!hideToggles && !leftPaneOpen && (
           <Tooltip
             title={t(
               "playground:workspace.showSourcesShortcut",
-              `Show sources (${shortcutModifierLabel}+1)`
+              `Show sources (${WORKSPACE_PANE_SHORTCUTS.sources})`
             )}
           >
             <button
               type="button"
               onClick={onToggleLeftPane}
-              className="hidden items-center gap-1.5 rounded-lg bg-primary/10 p-2 text-primary transition-colors hover:bg-primary/20 lg:flex"
+              className="hidden h-8 items-center gap-1.5 rounded-md bg-primary/10 px-2 text-xs font-medium text-primary transition-colors hover:bg-primary/20 lg:inline-flex"
               aria-label={t(
                 "playground:workspace.showSourcesShortcut",
-                `Show sources (${shortcutModifierLabel}+1)`
+                `Show sources (${WORKSPACE_PANE_SHORTCUTS.sources})`
               )}
             >
-              <PanelLeftOpen className="h-4 w-4" />
-              <kbd className="rounded bg-primary/15 px-1 py-0.5 text-[10px] font-medium leading-none text-primary/70">{shortcutModifierLabel}+1</kbd>
+              <PanelLeftOpen className="h-3.5 w-3.5" />
+              <kbd className="rounded bg-primary/15 px-1 py-0.5 text-[10px] font-medium leading-none text-primary">
+                {WORKSPACE_PANE_SHORTCUTS.sources}
+              </kbd>
             </button>
           </Tooltip>
         )}
 
-        {/* Right pane expand button (only shown when collapsed) */}
         {!hideToggles && !rightPaneOpen && (
           <Tooltip
             title={t(
               "playground:workspace.showStudioShortcut",
-              `Show studio (${shortcutModifierLabel}+3)`
+              `Show studio (${WORKSPACE_PANE_SHORTCUTS.studio})`
             )}
           >
             <button
               type="button"
               onClick={onToggleRightPane}
-              className="hidden items-center gap-1.5 rounded-lg bg-primary/10 p-2 text-primary transition-colors hover:bg-primary/20 lg:flex"
+              className="hidden h-8 items-center gap-1.5 rounded-md bg-primary/10 px-2 text-xs font-medium text-primary transition-colors hover:bg-primary/20 lg:inline-flex"
               aria-label={t(
                 "playground:workspace.showStudioShortcut",
-                `Show studio (${shortcutModifierLabel}+3)`
+                `Show studio (${WORKSPACE_PANE_SHORTCUTS.studio})`
               )}
             >
-              <PanelRightOpen className="h-4 w-4" />
-              <kbd className="rounded bg-primary/15 px-1 py-0.5 text-[10px] font-medium leading-none text-primary/70">{shortcutModifierLabel}+3</kbd>
+              <PanelRightOpen className="h-3.5 w-3.5" />
+              <kbd className="rounded bg-primary/15 px-1 py-0.5 text-[10px] font-medium leading-none text-primary">
+                {WORKSPACE_PANE_SHORTCUTS.studio}
+              </kbd>
             </button>
           </Tooltip>
         )}
@@ -2530,17 +2523,17 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
               type="button"
               data-testid="workspace-search-button"
               onClick={onOpenSearch}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-sm font-medium text-text transition hover:bg-surface2"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface px-2 text-xs font-medium text-text transition hover:bg-surface2"
               aria-label={t(
                 "playground:workspace.openSearchShortcut",
                 `Search workspace (${shortcutModifierLabel}+K)`
               )}
             >
-              <Search className="h-4 w-4 text-text-muted" />
-              <span className="hidden sm:inline">
+              <Search className="h-3.5 w-3.5 text-text-muted" />
+              <span className="hidden xl:inline">
                 {t("playground:workspace.search", "Search")}
               </span>
-              <kbd className="rounded bg-surface2 px-1 py-0.5 text-[10px] font-semibold leading-none text-text-muted">
+              <kbd className="hidden rounded bg-surface2 px-1 py-0.5 text-[10px] font-semibold leading-none text-text-muted sm:inline">
                 {shortcutModifierLabel}+K
               </kbd>
             </button>
@@ -2563,12 +2556,12 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           <button
             type="button"
             data-testid="workspace-workspaces-button"
-            className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-sm font-medium text-text transition hover:bg-surface2"
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-text transition hover:bg-surface2"
           >
             <span className="truncate">
               {t("playground:workspace.workspaces", "Workspaces")}
             </span>
-            <ChevronDown className="h-4 w-4 text-text-muted" />
+            <ChevronDown className="h-3.5 w-3.5 text-text-muted" />
           </button>
         </Dropdown>
 
@@ -2577,7 +2570,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           <button
             type="button"
             data-testid="workspace-share-button"
-            className="flex shrink-0 items-center justify-center rounded-lg border border-border bg-surface p-1.5 text-text-muted transition hover:bg-surface2 hover:text-text"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted transition hover:bg-surface2 hover:text-text"
             aria-label={t("playground:workspace.share", "Share workspace")}
             onClick={() => setShareDialogOpen(true)}
           >
@@ -2591,7 +2584,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
             type="button"
             data-testid="workspace-help-tour-button"
             onClick={handleStartWorkspaceTour}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text"
+            className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text sm:inline-flex"
             aria-label={t("playground:workspace.takeTour", "Take a tour of the workspace")}
           >
             <CircleHelp className="h-4 w-4" />
@@ -2615,7 +2608,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
             <button
               type="button"
               data-testid="workspace-settings-button"
-              className="flex shrink-0 items-center justify-center rounded-lg border border-border bg-surface p-1.5 text-text-muted transition hover:bg-surface2 hover:text-text"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted transition hover:bg-surface2 hover:text-text"
               aria-label={t("playground:workspace.workspaceSettings", "Workspace settings")}
             >
               <MoreHorizontal className="h-4 w-4" />
@@ -2824,17 +2817,6 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         </div>
       </Modal>
 
-      <input
-        ref={importFileInputRef}
-        type="file"
-        accept={WORKSPACE_IMPORT_ACCEPT}
-        className="hidden"
-        data-testid="workspace-import-input"
-        onChange={(event) => {
-          void handleImportWorkspaceFile(event)
-        }}
-      />
-
       <Modal
         title={t("playground:workspace.importWorkspace", "Import Workspace")}
         open={importDialogOpen}
@@ -2860,6 +2842,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           </label>
           <input
             id="workspace-import-visible-input"
+            data-testid="workspace-import-input"
             type="file"
             accept={WORKSPACE_IMPORT_ACCEPT}
             className="block w-full rounded border border-border bg-surface px-3 py-2 text-sm text-text"
@@ -3176,16 +3159,24 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
                         <button
                           type="button"
                           data-testid={`pin-workspace-${workspace.id}`}
+                          aria-label={
+                            isPinned
+                              ? t("playground:workspace.unpinNamed", "Unpin {{name}}", {
+                                  name: workspace.name
+                                })
+                              : t("playground:workspace.pinNamed", "Pin {{name}}", {
+                                  name: workspace.name
+                                })
+                          }
                           onClick={(e) => {
                             e.stopPropagation()
                             togglePinWorkspace(workspace.id)
                           }}
-                          className={`shrink-0 rounded p-1 transition ${
+                          className={`shrink-0 rounded p-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                             isPinned
                               ? "text-warning"
-                              : "text-text-muted opacity-0 group-hover:opacity-100 hover:text-warning"
+                              : "text-text-muted hover:text-warning"
                           }`}
-                          style={isPinned ? undefined : { opacity: 1 }}
                         >
                           <Star
                             className={`h-3.5 w-3.5 ${
@@ -3212,10 +3203,12 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         </div>
       </Modal>
 
-      <WorkspaceShortcutsModal
-        open={shortcutsModalOpen}
-        onClose={handleCloseShortcutsModal}
-      />
+      {!onOpenShortcuts && (
+        <WorkspaceShortcutsModal
+          open={shortcutsModalOpen}
+          onClose={handleCloseShortcutsModal}
+        />
+      )}
 
       <Modal
         title={t("playground:workspace.telemetrySummary", "Telemetry summary")}

@@ -8,7 +8,6 @@ import {
   useImportFromToken,
 } from "@/hooks/useSharing"
 import { ApiError } from "@/services/tldw/api-error"
-import { usePrototypeWorkspaceStore } from "@/store/prototype-workspace"
 import { ACCESS_LEVEL_LABELS, type AccessLevel, type VerifiedSharePassword } from "@/types/sharing"
 
 interface PublicShareProps {
@@ -31,7 +30,6 @@ const PublicShareEntry: React.FC<PublicShareProps> = ({ token }) => {
 
   useEffect(() => {
     active.current = true
-    usePrototypeWorkspaceStore.setState({ sharePasswordHandoff: null })
     return () => { active.current = false }
   }, [])
 
@@ -87,9 +85,10 @@ const PublicShareEntry: React.FC<PublicShareProps> = ({ token }) => {
   const isPrototypeWorkspace = data.resource_type === "prototype_workspace"
 
   const handlePrototypeContinue = () => {
-    const target = `/prototype-workspaces?share_token=${encodeURIComponent(token)}`
-    usePrototypeWorkspaceStore.setState({ sharePasswordHandoff: verifiedPassword })
-    navigate(target)
+    const target = `/research-workspace?shared=${encodeURIComponent(token)}`
+    navigate(target, {
+      state: verifiedPassword ? { sharePasswordHandoff: verifiedPassword } : undefined
+    })
   }
 
   return (
@@ -152,11 +151,10 @@ const PublicShareEntry: React.FC<PublicShareProps> = ({ token }) => {
                     block
                     onClick={handlePrototypeContinue}
                   >
-                    Open Prototype Collaboration
+                    Open in Research Workspace
                   </Button>
                   <p className="text-center text-xs text-text-muted">
-                    Continue into the prototype workspace flow to exchange the
-                    share link and start a collaborator session.
+                    Open this shared workspace in Research Workspace.
                   </p>
                 </>
               ) : (

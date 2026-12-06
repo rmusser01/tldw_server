@@ -399,16 +399,16 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
     source_trust: [{ source_id: "src_1", snapshot_policy: "full_artifact" }]
   })
 
-  it("uses non-masked tablet drawers so chat remains visible", () => {
+  it("uses masked tablet drawers so clicking outside dismisses the overlay (ADR-145)", () => {
     render(<ResearchWorkspace />)
 
     expect(screen.getByTestId("workspace-drawer-left")).toHaveAttribute(
       "data-mask",
-      "false"
+      "true"
     )
     expect(screen.getByTestId("workspace-drawer-right")).toHaveAttribute(
       "data-mask",
-      "false"
+      "true"
     )
   })
 
@@ -521,13 +521,13 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
     expect(studioCountBadge).toHaveClass("bg-surface2", "text-text")
   })
 
-  it("uses compact status density on mobile while keeping status discoverable", () => {
+  it("omits bottom WorkspaceStatusBar on mobile in favor of the sticky 48px bottom tab bar (ADR-145)", () => {
     testState.isMobile = true
 
     render(<ResearchWorkspace />)
 
-    const statusBar = screen.getByTestId("workspace-status-bar")
-    expect(statusBar).toHaveAttribute("data-compact", "true")
+    expect(screen.queryByTestId("workspace-status-bar")).not.toBeInTheDocument()
+    expect(screen.getByTestId("workspace-mobile-tabs")).toHaveAttribute("role", "tablist")
   })
 
   it("opens Studio from the mobile ?tab=studio route state", () => {
@@ -1200,10 +1200,9 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
     await waitFor(() => {
       expect(testState.setRightPaneCollapsed).toHaveBeenCalledWith(false)
     })
-    expect(screen.getByRole("main")).toHaveAttribute(
-      "id",
-      "workspace-main-content"
-    )
+    expect(
+      screen.getByRole("region", { name: "Research chat" })
+    ).toHaveAttribute("id", "workspace-main-content")
     expect(
       screen.getByRole("complementary", { name: "Studio panel" })
     ).toBeInTheDocument()

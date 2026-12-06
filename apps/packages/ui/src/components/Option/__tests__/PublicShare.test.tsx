@@ -3,7 +3,6 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PublicShare } from "../PublicShare"
-import { usePrototypeWorkspaceStore } from "@/store/prototype-workspace"
 
 const hookMocks = vi.hoisted(() => ({
   usePublicPreview: vi.fn(),
@@ -35,7 +34,6 @@ vi.mock("@/hooks/useSharing", () => ({
 describe("PublicShare", () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    usePrototypeWorkspaceStore.getState().reset()
     hookMocks.useVerifySharePassword.mockReturnValue({
       isPending: false,
       mutateAsync: vi.fn()
@@ -63,15 +61,16 @@ describe("PublicShare", () => {
     render(<PublicShare token="prototype-token" />)
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Open Prototype Collaboration" })
+      screen.getByRole("button", { name: "Open in Research Workspace" })
     )
 
     expect(routerMocks.navigate).toHaveBeenCalledWith(
-      "/prototype-workspaces?share_token=prototype-token"
+      "/research-workspace?shared=prototype-token",
+      { state: undefined }
     )
   })
 
-  it("passes the verified prototype share password in memory for the receiving route", async () => {
+  it("passes the verified share password in navigation state for the receiving route", async () => {
     const sharingBase = "http://localhost/api/v1/sharing"
     const verifyPassword = vi.fn().mockResolvedValue({ verified: true, sharingBase })
     hookMocks.usePublicPreview.mockReturnValue({
@@ -106,12 +105,20 @@ describe("PublicShare", () => {
     })
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Open Prototype Collaboration" })
+      screen.getByRole("button", { name: "Open in Research Workspace" })
     )
 
-    expect(routerMocks.navigate).toHaveBeenCalledWith("/prototype-workspaces?share_token=prototype-token")
-    expect(usePrototypeWorkspaceStore.getState().sharePasswordHandoff).toEqual({
-      token: "prototype-token", password: "demo-pass", sharingBase
-    })
+    expect(routerMocks.navigate).toHaveBeenCalledWith(
+      "/research-workspace?shared=prototype-token",
+      {
+        state: {
+          sharePasswordHandoff: {
+            token: "prototype-token",
+            password: "demo-pass",
+            sharingBase
+          }
+        }
+      }
+    )
   })
 })

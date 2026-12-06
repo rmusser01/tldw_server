@@ -8,7 +8,7 @@ import { useResearchWebCapture } from "@/utils/use-research-web-capture"
 import { WebArticleCaptureModal } from "./SourcesPane/WebArticleCaptureModal"
 import React, { Suspense, useEffect } from "react"
 import { useTranslation } from "react-i18next"
-import { Drawer, Tabs, Modal, Input, Empty, Skeleton, Button, message } from "antd"
+import { Drawer, Modal, Input, Empty, Skeleton, Button, message } from "antd"
 import type { InputRef } from "antd"
 import {
   AlertTriangle,
@@ -18,8 +18,7 @@ import {
   PanelRightOpen,
   Sparkles,
   Search,
-  Command,
-  Loader2
+  Command
 } from "lucide-react"
 import {
   createWorkspaceStorage,
@@ -130,7 +129,8 @@ import {
 } from "./workspace-server-reconcile"
 import {
   DeepResearchBundleImportError,
-  buildDeepResearchBundleArtifactPayload
+  buildDeepResearchBundleArtifactPayload,
+  extractDeepResearchDiscoveredSources
 } from "./deep-research-bundle-import"
 import {
   clearPendingWebClipAgentTaskRequest,
@@ -903,32 +903,39 @@ const describeWorkspaceStatusProjectionError = (error: unknown): string => {
 
 const ResearchWorkspaceSkeleton: React.FC<{ isMobile: boolean }> = ({
   isMobile
-}) => (
-  <div
-    data-testid="research-workspace-skeleton"
-    className="flex h-full flex-col bg-bg px-3 py-3"
-  >
-    <div className="border-b border-border pb-3">
-      <Skeleton.Input active size="small" className="w-[220px] max-w-full" />
-    </div>
-    {isMobile ? (
-      <div className="flex min-h-0 flex-1 flex-col gap-3 pt-3">
-        <div className="grid grid-cols-3 gap-2">
-          <Skeleton.Button active size="small" block />
-          <Skeleton.Button active size="small" block />
-          <Skeleton.Button active size="small" block />
+}) => {
+  const prefersReducedMotion =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  const animateSkeleton = !prefersReducedMotion
+  return (
+    <div
+      data-testid="research-workspace-skeleton"
+      className="flex h-full flex-col bg-bg px-3 py-3"
+    >
+      <div className="border-b border-border pb-3">
+        <Skeleton.Input active={animateSkeleton} size="small" className="w-[220px] max-w-full" />
+      </div>
+      {isMobile ? (
+        <div className="flex min-h-0 flex-1 flex-col gap-3 pt-3">
+          <div className="grid grid-cols-3 gap-2">
+            <Skeleton.Button active={animateSkeleton} size="small" block />
+            <Skeleton.Button active={animateSkeleton} size="small" block />
+            <Skeleton.Button active={animateSkeleton} size="small" block />
+          </div>
+          <Skeleton active={animateSkeleton} paragraph={{ rows: 8 }} title={false} />
         </div>
-        <Skeleton active paragraph={{ rows: 8 }} title={false} />
-      </div>
-    ) : (
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 pt-3 lg:grid-cols-[280px_1fr_320px]">
-        <Skeleton active paragraph={{ rows: 9 }} title={false} />
-        <Skeleton active paragraph={{ rows: 10 }} title={false} />
-        <Skeleton active paragraph={{ rows: 8 }} title={false} />
-      </div>
-    )}
-  </div>
-)
+      ) : (
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 pt-3 lg:grid-cols-[280px_1fr_320px]">
+          <Skeleton active={animateSkeleton} paragraph={{ rows: 9 }} title={false} />
+          <Skeleton active={animateSkeleton} paragraph={{ rows: 10 }} title={false} />
+          <Skeleton active={animateSkeleton} paragraph={{ rows: 8 }} title={false} />
+        </div>
+      )}
+    </div>
+  )
+}
 
 const WorkspacePaneFallback: React.FC<{ testId: string }> = ({ testId }) => (
   <div
@@ -1343,6 +1350,8 @@ const ResearchWorkspaceBody: React.FC = () => {
   const deepResearchBundleImportRequestSeqRef = React.useRef(0)
   const [deepResearchBundleImportState, setDeepResearchBundleImportState] =
     React.useState<DeepResearchBundleImportState | null>(null)
+  const [stageDeepResearchSources, setStageDeepResearchSources] =
+    React.useState(true)
   const activeDeepResearchReturnKey = activeDeepResearchReturnContext
     ? buildDeepResearchBundleImportContextKey(activeDeepResearchReturnContext)
     : null
@@ -1580,8 +1589,55 @@ const ResearchWorkspaceBody: React.FC = () => {
       readyEffectiveSelectedSourceEntries.length
   )
 
-  const [leftPaneWidth, setLeftPaneWidth] = React.useState(DEFAULT_LEFT_WIDTH)
-  const [rightPaneWidth, setRightPaneWidth] = React.useState(DEFAULT_RIGHT_WIDTH)
+  const PANE_WIDTHS_STORAGE_KEY = "tldw:research-workspace:pane-widths:v1"
+  const [leftPaneWidth, setLeftPaneWidthState] = React.useState<number>(() => {
+    if (typeof window === "undefined") return DEFAULT_LEFT_WIDTH
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(PANE_WIDTHS_STORAGE_KEY) || "{}")
+      if (typeof saved?.left === "number" && Number.isFinite(saved.left)) {
+        return Math.max(220, Math.min(440, Math.round(saved.left)))
+      }
+    } catch {
+      // ignore invalid stored widths
+    }
+    return DEFAULT_LEFT_WIDTH
+  })
+  const [rightPaneWidth, setRightPaneWidthState] = React.useState<number>(() => {
+    if (typeof window === "undefined") return DEFAULT_RIGHT_WIDTH
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(PANE_WIDTHS_STORAGE_KEY) || "{}")
+      if (typeof saved?.right === "number" && Number.isFinite(saved.right)) {
+        return Math.max(260, Math.min(480, Math.round(saved.right)))
+      }
+    } catch {
+      // ignore invalid stored widths
+    }
+    return DEFAULT_RIGHT_WIDTH
+  })
+  const setLeftPaneWidth = React.useCallback((next: number) => {
+    const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1440
+    const maxSafe = Math.max(220, Math.min(440, viewportWidth - rightPaneWidth - 380))
+    const clamped = Math.max(220, Math.min(maxSafe, Math.round(next)))
+    setLeftPaneWidthState(clamped)
+    try {
+      const existing = JSON.parse(window.localStorage.getItem(PANE_WIDTHS_STORAGE_KEY) || "{}")
+      window.localStorage.setItem(PANE_WIDTHS_STORAGE_KEY, JSON.stringify({ ...existing, left: clamped }))
+    } catch {
+      // ignore persistence errors
+    }
+  }, [rightPaneWidth])
+  const setRightPaneWidth = React.useCallback((next: number) => {
+    const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1440
+    const maxSafe = Math.max(260, Math.min(480, viewportWidth - leftPaneWidth - 380))
+    const clamped = Math.max(260, Math.min(maxSafe, Math.round(next)))
+    setRightPaneWidthState(clamped)
+    try {
+      const existing = JSON.parse(window.localStorage.getItem(PANE_WIDTHS_STORAGE_KEY) || "{}")
+      window.localStorage.setItem(PANE_WIDTHS_STORAGE_KEY, JSON.stringify({ ...existing, right: clamped }))
+    } catch {
+      // ignore persistence errors
+    }
+  }, [leftPaneWidth])
 
   const leftPaneOpen = !leftPaneCollapsed
   const rightPaneOpen = !rightPaneCollapsed
@@ -2630,20 +2686,90 @@ const ResearchWorkspaceBody: React.FC = () => {
       }
       await flushWorkspacePersistence()
       if (!canContinueImport()) return
+
+      let stagedSourceCount = 0
+      if (stageDeepResearchSources) {
+        const discovered = extractDeepResearchDiscoveredSources(bundle)
+        const existingSources = useWorkspaceStore.getState().sources || []
+        const existingMediaIds = new Set(existingSources.map((s) => s.mediaId))
+        const existingUrls = new Set(
+          existingSources.map((s) => s.url).filter((u): u is string => Boolean(u))
+        )
+        const addWorkspaceSource = useWorkspaceStore.getState().addSource
+        const urlCandidates: Array<{ title: string; url: string }> = []
+
+        for (const entry of discovered) {
+          if (entry.mediaId && !existingMediaIds.has(entry.mediaId)) {
+            addWorkspaceSource({
+              mediaId: entry.mediaId,
+              title: entry.title,
+              type: entry.url ? "website" : "document",
+              status: "ready",
+              ...(entry.url ? { url: entry.url } : {})
+            })
+            existingMediaIds.add(entry.mediaId)
+            stagedSourceCount += 1
+          } else if (entry.url && !existingUrls.has(entry.url) && urlCandidates.length < 15) {
+            existingUrls.add(entry.url)
+            urlCandidates.push({ title: entry.title, url: entry.url })
+          }
+        }
+
+        // Best-effort ingestion for newly discovered external URLs without blocking artifact import
+        if (urlCandidates.length > 0 && typeof tldwClient.addMedia === "function") {
+          for (const candidate of urlCandidates) {
+            if (!ownsImport()) break
+            try {
+              const ingestRes = await tldwClient.addMedia(candidate.url, {
+                perform_chunking: "true",
+                generate_embeddings: "true",
+                embedding_dispatch_mode: "background"
+              })
+              const rawRes = ingestRes as Record<string, unknown> | null
+              const resultObj =
+                (Array.isArray(rawRes?.results) ? rawRes?.results[0] : rawRes) as
+                  | Record<string, unknown>
+                  | null
+              const newMediaId = Number(resultObj?.db_id ?? resultObj?.media_id ?? resultObj?.id)
+              if (Number.isFinite(newMediaId) && newMediaId > 0 && !existingMediaIds.has(newMediaId)) {
+                addWorkspaceSource({
+                  mediaId: Math.trunc(newMediaId),
+                  title: candidate.title,
+                  type: "website",
+                  status: "processing",
+                  url: candidate.url
+                })
+                existingMediaIds.add(Math.trunc(newMediaId))
+                stagedSourceCount += 1
+              }
+            } catch {
+              // Ignore individual URL staging failure so the report bundle remains imported
+            }
+          }
+        }
+      }
+
+      if (!canContinueImport()) return
       setDeepResearchBundleImportState({
         contextKey: returnContextKey,
         status: "imported",
         message:
-          selectedImportedSourceCount > 0
+          stagedSourceCount > 0
             ? t(
-                "playground:studio.deepResearchBundleImportedWithSources",
-                "Bundle imported · {{count}} selected sources",
-                { count: selectedImportedSourceCount }
+                "playground:studio.deepResearchBundleImportedAndStaged",
+                "Bundle imported · {{count}} sources staged into Sources",
+                { count: stagedSourceCount }
               )
-            : t(
-                "playground:studio.deepResearchBundleImported",
-                "Bundle imported"
-              )
+            : selectedImportedSourceCount > 0
+              ? t(
+                  "playground:studio.deepResearchBundleImportedWithSources",
+                  "Bundle imported · {{count}} selected sources",
+                  { count: selectedImportedSourceCount }
+                )
+              : t(
+                  "playground:studio.deepResearchBundleImported",
+                  "Bundle imported"
+                )
       })
       focusWorkspacePane("studio")
     } catch (error) {
@@ -2672,6 +2798,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     activeDeepResearchReturnKey,
     addArtifact,
     focusWorkspacePane,
+    stageDeepResearchSources,
     t
   ])
 
@@ -3012,16 +3139,18 @@ const ResearchWorkspaceBody: React.FC = () => {
 
     const handleKeyboardShortcut = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase()
+      const code = event.code
       const hasPrimaryModifier = event.metaKey || event.ctrlKey
       const editableTarget = isEditableTarget(event.target)
 
-      if (editableTarget) {
-        return
-      }
-
+      // Allow Cmd/Ctrl+K workspace search even when focus is inside chat/note inputs.
       if (!event.altKey && hasPrimaryModifier && !event.shiftKey && key === "k") {
         event.preventDefault()
         openGlobalSearch()
+        return
+      }
+
+      if (editableTarget) {
         return
       }
 
@@ -3037,31 +3166,32 @@ const ResearchWorkspaceBody: React.FC = () => {
         return
       }
 
-      if (event.altKey && !hasPrimaryModifier && !event.shiftKey && key === "1") {
-        event.preventDefault()
-        focusWorkspacePane("sources")
-        return
+      // Non-colliding Alt+Shift+1/2/3 pane focus (matches by event.code for macOS Option safety).
+      if (event.altKey && event.shiftKey && !hasPrimaryModifier) {
+        if (code === "Digit1" || key === "1" || key === "!") {
+          event.preventDefault()
+          focusWorkspacePane("sources")
+          return
+        }
+        if (code === "Digit2" || key === "2" || key === "@") {
+          event.preventDefault()
+          focusWorkspacePane("chat")
+          return
+        }
+        if (code === "Digit3" || key === "3" || key === "#") {
+          event.preventDefault()
+          focusWorkspacePane("studio")
+          return
+        }
       }
 
-      if (event.altKey && !hasPrimaryModifier && !event.shiftKey && key === "2") {
-        event.preventDefault()
-        focusWorkspacePane("chat")
-        return
-      }
-
-      if (event.altKey && !hasPrimaryModifier && !event.shiftKey && key === "3") {
-        event.preventDefault()
-        focusWorkspacePane("studio")
-        return
-      }
-
-      if (event.altKey && !hasPrimaryModifier && event.shiftKey && key === "n") {
+      if (event.altKey && !hasPrimaryModifier && event.shiftKey && (code === "KeyN" || key === "n")) {
         event.preventDefault()
         createNewWorkspace()
         return
       }
 
-      if (event.altKey && !hasPrimaryModifier && !event.shiftKey && key === "n") {
+      if (event.altKey && !hasPrimaryModifier && !event.shiftKey && (code === "KeyN" || key === "n")) {
         event.preventDefault()
         const hasNoteContent =
           currentNote.title.trim().length > 0 ||
@@ -3095,7 +3225,7 @@ const ResearchWorkspaceBody: React.FC = () => {
         return
       }
 
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && globalSearchOpen) {
         event.preventDefault()
         closeGlobalSearch()
         return
@@ -3166,15 +3296,22 @@ const ResearchWorkspaceBody: React.FC = () => {
     (oldValue?: string | null, newValue?: string | null) => {
       if (!statusGuardrailsEnabled) return
       const now = Date.now()
+      const changedFields = deriveWorkspaceConflictFieldDiff(oldValue, newValue)
       const shouldShow = shouldSurfaceWorkspaceConflictNotice(
         lastCrossTabSyncWarningRef.current,
         now,
         WORKSPACE_CONFLICT_NOTICE_THROTTLE_MS
       )
-      if (!shouldShow) return
+      if (!shouldShow) {
+        // If BroadcastChannel already surfaced the banner without old/new values,
+        // still enrich changedFields when the storage event arrives immediately after.
+        if (changedFields.length > 0) {
+          setCrossTabChangedFields(changedFields)
+        }
+        return
+      }
 
       lastCrossTabSyncWarningRef.current = now
-      const changedFields = deriveWorkspaceConflictFieldDiff(oldValue, newValue)
       setCrossTabChangedFields(changedFields)
       void trackResearchWorkspaceTelemetry({
         type: "conflict_modal_opened",
@@ -3374,16 +3511,16 @@ const ResearchWorkspaceBody: React.FC = () => {
   }, [])
 
   const handleToggleLeftPane = () => {
-    if (isMobile) {
-      setLeftDrawerOpen(!leftDrawerOpen)
+    if (isMobile || !isDesktopLayout()) {
+      setLeftDrawerOpen((open) => !open)
     } else {
       setLeftPaneCollapsed(leftPaneOpen)
     }
   }
 
   const handleToggleRightPane = () => {
-    if (isMobile) {
-      setRightDrawerOpen(!rightDrawerOpen)
+    if (isMobile || !isDesktopLayout()) {
+      setRightDrawerOpen((open) => !open)
     } else {
       setRightPaneCollapsed(rightPaneOpen)
     }
@@ -3553,19 +3690,6 @@ const ResearchWorkspaceBody: React.FC = () => {
     )
   }
 
-  const sessionSummaryItems = [
-    {
-      key: "sources",
-      label: t("playground:sources.title", "Sources"),
-      count: selectedSourceIds.length
-    },
-    {
-      key: "outputs",
-      label: t("playground:studio.generatedOutputs", "Generated Outputs"),
-      count: generatedArtifacts.length
-    }
-  ]
-
   if (!isStoreHydrated) {
     return <ResearchWorkspaceSkeleton isMobile={isMobile} />
   }
@@ -3686,6 +3810,23 @@ const ResearchWorkspaceBody: React.FC = () => {
         ) : null}
       </span>
       <div className="flex flex-wrap items-center gap-2">
+        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-text-muted">
+          <input
+            type="checkbox"
+            checked={stageDeepResearchSources}
+            onChange={(event) => setStageDeepResearchSources(event.target.checked)}
+            disabled={
+              activeDeepResearchBundleImportState?.status === "importing" ||
+              activeDeepResearchBundleImportState?.status === "imported"
+            }
+          />
+          <span>
+            {t(
+              "playground:studio.stageDiscoveredSources",
+              "Stage discovered sources"
+            )}
+          </span>
+        </label>
         <button
           type="button"
           className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-60"
@@ -3759,46 +3900,189 @@ const ResearchWorkspaceBody: React.FC = () => {
     )
   }
 
+  // ADR-145: Max-1-active-banner priority slot so stacked banners never crush
+  // the Chat transcript on 1024×768, 900×768, or mobile viewports.
+  const hasKnowledgeImportBanner =
+    knowledgeImport.attached > 0 ||
+    knowledgeImport.failed > 0 ||
+    knowledgeImport.importing ||
+    Boolean(knowledgeImport.error)
+  const knowledgeImportBanner = hasKnowledgeImportBanner ? (
+    <div
+      role="status"
+      className="border-b border-border bg-surface px-3 py-2 text-sm"
+    >
+      <p>
+        {t("playground:workspace.knowledgeImportCounts", {
+          defaultValue:
+            "Knowledge evidence: {{attached}} attached · {{pending}} pending · {{failed}} failed",
+          attached: knowledgeImport.attached,
+          pending: knowledgeImport.pending,
+          failed: knowledgeImport.failed
+        })}
+      </p>
+      <p className="text-xs text-text-muted">
+        {t("playground:workspace.excerptSnapshotNotice", {
+          defaultValue:
+            "Notes use full versioned snapshots; web results use retrieved excerpts. These copies do not update automatically. Original references, excerpts, and answer qualifications are in the imported note."
+        })}
+      </p>
+      {knowledgeImport.error && <p role="alert">{knowledgeImport.error}</p>}
+      {(knowledgeImport.failed > 0 || knowledgeImport.error) && (
+        <Button
+          size="small"
+          disabled={knowledgeImport.importing}
+          onClick={() => void knowledgeImport.retry()}
+        >
+          {t("playground:workspace.retryKnowledgeImports", {
+            defaultValue: "Retry unfinished imports"
+          })}
+        </Button>
+      )}
+    </div>
+  ) : null
+
+  const crossTabSyncBanner =
+    statusGuardrailsEnabled && showCrossTabSyncWarning ? (
+      <div className="border-b border-border bg-surface px-3 py-2">
+        <div
+          data-testid="workspace-storage-sync-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-primary/40 bg-primary/10 px-3 py-2 text-sm text-text"
+          role="alert"
+          aria-live="assertive"
+        >
+          <div className="space-y-0.5">
+            <span className="font-medium">
+              {t(
+                "playground:workspace.externalUpdate",
+                "This workspace changed in another tab."
+              )}
+            </span>
+            {crossTabChangedFields.length > 0 && (
+              <p className="text-xs text-text-muted">
+                {t(
+                  "playground:workspace.externalUpdateChangedFields",
+                  "Changed fields: {{fields}}",
+                  {
+                    fields: crossTabChangedFields.join(", ")
+                  }
+                )}
+              </p>
+            )}
+            <p className="text-xs text-text-muted">
+              {t(
+                "playground:workspace.externalUpdateRecommendation",
+                "Recommended: Reload to get the latest version."
+              )}
+            </p>
+            <p className="text-xs text-text-muted">
+              {t(
+                "playground:workspace.externalUpdateAlternatives",
+                "Keep this version ignores the update. Save as new workspace copies your current state."
+              )}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              className="rounded border border-primary/40 bg-primary px-2 py-1 text-xs font-medium text-white hover:opacity-90"
+              onClick={handleReloadWorkspaceFromSyncWarning}
+              title={t("playground:workspace.useLatestTooltip", "Discard your changes in this tab and load the version from the other tab")}
+            >
+              {t("playground:workspace.useLatest", "Reload from other tab")}
+            </button>
+            <button
+              type="button"
+              className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-surface2"
+              onClick={handleForkWorkspaceFromSyncWarning}
+              title={t("playground:workspace.forkCopyTooltip", "Duplicate your current state into a brand-new workspace")}
+            >
+              {t("playground:workspace.forkCopy", "Save as new workspace")}
+            </button>
+            <button
+              type="button"
+              className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-surface2"
+              onClick={handleDismissCrossTabSyncWarning}
+              title={t("playground:workspace.keepMineTooltip", "Dismiss this notification and keep working with your current version")}
+            >
+              {t("playground:workspace.keepMine", "Keep this version")}
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null
+
+  const storageQuotaBanner =
+    statusGuardrailsEnabled && showStorageQuotaWarning ? (
+      <div className="border-b border-border bg-surface px-3 py-2">
+        <div
+          data-testid="workspace-storage-quota-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text"
+          role="status"
+          aria-live="polite"
+        >
+          <span>
+            {t(
+              "playground:workspace.storageQuotaExceeded",
+              "Workspace data is too large to save locally. Delete older outputs or sources to reduce size."
+            )}
+          </span>
+          <button
+            type="button"
+            className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-surface2"
+            onClick={() => setShowStorageQuotaWarning(false)}
+          >
+            {t("common:dismiss", "Dismiss")}
+          </button>
+        </div>
+      </div>
+    ) : null
+
+  const storageHighUsageBanner =
+    statusGuardrailsEnabled && showStorageHighUsageWarning ? (
+      <div className="border-b border-border bg-surface px-3 py-2">
+        <div
+          data-testid="workspace-storage-high-usage-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
+            <span>
+              {t(
+                "playground:workspace.storageHighUsage",
+                "Offline cache is {{percent}}% full. Consider archiving unused workspaces to free browser space.",
+                { percent: storageUsagePercent }
+              )}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-surface2"
+            onClick={() => setStorageHighUsageDismissed(true)}
+          >
+            {t("common:dismiss", "Dismiss")}
+          </button>
+        </div>
+      </div>
+    ) : null
+
+  const prioritizedBannerSlot =
+    crossTabSyncBanner ??
+    storageQuotaBanner ??
+    knowledgeImportBanner ??
+    deepResearchReturnBanner ??
+    storageHighUsageBanner ??
+    tutorialPromptBanner
+
+  const mobileTabOrder: WorkspaceTabKey[] = ["sources", "chat", "studio"]
+  const activeMobileTabIndex = Math.max(0, mobileTabOrder.indexOf(activeTab))
+
   return (
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-[radial-gradient(circle_at_top_left,var(--surface-2),var(--bg)_45%)] text-text">
       {messageContextHolder}
       <WebArticleCaptureModal capture={webCapture} />
-      {(knowledgeImport.attached > 0 ||
-        knowledgeImport.failed > 0 ||
-        knowledgeImport.importing ||
-        knowledgeImport.error) && (
-        <div
-          role="status"
-          className="border-b border-border bg-surface px-3 py-2 text-sm"
-        >
-          <p>
-            {t("playground:workspace.knowledgeImportCounts", {
-              defaultValue:
-                "Knowledge evidence: {{attached}} attached · {{pending}} pending · {{failed}} failed",
-              attached: knowledgeImport.attached,
-              pending: knowledgeImport.pending,
-              failed: knowledgeImport.failed,
-            })}
-          </p>
-          <p>
-            {t("playground:workspace.excerptSnapshotNotice", {
-              defaultValue:
-                "Notes use full versioned snapshots; web results use retrieved excerpts. These copies do not update automatically. Original references, excerpts, and answer qualifications are in the imported note.",
-            })}
-          </p>
-          {knowledgeImport.error && <p role="alert">{knowledgeImport.error}</p>}
-          {(knowledgeImport.failed > 0 || knowledgeImport.error) && (
-            <Button
-              disabled={knowledgeImport.importing}
-              onClick={() => void knowledgeImport.retry()}
-            >
-              {t("playground:workspace.retryKnowledgeImports", {
-                defaultValue: "Retry unfinished imports",
-              })}
-            </Button>
-          )}
-        </div>
-      )}
       <a
         href="#workspace-main-content"
         onClick={(event) => focusSkipTarget(event, "chat")}
@@ -3821,129 +4105,6 @@ const ResearchWorkspaceBody: React.FC = () => {
         {t("playground:workspace.skipToStudio", "Skip to studio panel")}
       </a>
 
-      {statusGuardrailsEnabled &&
-        (showStorageQuotaWarning || showStorageHighUsageWarning || showCrossTabSyncWarning) && (
-        <div className="space-y-2 border-b border-border bg-surface px-3 py-2">
-          {showStorageQuotaWarning && (
-            <div
-              data-testid="workspace-storage-quota-banner"
-              className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text"
-              role="status"
-              aria-live="polite"
-            >
-              <span>
-                {t(
-                  "playground:workspace.storageQuotaExceeded",
-                  "Workspace data is too large to save locally. Delete older outputs or sources to reduce size."
-                )}
-              </span>
-              <button
-                type="button"
-                className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-surface2"
-                onClick={() => setShowStorageQuotaWarning(false)}
-              >
-                {t("common:dismiss", "Dismiss")}
-              </button>
-            </div>
-          )}
-
-          {showStorageHighUsageWarning && (
-            <div
-              data-testid="workspace-storage-high-usage-banner"
-              className="flex flex-wrap items-center justify-between gap-2 rounded border border-warning/40 bg-warning/10 px-3 py-2.5 text-sm text-text"
-              role="status"
-              aria-live="polite"
-            >
-              <span className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
-                <span>
-                  {t(
-                    "playground:workspace.storageHighUsage",
-                    "Storage is {{percent}}% full. Consider archiving unused workspaces to free space.",
-                    { percent: storageUsagePercent }
-                  )}
-                </span>
-              </span>
-              <button
-                type="button"
-                className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-surface2"
-                onClick={() => setStorageHighUsageDismissed(true)}
-              >
-                {t("common:dismiss", "Dismiss")}
-              </button>
-            </div>
-          )}
-
-          {showCrossTabSyncWarning && (
-            <div
-              data-testid="workspace-storage-sync-banner"
-              className="flex flex-wrap items-center justify-between gap-2 rounded border border-primary/40 bg-primary/10 px-3 py-2 text-sm text-text"
-              role="alert"
-              aria-live="assertive"
-            >
-              <div className="space-y-1">
-                <span>
-                  {t(
-                    "playground:workspace.externalUpdate",
-                    "This workspace changed in another tab."
-                  )}
-                </span>
-                {crossTabChangedFields.length > 0 && (
-                  <p className="text-xs text-text-muted">
-                    {t(
-                      "playground:workspace.externalUpdateChangedFields",
-                      "Changed fields: {{fields}}",
-                      {
-                        fields: crossTabChangedFields.join(", ")
-                      }
-                    )}
-                  </p>
-                )}
-                <p className="text-xs font-medium text-primary">
-                  {t(
-                    "playground:workspace.externalUpdateRecommendation",
-                    "Recommended: Reload to get the latest version."
-                  )}
-                </p>
-                <p className="text-xs text-text-muted">
-                  {t(
-                    "playground:workspace.externalUpdateActionHint",
-                    "Keep this version ignores the update. Save as new workspace copies your current state."
-                  )}
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  className="rounded border border-primary/40 bg-primary px-2 py-1 text-xs font-medium text-white hover:opacity-90"
-                  onClick={handleReloadWorkspaceFromSyncWarning}
-                  title={t("playground:workspace.useLatestTooltip", "Discard your changes in this tab and load the version from the other tab")}
-                >
-                  {t("playground:workspace.useLatest", "Reload from other tab")}
-                </button>
-                <button
-                  type="button"
-                  className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-surface2"
-                  onClick={handleForkWorkspaceFromSyncWarning}
-                  title={t("playground:workspace.forkCopyTooltip", "Duplicate your current state into a brand-new workspace")}
-                >
-                  {t("playground:workspace.forkCopy", "Save as new workspace")}
-                </button>
-                <button
-                  type="button"
-                  className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-surface2"
-                  onClick={handleDismissCrossTabSyncWarning}
-                  title={t("playground:workspace.keepMineTooltip", "Dismiss this notification and keep working with your current version")}
-                >
-                  {t("playground:workspace.keepMine", "Keep this version")}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-
       {/* Mobile vs desktop layout */}
       {isMobile ? (
         <>
@@ -3953,14 +4114,13 @@ const ResearchWorkspaceBody: React.FC = () => {
             onToggleLeftPane={handleToggleLeftPane}
             onToggleRightPane={handleToggleRightPane}
             onOpenSearch={openGlobalSearch}
+            onOpenShortcuts={() => setShowShortcutsModal(true)}
             onOpenSplitWorkspace={handleOpenSplitWorkspace}
             hideToggles
+            sourcesCount={selectedSourceIds.length}
+            outputsCount={generatedArtifacts.length}
             storageUsedBytes={workspaceStorageUsage.usedBytes}
             storageQuotaBytes={workspaceStorageUsage.quotaBytes}
-            storageOriginUsedBytes={workspaceStorageUsage.originUsedBytes ?? undefined}
-            storageOriginQuotaBytes={workspaceStorageUsage.originQuotaBytes ?? undefined}
-            storageAccountUsedBytes={workspaceStorageUsage.accountUsedBytes ?? undefined}
-            storageAccountQuotaBytes={workspaceStorageUsage.accountQuotaBytes ?? undefined}
             provenanceEnabled={provenanceEnabled}
             statusGuardrailsEnabled={statusGuardrailsEnabled}
             serverContextRefreshVersion={workspaceStatusProjectionReadyVersion}
@@ -3973,51 +4133,107 @@ const ResearchWorkspaceBody: React.FC = () => {
             workspaceName={workspaceName}
             isMobile
           />
-          {deepResearchReturnBanner}
+          {prioritizedBannerSlot}
 
-          {tutorialPromptBanner}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {activeTab === "sources" ? (
+              <section
+                id="workspace-sources-panel"
+                role="tabpanel"
+                aria-labelledby="workspace-mobile-tab-sources"
+                tabIndex={-1}
+                className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              >
+                {renderSourcesPane()}
+              </section>
+            ) : activeTab === "studio" ? (
+              <section
+                id="workspace-studio-panel"
+                role="tabpanel"
+                aria-labelledby="workspace-mobile-tab-studio"
+                tabIndex={-1}
+                className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              >
+                {renderStudioPane()}
+              </section>
+            ) : (
+              <section
+                id="workspace-main-content"
+                role="tabpanel"
+                aria-labelledby="workspace-mobile-tab-chat"
+                tabIndex={-1}
+                className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              >
+                {mobileTabItems[1].children}
+              </section>
+            )}
+          </div>
 
-          <WorkspaceStatusBar
-            storageUsedBytes={workspaceStorageUsage.usedBytes}
-            storageQuotaBytes={workspaceStorageUsage.quotaBytes}
-            activeOperations={activeWorkspaceOperations}
-            statusMessages={workspaceMigrationStatusMessages}
-            statusAction={workspaceMigrationStatusAction}
-            statusGuardrailsEnabled={statusGuardrailsEnabled}
-            workspaceContextStatus={workspaceContextStatus}
-            compact
-          />
-
-          <Tabs
-            activeKey={activeTab}
-            onChange={(key) => {
-              const nextTab = parseResearchWorkspaceTab(key)
-              if (nextTab) {
-                setActiveMobileTab(nextTab)
-              }
-            }}
-            items={mobileTabItems}
-            centered
-            destroyOnHidden
-            className="flex-1 [&_.ant-tabs-content]:h-full [&_.ant-tabs-content-holder]:flex-1 [&_.ant-tabs-tabpane]:h-full"
-            tabBarStyle={{ marginBottom: 0, borderBottom: "1px solid var(--border)" }}
-          />
+          <nav
+            role="tablist"
+            aria-label={t("playground:workspace.mobilePanesLabel", "Workspace panes")}
+            data-testid="workspace-mobile-tabs"
+            data-active-key={activeTab}
+            className="grid h-12 shrink-0 grid-cols-3 border-t border-border bg-surface"
+          >
+            {mobileTabItems.map((tabItem, index) => {
+              const tabKey = tabItem.key as WorkspaceTabKey
+              const isSelected = activeTab === tabKey
+              return (
+                <button
+                  key={tabKey}
+                  id={`workspace-mobile-tab-${tabKey}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  aria-controls={
+                    tabKey === "sources"
+                      ? "workspace-sources-panel"
+                      : tabKey === "studio"
+                        ? "workspace-studio-panel"
+                        : "workspace-main-content"
+                  }
+                  tabIndex={isSelected ? 0 : -1}
+                  onClick={() => setActiveMobileTab(tabKey)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
+                    event.preventDefault()
+                    const delta = event.key === "ArrowRight" ? 1 : -1
+                    const nextIndex =
+                      (activeMobileTabIndex + delta + mobileTabOrder.length) %
+                      mobileTabOrder.length
+                    const nextKey = mobileTabOrder[nextIndex]
+                    setActiveMobileTab(nextKey)
+                    document.getElementById(`workspace-mobile-tab-${nextKey}`)?.focus()
+                  }}
+                  className={`flex min-h-12 items-center justify-center border-t-2 px-2 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus ${
+                    isSelected
+                      ? "border-primary bg-primary/5 text-primary"
+                      : "border-transparent text-text-muted hover:text-text"
+                  }`}
+                >
+                  <span data-testid={`tab-label-${tabKey}`}>{tabItem.label}</span>
+                </button>
+              )
+            })}
+          </nav>
         </>
       ) : (
         <>
           <WorkspaceHeader
             leftPaneOpen={!!leftPaneOpen}
             rightPaneOpen={!!rightPaneOpen}
+            leftDrawerOpen={leftDrawerOpen}
+            rightDrawerOpen={rightDrawerOpen}
+            sourcesCount={selectedSourceIds.length}
+            outputsCount={generatedArtifacts.length}
             onToggleLeftPane={handleToggleLeftPane}
             onToggleRightPane={handleToggleRightPane}
             onOpenSearch={openGlobalSearch}
+            onOpenShortcuts={() => setShowShortcutsModal(true)}
             onOpenSplitWorkspace={handleOpenSplitWorkspace}
             storageUsedBytes={workspaceStorageUsage.usedBytes}
             storageQuotaBytes={workspaceStorageUsage.quotaBytes}
-            storageOriginUsedBytes={workspaceStorageUsage.originUsedBytes ?? undefined}
-            storageOriginQuotaBytes={workspaceStorageUsage.originQuotaBytes ?? undefined}
-            storageAccountUsedBytes={workspaceStorageUsage.accountUsedBytes ?? undefined}
-            storageAccountQuotaBytes={workspaceStorageUsage.accountQuotaBytes ?? undefined}
             provenanceEnabled={provenanceEnabled}
             statusGuardrailsEnabled={statusGuardrailsEnabled}
             serverContextRefreshVersion={workspaceStatusProjectionReadyVersion}
@@ -4030,9 +4246,7 @@ const ResearchWorkspaceBody: React.FC = () => {
             workspaceName={workspaceName}
             isMobile={false}
           />
-          {deepResearchReturnBanner}
-
-          {tutorialPromptBanner}
+          {prioritizedBannerSlot}
 
           <div className="flex min-h-0 flex-1 gap-2 px-2 py-2">
             {!leftPaneOpen && (
@@ -4077,15 +4291,17 @@ const ResearchWorkspaceBody: React.FC = () => {
               placement="left"
               onClose={() => setLeftDrawerOpen(false)}
               open={leftDrawerOpen}
-              mask={false}
+              mask={true}
               className="lg:hidden"
               styles={{ wrapper: { width: 320 }, body: { padding: 0 } }}
             >
               {renderSourcesPane()}
             </Drawer>
 
-            <main
+            <section
               id="workspace-main-content"
+              role="region"
+              aria-label={t("playground:chat.title", "Research chat")}
               tabIndex={-1}
               className="flex min-w-0 flex-1 overflow-hidden rounded-xl border border-border/80 bg-surface/90 shadow-card"
             >
@@ -4104,7 +4320,7 @@ const ResearchWorkspaceBody: React.FC = () => {
                 }
                 onStartWorkspaceTask={openWorkspaceAgentTask}
               />
-            </main>
+            </section>
 
             {!rightPaneOpen && (
               <WorkspaceRestoreRailButton
@@ -4148,7 +4364,7 @@ const ResearchWorkspaceBody: React.FC = () => {
               placement="right"
               onClose={() => setRightDrawerOpen(false)}
               open={rightDrawerOpen}
-              mask={false}
+              mask={true}
               className="lg:hidden"
               styles={{ wrapper: { width: 360 }, body: { padding: 0 } }}
             >
@@ -4190,6 +4406,14 @@ const ResearchWorkspaceBody: React.FC = () => {
         <div className="space-y-3">
           <Input
             ref={globalSearchInputRef}
+            role="combobox"
+            aria-expanded={globalSearchResults.length > 0}
+            aria-controls="workspace-global-search-listbox"
+            aria-activedescendant={
+              globalSearchResults[activeSearchResultIndex]
+                ? `workspace-search-option-${globalSearchResults[activeSearchResultIndex].id}`
+                : undefined
+            }
             aria-label={t("playground:search.workspaceLabel", "Search workspace")}
             value={globalSearchQuery}
             onChange={(event) => setGlobalSearchQuery(event.target.value)}
@@ -4247,7 +4471,12 @@ const ResearchWorkspaceBody: React.FC = () => {
             })}
           </div>
 
-          <div className="custom-scrollbar max-h-[360px] space-y-1 overflow-y-auto rounded-lg border border-border p-1">
+          <div
+            id="workspace-global-search-listbox"
+            role="listbox"
+            aria-label={t("playground:search.resultsLabel", "Workspace search results")}
+            className="custom-scrollbar max-h-[360px] space-y-1 overflow-y-auto rounded-lg border border-border p-1"
+          >
             {globalSearchResults.length === 0 ? (
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -4267,21 +4496,28 @@ const ResearchWorkspaceBody: React.FC = () => {
               >
                 {!globalSearchQuery.trim() && (
                   <div className="mt-1 space-y-1 text-xs text-text-subtle">
-                    <p>{t("playground:search.exampleTitle", "Try searching for:")}</p>
-                    {[
-                      t("playground:search.example1", "a keyword from your sources"),
-                      t("playground:search.example2", "a question you asked in chat"),
-                      t("playground:search.example3", "a note title or keyword")
-                    ].map((example) => (
-                      <button
-                        key={example}
-                        type="button"
-                        className="block w-full rounded px-2 py-0.5 text-left italic hover:bg-surface2"
-                        onClick={() => setGlobalSearchQuery(example)}
-                      >
-                        {example}
-                      </button>
-                    ))}
+                    <p>{t("playground:search.exampleTitle", "Quick category filters:")}</p>
+                    <div className="flex flex-wrap justify-center gap-1.5">
+                      {(
+                        [
+                          { prefix: "source: ", label: t("playground:search.filterSources", "Filter sources (source:)") },
+                          { prefix: "chat: ", label: t("playground:search.filterChat", "Filter chat (chat:)") },
+                          { prefix: "note: ", label: t("playground:search.filterNotes", "Filter notes (note:)") }
+                        ] as const
+                      ).map((hint) => (
+                        <button
+                          key={hint.prefix}
+                          type="button"
+                          className="rounded-full border border-border bg-surface2 px-2.5 py-1 text-xs text-text hover:bg-surface"
+                          onClick={() => {
+                            setGlobalSearchQuery(hint.prefix)
+                            globalSearchInputRef.current?.focus()
+                          }}
+                        >
+                          {hint.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </Empty>
@@ -4291,6 +4527,8 @@ const ResearchWorkspaceBody: React.FC = () => {
                 return (
                   <button
                     key={result.id}
+                    id={`workspace-search-option-${result.id}`}
+                    role="option"
                     type="button"
                     onClick={() => focusSearchResult(result)}
                     className={`w-full rounded-md border px-3 py-2 text-left transition ${
@@ -4403,7 +4641,10 @@ const ResearchWorkspaceBody: React.FC = () => {
                 )}
               </dt>
               <dd>
-                {t("common:no", "No")}
+                {workspaceMigrationResult.localDeletionEligibility?.eligible ||
+                workspaceMigrationResult.status === "deleted"
+                  ? t("common:yes", "Yes")
+                  : t("common:no", "No")}
               </dd>
             </dl>
 
@@ -4483,7 +4724,7 @@ const ResearchWorkspaceBody: React.FC = () => {
           className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-bg/60 backdrop-blur-[1px]"
         >
           <div className="rounded-md border border-border bg-surface px-4 py-2 text-sm text-text shadow-card">
-            <span className="mr-2 inline-block h-3.5 w-3.5 animate-spin rounded-full border border-primary border-t-transparent align-[-2px]" />
+            <span className="mr-2 inline-block h-3.5 w-3.5 animate-spin rounded-full border border-primary border-t-transparent align-[-2px] motion-reduce:animate-none" />
             {t("playground:workspace.switching", "Switching workspace...")}
           </div>
         </div>

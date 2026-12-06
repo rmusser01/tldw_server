@@ -1,5 +1,7 @@
 import { loadServicePromptSnapshot } from "@/services/service-prompts"
 import React from "react"
+import { SafeRouterLink as Link } from "../SafeRouterLink"
+import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslation } from "react-i18next"
 import {
   Plus,
@@ -18,8 +20,14 @@ import {
   Eye,
   ClipboardCheck,
   ChevronUp,
-  ChevronDown
+  ChevronDown,
+  Download,
+  Microscope
 } from "lucide-react"
+import {
+  buildWorkspaceBibtex,
+  createWorkspaceBibtexFilename
+} from "../workspace-header.utils"
 import {
   Input,
   Checkbox,
@@ -451,6 +459,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
 
   // Store state
   const workspaceId = useWorkspaceStore((s) => s.workspaceId) || "local"
+  const workspaceTag = useWorkspaceStore((s) => s.workspaceTag)
   const sources = useWorkspaceStore((s) => s.sources)
   const selectedSourceIds = useWorkspaceStore((s) => s.selectedSourceIds)
   const sourceFolders = useWorkspaceStore((s) => s.sourceFolders) || []
@@ -539,15 +548,41 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     async (url: string) => {
       const trimmed = url.trim()
       if (!trimmed) return
+      let parsedUrl: URL
       try {
-        new URL(trimmed)
+        parsedUrl = new URL(trimmed)
       } catch {
         return // Not a valid URL — ignore
       }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        messageApi.warning(
+          t("playground:sources.quickUrlHttpOnly", "Only http:// and https:// URLs can be ingested.")
+        )
+        return
+      }
+      const normalizedUrl = parsedUrl.toString()
+      if (sources.some((src) => src.url === normalizedUrl)) {
+        messageApi.info(
+          t("playground:sources.quickUrlDuplicate", "This URL is already in your workspace.")
+        )
+        setQuickUrlValue("")
+        return
+      }
+
+      const inferredType: WorkspaceSourceType =
+        /youtube\.com|youtu\.be|vimeo\.com/i.test(parsedUrl.hostname)
+          ? "video"
+          : /\.pdf(\?|$)/i.test(parsedUrl.pathname)
+            ? "pdf"
+            : "website"
 
       setQuickUrlLoading(true)
       try {
-        const response = await tldwClient.addMedia(trimmed)
+        const response = await tldwClient.addMedia(normalizedUrl, {
+          perform_chunking: "true",
+          generate_embeddings: "true",
+          embedding_dispatch_mode: "background"
+        })
         const root = response as Record<string, unknown>
         const candidates: Array<Record<string, unknown>> = []
         if (Array.isArray(root.results)) {
@@ -568,13 +603,18 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           const title =
             typeof candidate.title === "string" && candidate.title.trim()
               ? candidate.title
-              : trimmed
+              : normalizedUrl
+          if (workspaceTag && typeof tldwClient.updateMediaKeywords === "function") {
+            void tldwClient
+              .updateMediaKeywords(mediaId, { keywords: [workspaceTag], mode: "add" })
+              .catch(() => undefined)
+          }
           addSource({
             mediaId,
             title,
-            type: "website" as WorkspaceSourceType,
+            type: inferredType,
             status: "processing",
-            url: trimmed
+            url: normalizedUrl
           })
           setQuickUrlValue("")
           messageApi.success(
@@ -593,7 +633,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         setQuickUrlLoading(false)
       }
     },
-    [addSource, messageApi, t]
+    [addSource, messageApi, sources, t, workspaceTag]
   )
 
   const organizationIndex = React.useMemo(
@@ -1211,6 +1251,75 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     [editingFolderName, renameSourceFolder]
   )
 
+  const handleStartFolderRename = React.useCallback(
+    (folderId: string, currentName: string) => {
+      setEditingFolderId(folderId)
+      setEditingFolderName(currentName)
+    },
+    []
+  )
+
+  const handleDeleteFolder = React.useCallback(
+    (folderId: string, folderName: string) => {
+      Modal.confirm({
+        title: t("playground:sources.deleteFolderTitle", "Delete folder?"),
+        content: t(
+          "playground:sources.deleteFolderContent",
+          'Delete "{{name}}"? Sources inside will remain in your workspace.',
+          { name: folderName }
+        ),
+        okText: t("common:delete", "Delete"),
+        okButtonProps: { danger: true },
+        cancelText: t("common:cancel", "Cancel"),
+        onOk: () => {
+          const storeState = useWorkspaceStore.getState() as unknown as {
+            deleteSourceFolder?: (id: string) => void
+          }
+          if (typeof storeState.deleteSourceFolder === "function") {
+            storeState.deleteSourceFolder(folderId)
+          } else {
+            useWorkspaceStore.setState((prev) => ({
+              sourceFolders: (prev.sourceFolders || []).filter((f) => f.id !== folderId),
+              sourceFolderMemberships: (prev.sourceFolderMemberships || []).filter(
+                (m) => m.folderId !== folderId
+              ),
+              selectedSourceFolderIds: (prev.selectedSourceFolderIds || []).filter(
+                (id) => id !== folderId
+              ),
+              activeFolderId: prev.activeFolderId === folderId ? null : prev.activeFolderId
+            }))
+          }
+        }
+      })
+    },
+    [t]
+  )
+
+  const handleExportSelectionBibtex = React.useCallback(() => {
+    const targetSources =
+      effectiveSelectedSourceIds.size > 0
+        ? sources.filter((s) => effectiveSelectedSourceIds.has(s.id))
+        : sources
+    if (targetSources.length === 0) return
+    const bibtex = buildWorkspaceBibtex(targetSources, {
+      workspaceTag: workspaceTag || undefined
+    })
+    const blob = new Blob([bibtex], { type: "application/x-bibtex;charset=utf-8" })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement("a")
+    link.href = url
+    link.download = createWorkspaceBibtexFilename(
+      useWorkspaceStore.getState().workspaceName || "workspace"
+    )
+    link.click()
+    URL.revokeObjectURL(url)
+    messageApi.success(
+      t("playground:sources.exportedBibtexCount", "Exported {{count}} BibTeX citation(s).", {
+        count: targetSources.length
+      })
+    )
+  }, [effectiveSelectedSourceIds, messageApi, sources, t, workspaceTag])
+
   const handleCancelFolderRename = React.useCallback(() => {
     setEditingFolderId(null)
     setEditingFolderName("")
@@ -1488,6 +1597,14 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     ]
   )
 
+  const sourceRowVirtualizer = useVirtualizer({
+    count: useVirtualizedSources ? filteredSources.length : 0,
+    getScrollElement: () => sourceListContainerRef.current,
+    estimateSize: () => 104,
+    overscan: SOURCE_VIRTUAL_OVERSCAN,
+    getItemKey: (index) => filteredSources[index]?.id ?? index
+  })
+
   React.useEffect(() => {
     const container = sourceListContainerRef.current
     if (!container) return
@@ -1524,8 +1641,14 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     const isTargetVisible = filteredSources.some(
       (source) => source.id === targetSourceId
     )
-    if (!isTargetVisible && sourceSearchQuery.trim()) {
-      setSourceSearchQuery("")
+    if (!isTargetVisible) {
+      if (sourceSearchQuery.trim()) {
+        setSourceSearchQuery("")
+      }
+      if (activeFolderId) {
+        setActiveFolder(null)
+      }
+      resetAdvancedSourceFilters()
     }
 
     if (useVirtualizedSources && sourceListContainerRef.current) {
@@ -1649,14 +1772,16 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         ref={(element) => {
           sourceItemRefs.current[source.id] = element
         }}
-        draggable={canReorder}
+        draggable={isSelectable || isReady}
         onDragStart={(event) => {
-          if (!canReorder) {
+          if (!isSelectable && !isReady) {
             event.preventDefault()
             return
           }
-          setDraggedSourceId(source.id)
-          event.dataTransfer.effectAllowed = "copyMove"
+          if (canReorder) {
+            setDraggedSourceId(source.id)
+          }
+          event.dataTransfer.effectAllowed = canReorder ? "copyMove" : "copy"
           event.dataTransfer.setData(
             WORKSPACE_SOURCE_DRAG_TYPE,
             serializeWorkspaceSourceDragPayload({
@@ -1679,6 +1804,21 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           const targetIndex = sources.findIndex((entry) => entry.id === source.id)
           if (targetIndex >= 0) {
             reorderSource(draggedSourceId, targetIndex)
+            // ADR-145: Persist source order to server when connected.
+            if (
+              workspaceId &&
+              typeof (tldwClient as unknown as { reorderWorkspaceSources?: (wsId: string, ids: string[]) => Promise<unknown> })
+                .reorderWorkspaceSources === "function"
+            ) {
+              const nextOrder = useWorkspaceStore.getState().sources.map((s) => s.id)
+              void (
+                tldwClient as unknown as {
+                  reorderWorkspaceSources: (wsId: string, ids: string[]) => Promise<unknown>
+                }
+              )
+                .reorderWorkspaceSources(workspaceId, nextOrder)
+                .catch(() => undefined)
+            }
           }
           setDraggedSourceId(null)
         }}
@@ -1695,24 +1835,35 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           isDropTarget ? "border-primary/50 bg-primary/5" : ""
         } ${canReorder ? "cursor-grab active:cursor-grabbing" : "cursor-default"}`}
       >
-        <div
-          data-testid={`source-checkbox-hitarea-${source.id}`}
-          className="mt-0.5 flex items-center justify-center [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
+        <Tooltip
+          title={
+            selectionOrigin === "folder"
+              ? t(
+                  "playground:sources.folderSelectedCheckboxHint",
+                  "Included by a selected folder — deselect the folder to change selection"
+                )
+              : undefined
+          }
         >
-          <Checkbox
-            aria-label={t("playground:sources.selectSource", "Select {{title}}", {
-              title: source.title
-            })}
-            checked={isSelected}
-            disabled={!isSelectable}
-            onChange={() => {
-              if (selectionOrigin === "folder") {
-                return
-              }
-              toggleSourceSelection(source.id)
-            }}
-          />
-        </div>
+          <div
+            data-testid={`source-checkbox-hitarea-${source.id}`}
+            className="mt-0.5 flex items-center justify-center [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
+          >
+            <Checkbox
+              aria-label={t("playground:sources.selectSource", "Select {{title}}", {
+                title: source.title
+              })}
+              checked={isSelected}
+              disabled={!isSelectable || selectionOrigin === "folder"}
+              onChange={() => {
+                if (selectionOrigin === "folder") {
+                  return
+                }
+                toggleSourceSelection(source.id)
+              }}
+            />
+          </div>
+        </Tooltip>
         <div className="flex min-w-0 flex-1 items-start gap-2">
           <div
             className={`relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded ${
@@ -1993,8 +2144,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (confirmingRemovalSourceId === source.id) return
-                removeSourceWithUndo(source)
+                setConfirmingRemovalSourceId(source.id)
               }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
@@ -2006,7 +2156,9 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               className={`rounded p-1 text-text-muted transition hover:bg-error/10 hover:text-error focus-visible:opacity-100 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 [@media(hover:none)]:opacity-100 ${
                 isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
               }`}
-              aria-label={t("common:remove", "Remove")}
+              aria-label={t("playground:sources.removeNamedSource", "Remove {{title}}", {
+                title: source.title
+              })}
             >
               <svg
                 className="h-3.5 w-3.5"
@@ -2309,8 +2461,10 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           editingFolderId={editingFolderId}
           editingFolderName={editingFolderName}
           onEditingFolderNameChange={setEditingFolderName}
+          onStartFolderRename={handleStartFolderRename}
           onCommitFolderRename={handleCommitFolderRename}
           onCancelFolderRename={handleCancelFolderRename}
+          onDeleteFolder={handleDeleteFolder}
           onFocusFolder={setActiveFolder}
           onToggleFolderSelection={toggleSourceFolderSelection}
         />
@@ -2321,9 +2475,6 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
       <div
         data-testid="sources-list-region"
         ref={sourceListContainerRef}
-        onScroll={(event) =>
-          setSourceListScrollTop(event.currentTarget.scrollTop)
-        }
         className="custom-scrollbar min-h-0 flex-1 overflow-y-auto"
       >
         {filteredSources.length === 0 ? (
@@ -2393,19 +2544,33 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         ) : useVirtualizedSources ? (
           <div
             data-testid="sources-virtualized-list"
+            className="p-2"
             style={{
-              height: filteredSources.length * SOURCE_VIRTUAL_ROW_HEIGHT,
+              height: sourceRowVirtualizer.getTotalSize(),
               position: "relative"
             }}
           >
-            <div
-              className="space-y-1 p-2"
-              style={{
-                transform: `translateY(${virtualStartIndex * SOURCE_VIRTUAL_ROW_HEIGHT}px)`
-              }}
-            >
-              {visibleSources.map((source) => renderSourceRow(source))}
-            </div>
+            {sourceRowVirtualizer.getVirtualItems().map((virtualRow) => {
+              const source = filteredSources[virtualRow.index]
+              if (!source) return null
+              return (
+                <div
+                  key={virtualRow.key}
+                  data-index={virtualRow.index}
+                  ref={sourceRowVirtualizer.measureElement}
+                  className="pb-1"
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 8,
+                    right: 8,
+                    transform: `translateY(${virtualRow.start}px)`
+                  }}
+                >
+                  {renderSourceRow(source)}
+                </div>
+              )
+            })}
           </div>
         ) : (
           <div className="space-y-1 p-2">
@@ -2414,12 +2579,44 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         )}
       </div>
 
-      {/* Footer with source count */}
+      {/* Footer with source count, selection-aware BibTeX export & Deep Research launch */}
       {sources.length > 0 && (
-        <div className="shrink-0 border-t border-border px-4 py-2 text-xs text-text-muted">
-          {t("playground:sources.totalCount", "{{count}} source(s)", {
-            count: sources.length
-          })}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-text-muted">
+          <span>
+            {effectiveSelectedCount > 0
+              ? t("playground:sources.selectedOfTotal", "{{selected}}/{{total}} selected", {
+                  selected: effectiveSelectedCount,
+                  total: sources.length
+                })
+              : t("playground:sources.totalCount", "{{count}} source(s)", {
+                  count: sources.length
+                })}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="sources-export-bibtex"
+              onClick={handleExportSelectionBibtex}
+              className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted transition hover:bg-surface2 hover:text-text"
+              title={t(
+                "playground:sources.exportBibtexTooltip",
+                "Export selected sources (or all sources) as BibTeX"
+              )}
+            >
+              <Download className="h-3 w-3" aria-hidden="true" />
+              BibTeX
+            </button>
+            {workspaceId && (
+              <Link
+                to={`/research?from=research-workspace&source_workspace_id=${encodeURIComponent(workspaceId)}`}
+                data-testid="sources-launch-deep-research"
+                className="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary transition hover:bg-primary/15"
+              >
+                <Microscope className="h-3 w-3" aria-hidden="true" />
+                {t("playground:sources.deepResearch", "Deep Research")}
+              </Link>
+            )}
+          </div>
         </div>
       )}
 

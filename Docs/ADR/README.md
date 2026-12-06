@@ -39,7 +39,7 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-005](005-bandit-touched-scope-security-gate.md) | Superseded by ADR-006 | Run Bandit on touched Python/code scope before completion. |
 | [ADR-006](006-bandit-report-path-portability.md) | Accepted | Keep the Bandit touched-scope gate but require portable report output paths. |
 | [ADR-007](007-research-workspace-canonical-first-slice-shell.md) | Accepted | Use `ResearchWorkspace` as the canonical first-slice workspace shell while preserving specialized routes. |
-| [ADR-008](008-workspace-split-key-persistence-and-indexeddb-offload.md) | Accepted | Use split localStorage workspace persistence with optional IndexedDB offload for heavy payloads. |
+| [ADR-008](008-workspace-split-key-persistence-and-indexeddb-offload.md) | Superseded by ADR-145 | Use split localStorage workspace persistence with optional IndexedDB offload for heavy payloads. |
 | [ADR-009](009-quick-chat-docs-assistant-modes.md) | Accepted | Keep Quick Chat split into `Chat`, `Docs Q&A`, and `Browse Guides` modes. |
 | [ADR-010](010-sandbox-vz-runtime-ownership.md) | Accepted | Keep `vz_linux` as a repo-owned sandbox runtime path instead of requiring Apple `container`. |
 | [ADR-011](011-audio-api-semantics.md) | Accepted | Use centralized Audio API auth, model-first TTS routing, structured streaming errors, and non-streaming-only download links. |
@@ -138,6 +138,7 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-116](116-watchlists-feed-auto-pause.md) | Proposed | A Watchlists feed that cannot be reached 10 times in a row is paused with a `paused` status; only such checks count, and resuming starts it clean. |
 | [ADR-120](120-backend-aware-evaluations-persistence.md) | Accepted | Keep Evaluations persistence backend-aware with SQLite TEXT, PostgreSQL JSONB, and DB-owned JSON conversion for primary CRUD. |
 | [ADR-127](127-audit-migration-delivery-receipts.md) | Proposed | Keep a fingerprint per delivered audit event ID so migration can reconcile backdated and reused source rows after destination retention. |
+| [ADR-145](145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) | Accepted | Establish `/research-workspace` calm 3-pane IA, ClaimsEngine verdict integrity & Strict/Fast workspace grounding mode, server-authoritative connected persistence with silent offline fallback (superseding ADR-008), Agent & Runtime submenu boundary, `default_self_hosted`/primary nav promotion gates, unified academic/Zotero discovery, and `/prototype-workspaces` retirement. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

@@ -27,8 +27,11 @@ import {
   BookOpen,
   Users,
   Briefcase,
-  WifiOff
+  WifiOff,
+  Microscope,
+  ShieldCheck
 } from "lucide-react"
+import { EvidenceDrawer, type EvidenceCitationTarget } from "../EvidenceDrawer"
 import { Modal, Tag, Tooltip, Input, Slider, Switch, Button, message } from "antd"
 import type { InputRef } from "antd"
 import { useVirtualizer } from "@tanstack/react-virtual"
@@ -78,7 +81,8 @@ import {
 } from "@/utils/message-variants"
 import { buildConversationShareUrl } from "@/components/Layouts/chat-share-links"
 import { PlaygroundMessage } from "@/components/Common/Playground/Message"
-import { Link, useNavigate } from "react-router-dom"
+import { useNavigate } from "react-router-dom"
+import { SafeRouterLink as Link } from "../SafeRouterLink"
 import { EmptyState } from "@/components/ui/feedback/EmptyState"
 import { ChatModelSelectorDropdown } from "@/components/Option/Playground/ChatModelSelectorDropdown"
 import { buildChatLorebookDebugPath } from "@/routes/route-paths"
@@ -526,20 +530,24 @@ const RetrievalDiagnosticsPanel: React.FC<{
 }> = ({ diagnostics }) => {
   const { t } = useTranslation(["playground"])
   const tokenCostTelemetryTrackedRef = React.useRef(false)
+  const hasFaithfulnessVerification = diagnostics.faithfulnessScore !== null
+  const displayLevel = hasFaithfulnessVerification
+    ? diagnostics.confidenceLevel
+    : diagnostics.retrievalMatchLevel ?? "unknown"
   const confidenceStyles =
-    diagnostics.confidenceLevel === "high"
+    displayLevel === "high"
       ? "text-success"
-      : diagnostics.confidenceLevel === "medium"
+      : displayLevel === "medium"
         ? "text-warn"
-        : diagnostics.confidenceLevel === "low"
+        : displayLevel === "low"
           ? "text-error"
           : "text-text-muted"
   const confidenceText =
-    diagnostics.confidenceLevel === "high"
+    displayLevel === "high"
       ? t("playground:chat.confidenceHigh", "High")
-      : diagnostics.confidenceLevel === "medium"
+      : displayLevel === "medium"
         ? t("playground:chat.confidenceMedium", "Medium")
-        : diagnostics.confidenceLevel === "low"
+        : displayLevel === "low"
           ? t("playground:chat.confidenceLow", "Low")
           : t("playground:chat.confidenceUnknown", "Unknown")
   const displayedSources = diagnostics.sourceLabels.slice(0, 3)
@@ -633,10 +641,21 @@ const RetrievalDiagnosticsPanel: React.FC<{
             </span>
           </p>
         )}
-        <p>
-          {t("playground:chat.retrievalConfidence", "Confidence")}:{" "}
-          <span className={`font-medium ${confidenceStyles}`}>{confidenceText}</span>
-        </p>
+        {hasFaithfulnessVerification ? (
+          <p>
+            {t("playground:chat.retrievalFaithfulnessLevel", "Claim faithfulness")}:{" "}
+            <span className={`font-medium ${confidenceStyles}`}>{confidenceText}</span>
+          </p>
+        ) : (
+          <p>
+            {t("playground:chat.retrievalMatchLabel", "Retrieval match")}:{" "}
+            <span className={`font-medium ${confidenceStyles}`}>{confidenceText}</span>
+            <span className="text-text-subtle">
+              {" · "}
+              {t("playground:chat.claimCheckNotRun", "Claim check: Not run")}
+            </span>
+          </p>
+        )}
       </div>
     </details>
   )
@@ -1140,7 +1159,29 @@ type TemporarySourceScope = {
   sourceId: string
   sourceTitle: string
   previousSelectedSourceIds: string[]
+  previousSelectedSourceFolderIds: string[]
   previousPreferredChatMode: ChatModePreference | null
+}
+
+type WorkspaceGroundingMode = "fast" | "strict"
+
+type InlineClaimCheckResult = {
+  status: "verifying" | "done" | "error"
+  supported: number
+  refuted: number
+  unverified: number
+  claims: Array<{ text: string; status: string; rationale?: string }>
+  error?: string
+}
+
+const GROUNDING_MODE_STORAGE_PREFIX = "tldw:research-workspace:grounding-mode:v1:"
+
+const resolveDefaultGroundingMode = (
+  workspaceName: string | null | undefined,
+  workspaceTag: string | null | undefined
+): WorkspaceGroundingMode => {
+  const combined = `${workspaceName || ""} ${workspaceTag || ""}`
+  return /literature[\s_-]?review/i.test(combined) ? "strict" : "fast"
 }
 
 const buildCapturedMessageTitle = (
@@ -1334,6 +1375,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const slashCommandsFetchedRef = React.useRef(false)
   const modelsFetchedRef = React.useRef(false)
   const workspaceSessionRef = React.useRef<string | null>(null)
+  const skipNextSessionAutosaveRef = React.useRef(false)
   const chatMessageItemRefs = React.useRef<Record<string, HTMLDivElement | null>>(
     {}
   )
@@ -1842,6 +1884,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       if (!activeScope) return
 
       applyScopedSelection(activeScope.previousSelectedSourceIds)
+      if (typeof useWorkspaceStore.setState === "function") {
+        useWorkspaceStore.setState({
+          selectedSourceFolderIds: activeScope.previousSelectedSourceFolderIds
+        })
+      }
       setPreferredChatMode(activeScope.previousPreferredChatMode)
       setTemporarySourceScope(null)
 
@@ -1918,25 +1965,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   React.useEffect(() => {
     if (!workspaceSessionId) return
-    if (workspaceSessionRef.current !== workspaceSessionId) return
-
-    saveOwnedChatSession({
-      messages,
-      history,
-      historyId,
-      serverChatId
-    })
-  }, [
-    workspaceSessionId,
-    messages,
-    history,
-    historyId,
-    serverChatId,
-    saveOwnedChatSession
-  ])
-
-  React.useEffect(() => {
-    if (!workspaceSessionId) return
 
     const previousWorkspaceSessionId = workspaceSessionRef.current
     if (previousWorkspaceSessionId === workspaceSessionId) return
@@ -1952,11 +1980,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
     const nextSession = getWorkspaceChatSession(workspaceSessionId)
     if (nextSession) {
+      skipNextSessionAutosaveRef.current = true
       setMessages(nextSession.messages)
       setHistory(nextSession.history)
       setHistoryId(nextSession.historyId, { preserveServerChatId: true })
       setServerChatId(nextSession.serverChatId)
     } else {
+      skipNextSessionAutosaveRef.current = false
       setMessages([])
       setHistory([])
       setHistoryId(null, { preserveServerChatId: true })
@@ -1981,6 +2011,29 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     setMessages,
     setServerChatId,
     setStreaming
+  ])
+
+  React.useEffect(() => {
+    if (!workspaceSessionId) return
+    if (workspaceSessionRef.current !== workspaceSessionId) return
+    if (skipNextSessionAutosaveRef.current) {
+      skipNextSessionAutosaveRef.current = false
+      return
+    }
+
+    saveOwnedChatSession({
+      messages,
+      history,
+      historyId,
+      serverChatId
+    })
+  }, [
+    workspaceSessionId,
+    messages,
+    history,
+    historyId,
+    serverChatId,
+    saveOwnedChatSession
   ])
 
   // Chat search focus targets may point at a row outside the virtualized
@@ -2181,7 +2234,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         ? `${responsePresetInstruction}\n\nUser question: ${message}`
         : message
 
-      if (!includeFullSourceContents || queryableSelectedSources.length === 0) {
+      if (
+        effectiveChatMode !== "rag" ||
+        !includeFullSourceContents ||
+        queryableSelectedSources.length === 0
+      ) {
         return messageWithResponsePreset
       }
 
@@ -2546,22 +2603,31 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         sourceId: payload.sourceId,
         sourceTitle: payload.title,
         previousSelectedSourceIds: [...selectedSourceIdsRef.current],
+        previousSelectedSourceFolderIds: [...selectedSourceFolderIds],
         previousPreferredChatMode: preferredChatMode
       })
+      // ADR-145: Clear folder selections so dropped-source scoping is truly isolated.
+      if (typeof useWorkspaceStore.setState === "function") {
+        useWorkspaceStore.setState({ selectedSourceFolderIds: [] })
+      }
       applyScopedSelection([payload.sourceId])
       setPreferredChatMode("rag")
+      // Seed a prompt only when composer is empty; never clobber an in-progress draft.
+      if (!composerDraft.trim()) {
+        setSeededPrompt(
+          t(
+            "playground:chat.dragScopedPromptTemplate",
+            'Using "{{title}}", summarize the key findings with citations.',
+            { title: payload.title }
+          ).replace("{{title}}", payload.title)
+        )
+      }
 
-      const promptTemplate = t(
-        "playground:chat.dragPromptTemplate",
-        'Focus on "{{title}}" only. Summarize key findings and cite supporting evidence.',
-        { title: payload.title }
-      ).replace("{{title}}", payload.title)
-      setSeededPrompt(promptTemplate)
       messageApi.info({
         duration: 3,
         content: t(
           "playground:chat.dragScopedInfo",
-          'Scoped chat context to "{{title}}".',
+          'Scoped chat context to "{{title}}" (existing draft preserved).',
           { title: payload.title }
         ).replace("{{title}}", payload.title)
       })
@@ -2822,133 +2888,227 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
   }
 
+  const workspaceNameForGrounding = useWorkspaceStore((s) => s.workspaceName)
+  const workspaceTagForGrounding = useWorkspaceStore((s) => s.workspaceTag)
+  const [groundingMode, setGroundingModeState] = React.useState<WorkspaceGroundingMode>(() => {
+    const fallback = resolveDefaultGroundingMode(
+      workspaceNameForGrounding,
+      workspaceTagForGrounding
+    )
+    if (typeof window === "undefined") return fallback
+    try {
+      const saved = window.localStorage.getItem(
+        `${GROUNDING_MODE_STORAGE_PREFIX}${workspaceId || "local"}`
+      )
+      if (saved === "strict" || saved === "fast") return saved
+    } catch {
+      // ignore storage errors
+    }
+    return fallback
+  })
+
+  React.useEffect(() => {
+    const fallback = resolveDefaultGroundingMode(
+      workspaceNameForGrounding,
+      workspaceTagForGrounding
+    )
+    if (typeof window === "undefined") {
+      setGroundingModeState(fallback)
+      return
+    }
+    try {
+      const saved = window.localStorage.getItem(
+        `${GROUNDING_MODE_STORAGE_PREFIX}${workspaceId || "local"}`
+      )
+      if (saved === "strict" || saved === "fast") {
+        setGroundingModeState(saved)
+        return
+      }
+    } catch {
+      // ignore storage errors
+    }
+    setGroundingModeState(fallback)
+  }, [workspaceId, workspaceNameForGrounding, workspaceTagForGrounding])
+
+  const setGroundingMode = React.useCallback(
+    (nextMode: WorkspaceGroundingMode) => {
+      setGroundingModeState(nextMode)
+      try {
+        window.localStorage.setItem(
+          `${GROUNDING_MODE_STORAGE_PREFIX}${workspaceId || "local"}`,
+          nextMode
+        )
+      } catch {
+        // ignore storage errors
+      }
+      setRagAdvancedOptions({
+        ...ragAdvancedOptions,
+        enable_claims: nextMode === "strict",
+        strict_extractive: nextMode === "strict"
+      } as Record<string, unknown>)
+    },
+    [ragAdvancedOptions, setRagAdvancedOptions, workspaceId]
+  )
+
+  const [evidenceDrawerOpen, setEvidenceDrawerOpen] = React.useState(false)
+  const [evidenceDrawerTarget, setEvidenceDrawerTarget] =
+    React.useState<EvidenceCitationTarget | null>(null)
+  const [inlineClaimChecks, setInlineClaimChecks] = React.useState<
+    Record<string, InlineClaimCheckResult>
+  >({})
+
+  const handleVerifyAnswerClaims = React.useCallback(
+    async (messageKey: string, answerText: string, questionText: string) => {
+      if (!answerText.trim() || queryableSelectedSources.length === 0) return
+      setInlineClaimChecks((prev) => ({
+        ...prev,
+        [messageKey]: {
+          status: "verifying",
+          supported: 0,
+          refuted: 0,
+          unverified: 0,
+          claims: []
+        }
+      }))
+      try {
+        const mediaIds = queryableSelectedSources.map((s) => s.mediaId)
+        const response = await tldwClient.ragSearch(questionText || answerText.slice(0, 240), {
+          sources: ["media_db"],
+          media_ids: mediaIds,
+          enable_claims: true,
+          doc_only_mode: true,
+          numeric_precision_mode: "academic",
+          enable_generation: false,
+          answer_override: answerText
+        } as Record<string, unknown>)
+        const claimsPayload = Array.isArray((response as any)?.claims)
+          ? ((response as any).claims as Array<Record<string, unknown>>)
+          : []
+        const summary = ((response as any)?.claim_summary ||
+          (response as any)?.claims_summary ||
+          (response as any)?.summary ||
+          {}) as Record<string, unknown>
+        const normalizedClaims = claimsPayload.map((item) => ({
+          text: String(item.text || item.claim || ""),
+          status: String(item.status || item.label || "unverified").toLowerCase(),
+          rationale: typeof item.rationale === "string" ? item.rationale : undefined
+        }))
+        const supported =
+          typeof summary.supported === "number"
+            ? summary.supported
+            : normalizedClaims.filter((c) => c.status === "verified" || c.status === "supported").length
+        const refuted =
+          typeof summary.refuted === "number"
+            ? summary.refuted
+            : normalizedClaims.filter((c) =>
+                ["refuted", "numerical_error", "misquoted", "hallucination"].includes(c.status)
+              ).length
+        const unverified =
+          typeof summary.nei === "number"
+            ? summary.nei
+            : Math.max(0, normalizedClaims.length - supported - refuted)
+        setInlineClaimChecks((prev) => ({
+          ...prev,
+          [messageKey]: {
+            status: "done",
+            supported,
+            refuted,
+            unverified,
+            claims: normalizedClaims
+          }
+        }))
+      } catch (error) {
+        setInlineClaimChecks((prev) => ({
+          ...prev,
+          [messageKey]: {
+            status: "error",
+            supported: 0,
+            refuted: 0,
+            unverified: 0,
+            claims: [],
+            error:
+              error instanceof Error
+                ? error.message
+                : t("playground:chat.claimVerifyFailed", "Claim verification failed.")
+          }
+        }))
+      }
+    },
+    [queryableSelectedSources, t]
+  )
+
   const handleCitationSourceClick = React.useCallback(
     (citation: unknown) => {
       if (!provenanceEnabled) return
+      const citationRecord = isRecord(citation) ? citation : {}
+      const meta = isRecord(citationRecord.metadata) ? citationRecord.metadata : {}
       const citationMediaId = extractCitationMediaId(citation)
+      const matchedSourceId = findSourceIdFromCitation(citation, sources)
+      const matchedSource =
+        (citationMediaId !== null
+          ? sources.find((s) => s.mediaId === citationMediaId)
+          : undefined) ||
+        (matchedSourceId
+          ? sources.find((s) => s.id === matchedSourceId)
+          : undefined) ||
+        null
+
+      const chunkIndex = toPositiveInt(
+        citationRecord.chunk_index ?? meta.chunk_index ?? meta.chunkIndex
+      )
+      const pageNumber = toPositiveInt(
+        citationRecord.page ?? meta.page ?? meta.page_number
+      )
+      const excerpt =
+        normalizeText(
+          citationRecord.pageContent ??
+            citationRecord.snippet ??
+            citationRecord.content ??
+            meta.excerpt
+        ) || null
+      const title =
+        matchedSource?.title ||
+        normalizeText(citationRecord.title ?? meta.title ?? citationRecord.name) ||
+        t("playground:evidence.citedSourceFallback", "Cited source")
+
       void trackResearchWorkspaceTelemetry({
         type: "citation_provenance_opened",
         workspace_id: workspaceSessionId || null,
         has_media_id: citationMediaId !== null
       })
-      if (citationMediaId !== null && focusSourceByMediaId(citationMediaId)) {
-        return
-      }
 
-      const matchedSourceId = findSourceIdFromCitation(citation, sources)
-      if (matchedSourceId) {
+      // ADR-145: Open slide-over Evidence Drawer at exact cited passage/chunk,
+      // and simultaneously highlight the source row in SourcesPane when present.
+      if (citationMediaId !== null) {
+        if (!focusSourceByMediaId(citationMediaId) && matchedSourceId) {
+          focusSourceById(matchedSourceId)
+        }
+      } else if (matchedSourceId) {
         focusSourceById(matchedSourceId)
       }
+      setEvidenceDrawerTarget({
+        mediaId: citationMediaId ?? matchedSource?.mediaId ?? null,
+        sourceId: matchedSource?.id ?? matchedSourceId ?? null,
+        title,
+        excerpt,
+        chunkIndex: chunkIndex !== null ? chunkIndex - 1 : null,
+        pageNumber,
+        timestamp: normalizeText(meta.timestamp ?? meta.start_time) || null,
+        url: matchedSource?.url || normalizeText(citationRecord.url ?? meta.url) || null
+      })
+      setEvidenceDrawerOpen(true)
     },
     [
       focusSourceById,
       focusSourceByMediaId,
       provenanceEnabled,
       sources,
+      t,
       workspaceSessionId
     ]
   )
 
-  const loadLorebookActivity = React.useCallback(async () => {
-    if (!serverChatId) {
-      setLorebookActivityTurns([])
-      setLorebookActivityTotal(0)
-      setLorebookActivityLoading(false)
-      setLorebookActivityError(null)
-      setLorebookActivityForbidden(false)
-      return
-    }
-
-    setLorebookActivityLoading(true)
-    setLorebookActivityError(null)
-    setLorebookActivityForbidden(false)
-    try {
-      const response = await tldwClient.getChatLorebookDiagnostics(
-        serverChatId,
-        {
-          page: 1,
-          size: LOREBOOK_ACTIVITY_PAGE_SIZE,
-          order: "desc"
-        },
-        chatScope ? { scope: chatScope } : undefined
-      )
-      const turns = Array.isArray(response?.turns) ? response.turns : []
-      const normalizedTurns: LorebookActivityTurn[] = turns
-        .slice(0, LOREBOOK_ACTIVITY_PAGE_SIZE)
-        .map((turn: any) => ({
-        turnNumber:
-          typeof turn?.turn_number === "number"
-            ? turn.turn_number
-            : Number(turn?.turn_number || 0),
-        assistantPreview: String(turn?.message_preview || ""),
-        entryCount: Array.isArray(turn?.diagnostics) ? turn.diagnostics.length : 0
-      }))
-      setLorebookActivityTurns(normalizedTurns)
-      setLorebookActivityTotal(
-        typeof response?.total_turns_with_diagnostics === "number"
-          ? response.total_turns_with_diagnostics
-          : normalizedTurns.length
-      )
-    } catch (error: any) {
-      const messageText = String(error?.message || "Failed to load lorebook activity.")
-      const forbidden = /(403|forbidden|not authorized|permission)/i.test(messageText)
-      setLorebookActivityForbidden(forbidden)
-      setLorebookActivityError(messageText)
-      setLorebookActivityTurns([])
-      setLorebookActivityTotal(0)
-    } finally {
-      setLorebookActivityLoading(false)
-    }
-  }, [chatScope, serverChatId])
-
-  const handleExportLorebookActivity = React.useCallback(async () => {
-    if (!serverChatId || exportingLorebookActivity) return
-    setExportingLorebookActivity(true)
-    try {
-      const response = await tldwClient.getChatLorebookDiagnostics(
-        serverChatId,
-        {
-          page: 1,
-          size: LOREBOOK_ACTIVITY_EXPORT_PAGE_SIZE,
-          order: "asc"
-        },
-        chatScope ? { scope: chatScope } : undefined
-      )
-      const payload = {
-        exported_at: new Date().toISOString(),
-        chat_id: String(serverChatId),
-        total_turns_with_diagnostics: response?.total_turns_with_diagnostics || 0,
-        turns: Array.isArray(response?.turns) ? response.turns : []
-      }
-      const blob = new Blob([JSON.stringify(payload, null, 2)], {
-        type: "application/json;charset=utf-8"
-      })
-      const url = URL.createObjectURL(blob)
-      const anchor = document.createElement("a")
-      anchor.href = url
-      anchor.download = `lorebook-activity-${String(serverChatId)}.json`
-      anchor.click()
-      URL.revokeObjectURL(url)
-    } catch (error: any) {
-      messageApi.error(
-        error?.message || "Failed to export lorebook activity diagnostics."
-      )
-    } finally {
-      setExportingLorebookActivity(false)
-    }
-  }, [chatScope, exportingLorebookActivity, messageApi, serverChatId])
-
-  React.useEffect(() => {
-    if (!hasMessages || !serverChatId) {
-      setLorebookActivityTurns([])
-      setLorebookActivityTotal(0)
-      setLorebookActivityLoading(false)
-      setLorebookActivityError(null)
-      setLorebookActivityForbidden(false)
-      return
-    }
-    void loadLorebookActivity()
-  }, [hasMessages, loadLorebookActivity, serverChatId])
+  // ADR-145: Roleplay Lorebook Activity diagnostics are excluded from Research Workspace chat.
 
   const handleSaveMessageToNotes = React.useCallback(
     (msg: {
@@ -3304,95 +3464,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         </div>
       </div>
 
-      {hasMessages && (
-        <div className="border-b border-border bg-surface px-4 py-2">
-          <div className={`mx-auto w-full ${contentMaxWidthClass} space-y-2`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-medium text-text">Lorebook Activity</p>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void loadLorebookActivity()}
-                  className="rounded border border-border px-2 py-1 text-xs text-text-muted transition hover:border-primary/40 hover:text-text"
-                >
-                  Refresh
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleExportLorebookActivity()}
-                  disabled={!serverChatId || exportingLorebookActivity}
-                  className="rounded border border-border px-2 py-1 text-xs text-text-muted transition hover:border-primary/40 hover:text-text disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {exportingLorebookActivity ? "Exporting…" : "Export"}
-                </button>
-                <a
-                  href={LOREBOOK_DEBUG_ENTRYPOINT_HREF}
-                  className="text-xs text-primary hover:underline"
-                  aria-label="Open full lorebook diagnostics"
-                >
-                  View Full Diagnostics
-                </a>
-              </div>
-            </div>
-
-            {!serverChatId && (
-              <p className="text-xs text-text-muted">
-                Lorebook activity appears once this chat is saved to server.
-              </p>
-            )}
-
-            {serverChatId && lorebookActivityLoading && (
-              <p className="text-xs text-text-muted">Loading lorebook activity…</p>
-            )}
-
-            {serverChatId && lorebookActivityError && (
-              <p className="text-xs text-danger">
-                {lorebookActivityForbidden
-                  ? "Lorebook activity is unavailable for this account."
-                  : lorebookActivityError}
-              </p>
-            )}
-
-            {serverChatId &&
-              !lorebookActivityLoading &&
-              !lorebookActivityError &&
-              lorebookActivityTurns.length === 0 && (
-                <p className="text-xs text-text-muted">
-                  No lorebook entries have fired yet for this chat.
-                </p>
-              )}
-
-            {serverChatId &&
-              !lorebookActivityLoading &&
-              !lorebookActivityError &&
-              lorebookActivityTurns.length > 0 && (
-                <div className="space-y-1">
-                  {lorebookActivityTurns.map((turn) => (
-                    <div
-                      key={`lorebook-turn-${turn.turnNumber}`}
-                      className="rounded border border-border px-2 py-1"
-                    >
-                      <p className="text-xs font-medium text-text">
-                        Turn {turn.turnNumber}: {turn.entryCount} entries fired
-                      </p>
-                      {turn.assistantPreview && (
-                        <p className="line-clamp-2 text-xs text-text-muted">
-                          {turn.assistantPreview}
-                        </p>
-                      )}
-                    </div>
-                  ))}
-                  {lorebookActivityTotal > lorebookActivityTurns.length && (
-                    <p className="text-[11px] text-text-muted">
-                      Showing {lorebookActivityTurns.length} of {lorebookActivityTotal} turns with diagnostics.
-                    </p>
-                  )}
-                </div>
-              )}
-          </div>
-        </div>
-      )}
-
       {/* Context indicator */}
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
@@ -3481,24 +3552,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         serverMessageId={msg.serverMessageId}
                         scope={chatScope}
                         messageId={msg.id}
-                        discoSkillComment={msg.discoSkillComment}
                         createdAt={msg.createdAt}
-                        variants={msg.variants}
-                        activeVariantIndex={msg.activeVariantIndex}
-                        onSwipePrev={
-                          msg.isBot
-                            ? () => {
-                                handleSwitchMessageVariant(idx, "prev")
-                              }
-                            : undefined
-                        }
-                        onSwipeNext={
-                          msg.isBot
-                            ? () => {
-                                handleSwitchMessageVariant(idx, "next")
-                              }
-                            : undefined
-                        }
                         onNewBranch={
                           msg.isBot ? () => handleCreateChatBranch(msg) : undefined
                         }
@@ -3528,7 +3582,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                     return true
                                   }
                                 )
-                            : () => {}
+                            : undefined
                         }
                         onDeleteMessage={() => handleDeleteMessageWithUndo(idx)}
                         suppressDeleteSuccessToast
@@ -3567,9 +3621,103 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         hideContinue={true}
                         temporaryChat={false}
                       />
-                      {msg.isBot && diagnostics && provenanceEnabled && (
-                        <div className="px-2">
-                          <RetrievalDiagnosticsPanel diagnostics={diagnostics} />
+                      {msg.isBot && provenanceEnabled && (
+                        <div className="space-y-1.5 px-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {(() => {
+                                const check = inlineClaimChecks[chatSearchMessageId]
+                                if (check?.status === "done") {
+                                  return (
+                                    <span
+                                      data-testid={`chat-claim-verified-badge-${idx}`}
+                                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                        check.refuted > 0
+                                          ? "bg-error/10 text-error"
+                                          : check.supported > 0
+                                            ? "bg-success/10 text-success"
+                                            : "bg-warn/10 text-warn"
+                                      }`}
+                                    >
+                                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                                      {t("playground:chat.claimCheckSummary", {
+                                        defaultValue:
+                                          "Claim-checked: {{supported}} supported · {{refuted}} refuted · {{unverified}} unverified",
+                                        supported: check.supported,
+                                        refuted: check.refuted,
+                                        unverified: check.unverified
+                                      })}
+                                    </span>
+                                  )
+                                }
+                                if (diagnostics?.faithfulnessScore !== null && diagnostics?.faithfulnessScore !== undefined) {
+                                  return (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                                      {t("playground:chat.claimCheckedStatus", "Claim-checked")}
+                                    </span>
+                                  )
+                                }
+                                return (
+                                  <span className="rounded-full bg-surface2 px-2 py-0.5 text-[11px] text-text-muted">
+                                    {groundingMode === "strict"
+                                      ? t("playground:chat.strictGroundingDraft", "Strict mode · awaiting claim check")
+                                      : t("playground:chat.fastGroundedLabel", "Fast grounded (unverified)")}
+                                  </span>
+                                )
+                              })()}
+                            </div>
+                            {hasQueryableSelectedSources && !streaming && (
+                              <button
+                                type="button"
+                                data-testid={`chat-verify-claims-btn-${idx}`}
+                                disabled={inlineClaimChecks[chatSearchMessageId]?.status === "verifying"}
+                                onClick={() => {
+                                  const prevUserMsg = idx > 0 ? messages[idx - 1]?.message || "" : ""
+                                  void handleVerifyAnswerClaims(
+                                    chatSearchMessageId,
+                                    msg.message || "",
+                                    prevUserMsg
+                                  )
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2 disabled:opacity-50"
+                              >
+                                <ShieldCheck className="h-3 w-3 text-primary" aria-hidden="true" />
+                                {inlineClaimChecks[chatSearchMessageId]?.status === "verifying"
+                                  ? t("playground:chat.verifyingClaims", "Verifying...")
+                                  : t("playground:chat.verifyClaimsAction", "Verify claims")}
+                              </button>
+                            )}
+                          </div>
+                          {inlineClaimChecks[chatSearchMessageId]?.status === "error" && (
+                            <p className="text-[11px] text-error">
+                              {inlineClaimChecks[chatSearchMessageId]?.error}
+                            </p>
+                          )}
+                          {inlineClaimChecks[chatSearchMessageId]?.status === "done" &&
+                            inlineClaimChecks[chatSearchMessageId].claims.length > 0 && (
+                              <details className="rounded border border-border bg-surface2/40 px-2.5 py-1.5 text-xs">
+                                <summary className="cursor-pointer font-medium text-text-muted">
+                                  {t("playground:chat.inspectVerifiedClaims", "Inspect {{count}} checked claims", {
+                                    count: inlineClaimChecks[chatSearchMessageId].claims.length
+                                  })}
+                                </summary>
+                                <ul className="mt-1.5 space-y-1">
+                                  {inlineClaimChecks[chatSearchMessageId].claims.map((claimRow, cIdx) => (
+                                    <li
+                                      key={`${claimRow.text.slice(0, 24)}-${cIdx}`}
+                                      className="flex items-start justify-between gap-2 rounded bg-surface px-2 py-1"
+                                    >
+                                      <span className="text-text">{claimRow.text}</span>
+                                      <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-text-muted">
+                                        {claimRow.status}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </details>
+                            )}
+                          {diagnostics && <RetrievalDiagnosticsPanel diagnostics={diagnostics} />}
                         </div>
                       )}
                       </div>
@@ -3656,10 +3804,17 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             aria-label={t("playground:chat.controlsToolbarAria", "Chat controls")}
             className="mb-2 flex flex-wrap items-center gap-1.5 text-xs"
           >
-            <div className="inline-flex items-center rounded-full border border-border/70 bg-surface/80 p-0.5 shadow-sm">
+            <div
+              className="inline-flex items-center rounded-full border border-border/70 bg-surface/80 p-0.5 shadow-sm"
+              role="group"
+              aria-label={t("playground:chat.contextModeGroup", "Context mode")}
+            >
               <button
                 type="button"
-                onClick={() => setPreferredChatMode("normal")}
+                onClick={() => {
+                  setPreferredChatMode("normal")
+                  setIncludeFullSourceContents(false)
+                }}
                 className={`rounded-full px-2.5 py-1 text-xs font-medium transition ${
                   effectiveChatMode === "normal"
                     ? "bg-primary text-white"
@@ -3675,17 +3830,50 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 <button
                   type="button"
                   disabled={Boolean(ragModeDisabledMessage)}
-                  onClick={() => setPreferredChatMode("rag")}
+                  onClick={() => {
+                    setPreferredChatMode("rag")
+                    setIncludeFullSourceContents(false)
+                  }}
                   className={`rounded-full px-2.5 py-1 text-xs font-medium transition ${
-                    effectiveChatMode === "rag"
+                    effectiveChatMode === "rag" && !includeFullSourceContents
                       ? "bg-primary text-white"
                       : "text-text-muted hover:text-text"
                   } disabled:cursor-not-allowed disabled:opacity-50`}
-                  aria-pressed={effectiveChatMode === "rag"}
+                  aria-pressed={effectiveChatMode === "rag" && !includeFullSourceContents}
                 >
                   {t("playground:chat.ragMode", "RAG mode")}
                 </button>
               </Tooltip>
+              {hasQueryableSelectedSources && (
+                <Tooltip
+                  title={
+                    t(
+                      "playground:chat.includeFullSourcesHint",
+                      "Send full extracted source text instead of retrieved chunks (best for small corpora)."
+                    ) as string
+                  }
+                >
+                  <button
+                    type="button"
+                    disabled={Boolean(ragModeDisabledMessage)}
+                    onClick={() => {
+                      setPreferredChatMode("rag")
+                      setIncludeFullSourceContents(true)
+                    }}
+                    className={`rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                      effectiveChatMode === "rag" && includeFullSourceContents
+                        ? "bg-primary text-white"
+                        : "text-text-muted hover:text-text"
+                    } disabled:cursor-not-allowed disabled:opacity-50`}
+                    aria-pressed={effectiveChatMode === "rag" && includeFullSourceContents}
+                  >
+                    {t(
+                      "playground:chat.includeFullSourcesCompactLabel",
+                      "Full text"
+                    )}
+                  </button>
+                </Tooltip>
+              )}
             </div>
             <label className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-[11px] text-text-muted">
               <span>{t("playground:chat.responseStyleCompactLabel", "Style")}</span>
@@ -3695,7 +3883,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 onChange={(event) =>
                   setResponseStyle(event.target.value as ChatResponseStyle)
                 }
-                className="rounded border border-border bg-surface px-1.5 py-0.5 text-xs text-text"
+                className="rounded border border-border bg-surface py-0.5 pl-2 pr-7 text-xs text-text"
               >
                 {CHAT_RESPONSE_STYLE_OPTIONS.map((option) => (
                   <option key={option.value} value={option.value}>
@@ -3712,7 +3900,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 onChange={(event) =>
                   setResponseLength(event.target.value as ChatResponseLength)
                 }
-                className="rounded border border-border bg-surface px-1.5 py-0.5 text-xs text-text"
+                className="rounded border border-border bg-surface py-0.5 pl-2 pr-7 text-xs text-text"
               >
                 {CHAT_RESPONSE_LENGTH_OPTIONS.map((option) => (
                   <option key={option.value} value={option.value}>
@@ -3721,34 +3909,60 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 ))}
               </select>
             </label>
-            {hasQueryableSelectedSources && (
-              <label
-                className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-[11px] text-text-muted"
-                title={
-                  t(
-                    "playground:chat.includeFullSourcesHint",
-                    "Inject complete extracted source text with your question (helpful for synopsis-style prompts)."
-                  ) as string
-                }
-              >
-                <span className="whitespace-nowrap">
-                  {t(
-                    "playground:chat.includeFullSourcesCompactLabel",
-                    "Full source text"
+              {hasQueryableSelectedSources && (
+                <div
+                  role="group"
+                  aria-label={t("playground:chat.groundingModeAria", "Verification strictness")}
+                  data-testid="workspace-grounding-mode-toggle"
+                  className="inline-flex items-center rounded-full border border-border/70 bg-surface/80 p-0.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={groundingMode === "fast"}
+                    onClick={() => setGroundingMode("fast")}
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
+                      groundingMode === "fast"
+                        ? "bg-surface2 text-text"
+                        : "text-text-muted hover:text-text"
+                    }`}
+                  >
+                    {t("playground:chat.groundingFast", "Fast grounded")}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={groundingMode === "strict"}
+                    onClick={() => setGroundingMode("strict")}
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
+                      groundingMode === "strict"
+                        ? "bg-primary/15 text-primary"
+                        : "text-text-muted hover:text-text"
+                    }`}
+                  >
+                    <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                    {t("playground:chat.groundingStrict", "Strict (claim-checked)")}
+                  </button>
+                </div>
+              )}
+              {workspaceId && (
+                <Tooltip
+                  title={t(
+                    "playground:chat.launchDeepResearchTooltip",
+                    "Launch a phased Deep Research run linked to this workspace"
                   )}
-                </span>
-                <Switch
-                  size="small"
-                  checked={includeFullSourceContents}
-                  onChange={setIncludeFullSourceContents}
-                  aria-label={t(
-                    "playground:chat.includeFullSourcesAria",
-                    "Include full source contents"
-                  )}
-                />
-              </label>
-            )}
-            <div className="ml-auto flex flex-wrap items-center gap-1">
+                >
+                  <Link
+                    to={`/research?from=research-workspace&source_workspace_id=${encodeURIComponent(workspaceId)}`}
+                    data-testid="chat-launch-deep-research"
+                    className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-surface/80 px-2 py-1 text-xs text-text-muted transition hover:bg-surface2 hover:text-primary"
+                  >
+                    <Microscope className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden xl:inline">
+                      {t("playground:chat.deepResearchShort", "Deep Research")}
+                    </span>
+                  </Link>
+                </Tooltip>
+              )}
+              <div className="ml-auto flex flex-wrap items-center gap-1">
               {provenanceEnabled && (
                 <ChatModelSelectorDropdown
                   apiModelLabel={apiModelLabel}
@@ -3946,6 +4160,30 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           />
         </div>
       </div>
+      <EvidenceDrawer
+        open={evidenceDrawerOpen}
+        target={evidenceDrawerTarget}
+        workspaceId={workspaceId}
+        workspaceTag={workspaceTagForGrounding}
+        matchedSource={
+          evidenceDrawerTarget?.sourceId
+            ? sources.find((s) => s.id === evidenceDrawerTarget.sourceId) ?? null
+            : evidenceDrawerTarget?.mediaId
+              ? sources.find((s) => s.mediaId === evidenceDrawerTarget.mediaId) ?? null
+              : null
+        }
+        onClose={() => setEvidenceDrawerOpen(false)}
+        onLocateInSources={(target) => {
+          if (target.mediaId != null && focusSourceByMediaId(target.mediaId)) {
+            setEvidenceDrawerOpen(false)
+            return
+          }
+          if (target.sourceId) {
+            focusSourceById(target.sourceId)
+            setEvidenceDrawerOpen(false)
+          }
+        }}
+      />
     </div>
   )
 }

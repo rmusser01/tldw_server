@@ -30,7 +30,10 @@ const SharedWorkspaceUnavailable: React.FC<UnavailableProps> = ({
   }, [focus])
 
   return (
-    <main className="flex h-full min-h-0 w-full flex-1 items-center justify-center bg-bg p-6 text-center text-text">
+    <section
+      aria-label={t("sharedWorkspace.unavailableLabel", "Shared workspace unavailable")}
+      className="flex h-full min-h-0 w-full flex-1 items-center justify-center bg-bg p-6 text-center text-text"
+    >
       <div className="max-w-md space-y-3">
         <h1 ref={headingRef} tabIndex={-1} className="text-xl font-semibold">
           {t(
@@ -40,7 +43,7 @@ const SharedWorkspaceUnavailable: React.FC<UnavailableProps> = ({
         </h1>
         {detail ? <p className="text-sm text-text-muted">{detail}</p> : null}
         <Link
-          to="/shared-with-me"
+          to="/shared"
           className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
         >
           {t(
@@ -49,7 +52,7 @@ const SharedWorkspaceUnavailable: React.FC<UnavailableProps> = ({
           )}
         </Link>
       </div>
-    </main>
+    </section>
   )
 }
 
@@ -98,14 +101,15 @@ const LoadedSharedWorkspace: React.FC<{ shareId: number }> = ({ shareId }) => {
 
   if (state.status === "loading") {
     return (
-      <main
+      <section
+        aria-label={t("sharedWorkspace.loading", "Loading shared workspace")}
         className="flex h-full min-h-0 w-full flex-1 items-center justify-center bg-bg p-6 text-text"
         aria-live="polite"
       >
         <h1 className="text-lg font-semibold">
           {t("sharedWorkspace.loading", "Loading shared workspace")}
         </h1>
-      </main>
+      </section>
     )
   }
 
@@ -139,7 +143,7 @@ const LoadedSharedWorkspace: React.FC<{ shareId: number }> = ({ shareId }) => {
   )
 
   return (
-    <main
+    <div
       data-testid="shared-workspace-shell"
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg text-text"
     >
@@ -221,7 +225,7 @@ const LoadedSharedWorkspace: React.FC<{ shareId: number }> = ({ shareId }) => {
         open={previewOpen}
         preview={state.preview}
       />
-    </main>
+    </div>
   )
 }
 
