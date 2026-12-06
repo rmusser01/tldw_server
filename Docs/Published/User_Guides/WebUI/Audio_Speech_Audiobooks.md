@@ -17,6 +17,12 @@ Use these pages when you want to transcribe audio, generate speech, check voice 
 
 Speech workflows depend on backend capability. STT may require local models, accelerated runtimes, or provider configuration. TTS may require provider keys, local runtime setup, voice catalogs, or audio conversion support. Audiobook Studio builds on TTS plus project/chapter state, so it is more sensitive to provider readiness and long-running job behavior.
 
+## Audiobook subtitles
+
+Audiobook Studio exports timed SRT, WebVTT and ASS cues from word alignment. Line wrapping uses the visible narration length. Punctuation such as `A --> B`, `<i>` and `C:\Notes` is spoken text. WebVTT and HTML-aware SRT players display encoded punctuation literally. Some plain-text SRT readers show the character references themselves.
+
+For ASS exports containing literal braces, use a libass-based player. Older VSFilter-based players may show a backslash in place of an opening brace. On import, cue identifiers, timings, WebVTT control blocks and ASS comments are omitted from narration. Line breaks inside dialogue are retained.
+
 ## Recovery Tips
 
 - If transcription models do not load, confirm the backend advertises the expected STT provider and check server logs.
