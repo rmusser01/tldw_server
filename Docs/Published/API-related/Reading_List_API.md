@@ -220,7 +220,7 @@ Response (202 Accepted):
 ```
 
 Import normalization behavior:
-- URLs are canonicalized (tracking params removed where possible) before dedupe/upsert.
+- Imports compare canonical URLs. The scheme and host are case-insensitive. The path, query parameter names, and query values retain their case. Default ports, fragments, and known tracking parameters are removed.
 - Equivalent URLs in one import batch are merged with tag union and strongest status precedence (`read > archived > reading > saved`).
 - Missing titles are backfilled from URL path/domain.
 - If merged status is `read` and no timestamp is provided, `read_at` is set automatically.
@@ -331,6 +331,8 @@ Sample template snippet:
 
 ### List digest outputs
 
+Each archive and digest has its own output ID and file, including revisions created in the same second. Use the returned download URL for that revision. If an active output already has the requested title and format, the new output title includes a short suffix. Downloads by the original title continue to serve the first output.
+
 `GET /api/v1/reading/digests/outputs`
 
 Response:
@@ -355,6 +357,12 @@ Response:
 
 Notes:
 - Output metadata includes `suggestions_count`, `suggestions_item_ids`, and `suggestions_config` when enabled.
+
+### Purge outputs for the signed-in user
+
+Digest files use the shared Outputs API. `POST /api/v1/outputs/purge` applies to all outputs belonging to the signed-in user. An output is eligible when its retention deadline has passed or its soft deletion has reached `soft_deleted_grace_days` (default 30). Both boundaries are inclusive. Explicit UTC offsets are honored, and timestamps without an offset use UTC.
+
+Set `include_retention` to `false` to purge only aged soft deletions. Set `delete_files` to `true` to remove the associated files as well. To enable automatic purging, set `OUTPUTS_PURGE_ENABLED=true`. The scheduler uses `OUTPUTS_PURGE_GRACE_DAYS` (default 30) and keeps files unless `OUTPUTS_PURGE_DELETE_FILES=true`.
 
 ## Import Jobs
 
@@ -438,7 +446,7 @@ Response:
   "output_id": 101,
   "title": "Example Article (archive 20251021_120000)",
   "format": "html",
-  "storage_path": "reading_archive_123_example_article_20251021_120000.html",
+  "storage_path": "reading_archive_123_example_article_20251021_120000_v07ct08x.html",
   "created_at": "2025-10-21T12:00:00+00:00",
   "retention_until": "2025-11-20T12:00:00+00:00",
   "download_url": "/api/v1/outputs/101/download"

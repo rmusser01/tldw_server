@@ -27,10 +27,12 @@ from .identity import (
 from .models import (
     DiscoveryExecutionPolicy,
     DiscoveryMetrics,
+    DiscoveryOACandidate,
     DiscoveryResult,
     DiscoverySearchResponse,
     ResearchSourceCatalogEntry,
     SourceStatus,
+    rank_oa_candidates,
     recommended_phase2a_media_candidate,
 )
 from .router import ResearchSourceRouter
@@ -558,11 +560,11 @@ def _resolve_oa_candidates_for_result(
 
 
 def _merge_oa_candidates(
-    current_candidates: Sequence[Any],
-    resolver_candidates: Sequence[Any],
-) -> tuple[Any, ...]:
+    current_candidates: Sequence[DiscoveryOACandidate],
+    resolver_candidates: Sequence[DiscoveryOACandidate],
+) -> tuple[DiscoveryOACandidate, ...]:
     """Merge existing and resolver candidates by stable candidate id."""
-    merged: list[Any] = []
+    merged: list[DiscoveryOACandidate] = []
     seen_candidate_ids: set[str] = set()
     for candidate in (*current_candidates, *resolver_candidates):
         candidate_id = str(getattr(candidate, "candidate_id", ""))
@@ -570,7 +572,7 @@ def _merge_oa_candidates(
             continue
         seen_candidate_ids.add(candidate_id)
         merged.append(candidate)
-    return tuple(merged)
+    return rank_oa_candidates(merged)
 
 
 def _sanitize_source_statuses(statuses: Sequence[SourceStatus]) -> tuple[SourceStatus, ...]:

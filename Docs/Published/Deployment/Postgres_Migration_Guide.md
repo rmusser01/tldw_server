@@ -203,6 +203,15 @@ required content and its owner-scoped access are verified on the new backend.
    Media, ChaChaNotes, Analytics, and Workflows. Monitor `/api/v1/workflows/status` to ensure the
    runtime heartbeat updates and that queue depth drops as pending runs are processed.
 
+### Upgrading a shared Media database
+
+When schema migration and serving use separate PostgreSQL roles, stop the old Media API and
+workers before applying this update. Open the Media database once with the updated server code
+and its content schema-owner role. This installs the `media_tombstone_update` policy alongside
+`media_visibility_access`. Then restart the API and workers with their regular serving role.
+The serving role checks the policy catalog on open. It can now soft-delete an authorized source
+while ordinary reads continue to hide deleted sources.
+
 ## Troubleshooting
 
 - **Foreign-key errors during copy** - verify the target tables and constraints

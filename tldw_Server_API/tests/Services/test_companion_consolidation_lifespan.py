@@ -85,6 +85,10 @@ async def test_consolidation_stop_cancels_work_queued_for_thread_capacity(monkey
         await service.stop()
 
     assert calls == []
+    assert service._task is not None and service._task.done()
+    assert not service.get_status()["running"]
+    assert service._shutdown.is_set()
+    assert limiter.statistics().tasks_waiting == 0
 
 
 @pytest.mark.asyncio

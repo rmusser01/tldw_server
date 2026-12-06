@@ -2943,6 +2943,19 @@ class MessageStore:
             logger.error(f"Database error fetching messages for conversation ID {conversation_id}: {e}")
             raise
 
+    def get_recent_memory_messages(
+        self, conversation_id: str, limit: int, *, conversation_client_id: str,
+    ) -> list[dict[str, Any]]:
+        """Read only the text of the latest live turns and return them in transcript order."""
+        query = """
+            SELECT m.sender, m.content FROM messages m
+            JOIN conversations c ON m.conversation_id = c.id
+            WHERE m.conversation_id = ? AND c.client_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+            ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?
+        """
+        rows = self._ctx.execute_query(query, (conversation_id, conversation_client_id, limit), read_only=True).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
     def count_root_messages_for_conversation(self, conversation_id: str) -> int:
         """Count root (parentless) messages for a conversation."""
         query = (

@@ -75,6 +75,13 @@ def _summarize_response_for_logging(response: Any) -> dict[str, Any]:
     return summary
 
 
+def _cohere_message_text(content: Any) -> str:
+    """Cohere v1 expects one string per turn and has no image input."""
+    if not isinstance(content, list):
+        return str(content)
+    return "\n".join(part["text"] for part in content if isinstance(part, dict) and part.get("type") == "text")
+
+
 def _cohere_request(
     input_data: list[dict[str, Any]],
     model: str | None = None,
@@ -174,13 +181,7 @@ def _cohere_request(
                 message="No user/assistant messages found for Cohere chat after processing system message.",
             )
     elif temp_messages[-1]["role"] == "user":
-        last_msg_content = temp_messages[-1]["content"]
-        if isinstance(last_msg_content, list):
-            current_user_message_str = next(
-                (part["text"] for part in last_msg_content if part.get("type") == "text"), ""
-            )
-        else:
-            current_user_message_str = str(last_msg_content)
+        current_user_message_str = _cohere_message_text(temp_messages[-1]["content"])
         chat_history_for_cohere = temp_messages[:-1]
     else:
         current_user_message_str = custom_prompt_arg or "Please respond."
@@ -200,14 +201,11 @@ def _cohere_request(
     transformed_history = []
     for msg in chat_history_for_cohere:
         role = msg.get("role", "").lower()
-        content = msg.get("content", "")
-        if isinstance(content, list):
-            content = next((part["text"] for part in content if part.get("type") == "text"), "")
-
+        content = _cohere_message_text(msg.get("content", ""))
         if role == "user":
-            transformed_history.append({"role": "USER", "message": str(content)})
+            transformed_history.append({"role": "USER", "message": content})
         elif role == "assistant":
-            transformed_history.append({"role": "CHATBOT", "message": str(content)})
+            transformed_history.append({"role": "CHATBOT", "message": content})
 
     payload: dict[str, Any] = {
         "model": final_model,

@@ -523,75 +523,85 @@ def test_pg_runtime_requires_order_ledger_privileges(allowed):
     assert backend.execute.call_args.kwargs["connection"] is connection
 
 
+@pytest.fixture
+def pg_bootstrap_harness(monkeypatch):
+    """Install recording doubles for PostgreSQL schema bootstrap dispatch."""
+    def _build(old_version: int):
+        version = old_version
+        checks = []
+        repairs = []
+        live_connection, migration_connection = object(), object()
+        schema_name = "rag_char_chat_schema"
+
+        class _VersionBackend:
+            def transaction(self):
+                return nullcontext(live_connection)
+
+            def table_exists(self, table, *, connection):
+                if table != "db_schema_version" or connection is not migration_connection:
+                    raise AssertionError(f"Unexpected catalog probe: {table}")
+                return True
+
+            def execute(self, query, params, *, connection):
+                if query in (
+                    "SELECT set_config('lock_timeout',%s,true)",
+                    "SELECT set_config('statement_timeout',%s,true)",
+                ):
+                    return None
+                if (
+                    connection is migration_connection
+                    and params == (schema_name,)
+                    and query in (
+                        "SELECT version FROM db_schema_version WHERE schema_name = %s LIMIT 1 FOR UPDATE",
+                        "SELECT version FROM db_schema_version WHERE schema_name = %s LIMIT 1",
+                    )
+                ):
+                    return SimpleNamespace(scalar=version)
+                raise AssertionError(f"Unexpected SQL on the forward-only upgrade: {query}")
+
+        def record_repair(connection):
+            repairs.append(connection._connection)
+
+        ctx = SimpleNamespace(
+            backend=_VersionBackend(),
+            db=SimpleNamespace(repair_conversation_assistant_identity=record_repair),
+            postgres_schema_version=93,
+            schema_name=schema_name,
+        )
+
+        def status(_ctx, connection, *, repair_flashcard_sessions=False):
+            checks.append((connection, version))
+            return version == 93
+
+        def migrate(connection, *, backend, fingerprint_sql, schema_name, get_version):
+            nonlocal version
+            assert connection is migration_connection
+            assert backend is ctx.backend
+            assert fingerprint_sql == CharactersRAGDB._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_POSTGRES
+            assert schema_name == ctx.schema_name
+            assert get_version(connection) == 91
+            version = 92
+
+        def converge(context, connection):
+            nonlocal version
+            assert context is ctx
+            assert connection is migration_connection
+            assert version == 92
+            version = 93
+
+        monkeypatch.setattr(schema_bootstrap, "postgres_schema_migration", lambda *_: nullcontext(migration_connection))
+        monkeypatch.setattr(schema_bootstrap, "_postgres_schema_is_current", status)
+        monkeypatch.setattr(message_order_schema, "migrate_postgres_chat_catalog", migrate)
+        monkeypatch.setattr(postgres_steps, "_migrate_from_v92_to_v93_postgres", converge)
+        return ctx, checks, repairs, live_connection, migration_connection
+
+    return _build
+
+
 @pytest.mark.parametrize("old_version", [91, 92])
-def test_pg_bootstrap_advances_in_place_and_rechecks_v93(monkeypatch, old_version):
+def test_pg_bootstrap_advances_in_place_and_rechecks_v93(pg_bootstrap_harness, old_version):
     """Exercise real dispatch while replacing PostgreSQL I/O with recording doubles."""
-    version = old_version
-    checks = []
-    repairs = []
-    live_connection, migration_connection = object(), object()
-    schema_name = "rag_char_chat_schema"
-
-    class _VersionBackend:
-        def transaction(self):
-            return nullcontext(live_connection)
-
-        def table_exists(self, table, *, connection):
-            if table != "db_schema_version" or connection is not migration_connection:
-                raise AssertionError(f"Unexpected catalog probe: {table}")
-            return True
-
-        def execute(self, query, params, *, connection):
-            if query in (
-                "SELECT set_config('lock_timeout',%s,true)",
-                "SELECT set_config('statement_timeout',%s,true)",
-            ):
-                return None
-            if (
-                connection is migration_connection
-                and params == (schema_name,)
-                and query in (
-                    "SELECT version FROM db_schema_version WHERE schema_name = %s LIMIT 1 FOR UPDATE",
-                    "SELECT version FROM db_schema_version WHERE schema_name = %s LIMIT 1",
-                )
-            ):
-                return SimpleNamespace(scalar=version)
-            raise AssertionError(f"Unexpected SQL on the forward-only upgrade: {query}")
-
-    def record_repair(connection):
-        repairs.append(connection._connection)
-
-    ctx = SimpleNamespace(
-        backend=_VersionBackend(),
-        db=SimpleNamespace(repair_conversation_assistant_identity=record_repair),
-        postgres_schema_version=93,
-        schema_name=schema_name,
-    )
-
-    def status(_ctx, connection):
-        checks.append((connection, version))
-        return version == 93
-
-    def migrate(connection, *, backend, fingerprint_sql, schema_name, get_version):
-        nonlocal version
-        assert connection is migration_connection
-        assert backend is ctx.backend
-        assert fingerprint_sql == CharactersRAGDB._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_POSTGRES
-        assert schema_name == ctx.schema_name
-        assert get_version(connection) == 91
-        version = 92
-
-    def converge(context, connection):
-        nonlocal version
-        assert context is ctx
-        assert connection is migration_connection
-        assert version == 92
-        version = 93
-
-    monkeypatch.setattr(schema_bootstrap, "postgres_schema_migration", lambda *_: nullcontext(migration_connection))
-    monkeypatch.setattr(schema_bootstrap, "_postgres_schema_is_current", status)
-    monkeypatch.setattr(message_order_schema, "migrate_postgres_chat_catalog", migrate)
-    monkeypatch.setattr(postgres_steps, "_migrate_from_v92_to_v93_postgres", converge)
+    ctx, checks, repairs, live_connection, migration_connection = pg_bootstrap_harness(old_version)
 
     schema_bootstrap._initialize_schema_postgres(ctx)
     assert checks == [

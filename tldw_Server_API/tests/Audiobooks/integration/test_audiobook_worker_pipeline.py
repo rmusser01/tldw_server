@@ -182,6 +182,45 @@ def _build_job_payload(project_id: str) -> dict:
     }
 
 
+def test_worker_synthesizes_with_valid_markers_and_persists_adjusted_alignment(
+    user_base_dir, jobs_db_path, monkeypatch,
+):
+    speeds = []
+
+    async def generate(**kwargs):
+        speeds.append(kwargs["speed"])
+        text = kwargs["text"]
+        alignment = _alignment_payload_for(text)
+        for word in alignment["words"]:
+            start = text.index(word["word"])
+            word.update(char_start=start, char_end=start + len(word["word"]))
+        return b"FAKEAUDIO", alignment
+
+    monkeypatch.setattr(audiobook_jobs_worker, "_generate_tts_audio", generate)
+    payload = _build_job_payload("abk_inline_markers")
+    del payload["chapters"]
+    payload["source"]["raw_text"] = (
+        "[[chapter:id=ch_001]]\n[[speed=1]]\n[[speed=nan]]\nFirst.\n"
+        "[[ts=0:00:05.0]]\nSecond.\n[[ts=0:00:03.0]]\n[[ts=0:62:00.0]]\nThird."
+    )
+    manager = JobManager()
+    job = manager.create_job(
+        domain="audiobooks", queue="default", job_type="audiobook_generate", payload=payload, owner_user_id="1",
+    )
+    acquired = manager.acquire_next_job(
+        domain="audiobooks", queue="default", lease_seconds=60, worker_id="markers",
+    )
+    asyncio.run(audiobook_jobs_worker.process_audiobook_job(acquired, job_manager=manager, worker_id="markers"))
+
+    assert manager.get_job(job["id"])["status"] == "completed"
+    assert speeds == [1.0]
+    artifacts, _ = CollectionsDatabase(1).list_output_artifacts(job_id=job["id"], limit=20, offset=0)
+    alignment, = [row for row in artifacts if row.type == "audiobook_alignment"]
+    output = DatabasePaths.get_user_outputs_dir(1) / alignment.storage_path
+    words = json.loads(output.read_text())["words"]
+    assert [(w["start_ms"], w["end_ms"]) for w in words] == [(0, 500), (5000, 5500), (5500, 6000)]
+
+
 def _build_batch_payload(project_id: str) -> dict:
     return {
         "project_title": "Batch Book",

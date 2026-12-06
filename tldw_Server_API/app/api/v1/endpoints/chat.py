@@ -183,6 +183,7 @@ from tldw_Server_API.app.core.Chat.knowledge_save import (
 )
 from tldw_Server_API.app.core.Chat.persistence_service import (
     assistant_generation_extra,
+    call_display_placeholder,
 )
 
 # Backward-compatible re-exports for legacy tests patching these symbols on the endpoint module.
@@ -462,8 +463,10 @@ def _chat_connectors_enabled() -> bool:
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key
 import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
+import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
 import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
+import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
 import tldw_Server_API.app.core.AuthNZ.crypto_utils as _crypto_utils
 import tldw_Server_API.app.core.AuthNZ.rbac as _rbac
 import tldw_Server_API.app.core.Billing.enforcement as _enforcement
@@ -2434,30 +2437,6 @@ def _jsonify_metadata_payload(value: Any) -> Any:
         return str(encoded)
 
 
-def _summarize_tool_calls(tool_calls: Any) -> str:
-    """Produce a concise placeholder string describing tool call names."""
-    try:
-        iterable = tool_calls if isinstance(tool_calls, list) else [tool_calls]
-        names: list[str] = []
-        for entry in iterable:
-            if not isinstance(entry, dict):
-                continue
-            func_section = entry.get("function")
-            name = None
-            if isinstance(func_section, dict):
-                name = func_section.get("name")
-            if not name:
-                name = entry.get("name")
-            if name:
-                names.append(str(name))
-        if not names:
-            return "[tool_call]"
-        suffix = "…" if len(names) > 5 else ""
-        return "[tool_call: {}{}]".format(", ".join(names[:5]), suffix)
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-        return "[tool_call]"
-
-
 def _normalize_message_timestamp(value: Any) -> str | None:
     if value is None:
         return None
@@ -2598,20 +2577,14 @@ async def _save_message_turn_to_db(
 
     if not "\n".join(text_parts) and not images:
         if serialized_tool_calls is not None:
-            text_parts = [_summarize_tool_calls(serialized_tool_calls)]
+            text_parts = [call_display_placeholder("tool_calls", serialized_tool_calls)]
             placeholder_reason = "tool_calls"
         elif role == "tool" and content == "" and tool_call_id_raw is not None:
             text_parts = ["[empty tool result]"]
             placeholder_reason = "empty_tool_result"
         elif function_call_raw is not None:
             placeholder_reason = "function_call"
-            function_name = None
-            try:
-                function_name = serialized_extra.get("function_call", {}).get("name")  # type: ignore[union-attr]
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                function_name = None
-            display = f"[function_call: {function_name}]" if function_name else "[function_call]"
-            text_parts = [display]
+            text_parts = [call_display_placeholder("function_call", serialized_extra["function_call"])]
         else:
             logger.warning(
                 'Message with no valid content after processing for conv={}, saving placeholder',
@@ -2868,6 +2841,18 @@ _verify_selected_durable_wire = _completion_admission.verify_selected_durable_wi
 _settle_selected_durable_result = _completion_preparation._settle_selected_durable_result
 
 
+_ORIGINAL_READ_SAVED_MEDIA_TEXT = read_saved_media_text
+_ORIGINAL_RESOLVE_MODEL_CONTEXT_WINDOW = resolve_model_context_window
+
+
+def _is_provider_fallback_enabled() -> bool:
+    """Return whether provider fallback is enabled, honoring an env override."""
+    env_val = os.getenv("CHAT_ENABLE_PROVIDER_FALLBACK")
+    if env_val is not None:
+        return _shared_is_truthy(env_val)
+    return ENABLE_PROVIDER_FALLBACK
+
+
 async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -> None:
     """Load the owner's saved text after validating the client-supplied payload."""
     message = state.request_data.messages[-1]
@@ -2881,16 +2866,29 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
         if default_model:
             state.selected_model = default_model
             state.request_data.model = default_model
-    async with asynccontextmanager(get_media_db_for_user)(state.request, state.current_user) as media_db:
+    media_db_dep = state.request.app.dependency_overrides.get(
+        _DB_Deps.get_media_db_for_user, get_media_db_for_user
+    )
+    read_text = (
+        read_saved_media_text
+        if read_saved_media_text is not _ORIGINAL_READ_SAVED_MEDIA_TEXT
+        else _media_analysis.read_saved_media_text
+    )
+    async with asynccontextmanager(media_db_dep)(state.request, state.current_user) as media_db:
         text = await asyncio.to_thread(
-            read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
+            read_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
         )
     message.content = prepare_analysis_text(message.content, text)
     state.analyzed_source_sha256 = media_source_sha256(text)
     state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
-    media_estimated_tokens = estimate_tokens_from_json(state.request_json)
+    media_estimated_tokens = _chat_service.estimate_tokens_from_json(state.request_json)
     state._estimated_request_tokens = media_estimated_tokens
-    context_window = resolve_model_context_window(state.selected_provider, state.selected_model)
+    resolve_window = (
+        resolve_model_context_window
+        if resolve_model_context_window is not _ORIGINAL_RESOLVE_MODEL_CONTEXT_WINDOW
+        else _chat_service.resolve_model_context_window
+    )
+    context_window = resolve_window(state.selected_provider, state.selected_model)
     completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
     if isinstance(context_window, int) and context_window > 0 and (
         media_estimated_tokens + completion_cap > context_window
@@ -3064,7 +3062,7 @@ async def create_chat_completion(
     state.explicit_model_requested = bool(str(state.raw_model_input or "").strip()) and not auto_model_requested
     state.strict_model_selection = _should_enforce_strict_model_selection()
     state.allow_provider_fallback_for_request = (
-        ENABLE_PROVIDER_FALLBACK
+        _is_provider_fallback_enabled()
         and state.media_analysis_id is None
         and not (state.strict_model_selection and state.explicit_model_requested)
     )

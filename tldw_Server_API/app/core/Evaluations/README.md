@@ -340,9 +340,12 @@ name: my_knowledge_test
 description: Personal knowledge benchmark
 evaluation_type: qa_evaluation
 dataset_source: ./data/my_questions.json
+dataset_format: json
 evaluation_params:
   scoring_method: llm_judge
 ```
+
+Run the saved file with `tldw-evals benchmark run --config-file my_benchmark.yaml`.
 
 #### Method 3: Direct JSON
 ```json

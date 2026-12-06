@@ -525,6 +525,7 @@ tldw_Server_API = [
   "Config_Files/**/*",
   "app/static/**/*",
   "app/Setup_UI/*.html",
+  "app/core/Evaluations/configs/*.yaml",
   "app/core/Evaluations/data/*.json",
   "app/core/Evaluations/data/**/*.json",
   "app/core/DB_Management/migrations/*.sql",

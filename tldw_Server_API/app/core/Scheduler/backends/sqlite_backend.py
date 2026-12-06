@@ -631,6 +631,14 @@ class SQLiteBackend(QueueBackend):
 
     # Implement remaining abstract methods...
 
+    async def existing_task_ids(self, task_ids: list[str]) -> set[str]:
+        """Fetch the batch's persisted IDs without loading payloads during recovery."""
+        async with self._get_read_connection() as conn:
+            async with conn.execute(
+                "SELECT id FROM tasks WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(task_ids),)
+            ) as cursor:
+                return {row[0] for row in await cursor.fetchall()}
+
     async def get_task(self, task_id: str) -> Optional[Task]:
         """Get task by ID"""
         row = await self.fetchrow("SELECT * FROM tasks WHERE id = ?", task_id)
@@ -649,7 +657,8 @@ class SQLiteBackend(QueueBackend):
         """Update task"""
         affected = await self.execute("""
             UPDATE tasks
-            SET status = ?, error = ?, result = ?, worker_id = ?, lease_id = ?
+            SET status = ?, error = ?, result = ?, worker_id = ?, lease_id = ?,
+                completed_at = COALESCE(?, completed_at)
             WHERE id = ?
         """,
             task.status.value,
@@ -657,6 +666,7 @@ class SQLiteBackend(QueueBackend):
             json.dumps(task.result) if task.result else None,
             task.worker_id,
             task.lease_id,
+            task.completed_at.isoformat() if task.completed_at else None,
             task.id
         )
         return affected > 0

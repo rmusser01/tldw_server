@@ -1001,6 +1001,10 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
             result.pop(fts_column, None)
 
         for field in self._JSON_FIELDS:
+            # These evaluation inputs are native PostgreSQL JSONB. A scalar
+            # string that looks like an array is still a string, not case IDs.
+            if field in ("test_case_ids", "model_configs") and "aggregate_metrics" in result:
+                continue
             if field in result and isinstance(result[field], str):
                 with suppress(TypeError, ValueError):
                     result[field] = json.loads(result[field])
@@ -1284,8 +1288,15 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         # prompt_variant/metrics, so iteration rows came back as raw JSON strings).
         for field in _BackendPromptStudioDatabase._JSON_FIELDS:
             if field in result and result[field]:
-                with suppress(json.JSONDecodeError, TypeError):
+                try:
                     result[field] = json.loads(result[field])
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                except UnicodeDecodeError:
+                    # SQLite can hold a BLOB in a JSON column. Let the worker
+                    # read and fail this evaluation even if its inputs are corrupt.
+                    if field not in ("test_case_ids", "model_configs") or "aggregate_metrics" not in result:
+                        raise
 
         # Parse datetime fields
         for field in _BackendPromptStudioDatabase._DATETIME_FIELDS:
@@ -1741,11 +1752,16 @@ class PromptStudioDatabase:
             client_id=client_id,
         )
 
+    def get_prompt_version_snapshot(self, prompt_id: int) -> dict[str, Any]:
+        """Return the live source row for detached editing."""
+        return PromptVersionsRepository(self._impl).source_snapshot(prompt_id)
+
     def create_prompt_version(
         self,
         prompt_id: int,
         *,
         change_description: str,
+        expected_version: int | None = None,
         name: Optional[str] = None,
         system_prompt: Optional[str] = None,
         user_prompt: Optional[str] = None,
@@ -1755,9 +1771,11 @@ class PromptStudioDatabase:
         few_shot_examples: Optional[Any] = None,
         modules_config: Optional[Any] = None,
         client_id: Optional[str] = None,
+        allow_historical_parent: bool = False,
     ) -> dict[str, Any]:
         return PromptVersionsRepository(self._impl).create(
             prompt_id,
+            expected_version=expected_version,
             change_description=change_description,
             name=name,
             system_prompt=system_prompt,
@@ -1768,6 +1786,7 @@ class PromptStudioDatabase:
             few_shot_examples=few_shot_examples,
             modules_config=modules_config,
             client_id=client_id,
+            allow_historical_parent=allow_historical_parent,
         )
 
     def revert_prompt_to_version(
@@ -1792,7 +1811,8 @@ class PromptStudioDatabase:
         *,
         prompt_id: int,
         project_id: int,
-        model_configs: Optional[dict[str, Any]] = None,
+        model_configs: dict[str, Any] | list[dict[str, Any]] | None = None,
+        aggregate_metrics: dict[str, Any] | None = None,
         status: str = "running",
         test_case_ids: Optional[Iterable[int]] = None,
         client_id: Optional[str] = None,
@@ -1803,6 +1823,7 @@ class PromptStudioDatabase:
             prompt_id=prompt_id,
             project_id=project_id,
             model_configs=model_configs,
+            aggregate_metrics=aggregate_metrics,
             status=status,
             test_case_ids=test_case_ids,
             client_id=client_id,

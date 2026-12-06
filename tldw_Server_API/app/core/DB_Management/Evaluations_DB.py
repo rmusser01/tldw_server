@@ -15,7 +15,8 @@ import os
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager, suppress
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timezone
 from typing import Any, Literal, NotRequired, Optional, TypedDict
 
@@ -1732,6 +1733,35 @@ class EvaluationsDatabase:
                 cursor.execute("SELECT * FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
             return [dict(r) for r in cursor.fetchall()]
 
+    def iter_abtest_recipe_result_pages(
+        self, test_id: str, *, created_by: Optional[str] = None,
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Read a finished test's report evidence in stable, bounded pages."""
+        page_size = 1000
+        if self._abtest_store:
+            owner_ids = self._user_id_variants(created_by) if created_by is not None else None
+            yield from self._abtest_store.iter_abtest_recipe_result_pages(test_id, owner_ids, page_size)
+            return
+        query, params = self._append_user_filter(
+            "SELECT r.arm_id, r.query_id, r.ranked_ids, r.metrics_json, r.latency_ms "
+            "FROM embedding_abtest_results r JOIN embedding_abtests t ON t.test_id = r.test_id "
+            "WHERE r.test_id = ?", [test_id], "t.created_by", created_by,
+        )
+        query += " ORDER BY r.created_at, r.result_id"
+        with ExitStack() as resources:
+            if self.backend_type == BackendType.POSTGRESQL:
+                # The generic PG execution adapter buffers a full result. A named
+                # cursor fetches this one statement's snapshot in bounded batches.
+                connection = resources.enter_context(self.backend.transaction())
+                cursor = resources.enter_context(connection.cursor(name="recipe_result_evidence"))
+                query, params = self._prepare_backend_statement(query, params)
+            else:
+                connection = resources.enter_context(self.get_connection())
+                cursor = resources.enter_context(closing(connection.cursor()))
+            cursor.execute(query, params)
+            while rows := cursor.fetchmany(page_size):
+                yield [dict(row) for row in rows]
+
     def list_abtest_results(self, test_id: str, limit: int = 100, offset: int = 0, *, created_by: Optional[str] = None) -> tuple[list[dict[str, Any]], int]:
         if self._abtest_store:
             return self._abtest_store.list_abtest_results(test_id, limit, offset, created_by=created_by)
@@ -2459,6 +2489,39 @@ class EvaluationsDatabase:
                 raise
 
         return run_id
+
+    def get_approved_retrieval_review(
+        self, action_id: str, sample_id: str, owner: str
+    ) -> dict[str, Any] | None:
+        """Read one owner's explicit approval with its immutable judgment payload."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT a.action_id, a.reviewer_id, a.action_payload_json, d.sample_payload_json
+                FROM synthetic_eval_review_actions a
+                JOIN synthetic_eval_draft_samples d ON d.sample_id = a.sample_id
+                WHERE a.action_id = ? AND d.sample_id = ? AND d.created_by = ?
+                  AND a.reviewer_id = ? AND d.recipe_kind = 'rag_retrieval_tuning'
+                  AND d.review_state = 'approved' AND a.resulting_review_state = 'approved'
+                  AND a.action IN ('approve', 'edit_and_approve')
+                  AND a.action_id = (
+                      SELECT latest.action_id FROM synthetic_eval_review_actions latest
+                      WHERE latest.sample_id = d.sample_id
+                      ORDER BY latest.created_at DESC, latest.action_id DESC LIMIT 1
+                  )
+                """,
+                (action_id, sample_id, owner, owner),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        return {
+            "action_id": row["action_id"],
+            "reviewer_id": row["reviewer_id"],
+            "action_payload": self._json_maybe(row["action_payload_json"]),
+            "sample_payload": self._json_maybe(row["sample_payload_json"]),
+        }
 
     def get_recipe_run(self, run_id: str) -> RecipeRunRecord | None:
         """Fetch a recipe run by id."""

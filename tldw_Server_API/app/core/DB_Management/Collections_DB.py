@@ -21,7 +21,7 @@ import re
 import threading
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -42,6 +42,10 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     get_content_backend,
     load_content_db_settings,
 )
+from tldw_Server_API.app.core.DB_Management.presentation_render_removals import (
+    ensure_render_removals,
+    render_removals_ready,
+)
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.DB_Management.tag_identity import (
     COLLECTION_TAGS,
@@ -55,6 +59,7 @@ from tldw_Server_API.app.core.exceptions import (
     StorageUnavailableError,
 )
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, UniqueConstraintError
@@ -102,6 +107,29 @@ def _count_row_total(row: Any) -> int:
 
 def _utcnow_iso() -> str:
     return datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
+
+
+def _output_instant(value: object) -> datetime | None:
+    """Read historical output timestamps as UTC, retaining supported ISO spellings."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith("z"):
+        text = text[:-1] + "Z"
+    try:
+        instant = parse_iso_utc(text)
+        if instant is not None:
+            return instant
+        # Python 3.12 rejects ISO end-of-day while newer runtimes accept it.
+        end = re.fullmatch(r"(.+[Tt ])24:?00(?::?00)?(?:[.,]0+)?(Z|[+-].+)?", text)
+        if end is not None:
+            midnight = parse_iso_utc(f"{end[1]}00:00:00{end[2] or ''}")
+            if midnight is not None:
+                return midnight + timedelta(days=1)
+    except OverflowError:
+        # A valid local year 1 or 9999 can fall outside the UTC datetime range.
+        return None
+    return None
 
 
 def _extract_output_byte_size(metadata_json: str | None) -> int | None:
@@ -701,6 +729,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
         "media_item_id chatbook_path idempotency_key deleted deleted_at retention_until",
         "id",
     ),
+    "removed_presentation_renders": ("user_id render_key file_token", "user_id render_key"),
     "reading_digest_schedules": (
         "id tenant_id user_id name cron timezone enabled require_online filters_json "
         "template_id template_name format retention_days last_run_at next_run_at "
@@ -1259,7 +1288,7 @@ class CollectionsDatabase:
         self._fts_available = backend.backend_type == BackendType.SQLITE
         self._fts_supports_direct_delete = True
         if self._backend.backend_type == BackendType.POSTGRESQL:
-            self._ensure_bootstrap_for_backend(self._backend)
+            self._bootstrap_current_postgres_catalog(self._backend)
         else:
             # SQLite replayed the schema on every construction -- roughly 85 DDL
             # statements, and this class is built per request. It is
@@ -1270,7 +1299,7 @@ class CollectionsDatabase:
                 "collections",
                 getattr(getattr(self._backend, "config", None), "sqlite_path", None),
                 self._ensure_schema_and_tag_identity,
-                verify=self._collections_schema_present,
+                verify=lambda: self._collections_schema_present() and render_removals_ready(self._backend),
             )
             # Deliberately outside the memo. This reconciles output templates
             # against files that change on disk, so it has to keep running:
@@ -1327,11 +1356,17 @@ class CollectionsDatabase:
             and refreshed_backend.backend_type == BackendType.POSTGRESQL
             and refreshed_key != current_key
         ):
-            self._ensure_bootstrap_for_backend(refreshed_backend)
+            self._bootstrap_current_postgres_catalog(refreshed_backend)
 
         self._uses_shared_content_backend = uses_shared_backend
         self._backend = refreshed_backend
         return self._backend
+
+    def _bootstrap_current_postgres_catalog(self, backend: DatabaseBackend) -> None:
+        """An in-place restore can predate deletion receipts while retaining its cached target identity."""
+        if not render_removals_ready(backend):
+            type(self)._bootstrapped_backend_targets.discard(self._backend_target_key(backend))
+        self._ensure_bootstrap_for_backend(backend)
 
     @staticmethod
     def _backend_target_key(backend: DatabaseBackend | None) -> str | None:
@@ -1358,6 +1393,8 @@ class CollectionsDatabase:
     def _validate_postgres_runtime_schema(backend: DatabaseBackend) -> None:
         """Admit only tenant-isolated ledgers, readable canonical columns and valid unique arbiters."""
         _validate_postgres_plan_policies(backend)
+        if not render_removals_ready(backend):
+            raise DatabaseError("Collections presentation render removal tracking requires owner migration")
         columns = backend.execute(
             "SELECT table_name,column_name, "
             "has_column_privilege(current_user,format('%I.%I',table_schema,table_name),column_name,'SELECT') "
@@ -2688,6 +2725,7 @@ class CollectionsDatabase:
                 else:
                     raise
         self._ensure_output_idempotency_index()
+        ensure_render_removals(self.backend)
         try:
             self.backend.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_outputs_user_title_format ON outputs(user_id, title, format) WHERE deleted = 0", ())
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -5733,6 +5771,7 @@ class CollectionsDatabase:
         chatbook_path: str | None = None,
         retention_until: str | None = None,
         idempotency_key: str | None = None,
+        disambiguate_title: bool = False,
     ) -> CollectionsDatabase.OutputArtifactRow:
         now = _utcnow_iso()
         resolved_storage_path = self.resolve_output_storage_path(storage_path)
@@ -5741,40 +5780,49 @@ class CollectionsDatabase:
             "INSERT INTO outputs (user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, deleted, deleted_at, retention_until, idempotency_key) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)"
         )
-        params = (
-            self.user_id,
-            job_id,
-            run_id,
-            type_,
-            title,
-            format_,
-            resolved_storage_path,
-            metadata_json,
-            workspace_tag,
-            now,
-            media_item_id,
-            chatbook_path,
-            retention_until,
-            normalized_idempotency_key,
-        )
         if normalized_idempotency_key is not None:
-            active_output_predicate = (
-                "idempotency_key IS NOT NULL AND deleted = FALSE"
-                if self.backend.backend_type == BackendType.POSTGRESQL
-                else "idempotency_key IS NOT NULL AND deleted = 0"
+            predicate = "deleted = FALSE" if self.backend.backend_type == BackendType.POSTGRESQL else "deleted = 0"
+            q += f" ON CONFLICT (user_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND {predicate} DO NOTHING"
+
+        def insert(display_title: str) -> CollectionsDatabase.OutputArtifactRow:
+            params = (
+                self.user_id,
+                job_id,
+                run_id,
+                type_,
+                display_title,
+                format_,
+                resolved_storage_path,
+                metadata_json,
+                workspace_tag,
+                now,
+                media_item_id,
+                chatbook_path,
+                retention_until,
+                normalized_idempotency_key,
             )
-            self.backend.execute(
-                q
-                + " ON CONFLICT (user_id, idempotency_key) "
-                + f"WHERE {active_output_predicate} DO NOTHING",
+            result = self.backend.execute(
+                q + " RETURNING id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
+                "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key",
                 params,
             )
+            if result.first is not None:
+                return CollectionsDatabase.OutputArtifactRow(**result.first)
+            if normalized_idempotency_key is None:
+                raise DatabaseError("Failed to create output artifact")
             return self.get_output_artifact_by_idempotency_key(normalized_idempotency_key)
-        res = self._execute_insert(q, params)
-        new_id = self._extract_lastrowid(res)
-        if not new_id:
-            raise DatabaseError("Failed to create output artifact")
-        return self.get_output_artifact(new_id)
+
+        try:
+            return insert(title)
+        except UniqueConstraintError as exc:
+            if not disambiguate_title:
+                raise
+            # By-name downloads keep their original exact match. Distinct publications can coexist.
+            try:
+                self.get_output_artifact_by_title(title, format_)
+            except KeyError:
+                raise exc from None
+            return insert(f"{title} ({uuid4().hex[:12]})")
 
     def get_output_artifact_by_idempotency_key(
         self,
@@ -5796,6 +5844,15 @@ class CollectionsDatabase:
         if not row:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)
+
+    def get_removed_presentation_render_token(self, key: str, legacy_key: str | None = None) -> str | None:
+        """Return the removed publication's file token (empty for old filenames), or None for a fresh job."""
+        row = self.backend.execute(
+            "SELECT file_token FROM removed_presentation_renders WHERE user_id = ? AND render_key IN (?, ?) "
+            "ORDER BY CASE WHEN render_key = ? THEN 0 ELSE 1 END LIMIT 1",
+            (self.user_id, key, legacy_key, key),
+        ).first
+        return row["file_token"] if row else None
 
     def update_output_media_item_id(self, output_id: int, media_item_id: int | None) -> CollectionsDatabase.OutputArtifactRow:
         q = "UPDATE outputs SET media_item_id = ? WHERE id = ? AND user_id = ?"
@@ -5954,7 +6011,7 @@ class CollectionsDatabase:
         total = int(self.backend.execute(cq, tuple(params)).scalar or 0)
         sq = (
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
-            f"FROM outputs WHERE {where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?"
+            f"FROM outputs WHERE {where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
         )
         rows = self.backend.execute(sq, tuple(params + [limit, offset])).rows
         return [CollectionsDatabase.OutputArtifactRow(**row) for row in rows], total
@@ -8799,36 +8856,84 @@ class CollectionsDatabase:
         res = self.backend.execute(q, (_utcnow_iso(), consumer_name, lease_owner_id))
         return bool(res.rowcount and res.rowcount > 0)
 
+    def _due_output_batches(
+        self, backend: DatabaseBackend, now_iso: str, grace_days: int | None, *, connection: Any = None,
+    ) -> Generator[list[dict[str, Any]], None, None]:
+        """Read possible deadlines in bounded owner/ID order, validating each with one ISO parser."""
+        cutoff = _output_instant(now_iso)
+        if cutoff is None:
+            raise ValueError("Invalid output purge time")
+        column = "retention_until" if grace_days is None else "deleted_at"
+        scope = "user_id = ?" if grace_days is None else "user_id = ? AND deleted = TRUE"
+        try:
+            cutoff -= timedelta(days=grace_days or 0)
+        except OverflowError:
+            if grace_days and grace_days > 0:
+                return
+            cutoff = datetime.max.replace(tzinfo=timezone.utc)
+
+        # An ISO UTC offset is less than a day. For a YYYY-MM-DD prefix, a later local
+        # day cannot be due. Other ISO layouts (including week/basic dates) need the
+        # parser. The binary collation keeps the date-prefix comparison locale independent.
+        last_local_day = date.fromordinal(min(cutoff.toordinal() + 1, date.max.toordinal())).isoformat()
+        collation = '"C"' if backend.backend_type == BackendType.POSTGRESQL else "BINARY"
+        query = (
+            f"SELECT id, storage_path, {column} AS deadline FROM outputs WHERE {scope} "  # nosec B608 - internal columns
+            f"AND {column} IS NOT NULL AND (substr({column}, 5, 1) <> '-' OR substr({column}, 8, 1) <> '-' "
+            f"OR substr({column}, 1, 10) COLLATE {collation} <= ?)"
+        )
+        page_size = 250
+        after_id = None
+        while True:
+            params: tuple = (self.user_id, last_local_day)
+            page_query = query
+            if after_id is not None:
+                page_query += " AND id > ?"
+                params += (after_id,)
+            rows = backend.execute(page_query + " ORDER BY id LIMIT ?", (*params, page_size), connection=connection).rows
+            due = [row for row in rows if (instant := _output_instant(row["deadline"])) is not None and instant <= cutoff]
+            if due:
+                yield due
+            if len(rows) < page_size:
+                return
+            after_id = rows[-1]["id"]
+
+    def list_due_output_paths(self, *, now_iso: str, soft_deleted_grace_days: int | None = None) -> dict[int, str]:
+        """List retained outputs due by now, or aged soft deletions when given a grace period."""
+        return {
+            int(row["id"]): row["storage_path"]
+            for batch in self._due_output_batches(self.backend, now_iso, soft_deleted_grace_days)
+            for row in batch
+        }
+
+    def _delete_due_outputs(self, backend: DatabaseBackend, now: str, grace_days: int | None) -> int:
+        """Delete each page only while the selected owner, status and original deadline still apply."""
+        scope = "user_id = ?" if grace_days is None else "user_id = ? AND deleted = TRUE"
+        column = "retention_until" if grace_days is None else "deleted_at"
+        removed = 0
+        with backend.transaction() as conn:
+            for batch in self._due_output_batches(backend, now, grace_days, connection=conn):
+                pairs = ", ".join(["(?, ?)"] * len(batch))
+                params = [self.user_id]
+                for row in batch:
+                    params.extend((row["id"], row["deadline"]))
+                result = backend.execute(
+                    f"DELETE FROM outputs WHERE {scope} AND (id, {column}) IN (VALUES {pairs})",  # nosec B608
+                    params,
+                    connection=conn,
+                )
+                removed += int(result.rowcount or 0)
+        return removed
+
     def purge_expired_outputs(self) -> int:
         """Hard delete expired/retained outputs. Returns number of rows removed."""
         now = _utcnow_iso()
-        if self.backend.backend_type == BackendType.POSTGRESQL:
-            r1 = self.backend.execute(
-                "DELETE FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until::timestamptz <= ?",
-                (self.user_id, now),
-            )
-            try:
-                r2 = self.backend.execute(
-                    "DELETE FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND (NOW() - deleted_at::timestamptz) >= INTERVAL '30 days'",
-                    (self.user_id,),
-                )
-                return int((r1.rowcount or 0) + (r2.rowcount or 0))
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                return int(r1.rowcount or 0)
-        # Hard delete those with retention_until past
-        r1 = self.backend.execute(
-            "DELETE FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?",
-            (self.user_id, now),
-        )
-        # Soft-deleted older than 30 days
+        backend = self.backend
+        removed = self._delete_due_outputs(backend, now, None)
         try:
-            r2 = self.backend.execute(
-                "DELETE FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND julianday(?) - julianday(deleted_at) >= 30",
-                (self.user_id, now),
-            )
-            return int((r1.rowcount or 0) + (r2.rowcount or 0))
+            return removed + self._delete_due_outputs(backend, now, 30)
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-            return int(r1.rowcount or 0)
+            return removed
 
     # ------------------------
     # File artifacts API

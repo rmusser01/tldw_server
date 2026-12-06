@@ -554,6 +554,8 @@ class EvaluationManager:
         api_name: str = "openai",
         api_key: Optional[str] = None,
         provider_credentials: Any = None,
+        *,
+        model: Optional[str] = None,
         model_override: Optional[str] = None,
         require_grade: bool = False,
     ) -> dict[str, Any]:
@@ -565,6 +567,7 @@ class EvaluationManager:
         or the reply held none): the callers count it unscored, in no average (TASK-15485).
         SimpleQA declares require_grade to use categorical instead of numeric output.
         """
+        effective_model = model if model is not None else model_override
         runtime_input_data = dict(input_data)
         if self._contains_model_response_placeholder(runtime_input_data):
             model_call = self._generate_model_response(
@@ -572,6 +575,7 @@ class EvaluationManager:
                 api_name=api_name,
                 api_key=api_key,
                 provider_credentials=provider_credentials,
+                model=effective_model,
             )
             try:
                 model_response = await model_call
@@ -580,7 +584,7 @@ class EvaluationManager:
             except Exception as e:  # a model call that raised (provider error, timeout, rate limit) is unscored too
                 model_response = f"Error: {e}"
             if isinstance(model_response, str) and model_response.startswith("Error:"):
-                logger.error(f"Model response generation failed for metric '{metric_name}': {model_response}")
+                logger.error("Custom metric model returned an error")
                 # score None is "no score": the callers count the item unscored, in no average (owner, 2026-11-10)
                 return {
                     "metric_name": metric_name,
@@ -616,14 +620,14 @@ class EvaluationManager:
                 system_message="You are an expert evaluator. Provide scores and detailed explanations.",
                 input_is_literal_text=True,
                 provider_credentials=provider_credentials,
+                model_override=effective_model,
                 llm_surface="internal.eval_judge",  # exempt: moderating the judge would change the scores
-                **({"model_override": model_override} if model_override else {}),
             )
 
             # A failed judge call (provider error, timeout, rate limit, truncated or empty reply)
             # is unscored with the error, as for the model's own answer above; not a silent 0.5.
             if isinstance(response, str) and response.startswith("Error:"):
-                logger.error(f"Judge call failed for metric '{metric_name}': {response}")
+                logger.error("Custom metric judge returned an error")
                 return {"metric_name": metric_name, "score": None, "explanation": response, "raw_output": None}
 
             # Parse response with strict validation
@@ -694,7 +698,7 @@ class EvaluationManager:
 
             # No valid score found: the item is unscored (None), not a 0.5 placeholder
             if score is None:
-                logger.warning(f"Could not parse valid score from response: {response[:100]}...")
+                logger.warning("Custom metric judge returned an unscored response")
 
             return {
                 "metric_name": metric_name,
@@ -706,7 +710,7 @@ class EvaluationManager:
         except LLMQuotaExceededError:
             raise  # the user's limit is not a 0.0 score
         except Exception as e:
-            logger.error(f"Custom metric evaluation failed: {e}")
+            logger.error("Custom metric evaluation failed ({})", type(e).__name__)
             return {
                 "metric_name": metric_name,
                 "score": None,
@@ -791,6 +795,7 @@ class EvaluationManager:
         api_name: str,
         api_key: Optional[str],
         provider_credentials: Any = None,
+        model: Optional[str] = None,
     ) -> str:
         prompt = self._build_model_response_prompt(input_data)
         response = await asyncio.to_thread(
@@ -804,6 +809,7 @@ class EvaluationManager:
                 "You are a helpful assistant. Respond directly to the task."
             ),
             provider_credentials=provider_credentials,
+            model_override=model,
             llm_surface="evaluations",  # the evaluated model's answer; a refusal is an unscored item, never a score
         )
         if isinstance(response, str):

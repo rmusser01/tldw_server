@@ -5,14 +5,16 @@ Provides a centralized registry for benchmark configurations and mappings
 to appropriate evaluation types.
 """
 
+import inspect
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Optional
 
 import yaml
 from loguru import logger
 
+from tldw_Server_API.app.core.Evaluations.benchmark_recipes import QARecipe, SimpleQARecipe, WordBenchRecipe
 from tldw_Server_API.app.core.Evaluations.benchmark_utils import (
     BaseEvaluation,
     BullshitDetectionEvaluation,
@@ -37,6 +39,8 @@ class BenchmarkConfig:
     evaluation_params: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    recipe: QARecipe | SimpleQARecipe | WordBenchRecipe | None = field(default=None, init=False, repr=False)
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
@@ -47,13 +51,57 @@ class BenchmarkConfig:
             "dataset_format": self.dataset_format,
             "field_mappings": self.field_mappings,
             "evaluation_params": self.evaluation_params,
-            "metadata": self.metadata
+            "metadata": self.metadata,
+            **(self.recipe.model_dump(exclude_unset=True) if self.recipe else {}),
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'BenchmarkConfig':
         """Create from dictionary."""
-        return cls(**data)
+        if not isinstance(data, dict):
+            raise ValueError("benchmark configuration must be an object")
+        common = {f.name for f in fields(cls) if f.init}
+        config = cls(**{key: value for key, value in data.items() if key in common})
+        for key in ("name", "description", "dataset_source", "dataset_format", "evaluation_type"):
+            if not isinstance(getattr(config, key), str) or not getattr(config, key).strip():
+                raise ValueError(f"{key} must be a nonempty string")
+        for key in ("field_mappings", "evaluation_params", "metadata"):
+            if not isinstance(getattr(config, key), dict):
+                raise ValueError(f"{key} must be a mapping")
+        if not all(isinstance(k, str) and isinstance(v, str) for k, v in config.field_mappings.items()):
+            raise ValueError("field_mappings must map field names to source column names")
+        extra = {key: value for key, value in data.items() if key not in common}
+        recipe_type = {"qa_evaluation": QARecipe, "simpleqa": SimpleQARecipe,
+                       "next_token_capture": WordBenchRecipe}.get(config.evaluation_type)
+        if recipe_type:
+            if "evaluation_params" in data:
+                extra["evaluation_params"] = config.evaluation_params
+            config.recipe = recipe_type.model_validate(extra)
+            if isinstance(config.recipe, WordBenchRecipe):
+                if config.dataset_source != "inline" or config.dataset_format != "custom" or config.field_mappings:
+                    raise ValueError("WordBench requires dataset_source: inline, dataset_format: custom and empty field_mappings")
+            elif config.dataset_format not in {"json", "jsonl", "csv", "huggingface"}:
+                raise ValueError(f"unsupported QA dataset_format: {config.dataset_format}")
+        else:
+            if extra:
+                raise ValueError(f"unsupported configuration fields: {', '.join(sorted(extra))}")
+            factory = BenchmarkRegistry.EVALUATION_TYPES.get(config.evaluation_type)
+            if config.evaluation_type not in BenchmarkRegistry.EVALUATION_TYPES:
+                raise ValueError(f"unsupported evaluation_type: {config.evaluation_type}")
+            try:
+                if factory is not None:
+                    inspect.signature(factory).bind(name=config.name, **config.evaluation_params)
+            except TypeError as exc:
+                raise ValueError(f"evaluation_params: {exc}") from exc
+        return config
+
+    @classmethod
+    def from_file(cls, path: str | Path) -> 'BenchmarkConfig':
+        """Load a YAML or JSON file, retaining field diagnostics for CLI callers."""
+        path = Path(path)
+        with path.open(encoding="utf-8") as stream:
+            data = yaml.safe_load(stream) if path.suffix.lower() in {".yaml", ".yml"} else json.load(stream)
+        return cls.from_dict(data)
 
     @classmethod
     def from_yaml(cls, yaml_path: str) -> 'BenchmarkConfig':
@@ -270,7 +318,8 @@ class BenchmarkRegistry:
                 from tldw_Server_API.app.core.Evaluations.simpleqa_eval import SimpleQAEvaluation
                 evaluator = SimpleQAEvaluation(
                     name=config.name,
-                    **config.evaluation_params
+                    grading_model=config.evaluation_params.get("grading_model", "openai"),
+                    strict_grading=config.evaluation_params.get("strict_grading", True),
                 )
                 return evaluator
             except Exception as e:
@@ -315,14 +364,7 @@ class BenchmarkRegistry:
             return None
 
         try:
-            if path.suffix == '.yaml' or path.suffix == '.yml':
-                config = BenchmarkConfig.from_yaml(str(path))
-            else:
-                with open(path) as f:
-                    data = json.load(f)
-                config = BenchmarkConfig.from_dict(data)
-
-            return config
+            return BenchmarkConfig.from_file(path)
 
         except Exception as e:
             logger.exception(f"Failed to load config from {path}: {e}")

@@ -959,7 +959,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
         raise CharactersRAGDBError(f"Unexpected error applying schema for '{ctx.schema_name}': {e}") from e  # noqa: TRY003
 
 
-def _postgres_schema_is_current(ctx, conn: Any) -> bool:
+def _postgres_schema_is_current(ctx, conn: Any, *, repair_flashcard_sessions: bool = False) -> bool:
     """Verify the current completed schema without replaying migration writes.
 
         This is a database check on every open, including a worker's first open;
@@ -1010,16 +1010,29 @@ def _postgres_schema_is_current(ctx, conn: Any) -> bool:
         verify_postgres_skill_registry(
             ctx.backend, getattr(conn, "_connection", conn), ctx.normalize_postgres_catalog_expression
         )
+    if current_version >= 92:
+        from .migrations.flashcard_sessions import postgres_review_session_scope_ready
+
+        if not postgres_review_session_scope_ready(ctx, conn, repair=repair_flashcard_sessions):
+            return False
+        message_order_schema.verify_postgres_message_order_privileges(ctx.backend, conn)
     if current_version >= 93:
         postgres_steps.verify_postgres_v93_catalog(ctx, conn)
-    if current_version >= 92:
-        message_order_schema.verify_postgres_message_order_privileges(ctx.backend, conn)
     for fts_table, source_table, _ in schema_sql._FTS_CONFIG:
         # Required PostgreSQL capability stays lazy and bound before mapping each source.
         register_fts_table: Callable[[str, str], None] = getattr(ctx.backend, "register_fts_table")  # noqa: B009
         register_fts_table(fts_table, ctx.map_table(source_table))
     ctx.db.runtime_schema_version = current_version
     return True
+
+
+def _finalize_schema_postgres(ctx, conn, current_version: int) -> None:
+    """Apply post-step PostgreSQL schema repairs after versioned migrations."""
+    postgres_schema._ensure_note_semantic_schema_postgres(ctx, conn)
+    if current_version >= 92:
+        from .migrations.flashcard_sessions import postgres_review_session_scope_ready
+
+        postgres_review_session_scope_ready(ctx, conn, repair=True)
 
 
 def _initialize_schema_postgres(ctx):
@@ -1038,7 +1051,7 @@ def _initialize_schema_postgres(ctx):
 
     with postgres_schema_migration(backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
-        if _postgres_schema_is_current(ctx, conn):
+        if _postgres_schema_is_current(ctx, conn, repair_flashcard_sessions=True):
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
             return
@@ -1103,7 +1116,7 @@ def _initialize_schema_postgres(ctx):
                     current_version = source + 1
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
-            _postgres_schema_is_current(ctx, conn)
+            _postgres_schema_is_current(ctx, conn, repair_flashcard_sessions=True)
             return
 
         if current_version == 59:
@@ -1427,8 +1440,7 @@ def _initialize_schema_postgres(ctx):
                 ctx.db.runtime_schema_version = source + 1
                 current_version = source + 1
 
-        postgres_schema._ensure_note_semantic_schema_postgres(ctx, conn)
-
+        _finalize_schema_postgres(ctx, conn, current_version)
         if current_version < target_version:
             logger.warning(
                 'ChaChaNotes PostgreSQL schema is at version {} but code expects {}. '

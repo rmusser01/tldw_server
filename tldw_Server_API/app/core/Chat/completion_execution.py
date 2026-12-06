@@ -80,6 +80,11 @@ def _extract_text_from_message_content(content: Any) -> str:
     return ""
 
 
+def _queued_execution_enabled(deps: Any) -> bool:
+    """Return whether queued execution is enabled for chat completions."""
+    return bool(deps.QUEUED_EXECUTION)
+
+
 def _build_test_mode_mermaid_response() -> str:
     """Return deterministic Mermaid content for workspace-style mind map prompts."""
     return (
@@ -312,7 +317,8 @@ async def _select_chat_provider_and_queue(state: ChatCompletionCall, deps: Any) 
         queue = None
     # Admission-only gating: only apply when queued execution is disabled to
     # avoid double-charging rate limits (execution path will enqueue itself).
-    admission_queue = queue if (queue is not None and not deps.QUEUED_EXECUTION) else None
+    queued_execution_enabled = _queued_execution_enabled(deps)
+    admission_queue = queue if (queue is not None and not queued_execution_enabled) else None
     if admission_queue is not None:
         try:
             # Queue gating sizes the request with the estimate admission already made.
@@ -637,8 +643,8 @@ def _prepare_chat_stream_branch(state: ChatCompletionCall, deps: Any) -> None:
             audit_service=state.audit_service,
             audit_context=state.context,
             client_id=state.user_id,
-            queue_execution_enabled=deps.QUEUED_EXECUTION,
-            enable_provider_fallback=(state.allow_provider_fallback_for_request and deps.QUEUED_EXECUTION),
+            queue_execution_enabled=_queued_execution_enabled(deps),
+            enable_provider_fallback=(state.allow_provider_fallback_for_request and _queued_execution_enabled(deps)),
             llm_call_func=deps._sanitize_provider_stream_call(
                 active_call_func,
                 error_state,
@@ -944,7 +950,7 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
             audit_service=state.audit_service,
             audit_context=state.context,
             client_id=state.user_id,
-            queue_execution_enabled=deps.QUEUED_EXECUTION,
+            queue_execution_enabled=_queued_execution_enabled(deps),
             enable_provider_fallback=state.allow_provider_fallback_for_request,
             llm_call_func=state.llm_call_func,
             refresh_provider_params=rebuild_call_params_for_provider,

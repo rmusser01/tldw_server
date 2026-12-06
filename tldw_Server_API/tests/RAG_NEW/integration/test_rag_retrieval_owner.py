@@ -27,7 +27,13 @@ def _request():
     return Request({"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b""})
 
 
-async def test_ablation_and_advanced_bind_each_concurrent_owner(monkeypatch, tmp_path):
+@pytest.fixture
+def single_user_fixed_id(monkeypatch):
+    monkeypatch.setattr(get_settings(), "SINGLE_USER_FIXED_ID", 42)
+    return 42
+
+
+async def test_ablation_and_advanced_bind_each_concurrent_owner(monkeypatch, single_user_fixed_id, tmp_path):
     standard_calls = []
     agentic_calls = []
     agentic_contracts = []
@@ -56,8 +62,6 @@ async def test_ablation_and_advanced_bind_each_concurrent_owner(monkeypatch, tmp
     monkeypatch.setattr(unified_pipeline, "run_rag_pipeline", standard)
     monkeypatch.setattr(agentic_chunker, "MultiDatabaseRetriever", Retriever)
     monkeypatch.setattr(agentic_chunker, "agentic_rag_pipeline", agentic)
-
-    monkeypatch.setattr(get_settings(), "SINGLE_USER_FIXED_ID", 42)
 
     async def run(current_user):
         owner = current_user.id_str

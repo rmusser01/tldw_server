@@ -123,13 +123,14 @@ async def watchlists_enrich_output(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("watchlists_enrich_output: summary_config must be a dict when provided")
 
     with llm_call_root(user_id_int):
-        await output_enrichment_handler.enrich_output(
+        status = await output_enrichment_handler.enrich_output(
             output_id=output_id_int,
             user_id=user_id_int,
             grouping_config=grouping_config,
             summary_config=summary_config,
+            retry_transient=True,
         )
-    return {"output_id": output_id_int, "status": "completed"}
+    return {"output_id": output_id_int, "status": status}
 
 
 @task(name="watchlists_deliver_briefing", max_retries=0, timeout=300, queue="watchlists")

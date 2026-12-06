@@ -7,16 +7,24 @@ G-Eval, RAG evaluation, response quality assessment, and batch processing.
 
 import asyncio
 import json
+import sqlite3
 import sys
+from contextlib import nullcontext
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import click
 from loguru import logger
+from tenacity import RetryError
 
 from tldw_Server_API.app.core.Chat.chat_orchestrator import chat_api_call
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths, resolve_trusted_database_path
+from tldw_Server_API.app.core.exceptions import ChatAPIError, InvalidStoragePathError, LLMQuotaExceededError
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import ensure_app_config, resolve_provider_model
+from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError
+from tldw_Server_API.cli.utils.config import get_database_path
 from tldw_Server_API.cli.utils.output import (
-    format_timestamp,
     print_error,
     print_evaluation_results,
     print_info,
@@ -25,6 +33,19 @@ from tldw_Server_API.cli.utils.output import (
     print_success,
     print_table,
 )
+
+_ORIGINAL_PRINT_JSON = print_json
+
+
+def _emit_json(data: Any, title: Optional[str] = None) -> None:
+    """Emit raw JSON to stdout unless tests substituted print_json."""
+    if print_json is not _ORIGINAL_PRINT_JSON:
+        print_json(data, title)
+    else:
+        click.echo(json.dumps(data, indent=2, default=str))
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
 
 _EVAL_CLI_NONCRITICAL_EXCEPTIONS = (
     asyncio.CancelledError,
@@ -45,6 +66,15 @@ _EVAL_CLI_NONCRITICAL_EXCEPTIONS = (
     UnicodeDecodeError,
     ValueError,
     click.ClickException,
+)
+_SCORING_ERRORS = (
+    *_EVAL_CLI_NONCRITICAL_EXCEPTIONS,
+    ChatAPIError,
+    InvalidStoragePathError,
+    LLMQuotaExceededError,
+    RetryError,
+    SummaryProviderError,
+    sqlite3.Error,
 )
 
 
@@ -105,8 +135,8 @@ def geval(ctx, text, summary, provider, model, api_key, save, output_format):
 
         print_success("G-Eval assessment completed successfully")
 
-    except _EVAL_CLI_NONCRITICAL_EXCEPTIONS as e:
-        logger.exception("G-Eval assessment failed")
+    except _SCORING_ERRORS as e:
+        logger.error("G-Eval assessment failed ({})", type(e).__name__)
         print_error(f"G-Eval assessment failed: {e}")
         sys.exit(1)
 
@@ -164,8 +194,8 @@ def rag_eval(ctx, query, context, response, provider, model, api_key, save, outp
 
         print_success("RAG evaluation completed successfully")
 
-    except _EVAL_CLI_NONCRITICAL_EXCEPTIONS as e:
-        logger.exception("RAG evaluation failed")
+    except _SCORING_ERRORS as e:
+        logger.error("RAG evaluation failed ({})", type(e).__name__)
         print_error(f"RAG evaluation failed: {e}")
         sys.exit(1)
 
@@ -176,7 +206,7 @@ def rag_eval(ctx, query, context, response, provider, model, api_key, save, outp
 @click.option('--provider', default='openai', help='LLM provider to use')
 @click.option('--model', help='Specific model to use')
 @click.option('--api-key', help='API key (overrides config)')
-@click.option('--criteria', multiple=True, help='Specific quality criteria to evaluate')
+@click.option('--criteria', multiple=True, help='Include an additional named quality criterion (repeatable)')
 @click.option('--save/--no-save', default=True, help='Save evaluation results')
 @click.option('--format', 'output_format', type=click.Choice(['table', 'json']), default='table', help='Output format')
 @click.pass_context
@@ -221,8 +251,8 @@ def quality_eval(ctx, text, response, provider, model, api_key, criteria, save, 
 
         print_success("Quality evaluation completed successfully")
 
-    except _EVAL_CLI_NONCRITICAL_EXCEPTIONS as e:
-        logger.exception("Quality evaluation failed")
+    except _SCORING_ERRORS as e:
+        logger.error("Quality evaluation failed ({})", type(e).__name__)
         print_error(f"Quality evaluation failed: {e}")
         sys.exit(1)
 
@@ -277,13 +307,17 @@ def batch_eval(ctx, input_file, output, provider, model, api_key, parallel, outp
 
         # Display summary
         if output_format == 'json':
-            click.echo(json.dumps(results, indent=2, default=str))
+            _emit_json(results, "Batch Evaluation Results")
         else:
             _display_batch_summary(results)
+
+        if any(row.get("status") in {"failed", "unscored"} for row in results):
+            sys.exit(1)
+        if output_format != 'json':
             print_success(f"Batch evaluation completed: {len(results)} evaluations processed")
 
-    except _EVAL_CLI_NONCRITICAL_EXCEPTIONS as e:
-        logger.exception("Batch evaluation failed")
+    except _SCORING_ERRORS as e:
+        logger.error("Batch evaluation failed ({})", type(e).__name__)
         if output_format == 'json':
             raise click.ClickException(f"Batch evaluation failed: {e}") from e
         print_error(f"Batch evaluation failed: {e}")
@@ -332,7 +366,7 @@ def custom_eval(ctx, metric_name, text, prompt, provider, model, api_key, output
 
         # Display results
         if output_format == 'json':
-            click.echo(json.dumps(result, indent=2, default=str))
+            _emit_json(result, f"Custom Evaluation Results: {metric_name}")
         else:
             print_evaluation_results(result)
 
@@ -346,8 +380,8 @@ def custom_eval(ctx, metric_name, text, prompt, provider, model, api_key, output
         if output_format != 'json':
             print_success(f"Custom evaluation '{metric_name}' completed successfully")
 
-    except _EVAL_CLI_NONCRITICAL_EXCEPTIONS as e:
-        logger.exception("Custom evaluation failed")
+    except _SCORING_ERRORS as e:
+        logger.error("Custom evaluation failed ({})", type(e).__name__)
         if output_format == 'json':
             raise click.ClickException(f"Custom evaluation failed: {e}") from e
         print_error(f"Custom evaluation failed: {e}")
@@ -637,146 +671,175 @@ def _load_text_content(input_str: str) -> str:
         return input_str
 
 
-def _run_geval_assessment(text: str, summary: str, provider: str, model: str,
-                         api_key: str, save: bool, config: dict[str, Any]) -> dict[str, Any]:
-    """Run G-Eval assessment."""
-    try:
-        from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+def _judge_model(provider: str, model: str | None, config: dict[str, Any]) -> str | None:
+    """Pick the CLI override or the same configured model used by the provider adapters."""
+    return model or resolve_provider_model(provider, config) or resolve_provider_model(provider, ensure_app_config())
 
-        # Extract API key from config if not provided
-        if not api_key:
-            api_key = _get_api_key_from_config(config, provider)
 
-        result = run_geval(
-            transcript=text,
-            summary=summary,
-            api_key=api_key,
-            api_name=provider,
-            save=save
+def _run_geval_assessment(
+    text: str, summary: str, provider: str, model: str | None, api_key: str | None, save: bool, config: dict[str, Any]
+) -> dict[str, Any]:
+    """Run G-Eval, preserving its existing optional geval_results.json report."""
+    from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+
+    model = _judge_model(provider, model, config)
+    result = run_geval(
+        transcript=text,
+        summary=summary,
+        api_name=provider,
+        api_key=api_key or _get_api_key_from_config(config, provider),
+        model=model,
+        save=save,
+        strict=True,
+    )
+    return {
+        "evaluation_type": "geval",
+        "evaluation_id": result.get("evaluation_id"),
+        "provider": provider,
+        "model": model,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "metrics": result["metrics"],
+        "details": result,
+    }
+
+
+def _history_manager(config: dict[str, Any]) -> "EvaluationManager":
+    """Require the configured CLI history target before opening it."""
+    from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
+
+    if "path" not in config.get("database", {}):
+        return EvaluationManager()
+    user_dir = DatabasePaths.get_user_base_directory(DatabasePaths.get_single_user_id())
+    target = resolve_trusted_database_path(
+        get_database_path(config), label="evaluations_db_path", extra_roots=[user_dir]
+    )
+    return EvaluationManager(db_path=target)
+
+
+def _history_result(
+    kind: str,
+    inputs: dict[str, Any],
+    result: dict[str, Any],
+    provider: str,
+    model: str | None,
+    manager: "EvaluationManager | None",
+) -> dict[str, Any]:
+    """Return evaluator details and the ID actually committed to the selected CLI history."""
+    evaluation_id = None
+    if manager is not None:
+        history_type = "response_quality" if kind == "quality" else kind
+        evaluation_id = asyncio.run(
+            manager.store_evaluation(history_type, inputs, result, {"api_name": provider, "model": model})
         )
-
-        return {
-            'evaluation_type': 'geval',
-            'evaluation_id': result.get('evaluation_id'),
-            'provider': provider,
-            'model': model,
-            'timestamp': format_timestamp(None),
-            'metrics': result.get('metrics', {}),
-            'details': result
-        }
-
-    except _EVAL_CLI_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"G-Eval execution failed: {e}")
-        raise
+    return {
+        "evaluation_type": kind,
+        "evaluation_id": evaluation_id,
+        "provider": provider,
+        "model": model,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "metrics": result["metrics"],
+        "details": result,
+    }
 
 
-def _run_rag_evaluation(query: str, context: str, response: str, provider: str,
-                       model: str, api_key: str, save: bool, config: dict[str, Any]) -> dict[str, Any]:
-    """Run RAG evaluation."""
-    try:
-        from tldw_Server_API.app.core.Evaluations.rag_evaluator import RAGEvaluator
+def _run_rag_evaluation(
+    query: str,
+    context: str,
+    response: str,
+    provider: str,
+    model: str | None,
+    api_key: str | None,
+    save: bool,
+    config: dict[str, Any],
+) -> dict[str, Any]:
+    """Evaluate the supplied context and response with the selected judge."""
+    from tldw_Server_API.app.core.Evaluations.rag_evaluator import RAGEvaluator
 
-        # Extract API key from config if not provided
-        if not api_key:
-            api_key = _get_api_key_from_config(config, provider)
-
-        evaluator = RAGEvaluator(api_key=api_key, api_name=provider)
-
-        result = asyncio.run(evaluator.evaluate(
-            query=query,
-            contexts=[context],  # RAGEvaluator expects a list
-            response=response,
-            save_results=save
-        ))
-
-        return {
-            'evaluation_type': 'rag',
-            'evaluation_id': result.get('evaluation_id'),
-            'provider': provider,
-            'model': model,
-            'timestamp': format_timestamp(None),
-            'metrics': result.get('metrics', {}),
-            'details': result
-        }
-
-    except _EVAL_CLI_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"RAG evaluation execution failed: {e}")
-        raise
+    manager = _history_manager(config) if save else None
+    model = _judge_model(provider, model, config)
+    # CLI input has no ground truth for embedding-based answer similarity.
+    evaluator = RAGEvaluator(
+        embedding_provider=None,
+        embedding_model=None,
+        api_key=api_key or _get_api_key_from_config(config, provider),
+    )
+    inputs = {"query": query, "contexts": [context], "response": response}
+    result = asyncio.run(evaluator.evaluate(**inputs, api_name=provider, model=model))
+    if result.get("failed_metrics"):
+        raise click.ClickException("RAG evaluation failed for " + ", ".join(result["failed_metrics"]))
+    return _history_result("rag", inputs, result, provider, model, manager)
 
 
-def _run_quality_evaluation(text: str, response: str, provider: str, model: str,
-                           api_key: str, criteria: Optional[list[str]], save: bool,
-                           config: dict[str, Any]) -> dict[str, Any]:
-    """Run response quality evaluation."""
-    try:
-        from tldw_Server_API.app.core.Evaluations.response_quality_evaluator import ResponseQualityEvaluator
+def _run_quality_evaluation(
+    text: str,
+    response: str,
+    provider: str,
+    model: str | None,
+    api_key: str | None,
+    criteria: list[str] | None,
+    save: bool,
+    config: dict[str, Any],
+) -> dict[str, Any]:
+    """Evaluate built-in quality metrics and any additional named criteria."""
+    from tldw_Server_API.app.core.Evaluations.response_quality_evaluator import ResponseQualityEvaluator
 
-        # Extract API key from config if not provided
-        if not api_key:
-            api_key = _get_api_key_from_config(config, provider)
-
-        evaluator = ResponseQualityEvaluator(api_key=api_key, api_name=provider)
-
-        result = asyncio.run(evaluator.evaluate(
-            original_text=text,
-            response_text=response,
-            criteria=criteria,
-            save_results=save
-        ))
-
-        return {
-            'evaluation_type': 'quality',
-            'evaluation_id': result.get('evaluation_id'),
-            'provider': provider,
-            'model': model,
-            'timestamp': format_timestamp(None),
-            'metrics': result.get('metrics', {}),
-            'details': result
-        }
-
-    except _EVAL_CLI_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Quality evaluation execution failed: {e}")
-        raise
+    if criteria is not None and (
+        not isinstance(criteria, list) or any(not isinstance(name, str) or not name.strip() for name in criteria)
+    ):
+        raise ValueError("Quality criteria must be a list of non-empty names")
+    model = _judge_model(provider, model, config)
+    standard = {"relevance", "completeness", "clarity", "accuracy"}
+    extra = {name: name for name in (criteria or []) if name not in standard}
+    inputs = {"prompt": text, "response": response, "custom_criteria": extra}
+    manager = _history_manager(config) if save else None
+    result = asyncio.run(
+        ResponseQualityEvaluator().evaluate(
+            **inputs,
+            api_name=provider,
+            api_key=api_key or _get_api_key_from_config(config, provider),
+            model=model,
+        )
+    )
+    if any(metric.get("explanation") == "Provider evaluation failed." for metric in result["metrics"].values()):
+        raise click.ClickException("Response quality provider evaluation failed")
+    return _history_result("quality", inputs, result, provider, model, manager)
 
 
-def _run_custom_evaluation(metric_name: str, text: str, prompt: Optional[str], provider: str,
-                          model: str, api_key: str, config: dict[str, Any]) -> dict[str, Any]:
-    """Run custom metric evaluation."""
-    try:
-        from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
-
-        # Extract API key from config if not provided
-        if not api_key:
-            api_key = _get_api_key_from_config(config, provider)
-
-        eval_manager = EvaluationManager()
-
-        result = asyncio.run(eval_manager.evaluate_custom_metric(
+def _run_custom_evaluation(
+    metric_name: str,
+    text: str,
+    prompt: str | None,
+    provider: str,
+    model: str | None,
+    api_key: str | None,
+    config: dict[str, Any],
+) -> dict[str, Any]:
+    """Evaluate one custom metric and preserve an unscored judge response."""
+    model = _judge_model(provider, model, config)
+    manager = _history_manager(config)
+    result = asyncio.run(
+        manager.evaluate_custom_metric(
             metric_name=metric_name,
             description=metric_name,
             evaluation_prompt=prompt or f"Evaluate the text below on the metric '{metric_name}'.\n\n{{text}}",
-            input_data={'text': text},
-            scoring_criteria={metric_name: prompt or 'Overall quality on this metric'},
+            input_data={"text": text},
+            scoring_criteria={metric_name: prompt or "Overall quality on this metric"},
             api_name=provider,
-            api_key=api_key,
-            model_override=model,
-        ))
-        score = result.get('score')  # None: no score, kept apart from a 0.0 (TASK-15485)
-
-        return {
-            'evaluation_type': 'custom',
-            'status': 'unscored' if score is None else 'completed',
-            'metric_name': metric_name,
-            'provider': provider,
-            'model': model,
-            'timestamp': format_timestamp(None),
-            'metrics': {metric_name: {'score': score, 'explanation': result.get('explanation', '')}},
-            'details': result
-        }
-
-    except _EVAL_CLI_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Custom evaluation execution failed: {e}")
-        raise
+            api_key=api_key or _get_api_key_from_config(config, provider),
+            model=model,
+        )
+    )
+    score = result.get("score")
+    return {
+        "evaluation_type": "custom",
+        "status": "unscored" if score is None else "completed",
+        "metric_name": metric_name,
+        "provider": provider,
+        "model": model,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "metrics": {metric_name: {"score": score, "explanation": result.get("explanation", "")}},
+        "details": result,
+    }
 
 
 def _load_batch_input(input_file: Path) -> list[dict[str, Any]]:
@@ -809,44 +872,36 @@ def _load_batch_input(input_file: Path) -> list[dict[str, Any]]:
         raise click.ClickException(f"Failed to load batch input file: {e}") from e
 
 
-def _run_batch_evaluation(batch_data: list[dict[str, Any]], default_provider: str,
-                         default_model: str, default_api_key: str, parallel: int,
-                         config: dict[str, Any], show_progress: bool) -> list[dict[str, Any]]:
-    """Run batch evaluation with progress tracking."""
+class _InvalidBatchSpec(ValueError):
+    """Public validation message that contains no data from the input row."""
+
+
+def _run_batch_evaluation(
+    batch_data: list[dict[str, Any]],
+    default_provider: str,
+    default_model: str,
+    default_api_key: str,
+    parallel: int,
+    config: dict[str, Any],
+    show_progress: bool,
+) -> list[dict[str, Any]]:
+    """Run every record and keep failed input and provider details out of the report."""
     results = []
-
-    if show_progress:
-        with print_progress_bar(len(batch_data), "Evaluating") as progress:
-            task = progress.add_task("Processing evaluations...", total=len(batch_data))
-
-            for i, eval_spec in enumerate(batch_data):
-                try:
-                    result = _run_single_evaluation(eval_spec, default_provider, default_model, default_api_key, config)
-                    results.append(result)
-                except _EVAL_CLI_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error(f"Evaluation {i+1} failed: {e}")
-                    results.append({
-                        'evaluation_index': i + 1,
-                        'status': 'failed',
-                        'error': str(e),
-                        'input': eval_spec
-                    })
-
-                progress.update(task, advance=1)
-    else:
-        for i, eval_spec in enumerate(batch_data):
+    progress_context = print_progress_bar(len(batch_data), "Evaluating") if show_progress else nullcontext()
+    with progress_context as progress:
+        task = progress.add_task("Processing evaluations...", total=len(batch_data)) if progress is not None else None
+        for index, spec in enumerate(batch_data, start=1):
             try:
-                result = _run_single_evaluation(eval_spec, default_provider, default_model, default_api_key, config)
-                results.append(result)
-            except _EVAL_CLI_NONCRITICAL_EXCEPTIONS as e:
-                logger.error(f"Evaluation {i+1} failed: {e}")
-                results.append({
-                    'evaluation_index': i + 1,
-                    'status': 'failed',
-                    'error': str(e),
-                    'input': eval_spec
-                })
-
+                row = _run_single_evaluation(spec, default_provider, default_model, default_api_key, config)
+                if row.get("status") == "unscored":
+                    row = {"evaluation_index": index, "status": "unscored", "error": "evaluation_unscored"}
+            except Exception as exc:  # noqa: BLE001 - isolate independent rows even when a provider raises its own exception
+                logger.error("Evaluation {} failed ({})", index, type(exc).__name__)
+                reason = str(exc) if isinstance(exc, _InvalidBatchSpec) else type(exc).__name__
+                row = {"evaluation_index": index, "status": "failed", "error": reason}
+            results.append(row)
+            if progress is not None:
+                progress.update(task, advance=1)
     return results
 
 
@@ -871,11 +926,15 @@ def _load_items_file(path: Path) -> list[dict[str, Any]]:
 def _run_single_evaluation(eval_spec: dict[str, Any], default_provider: str,
                           default_model: str, default_api_key: str, config: dict[str, Any]) -> dict[str, Any]:
     """Run a single evaluation from specification."""
+    if not isinstance(eval_spec, dict):
+        raise _InvalidBatchSpec("Each evaluation must be a JSON object")
     eval_type = eval_spec.get('type')
     provider = eval_spec.get('provider', default_provider)
     model = eval_spec.get('model', default_model)
     api_key = eval_spec.get('api_key', default_api_key)
     save = eval_spec.get('save', True)
+    if not isinstance(save, bool):
+        raise _InvalidBatchSpec("save must be a JSON boolean")
 
     if eval_type == 'geval':
         return _run_geval_assessment(
@@ -893,12 +952,14 @@ def _run_single_evaluation(eval_spec: dict[str, Any], default_provider: str,
             provider, model, api_key, eval_spec.get('criteria'), save, config
         )
     elif eval_type == 'custom':
+        if eval_spec.get('save'):
+            raise _InvalidBatchSpec("Custom evaluations do not support saving")
         return _run_custom_evaluation(
             eval_spec['metric_name'], eval_spec['text'],
             eval_spec.get('prompt'), provider, model, api_key, config
         )
     else:
-        raise ValueError(f"Unknown evaluation type: {eval_type}")
+        raise _InvalidBatchSpec("Supported evaluation types are geval, rag, quality and custom")
 
 
 def _save_batch_results(results: list[dict[str, Any]], output_file: Path):

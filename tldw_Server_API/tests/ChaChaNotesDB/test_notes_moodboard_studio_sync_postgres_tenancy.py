@@ -1535,6 +1535,7 @@ def test_postgres_studio_diagram_update_rejects_stale_writer_after_lock_wait(
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             with db_a.transaction() as winner_conn:
+                winner_pid = winner_conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
                 winner = db_a.update_note_studio_diagram_manifest(
                     note_id=note_id,
                     diagram_manifest_json=winner_manifest,
@@ -1558,8 +1559,8 @@ def test_postgres_studio_diagram_update_rejects_stale_writer_after_lock_wait(
                         row = observer_backend.execute(
                             "SELECT EXISTS(SELECT 1 FROM pg_stat_activity "
                             "WHERE datname=current_database() AND pid<>pg_backend_pid() "
-                            "AND wait_event_type='Lock' "
-                            "AND query ILIKE '%note_studio_documents%') AS waiting",
+                            "AND ? = ANY(pg_blocking_pids(pid))) AS waiting",
+                            (winner_pid,),
                             connection=observer_conn,
                         ).rows[0]
                     waiting_on_lock = bool(row["waiting"])

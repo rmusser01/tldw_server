@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Evaluations.benchmark_recipes import QARecipe, SimpleQARecipe
 from tldw_Server_API.app.core.http_client import fetch, fetch_json
 
 if TYPE_CHECKING:
@@ -129,8 +130,8 @@ class DatasetLoader:
 
     @staticmethod
     def stream_large_file(source: str, format: str = 'jsonl',
-                         chunk_size: int = 1000) -> Generator[list[dict[str, Any]], None, None]:
-        """Stream large datasets in chunks."""
+                         chunk_size: int = 1000, *, delimiter: str = ',') -> Generator[list[dict[str, Any]], None, None]:
+        """Stream records in chunks, using the supplied delimiter for CSV sources."""
         if format == 'jsonl':
             chunk = []
 
@@ -164,7 +165,7 @@ class DatasetLoader:
             if format == 'json':
                 data = DatasetLoader.load_json(source)
             elif format == 'csv':
-                data = DatasetLoader.load_csv(source)
+                data = DatasetLoader.load_csv(source, delimiter=delimiter)
             else:
                 raise ValueError(f"Unsupported format for streaming: {format}")
 
@@ -360,6 +361,18 @@ class BenchmarkDatasetLoader:
         return [row for row in rows if not row.get("is_control", False)]
 
 
+def _load_configured_source(source: str, data_format: str, *, delimiter: str = ",") -> list[dict[str, Any]]:
+    if source.startswith("huggingface://") or data_format == "huggingface":
+        dataset_id = source.removeprefix("huggingface://").removeprefix("https://huggingface.co/datasets/")
+        return DatasetLoader.load_huggingface(dataset_id)
+    if data_format == "csv":
+        return DatasetLoader.load_csv(source, delimiter=delimiter)
+    loaders = {"json": DatasetLoader.load_json, "jsonl": DatasetLoader.load_jsonl}
+    if data_format not in loaders:
+        raise ValueError(f"unsupported dataset_format: {data_format}")
+    return loaders[data_format](source)
+
+
 def load_benchmark_dataset(benchmark_name: str,
                           source: Optional[str] = None,
                           limit: Optional[int] = None,
@@ -367,6 +380,8 @@ def load_benchmark_dataset(benchmark_name: str,
                           registry: Optional["BenchmarkRegistry"] = None,
                           **kwargs) -> list[dict[str, Any]]:
     """Load dataset for a specific benchmark.
+
+    For generic CSV sources, pass delimiter to select a field separator other than comma.
 
     Args:
         benchmark_name: Name of the benchmark
@@ -397,7 +412,16 @@ def load_benchmark_dataset(benchmark_name: str,
         "gpqa_diamond": lambda s: BenchmarkDatasetLoader.load_gpqa(s, subset="diamond"),
     }
 
-    if benchmark_name in loaders:
+    if config and (source or registered_source) and (isinstance(config.recipe, (QARecipe, SimpleQARecipe)) or (
+        benchmark_name not in loaders and source in (None, registered_source)
+    )):
+        # Use the file's declared format before mapping columns; filenames need not have an extension.
+        data = _load_configured_source(
+            source or config.dataset_source,
+            config.dataset_format,
+            delimiter=kwargs.get('delimiter', ','),
+        )
+    elif benchmark_name in loaders:
         data = loaders[benchmark_name](source)
     else:
         # Configured sources need not have file extensions. An explicit source keeps its own format.
@@ -417,7 +441,7 @@ def load_benchmark_dataset(benchmark_name: str,
         elif format_hint == "json" or (format_hint is None and source.endswith('.json')):
             data = DatasetLoader.load_json(source)
         elif format_hint == "csv" or (format_hint is None and source.endswith('.csv')):
-            data = DatasetLoader.load_csv(source)
+            data = DatasetLoader.load_csv(source, delimiter=kwargs.get('delimiter', ','))
         else:
             logger.error(f"Cannot determine format for source: {source}")
             return []

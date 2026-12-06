@@ -2330,10 +2330,11 @@ def test_export_flashcards_returns_500_for_db_error(
     flashcards_db: CharactersRAGDB,
     monkeypatch,
 ):
-    def fake_export_flashcards_csv(*args, **kwargs):
+    def failed_export(*args, **kwargs):
+        yield [{"front": "first page"}]
         raise CharactersRAGDBError("flashcard export backend unavailable")
 
-    monkeypatch.setattr(flashcards_db.flashcard_store, "export_flashcards_csv", fake_export_flashcards_csv)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "iter_flashcard_export_pages", failed_export)
 
     response = client_with_flashcards_db.get("/api/v1/flashcards/export", headers=AUTH_HEADERS)
 
@@ -3545,6 +3546,8 @@ def test_flashcard_assistant_respond_returns_409_for_db_conflict(
             "model": model or "gpt-test",
         }
 
+    assistant_url = f"/api/v1/flashcards/{card_uuid}/assistant"
+    before = client_with_flashcards_db.get(assistant_url, headers=AUTH_HEADERS).json()
     original_append = flashcards_db.append_study_assistant_message
     call_count = {"value": 0}
 
@@ -3568,6 +3571,9 @@ def test_flashcard_assistant_respond_returns_409_for_db_conflict(
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Study assistant thread version mismatch"
+    after = client_with_flashcards_db.get(assistant_url, headers=AUTH_HEADERS).json()
+    assert after["messages"] == before["messages"]
+    assert after["thread"] == before["thread"]
 
 
 def test_flashcard_assistant_missing_card_returns_404(client_with_flashcards_db: TestClient):
