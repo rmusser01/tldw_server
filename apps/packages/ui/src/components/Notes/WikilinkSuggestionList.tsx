@@ -61,7 +61,7 @@ export const WikilinkSuggestionList = ({
     <>
       <SuggestionCountStatus open={showList} text={countText} />
       {showList && (
-        <div className="mt-2 rounded-lg border border-border bg-surface p-1 shadow-md">
+        <div className="absolute bottom-2 left-2 right-2 z-50 rounded-lg border border-border bg-surface p-1 shadow-lg">
           <div
             id={listboxId}
             className="max-h-56 overflow-y-auto"

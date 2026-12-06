@@ -858,6 +858,14 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     </div>
   )
 
+  const isBlankUnsavedDraft =
+    selectedId == null &&
+    !isDirty &&
+    title.trim().length === 0 &&
+    content.trim().length === 0 &&
+    editorKeywords.length === 0
+  const hideBlankDraftChrome = showEmptyState || isBlankUnsavedDraft
+
   return (
     <section
       id={NOTES_EDITOR_REGION_ID}
@@ -923,7 +931,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         canDelete={!editorDisabled && isOnline && selectedId != null}
         isDirty={isDirty}
         saveIndicator={saveIndicator}
-        hideSecondaryActions={showEmptyState}
+        hideSecondaryActions={hideBlankDraftChrome}
         lastSavedAt={selectedLastSavedAt}
         saveStatusDetail={saveStatusDetail}
         onOpenLinkedConversation={() => {
@@ -1067,7 +1075,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               flex: '1 1 0%'
             }}
           />
-          {!showEmptyState ? (
+          {!hideBlankDraftChrome ? (
             <>
               <Tooltip
                 title={t('option:notesSearch.generateTitleTooltip', {
@@ -1499,7 +1507,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 data-testid="notes-toolbar-code"
               />
             </Tooltip>
-            {!showEmptyState ? (
+            {!hideBlankDraftChrome ? (
               <>
                 <span className="mx-1 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
                 <MetaText className="mr-1 shrink-0 uppercase tracking-[0.08em]">
@@ -1643,17 +1651,18 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   })}
                 </Typography.Text>
                 {editorInputMode === 'wysiwyg' ? (
-                  <>
+                  <div className="relative flex min-h-0 flex-1 flex-col">
                     <div
                       ref={richEditorRef}
                       role="textbox"
                       aria-multiline="true"
                       contentEditable={!editorDisabled}
                       suppressContentEditableWarning
+                      data-empty={content.trim().length === 0 ? 'true' : undefined}
                       data-placeholder={t('option:notesSearch.richEditorPlaceholder', {
                         defaultValue: 'Start writing your note...'
                       })}
-                      className={`w-full min-h-[220px] text-sm p-4 rounded-lg border border-border bg-surface2 text-text overflow-auto leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus empty:before:content-[attr(data-placeholder)] empty:before:text-text-muted empty:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
+                      className={`relative w-full min-h-[220px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text overflow-auto leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus data-[empty=true]:before:content-[attr(data-placeholder)] data-[empty=true]:before:absolute data-[empty=true]:before:left-4 data-[empty=true]:before:top-4 data-[empty=true]:before:text-text-muted data-[empty=true]:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
                       onInput={(event) => {
                         handleWysiwygInput(event)
                         detectRichWikilink()
@@ -1689,12 +1698,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       activeQuery={activeRichWikilink?.query}
                       onCreateNote={onCreateNoteFromWikilink}
                     />
-                  </>
+                  </div>
                 ) : (
-                  <>
+                  <div className="relative flex min-h-0 flex-1 flex-col">
                     <textarea
                       ref={contentTextareaRef}
-                      className="w-full min-h-[220px] text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
+                      className="w-full min-h-[220px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
                       value={content}
                       onChange={handleEditorChange}
                       onKeyDown={handleEditorKeyDown}
@@ -1724,7 +1733,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       activeQuery={activeWikilinkQuery?.query}
                       onCreateNote={onCreateNoteFromWikilink}
                     />
-                  </>
+                  </div>
                 )}
                 <MetaText
                   id={NOTES_EDITOR_CONTENT_HELP_ID}
@@ -1799,17 +1808,18 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           ) : (
             <div className="flex h-full min-h-0 flex-col">
               {editorInputMode === 'wysiwyg' ? (
-                <>
+                <div className="relative flex min-h-0 flex-1 flex-col">
                   <div
                     ref={richEditorRef}
                     role="textbox"
                     aria-multiline="true"
                     contentEditable={!editorDisabled}
                     suppressContentEditableWarning
+                    data-empty={content.trim().length === 0 ? 'true' : undefined}
                     data-placeholder={t('option:notesSearch.richEditorPlaceholder', {
                       defaultValue: 'Start writing your note...'
                     })}
-                    className={`w-full min-h-[280px] text-sm p-4 rounded-lg border border-border bg-surface2 text-text overflow-auto leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus empty:before:content-[attr(data-placeholder)] empty:before:text-text-muted empty:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
+                    className={`relative w-full min-h-[280px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text overflow-auto leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus data-[empty=true]:before:content-[attr(data-placeholder)] data-[empty=true]:before:absolute data-[empty=true]:before:left-4 data-[empty=true]:before:top-4 data-[empty=true]:before:text-text-muted data-[empty=true]:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
                     onInput={(event) => {
                       handleWysiwygInput(event)
                       detectRichWikilink()
@@ -1844,12 +1854,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     activeQuery={activeRichWikilink?.query}
                     onCreateNote={onCreateNoteFromWikilink}
                   />
-                </>
+                </div>
               ) : (
-                <>
+                <div className="relative flex min-h-0 flex-1 flex-col">
                   <textarea
                     ref={contentTextareaRef}
-                    className="w-full min-h-[280px] text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
+                    className="w-full min-h-[280px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
                     value={content}
                     onChange={handleEditorChange}
                     onKeyDown={handleEditorKeyDown}
@@ -1878,7 +1888,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     activeQuery={activeWikilinkQuery?.query}
                     onCreateNote={onCreateNoteFromWikilink}
                   />
-                </>
+                </div>
               )}
               <MetaText
                 id={NOTES_EDITOR_CONTENT_HELP_ID}
@@ -1921,7 +1931,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         </div>
         </div>
         <NotesInspectorRail
-          open={inspectorOpen && !showEmptyState && (selectedId != null || shouldShowToc)}
+          open={inspectorOpen && !hideBlankDraftChrome && (selectedId != null || shouldShowToc)}
           activeTab={inspectorTab}
           onTabChange={setInspectorTab}
           onClose={() => setInspectorOpen(false)}

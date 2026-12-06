@@ -49,14 +49,32 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
     queryFn: () => listCanonicalNoteAttachments(noteId!, { state: stateFilter, limit: 50 }),
   })
 
-  const errorStatus = (error as { status?: number } | null)?.status
+  const errorObj = error as {
+    status?: number
+    message?: string
+    detail?: { error_code?: string; message?: string } | string
+    details?: { detail?: { error_code?: string; message?: string } | string }
+  } | null
+  const errorStatus = errorObj?.status
+  const errorText = [
+    errorObj?.message,
+    typeof errorObj?.detail === "string" ? errorObj.detail : errorObj?.detail?.error_code,
+    typeof errorObj?.detail === "object" ? errorObj?.detail?.message : "",
+    typeof errorObj?.details?.detail === "string"
+      ? errorObj.details.detail
+      : errorObj?.details?.detail?.error_code,
+    typeof errorObj?.details?.detail === "object" ? errorObj?.details?.detail?.message : "",
+  ]
+    .filter(Boolean)
+    .join(" ")
   const syncUnavailable = Boolean(
     error &&
       (errorStatus === 404 ||
         errorStatus === 403 ||
+        errorStatus === 409 ||
         errorStatus === 501 ||
         errorStatus === 503 ||
-        /sync|unavailable|not enabled/i.test(String((error as Error)?.message || "")))
+        /sync|unavailable|not enabled|not active|inactive/i.test(errorText))
   )
 
   const invalidate = async () => {

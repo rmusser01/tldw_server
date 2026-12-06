@@ -21,6 +21,7 @@ import {
   type NoteTaskProjectionStatus,
   type NoteTaskStatus,
 } from "@/services/notes-tasks"
+import { bgRequest } from "@/services/background-proxy"
 import type { NoteListItem } from "./notes-manager-types"
 
 export interface NotesTasksWorkspaceProps {
@@ -29,6 +30,7 @@ export interface NotesTasksWorkspaceProps {
   selectedNoteId: string | number | null
   onSelectNote: (noteId: string) => void | Promise<unknown>
   onBackToNotes: () => void
+  onRefreshNotes?: () => void | Promise<unknown>
 }
 
 export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
@@ -37,6 +39,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   selectedNoteId,
   onSelectNote,
   onBackToNotes,
+  onRefreshNotes,
 }) => {
   const { t } = useTranslation(["option", "common"])
   const queryClient = useQueryClient()
@@ -96,6 +99,13 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     if (driftNoteId) {
       await queryClient.invalidateQueries({ queryKey: ["notes-task-drifts", driftNoteId] })
     }
+    if (onRefreshNotes) {
+      try {
+        await onRefreshNotes()
+      } catch {
+        // Best-effort refresh of parent notes metadata.
+      }
+    }
   }
 
   const handleCreateTask = async (event: React.FormEvent) => {
@@ -103,10 +113,26 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     const trimmed = newTaskText.trim()
     if (!trimmed || !newTaskNoteId) return
     const targetNote = notes.find((note) => String(note.id) === newTaskNoteId)
-    const expectedNoteVersion = Number(targetNote?.version ?? 1)
+    const taskKnownNoteVersion = tasks.reduce((max, item) => {
+      if (String(item.note_id) !== newTaskNoteId) return max
+      const ver = Number(item.note?.version ?? 0)
+      return Number.isFinite(ver) && ver > max ? ver : max
+    }, 0)
+    let expectedNoteVersion = Math.max(Number(targetNote?.version ?? 1), taskKnownNoteVersion)
     setCreating(true)
     setActionError(null)
     try {
+      try {
+        const latestNote = await bgRequest<{ version?: number }>({
+          path: `/api/v1/notes/${encodeURIComponent(newTaskNoteId)}`,
+          method: "GET",
+        })
+        if (typeof latestNote?.version === "number" && Number.isFinite(latestNote.version)) {
+          expectedNoteVersion = latestNote.version
+        }
+      } catch {
+        // Fall back to the highest locally observed version when direct fetch is unavailable.
+      }
       await createNoteTask(newTaskNoteId, {
         text: trimmed,
         status: "open",
@@ -301,7 +327,10 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
             size="small"
             icon={<RefreshCw className="h-3.5 w-3.5" />}
             loading={tasksQuery.isFetching}
-            onClick={() => void tasksQuery.refetch()}
+            onClick={() => {
+              void tasksQuery.refetch()
+              void onRefreshNotes?.()
+            }}
           >
             {t("common:refresh", { defaultValue: "Refresh" })}
           </Button>
@@ -370,7 +399,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <Input
               size="small"
-              className="flex-1 min-w-[200px]"
+              className="w-full sm:flex-1 sm:min-w-[200px]"
               value={newTaskText}
               onChange={(e) => setNewTaskText(e.target.value)}
               placeholder={t("option:notesSearch.taskCreatePlaceholder", {
@@ -381,7 +410,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
             />
             <Select
               size="small"
-              className="min-w-[180px]"
+              className="w-full sm:w-auto sm:min-w-[180px]"
               value={newTaskNoteId || undefined}
               onChange={(value) => setNewTaskNoteId(String(value || ""))}
               placeholder={t("option:notesSearch.taskSelectNotePlaceholder", {
