@@ -728,6 +728,10 @@ class NetworkError(Exception):
         super().__init__(message)
 
 
+class ResponseTooLargeError(NetworkError):
+    """A response body exceeded the caller's byte limit during download."""
+
+
 HTTPHopErrorCode = Literal[
     "invalid_request",
     "dns_resolution_failed",
@@ -1400,6 +1404,10 @@ class EmbeddingWorkflowTraceError(ValueError):
     """Workflow trace data violated its safety or boundedness contract."""
 
 
+class RecipeLaunchConfigError(ValueError):
+    """A public field-level validation message from a recipe launch contract."""
+
+
 class RecipeEnqueueError(RuntimeError):
     """Raised when a recipe run cannot be enqueued into Jobs."""
 
@@ -1426,6 +1434,10 @@ class WritingAnnotationReviewEnqueueError(RuntimeError):
         self.error_code = error_code
 
 
+class OCRThresholdError(ValueError):
+    """An OCR threshold cannot be applied to the requested metrics."""
+
+
 class ExplainerValidationError(ValueError):
     """Raised when an Explainer API request violates workspace rules."""
 
@@ -1442,7 +1454,7 @@ class CodeGraphJobError(RuntimeError):
         self.retryable = retryable
 
 
-class PrototypeJobError(RuntimeError):
+class PrototypeJobError(RuntimeError, TransactionPassthroughError):
     """Worker-visible prototype job failure with explicit retry metadata."""
 
     def __init__(

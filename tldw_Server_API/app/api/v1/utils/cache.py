@@ -208,6 +208,7 @@ def cache_response(
     *,
     client: CacheClient | None = None,
     media_id: int | None = None,
+    media_scope: str | None = None,
 ) -> str:
     """
     Cache a response payload under the given key and return its ETag.
@@ -226,8 +227,10 @@ def cache_response(
         if media_id is not None:
             try:
                 idx_key = f"cacheidx:/api/v1/media/{int(media_id)}"
-                cache.sadd(idx_key, key)
-                cache.expire(idx_key, max(CACHE_TTL, 300))
+                index_keys = (idx_key, f"{idx_key}:scope:{media_scope}") if media_scope else (idx_key,)
+                for index_key in index_keys:
+                    cache.sadd(index_key, key)
+                    cache.expire(index_key, max(CACHE_TTL, 300))
             except _CACHE_RUNTIME_EXCEPTIONS:  # pragma: no cover - defensive
                 pass
     except _CACHE_RUNTIME_EXCEPTIONS as exc:  # pragma: no cover - defensive; avoid breaking handlers
@@ -273,6 +276,7 @@ def invalidate_media_cache(
     media_id: int,
     *,
     client: CacheClient | None = None,
+    media_scope: str | None = None,
 ) -> None:
     """
     Invalidate cache entries related to a specific media item.
@@ -286,6 +290,8 @@ def invalidate_media_cache(
         return
     try:
         idx_key = f"cacheidx:/api/v1/media/{int(media_id)}"
+        scope_suffix = f":scope:{media_scope}" if media_scope else ""
+        idx_key += scope_suffix
         keys: list[Any] = []
         try:
             members = cache.smembers(idx_key)
@@ -309,7 +315,7 @@ def invalidate_media_cache(
                 cache.delete(idx_key)
 
         # Fallback: scan for keys matching the media path.
-        pattern = f"cache:/api/v1/media/{int(media_id)}:*"
+        pattern = f"cache:/api/v1/media/{int(media_id)}{scope_suffix}:*"
         cursor = 0
         while True:
             try:

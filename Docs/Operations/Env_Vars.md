@@ -103,10 +103,10 @@ Config file overrides (`Config_Files/config.txt`)
   - Relax or bypass certain rate limiter keys (e.g., client IP) to avoid false positives in tests.
   - Prefer offline/test-safe code paths (e.g., RAG/Chunking avoid network downloads; health endpoints may expose additional diagnostics in tests).
 - `ROUTES_STABLE_ONLY`, `ROUTES_DISABLE`, `ROUTES_ENABLE`, `ROUTES_EXPERIMENTAL`: route-toggle overrides, honoured only in a test runtime (pytest or `TEST_MODE`). In production, `[API-Routes]` in `config.txt` is authoritative.
-- `DISABLE_NLTK_DOWNLOADS`: Prevent NLTK dataset downloads (`1|true|yes`).
-  - RAG query features and Chunking modules will not attempt to download `punkt`, `wordnet`, or `stopwords` when this is set; they degrade gracefully to local fallbacks.
-- `ALLOW_NLTK_DOWNLOADS`: Force-enable NLTK downloads even when running tests (`1|true|yes`).
-  - Overrides `TEST_MODE`/`DISABLE_NLTK_DOWNLOADS`/pytest auto-detection to allow downloads for development scenarios that require full NLTK resources.
+- `ALLOW_NLTK_DOWNLOADS`: Opt in to automatic first-use NLTK corpus downloads (`1|true|yes`).
+  - Default is offline in both production and tests: RAG query features use already-installed corpora and degrade gracefully to local fallbacks without network downloads.
+  - To provision corpora offline before startup, run `python -m nltk.downloader stopwords wordnet punkt_tab` in the server environment (request `punkt` instead of `punkt_tab` on older NLTK versions using pickle-based Punkt), and set `NLTK_DATA` to the installed data directory when using a custom location.
+- `DISABLE_NLTK_DOWNLOADS`: Legacy flag (`1|true|yes`), now a no-op because automatic NLTK downloads are off by default in both production and tests. Still logged in skip diagnostics; `ALLOW_NLTK_DOWNLOADS` opts back in when set.
 
 ### Jobs Postgres (Test-only Helpers)
 - `RUN_PG_JOBS_TESTS`: Enable Jobs outbox Postgres tests (`1|true|yes`). Disabled by default due to environment variability.
@@ -292,6 +292,9 @@ Notes:
 - `CHATBOOKS_TEMPLATE_TIMEZONE`: Default timezone used for Chatbooks template rendering (default `UTC`).
 - `CHATBOOKS_TEMPLATE_LOCALE`: Optional default locale used for Chatbooks template rendering.
 - `CHATBOOKS_IMPORT_DICT_STRICT`: When true, skip dictionaries with fatal validation errors instead of importing with warnings.
+
+## Flashcards
+- `FLASHCARDS_IMPORT_MAX_BODY_BYTES`: Maximum HTTP request body size in bytes (including JSON framing or multipart headers/boundaries) for flashcard text imports (`/api/v1/flashcards/import` and `/api/v1/flashcards/import/json`, default `67108864` / 64 MiB; values below `1` clamp to `1`).
 
 ## Audio Jobs
 - `AUDIO_JOBS_WORKER_ENABLED`: Enable the in-process Audio Jobs worker (`true|false`, default `false`; it also needs the `audio-jobs` route enabled). When true, the worker starts at app startup and polls the Jobs backend for the `audio` domain pipeline stages.
