@@ -15,7 +15,9 @@ from typing import Any
 
 from loguru import logger
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
-    configure_sqlite_connection,
+    execute_sqlite_schema,
+    open_versioned_sqlite_connection,
+    sqlite_schema_upgrade,
 )
 
 _SCHEMA_VERSION = 16
@@ -312,9 +314,7 @@ class ACPSessionsDB:
         conn: sqlite3.Connection | None = getattr(self._conn_local, "conn", None)
         if conn is None:
             os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
-            conn = sqlite3.connect(self._db_path, timeout=10)
-            conn.row_factory = sqlite3.Row
-            configure_sqlite_connection(conn)
+            conn = open_versioned_sqlite_connection(self._db_path, "ACP sessions", _SCHEMA_VERSION)
             self._conn_local.conn = conn
         self._ensure_schema()
         return conn
@@ -329,11 +329,19 @@ class ACPSessionsDB:
             conn: sqlite3.Connection | None = getattr(self._conn_local, "conn", None)
             if conn is None:
                 return  # _get_conn will call us again after creating conn
-            conn.executescript(_SCHEMA_SQL)
-            # Migrate schema forward as needed
-            current_version = conn.execute("PRAGMA user_version").fetchone()[0]
+            self._upgrade_schema(conn)
+            self._initialized = True
+            logger.debug("ACP Sessions DB schema initialized at {}", self._db_path)
+
+    @staticmethod
+    def _upgrade_schema(conn: sqlite3.Connection) -> None:
+        """Apply the base tables and migrations only for a supported, older schema."""
+        with sqlite_schema_upgrade(conn, "ACP sessions", _SCHEMA_VERSION) as current_version:
+            if current_version == _SCHEMA_VERSION:
+                return
+            execute_sqlite_schema(conn, _SCHEMA_SQL)
             if current_version < 2:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS agent_registry (
                         agent_type TEXT PRIMARY KEY,
                         name TEXT NOT NULL,
@@ -370,7 +378,7 @@ class ACPSessionsDB:
                     );
                 """)
             if current_version < 3:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS agent_health_history (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         agent_type TEXT NOT NULL,
@@ -489,7 +497,7 @@ class ACPSessionsDB:
                     "budget_exhausted INTEGER NOT NULL DEFAULT 0",
                 )
             if current_version < 8:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS permission_policies (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         name TEXT NOT NULL,
@@ -503,7 +511,7 @@ class ACPSessionsDB:
                     );
                 """)
             if current_version < 9:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS permission_decisions (
                         id TEXT PRIMARY KEY,
                         user_id INTEGER NOT NULL,
@@ -522,7 +530,7 @@ class ACPSessionsDB:
                         ON permission_decisions(tool_pattern);
                 """)
             if current_version < 10:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS webhook_triggers (
                         id TEXT PRIMARY KEY,
                         name TEXT NOT NULL,
@@ -539,7 +547,7 @@ class ACPSessionsDB:
                         ON webhook_triggers(owner_user_id);
                 """)
             if current_version < 11:
-                conn.executescript("""
+                execute_sqlite_schema(conn, """
                     CREATE TABLE IF NOT EXISTS config_templates (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         name TEXT NOT NULL,
@@ -662,10 +670,6 @@ class ACPSessionsDB:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id)"
                 )
-            conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
-            conn.commit()
-            self._initialized = True
-            logger.debug("ACP Sessions DB schema initialized at {}", self._db_path)
 
     # ------------------------------------------------------------------
     # Row conversion

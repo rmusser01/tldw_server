@@ -15,6 +15,7 @@ standard artifact contract.
 from __future__ import annotations
 
 import json
+import math
 import threading
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -48,8 +49,8 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
 )
 from tldw_Server_API.app.core.testing import is_truthy
 
-# Global cache for local model components
-_MODEL_CACHE: dict[str, tuple[Any, Any, str]] = {}
+# Retain the latest successful configuration. Active requests keep their own references.
+_MODEL_CACHE: dict[tuple[str, str | None, str, str, bool, Path], tuple[Any, Any, str]] = {}
 _MODEL_LOCK = threading.Lock()
 
 _VIBEVOICE_PARSE_EXCEPTIONS = (TypeError, ValueError, json.JSONDecodeError)
@@ -229,43 +230,49 @@ def _speaker_label_from_id(speaker_id: Any) -> str:
         return s or "SPEAKER_0"
 
 
+def _segment_timestamp(segment: dict[str, Any], *aliases: str) -> float | None:
+    """Read the first usable timestamp, including an explicit zero."""
+    for key in aliases:
+        value = segment.get(key)
+        if value is None:
+            continue
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(seconds) and seconds >= 0:
+            return seconds
+    return None
+
+
+def _fill_segment_gap(
+    rows: list[dict[str, Any]], first: int, stop: int, left: float, right: float,
+) -> None:
+    """Divide unreported time evenly between provider boundaries, preserving explicit times."""
+    if first == stop:
+        return
+    # Overlapping speakers can leave no free time between two reported boundaries.
+    left = min(left, right)
+    count = stop - first
+    boundary = left
+    for index in range(first, stop):
+        row = rows[index]
+        if row["start_seconds"] is None:
+            row["start_seconds"] = boundary
+        boundary = right if index + 1 == stop else left + (right - left) * ((index + 1 - first) / count)
+        if row["end_seconds"] is None:
+            row["end_seconds"] = max(row["start_seconds"], boundary)
+
+
 def _normalize_segments(segments: Iterable[Any], *, duration_seconds: float) -> list[dict[str, Any]]:
-    segments_list = [seg for seg in segments if isinstance(seg, dict)]
-    total_segments = len(segments_list)
-    slice_len = duration_seconds / max(1, total_segments) if duration_seconds > 0 else 0.0
+    """Anchor missing intervals to their nearest supplied times or the recording edges."""
 
     normalized: list[dict[str, Any]] = []
-    for seg in segments_list:
-
-        start_raw = (
-            seg.get("start_seconds")
-            or seg.get("start")
-            or seg.get("start_time")
-            or seg.get("begin")
-            or 0.0
-        )
-        end_raw = (
-            seg.get("end_seconds")
-            or seg.get("end")
-            or seg.get("end_time")
-            or seg.get("finish")
-            or start_raw
-        )
-        try:
-            start_s = float(start_raw)
-        except (TypeError, ValueError):
-            start_s = 0.0
-        try:
-            end_s = float(end_raw)
-        except (TypeError, ValueError):
-            end_s = start_s
-
-        if end_s < start_s:
-            end_s = start_s
-        if end_s == start_s and duration_seconds > 0:
-            # Best-effort spread when timestamps are missing
-            end_s = min(duration_seconds, start_s + slice_len)
-
+    first = 0
+    left = 0.0
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
         text = (
             seg.get("Text")
             or seg.get("text")
@@ -277,6 +284,14 @@ def _normalize_segments(segments: Iterable[Any], *, duration_seconds: float) -> 
         if not text:
             continue
 
+        start = _segment_timestamp(seg, "start_seconds", "start", "start_time", "begin")
+        end = _segment_timestamp(seg, "end_seconds", "end", "end_time", "finish")
+        if start is not None:
+            _fill_segment_gap(normalized, first, len(normalized), left, start)
+            first, left = len(normalized), start
+            if end is not None:
+                end = max(start, end)
+
         speaker = (
             seg.get("speaker")
             or seg.get("speaker_label")
@@ -286,8 +301,8 @@ def _normalize_segments(segments: Iterable[Any], *, duration_seconds: float) -> 
         )
 
         entry: dict[str, Any] = {
-            "start_seconds": float(max(0.0, start_s)),
-            "end_seconds": float(max(start_s, end_s)),
+            "start_seconds": start,
+            "end_seconds": end,
             "Text": text,
         }
         if speaker is not None and str(speaker).strip():
@@ -299,9 +314,12 @@ def _normalize_segments(segments: Iterable[Any], *, duration_seconds: float) -> 
             entry["speaker_label"] = seg.get("speaker_label")
             entry["speaker"] = str(seg.get("speaker_label")).strip()
         normalized.append(entry)
+        if end is not None:
+            _fill_segment_gap(normalized, first, len(normalized), left, end)
+            first, left = len(normalized), end
 
-    # If we were unable to parse any segments, return an empty list and let
-    # the caller fall back to a single-segment transcript.
+    right = max(left, duration_seconds) if math.isfinite(duration_seconds) else left
+    _fill_segment_gap(normalized, first, len(normalized), left, right)
     return normalized
 
 
@@ -338,6 +356,8 @@ def _normalize_artifact(
     source: str,
     hotwords: Sequence[str],
 ) -> dict[str, Any]:
+    if not math.isfinite(duration_seconds):
+        duration_seconds = 0.0
     language_out: str | None = None
     segments_out: list[dict[str, Any]] = []
 
@@ -428,10 +448,7 @@ def _load_local_components(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             "VibeVoice loaded device does not match the execution plan"
         )
 
-    cache_key = (
-        f"{model_id}|{model_revision}|{device}|{dtype_name}|"
-        f"{allow_download}"
-    )
+    cache_key = (model_id, model_revision, device, dtype_name, allow_download, cache_dir)
     with _MODEL_LOCK:
         cached = _MODEL_CACHE.get(cache_key)
         if cached is not None:
@@ -472,6 +489,7 @@ def _load_local_components(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             model = model.to(device)
         model.eval()
 
+        _MODEL_CACHE.clear()
         _MODEL_CACHE[cache_key] = (processor, model, device)
         logger.info("VibeVoice: loaded local model on device '{}'", device)
         return processor, model, device

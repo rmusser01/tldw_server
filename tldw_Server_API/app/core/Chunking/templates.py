@@ -10,9 +10,10 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional, get_args
 
 from loguru import logger
+
 from tldw_Server_API.app.core.testing import is_truthy
 
 # Pre-compiled regex patterns for common operations (performance optimization)
@@ -52,6 +53,29 @@ def _coerce_bool_option(value: Any, default: bool = False) -> bool:
     if isinstance(value, str):
         return is_truthy(value.strip().lower())
     return bool(value)
+
+
+# These two stage vocabularies drive both API validation and processor registration.
+PreprocessingOperation = Literal[
+    "normalize_whitespace", "remove_headers", "extract_sections", "clean_markdown", "detect_language",
+]
+PostprocessingOperation = Literal["add_overlap", "filter_empty", "merge_small", "add_metadata", "format_chunks"]
+
+
+def normalize_stage_operation(operation: Any) -> Any:
+    """Resolve stored type/params and operation/config with the processor's original precedence."""
+    if not isinstance(operation, dict):
+        return operation
+    normalized = operation.copy()
+    legacy_name = normalized.pop("type", None)
+    if legacy_name:
+        normalized["operation"] = legacy_name
+    legacy_params = normalized.pop("params", None)
+    if legacy_params is not None:
+        normalized["config"] = legacy_params
+    elif normalized.get("config") is None:
+        normalized["config"] = {}
+    return normalized
 
 
 @dataclass
@@ -96,19 +120,8 @@ class TemplateProcessor:
 
     def _register_builtin_operations(self):
         """Register built-in preprocessing and postprocessing operations."""
-        # Preprocessing operations
-        self.register_operation("normalize_whitespace", self._normalize_whitespace)
-        self.register_operation("remove_headers", self._remove_headers)
-        self.register_operation("extract_sections", self._extract_sections)
-        self.register_operation("clean_markdown", self._clean_markdown)
-        self.register_operation("detect_language", self._detect_language)
-
-        # Postprocessing operations
-        self.register_operation("add_overlap", self._add_overlap)
-        self.register_operation("filter_empty", self._filter_empty)
-        self.register_operation("merge_small", self._merge_small)
-        self.register_operation("add_metadata", self._add_metadata)
-        self.register_operation("format_chunks", self._format_chunks)
+        for name in (*get_args(PreprocessingOperation), *get_args(PostprocessingOperation)):
+            self.register_operation(name, getattr(self, f"_{name}"))
 
     def register_operation(self, name: str, func: Callable):
         """
@@ -178,12 +191,9 @@ class TemplateProcessor:
         text = data["text"]
 
         for operation in stage.operations:
-            # Support both schemas
-            op_name = operation.get("type") or operation.get("operation")
-            raw_params = operation.get("params")
-            if raw_params is None:
-                raw_params = operation.get("config")
-            op_options = {**options, **(raw_params or {})}
+            operation = normalize_stage_operation(operation)
+            op_name = operation.get("operation")
+            op_options = {**options, **operation["config"]}
 
             if op_name in self._operations:
                 logger.debug(f"Running preprocessing: {op_name}")
@@ -323,12 +333,9 @@ class TemplateProcessor:
                 texts.append(str(c))
 
         for operation in stage.operations:
-            # Support both schemas
-            op_name = operation.get("type") or operation.get("operation")
-            raw_params = operation.get("params")
-            if raw_params is None:
-                raw_params = operation.get("config")
-            op_options = {**options, **(raw_params or {})}
+            operation = normalize_stage_operation(operation)
+            op_name = operation.get("operation")
+            op_options = {**options, **operation["config"]}
 
             if op_name in self._operations:
                 logger.debug(f"Running postprocessing: {op_name}")
@@ -759,13 +766,28 @@ class TemplateManager:
 class TemplateClassifier:
     """Simple metadata-based classifier for choosing a template."""
 
+    @classmethod
+    def score(cls, template_cfg: dict[str, Any], *, media_type: Optional[str], title: Optional[str],
+              url: Optional[str], filename: Optional[str]) -> float:
+        """Return the match score without the priority tie-breaker."""
+        return cls.rank(template_cfg, media_type=media_type, title=title, url=url, filename=filename)[0]
+
     @staticmethod
-    def score(template_cfg: dict[str, Any], *, media_type: Optional[str], title: Optional[str], url: Optional[str], filename: Optional[str]) -> float:
-        cfg = template_cfg or {}
-        # Allow classifier at top-level or under chunking.config
-        classifier = (cfg.get('classifier') or ((cfg.get('chunking') or {}).get('config') or {}).get('classifier')) or {}
+    def rank(template_cfg: dict[str, Any], *, media_type: Optional[str], title: Optional[str],
+             url: Optional[str], filename: Optional[str]) -> tuple[float, int]:
+        """Score and rank using one classifier, preferring a nonempty top-level block."""
+        if not isinstance(template_cfg, dict):
+            return (0.0, 0)
+        classifier = template_cfg.get("classifier")
+        if not classifier:
+            chunking = template_cfg.get("chunking")
+            config = chunking.get("config") if isinstance(chunking, dict) else None
+            classifier = config.get("classifier") if isinstance(config, dict) else None
         if not isinstance(classifier, dict):
-            return 0.0
+            return (0.0, 0)
+        priority = classifier.get("priority", 0)
+        if not isinstance(priority, int):
+            priority = 0
         score = 0.0
         weight_media, weight_regex = 0.5, 0.5
         # Media type match
@@ -791,7 +813,7 @@ class TemplateClassifier:
             min_score = float(classifier.get('min_score', 0.0))
         except (TypeError, ValueError):
             min_score = 0.0
-        return score if score >= min_score else 0.0
+        return (score if score >= min_score else 0.0, priority)
 
 
 class TemplateLearner:
@@ -804,7 +826,7 @@ class TemplateLearner:
         patterns = []
         # Headings like: Chapter 1, Section 2.3, ABSTRACT, REFERENCES, etc.
         patterns.append({"kind": "chapter", "pattern": r"^\s*(Chapter\s+\d+\b)", "flags": "im"})
-        patterns.append({"kind": "section", "pattern": r"^\s*(Section\s+\d+(?:\.\d+)*\b)", "flags": "im"})
+        patterns.append({"kind": "section", "pattern": r"^\s*(Section\s+\d+(?:\.\d+\b)*\b)", "flags": "im"})
         patterns.append({"kind": "abstract", "pattern": r"^\s*Abstract\b", "flags": "im"})
         patterns.append({"kind": "references", "pattern": r"^\s*References\b", "flags": "im"})
         patterns.append({"kind": "header_atx", "pattern": r"^\s*#{1,6}\s+.+$", "flags": "m"})

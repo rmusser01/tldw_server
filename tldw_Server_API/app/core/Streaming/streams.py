@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.LLM_Calls.sse import (
     normalize_provider_line,
     sse_data,
     sse_done,
+    sse_text,
 )
 from tldw_Server_API.app.core.Metrics.metrics_manager import (
     MetricDefinition,
@@ -205,6 +206,10 @@ class SSEStream:
     async def send_json(self, payload: dict[str, Any], *, force: bool = False) -> None:
         await self._enqueue(sse_data(payload), force=force)
 
+    async def send_text(self, text: str) -> None:
+        """Send one application text event with its original whitespace."""
+        await self._enqueue(sse_text(text))
+
     async def send_raw_sse_line(self, line: str) -> None:
         for raw_line in str(line).splitlines() or [str(line)]:
             normalized = normalize_provider_line(
@@ -242,6 +247,7 @@ class SSEStream:
         start_ts = time.monotonic()
         last_emit_ts = start_ts
         last_hb_ts = start_ts
+        frame_open = False
 
         while not self._closed:
             now = time.monotonic()
@@ -255,7 +261,9 @@ class SSEStream:
                 break
             # Compute deadlines
             next_heartbeat_delta = None
-            if self.heartbeat_interval_s and self.heartbeat_interval_s > 0:
+            # A reliable DONE may still be waiting for a queue slot. An expired
+            # heartbeat timer must yield to that writer once the frame drains.
+            if self.heartbeat_interval_s and self.heartbeat_interval_s > 0 and not (frame_open or self._done_enqueued):
                 hb_due_at = last_hb_ts + self.heartbeat_interval_s
                 next_heartbeat_delta = max(0.0, hb_due_at - now)
 
@@ -292,6 +300,12 @@ class SSEStream:
                     pass
                 with contextlib.suppress(_STREAMING_NONCRITICAL_EXCEPTIONS):
                     logger.debug(f"SSEStream yielding line: {line.strip()[:120]}")
+                # Named events can span multiple queue entries. Dispatching a heartbeat
+                # between id/event and data would give the heartbeat the event's identity.
+                if line in ("\n", "\r\n") or line.endswith(("\n\n", "\r\n\r\n")):
+                    frame_open = False
+                elif not line.startswith(":"):
+                    frame_open = True
                 yield line
                 continue
             except asyncio.TimeoutError:
@@ -307,18 +321,17 @@ class SSEStream:
 
                 # Heartbeat (suppressed once DONE is enqueued)
                 if self.heartbeat_interval_s and self.heartbeat_interval_s > 0 and not self._done_enqueued:
-                    if now >= last_hb_ts + self.heartbeat_interval_s:
+                    if not frame_open and now >= last_hb_ts + self.heartbeat_interval_s:
+                        # A producer can fill the final slot as the timed get expires.
+                        # Drain it first. Only explicitly forced messages may evict data.
+                        if not self._queue.empty():
+                            continue
                         with contextlib.suppress(_STREAMING_NONCRITICAL_EXCEPTIONS):
                             logger.debug(
                                 f"SSEStream heartbeat emit mode={self.heartbeat_mode} interval_s={self.heartbeat_interval_s}"
                             )
-                        if self.heartbeat_mode == "data":
-                            await self._enqueue(sse_data({"heartbeat": True}), force=True)
-                        else:
-                            # Comment heartbeat
-                            await self._enqueue(ensure_sse_line(":"), force=True)
-                        last_hb_ts = time.monotonic()
-                        # Drain immediately
+                        last_emit_ts = last_hb_ts = time.monotonic()
+                        yield sse_data({"heartbeat": True}) if self.heartbeat_mode == "data" else ensure_sse_line(":")
                         continue
 
         # Drain any remaining items (e.g., DONE) if the loop was closed by error/done

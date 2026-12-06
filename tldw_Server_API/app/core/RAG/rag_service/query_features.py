@@ -152,6 +152,17 @@ def _has_stopwords() -> bool:
     return _ensure_resource('corpora/stopwords', 'stopwords')
 
 
+_TEMPORAL_PATTERNS = (
+    re.compile(r"\b(?:19|20)\d{2}\b"),
+    re.compile(
+        r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December|"
+        r"Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b", re.I,
+    ),
+    re.compile(r"\b(?:yesterday|today|tomorrow|last\s+\w+|next\s+\w+|recent|recently)\b", re.I),
+)
+_TEMPORAL_ALTERNATIVES = "(?i:" + "|".join(pattern.pattern for pattern in _TEMPORAL_PATTERNS) + ")"
+
+
 class QueryIntent(Enum):
     """Types of query intent."""
     FACTUAL = "factual"          # Looking for specific facts
@@ -419,28 +430,7 @@ class QueryAnalyzer:
 
     def _extract_temporal_references(self, query: str) -> list[str]:
         """Extract temporal references from query."""
-        temporal_refs = []
-
-        # Year patterns
-        years = re.findall(r'\b(19|20)\d{2}\b', query)
-        temporal_refs.extend(years)
-
-        # Month patterns
-        months = re.findall(
-            r'\b(January|February|March|April|May|June|July|August|September|October|November|December|'
-            r'Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b',
-            query, re.I
-        )
-        temporal_refs.extend(months)
-
-        # Relative time patterns
-        relative = re.findall(
-            r'\b(yesterday|today|tomorrow|last\s+\w+|next\s+\w+|recent|recently)\b',
-            query, re.I
-        )
-        temporal_refs.extend(relative)
-
-        return temporal_refs
+        return [reference for pattern in _TEMPORAL_PATTERNS for reference in pattern.findall(query)]
 
     def _detect_question_type(self, query: str) -> Optional[str]:
         """Detect the type of question."""
@@ -589,14 +579,15 @@ class QueryRewriter:
         """Generalize specific query."""
         rewrites = []
 
-        # Remove specific entities
-        generalized = query
-        for entity in analysis.entities:
-            generalized = generalized.replace(entity, "[entity]")
-
-        # Remove temporal references
-        for temporal in analysis.temporal_refs:
-            generalized = generalized.replace(temporal, "[time]")
+        # Match the original query once. Substitutions must not create new token boundaries.
+        pattern = _TEMPORAL_ALTERNATIVES
+        entities = sorted({entity for entity in analysis.entities if entity}, key=len, reverse=True)
+        if entities:
+            names = "|".join(re.escape(entity) for entity in entities)
+            pattern = rf"(?P<entity>(?<!\w)(?:{names})(?!\w))|{pattern}"
+        generalized = re.sub(
+            pattern, lambda match: "[entity]" if match.lastgroup == "entity" else "[time]", query,
+        )
 
         if generalized != query:
             rewrites.append(QueryRewrite(

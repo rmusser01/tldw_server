@@ -30,6 +30,12 @@ StudySuggestions builds review suggestions from quiz and flashcard activity. The
 - `jobs.py` - refresh job payload and enqueue helpers.
 - `types.py` - shared dataclasses and types.
 
+## Topic identity across refreshes
+
+Unicode topic slugs use lowercase NFC text. Letters, numbers, and attached combining marks survive, and punctuation or spaces separate words. Thus `Cafe\u0301` and `Café` share the key `general:café`, while `心脏` and `肾脏` remain distinct. Keys containing Unicode use `norm-v3`. When the namespace and Unicode slug exceed the 256-character snapshot limit, the key uses `namespace:sha256:<digest>` with a digest of the complete normalized key. This preserves differences beyond the display limit. ASCII keys and aliases retain `norm-v2` and their existing fingerprints.
+
+A saved follow-up opens using its frozen snapshot key and normalization version. On refresh, the service reuses an older follow-up when its recorded labels identify one current topic. If several current topics share the old ASCII key, each gets its own follow-up. Saved topic selections and label edits carry over to matching topic IDs. Ambiguous selections drop out and manual labels carry over.
+
 ## How It Connects
 
 - `app/api/v1/endpoints/study_suggestions.py` exposes snapshots, refresh, and suggestion actions.

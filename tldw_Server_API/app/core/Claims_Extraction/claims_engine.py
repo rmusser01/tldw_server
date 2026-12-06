@@ -10,6 +10,7 @@ app/core/RAG/rag_service/claims.py and is designed to be extended.
 from __future__ import annotations
 
 import asyncio
+import collections.abc
 import contextlib
 import json
 import re
@@ -22,7 +23,9 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     SYNC_ADAPTER_CALL_POOL,
+    DaemonCapacityError,
     await_bounded_daemon_with_timeout,
+    await_owned_worker,
 )
 from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim, align_claim_span
 from tldw_Server_API.app.core.Claims_Extraction.analyze_types import ClaimsAnalyzeCallable
@@ -106,7 +109,7 @@ CLAIMS_PROVIDER_CALL_TIMEOUT_SECONDS = 60.0
 
 
 async def _run_bounded_claims_analyze(
-    analyze_fn: ClaimsAnalyzeCallable,
+    analyze_fn: collections.abc.Callable[..., Any],
     *args: Any,
     **kwargs: Any,
 ) -> Any:
@@ -446,6 +449,8 @@ def determine_verification_status(
     numeric_match: bool | None = None,
     quote_match: bool | None = None,
     doc_only_mode: bool = False,
+    conf_threshold: float = 0.7,
+    judge_rationale: str | None = None,
 ) -> tuple[VerificationStatus, float, str]:
     """
     Decision tree for determining verification status.
@@ -458,6 +463,8 @@ def determine_verification_status(
         numeric_match: Whether numeric values match (True/False/None if not checked)
         quote_match: Whether quoted text matches source (True/False/None if not a quote)
         doc_only_mode: If True, require evidence from documents
+        conf_threshold: Minimum directional confidence for a verified or refuted result.
+        judge_rationale: Optional explanation from a successful judge.
 
     Returns:
         Tuple of (VerificationStatus, confidence, rationale)
@@ -483,45 +490,20 @@ def determine_verification_status(
             # Continue to check NLI for context
             pass
 
-    # NLI-based verification
-    if nli_label:
-        nli_label_lower = nli_label.lower()
-        if nli_label_lower == "entailment" or nli_label_lower == "supported":
-            if nli_confidence >= 0.8:
-                return VerificationStatus.VERIFIED, nli_confidence, f"NLI entailment ({nli_confidence:.2f})"
-            elif nli_confidence >= 0.6:
-                return VerificationStatus.VERIFIED, nli_confidence, f"NLI entailment (moderate: {nli_confidence:.2f})"
-        elif nli_label_lower == "contradiction" or nli_label_lower == "refuted":
-            if nli_confidence >= 0.7:
-                return VerificationStatus.REFUTED, nli_confidence, f"NLI contradiction ({nli_confidence:.2f})"
-        # Check for potentially misleading: high retrieval score but NLI neutral
-        # This indicates evidence exists but doesn't clearly support the claim,
-        # which may suggest the claim is technically related but deceptive in context
-        elif nli_label_lower == "neutral" and nli_confidence >= 0.6:
-            max_retrieval_score = max((e.score for e in evidence_snippets), default=0.0)
-            if max_retrieval_score >= 0.7:
-                return VerificationStatus.MISLEADING, 0.6, "Evidence found but context may be misleading"
-        # Neutral or low confidence
-        if nli_confidence < 0.5:
-            return VerificationStatus.UNVERIFIED, nli_confidence, "Insufficient NLI confidence"
-
-    # Fallback: check evidence quality
-    max_score = max((e.score for e in evidence_snippets), default=0.0)
-    max_authority = max((e.authority.value for e in evidence_snippets), default=1)
-
-    if claim.requires_semantic_verification:
-        return VerificationStatus.UNVERIFIED, nli_confidence, "The question and answer require semantic evidence support"
-    if max_score >= 0.8 and max_authority >= 3:
-        return VerificationStatus.VERIFIED, max_score, "High-quality evidence from authoritative source"
-    elif max_score >= 0.6:
-        return VerificationStatus.VERIFIED, max_score * 0.9, "Moderate evidence support"
-    elif max_score >= 0.3:
-        return VerificationStatus.UNVERIFIED, max_score, "Weak evidence - needs manual review"
-
-    if doc_only_mode:
-        return VerificationStatus.HALLUCINATION, 0.7, "No supporting evidence in provided documents"
-
-    return VerificationStatus.UNVERIFIED, max_score, "Insufficient evidence"
+    # Retrieval selects evidence for a judge. Its similarity and authority
+    # cannot establish whether that evidence entails or contradicts a claim.
+    if nli_label is None:
+        return VerificationStatus.UNVERIFIED, 0.0, "Claim judgment unavailable"
+    nli_label = nli_label.lower().strip()
+    if nli_label in {"neutral", "nei"}:
+        return VerificationStatus.UNVERIFIED, nli_confidence, "Insufficient evidence for a directional judgment"
+    if nli_confidence < conf_threshold:
+        return VerificationStatus.UNVERIFIED, nli_confidence, "Claim judgment below confidence threshold"
+    if nli_label in {"supported", "entailment"}:
+        return VerificationStatus.VERIFIED, nli_confidence, judge_rationale or "Evidence supports the claim"
+    if nli_label in {"refuted", "contradiction"}:
+        return VerificationStatus.REFUTED, nli_confidence, judge_rationale or "Evidence contradicts the claim"
+    return VerificationStatus.UNVERIFIED, 0.0, "Claim judgment unavailable"
 
 
 def _contains_any(hay: str, needles: list[str]) -> bool:
@@ -535,6 +517,8 @@ def _first_n_snippets(docs: list[Document], n: int = 3, snippet_len: int = 480) 
         txt = d.content or ""
         snip = txt[:snippet_len] + ("..." if len(txt) > snippet_len else "")
         authority = classify_source_authority(d)
+        if not snip[:snippet_len].strip():
+            continue
         out.append(Evidence(
             doc_id=getattr(d, "id", ""),
             snippet=snip,
@@ -569,6 +553,12 @@ def _find_offsets(doc_text: str, claim_text: str, snippet: str) -> tuple[int, in
         return span
 
     return (0, min(len(doc_text), max(len(ct), len(snip))))
+
+
+def _source_citation(full: str, claim: str, evidence: Evidence) -> list[dict[str, Any]]:
+    """Map one adjudicated excerpt, omitting missing or empty source spans."""
+    start, end = _find_offsets(full, claim, evidence.snippet)
+    return [{"doc_id": evidence.doc_id, "start": start, "end": end}] if end > start else []
 
 
 def _resolve_claims_llm_config() -> tuple[str, str | None, float]:
@@ -733,6 +723,104 @@ async def _log_claims_llm_usage(
     )
 
 
+class _ClaimsAdmissionDenied(RuntimeError):
+    """The provider is throttled or this job cannot reserve the prompt."""
+
+    def __init__(self, reason: str, *, budget_denied: bool = False):
+        super().__init__(reason)
+        self.budget_denied = budget_denied
+
+
+@dataclass
+class _ClaimsProviderCall:
+    """One provider dispatch, retaining its outcome until the bounded worker has exited."""
+
+    mode: str
+    provider: str
+    model: str
+    prompt: str
+    budget: ClaimsJobBudget | None
+    job_context: ClaimsJobContext | None
+    cost: float | None = None
+    started: float | None = field(default=None, init=False)
+    response: str = field(default="", init=False)
+    error: str | None = field(default=None, init=False)
+    status: int = field(default=200, init=False)
+
+    def _admit(self) -> None:
+        """Check health and reserve this prompt inside the admitted pool slot."""
+        labels = {"provider": self.provider, "model": self.model, "mode": self.mode}
+        throttle, reason = should_throttle_claims_provider(
+            provider=self.provider, model=self.model,
+            budget_ratio=self.budget.remaining_ratio() if self.budget else None,
+        )
+        if throttle:
+            reason = reason or "throttle"
+            record_claims_throttle(**labels, reason=reason)
+            raise _ClaimsAdmissionDenied(reason)
+        self.cost = estimate_claims_cost(provider=self.provider, model=self.model, text=self.prompt)
+        if self.budget is not None and not self.budget.reserve(
+            cost_usd=self.cost, tokens=estimate_claims_tokens(self.prompt),
+        ):
+            reason = self.budget.exhausted_reason or "budget"
+            record_claims_budget_exhausted(**labels, reason=reason)
+            raise _ClaimsAdmissionDenied(reason, budget_denied=True)
+
+    async def record(self) -> None:
+        """Charge the actual completed response once the worker has drained."""
+        if self.started is None:
+            return
+        latency = time.monotonic() - self.started
+        if self.budget is not None:
+            self.budget.add_usage(tokens=estimate_claims_tokens(self.response))
+        if self.status != 499:
+            with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
+                record_claims_provider_request(
+                    provider=self.provider, model=self.model, mode=self.mode, latency_s=latency,
+                    estimated_cost=self.cost, error=self.error,
+                )
+        with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
+            await _log_claims_llm_usage(
+                job_context=self.job_context, operation=f"claims_{self.mode}", provider=self.provider,
+                model=self.model, prompt_text=self.prompt, response_text=self.response,
+                latency_ms=int(latency * 1000), status=self.status,
+            )
+
+    async def run(self, call: collections.abc.Callable[[], Any], *, reserve: bool = False) -> str:
+        """Run the adapter under the shared pool and retain the result even on caller cancellation."""
+        def invoke() -> str:
+            if reserve:
+                self._admit()
+            self.started = time.monotonic()
+            try:
+                raw = call()
+                self.response = coerce_llm_response_text(raw) if raw is not None else ""
+            except asyncio.CancelledError:
+                self.status = 499
+                raise
+            except Exception as exc:
+                self.status = 500
+                self.error = type(exc).__name__
+                raise
+            return self.response
+
+        try:
+            with llm_call_context(records_itself=True):
+                return await _run_bounded_claims_analyze(invoke)
+        except TimeoutError:
+            self.status = 500
+            self.error = "TimeoutError"
+            raise
+
+    async def extract(self, call: collections.abc.Callable[[], Any]) -> str:
+        """Admit and account for a single extraction prompt before returning to its parser."""
+        try:
+            return await self.run(call, reserve=True)
+        finally:
+            # The pool drains the sync worker before propagating cancellation.
+            await self.record()
+
+
 # --------------------------- Extractors ---------------------------
 
 class HeuristicSentenceExtractor:
@@ -792,53 +880,10 @@ class LLMBasedClaimExtractor:
             mode="extract",
             response_format=response_format,
         )
-        cost_estimate = estimate_claims_cost(
-            provider=provider or "openai",
-            model=model_override or "",
-            text=prompt,
-        )
-        budget_ratio = budget.remaining_ratio() if budget is not None else None
-        throttle, reason = should_throttle_claims_provider(
-            provider=provider or "openai",
-            model=model_override or "",
-            budget_ratio=budget_ratio,
-        )
-        if throttle:
-            record_claims_throttle(
-                provider=provider or "openai",
-                model=model_override or "",
-                mode="extract",
-                reason=reason or "throttle",
-            )
-            record_claims_fallback(
-                provider=provider or "openai",
-                model=model_override or "",
-                mode="extract",
-                reason=reason or "throttle",
-            )
-            return await HeuristicSentenceExtractor().extract(answer, max_claims)
-        if budget is not None:
-            prompt_tokens = estimate_claims_tokens(prompt)
-            if not budget.reserve(cost_usd=cost_estimate, tokens=prompt_tokens):
-                record_claims_budget_exhausted(
-                    provider=provider or "openai",
-                    model=model_override or "",
-                    mode="extract",
-                    reason=budget.exhausted_reason or "budget",
-                )
-                if budget.strict:
-                    return []
-                record_claims_fallback(
-                    provider=provider or "openai",
-                    model=model_override or "",
-                    mode="extract",
-                    reason=budget.exhausted_reason or "budget",
-                )
-                return await HeuristicSentenceExtractor().extract(answer, max_claims)
+        usage = _ClaimsProviderCall("extract", provider or "openai", model_override or "", prompt, budget, job_context)
         try:
-            start_time = time.time()
-            with llm_call_context(records_itself=True):
-                raw = await _run_bounded_claims_analyze(
+            text = await usage.extract(
+                partial(
                     self._analyze,
                     provider or "openai",
                     answer,
@@ -852,30 +897,8 @@ class LLMBasedClaimExtractor:
                     chunk_options=None,
                     model_override=model_override,
                     response_format=response_format,
-                )
-            latency_s = time.time() - start_time
-            record_claims_provider_request(
-                provider=provider or "openai",
-                model=model_override or "",
-                mode="extract",
-                latency_s=latency_s,
-                estimated_cost=cost_estimate,
+                ),
             )
-            text = coerce_llm_response_text(raw)
-            if budget is not None:
-                budget.add_usage(tokens=estimate_claims_tokens(text))
-            with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
-                await _log_claims_llm_usage(
-                    job_context=job_context,
-                    operation="claims_extract",
-                    provider=provider or "openai",
-                    model=model_override or "",
-                    prompt_text=prompt,
-                    response_text=text,
-                    latency_ms=int(latency_s * 1000),
-                    status=200,
-                    estimated=True,
-                )
             parsed = parse_claims_llm_output(
                 text,
                 parse_mode=parse_mode,
@@ -930,27 +953,13 @@ class LLMBasedClaimExtractor:
             )
             logger.warning(f"Claim extraction JSON parse failed; falling back to heuristics: {e}")
             return await HeuristicSentenceExtractor().extract(answer, max_claims)
+        except _ClaimsAdmissionDenied as exc:
+            if exc.budget_denied and budget is not None and budget.strict:
+                return []
+            record_claims_fallback(provider=provider or "openai", model=model_override or "",
+                                   mode="extract", reason=str(exc))
+            return await HeuristicSentenceExtractor().extract(answer, max_claims)
         except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
-            record_claims_provider_request(
-                provider=provider or "openai",
-                model=model_override or "",
-                mode="extract",
-                latency_s=None,
-                error=str(e),
-                estimated_cost=cost_estimate,
-            )
-            with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
-                await _log_claims_llm_usage(
-                    job_context=job_context,
-                    operation="claims_extract",
-                    provider=provider or "openai",
-                    model=model_override or "",
-                    prompt_text=prompt,
-                    response_text="",
-                    latency_ms=0,
-                    status=500,
-                    estimated=True,
-                )
             logger.warning(f"Claim extraction via LLM failed: {e}")
             record_claims_fallback(
                 provider=provider or "openai",
@@ -979,7 +988,7 @@ class HybridClaimVerifier:
         self._analyze = analyze_fn
         self._nli = None
         self._nli_lock = asyncio.Lock()
-        self._nli_load_attempted = False
+        self._nli_load: asyncio.Future[Any] | None = None
         self._nli_model_name = nli_model
 
     async def _get_nli(self):
@@ -988,9 +997,6 @@ class HybridClaimVerifier:
                 return self._nli
             if not _claims_local_nli_enabled():
                 return None
-            if self._nli_load_attempted:
-                return None
-            self._nli_load_attempted = True
 
             def _load():
                 try:
@@ -1010,18 +1016,34 @@ class HybridClaimVerifier:
                     return None
 
             try:
-                loop = asyncio.get_running_loop()
-                self._nli = await loop.run_in_executor(None, _load)
+                if self._nli_load is None:
+                    self._nli_load = asyncio.get_running_loop().run_in_executor(None, _load)
+                self._nli = await asyncio.shield(self._nli_load)
             except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
                 self._nli = None
             return self._nli
 
-    @staticmethod
-    def _nli_best_label(nli_scores: list[dict[str, Any]]) -> tuple[str, float]:
-        label_map = {"entailment": "supported", "contradiction": "refuted", "neutral": "nei"}
-        best = max(nli_scores, key=lambda x: x.get("score", 0.0))
-        lab = label_map.get(str(best.get("label", "")).lower(), "nei")
-        return lab, float(best.get("score", 0.0))
+    _NLI_LABELS = {"entailment": "supported", "contradiction": "refuted", "neutral": "nei"}
+
+    @classmethod
+    def _nli_score_batch(cls, output: Any) -> list[list[dict[str, Any]]]:
+        """Normalize flat or batched Transformers scores for this single evidence/claim pair."""
+        if not isinstance(output, list) or not output:
+            return []
+        scores = output[0] if isinstance(output[0], list) else output
+        for entry in scores:
+            if not isinstance(entry, dict) or str(entry.get("label", "")).lower() not in cls._NLI_LABELS:
+                return []
+            confidence = entry.get("score")
+            if not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or not 0 <= confidence <= 1:
+                return []
+        return [scores] if scores else []
+
+    @classmethod
+    def _nli_best_label(cls, scores: list[dict[str, Any]]) -> tuple[str, float]:
+        """Decode the most confident class in one validated model prediction."""
+        best = max(scores, key=lambda entry: entry["score"])
+        return cls._NLI_LABELS[best["label"].lower()], float(best["score"])
 
     async def verify(
         self,
@@ -1074,6 +1096,10 @@ class HybridClaimVerifier:
         except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
             _doc_map = {}
 
+        if not evidence_snips:
+            status, confidence, reason = determine_verification_status(claim, [], doc_only_mode=doc_only_mode)
+            return ClaimVerification(claim=claim, status=status, confidence=confidence, rationale=reason)
+
         # NLI verification path (optional depending on mode)
         nli = None
         if mode in ("hybrid", "nli"):
@@ -1081,22 +1107,26 @@ class HybridClaimVerifier:
             nli_decision: tuple[str, float, int] | None = None
             if nli is not None:
                 try:
+                    decisions = []
                     best_tuple = ("nei", 0.0, -1)
                     for i, ev in enumerate(evidence_snips):
-                        scores = nli({"text": ev.snippet, "text_pair": claim_text})
-                        if isinstance(scores, list) and scores:
+                        scores = self._nli_score_batch(nli({"text": ev.snippet, "text_pair": claim_text}))
+                        if scores:
                             lab, sc = self._nli_best_label(scores[0])
-                            if sc > best_tuple[1]:
-                                best_tuple = (lab, sc, i)
-                    if best_tuple[1] >= conf_threshold:
-                        # Populate citations only for supported/refuted with best-effort exact offsets
-                        cit: list[dict[str, Any]] = []
-                        nli_status = VerificationStatus.VERIFIED if best_tuple[0] == "supported" else VerificationStatus.REFUTED
-                        if best_tuple[0] in {"supported", "refuted"}:
-                            for ev in evidence_snips:
-                                full = _doc_map.get(ev.doc_id, "")
-                                s, e = _find_offsets(full, claim_text, ev.snippet)
-                                cit.append({"doc_id": ev.doc_id, "start": int(s), "end": int(e)})
+                            decisions.append((lab, sc, i))
+                    # A confident neutral verdict on an unrelated document cannot
+                    # outweigh a decisive verdict on a different source.
+                    directional = [d for d in decisions if d[0] in {"supported", "refuted"} and d[1] >= conf_threshold]
+                    best_tuple = max(directional or decisions, key=lambda d: d[1], default=best_tuple)
+                    if best_tuple[0] in {"supported", "refuted"} and best_tuple[1] >= conf_threshold:
+                        nli_status = (
+                            VerificationStatus.VERIFIED if best_tuple[0] == "supported" else VerificationStatus.REFUTED
+                        )
+                        cit = []
+                        for label, score, index in decisions:
+                            if label == best_tuple[0] and score >= conf_threshold:
+                                ev = evidence_snips[index]
+                                cit.extend(_source_citation(_doc_map.get(ev.doc_id, ""), claim_text, ev))
                         # Classify match level
                         best_ev_text = evidence_snips[best_tuple[2]].snippet if best_tuple[2] >= 0 else ""
                         match_lvl, _ = classify_match_confidence(claim_text, best_ev_text, best_tuple[1])
@@ -1112,25 +1142,28 @@ class HybridClaimVerifier:
                             source_authority=max_auth,
                         )
                     else:
-                        nli_decision = best_tuple
+                        nli_decision = best_tuple if best_tuple[2] >= 0 else None
                 except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
                     if mode == "hybrid":
                         logger.warning(f"NLI verification failed; falling back to LLM judge: {e}")
                     else:
                         logger.warning(f"NLI verification failed under nli mode: {e}")
 
-            # If mode is strict NLI and we didn't return, finish with UNVERIFIED (no LLM fallback)
-            if mode == "nli":
-                conf = 0.0
-                if nli_decision is not None:
-                    conf = float(nli_decision[1])
+            neutral = nli_decision is not None and nli_decision[0] == "nei" and nli_decision[1] >= conf_threshold
+            if mode == "nli" or neutral:
+                if neutral:
+                    reason = "NLI found insufficient evidence"
+                elif nli_decision is None:
+                    reason = "NLI judgment unavailable"
+                else:
+                    reason = "NLI below confidence threshold"
                 return ClaimVerification(
                     claim=claim,
                     status=VerificationStatus.UNVERIFIED,
-                    confidence=conf,
+                    confidence=nli_decision[1] if nli_decision is not None else 0.0,
                     evidence=evidence_snips,
-                    citations=[],
-                    rationale="NLI unavailable/low confidence",
+                    source_authority=_highest_evidence_authority(evidence_snips),
+                    rationale=reason,
                 )
 
         system = "You are a precise fact-checking judge. Output strict JSON only."
@@ -1185,6 +1218,7 @@ class HybridClaimVerifier:
                 confidence=0.0,
                 evidence=evidence_snips,
                 citations=[],
+                source_authority=_highest_evidence_authority(evidence_snips),
                 rationale="Throttled by provider health",
             )
         if budget is not None:
@@ -1208,45 +1242,22 @@ class HybridClaimVerifier:
                     confidence=0.0,
                     evidence=evidence_snips,
                     citations=[],
+                    source_authority=_highest_evidence_authority(evidence_snips),
                     rationale="Budget exhausted",
                 )
+        usage = _ClaimsProviderCall(
+            "verify", provider or "openai", model_override or "", judge_prompt, budget, job_context, cost_estimate,
+        )
         try:
-            start_time = time.time()
-            with llm_call_context(records_itself=True):
-                raw = await _run_bounded_claims_analyze(
-                    self._analyze,
-                    provider or "openai",
-                    claim_text,
-                    judge_prompt,
-                    None,
-                    system,
-                    temperature,
-                    model_override=model_override,
-                    response_format=response_format,
-                )
-            latency_s = time.time() - start_time
-            record_claims_provider_request(
-                provider=provider or "openai",
-                model=model_override or "",
-                mode="verify",
-                latency_s=latency_s,
-                estimated_cost=cost_estimate,
-            )
-            text = coerce_llm_response_text(raw)
-            if budget is not None:
-                budget.add_usage(tokens=estimate_claims_tokens(text))
-            with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
-                await _log_claims_llm_usage(
-                    job_context=job_context,
-                    operation="claims_verify",
-                    provider=provider or "openai",
-                    model=model_override or "",
-                    prompt_text=judge_prompt,
-                    response_text=text,
-                    latency_ms=int(latency_s * 1000),
-                    status=200,
-                    estimated=True,
-                )
+            try:
+                text = await usage.run(partial(
+                    self._analyze, provider or "openai", claim_text, judge_prompt, None, system, temperature,
+                    model_override=model_override, response_format=response_format,
+                ))
+            except asyncio.CancelledError:
+                await usage.record()
+                raise
+            await usage.record()
             data = parse_claims_llm_output(
                 text,
                 parse_mode=parse_mode,
@@ -1254,6 +1265,18 @@ class HybridClaimVerifier:
             )
             if not isinstance(data, dict):
                 raise ClaimsOutputSchemaError("Verifier response must be a JSON object.")
+            lab = str(data.get("label", "")).lower().strip()
+            raw_confidence = data.get("confidence", 0.5)
+            if lab not in {"supported", "refuted", "nei"}:
+                raise ClaimsOutputSchemaError("Unknown verifier label.")
+            if isinstance(raw_confidence, bool):
+                raise ClaimsOutputSchemaError("Invalid verifier confidence.")
+            try:
+                score = float(raw_confidence)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ClaimsOutputSchemaError("Invalid verifier confidence.") from exc
+            if not 0.0 <= score <= 1.0:
+                raise ClaimsOutputSchemaError("Verifier confidence must be between zero and one.")
             record_claims_output_parse_event(
                 provider=provider or "openai",
                 model=model_override or "",
@@ -1261,12 +1284,10 @@ class HybridClaimVerifier:
                 parse_mode=parse_mode,
                 outcome="success",
             )
-            lab = str(data.get("label", "nei")).lower().strip()
-            if lab in {"supported", "refuted", "nei"}:
-                label = lab
-            confidence = float(data.get("confidence", confidence))
+            label, confidence = lab, score
             rationale = data.get("rationale")
         except ClaimsOutputParseError as e:
+            label, confidence = None, 0.0
             record_claims_output_parse_event(
                 provider=provider or "openai",
                 model=model_override or "",
@@ -1283,6 +1304,7 @@ class HybridClaimVerifier:
             )
             logger.warning(f"LLM judge parse failed; defaulting to NEI: {e}")
         except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
+            label, confidence = None, 0.0
             record_claims_provider_request(
                 provider=provider or "openai",
                 model=model_override or "",
@@ -1345,13 +1367,9 @@ class HybridClaimVerifier:
             numeric_match=numeric_match,
             quote_match=quote_match,
             doc_only_mode=doc_only_mode,
+            conf_threshold=conf_threshold,
+            judge_rationale=rationale if isinstance(rationale, str) else None,
         )
-
-        # Override with LLM-based result if it's more confident
-        if label in {"supported", "refuted"} and confidence > decision_conf:
-            status = VerificationStatus.VERIFIED if label == "supported" else VerificationStatus.REFUTED
-            decision_rationale = rationale or decision_rationale
-            decision_conf = confidence
 
         # Construct citations for traceability (doc IDs with snippet offsets)
         citations: list[dict[str, Any]] = []
@@ -1366,13 +1384,6 @@ class HybridClaimVerifier:
         match_lvl, _ = classify_match_confidence(claim_text, best_ev_text, decision_conf)
         max_auth = _highest_evidence_authority(evidence_snips)
 
-        # Check if external knowledge is required
-        requires_external = (
-            status == VerificationStatus.UNVERIFIED and
-            not evidence_snips and
-            doc_only_mode
-        )
-
         return ClaimVerification(
             claim=claim,
             status=status,
@@ -1382,8 +1393,42 @@ class HybridClaimVerifier:
             rationale=decision_rationale,
             match_level=match_lvl,
             source_authority=max_auth,
-            requires_external_knowledge=requires_external,
         )
+
+
+async def _verify_claim_batch(
+    claims: list[Claim], concurrency: int, verify: collections.abc.Callable[[Claim], collections.abc.Awaitable[ClaimVerification]],
+) -> list[ClaimVerification]:
+    """Stop sibling verifications on cancellation and drain any admitted provider work."""
+    semaphore = asyncio.Semaphore(concurrency)
+    tasks: list[asyncio.Task[ClaimVerification]] = []
+    stopped = False
+
+    async def bounded(claim: Claim) -> ClaimVerification:
+        nonlocal stopped
+        async with semaphore:
+            if stopped:
+                raise asyncio.CancelledError
+            try:
+                return await verify(claim)
+            except asyncio.CancelledError:
+                stopped = True
+                # Cancel siblings before releasing the permit to a queued claim.
+                current = asyncio.current_task()
+                for sibling in tasks:
+                    if sibling is not current and not sibling.cancelling():
+                        sibling.cancel()
+                raise
+
+    tasks.extend(asyncio.create_task(bounded(claim)) for claim in claims)
+    try:
+        return await asyncio.gather(*tasks)
+    except asyncio.CancelledError:
+        # gather can raise as soon as a queued sibling acknowledges cancellation.
+        # Keep ownership until the already running workers have written their usage.
+        with contextlib.suppress(asyncio.CancelledError):
+            await await_owned_worker(asyncio.gather(*tasks, return_exceptions=True))
+        raise
 
 
 class ClaimsEngine:
@@ -1476,7 +1521,13 @@ class ClaimsEngine:
             claim.id = f"c{idx}"
         return deduped
 
-    async def _extract_aps_claim_texts(self, answer: str, max_claims: int) -> list[str]:
+    async def _extract_aps_claim_texts(
+        self, answer: str, max_claims: int, *,
+        budget: ClaimsJobBudget | None = None, job_context: ClaimsJobContext | None = None,
+    ) -> list[str]:
+        """Extract ordered APS propositions, admitting at most one window at a time."""
+        if max_claims <= 0 or not answer.strip():
+            return []
         try:
             from tldw_Server_API.app.core.Chunking.strategies.propositions import (
                 PropositionChunkingStrategy,
@@ -1486,34 +1537,31 @@ class ClaimsEngine:
             return []
 
         provider, model_override, temperature = _resolve_claims_llm_config()
-        try:
-            strategy = PropositionChunkingStrategy(
-                language="en",
-                llm_call_func=self._analyze,
-                llm_config={
-                    "window_chars": 1200,
-                    "api_name": provider or "openai",
-                    "temp": temperature,
-                    "model_override": model_override,
-                },
-            )
-            prop_chunks = await _run_bounded_claims_analyze(
-                strategy.chunk,
-                text=answer,
-                max_size=1,
-                overlap=0,
-                engine="llm",
-                proposition_prompt_profile="gemma_aps",
-            )
-        except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(f"APS extractor failed: {exc}")
-            return []
-
-        out: list[str] = []
-        for ptxt in (prop_chunks or [])[:max_claims]:
-            if isinstance(ptxt, str) and ptxt.strip():
-                out.append(ptxt.strip())
-        return out
+        provider = provider or "openai"
+        strategy = PropositionChunkingStrategy(
+            language="en", llm_call_func=self._analyze,
+            llm_config={"api_name": provider, "temp": temperature, "model_override": model_override},
+        )
+        propositions: list[str] = []
+        for prompt in strategy.llm_window_prompts(answer, "gemma_aps"):
+            try:
+                usage = _ClaimsProviderCall("extract", provider, model_override or "", prompt, budget, job_context)
+                text = await usage.extract(partial(strategy.call_llm_window, prompt))
+            except (_ClaimsAdmissionDenied, DaemonCapacityError, TimeoutError) as exc:
+                # Keep completed windows and do not attempt more provider work.
+                reason = str(exc) if isinstance(exc, _ClaimsAdmissionDenied) else type(exc).__name__
+                record_claims_fallback(provider=provider, model=model_override or "", mode="extract", reason=reason)
+                break
+            except Exception as exc:  # noqa: BLE001 - the proposition chunker skips failed adapter windows
+                logger.warning("APS provider failed on a window; error_type={}", type(exc).__name__)
+                continue
+            strategy.append_llm_window(propositions, text, min_prop_len=15)
+            if len(propositions) >= max_claims:
+                break
+        if not propositions:
+            chunks = await asyncio.to_thread(strategy.chunk, answer, max_size=1, engine="heuristic")
+            return chunks[:max_claims]
+        return [strategy._join_props([prop]) for prop in propositions[:max_claims]]
 
     async def _extract_claims_by_mode(
         self,
@@ -1534,7 +1582,7 @@ class ClaimsEngine:
             return [c.text for c in claim_objs if isinstance(c.text, str) and c.text.strip()]
 
         async def _aps_strategy(text: str, max_items: int, _language: str | None) -> list[str]:
-            return await self._extract_aps_claim_texts(text, max_items)
+            return await self._extract_aps_claim_texts(text, max_items, budget=budget, job_context=job_context)
 
         strategy_map = {
             "heuristic": extract_heuristic_claims_texts,
@@ -1574,6 +1622,11 @@ class ClaimsEngine:
             )
             if pass_claims:
                 collected_claims.extend(pass_claims)
+            if mode == "aps" and run_passes > 1:
+                if budget is not None and budget.exhausted:
+                    break
+                if len(self._dedupe_claims(collected_claims, max_claims=claims_max)) >= claims_max:
+                    break
 
         if run_passes > 1 or context_window_chars > 0:
             claims = self._dedupe_claims(collected_claims, max_claims=claims_max)
@@ -1625,7 +1678,6 @@ class ClaimsEngine:
             budget=budget,
             job_context=job_context,
         )
-        verifications: list[ClaimVerification] = []
 
         # Initialize verifier once if a specific NLI model is requested
         if nli_model:
@@ -1661,15 +1713,7 @@ class ClaimsEngine:
             )
         except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
             pass
-        sem = asyncio.Semaphore(max_conc)
-
-        async def _bounded_verify(c: Claim) -> ClaimVerification:
-            async with sem:
-                return await _verify_one(c)
-
-        tasks = [_bounded_verify(c) for c in claims]
-        if tasks:
-            verifications = await asyncio.gather(*tasks)
+        verifications = await _verify_claim_batch(claims, max_conc, _verify_one)
 
         supported = sum(1 for v in verifications if v.label == "supported")
         refuted = sum(1 for v in verifications if v.label == "refuted")
@@ -1875,13 +1919,7 @@ class ClaimsEngine:
         except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
             pass
 
-        sem = asyncio.Semaphore(max_conc)
-
-        async def _bounded_verify(c: Claim) -> ClaimVerification:
-            async with sem:
-                return await _verify_one(c)
-
-        verifications = await asyncio.gather(*[_bounded_verify(c) for c in claims])
+        verifications = await _verify_claim_batch(claims, max_conc, _verify_one)
 
         # Build summary
         total = len(verifications)

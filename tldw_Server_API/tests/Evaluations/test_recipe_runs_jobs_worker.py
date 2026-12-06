@@ -800,6 +800,199 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_fixed_context_and_per
     assert refreshed.metadata["jobs"]["worker_state"] == "completed"
 
 
+@pytest.fixture
+def answer_quality_job(tmp_path):
+    """Create and execute an owner-scoped job against a persisted two-row dataset."""
+    path = str(tmp_path / "comparisons.db")
+    db = EvaluationsDatabase(path)
+    owner = "42"
+    service = RecipeRunsService(db=db, user_id=owner)
+    baseline_config = _rag_run_config()
+    baseline = service.create_run("rag_retrieval_tuning", dataset=_rag_dataset(), run_config=baseline_config)
+    db.update_recipe_run(
+        baseline.run_id,
+        status=RunStatus.COMPLETED,
+        metadata={**baseline.metadata, "recipe_report": {"best_overall": {"candidate_id": "baseline"}}},
+    )
+    # Repeated query text must still represent two independent sample positions.
+    samples = [
+        {**_rag_answer_quality_dataset()[0], "sample_id": f"row-{index}", "inline_contexts": [f"fixed-{index}"]}
+        for index in (1, 2)
+    ]
+    dataset_id = db.create_dataset(name="two-samples", samples=samples, created_by=owner)
+
+    def create(mode):
+        config = _rag_answer_quality_run_config()
+        config["evaluation_mode"] = mode
+        if mode == "live_end_to_end":
+            config.pop("context_snapshot_ref")
+            config["retrieval_baseline_ref"] = baseline.run_id
+            config["enable_cache"] = False
+        config["supervision_mode"] = "rubric"
+        config["candidates"].append({"provider": "openai", "model": "gpt-4.1", "candidate_id": "third"})
+        record = service.create_run("rag_answer_quality", dataset_id=dataset_id, run_config=config)
+        job = {
+            "id": record.run_id,
+            "owner_user_id": owner,
+            "payload": build_recipe_run_job_payload(run_id=record.run_id, recipe_id=record.recipe_id),
+        }
+
+        def execute():
+            return handle_recipe_run_job(job, db=EvaluationsDatabase(path), user_id=owner)
+
+        def persisted():
+            return EvaluationsDatabase(path).get_recipe_run(record.run_id)
+
+        return execute, persisted
+
+    return create
+
+
+@pytest.mark.parametrize("mode", ["live_end_to_end", "fixed_context"])
+def test_generation_candidates_use_one_independent_evidence_snapshot_per_sample(answer_quality_job, monkeypatch, mode):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution as execution
+
+    execute, persisted = answer_quality_job(mode)
+    loops = []
+    prompts = []
+    scored_texts = []
+    generations = 0
+    monotonic = 0.0
+
+    async def retrieve(config):
+        options = config.as_kwargs()
+        assert options["user_id"] == "42"
+        assert options["media_db_path"] == execution.get_user_media_db_path("42")
+        assert options["notes_db_path"] == execution.get_user_chacha_db_path("42")
+        assert options["include_media_ids"] == [10]
+        assert options["include_note_ids"] == ["note-7"]
+        options["include_media_ids"].append(999)  # Pipeline-local mutation cannot widen the next retrieval.
+        assert not options["enable_cache"]
+        loops.append(asyncio.get_running_loop())
+        n = len(loops)
+        return {"documents": [{"source": "note", "text": f"revision-{n}", "metadata": {"note_id": f"id-{n}"}}]}
+
+    def analyze(provider, prompt, user_prompt, **kwargs):
+        nonlocal generations, monotonic
+        generations += 1
+        monotonic += generations
+        prompts.append((kwargs["model_override"], prompt))
+        return f"answer-{generations} [1]"
+
+    # Instrument both consumers to detect aliasing into another candidate or its stored evidence.
+    generate = execution._generate_answer_for_candidate
+    score = execution._score_sample
+
+    def generate_and_modify(**kwargs):
+        answer = generate(**kwargs)
+        kwargs["contexts"][0]["text"] = "changed by generator"
+        return answer
+
+    def score_and_modify(**kwargs):
+        scored_texts.append(kwargs["contexts"][0]["text"])
+        bundle = score(**kwargs)
+        kwargs["contexts"].clear()
+        return bundle
+
+    monkeypatch.setattr(execution, "run_rag_pipeline", retrieve)
+    monkeypatch.setattr(execution, "analyze", analyze)
+    monkeypatch.setattr(execution, "_generate_answer_for_candidate", generate_and_modify)
+    monkeypatch.setattr(execution, "_score_sample", score_and_modify)
+    monkeypatch.setattr(execution, "time", SimpleNamespace(perf_counter=lambda: monotonic))
+    assert execute()["status"] == "completed"
+    saved = persisted()
+    assert saved.status is RunStatus.COMPLETED
+
+    live = mode == "live_end_to_end"
+    assert len(loops) == (2 if live else 0)
+    if live:
+        assert loops[0] is loops[1] and loops[0].is_closed()
+    assert len(prompts) == 6
+    assert "changed by generator" not in scored_texts
+    candidates = saved.metadata["candidate_results"]
+    assert len({candidate["candidate_id"] for candidate in candidates}) == 3
+    preset = saved.metadata["recipe_report_inputs"]["retrieval_preset_hash"]
+    assert bool(preset) == live
+    answers = []
+    for candidate in candidates:
+        assert candidate["retrieval_preset_hash"] == preset
+        rows = candidate["sample_results"]
+        assert [row["sample_id"] for row in rows] == ["row-1", "row-2"]
+        for index, row in enumerate(rows, start=1):
+            context = {"source": "inline", "text": f"fixed-{index}"}
+            if live:
+                context = {"source": "note", "text": f"revision-{index}", "note_id": f"id-{index}"}
+            assert row["retrieved_contexts"] == [context]
+            assert row["retrieval_preset_hash"] == preset
+            answers.append(row["answer"])
+            n = int(row["answer"].split()[0].removeprefix("answer-"))
+            assert row["latency_ms"] == 1000 * n
+            model, prompt = prompts[n - 1]
+            assert model == candidate["model"] and context["text"] in prompt
+    assert len(set(answers)) == 6
+    assert execute()["reused"] is True
+    assert len(prompts) == 6 and len(loops) == (2 if live else 0)
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_frozen_retrieval_failure_keeps_worker_retry_contract(answer_quality_job, monkeypatch, empty):
+    from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution as execution
+
+    execute, persisted = answer_quality_job("live_end_to_end")
+    loops = []
+
+    async def unavailable(_config):
+        loops.append(asyncio.get_running_loop())
+        if empty:
+            return {"documents": []}
+        raise TimeoutError("temporary retrieval failure")
+
+    def no_generation(*args, **kwargs):
+        pytest.fail("Generation started without retrieved evidence")
+
+    monkeypatch.setattr(execution, "run_rag_pipeline", unavailable)
+    monkeypatch.setattr(execution, "analyze", no_generation)
+    with pytest.raises(RecipeRunJobError) as error:
+        execute()
+    saved = persisted()
+    assert error.value.retryable == (not empty)
+    assert saved.status is (RunStatus.FAILED if empty else RunStatus.PENDING)
+    assert saved.metadata["jobs"]["error_type"] == ("ValueError" if empty else "TimeoutError")
+    assert "candidate_results" not in saved.metadata
+    assert len(loops) == 1 and loops[0].is_closed()
+
+
+def test_live_retrieval_retry_takes_fresh_evidence_for_each_sample(answer_quality_job, monkeypatch):
+    from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution as execution
+
+    execute, persisted = answer_quality_job("live_end_to_end")
+    calls = []
+
+    async def retrieve(config):
+        calls.append(asyncio.get_running_loop())
+        if len(calls) == 2:
+            raise TimeoutError("temporary failure on second sample")
+        return {"documents": [{"source": "media", "content": f"attempt evidence {len(calls)}"}]}
+
+    monkeypatch.setattr(execution, "run_rag_pipeline", retrieve)
+    monkeypatch.setattr(execution, "analyze", lambda *args, **kwargs: "generated answer [1]")
+    with pytest.raises(RecipeRunJobError) as failure:
+        execute()
+    assert failure.value.retryable
+    assert "candidate_results" not in persisted().metadata
+    assert execute()["status"] == "completed"
+    assert len(calls) == 4
+    assert calls[0] is calls[1] and calls[2] is calls[3] and calls[1] is not calls[2]
+    assert all(loop.is_closed() for loop in calls)
+    for candidate in persisted().metadata["candidate_results"]:
+        assert [row["retrieved_contexts"][0]["text"] for row in candidate["sample_results"]] == [
+            "attempt evidence 3",
+            "attempt evidence 4",
+        ]
+
+
 @pytest.mark.parametrize("user_id", ["42", "73"])
 def test_handle_recipe_run_job_executes_rag_answer_quality_live_mode_with_frozen_retrieval(
     tmp_path, monkeypatch, user_id,
@@ -1452,6 +1645,24 @@ def test_handle_recipe_run_job_executes_summarization_recipe_and_persists_artifa
     assert refreshed.metadata["recipe_report"]["best_overall"]["candidate_id"] == "openai:gpt-4.1-mini"
     assert refreshed.recommendation_slots["best_overall"].candidate_run_id == "openai:gpt-4.1-mini"
     assert refreshed.metadata["jobs"]["worker_state"] == "completed"
+
+
+@pytest.mark.parametrize(
+    ("fields", "field"),
+    [
+        ({"top_k": 0}, "top_k"),
+        ({"top_k": 1001}, "top_k"),
+        ({"candidates": [{"model": "local: "}]}, "model"),
+    ],
+)
+def test_historical_embeddings_run_uses_current_worker_contract(fields, field):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import _build_embeddings_abtest_config
+
+    record = SimpleNamespace(metadata={"run_config": {**_embeddings_run_config(), **fields}})
+    with pytest.raises(ValueError, match=field):
+        _build_embeddings_abtest_config(record, _embeddings_dataset())
 
 
 def test_handle_recipe_run_job_executes_embeddings_recipe_and_persists_child_artifacts(

@@ -1,7 +1,7 @@
 import importlib
 import sqlite3
 import uuid
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -198,6 +198,104 @@ def test_real_sqlite_schema_bootstrap_creates_core_objects(tmp_path) -> None:
     finally:
         db.close_connection()
 
+
+
+@pytest.mark.integration
+def test_populated_pre_review_claims_and_event_schema_recover_on_open(tmp_path) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from tldw_Server_API.app.api.v1.endpoints import claims
+
+    path = tmp_path / "older-claims.db"
+    db = MediaDatabase(db_path=str(path), client_id="71")
+    try:
+        media_id, _, _ = db.add_media_with_keywords(
+            title="Legacy claims",
+            media_type="article",
+            content="Original media",
+            owner_user_id=71,
+        )
+    finally:
+        db.close_connection()
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript("""
+            DROP TABLE Claims;
+            CREATE TABLE Claims (
+                id INTEGER PRIMARY KEY, media_id INTEGER NOT NULL, chunk_index INTEGER NOT NULL,
+                span_start INTEGER, span_end INTEGER, claim_text TEXT NOT NULL, confidence REAL,
+                extractor TEXT NOT NULL, extractor_version TEXT NOT NULL, chunk_hash TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP, uuid TEXT UNIQUE NOT NULL,
+                last_modified DATETIME DEFAULT CURRENT_TIMESTAMP, version INTEGER DEFAULT 1,
+                client_id TEXT NOT NULL, deleted BOOLEAN DEFAULT 0, prev_version INTEGER,
+                merge_parent_uuid TEXT
+            );
+            DROP TABLE claims_monitoring_events;
+            CREATE TABLE claims_monitoring_events (
+                id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, event_type TEXT NOT NULL,
+                severity TEXT, payload_json TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO claims_monitoring_events(id, user_id, event_type) VALUES (18, '71', 'threshold');
+            DROP TABLE MediaFiles;
+            DROP TABLE tts_history;
+            DROP TABLE email_messages;
+        """)
+        conn.execute(
+            "INSERT INTO Claims(id, media_id, chunk_index, claim_text, extractor, extractor_version, "
+            "chunk_hash, uuid, client_id) VALUES (14, ?, 0, 'Historic claim', 'legacy', 'v1', 'abc', 'old-14', '71')",
+            (media_id,),
+        )
+
+    def open_store():
+        handle = MediaDatabase(db_path=str(path), client_id="71")
+        try:
+            yield handle
+        finally:
+            handle.close_connection()
+
+    api = FastAPI()
+    api.include_router(claims.router, prefix="/api/v1")
+    api.dependency_overrides[claims.get_request_user] = lambda: SimpleNamespace(id=71, is_admin=True)
+    api.dependency_overrides[claims.get_media_db_for_user] = open_store
+    for _ in range(2):
+        db = MediaDatabase(db_path=str(path), client_id="71")
+        try:
+            columns = {
+                row["name"] for row in db.execute_query("SELECT name FROM pragma_table_info('Claims')").fetchall()
+            }
+            assert {"review_status", "review_version", "review_reason_code", "claim_cluster_id"} <= columns
+            claim = db.get_claim_with_media(14)
+            assert claim["claim_text"] == "Historic claim" and claim["review_status"] == "pending"
+            events = db.execute_query("SELECT id, delivered_at FROM claims_monitoring_events").fetchall()
+            assert [(row["id"], row["delivered_at"]) for row in events] == [(18, None)]
+            objects = {row["name"] for row in db.execute_query("SELECT name FROM sqlite_master").fetchall()}
+            assert {
+                "idx_claims_review_status",
+                "idx_claims_cluster_id",
+                "idx_claims_monitoring_events_delivered",
+                "MediaFiles",
+                "tts_history",
+                "email_messages",
+            } <= objects
+            with TestClient(api) as client:
+                response = client.get("/api/v1/claims", params={"media_id": media_id})
+            assert response.status_code == 200
+            assert [item["claim_text"] for item in response.json()] == ["Historic claim"]
+        finally:
+            db.close_connection()
+
+
+@pytest.mark.integration
+def test_current_media_schema_reports_a_required_claims_upgrade_failure(tmp_path) -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    path = tmp_path / "damaged-claims.db"
+    db = MediaDatabase(db_path=str(path), client_id="71")
+    db.close_connection()
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript("DROP TABLE Claims; CREATE TABLE Claims (id INTEGER PRIMARY KEY);")
+    with pytest.raises(DatabaseError, match="media_id"):
+        MediaDatabase(db_path=str(path), client_id="71")
 
 
 @pytest.mark.unit
@@ -1492,6 +1590,7 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
 
     sqlite_helpers_module.ensure_sqlite_post_core_structures(db, conn)
 
+    assert calls.pop(0) == ("claims_extensions", conn)
     assert [entry[0] for entry in calls] == [
         "data_tables",
         "fts",
@@ -1500,7 +1599,6 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         "document_workspace",
         "visibility",
         "source_hash",
-        "claims_extensions",
         "email_schema",
     ]
     assert calls[0] == ("data_tables", conn)
@@ -1513,7 +1611,6 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         ("document_workspace", conn),
         ("visibility", conn),
         ("source_hash", conn),
-        ("claims_extensions", conn),
         ("email_schema", conn),
     ]
 
@@ -2128,152 +2225,43 @@ def test_sqlite_post_core_structures_ensure_sqlite_data_tables_executes_sql_and_
 
 
 @pytest.mark.unit
-def test_sqlite_claims_extensions_missing_claims_table_executes_claims_schema_sql_and_returns() -> None:
-    module_name = (
-        "tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_claims_extensions"
-    )
+def test_sqlite_claims_extensions_repair_partial_events_even_when_claims_is_missing() -> None:
+    db = MediaDatabase(db_path=":memory:", client_id="claims-extension")
     try:
-        sqlite_claims_extensions_module = importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        pytest.fail(f"missing package sqlite claims extension helper module: {exc}")
-
-    class FakeCursor:
-        def __init__(self, row):
-            self._row = row
-
-        def fetchone(self):
-            return self._row
-
-    class FakeConn:
-        def __init__(self) -> None:
-            self.queries: list[str] = []
-            self.scripts: list[str] = []
-
-        def execute(self, query: str):
-            self.queries.append(query)
-            if query == "SELECT name FROM sqlite_master WHERE type='table' AND name='Claims'":
-                return FakeCursor(None)
-            raise AssertionError(f"unexpected query {query!r}")
-
-        def executescript(self, script: str) -> None:
-            self.scripts.append(script)
-
-    conn = FakeConn()
-    db = SimpleNamespace(_CLAIMS_TABLE_SQL="claims schema sql")
-
-    sqlite_claims_extensions_module.ensure_sqlite_claims_extensions(db, conn)
-
-    assert conn.queries == [
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='Claims'",
-    ]
-    assert conn.scripts == ["claims schema sql"]
+        conn = db.get_connection()
+        conn.executescript("""
+            DROP TABLE Claims;
+            DROP INDEX idx_claims_monitoring_events_delivered;
+            ALTER TABLE claims_monitoring_events DROP COLUMN delivered_at;
+            ALTER TABLE claims_analytics_exports DROP COLUMN snapshot_event_id;
+        """)
+        db._ensure_sqlite_claims_extensions(conn)
+        assert conn.execute("SELECT review_version FROM Claims").fetchall() == []
+        assert conn.execute("SELECT delivered_at FROM claims_monitoring_events").fetchall() == []
+        assert conn.execute("SELECT snapshot_event_id FROM claims_analytics_exports").fetchall() == []
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE name = 'idx_claims_monitoring_events_delivered'"
+        ).fetchone()
+    finally:
+        db.close_connection()
 
 
 @pytest.mark.unit
-def test_sqlite_claims_extensions_repairs_missing_claim_columns_and_events_delivery_artifacts() -> None:
-    module_name = (
-        "tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_claims_extensions"
-    )
+def test_claims_extensions_preserve_an_open_sqlite_transaction() -> None:
+    db = MediaDatabase(db_path=":memory:", client_id="claims-extension")
     try:
-        sqlite_claims_extensions_module = importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        pytest.fail(f"missing package sqlite claims extension helper module: {exc}")
-
-    class FakeCursor:
-        def __init__(self, *, row=None, rows=None):
-            self._row = row
-            self._rows = rows or []
-
-        def fetchone(self):
-            return self._row
-
-        def fetchall(self):
-            return self._rows
-
-    class FakeConn:
-        def __init__(self) -> None:
-            self.queries: list[str] = []
-            self.scripts: list[str] = []
-
-        def execute(self, query: str):
-            self.queries.append(query)
-            if query == "SELECT name FROM sqlite_master WHERE type='table' AND name='Claims'":
-                return FakeCursor(row=("Claims",))
-            if query == "PRAGMA table_info(Claims)":
-                return FakeCursor(
-                    rows=[
-                        (0, "id"),
-                        (1, "review_group"),
-                        (2, "reviewed_at"),
-                        (3, "review_notes"),
-                        (4, "review_version"),
-                        (5, "review_reason_code"),
-                    ]
-                )
-            if query == "PRAGMA table_info(claims_monitoring_events)":
-                return FakeCursor(rows=[(0, "id"), (1, "event_type")])
-            if query == "PRAGMA table_info(claims_analytics_exports)":
-                return FakeCursor(rows=[(0, "export_id"), (1, "snapshot_at")])
-            if query == (
-                "CREATE INDEX IF NOT EXISTS "
-                "idx_claims_analytics_exports_user_status_export_id "
-                "ON claims_analytics_exports(user_id, status, export_id);"
-            ):
-                return None
-            if query == (
-                "CREATE INDEX IF NOT EXISTS "
-                "idx_claims_analytics_exports_user_status_updated_export_id "
-                "ON claims_analytics_exports(user_id, status, updated_at, export_id);"
-            ):
-                return None
-            if query == (
-                "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_delivered "
-                "ON claims_monitoring_events(delivered_at);"
-            ):
-                return None
-            if query == (
-                "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_created_id "
-                "ON claims_monitoring_events(user_id, created_at, id);"
-            ):
-                return None
-            if query == (
-                "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_id "
-                "ON claims_monitoring_events(user_id, id);"
-            ):
-                return None
-            raise AssertionError(f"unexpected query {query!r}")
-
-        def executescript(self, script: str) -> None:
-            self.scripts.append(script)
-
-    conn = FakeConn()
-    db = SimpleNamespace(_CLAIMS_TABLE_SQL="claims schema sql")
-
-    sqlite_claims_extensions_module.ensure_sqlite_claims_extensions(db, conn)
-
-    assert conn.queries == [
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='Claims'",
-        "PRAGMA table_info(Claims)",
-        "PRAGMA table_info(claims_analytics_exports)",
-        "CREATE INDEX IF NOT EXISTS idx_claims_analytics_exports_user_status_export_id ON claims_analytics_exports(user_id, status, export_id);",
-        "CREATE INDEX IF NOT EXISTS idx_claims_analytics_exports_user_status_updated_export_id ON claims_analytics_exports(user_id, status, updated_at, export_id);",
-        "PRAGMA table_info(claims_monitoring_events)",
-        "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_delivered ON claims_monitoring_events(delivered_at);",
-        "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_created_id ON claims_monitoring_events(user_id, created_at, id);",
-        "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_id ON claims_monitoring_events(user_id, id);",
-    ]
-    assert conn.scripts == [
-        "\n".join(
-            [
-                "ALTER TABLE Claims ADD COLUMN review_status TEXT NOT NULL DEFAULT 'pending';",
-                "ALTER TABLE Claims ADD COLUMN reviewer_id INTEGER;",
-                "ALTER TABLE Claims ADD COLUMN claim_cluster_id INTEGER;",
-            ]
-        ),
-        "claims schema sql",
-        "ALTER TABLE claims_analytics_exports ADD COLUMN snapshot_event_id INTEGER;",
-        "ALTER TABLE claims_monitoring_events ADD COLUMN delivered_at DATETIME;",
-    ]
+        conn = db.get_connection()
+        with pytest.raises(RuntimeError, match="cancel test transaction"):
+            with db.backend.transaction(conn):
+                conn.execute("DROP INDEX idx_claims_cluster_id")
+                conn.execute("ALTER TABLE Claims DROP COLUMN claim_cluster_id")
+                conn.execute("INSERT INTO claims_monitoring_events(user_id, event_type) VALUES ('71', 'probe')")
+                db._ensure_sqlite_claims_extensions(conn)
+                assert conn.execute("SELECT claim_cluster_id FROM Claims").fetchall() == []
+                raise RuntimeError("cancel test transaction")
+        assert conn.execute("SELECT id FROM claims_monitoring_events WHERE event_type='probe'").fetchall() == []
+    finally:
+        db.close_connection()
 
 
 @pytest.mark.integration

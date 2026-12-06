@@ -51,7 +51,14 @@ class GuardedProductMutation:
     def supports_domain(domain: SyncDomain) -> bool:
         """Return whether a product domain supports guarded materialization."""
 
-        return domain in {"notes.link", "notes.keyword", "notes.keyword_link"}
+        return domain in {"notes.note", "notes.link", "notes.keyword", "notes.keyword_link"}
+
+    @classmethod
+    def supports_step(cls, domain: SyncDomain, operation: str, routing: Mapping[str, object]) -> bool:
+        """Core note guards bind the Web Clipper's local sidecar to its canonical upsert."""
+        return cls.supports_domain(domain) and (
+            domain != "notes.note" or (operation == "upsert" and routing.get("source") == "web-clipper-enrichment")
+        )
 
     def matches(self, domain: SyncDomain, object_id: str) -> bool:
         """Return whether the guard is bound to this exact Sync identity."""

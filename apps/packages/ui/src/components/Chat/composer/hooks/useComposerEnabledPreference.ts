@@ -151,6 +151,8 @@ export function useComposerEnabledPreference(
         window.dispatchEvent(new CustomEvent(enabledChangedEvent, { detail: next }))
       }
       if (disableServerSync) return
+      // A read started before or during the write may miss it, so neither
+      // is shared with a composer that mounts later.
       forgetPendingComposerProfileRead()
       pendingProfileWrites += 1
       void tldwClient
@@ -160,7 +162,10 @@ export function useComposerEnabledPreference(
         .catch(() => {
           /* ignore */
         })
-        .finally(() => { pendingProfileWrites -= 1 })
+        .finally(() => {
+          pendingProfileWrites -= 1
+          forgetPendingComposerProfileRead()
+        })
     },
     [disableServerSync]
   )

@@ -1199,6 +1199,7 @@ def process_pdf(
                         analysis_text = analyze(
                             api_name=api_name,
                             input_data=chunk_text,
+                            input_is_literal_text=True,
                             custom_prompt_arg=custom_prompt, # User's custom prompt, if any
                             api_key=api_key,
                             recursive_summarization=False, # Summarize this single chunk first
@@ -1251,6 +1252,7 @@ def process_pdf(
                         final_summary = analyze(
                             api_name=api_name,
                             input_data=combined_summaries_text,
+                            input_is_literal_text=True,
                             # Use the original custom prompt, or a default recursive prompt if none provided
                             custom_prompt_arg=custom_prompt or "Provide a concise overall analysis of the preceding text sections.",
                             api_key=api_key,

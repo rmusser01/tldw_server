@@ -261,6 +261,11 @@ curl -X POST "http://localhost:8000/api/v1/prompt-studio/prompts/create" \
 ```
 
 ### Add Test Cases (Bulk)
+
+The batch commits in request order. A nonempty name must be unique among active cases in the project and within the batch after trimming whitespace. A duplicate returns HTTP 409 and rolls back the entire batch, so you can correct the name and retry the same request. You can omit the name on multiple cases.
+
+The caller can look up new cases inside its transaction. Other database sessions see them after commit. If a nested operation fails, the caller can still commit its earlier work. An async operation competing for an occupied SQLite connection can retry after the owning transaction finishes. Cancelling the owning transaction discards its pending changes.
+
 ```bash
 curl -X POST "http://localhost:8000/api/v1/prompt-studio/test-cases/bulk" \
   -H "Content-Type: application/json" \
@@ -352,6 +357,19 @@ curl -X POST "http://localhost:8000/api/v1/prompt-studio/evaluations" \
         "config": {"model_name": "gpt-4o", "temperature": 0.2, "max_tokens": 256}
       }'
 ```
+
+To record precomputed results, include a `metrics` object such as
+`{"accuracy": 0.9, "custom_metrics": {"reviewed": 10}}`. The server saves a completed
+evaluation and returns its ID without contacting a model provider. Retrieve it with
+`GET /api/v1/prompt-studio/evaluations/{id}` or list it with
+`GET /api/v1/prompt-studio/evaluations?project_id={project_id}`.
+
+For a computed evaluation, `run_async: true` returns the running record before its test
+cases finish. A subsequent read includes the stored test-run IDs and aggregate metrics.
+Creation, detail and list responses include recorded public model settings. With multiple
+`model_configs`, the first configuration drives execution. API key references and endpoint
+overrides are excluded from the recorded settings. Older records can have null names or
+descriptions.
 
 ### Create Optimization Job
 ```bash

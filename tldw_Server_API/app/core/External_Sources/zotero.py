@@ -365,11 +365,16 @@ class ZoteroConnector(BaseConnector, ReferenceManagerAdapter):
         attachment_key = str(data.get("key") or raw_attachment.get("key") or "").strip()
         if not attachment_key:
             return None
-        size_bytes = data.get("filesize")
-        try:
-            size_value = int(size_bytes) if size_bytes is not None else None
-        except (TypeError, ValueError):
-            size_value = None
+        enclosure = (raw_attachment.get("links") or {}).get("enclosure")
+        enclosure_length = enclosure.get("length") if isinstance(enclosure, dict) else None
+        sizes = []
+        for hint in (data.get("filesize"), enclosure_length):
+            try:
+                size = int(hint)
+            except (TypeError, ValueError):
+                continue
+            if size >= 0:
+                sizes.append(size)
         return ReferenceAttachmentCandidate(
             provider=self.name,
             provider_item_key=provider_item_key,
@@ -377,7 +382,7 @@ class ZoteroConnector(BaseConnector, ReferenceManagerAdapter):
             title=str(data.get("title") or "").strip() or None,
             source_url=self._attachment_source_url(raw_attachment),
             mime_type=mime_type,
-            size_bytes=size_value,
+            size_bytes=max(sizes, default=None),
             metadata={
                 "link_mode": link_mode,
                 "filename": str(data.get("filename") or "").strip() or None,
@@ -564,14 +569,16 @@ class ZoteroConnector(BaseConnector, ReferenceManagerAdapter):
         self,
         account: dict[str, Any],
         file_id: str,
+        *,
+        max_bytes: int | None = None,
         **kwargs: Any,
     ) -> bytes:
-        _ = kwargs
         resp = await afetch(
             method="GET",
             url=f"{_ZOTERO_API_BASE}/{self._library_path(account)}/items/{quote(file_id, safe='')}/file",
             headers=self._build_headers(account),
             timeout=60,
+            max_response_bytes=max_bytes,
         )
         try:
             resp.raise_for_status()
@@ -585,9 +592,12 @@ class ZoteroConnector(BaseConnector, ReferenceManagerAdapter):
         self,
         account: dict[str, Any],
         attachment: ReferenceAttachmentCandidate,
+        *,
+        max_bytes: int | None = None,
     ) -> bytes:
         return await self.download_file(
             account,
             attachment.attachment_key,
             mime_type=attachment.mime_type,
+            max_bytes=max_bytes,
         )
