@@ -114,6 +114,8 @@
   --shadow-md: 0 6px 18px rgba(0,0,0,0.08);
   --font-family: "Inter", system-ui, sans-serif;
   --font-family-mono: "Courier New", monospace;
+  /* Highlighted code follows the same monospace setting as inline code. */
+  --font-mono: var(--font-family-mono);
   --font-size-body: 14px;
   --font-size-message: 15px;
   --font-size-caption: 12px;

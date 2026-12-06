@@ -10,12 +10,12 @@ import {
 import { FC, useState, useRef, useEffect, useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import { useStorage } from "@plasmohq/storage/hook"
-import { Highlight } from "prism-react-renderer"
 import DOMPurify from "dompurify"
 import { useUiModeStore } from "@/store/ui-mode"
 import { useArtifactsStore } from "@/store/artifacts"
-import { normalizeLanguage, resolveTheme, safeLanguage } from "@/utils/code-theme"
+import { normalizeLanguage } from "@/utils/code-theme"
 import { CodeCopyButton } from "./CodeCopyButton"
+import { HighlightedCode } from "./HighlightedCode"
 
 interface Props {
   language: string
@@ -464,51 +464,22 @@ export const CodeBlock: FC<Props> = ({
           {collapsed ? (
             <div className="relative px-4 py-3">
               <pre className="text-xs font-mono text-text max-h-36 overflow-hidden whitespace-pre-wrap">
-                {lines.slice(0, 3).join("\n")}
-                {totalLines > 3 ? "…" : ""}
+                <code className="[font:inherit]">
+                  {lines.slice(0, 3).join("\n")}
+                  {totalLines > 3 ? "…" : ""}
+                </code>
               </pre>
               <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface to-transparent" />
             </div>
           ) : (
             <>
               {!showPreview && (
-                <Highlight
-                  code={value}
-                  language={safeLanguage(normalizedLanguage)}
-                  theme={resolveTheme(codeTheme || "dracula")}>
-                  {({
-                    className: highlightClassName,
-                    style,
-                    tokens,
-                    getLineProps,
-                    getTokenProps
-                  }) => (
-                    <pre
-                      className={`${highlightClassName} m-0 w-full overflow-x-auto bg-transparent px-4 py-3 text-[0.9rem]`}
-                      style={{
-                        ...style,
-                        fontFamily: "var(--font-mono)"
-                      }}>
-                      <div className="table w-full">
-                        {tokens.map((line, i) => (
-                          <div
-                            key={i}
-                            {...getLineProps({ line })}
-                            className="table-row">
-                            <span className="table-cell w-px min-w-[2ch] select-none pr-4 text-right text-xs text-text-subtle">
-                              {i + 1}
-                            </span>
-                            <span className="table-cell whitespace-pre">
-                              {line.map((token, key) => (
-                                <span key={key} {...getTokenProps({ token })} />
-                              ))}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </pre>
-                  )}
-                </Highlight>
+                <HighlightedCode
+                  value={value}
+                  language={normalizedLanguage}
+                  codeTheme={codeTheme}
+                  className="m-0 w-full overflow-x-auto bg-transparent px-4 py-3 text-[0.9rem]"
+                />
               )}
               {showPreview && isPreviewable && (
                 <div
