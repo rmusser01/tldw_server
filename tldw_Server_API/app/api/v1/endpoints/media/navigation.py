@@ -44,6 +44,10 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     lookup_section_by_heading,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.section_paths import (
+    chunk_section_path,
+    normalize_section_path as _normalize_section_path,
+)
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 import tldw_Server_API.app.api.v1.utils.cache as _cache
 import tldw_Server_API.app.core.Storage as _Storage
@@ -339,28 +343,6 @@ def _to_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
-
-
-def _normalize_section_path(path_value: Any) -> list[str]:
-    if path_value is None:
-        return []
-    if isinstance(path_value, str):
-        raw = path_value.strip()
-        if not raw:
-            return []
-        if " > " in raw:
-            parts = [p.strip() for p in raw.split(" > ")]
-        elif ">" in raw:
-            parts = [p.strip() for p in raw.split(">")]
-        elif "/" in raw:
-            parts = [p.strip() for p in raw.split("/")]
-        else:
-            parts = [raw]
-        return [p for p in parts if p]
-    if isinstance(path_value, (list, tuple)):
-        return [str(p).strip() for p in path_value if str(p).strip()]
-    text = str(path_value).strip()
-    return [text] if text else []
 
 
 def _clean_navigation_title(value: Any) -> str:
@@ -1104,11 +1086,7 @@ def _extract_chunk_metadata_nodes(
             continue
 
         metadata = _parse_chunk_metadata(row_dict.get("metadata"))
-        path_parts = _sanitize_navigation_path_parts(
-            _normalize_section_path(
-                metadata.get("section_path") or metadata.get("ancestry_titles"),
-            )
-        )
+        path_parts = _sanitize_navigation_path_parts(chunk_section_path(metadata, compact_arrow=True))
         if not path_parts:
             continue
 
