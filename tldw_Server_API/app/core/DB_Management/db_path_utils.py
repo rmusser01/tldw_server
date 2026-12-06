@@ -638,6 +638,21 @@ class DatabasePaths:
         return candidate
 
     @staticmethod
+    def resolve_evaluations_db_path(user_id: UserId, *, allow_legacy_single_user: bool = False) -> Path:
+        """Locate an owner's evaluation file without provisioning an unused store."""
+        owner_dir = DatabasePaths.resolve_user_base_directory(user_id)
+        path = owner_dir / DatabasePaths.EVALUATIONS_SUBDIR / DatabasePaths.EVALUATIONS_DB_NAME
+        expected = DatabasePaths.resolve_user_db_base_dir() / _resolve_user_id_for_storage(user_id)
+        if owner_dir != expected or path.resolve() != path:
+            raise ValueError("Evaluation cleanup requires the owner's canonical database path")
+        if allow_legacy_single_user and not path.exists():
+            databases = Path(get_project_root()).resolve() / "Databases"
+            legacy = databases / DatabasePaths.EVALUATIONS_DB_NAME
+            if expected.parent == databases / "user_databases" and legacy.is_file() and legacy.resolve() == legacy:
+                return legacy
+        return path
+
+    @staticmethod
     def get_evaluations_db_path(user_id: Optional[UserId]) -> Path:
         """Get the path to the user's evaluations database."""
         user_dir = DatabasePaths.get_user_base_directory(user_id)
